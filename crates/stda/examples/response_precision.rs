@@ -113,13 +113,13 @@ fn run() -> Result<()> {
                 continue;
             }
             // Match the lifecycle benchmark's explicitly restored restart boundary.
-            let restart = session.state().ok_or("missing accepted state")?.clone();
+            let restart = session.state()?.ok_or("missing accepted state")?.clone();
             session.replace_state(restart)?;
             let energy = session.energy(&options)?;
             if !energy.convergence.converged {
                 return Err("restart failed convergence".into());
             }
-            let state = session.state().ok_or("missing accepted state")?;
+            let state = session.state()?.ok_or("missing accepted state")?;
             let input = stda::prepare_gxtb_response(&structure, session.basis(), state)?;
             let mut prepared = input.prepare(&structure)?;
             let spectrum = prepared.spectrum(ExcitationRequest {

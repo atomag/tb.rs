@@ -14,6 +14,7 @@ enum Mode {
     FreshSession,
     PersistentRuntimeFreshState,
     PersistentRuntimeRestart,
+    DeviceRestart,
     GeometryUpdate,
 }
 
@@ -85,9 +86,10 @@ impl Mode {
             "fresh-session" => Ok(Self::FreshSession),
             "runtime-fresh" => Ok(Self::PersistentRuntimeFreshState),
             "runtime-restart" => Ok(Self::PersistentRuntimeRestart),
+            "device-restart" => Ok(Self::DeviceRestart),
             "geometry-update" => Ok(Self::GeometryUpdate),
             _ => bail!(
-                "unknown mode {value:?}; expected fresh-session, runtime-fresh, runtime-restart, or geometry-update"
+                "unknown mode {value:?}; expected fresh-session, runtime-fresh, runtime-restart, device-restart, or geometry-update"
             ),
         }
     }
@@ -97,6 +99,7 @@ impl Mode {
             Self::FreshSession => "fresh_session",
             Self::PersistentRuntimeFreshState => "persistent_runtime_fresh_state",
             Self::PersistentRuntimeRestart => "persistent_runtime_restart",
+            Self::DeviceRestart => "persistent_device_restart",
             Self::GeometryUpdate => "persistent_runtime_geometry_update_restart",
         }
     }
@@ -113,7 +116,7 @@ fn run() -> Result<()> {
     let args = std::env::args().collect::<Vec<_>>();
     if args.len() < 3 {
         bail!(
-            "usage: {} <fresh-session|runtime-fresh|runtime-restart|geometry-update> <geometry> [charge=0] [unpaired=0] [repeats=5] [geometry-delta-bohr=0.002] [cpu|legacy|fused|overlap|pipeline|resident|crossover]",
+            "usage: {} <fresh-session|runtime-fresh|runtime-restart|device-restart|geometry-update> <geometry> [charge=0] [unpaired=0] [repeats=5] [geometry-delta-bohr=0.002] [cpu|legacy|fused|overlap|pipeline|resident|crossover] [max-iterations=250]",
             args.first()
                 .map(String::as_str)
                 .unwrap_or("gxtb-gpu-lifecycle-bench")
@@ -141,6 +144,7 @@ fn run() -> Result<()> {
     structure.num_unpaired = unpaired;
     let options = ScfOptions {
         eigensolver: benchmark_eigensolver(),
+        max_iterations: parse_or(&args, 8, ScfOptions::default().max_iterations)?,
         ..ScfOptions::default()
     };
 
@@ -151,16 +155,17 @@ fn run() -> Result<()> {
             "experiment_id": "P1",
             "mode": mode.label(),
             "pipeline": pipeline.label(),
+            "max_iterations": options.max_iterations,
             "mechanism": "concrete fresh/persistent sessions, explicit state restart and geometry replacement",
             "restart_restore_included_in_wall_ms": false,
-            "first_observation_includes_device_initialization": true,
+            "first_observation_includes_device_initialization": matches!(mode, Mode::FreshSession),
             "gpu_byte_boundary": "API payloads; excludes physical bus traffic and private driver/wgpu staging allocations",
             "rss_boundary": "process peak RSS measured externally; not a per-operation allocation delta",
             "expected": {
                 "device_requests_after_first_persistent_run": 0,
                 "pipeline_compilations_after_warmup": 0,
-                "fresh_state_iteration_delta_max": 1,
-                "unchanged_geometry_restart_iterations": [1, 4]
+                "fresh_state_repeat_outputs_identical": true,
+                "restart_cycles": "measured under unchanged energy and density convergence thresholds"
             }
         })
     );
@@ -170,8 +175,8 @@ fn run() -> Result<()> {
         Mode::PersistentRuntimeFreshState => {
             run_persistent_fresh(&structure, options, repeats, pipeline)
         }
-        Mode::PersistentRuntimeRestart => {
-            run_persistent_restart(&structure, options, repeats, pipeline)
+        Mode::PersistentRuntimeRestart | Mode::DeviceRestart => {
+            run_persistent_restart(&structure, options, repeats, pipeline, mode)
         }
         Mode::GeometryUpdate => {
             run_geometry_updates(&structure, options, repeats, geometry_delta, pipeline)
@@ -249,12 +254,13 @@ fn run_persistent_restart(
     options: ScfOptions,
     repeats: usize,
     pipeline: PipelinePolicy,
+    mode: Mode,
 ) -> Result<()> {
     let mut calculation = method(pipeline).prepare(structure.clone())?;
     let started = Instant::now();
     let first = calculation.energy(&options)?;
     emit_observation(
-        Mode::PersistentRuntimeRestart,
+        mode,
         0,
         started.elapsed().as_secs_f64() * 1.0e3,
         &first,
@@ -262,17 +268,20 @@ fn run_persistent_restart(
         false,
         calculation.gpu_telemetry(),
     );
-    let frozen_restart = calculation
-        .state()
-        .expect("accepted state after warmup")
-        .clone();
+    let frozen_restart = if matches!(mode, Mode::PersistentRuntimeRestart) {
+        Some(calculation.state()?.expect("accepted state after warmup").clone())
+    } else {
+        None
+    };
     for repetition in 1..repeats {
-        calculation.replace_state(frozen_restart.clone())?;
+        if let Some(state) = &frozen_restart {
+            calculation.replace_state(state.clone())?;
+        }
         let before = calculation.gpu_telemetry().unwrap_or_default();
         let started = Instant::now();
         let result = calculation.energy(&options)?;
         emit_observation(
-            Mode::PersistentRuntimeRestart,
+            mode,
             repetition,
             started.elapsed().as_secs_f64() * 1.0e3,
             &result,

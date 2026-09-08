@@ -26,6 +26,12 @@ struct AtomMullikenState {
     quadrupole_magnet1: vec4<f32>,
 };
 
+struct AtomPotential {
+    dipole_charge: vec4<f32>, dipole_magnet: vec4<f32>,
+    quadrupole_charge0: vec4<f32>, quadrupole_charge1: vec4<f32>,
+    quadrupole_magnet0: vec4<f32>, quadrupole_magnet1: vec4<f32>,
+};
+
 struct CompensatedF32 {
     hi: f32,
     lo: f32,
@@ -38,6 +44,8 @@ struct CompensatedF32 {
 @group(0) @binding(4) var<storage, read> shell_to_atom: array<u32>;
 @group(0) @binding(5) var<storage, read> static_data: array<f32>;
 @group(0) @binding(6) var<storage, read_write> output_energy: array<vec2<f32>>;
+@group(0) @binding(7) var<storage, read> aes_scalar: array<f32>;
+@group(0) @binding(8) var<storage, read> aes_potential: array<AtomPotential>;
 
 var<workgroup> partial_hi: array<f32, 256>;
 var<workgroup> partial_lo: array<f32, 256>;
@@ -77,15 +85,23 @@ fn make_ds(hi: f32, lo: f32) -> CompensatedF32 {
     return result;
 }
 
+// Match the total-energy kernel's TwoSum rounding boundaries. The uniform
+// mask is zero; its opacity prevents Metal fast-math from deleting low parts.
+fn rounded(value: f32) -> f32 {
+    return bitcast<f32>(bitcast<u32>(value) ^ params.counts.w);
+}
+
+fn two_sum(a: f32, b: f32) -> CompensatedF32 {
+    let sum = rounded(a + b);
+    let part = rounded(sum - a);
+    let a_error = rounded(a - rounded(sum - part));
+    let b_error = rounded(b - part);
+    return make_ds(sum, rounded(a_error + b_error));
+}
+
 fn add_ds(lhs: CompensatedF32, rhs: CompensatedF32) -> CompensatedF32 {
-    let sum = lhs.hi + rhs.hi;
-    let virtual_rhs = sum - lhs.hi;
-    let error = (lhs.hi - (sum - virtual_rhs))
-        + (rhs.hi - virtual_rhs)
-        + lhs.lo
-        + rhs.lo;
-    let hi = sum + error;
-    return make_ds(hi, error - (hi - sum));
+    let sum = two_sum(lhs.hi, rhs.hi);
+    return two_sum(sum.hi, rounded(rounded(sum.lo + lhs.lo) + rhs.lo));
 }
 
 fn add_scalar(value: CompensatedF32, scalar: f32) -> CompensatedF32 {
@@ -149,6 +165,19 @@ fn gxtb_resident_potential_energy_reduce_main(
             charge2 * charge2 * static_data[fourth_offset + shell] / 24.0,
         );
         shell = shell + 256u;
+    }
+    // ref/tblite/src/tblite/coulomb/multipole.f90::get_energy_aes:
+    // E = 1/2 M.V for the symmetric bilinear operator. All five released
+    // g-xTB rank blocks obey this identity at fixed geometry/CN scaling.
+    // Atomic moments are Fortran ordered; the potential uses native order.
+    for (var atom = lane; atom < params.counts.y; atom += 256u) {
+        let m = atom_state[atom];
+        let v = aes_potential[atom];
+        var aes = m.charge_magnet.x * aes_scalar[atom];
+        aes += dot(m.dipole_charge.xyz, v.dipole_charge.xyz);
+        aes += dot(m.quadrupole_charge0.xywz, v.quadrupole_charge0);
+        aes += dot(m.quadrupole_charge1.xy, v.quadrupole_charge1.xy);
+        local_sum = add_scalar(local_sum, 0.5 * aes);
     }
     partial_hi[lane] = local_sum.hi;
     partial_lo[lane] = local_sum.lo;

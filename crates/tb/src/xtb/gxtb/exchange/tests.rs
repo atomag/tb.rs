@@ -2041,8 +2041,9 @@ mod tests {
         }
 
         let mut coefficient_owner = build();
-        let prepared = coefficient_owner
-            .prepare_direct_webgpu_coefficients_f32(input)
+        let mut prepared = Default::default();
+        coefficient_owner
+            .prepare_direct_webgpu_coefficients_f32_into(input, &mut prepared)
             .expect("prepare curated water direct KFOCK coefficients");
         let shell_meta = prepared
             .shell_owner_local

@@ -150,7 +150,7 @@ fn interaction_preparation_failure_leaves_the_active_session_intact() {
             reject_distance: Some(1.42),
         }));
         calculation.energy(&ScfOptions::default()).unwrap();
-        let density = calculation.state().unwrap().density[0].as_ptr();
+        let density = calculation.state().unwrap().unwrap().density[0].as_ptr();
         let error = calculation
             .replace_structure(h2(1.45), StateReuse::Preserve)
             .unwrap_err();
@@ -158,7 +158,7 @@ fn interaction_preparation_failure_leaves_the_active_session_intact() {
             .to_string()
             .contains("test interaction geometry rejected"));
         assert_eq!(calculation.structure(), &h2(1.4));
-        assert_eq!(calculation.state().unwrap().density[0].as_ptr(), density);
+        assert_eq!(calculation.state().unwrap().unwrap().density[0].as_ptr(), density);
         assert_eq!(Arc::strong_count(&calls), 2);
         assert!(
             calculation

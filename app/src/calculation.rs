@@ -85,10 +85,10 @@ impl AppCalculation {
         }
     }
 
-    pub(super) fn state(&self) -> Option<&ElectronicState> {
+    pub(super) fn state(&self) -> tb::Result<Option<&ElectronicState>> {
         match self {
             Self::Xtb(calculation) => calculation.state(),
-            Self::Ceh(calculation) => calculation.state(),
+            Self::Ceh(calculation) => Ok(calculation.state()),
         }
     }
 

@@ -1,5 +1,5 @@
 // Canonical direct WGSL source: gxtb_overlap_dipole_dense_shell_pair_main.wgsl
-// Normal q-vSZP overlap and column-origin dipole integrals for static H1.
+// Normal q-vSZP overlap and column-origin multipole integrals for H1 and SCF.
 // Every ordered shell pair writes one disjoint rectangle in the dense AO planes.
 
 const SQRT_PI3: f32 = 5.568328;
@@ -56,7 +56,17 @@ struct OverlapDipolePair {
 @group(0) @binding(4) var<storage, read_write> dense_overlap: array<f32>;
 @group(0) @binding(5) var<storage, read_write> dense_dipole: array<vec4<f32>>;
 
+struct AoIntegral {
+    overlap_and_pad: vec4<f32>,
+    dipole: vec4<f32>,
+    quadrupole0: vec4<f32>,
+    quadrupole1: vec4<f32>,
+};
+@group(0) @binding(6) var<storage, read_write> dense_integrals: array<AoIntegral>;
+
 var<workgroup> cartesian: array<vec4<f32>, 100>;
+var<workgroup> cartesian_q0: array<vec4<f32>, 100>;
+var<workgroup> cartesian_q1: array<vec2<f32>, 100>;
 
 fn cartesian_count(angular: u32) -> u32 {
     return (angular + 1u) * (angular + 2u) / 2u;
@@ -140,7 +150,7 @@ fn one_dim_moments(
     rpi: f32,
     rpj: f32,
     exponent_sum: f32,
-) -> vec2<f32> {
+) -> vec3<f32> {
     var product: array<f32, 7>;
     var clear = 0u;
     while clear < 7u {
@@ -158,12 +168,13 @@ fn one_dim_moments(
         }
         ki += 1u;
     }
-    var moments = vec2<f32>(0.0);
+    var moments = vec3<f32>(0.0);
     var moment = 0u;
     while moment <= li + lj {
         let coefficient = product[moment];
         moments.x = fma(coefficient, overlap_1d(moment, exponent_sum), moments.x);
         moments.y = fma(coefficient, overlap_1d(moment + 1u, exponent_sum), moments.y);
+        moments.z = fma(coefficient, overlap_1d(moment + 2u, exponent_sum), moments.z);
         moment += 1u;
     }
     return moments;
@@ -188,6 +199,8 @@ fn gxtb_overlap_dipole_dense_shell_pair_main(
     var clear = local_index;
     while clear < MAX_CARTESIAN_VALUES {
         cartesian[clear] = vec4<f32>(0.0);
+        cartesian_q0[clear] = vec4<f32>(0.0);
+        cartesian_q1[clear] = vec2<f32>(0.0);
         clear += 64u;
     }
     workgroupBarrier();
@@ -201,6 +214,8 @@ fn gxtb_overlap_dipole_dense_shell_pair_main(
         let displacement = pair.displacement_intcut.xyz;
         let r2 = dot(displacement, displacement);
         var sum = vec4<f32>(0.0);
+        var q0 = vec4<f32>(0.0);
+        var q1 = vec2<f32>(0.0);
 
         var ip = 0u;
         while ip < col_shell.y {
@@ -228,12 +243,22 @@ fn gxtb_overlap_dipole_dense_shell_pair_main(
                         mx.x * my.x * (mz.y + rpi.z * mz.x),
                     );
                     sum = fma(vec4<f32>(scale), vec4<f32>(overlap, dipole), sum);
+                    let d = vec3<f32>(mx.y, my.y, mz.y) + rpi * vec3<f32>(mx.x, my.x, mz.x);
+                    let q = vec3<f32>(mx.z, my.z, mz.z)
+                        + 2.0 * rpi * vec3<f32>(mx.y, my.y, mz.y)
+                        + rpi * rpi * vec3<f32>(mx.x, my.x, mz.x);
+                    q0 = fma(vec4<f32>(scale), vec4<f32>(
+                        q.x * my.x * mz.x, d.x * d.y * mz.x,
+                        d.x * my.x * d.z, mx.x * q.y * mz.x), q0);
+                    q1 = fma(vec2<f32>(scale), vec2<f32>(mx.x * d.y * d.z, mx.x * my.x * q.z), q1);
                 }
                 jp += 1u;
             }
             ip += 1u;
         }
         cartesian[element] = sum;
+        cartesian_q0[element] = q0;
+        cartesian_q1[element] = q1;
         element += 64u;
     }
     workgroupBarrier();
@@ -246,6 +271,8 @@ fn gxtb_overlap_dipole_dense_shell_pair_main(
         let row = element / cols;
         let col = element - row * cols;
         var sum = vec4<f32>(0.0);
+        var q0 = vec4<f32>(0.0);
+        var q1 = vec2<f32>(0.0);
         var cart_row = 0u;
         while cart_row < cart_rows {
             let row_scale = transform_coefficient(row_shell.z, row, cart_row);
@@ -257,6 +284,8 @@ fn gxtb_overlap_dipole_dense_shell_pair_main(
                     cartesian[cart_row * cart_cols + cart_col],
                     sum,
                 );
+                q0 = fma(vec4<f32>(scale), cartesian_q0[cart_row * cart_cols + cart_col], q0);
+                q1 = fma(vec2<f32>(scale), cartesian_q1[cart_row * cart_cols + cart_col], q1);
                 cart_col += 1u;
             }
             cart_row += 1u;
@@ -267,6 +296,12 @@ fn gxtb_overlap_dipole_dense_shell_pair_main(
             let target_index = target_row * params.nao + target_col;
             dense_overlap[target_index] = sum.x;
             dense_dipole[target_index] = vec4<f32>(sum.yzw, 0.0);
+            // Match integral::multipole::apply_traceless_cartesian_projection.
+            let half_trace = 0.5 * (q0.x + q0.w + q1.y);
+            dense_integrals[target_index].overlap_and_pad = vec4<f32>(sum.x, 0.0, 0.0, 0.0);
+            dense_integrals[target_index].dipole = vec4<f32>(sum.yzw, 0.0);
+            dense_integrals[target_index].quadrupole0 = 1.5 * q0 - vec4<f32>(half_trace, 0.0, 0.0, half_trace);
+            dense_integrals[target_index].quadrupole1 = vec4<f32>(1.5 * q1 - vec2<f32>(0.0, half_trace), 0.0, 0.0);
         }
         element += 64u;
     }

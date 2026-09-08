@@ -3,7 +3,7 @@
 
 struct Params {
     n: u32,
-    reserved0: u32,
+    shell_count: u32,
     reserved1: u32,
     reserved2: u32,
 };
@@ -38,7 +38,7 @@ fn gxtb_kfock_coefficients_resident_main(
     let col_shell = col.shell_pad.x;
     let row_charge = shell_state[row_shell].x;
     let col_charge = shell_state[col_shell].x;
-    let fixed = pair_static[index];
+    let fixed = pair_static[row_shell * params.shell_count + col_shell];
     let lambda = fixed.z * (
         1.0 - 0.5 * (
             row.coefficients.x * row_charge

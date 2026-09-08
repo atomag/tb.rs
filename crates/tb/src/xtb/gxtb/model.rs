@@ -1374,14 +1374,18 @@ pub struct PreparedSystem {
     pub acp_source: Option<AcpProjectorSource>,
     /// Paper-level `H_EHT + H_H1_aniso + H_ACP` component matrix.
     pub one_electron: Hamiltonian,
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    pub(crate) device_one_electron: Option<crate::scf::f32_native::GxtbOneElectronResident>,
     /// Atom-resolved main-text Eq. 13 / SI Eq. 15 frozen-core increments.
     pub atomic_increment_energies: Array1<Real>,
-    /// Atom-resolved SI Sec. 1.6 charge-dependent g-xTB repulsion.
-    pub repulsion_energies: Array1<Real>,
+    /// Retained atom-resolved SI Sec. 1.6 pre-SCF repulsion reference.
+    /// Resident preparation leaves this absent; live SCF repulsion is device-owned.
+    pub repulsion_energies: Option<Array1<Real>>,
     /// Main-text Eq. 13 / SI Eq. 15 frozen-core atomic increment sum.
     pub atomic_increment_energy: Real,
-    /// SI Sec. 1.6 charge-dependent g-xTB repulsion sum from the pre-SCF EEQBC state.
-    pub repulsion_energy: Real,
+    /// Retained SI Sec. 1.6 repulsion sum from the pre-SCF EEQBC state.
+    /// Explicit component queries evaluate this reference when it was not retained.
+    pub repulsion_energy: Option<Real>,
 }
 
 /// AO-space contribution for one named fixed-density electronic component.
@@ -1998,6 +2002,28 @@ impl Model {
             translations.view(),
             derivative_capability,
             retention,
+            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            None,
+        )
+    }
+
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    pub(crate) fn prepare_resident_pre_scf_components(
+        &self,
+        structure: &Structure,
+        derivative_capability: ResponseLevel,
+        context: &crate::scf::f32_native::WebGpuContext,
+    ) -> Result<PreparedSystem> {
+        if structure.periodic != PeriodicBoundary::None {
+            return Err(Error::InvalidInput("resident g-xTB preparation requires a finite structure".into()));
+        }
+        self.prepare_pre_scf_components_with_explicit_translations_for_capability_and_retention(
+            structure,
+            structure.total_charge,
+            Array2::zeros((1, 3)).view(),
+            derivative_capability,
+            PreparationScope::RuntimeCompact,
+            Some(context),
         )
     }
 
@@ -2308,6 +2334,8 @@ impl Model {
             translations,
             derivative_capability,
             GxtbPreScfRetention::FullLedger,
+            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            None,
         )
     }
 
@@ -2318,6 +2346,8 @@ impl Model {
         translations: ArrayView2<'_, Real>,
         derivative_capability: ResponseLevel,
         retention: PreparationScope,
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        webgpu: Option<&crate::scf::f32_native::WebGpuContext>,
     ) -> Result<PreparedSystem> {
         #[cfg(feature = "runtime-diagnostics")]
         let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_PRESCF_TIMING").is_some();
@@ -2386,6 +2416,45 @@ impl Model {
         let acp_basis = self
             .qvszp_descriptor_basis_set_from_pre_scf_state_with_gxtb_defaults(structure, &state)?;
         mark_stage!("dual_bases");
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        let mut device_one_electron = None;
+        let device_geometry: Option<()> = {
+            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            {
+                if let Some(context) = webgpu {
+                    let buffers = context.gxtb_prepared_one_electron_buffers_f32(
+                        structure, &state, &h0_basis, &acp_basis,
+                    )?;
+                    device_one_electron = Some(buffers);
+                    Some(())
+                } else {
+                    None
+                }
+            }
+            #[cfg(not(all(feature = "webgpu", not(target_arch = "wasm32"))))]
+            { None }
+        };
+        let (integrals, scf_integrals, acp_source, one_electron) =
+            if device_geometry.is_some() {
+                // Only derivative consumers require the host ACP source. The
+                // forward H0 and all SCF integrals remain GPU-produced.
+                let acp_source = if derivative_capability != ResponseLevel::Energy {
+                    Some(AcpModel::new(AcpParameters::from_gxtb_tables())?.projector_source(
+                        structure, &acp_basis, state.coordination_numbers().internal(),
+                    )?)
+                } else {
+                    None
+                };
+                mark_stage!("device_one_electron");
+                // Host matrix storage is materialized only for explicit CPU consumers.
+                (HamiltonianIntegrals::empty(), HamiltonianIntegrals::empty(), acp_source,
+                    Hamiltonian {
+                        h_eht: Array2::zeros((0, 0)),
+                        h_h1_anisotropy: Array2::zeros((0, 0)),
+                        h_acp: Array2::zeros((0, 0)),
+                        hamiltonian: Array2::zeros((0, 0)),
+                    })
+            } else {
         // H_EHT and its H0 overlap share one canonical producer. Public audit
         // preparation retains the full periodic H0 multipole ledger. Runtime
         // preparation owns only H_EHT, so evaluating H0-basis dipole and
@@ -2536,6 +2605,8 @@ impl Model {
             retention.retains_diagnostic_planes(),
         )?;
         mark_stage!("one_electron");
+        (integrals, scf_integrals, acp_source, one_electron)
+        };
         let integrals = if retention.retains_diagnostic_planes() {
             integrals
         } else {
@@ -2543,15 +2614,21 @@ impl Model {
         };
         let atomic_increment_energies = self.atomic_increment_energies()?;
         let atomic_increment_energy = atomic_increment_energies.sum();
-        let mut repulsion_energies = Array1::zeros(structure.natoms);
-        self.repulsion_energy_atomwise(
-            state.repulsion_input(),
-            &mut cache,
-            repulsion_energies
-                .as_slice_mut()
-                .expect("owned g-xTB repulsion energy array is contiguous"),
-        )?;
-        let repulsion_energy = repulsion_energies.sum();
+        // The released SCF repulsion uses current Mulliken charges. Its EEQBC
+        // pre-SCF reference is only needed by explicit component queries.
+        let repulsion_energies = if device_geometry.is_some() {
+            None
+        } else {
+            let mut energies = Array1::zeros(structure.natoms);
+            self.repulsion_energy_atomwise(
+                state.repulsion_input(),
+                &mut cache,
+                energies.as_slice_mut()
+                    .expect("owned g-xTB repulsion energy array is contiguous"),
+            )?;
+            Some(energies)
+        };
+        let repulsion_energy = repulsion_energies.as_ref().map(|energies| energies.sum());
         mark_stage!("atomic_repulsion");
 
         #[cfg(feature = "runtime-diagnostics")]
@@ -2572,6 +2649,8 @@ impl Model {
             scf_integrals,
             acp_source,
             one_electron,
+            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            device_one_electron,
             atomic_increment_energies,
             repulsion_energies,
             atomic_increment_energy,

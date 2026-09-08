@@ -125,7 +125,7 @@ pub(super) fn run() -> Result<()> {
             };
 
             if export_state {
-                let state = calculation.state().ok_or_else(|| {
+                let state = calculation.state()?.ok_or_else(|| {
                     anyhow!("xTB operation produced no accepted electronic state")
                 })?;
                 let mut cubes = Vec::new();

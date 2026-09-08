@@ -121,7 +121,7 @@ fn gxtb_adapter_borrows_and_matches_session_spectrum_and_response() {
     let mut calculation = Gxtb::default().prepare(structure.clone()).unwrap();
     let energy = calculation.energy(&ScfOptions::default()).unwrap();
     assert!(energy.convergence.converged);
-    let state = calculation.state().unwrap();
+    let state = calculation.state().unwrap().unwrap();
     let original = state.clone();
     let input = stda::prepare_gxtb_response(&structure, calculation.basis(), state).unwrap();
     let StdaSpinState::Closed(channel) = input.orbitals() else {

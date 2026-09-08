@@ -7,29 +7,27 @@ The graph records explicit top-level `crate::module` references in `crates/tb/sr
 
 | Metric | Value |
 |---|---:|
-| Rust source files | 406 |
-| Root modules | 45 |
-| Directed root edges | 159 |
-| Strongly connected components | 27 |
+| Rust source files | 401 |
+| Root modules | 39 |
+| Directed root edges | 127 |
+| Strongly connected components | 23 |
 | Cyclic components | 2 |
-| Largest SCC | 18 |
+| Largest SCC | 16 |
 | Forbidden reverse edges | 0 |
-| Externally public roots | 42 |
-| Documented public roots | 14 |
-| Hidden compatibility roots | 28 |
+| Externally public roots | 36 |
+| Documented public roots | 11 |
+| Hidden compatibility roots | 25 |
 | Crate-private roots | 2 |
 
 ## Strongly connected components
 
 | Size | Modules |
 |---:|---|
-| 18 | `calculation`, `ceh`, `classical`, `container`, `context`, `coulomb`, `disp`, `electronic`, `external`, `io`, `localization`, `properties`, `repulsion`, `scf`, `solvation`, `spin`, `wavefunction`, `xtb` |
+| 16 | `ceh`, `classical`, `container`, `context`, `coulomb`, `disp`, `electronic`, `external`, `io`, `localization`, `properties`, `repulsion`, `scf`, `solvation`, `spin`, `xtb` |
 | 2 | `basis`, `integral` |
 | 1 | `adjlist` |
-| 1 | `api` |
 | 1 | `audit` |
 | 1 | `blas` |
-| 1 | `cutoff` |
 | 1 | `data` |
 | 1 | `diagnostics` |
 | 1 | `error` |
@@ -37,7 +35,6 @@ The graph records explicit top-level `crate::module` references in `crates/tb/sr
 | 1 | `fit` |
 | 1 | `lapack` |
 | 1 | `mesh` |
-| 1 | `method` |
 | 1 | `multicharge` |
 | 1 | `ncoord` |
 | 1 | `optimize` |
@@ -47,7 +44,6 @@ The graph records explicit top-level `crate::module` references in `crates/tb/sr
 | 1 | `param` |
 | 1 | `periodic_pair` |
 | 1 | `post_processing` |
-| 1 | `results` |
 | 1 | `time` |
 | 1 | `wignerseitz` |
 
@@ -56,98 +52,86 @@ The graph records explicit top-level `crate::module` references in `crates/tb/sr
 | Module | Fan-in | Fan-out | Exposure |
 |---|---:|---:|---|
 | `adjlist` | 4 | 0 | hidden compatibility |
-| `api` | 1 | 8 | documented public |
 | `audit` | 0 | 1 | documented public |
-| `basis` | 13 | 2 | hidden compatibility |
+| `basis` | 12 | 2 | hidden compatibility |
 | `blas` | 4 | 0 | hidden compatibility |
-| `calculation` | 2 | 4 | documented public |
-| `ceh` | 2 | 10 | documented public |
+| `ceh` | 2 | 8 | documented public |
 | `classical` | 1 | 1 | hidden compatibility |
-| `container` | 9 | 5 | hidden compatibility |
-| `context` | 9 | 2 | documented public |
-| `coulomb` | 3 | 9 | hidden compatibility |
-| `cutoff` | 8 | 0 | hidden compatibility |
+| `container` | 8 | 5 | hidden compatibility |
+| `context` | 7 | 2 | documented public |
+| `coulomb` | 3 | 8 | hidden compatibility |
 | `data` | 0 | 0 | hidden compatibility |
 | `diagnostics` | 2 | 0 | private |
-| `disp` | 4 | 9 | hidden compatibility |
-| `electronic` | 4 | 3 | documented public |
-| `error` | 19 | 0 | documented public |
+| `disp` | 4 | 6 | hidden compatibility |
+| `electronic` | 12 | 6 | documented public |
+| `error` | 17 | 0 | documented public |
 | `experiment` | 0 | 0 | crate-private |
-| `external` | 2 | 5 | hidden compatibility |
+| `external` | 1 | 5 | hidden compatibility |
 | `fit` | 0 | 0 | hidden compatibility |
-| `integral` | 5 | 4 | hidden compatibility |
+| `integral` | 5 | 3 | hidden compatibility |
 | `io` | 2 | 5 | documented public |
-| `lapack` | 5 | 1 | hidden compatibility |
+| `lapack` | 4 | 1 | hidden compatibility |
 | `localization` | 1 | 6 | hidden compatibility |
 | `mesh` | 0 | 0 | hidden compatibility |
-| `method` | 0 | 1 | documented public |
 | `multicharge` | 1 | 2 | hidden compatibility |
-| `ncoord` | 1 | 1 | hidden compatibility |
+| `ncoord` | 1 | 0 | hidden compatibility |
 | `optimize` | 1 | 1 | hidden compatibility |
 | `output` | 0 | 0 | hidden compatibility |
 | `pairwise` | 2 | 0 | hidden compatibility |
 | `parallel` | 4 | 0 | crate-private |
-| `param` | 2 | 0 | documented public |
-| `periodic_pair` | 1 | 2 | hidden compatibility |
-| `post_processing` | 0 | 6 | documented public |
-| `properties` | 2 | 2 | documented public |
+| `param` | 1 | 0 | documented public |
+| `periodic_pair` | 1 | 1 | hidden compatibility |
+| `post_processing` | 0 | 5 | documented public |
+| `properties` | 1 | 2 | documented public |
 | `repulsion` | 1 | 2 | hidden compatibility |
-| `results` | 1 | 0 | hidden compatibility |
-| `scf` | 11 | 19 | hidden compatibility |
-| `solvation` | 2 | 7 | documented public |
+| `scf` | 11 | 17 | hidden compatibility |
+| `solvation` | 1 | 7 | documented public |
 | `spin` | 2 | 3 | hidden compatibility |
 | `time` | 3 | 0 | hidden compatibility |
-| `wavefunction` | 14 | 6 | hidden compatibility |
-| `wignerseitz` | 2 | 1 | hidden compatibility |
-| `xtb` | 9 | 31 | documented public |
+| `wignerseitz` | 2 | 0 | hidden compatibility |
+| `xtb` | 6 | 28 | documented public |
 
 ## Directed edges
 
 - `adjlist` -> none
-- `api` -> `container`, `context`, `error`, `external`, `param`, `solvation`, `wavefunction`, `xtb`
 - `audit` -> `xtb`
 - `basis` -> `integral`, `lapack`
 - `blas` -> none
-- `calculation` -> `electronic`, `error`, `properties`, `xtb`
-- `ceh` -> `basis`, `blas`, `calculation`, `coulomb`, `error`, `integral`, `lapack`, `scf`, `wavefunction`, `xtb`
+- `ceh` -> `basis`, `blas`, `coulomb`, `electronic`, `error`, `integral`, `scf`, `xtb`
 - `classical` -> `container`
-- `container` -> `basis`, `context`, `error`, `scf`, `wavefunction`
+- `container` -> `basis`, `context`, `electronic`, `error`, `scf`
 - `context` -> `error`, `scf`
-- `coulomb` -> `basis`, `cutoff`, `error`, `pairwise`, `parallel`, `scf`, `wavefunction`, `wignerseitz`, `xtb`
-- `cutoff` -> none
+- `coulomb` -> `basis`, `electronic`, `error`, `pairwise`, `parallel`, `scf`, `wignerseitz`, `xtb`
 - `data` -> none
 - `diagnostics` -> none
-- `disp` -> `container`, `context`, `cutoff`, `error`, `pairwise`, `results`, `scf`, `time`, `wavefunction`
-- `electronic` -> `basis`, `scf`, `wavefunction`
+- `disp` -> `container`, `electronic`, `error`, `pairwise`, `scf`, `time`
+- `electronic` -> `basis`, `blas`, `disp`, `error`, `io`, `scf`
 - `error` -> none
 - `experiment` -> none
-- `external` -> `container`, `context`, `error`, `scf`, `wavefunction`
+- `external` -> `container`, `context`, `electronic`, `error`, `scf`
 - `fit` -> none
-- `integral` -> `adjlist`, `basis`, `cutoff`, `parallel`
-- `io` -> `basis`, `error`, `integral`, `wavefunction`, `xtb`
+- `integral` -> `adjlist`, `basis`, `parallel`
+- `io` -> `basis`, `electronic`, `error`, `integral`, `xtb`
 - `lapack` -> `error`
-- `localization` -> `basis`, `container`, `context`, `error`, `scf`, `wavefunction`
+- `localization` -> `basis`, `container`, `context`, `electronic`, `error`, `scf`
 - `mesh` -> none
-- `method` -> `xtb`
 - `multicharge` -> `error`, `lapack`
-- `ncoord` -> `cutoff`
+- `ncoord` -> none
 - `optimize` -> `error`
 - `output` -> none
 - `pairwise` -> none
 - `parallel` -> none
 - `param` -> none
-- `periodic_pair` -> `adjlist`, `cutoff`
-- `post_processing` -> `api`, `container`, `context`, `error`, `param`, `wavefunction`
+- `periodic_pair` -> `adjlist`
+- `post_processing` -> `container`, `context`, `electronic`, `error`, `param`
 - `properties` -> `disp`, `error`
 - `repulsion` -> `basis`, `xtb`
-- `results` -> none
-- `scf` -> `basis`, `blas`, `ceh`, `container`, `context`, `coulomb`, `cutoff`, `diagnostics`, `disp`, `electronic`, `error`, `external`, `integral`, `lapack`, `parallel`, `spin`, `time`, `wavefunction`, `xtb`
-- `solvation` -> `adjlist`, `basis`, `container`, `context`, `error`, `scf`, `wavefunction`
-- `spin` -> `basis`, `scf`, `wavefunction`
+- `scf` -> `basis`, `blas`, `ceh`, `container`, `context`, `coulomb`, `diagnostics`, `disp`, `electronic`, `error`, `external`, `integral`, `lapack`, `parallel`, `spin`, `time`, `xtb`
+- `solvation` -> `adjlist`, `basis`, `container`, `context`, `electronic`, `error`, `scf`
+- `spin` -> `basis`, `electronic`, `scf`
 - `time` -> none
-- `wavefunction` -> `basis`, `blas`, `disp`, `electronic`, `error`, `io`
-- `wignerseitz` -> `cutoff`
-- `xtb` -> `adjlist`, `basis`, `blas`, `calculation`, `ceh`, `classical`, `container`, `context`, `coulomb`, `cutoff`, `diagnostics`, `disp`, `electronic`, `error`, `integral`, `io`, `lapack`, `localization`, `multicharge`, `ncoord`, `optimize`, `parallel`, `periodic_pair`, `properties`, `repulsion`, `scf`, `solvation`, `spin`, `time`, `wavefunction`, `wignerseitz`
+- `wignerseitz` -> none
+- `xtb` -> `adjlist`, `basis`, `blas`, `ceh`, `classical`, `container`, `context`, `coulomb`, `diagnostics`, `disp`, `electronic`, `error`, `integral`, `io`, `lapack`, `localization`, `multicharge`, `ncoord`, `optimize`, `parallel`, `periodic_pair`, `properties`, `repulsion`, `scf`, `solvation`, `spin`, `time`, `wignerseitz`
 
 ## Forbidden reverse edges
 

@@ -28,11 +28,11 @@ let mut calculation = Gxtb::default().prepare(structure.clone())?;
 let energy = calculation.energy(&ScfOptions::default())?;
 assert!(energy.convergence.converged);
 
-let overlap = calculation.overlap();
+let overlap = calculation.overlap()?;
 assert_eq!(overlap.dim(), (calculation.basis().nao(), calculation.basis().nao()));
 
 let state = calculation.take_state()?;
-assert!(calculation.state().is_none());
+assert!(calculation.state()?.is_none());
 calculation.replace_state(state)?;
 
 let mut displaced = structure;
@@ -55,8 +55,9 @@ validates every spin-channel shape and moves the supplied storage. Compatible
 geometry replacement preserves density and orbital allocations. Failed geometry
 or interaction preparation leaves the active structure and state intact.
 
-`GxtbCalculation::overlap` returns a borrowed matrix. Audit snapshots make explicit
-copies and retain the prepared geometry cache. No electronic state is embedded in
+`GxtbCalculation::overlap` and state accessors return fallible borrowed views,
+propagating device readback errors and caching successful materialization. Audit
+snapshots make explicit copies and retain the prepared geometry cache. No electronic state is embedded in
 an ordinary energy or gradient result.
 
 ## Dependency direction
@@ -67,22 +68,47 @@ The production package graph is:
 algebra   -> {}
 mctc      -> {}
 hdf5-lite -> {}
+dftd3     -> {mctc}
 dftd4     -> {mctc}
 revd4     -> {dftd4}
-tb        -> {algebra, dftd4, hdf5-lite, mctc, revd4}
+tb        -> {algebra, dftd3, dftd4, hdf5-lite, mctc, revd4}
 stda      -> {algebra, mctc, tb}
 tb-cli    -> {mctc, stda, tb}
 ```
 
-SCF receives immutable matrix inputs through a borrowed `ScfProblem`. Internal
-method-runtime ownership, remaining reverse imports, scratch separation and
-resident device authority are still being migrated. The current status and
-remaining work are recorded in `docs/architecture.md`.
+SCF receives immutable matrix inputs through a borrowed `ScfProblem` from a
+single integral/H0 geometry owner. GFN2-specific Coulomb, repulsion and halogen
+objects belong to its concrete prepared system; g-xTB constructs no inactive
+GFN2 objects. Session-owned GPU telemetry distinguishes actual API payloads and
+explicit buffer allocation from process peak RSS. The architecture and validation
+scope are recorded in `docs/architecture.md`.
 
 The [`electronic`] namespace owns shared electronic state and integral contracts.
 Method parameter adapters live under their physical method owners. Numerical
 kernel paths remain available to expert callers where required by decomposition
 and validation; retired calculation facades have no forwarding aliases.
+
+## Reusable response calculations
+
+The independent `stda` crate accepts borrowed orbitals, occupations, energies and
+dipole integrals through `ResponseInput`. `PreparedResponse` retains Cartesian
+overlap, its Löwdin factor and response work across requests. Explicit state,
+basis or geometry replacement invalidates only the corresponding products.
+Repeated frequencies reuse a bounded cache of completed tensors; new frequencies
+use reusable factor, pivot and right-hand-side storage. Result values own their
+arrays and never alias the caller's mutable state.
+
+Standalone xTB4sTDA and g-xTB adapters are available. A GFN2 input adapter requires
+an explicit supported response-model selection; this provider does not establish
+a separately parameterized GFN2 response method. The distinct source-derived
+g-xTB TDA kernel and the released periodic model's molecular large-cell limit
+remain separately documented model-scope boundaries.
+
+The `stda` examples `response_input` and `caffeine_lifecycle` exercise independent
+borrowing and deterministic caffeine 1/2/4/8-cluster lifecycle measurements.
+Coordinates use Bohr, orbital energies Hartree, response frequencies/excitations
+eV, and dipoles/polarizability atomic units. Session adapters require convergence;
+external arrays retain explicit caller responsibility for geometry association.
 
 ## Generated documentation contract
 

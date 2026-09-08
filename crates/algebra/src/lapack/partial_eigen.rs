@@ -48,6 +48,7 @@ pub fn symmetric_partial_eigenpairs_upper(
         'U',
         &mut work,
         &mut scratch,
+        usize::MAX,
     )?;
     if found != k {
         return Err(Error::Numerical(format!(
@@ -67,20 +68,29 @@ pub fn symmetric_eigenpairs_upper_in_value_range(
     vl: Real,
     vu: Real,
 ) -> Result<(Array1<Real>, Array2<Real>)> {
+    symmetric_partial_eigenpairs_upper_in_value_range(matrix, usize::MAX, vl, vu)
+}
+
+pub(super) fn symmetric_partial_eigenpairs_upper_in_value_range(
+    matrix: &Array2<Real>,
+    k: usize,
+    vl: Real,
+    vu: Real,
+) -> Result<(Array1<Real>, Array2<Real>)> {
     if matrix.nrows() != matrix.ncols() {
         return Err(Error::InvalidInput(
             "symmetric_eigenpairs_upper_in_value_range: matrix must be square".to_string(),
         ));
     }
-    if vl >= vu {
+    if vl.is_nan() || vu.is_nan() || vl >= vu {
         return Err(Error::InvalidInput(format!(
             "symmetric_eigenpairs_upper_in_value_range: invalid value range VL={vl} VU={vu}"
         )));
     }
 
     let n = matrix.nrows();
-    if n == 0 {
-        return Ok((Array1::zeros(0), Array2::zeros((0, 0))));
+    if n == 0 || k == 0 {
+        return Ok((Array1::zeros(0), Array2::zeros((n, 0))));
     }
 
     let mut work = matrix.to_owned();
@@ -91,6 +101,7 @@ pub fn symmetric_eigenpairs_upper_in_value_range(
         'U',
         &mut work,
         &mut scratch,
+        k,
     )?;
 
     Ok((eigenvalues, eigenvectors))
@@ -100,6 +111,79 @@ pub fn symmetric_eigenpairs_upper_in_value_range(
 mod tests {
     use super::*;
     use ndarray::array;
+
+    #[test]
+    fn bounded_value_range_preserves_open_left_closed_right_and_count() {
+        for scale in [1.0e-240, 1.0, 1.0e240] {
+            let diagonal = [-3.0, -1.0, 0.0, 0.0, 0.5, 0.5, 1.0, 2.0];
+            let mut matrix = Array2::zeros((diagonal.len(), diagonal.len()));
+            for i in 0..diagonal.len() {
+                matrix[[i, i]] = scale * diagonal[i];
+                for j in 0..i {
+                    matrix[[i, j]] = Real::NAN;
+                }
+            }
+            for k in [0, 1, 2, 3, 5, usize::MAX] {
+                let (values, vectors) = symmetric_partial_eigenpairs_upper_in_value_range(
+                    &matrix, k, 0.0, scale).unwrap();
+                let expected = [0.5, 0.5, 1.0];
+                assert_eq!(values.len(), k.min(expected.len()));
+                assert_eq!(vectors.dim(), (diagonal.len(), values.len()));
+                for j in 0..values.len() {
+                    assert!((values[j] / scale - expected[j]).abs() < 1.0e-13,
+                        "scale={scale:e} k={k} index={j} value={:e} expected={:e}", values[j] / scale, expected[j]);
+                    for i in 0..diagonal.len() {
+                        assert!(((diagonal[i] - values[j] / scale) * vectors[[i, j]]).abs() < 1.0e-12);
+                    }
+                }
+            }
+        }
+        let single = array![[2.0]];
+        assert_eq!(symmetric_partial_eigenpairs_upper_in_value_range(&single, 1, 0.0, 2.0).unwrap().0.len(), 1);
+        assert!(symmetric_partial_eigenpairs_upper_in_value_range(&single, 1, 2.0, 3.0).unwrap().0.is_empty());
+        assert!(symmetric_partial_eigenpairs_upper_in_value_range(&single, 1, Real::NAN, 3.0).is_err());
+        assert_eq!(symmetric_partial_eigenpairs_upper_in_value_range(&Array2::zeros((0, 0)), 2, 0.0, 1.0).unwrap().1.dim(), (0, 0));
+    }
+
+    #[test]
+    fn bounded_value_range_matches_dense_spectrum_with_clustered_roots() {
+        let n = 64;
+        let q = Array2::from_shape_fn((n, n), |(i, j)| {
+            let factor = if j == 0 { (1.0 / n as Real).sqrt() } else { (2.0 / n as Real).sqrt() };
+            factor * (std::f64::consts::PI * (i as Real + 0.5) * j as Real / n as Real).cos()
+        });
+        let diagonal: Vec<Real> = (0..n).map(|i| {
+            if i < 6 { -0.5 + i as Real * 0.02 }
+            else if i < 12 { 0.2 + (i - 6) as Real * 1.0e-7 }
+            else { 0.4 + (i - 12) as Real * 0.03 }
+        }).collect();
+        let mut matrix = Array2::from_shape_fn((n, n), |(i, j)| {
+            (0..n).map(|k| q[[i, k]] * diagonal[k] * q[[j, k]]).sum::<Real>()
+        });
+        for i in 0..n {
+            for j in 0..i { matrix[[i, j]] = Real::NAN; }
+        }
+        let (reference, _) = symmetric_eigenpairs_upper_in_value_range(&matrix, -0.45, 0.75).unwrap();
+        for k in [1, 4, 10, 20] {
+            let (values, vectors) = symmetric_partial_eigenpairs_upper_in_value_range(&matrix, k, -0.45, 0.75).unwrap();
+            assert_eq!(values.len(), k.min(reference.len()));
+            assert_eq!(vectors.dim(), (n, values.len()));
+            for j in 0..values.len() {
+                assert!((values[j] - reference[j]).abs() < 1.0e-12);
+                let mut residual = 0.0;
+                for i in 0..n {
+                    let product: Real = (0..n).map(|p| matrix[[i.min(p), i.max(p)]] * vectors[[p, j]]).sum();
+                    residual += (product - values[j] * vectors[[i, j]]).powi(2);
+                }
+                assert!(residual.sqrt() < 1.0e-11);
+                for p in 0..values.len() {
+                    let dot: Real = (0..n).map(|i| vectors[[i, j]] * vectors[[i, p]]).sum();
+                    let expected = if j == p { 1.0 } else { 0.0 };
+                    assert!((dot - expected).abs() < 1.0e-10);
+                }
+            }
+        }
+    }
 
     fn symmetric_test_matrix() -> Array2<Real> {
         // A symmetric matrix with known eigenvalues

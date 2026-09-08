@@ -14,6 +14,26 @@ uses the closed `XtbModel` and `XtbCalculation` enums. Energy, gradient and
 atomwise operations have distinct result types; accepted electronic state stays
 in the session until explicitly moved out.
 
+### Resident-state access (2026-09-07)
+
+`GxtbCalculation::state()` and `XtbCalculation::state()` now return
+`Result<Option<&ElectronicState>>`; their mutable counterparts return
+`Result<Option<&mut ElectronicState>>`. Callers propagate the readback error
+before testing whether a state exists, for example `calculation.state()?`.
+Direct GFN2 and CEH accessors retain their existing infallible signatures.
+This is a source-level API change; maintained CLI, response, test and example
+consumers are migrated together.
+
+Supported resident energy-only calculations retain density and MO coefficients
+on the device. The first explicit state query reads both matrices and fills the
+session's existing host storage. Subsequent queries borrow the cached state
+without a transfer. `take_state`, gradients, atomwise analysis and geometry
+replacement materialize pending matrices before requiring host ownership.
+`reset_state` discards pending state without a readback. Consecutive energy calls
+can restart from the device density directly. A device execution error during a
+pending-state restart clears that state because its device generation may have
+been overwritten; no stale host matrix is exposed.
+
 ## Expert public API
 
 ```text
@@ -30,10 +50,20 @@ They exclude driver-private allocations and physical bus traffic. The internal
 `diagnostics` module remains private.
 
 The `stda` crate exports `ResponseInput`, `StdaBasis`, `StdaOrbitals` and
-`StdaSpinState` as its explicit response-data boundary. `prepare_xtb_ground_state`
-owns standalone xTB4sTDA data; `prepare_gxtb_response` borrows converged electronic
-arrays. Their Rustdoc documents units, matrix ordering, validation and ownership.
-No separately parametrized GFN2 response method is implied by these data types.
+`StdaSpinState` as its explicit response-data boundary. `PreparedResponse` retains
+geometry and active-space work; `ResponseWorkStats` exposes its allocation/build
+boundaries. `prepare_xtb_ground_state` owns standalone xTB4sTDA data;
+`prepare_gxtb_response` borrows caller-verified converged arrays. Session adapters
+check convergence; `prepare_gfn2_response` also requires an explicit supported
+response-model choice. This provider adds no separately parameterized GFN2 model.
+
+Coordinates are Bohr, orbital energies Hartree, excitation/frequency inputs eV,
+and dipoles/response tensors atomic units. Borrowed coefficients have AO rows and
+MO columns. Results own their arrays. Explicit input or geometry replacement
+invalidates the corresponding caches transactionally. Geometry products survive
+frequency changes, scratch capacity survives compatible shape changes, and at
+most eight completed dynamic tensors are retained. Existing method and shape
+errors remain errors; unconverged session states are rejected.
 
 ## Audit API
 
@@ -77,7 +107,8 @@ re-exports and g-xTB namespace aliases have been removed from compiled module
 interfaces. Canonical owners are `xtb::gfn2::shell_coulomb`,
 `electronic::integrals`, `xtb::gfn2`, and `xtb::gxtb` physical submodules.
 
-Physical removal of retired source files is a separate required check. The
-orphan-source test remains strict while the guarded removal is pending. Further
-nominal aliases and internal shared runtime owners are still migration work;
-this classification does not declare the full migration complete.
+Retired source files have been physically removed; the unchanged strict audit
+reports zero orphan Rust sources. GFN2-specific model objects belong to its
+concrete prepared system. The shared SCF geometry owns one lifetime pin for H0 and
+integrals and supplies a borrowed problem to numerical kernels. Explicit internal
+method dispatch remains separate from this public API classification.

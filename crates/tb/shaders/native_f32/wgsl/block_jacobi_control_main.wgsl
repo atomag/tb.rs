@@ -1,0 +1,38 @@
+// Canonical source: crates/tb/shaders/native_f32/wgsl/block_jacobi_control_main.wgsl
+// Preserve the full-matrix off-diagonal stopping test; exhausted sweeps are errors.
+struct Params {
+    n: u32, blocks: u32, pairs: u32, round: u32,
+    tolerance: f32, local_sweeps: u32, max_sweeps: u32, reserved: u32,
+};
+struct State { flags: vec4<u32>, norms: vec4<f32> };
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> partials: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> state: State;
+var<workgroup> values: array<vec4<f32>, 128>;
+@compute @workgroup_size(128, 1, 1)
+fn block_jacobi_control_main(@builtin(local_invocation_id) local: vec3<u32>) {
+    if state.flags.y == 0u { return; }
+    let lane = local.x;
+    var value = vec4<f32>(0.0);
+    for (var i = lane; i < arrayLength(&partials); i += 128u) { value = max(value, partials[i]); }
+    values[lane] = value;
+    workgroupBarrier();
+    for (var stride = 64u; stride > 0u; stride /= 2u) {
+        if lane < stride { values[lane] = max(values[lane], values[lane + stride]); }
+        workgroupBarrier();
+    }
+    if lane == 0u {
+        state.flags.z += 1u;
+        state.norms = values[0];
+        if values[0].z != 0.0 {
+            state.flags.x = 1u;
+            state.flags.y = 0u;
+        } else if values[0].x <= params.tolerance * (1.0 + values[0].y) {
+            state.flags.w = 1u;
+            state.flags.y = 0u;
+        } else if state.flags.z >= params.max_sweeps {
+            state.flags.x = 2u;
+            state.flags.y = 0u;
+        }
+    }
+}

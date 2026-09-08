@@ -142,18 +142,18 @@ impl XtbCalculation {
         }
     }
 
-    /// Borrow the accepted state.
-    pub fn state(&self) -> Option<&ElectronicState> {
+    /// Borrow the accepted state, returning any device materialization error.
+    pub fn state(&self) -> Result<Option<&ElectronicState>> {
         match self {
-            Self::Gfn2(calculation) => calculation.state(),
+            Self::Gfn2(calculation) => Ok(calculation.state()),
             Self::Gxtb(calculation) => calculation.state(),
         }
     }
 
-    /// Mutably borrow the accepted state.
-    pub fn state_mut(&mut self) -> Option<&mut ElectronicState> {
+    /// Mutably borrow the accepted state, materializing device matrices first.
+    pub fn state_mut(&mut self) -> Result<Option<&mut ElectronicState>> {
         match self {
-            Self::Gfn2(calculation) => calculation.state_mut(),
+            Self::Gfn2(calculation) => Ok(calculation.state_mut()),
             Self::Gxtb(calculation) => calculation.state_mut(),
         }
     }

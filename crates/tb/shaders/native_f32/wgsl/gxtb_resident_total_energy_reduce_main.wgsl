@@ -40,15 +40,23 @@ fn make_ds(hi: f32, lo: f32) -> CompensatedF32 {
     return result;
 }
 
+// The zero uniform preserves TwoSum rounding boundaries under Metal fast-math.
+// Same transform as gxtb_kfock_energy_pair_main; Ogita/Rump/Oishi 10.1137/030601818.
+fn rounded(value: f32) -> f32 {
+    return bitcast<f32>(bitcast<u32>(value) ^ params.reserved0);
+}
+
+fn two_sum(a: f32, b: f32) -> CompensatedF32 {
+    let sum = rounded(a + b);
+    let part = rounded(sum - a);
+    let a_error = rounded(a - rounded(sum - part));
+    let b_error = rounded(b - part);
+    return make_ds(sum, rounded(a_error + b_error));
+}
+
 fn add_ds(lhs: CompensatedF32, rhs: CompensatedF32) -> CompensatedF32 {
-    let sum = lhs.hi + rhs.hi;
-    let virtual_rhs = sum - lhs.hi;
-    let error = (lhs.hi - (sum - virtual_rhs))
-        + (rhs.hi - virtual_rhs)
-        + lhs.lo
-        + rhs.lo;
-    let hi = sum + error;
-    return make_ds(hi, error - (hi - sum));
+    let sum = two_sum(lhs.hi, rhs.hi);
+    return two_sum(sum.hi, rounded(rounded(sum.lo + lhs.lo) + rhs.lo));
 }
 
 fn add_scalar(value: CompensatedF32, scalar: f32) -> CompensatedF32 {
@@ -56,7 +64,7 @@ fn add_scalar(value: CompensatedF32, scalar: f32) -> CompensatedF32 {
 }
 
 fn add_product(value: CompensatedF32, lhs: f32, rhs: f32) -> CompensatedF32 {
-    let product = lhs * rhs;
+    let product = rounded(lhs * rhs);
     let product_error = fma(lhs, rhs, -product);
     return add_ds(value, make_ds(product, product_error));
 }
@@ -84,7 +92,9 @@ fn gxtb_resident_total_energy_reduce_main(
             local_sum,
             make_ds(potential_energy[0].x, potential_energy[0].y),
         );
-        local_sum = add_scalar(local_sum, exchange_energy[0]);
+        var exchange_low = 0.0;
+        if arrayLength(&exchange_energy) > 1u { exchange_low = exchange_energy[1]; }
+        local_sum = add_ds(local_sum, make_ds(exchange_energy[0], exchange_low));
         var extra = 0u;
         loop {
             if (extra >= params.extra_count) {

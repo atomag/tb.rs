@@ -212,6 +212,8 @@ pub(crate) struct SinglepointExecutionRuntime {
     // Enabled only by concrete sessions whose private system can change solely
     // through replace_geometry. Low-level mutable fixtures retain eager preparation.
     retain_geometry: bool,
+    pub(crate) defer_resident_state: bool,
+    pub(crate) resident_restart: bool,
     preparation: Option<PreparationKey>,
     preparations: u64,
     scf: PreparedSinglepointScfState,
@@ -223,7 +225,7 @@ pub(crate) struct SinglepointExecutionRuntime {
     interaction_cache: ContainerCache,
     final_derivative_scratch: FinalDerivativeScratch,
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-    webgpu: Option<crate::scf::f32_native::WebGpuContext>,
+    pub(crate) webgpu: Option<crate::scf::f32_native::WebGpuContext>,
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
     gxtb_webgpu_prepared: Option<GxtbWebGpuPreparedCache>,
 }
@@ -235,6 +237,15 @@ impl SinglepointExecutionRuntime {
             retain_geometry: true,
             ..Self::default()
         }
+    }
+
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    pub(crate) fn gxtb_preparation_context(&self) -> Option<&crate::scf::f32_native::WebGpuContext> {
+        self.scf.gxtb_webgpu_context().or(self.webgpu.as_ref())
+    }
+
+    pub(crate) fn resident_state_pending(&self) -> bool {
+        self.scf.gxtb_runtime().is_some_and(|runtime| runtime.resident_state_pending)
     }
 
     pub(crate) fn gpu_telemetry(&self) -> Option<crate::diagnostics::WebGpuTelemetrySnapshot> {
@@ -291,6 +302,8 @@ impl Default for SinglepointExecutionRuntime {
     fn default() -> Self {
         Self {
             retain_geometry: false,
+            defer_resident_state: false,
+            resident_restart: false,
             preparation: None,
             preparations: 0,
             scf: PreparedSinglepointScfState::default(),

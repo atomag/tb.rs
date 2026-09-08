@@ -46,7 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if !energy.convergence.converged {
                 return Err("periodic ground state failed to converge".into());
             }
-            let state = session.state().ok_or("missing ground state")?;
+            let state = session.state()?.ok_or("missing ground state")?;
             let input = stda::prepare_gxtb_response(session.structure(), session.basis(), state)?;
             let spectrum = input.spectrum(
                 session.structure(),

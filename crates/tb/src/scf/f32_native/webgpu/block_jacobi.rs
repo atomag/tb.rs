@@ -1,0 +1,406 @@
+use super::*;
+use bytemuck::{Pod, Zeroable};
+
+pub(super) const MAX_BLOCK_JACOBI_N: usize = 1024;
+
+/// Decomposition budget; the device residual test determines the actual count.
+/// Repeated-fragment and displaced-geometry spectra need headroom beyond isolated gates.
+pub(crate) const fn resident_block_jacobi_sweep_budget(n: usize) -> usize {
+    match n {
+        0..=32 => 2,
+        33..=96 => 6,
+        97..=528 => 16,
+        _ => 20,
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct BlockJacobiParams {
+    n: u32,
+    blocks: u32,
+    pairs: u32,
+    round: u32,
+    tolerance: f32,
+    local_sweeps: u32,
+    max_sweeps: u32,
+    reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct BlockJacobiState {
+    pub(super) flags: [u32; 4],
+    pub(super) norms: [f32; 4],
+}
+
+struct JacobiPass {
+    pipeline: wgpu::ComputePipeline,
+    bind_group: wgpu::BindGroup,
+    groups: [u32; 3],
+}
+
+impl JacobiPass {
+    fn new(
+        context: &WebGpuContext,
+        entry: &str,
+        bindings: &[(u32, &wgpu::Buffer)],
+        groups: [u32; 3],
+    ) -> Result<Self> {
+        let kernel = find_kernel(entry)?;
+        let pipeline = context.pipeline(kernel);
+        let entries = bindings
+            .iter()
+            .map(|&(binding, buffer)| wgpu::BindGroupEntry {
+                binding,
+                resource: buffer.as_entire_binding(),
+            })
+            .collect::<Vec<_>>();
+        let bind_group = context.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(kernel.entry_point),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        Ok(Self { pipeline, bind_group, groups })
+    }
+
+    fn encode(
+        &self,
+        context: &WebGpuContext,
+        pass: &mut wgpu::ComputePass<'_>,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        cursor.dispatch(pass, self.groups);
+        context.telemetry.record_dispatch();
+    }
+}
+
+/// Two-sided block Jacobi: U^T A U and V U, with disjoint 32-column pivots.
+/// The cyclic scalar rotation is the one used by jacobi_eigensolve_main.wgsl;
+/// dispatch boundaries provide ordering between full-matrix transformations.
+pub(super) struct BlockJacobiGraph {
+    initial: JacobiPass,
+    rounds: Vec<[JacobiPass; 2]>,
+    reduction: [JacobiPass; 2],
+    finish: JacobiPass,
+    pub(super) state: wgpu::Buffer,
+    max_sweeps: usize,
+}
+
+impl BlockJacobiGraph {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        context: &WebGpuContext,
+        matrix: &wgpu::Buffer,
+        vectors: &wgpu::Buffer,
+        sorted_vectors: &wgpu::Buffer,
+        eigenvalues: &wgpu::Buffer,
+        n: usize,
+        max_sweeps: usize,
+        tolerance: f32,
+    ) -> Result<Self> {
+        if n == 0 || n > MAX_BLOCK_JACOBI_N || max_sweeps == 0
+            || !tolerance.is_finite() || tolerance <= 0.0
+        {
+            return Err(Error::InvalidInput("invalid block-Jacobi size, sweep budget or tolerance".into()));
+        }
+        let square_bytes = (n * n * size_of::<f32>()) as u64;
+        if [matrix, vectors, sorted_vectors].iter().any(|b| b.size() < square_bytes)
+            || eigenvalues.size() < (n * size_of::<f32>()) as u64
+        {
+            return Err(Error::InvalidInput("block-Jacobi device buffer extent mismatch".into()));
+        }
+        let blocks = n.div_ceil(16);
+        let participants = blocks.max(2).next_multiple_of(2);
+        let pairs_per_round = participants / 2;
+        let mut ring: Vec<u32> = (0..participants as u32).collect();
+        let mut pairs = Vec::with_capacity((participants - 1) * pairs_per_round);
+        for _ in 0..participants - 1 {
+            for i in 0..pairs_per_round {
+                pairs.push([ring[i], ring[participants - 1 - i]]);
+            }
+            ring[1..].rotate_right(1);
+        }
+        let pairs = context.create_storage("block-Jacobi pivot schedule", &pairs)?;
+        let rotations = context.create_output::<f32>("block-Jacobi local rotations", pairs_per_round * 1024)?;
+        let state = context.create_output::<BlockJacobiState>("block-Jacobi status", 1)?;
+        let partials = context.create_output::<[f32; 4]>("block-Jacobi norm partials", (n * n).div_ceil(128))?;
+        let params = BlockJacobiParams {
+            n: n as u32,
+            blocks: blocks as u32,
+            pairs: pairs_per_round as u32,
+            round: 0,
+            tolerance,
+            // Inexact local solves avoid oversolving every block pair; the full
+            // matrix residual still controls acceptance of each global sweep.
+            local_sweeps: if n <= 32 { 8 } else if n <= 96 { 2 } else { 1 },
+            max_sweeps: to_u32(max_sweeps, "block-Jacobi sweep budget")?,
+            reserved: 0,
+        };
+        let base = context.create_uniform("block-Jacobi parameters", &params);
+        let initial = JacobiPass::new(context, "block_jacobi_init_main",
+            &[(0, &base), (1, matrix), (2, vectors), (3, &state)],
+            [div_ceil((n*n) as u32, 128), 1, 1])?;
+        let mut rounds = Vec::with_capacity(participants - 1);
+        for round in 0..participants - 1 {
+            let params = context.create_uniform("block-Jacobi immutable round", &BlockJacobiParams {
+                round: round as u32,
+                ..params
+            });
+            rounds.push([
+                JacobiPass::new(context, "block_jacobi_rotation_main",
+                    &[(0, &params), (1, matrix), (2, &pairs), (3, &rotations), (4, &state)],
+                    [pairs_per_round as u32, 1, 1])?,
+                JacobiPass::new(context, "block_jacobi_right_main",
+                    &[(0, &params), (1, matrix), (2, vectors), (3, &pairs), (4, &rotations), (5, &state)],
+                    [pairs_per_round as u32, pairs_per_round as u32, 1])?,
+            ]);
+        }
+        let reduction = [
+            JacobiPass::new(context, "block_jacobi_norm_main",
+                &[(0, &base), (1, matrix), (2, &partials), (3, &state)],
+                [div_ceil((n*n) as u32, 128), 1, 1])?,
+            JacobiPass::new(context, "block_jacobi_control_main",
+                &[(0, &base), (1, &partials), (2, &state)], [1, 1, 1])?,
+        ];
+        let finish = JacobiPass::new(context, "block_jacobi_sort_main",
+            &[(0, &base), (1, matrix), (2, vectors), (3, sorted_vectors), (4, eigenvalues), (5, &state)],
+            [n as u32, 1, 1])?;
+        Ok(Self { initial, rounds, reduction, finish, state, max_sweeps })
+    }
+
+    pub(super) fn append_dispatches(&self, target: &mut Vec<ResidentDispatchIndirectArgs>) {
+        target.push(self.initial.groups.into());
+        for _ in 0..self.max_sweeps {
+            for round in &self.rounds {
+                for stage in round { target.push(stage.groups.into()); }
+            }
+            for stage in &self.reduction { target.push(stage.groups.into()); }
+        }
+        target.push(self.finish.groups.into());
+    }
+
+    pub(super) fn encode_with_cursor(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("block-Jacobi symmetric eigensolve"),
+            ..Default::default()
+        });
+        self.encode_in_pass_with_cursor(context, &mut pass, cursor);
+    }
+
+    pub(super) fn encode_in_pass_with_cursor(
+        &self,
+        context: &WebGpuContext,
+        pass: &mut wgpu::ComputePass<'_>,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) {
+        self.initial.encode(context, pass, cursor);
+        for _ in 0..self.max_sweeps {
+            for round in &self.rounds {
+                for stage in round { stage.encode(context, pass, cursor); }
+            }
+            for stage in &self.reduction { stage.encode(context, pass, cursor); }
+        }
+        self.finish.encode(context, pass, cursor);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::{s, ArrayView2};
+
+    #[test]
+    fn production_sweep_budget_covers_repeated_fragment_spectra() {
+        assert_eq!(resident_block_jacobi_sweep_budget(1), 2);
+        assert_eq!(resident_block_jacobi_sweep_budget(32), 2);
+        assert_eq!(resident_block_jacobi_sweep_budget(33), 6);
+        assert_eq!(resident_block_jacobi_sweep_budget(96), 6);
+        assert_eq!(resident_block_jacobi_sweep_budget(97), 16);
+        assert_eq!(resident_block_jacobi_sweep_budget(528), 16);
+        assert_eq!(resident_block_jacobi_sweep_budget(529), 20);
+        assert_eq!(resident_block_jacobi_sweep_budget(1024), 20);
+    }
+
+    #[test]
+    fn block_jacobi_generalized_metric_and_projectors() {
+        let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+        // Keep the default cubic f64 oracle bounded; the 792-AO endpoint is
+        // covered by the source-pinned full-state release acceptance matrix.
+        for n in [7, 33, 66, 264, 330, 396, 528] {
+            let mut v: Vec<f64> = (0..n).map(|i| ((i * 11 + 5) % 37) as f64 - 18.0).collect();
+            let mut w: Vec<f64> = (0..n).map(|i| ((i * 7 + 2) % 29) as f64 - 14.0).collect();
+            for vector in [&mut v, &mut w] {
+                let norm = vector.iter().map(|x| x*x).sum::<f64>().sqrt();
+                for x in vector.iter_mut() { *x /= norm; }
+            }
+            let values: Vec<f64> = (0..n).map(|i| -1.0 + 2.0 * (i / 2) as f64 / n as f64).collect();
+            let moment = values.iter().zip(&w).map(|(d,x)| d*x*x).sum::<f64>();
+            let mut a = vec![0.0_f64; n*n];
+            for i in 0..n { for j in 0..n {
+                a[i*n+j] = (if i == j { values[i] } else { 0.0 })
+                    + w[i]*w[j]*(4.0*moment-2.0*values[i]-2.0*values[j]);
+            }}
+            let av: Vec<f64> = (0..n).map(|i| (0..n).map(|j| a[i*n+j]*v[j]).sum()).collect();
+            let vav = v.iter().zip(&av).map(|(x,y)| x*y).sum::<f64>();
+            let alpha = 0.75;
+            let mut fock = vec![0.0_f32; n*n];
+            let mut overlap = vec![0.0_f64; n*n];
+            let mut x = vec![0.0_f32; n*n];
+            for i in 0..n { for j in 0..n {
+                let identity = if i == j { 1.0 } else { 0.0 };
+                // Y=I+alpha*v*v^T, S=Y^2, F=Y*A*Y, X=Y^-1.
+                overlap[i*n+j] = identity + (2.0*alpha+alpha*alpha)*v[i]*v[j];
+                x[i*n+j] = (identity + (1.0/(1.0+alpha)-1.0)*v[i]*v[j]) as f32;
+                fock[i*n+j] = (a[i*n+j] + alpha*(v[i]*av[j]+av[i]*v[j])
+                    + alpha*alpha*vav*v[i]*v[j]) as f32;
+            }}
+            let occupied = n / 3;
+            let output = context.generalized_scf_spectral_step_resident_f32(
+                &[&fock], &x, [occupied as f32;2], 1, n,
+                resident_block_jacobi_sweep_budget(n), 1.0e-6,
+            ).unwrap();
+            let c = &output.coefficients[0];
+            let e = &output.eigenvalues[0];
+            let p = &output.densities[0];
+            let weighted = &output.weighted_densities[0];
+            for values in [c, e, p, weighted] {
+                assert!(values.iter().all(|value| value.is_finite()), "n={n} nonfinite spectral output");
+            }
+            // Independent f64 matrix contractions cover every column and pair.
+            let coefficients = ArrayView2::from_shape((n, n), c).unwrap().mapv(f64::from);
+            let sc = ArrayView2::from_shape((n, n), &overlap).unwrap().dot(&coefficients);
+            let fc = ArrayView2::from_shape((n, n), &fock).unwrap().mapv(f64::from).dot(&coefficients);
+            let metric = coefficients.t().dot(&sc);
+            let occupied_coefficients = coefficients.slice(s![.., ..occupied]);
+            let expected_p = occupied_coefficients.dot(&occupied_coefficients.t());
+            let mut weighted_coefficients = occupied_coefficients.to_owned();
+            for (orbital, mut column) in weighted_coefficients.columns_mut().into_iter().enumerate() {
+                for value in &mut column { *value *= f64::from(e[orbital]); }
+            }
+            let expected_w = weighted_coefficients.dot(&occupied_coefficients.t());
+            let mut residual = 0.0_f64;
+            let mut orthogonal = 0.0_f64;
+            for col in 0..n {
+                assert!((f64::from(e[col])-values[col]).abs() <= 2.0e-5, "n={n} eigenvalue {col}");
+                for row in 0..n {
+                    residual = residual.max((fc[[row, col]]-f64::from(e[col])*sc[[row, col]]).abs());
+                    orthogonal = orthogonal.max((metric[[row, col]]-if row==col {1.0} else {0.0}).abs());
+                    assert!((f64::from(p[row*n+col])-2.0*expected_p[[row, col]]).abs() <= 2.0e-5);
+                    assert!((f64::from(weighted[row*n+col])-2.0*expected_w[[row, col]]).abs() <= 2.0e-5);
+                }
+            }
+            let electrons = p.iter().zip(&overlap).map(|(&p,&s)| f64::from(p)*s).sum::<f64>();
+            assert!((electrons-2.0*occupied as f64).abs() <= 8.0e-6*(2*occupied).max(1) as f64);
+            eprintln!("BLOCK_GENERALIZED n={n} residual={residual:e} orthogonal={orthogonal:e} electrons={electrons:.9}");
+            assert!(residual <= 2.0e-5, "n={n} residual={residual:e}");
+            assert!(orthogonal <= 2.0e-5, "n={n} orthogonal={orthogonal:e}");
+        }
+    }
+
+    #[test]
+    fn block_jacobi_normalizes_near_unit_columns() {
+        let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+        let n = 129;
+        let mut diagonal = vec![0.0_f32; n * n];
+        let mut vectors = vec![0.0_f32; n * n];
+        for row in 0..n {
+            diagonal[row * n + row] = row as f32;
+            vectors[row * n + row] = 1.0;
+            if row > 0 { vectors[row * n] = 2.0_f32.powi(-15); }
+        }
+        let matrix = context.create_storage("normalization diagonal", &diagonal).unwrap();
+        let input = context.create_storage("normalization vectors", &vectors).unwrap();
+        let sorted = context.create_output::<f32>("normalized vectors", n * n).unwrap();
+        let eigenvalues = context.create_output::<f32>("normalization eigenvalues", n).unwrap();
+        let graph = BlockJacobiGraph::new(&context, &matrix, &input, &sorted, &eigenvalues,
+            n, resident_block_jacobi_sweep_budget(n), 1.0e-6).unwrap();
+        let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            graph.finish.encode(&context, &mut pass, &mut ResidentDispatchCursor::direct());
+        }
+        let actual = context.begin_readback_many(encoder, &[(&sorted, n * n * size_of::<f32>())],
+            "column normalization result").unwrap().wait_decode(|slices| {
+                pod_vec_from_bytes::<f32>(slices[0], n * n, "normalized columns")
+            }).unwrap();
+        // The exact squared norm is 1 + 2^-23. Rounding its square root to f32
+        // before division loses the first-order normalization correction.
+        let expected = (1.0 + 2.0_f64.powi(-23)).sqrt().recip();
+        assert_eq!(actual[0], expected as f32);
+        let norm = (0..n).map(|row| f64::from(actual[row * n]).powi(2)).sum::<f64>();
+        assert!((norm - 1.0).abs() < 2.0e-8, "column norm {norm:.16e}");
+    }
+
+    #[test]
+    fn block_jacobi_preserves_spectrum_residual_and_orthogonality() {
+        let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+        // 792-AO residual/metric coverage belongs to release acceptance, not
+        // the default O(n^3) reference regression.
+        for n in [1, 7, 16, 17, 31, 32, 33, 66, 132, 264, 330, 396, 528] {
+            let mut v: Vec<f64> = (0..n).map(|i| ((i*17+3)%31) as f64 - 15.0).collect();
+            let norm = v.iter().map(|x| x*x).sum::<f64>().sqrt();
+            for x in &mut v { *x /= norm; }
+            let diagonal: Vec<f64> = (0..n).map(|i| -1.0 + 2.0*(i/2) as f64 / n as f64).collect();
+            let moment: f64 = diagonal.iter().zip(&v).map(|(d,x)| d*x*x).sum();
+            let mut source = vec![0.0_f32; n*n];
+            for i in 0..n {
+                for j in 0..n {
+                    source[i*n+j] = ((if i == j { diagonal[i] } else { 0.0 })
+                        + v[i]*v[j]*(4.0*moment-2.0*diagonal[i]-2.0*diagonal[j])) as f32;
+                }
+            }
+            let matrix = context.create_mutable_readback_storage("block-Jacobi test matrix", &source).unwrap();
+            let vectors = context.create_output::<f32>("block-Jacobi test vectors", n*n).unwrap();
+            let sorted = context.create_output::<f32>("block-Jacobi test sorted", n*n).unwrap();
+            let eigenvalues = context.create_output::<f32>("block-Jacobi test values", n).unwrap();
+            let scope = context.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let graph = BlockJacobiGraph::new(&context, &matrix, &vectors, &sorted, &eigenvalues,
+                n, resident_block_jacobi_sweep_budget(n), 1.0e-6).unwrap();
+            let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            let started = std::time::Instant::now();
+            graph.encode_with_cursor(&context, &mut encoder, &mut ResidentDispatchCursor::direct());
+            let ticket = context.begin_readback_many(encoder,
+                &[(&sorted,n*n*4),(&eigenvalues,n*4),(&graph.state,size_of::<BlockJacobiState>()),(&matrix,n*n*4)],
+                "block-Jacobi test outputs").unwrap();
+            assert!(pollster::block_on(scope.pop()).is_none(), "block-Jacobi validation n={n}");
+            let (u, e, state, transformed) = ticket.wait_decode(|s| Ok((
+                pod_vec_from_bytes::<f32>(s[0],n*n,"vectors")?,
+                pod_vec_from_bytes::<f32>(s[1],n,"eigenvalues")?,
+                pod_slice_from_bytes::<BlockJacobiState>(s[2],1,"state")?[0],
+                pod_vec_from_bytes::<f32>(s[3],n*n,"transformed matrix")?,
+            ))).unwrap();
+            for row in 0..n { for col in 0..row {
+                assert_eq!(transformed[row*n+col], transformed[col*n+row],
+                    "n={n}: symmetric Jacobi transform at ({row},{col})");
+            }}
+            assert!(u.iter().chain(&e).all(|value| value.is_finite()), "n={n} nonfinite eigensolve output");
+            assert!(state.norms.iter().all(|value| value.is_finite()), "n={n} nonfinite eigensolve norms");
+            assert_eq!(state.flags[0],0,"n={n} norms={:?}",state.norms);
+            assert_eq!(state.flags[3],1,"n={n}");
+            let eigen_error = e.iter().zip(&diagonal).map(|(&x,&y)| (f64::from(x)-y).abs()).fold(0.0_f64,f64::max);
+            assert!(eigen_error <= 2.0e-5,"n={n} spectral={eigen_error:e}");
+            let vectors = ArrayView2::from_shape((n, n), &u).unwrap().mapv(f64::from);
+            let av = ArrayView2::from_shape((n, n), &source).unwrap().mapv(f64::from).dot(&vectors);
+            let gram = vectors.t().dot(&vectors);
+            let mut residual = 0.0_f64;
+            let mut orthogonal = 0.0_f64;
+            for col in 0..n {
+                for row in 0..n {
+                    residual = residual.max((av[[row, col]]-f64::from(e[col])*vectors[[row, col]]).abs());
+                    orthogonal = orthogonal.max((gram[[row, col]]-if col==row {1.0} else {0.0}).abs());
+                }
+            }
+            eprintln!("BLOCK_JACOBI n={n} sweeps={} wall_ms={:.3} residual={residual:e} orthogonal={orthogonal:e} eigen={eigen_error:e}",state.flags[2],started.elapsed().as_secs_f64()*1.0e3);
+            assert!(residual <= 2.0e-5,"n={n} residual={residual:e}");
+            assert!(orthogonal <= 2.0e-5,"n={n} orthogonal={orthogonal:e}");
+        }
+    }
+}

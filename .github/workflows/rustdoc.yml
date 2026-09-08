@@ -81,7 +81,8 @@ jobs:
 
           public = Path("target/rustdoc-public/doc/tb/index.html").read_text(encoding="utf-8")
           private = Path("target/rustdoc-private/doc/tb/index.html").read_text(encoding="utf-8")
-          assert "calculation/index.html" in public
+          assert "xtb/index.html" in public
+          assert "calculation/index.html" not in public
           assert "electronic/index.html" in public
           assert "scf/index.html" not in public
           assert "scf/index.html" in private

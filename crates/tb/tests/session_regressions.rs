@@ -23,25 +23,25 @@ fn maintained_sessions_own_and_move_complete_electronic_state() {
         assert!(first.convergence.converged);
         let n = session.basis().nao();
         let state = session.take_state().unwrap();
-        assert!(session.state().is_none());
+        assert!(session.state().unwrap().is_none());
         assert_eq!(state.coeff[0].dim(), (n, n));
         assert_eq!(state.density[0].dim(), (n, n));
         let density = state.density[0].as_ptr();
         session.replace_state(state).unwrap();
-        assert_eq!(session.state().unwrap().density[0].as_ptr(), density);
+        assert_eq!(session.state().unwrap().unwrap().density[0].as_ptr(), density);
         let mut moved = session.structure().clone();
         moved.positions[0].x += 0.002;
         session
             .replace_structure(moved, StateReuse::Preserve)
             .unwrap();
-        assert_eq!(session.state().unwrap().density[0].as_ptr(), density);
+        assert_eq!(session.state().unwrap().unwrap().density[0].as_ptr(), density);
         assert!(session.energy(&options).unwrap().convergence.converged);
         let old = session.structure().clone();
         let bad = Structure::new(vec![Element::Helium], vec![[0.0, 0.0, 0.0].into()]).unwrap();
         assert!(session.replace_structure(bad, StateReuse::Reset).is_err());
         assert_eq!(session.structure().positions, old.positions);
         session.reset_state();
-        assert!(session.state().is_none());
+        assert!(session.state().unwrap().is_none());
     }
 }
 

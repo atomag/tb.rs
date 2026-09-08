@@ -121,7 +121,7 @@ pub(super) fn run_scf(
     let mut fallback_wfn = Some(std::mem::take(wfn));
     if fallback_wfn
         .as_ref()
-        .map(|owned| owned.is_initialized())
+        .map(|owned| runtime.resident_restart || owned.is_initialized())
         .unwrap_or(false)
     {
         scf_settings.restart_wfn = fallback_wfn.take();
@@ -172,6 +172,11 @@ pub(super) fn run_scf(
         .spin_polarization
         .as_ref()
         .or(moment_spin_polarization.as_ref());
+    if let Some(prepared) = runtime.scf.gxtb_runtime_mut() {
+        prepared.defer_resident_state = runtime.defer_resident_state;
+        prepared.resident_restart = runtime.resident_restart;
+        prepared.resident_state_pending = false;
+    }
     let scf_result = run_prepared_coulomb_scf(
         mol,
         &xtb_calc.basis,
@@ -180,7 +185,7 @@ pub(super) fn run_scf(
         scf_spin_polarization,
         &mut scf_settings,
         &mut runtime.scf,
-        Some(&xtb_calc.interactions),
+        (!xtb_calc.interactions.is_empty()).then_some(&xtb_calc.interactions),
         scf_dispersion,
         scf_dispersion_cache,
         Some(&mut interaction_cache),
@@ -204,6 +209,8 @@ pub(super) fn run_scf(
                 converged: scf_result.status.is_fully_converged(),
                 iterations: scf_result.iterations,
                 energy: scf_result.energy,
+                classical_energy: scf_result.classical_energy,
+                total_energy: scf_result.total_energy,
                 final_potential: scf_result.final_potential,
                 include_stabilizers: accuracy.include_stabilizers,
                 trah_steps,

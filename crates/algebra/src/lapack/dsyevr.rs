@@ -66,7 +66,7 @@ pub(crate) fn dsyevr_with_range(
     a: &mut Array2<Real>,
 ) -> Result<(usize, Array1<Real>, Array2<Real>)> {
     let mut scratch = DsyevrScratch::new();
-    dsyevr_with_range_and_scratch(jobz, range, uplo, a, &mut scratch)
+    dsyevr_with_range_and_scratch(jobz, range, uplo, a, &mut scratch, usize::MAX)
 }
 
 pub(crate) fn dsyevr_with_range_and_scratch(
@@ -75,6 +75,7 @@ pub(crate) fn dsyevr_with_range_and_scratch(
     uplo: char,
     a: &mut Array2<Real>,
     scratch: &mut DsyevrScratch,
+    value_count_limit: usize,
 ) -> Result<(usize, Array1<Real>, Array2<Real>)> {
     let n = a.nrows();
     if a.ncols() != n {
@@ -96,8 +97,8 @@ pub(crate) fn dsyevr_with_range_and_scratch(
         return Err(xerbla("DSYEVR", info));
     }
 
-    if n == 0 {
-        return Ok((0, Array1::zeros(0), Array2::zeros((0, 0))));
+    if n == 0 || value_count_limit == 0 {
+        return Ok((0, Array1::zeros(0), Array2::zeros((n, 0))));
     }
     if n == 1 {
         let selected = match range {
@@ -170,6 +171,7 @@ pub(crate) fn dsyevr_with_range_and_scratch(
         &mut scratch.e,
         tryrac,
         &mut scratch.dstemr,
+        value_count_limit,
     )?;
     if wantz && stemr.isuppz.len() != 2 * stemr.m {
         return Err(Error::Numerical(

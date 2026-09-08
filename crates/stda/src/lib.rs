@@ -231,7 +231,7 @@ fn validate_gxtb_tda_request(
     request: ExcitationRequest,
 ) -> Result<()> {
     let structure = calculation.structure();
-    let state = calculation.state().ok_or_else(|| {
+    let state = calculation.state()?.ok_or_else(|| {
         Error::InvalidInput(
             "g-xTB TDA requires an accepted electronic state in the calculation session"
                 .to_string(),
@@ -591,15 +591,15 @@ mod tests {
         periodic.lattice = None;
         periodic.num_unpaired = 2;
         let mut open_shell = synthetic_gxtb_calculation(&periodic);
-        open_shell.state_mut().unwrap().nspin = 2;
-        open_shell.state_mut().unwrap().nuhf = 2.0;
+        open_shell.state_mut().unwrap().unwrap().nspin = 2;
+        open_shell.state_mut().unwrap().unwrap().nuhf = 2.0;
         assert!(matches!(
             validate_gxtb_tda_request(&open_shell, convergence(), gxtb_tda_request()),
             Err(Error::UnsupportedProperty(_))
         ));
 
         let mut fractional = synthetic_gxtb_calculation(&structure);
-        fractional.state_mut().unwrap().focc[0][0] = 0.75;
+        fractional.state_mut().unwrap().unwrap().focc[0][0] = 0.75;
         assert!(matches!(
             validate_gxtb_tda_request(&fractional, convergence(), gxtb_tda_request()),
             Err(Error::UnsupportedProperty(_))
@@ -879,7 +879,7 @@ mod tests {
         let mut calculation = Gxtb::default().prepare(structure).unwrap();
         let energy = calculation.energy(&ScfOptions::default()).unwrap();
         assert!(energy.convergence.converged);
-        let electronic_state = calculation.state().expect("accepted g-xTB state");
+        let electronic_state = calculation.state().unwrap().expect("accepted g-xTB state");
         let accepted = calculation
             .fixed_density_full_ledger(electronic_state, &ScfOptions::default())
             .unwrap();

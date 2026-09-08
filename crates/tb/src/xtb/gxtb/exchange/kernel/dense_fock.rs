@@ -1097,7 +1097,118 @@ impl GxtbKfockDenseFock {
     ) -> Result<()> {
         self.refresh_live_shell_charge_source_from_input(input, true)?;
         self.validate_input(input, None)?;
-        if input.structure.periodic != PeriodicBoundary::None {
+        self.pack_direct_webgpu_coefficients_f32(input.structure, input.basis, output)
+    }
+
+    #[cfg(feature = "webgpu")]
+    pub(crate) fn prepare_resident_webgpu_metadata_f32(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+    ) -> Result<GxtbKfockDirectPreparedF32> {
+        if structure.periodic != PeriodicBoundary::None
+            || self.onecenter_shell_tensor_source
+                != GxtbKfockOnecenterShellTensorSource::Eq155ChargeScaledLiveShellCharges
+        {
+            return Err(Error::InvalidInput("resident KFOCK requires the finite released live shell-charge owner".into()));
+        }
+        let n = basis.nao;
+        let nsh = basis.nsh;
+        let nat = structure.natoms;
+        if n == 0 || nsh == 0 || n > u32::MAX as usize || nsh > u32::MAX as usize || nat > u32::MAX as usize {
+            return Err(Error::InvalidInput("resident KFOCK dimensions exceed the device index range".into()));
+        }
+        let parameter_table = self.parameter_table.as_ref().ok_or_else(|| {
+            Error::InvalidInput("resident KFOCK requires the shell parameter table".into())
+        })?;
+        let scales = self.cluster1_scale_fields.as_ref().ok_or_else(|| {
+            Error::InvalidInput("resident KFOCK requires the cluster-1 scale fields".into())
+        })?;
+        let lambda0 = gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;
+        let kq = gxtb_fock_charge_exchange_scaling_by_atom_shell(basis)?;
+        let max_local = lambda0.dim().0;
+        if parameter_table.density.dim() != (nsh, nsh)
+            || scales.atom_bond_order_damping_matrix.dim() != (nat, nat)
+            || kq.dim() != (max_local, nat)
+        {
+            return Err(Error::InvalidInput("resident KFOCK metadata shapes are inconsistent".into()));
+        }
+        let shell_square = nsh.checked_mul(nsh).ok_or_else(|| Error::InvalidInput("resident KFOCK shell-square overflows usize".into()))?;
+        let derivative_len = max_local.checked_mul(max_local).and_then(|v| v.checked_mul(nsh))
+            .ok_or_else(|| Error::InvalidInput("resident KFOCK derivative extent overflows usize".into()))?;
+        let rotational_len = max_local.checked_mul(nsh)
+            .ok_or_else(|| Error::InvalidInput("resident KFOCK rotational extent overflows usize".into()))?;
+        let mut output = GxtbKfockDirectPreparedF32 {
+            resident_pair_static: vec![[0.0; 4]; shell_square],
+            resident_ao_shell: vec![0; n],
+            resident_ao_coefficients: vec![[0.0; 2]; n],
+            shell_owner_local: Vec::with_capacity(nsh),
+            shell_ao_range: Vec::with_capacity(nsh),
+            charge_derivative: vec![0.0; derivative_len],
+            rotational_derivative: vec![0.0; rotational_len],
+            atom_count: nat,
+            max_local_shells: max_local,
+            n,
+            ..Default::default()
+        };
+        for target in 0..nsh {
+            let atom = basis.sh2at[target];
+            let local_target = target - basis.ish_at[atom];
+            let angular = gxtb_get_gons_shell_angular_momentum(basis, target)?;
+            let start = basis.iao_sh[target];
+            let count = basis.nao_sh[target];
+            let end = start.checked_add(count).ok_or_else(|| Error::InvalidInput("resident KFOCK AO range overflows usize".into()))?;
+            if end > n || count == 0 {
+                return Err(Error::InvalidInput("resident KFOCK AO range is inconsistent".into()));
+            }
+            output.shell_owner_local.push([atom as u32, local_target as u32]);
+            output.shell_ao_range.push([start as u32, count as u32]);
+            let target_scale = kq[[local_target, atom]];
+            let normalization = if angular == 0 { 0.0 } else { 1.0 / (4 * angular + 2) as f32 };
+            output.resident_ao_shell[start..end].fill(target as u32);
+            output.resident_ao_coefficients[start..end].fill([target_scale as f32, normalization]);
+            for source in 0..nsh {
+                let source_atom = basis.sh2at[source];
+                let local_source = source - basis.ish_at[source_atom];
+                let base = parameter_table.density[[target, source]];
+                let base_sp = base - 4.0 * scales.atom_bond_order_damping_matrix[[atom, source_atom]];
+                let prefactor = if atom == source_atom {
+                    GXTB_MFX_FOCK_EXCHANGE_FRACTION * lambda0[[local_target, local_source, atom]]
+                } else { 0.0 };
+                output.resident_pair_static[target * nsh + source] = [base as f32, base_sp as f32, prefactor as f32, 0.0];
+                if atom == source_atom {
+                    // Released get_gons cache+0x218: preserve both f64 increments
+                    // before narrowing the coincident target/source derivative.
+                    let derivative = -0.5 * prefactor;
+                    let lhs = derivative * target_scale;
+                    let rhs = derivative * kq[[local_source, atom]];
+                    let offset = (local_target * max_local + local_source) * nsh;
+                    if target == source {
+                        output.charge_derivative[offset + target] = (lhs + rhs) as f32;
+                    } else {
+                        output.charge_derivative[offset + target] = lhs as f32;
+                        output.charge_derivative[offset + source] = rhs as f32;
+                    }
+                }
+            }
+            // Released get_gons cache+0x2f0, including its zero s-shell branch.
+            if angular != 0 {
+                output.rotational_derivative[local_target * nsh + target] =
+                    (-GXTB_MFX_FOCK_EXCHANGE_FRACTION * target_scale
+                        * lambda0[[local_target, local_target, atom]] / (4 * angular + 2) as f64) as f32;
+            }
+        }
+        Ok(output)
+    }
+
+    #[cfg(feature = "webgpu")]
+    fn pack_direct_webgpu_coefficients_f32(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        output: &mut GxtbKfockDirectPreparedF32,
+    ) -> Result<()> {
+        if structure.periodic != PeriodicBoundary::None {
             return Err(Error::InvalidInput(
                 "direct WebGPU KFOCK coefficients currently support finite structures only"
                     .to_string(),
@@ -1119,26 +1230,46 @@ impl GxtbKfockDenseFock {
                 )
             })?;
         let lambda0 =
-            gxtb_fock_onecenter_exchange_tensor_from_tables(input.structure, input.basis)?;
-        let charge_exchange_scale = gxtb_fock_charge_exchange_scaling_by_atom_shell(input.basis)?;
-        let n = input.basis.nao;
+            gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;
+        let charge_exchange_scale = gxtb_fock_charge_exchange_scaling_by_atom_shell(basis)?;
+        let n = basis.nao;
         let square = n.checked_mul(n).ok_or_else(|| {
             Error::InvalidInput("direct WebGPU KFOCK AO-square overflows usize".to_string())
         })?;
         let max_local_shells = fields.cache_218_charge_derivative.dim().0;
-        let shell_count = input.basis.nsh;
+        let shell_count = basis.nsh;
         output.invariant_scale.resize(square, 0.0);
         output.cluster1_scales.resize(square, [0.0; 2]);
         output.onsite_lambda.resize(square, 0.0);
         output.onsite_lambda.fill(0.0);
-        output.resident_pair_static.resize(square, [0.0; 4]);
+        let shell_square = shell_count.checked_mul(shell_count).ok_or_else(|| {
+            Error::InvalidInput("resident KFOCK shell-square overflows usize".into())
+        })?;
+        output.resident_pair_static.resize(shell_square, [0.0; 4]);
+        for row_shell in 0..shell_count {
+            let row_atom = basis.sh2at[row_shell];
+            let local_row = row_shell - basis.ish_at[row_atom];
+            let row = &mut output.resident_pair_static[row_shell * shell_count..(row_shell + 1) * shell_count];
+            for (col_shell, fixed) in row.iter_mut().enumerate() {
+                let col_atom = basis.sh2at[col_shell];
+                let local_col = col_shell - basis.ish_at[col_atom];
+                let base = parameter_table.density[[row_shell, col_shell]];
+                let base_sp = base - 4.0 * cluster1_scales.atom_bond_order_damping_matrix[[row_atom, col_atom]];
+                let lambda_prefactor = if row_atom == col_atom {
+                    GXTB_MFX_FOCK_EXCHANGE_FRACTION * lambda0[[local_row, local_col, row_atom]]
+                } else {
+                    0.0
+                };
+                *fixed = [base as f32, base_sp as f32, lambda_prefactor as f32, 0.0];
+            }
+        }
         output.resident_ao_shell.resize(n, 0);
         output.resident_ao_coefficients.resize(n, [0.0; 2]);
         for mu in 0..n {
-            let row_shell = input.basis.ao2sh[mu];
-            let row_atom = input.basis.sh2at[row_shell];
-            let local_row = row_shell - input.basis.ish_at[row_atom];
-            let angular = gxtb_get_gons_shell_angular_momentum(input.basis, row_shell)?;
+            let row_shell = basis.ao2sh[mu];
+            let row_atom = basis.sh2at[row_shell];
+            let local_row = row_shell - basis.ish_at[row_atom];
+            let angular = gxtb_get_gons_shell_angular_momentum(basis, row_shell)?;
             output.resident_ao_shell[mu] = u32::try_from(row_shell).map_err(|_| {
                 Error::InvalidInput("resident KFOCK AO shell index exceeds u32".to_string())
             })?;
@@ -1152,19 +1283,12 @@ impl GxtbKfockDenseFock {
             ];
             for nu in 0..n {
                 let index = mu * n + nu;
-                let col_shell = input.basis.ao2sh[nu];
-                let col_atom = input.basis.sh2at[col_shell];
-                let local_col = col_shell - input.basis.ish_at[col_atom];
+                let col_shell = basis.ao2sh[nu];
+                let col_atom = basis.sh2at[col_shell];
+                let local_col = col_shell - basis.ish_at[col_atom];
                 let base = parameter_table.density[[row_shell, col_shell]];
                 let base_sp = base
                     - 4.0 * cluster1_scales.atom_bond_order_damping_matrix[[row_atom, col_atom]];
-                let lambda_prefactor = if row_atom == col_atom {
-                    GXTB_MFX_FOCK_EXCHANGE_FRACTION * lambda0[[local_row, local_col, row_atom]]
-                } else {
-                    0.0
-                };
-                output.resident_pair_static[index] =
-                    [base as f32, base_sp as f32, lambda_prefactor as f32, 0.0];
                 let mut invariant = base;
                 let mut sp_scale = base_sp;
                 let mut ps_scale = 0.0;
@@ -1187,8 +1311,8 @@ impl GxtbKfockDenseFock {
         output.shell_owner_local.resize(shell_count, [0; 2]);
         output.shell_ao_range.resize(shell_count, [0; 2]);
         for shell in 0..shell_count {
-            let atom = input.basis.sh2at[shell];
-            let local = shell - input.basis.ish_at[atom];
+            let atom = basis.sh2at[shell];
+            let local = shell - basis.ish_at[atom];
             output.shell_owner_local[shell] = [
                 u32::try_from(atom).map_err(|_| {
                     Error::InvalidInput("direct KFOCK atom index exceeds u32".to_string())
@@ -1198,10 +1322,10 @@ impl GxtbKfockDenseFock {
                 })?,
             ];
             output.shell_ao_range[shell] = [
-                u32::try_from(input.basis.iao_sh[shell]).map_err(|_| {
+                u32::try_from(basis.iao_sh[shell]).map_err(|_| {
                     Error::InvalidInput("direct KFOCK AO start exceeds u32".to_string())
                 })?,
-                u32::try_from(input.basis.nao_sh[shell]).map_err(|_| {
+                u32::try_from(basis.nao_sh[shell]).map_err(|_| {
                     Error::InvalidInput("direct KFOCK AO count exceeds u32".to_string())
                 })?,
             ];
@@ -1238,7 +1362,7 @@ impl GxtbKfockDenseFock {
                 index += 1;
             }
         }
-        output.atom_count = input.structure.natoms;
+        output.atom_count = structure.natoms;
         output.max_local_shells = max_local_shells;
         output.n = n;
         Ok(())
@@ -2196,4 +2320,48 @@ pub(crate) fn gxtb_kfock_default_ao_cache_scatter_indices(nao: usize) -> Result<
         indices.push(index);
     }
     Ok(indices)
+}
+
+#[cfg(all(test, feature = "webgpu"))]
+mod resident_metadata_tests {
+    use super::*;
+    use crate::xtb::gxtb::Model;
+    use mctc::io::{read_structure, CoordinateUnit};
+    use std::path::Path;
+
+    #[test]
+    fn resident_kfock_metadata_matches_released_cache_without_host_charge_state() {
+        for fixture in ["tests/fixtures/gxtb/water/water.xyz", "tests/fixtures/gxtb/h2s_bent/h2s_bent.xyz"] {
+            let structure = read_structure(&Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture), None, CoordinateUnit::Angstrom).unwrap();
+            let model = Model::from_gxtb_tables(&structure).unwrap();
+            let prepared = model.prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0).unwrap();
+            let basis = &prepared.acp_basis;
+            let mut owner = GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(&structure, basis).unwrap();
+            let actual = owner.prepare_resident_webgpu_metadata_f32(&structure, basis).unwrap();
+            assert!(owner.live_cache_fields.is_none());
+            assert!(owner.live_shell_charges.is_none());
+            assert!(actual.invariant_scale.is_empty());
+            assert!(actual.cluster1_scales.is_empty());
+            assert!(actual.onsite_lambda.is_empty());
+            assert_eq!(actual.resident_pair_static.len(), basis.nsh * basis.nsh);
+            assert!(actual.charge_derivative.iter().any(|v| v.abs() > 1.0e-6));
+            assert!(actual.rotational_derivative.iter().any(|v| v.abs() > 1.0e-6));
+            let mut first_lambda = Vec::new();
+            for sign in [-1.0, 1.0] {
+                let charges = Array1::from_shape_fn(basis.nsh, |i| sign * (0.1 + 0.03 * i as f64));
+                owner.install_live_shell_charge_source(&structure, basis, charges.view()).unwrap();
+                let mut expected = GxtbKfockDirectPreparedF32::default();
+                owner.pack_direct_webgpu_coefficients_f32(&structure, basis, &mut expected).unwrap();
+                assert_eq!(actual.resident_pair_static, expected.resident_pair_static);
+                assert_eq!(actual.resident_ao_shell, expected.resident_ao_shell);
+                assert_eq!(actual.resident_ao_coefficients, expected.resident_ao_coefficients);
+                assert_eq!(actual.shell_owner_local, expected.shell_owner_local);
+                assert_eq!(actual.shell_ao_range, expected.shell_ao_range);
+                assert_eq!(actual.charge_derivative, expected.charge_derivative);
+                assert_eq!(actual.rotational_derivative, expected.rotational_derivative);
+                if sign < 0.0 { first_lambda = expected.onsite_lambda; }
+                else { assert_ne!(first_lambda, expected.onsite_lambda); }
+            }
+        }
+    }
 }

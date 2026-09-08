@@ -48,9 +48,9 @@ fn two_sum(a: f32, b: f32) -> vec2<f32> {
 
 @compute @workgroup_size(256, 1, 1)
 fn gxtb_resident_d4_main(@builtin(local_invocation_id) local: vec3<u32>) {
-    let atom = local.x;
-    var energy = 0.0;
-    if atom < params.atom_count {
+    let lane = local.x;
+    var lane_energy = vec2<f32>(0.0);
+    for (var atom = lane; atom < params.atom_count; atom += 256u) {
         let scale = charge_scale(atom);
         var matvec = 0.0;
         var correction = 0.0;
@@ -62,31 +62,33 @@ fn gxtb_resident_d4_main(@builtin(local_invocation_id) local: vec3<u32>) {
             matvec = updated;
         }
         matvec = matvec - correction;
-        energy = 0.5 * scale * matvec;
+        let energy = 0.5 * scale * matvec;
         let output = vec2<f32>(energy, charge_scale_derivative(atom) * matvec);
         if params.accumulate_output != 0u {
             atom_output[atom] = atom_output[atom] + output;
         } else {
             atom_output[atom] = output;
         }
+        let sum = two_sum(lane_energy.x, energy);
+        lane_energy = two_sum(sum.x, sum.y + lane_energy.y);
     }
-    partial_hi[atom] = energy;
-    partial_lo[atom] = 0.0;
+    partial_hi[lane] = lane_energy.x;
+    partial_lo[lane] = lane_energy.y;
     workgroupBarrier();
     var stride = 128u;
     loop {
         if stride == 0u { break; }
-        if atom < stride {
+        if lane < stride {
             let pair = two_sum(
-                partial_hi[atom] + partial_lo[atom],
-                partial_hi[atom + stride] + partial_lo[atom + stride]);
-            partial_hi[atom] = pair.x;
-            partial_lo[atom] = pair.y;
+                partial_hi[lane] + partial_lo[lane],
+                partial_hi[lane + stride] + partial_lo[lane + stride]);
+            partial_hi[lane] = pair.x;
+            partial_lo[lane] = pair.y;
         }
         workgroupBarrier();
         stride = stride / 2u;
     }
-    if atom == 0u {
+    if lane == 0u {
         extra_energy[params.energy_slot] = vec2<f32>(partial_hi[0], partial_lo[0]);
     }
 }

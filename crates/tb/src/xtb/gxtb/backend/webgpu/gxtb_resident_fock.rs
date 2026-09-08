@@ -1,4 +1,4 @@
-use super::super::{GxtbMullikenInputF32, GxtbResidentDensityFockOutputF32, GxtbScfFockOutputF32};
+use super::super::{GxtbMullikenInputF32, GxtbMullikenReferenceF32, GxtbResidentDensityFockOutputF32, GxtbScfFockOutputF32};
 use super::gxtb_mulliken::{decode_mulliken_state, GxtbMullikenGraph};
 use super::gxtb_potential::GxtbPotentialResident;
 use super::gxtb_resident_d4::{GxtbResidentD4Graph, GxtbResidentD4InputF32};
@@ -18,20 +18,14 @@ struct ResidentShellParamsGpu {
     switch_values: [f32; 4],
 }
 
-fn mulliken_signature(input: GxtbMullikenInputF32<'_>) -> u64 {
+fn mulliken_signature(input: GxtbMullikenReferenceF32<'_>) -> u64 {
     #[inline]
     fn mix(state: &mut u64, value: u64) {
         *state ^= value.wrapping_add(0x9e37_79b9_7f4a_7c15).rotate_left(17);
         *state = state.wrapping_mul(0xbf58_476d_1ce4_e5b9);
     }
     let mut state = 0x1319_8a2e_0370_7344_u64;
-    for &value in input
-        .overlap
-        .iter()
-        .chain(input.dipole_integrals)
-        .chain(input.quadrupole_integrals)
-        .chain(input.reference_shell)
-        .chain(input.reference_atom)
+    for &value in input.reference_shell.iter().chain(input.reference_atom)
     {
         mix(&mut state, u64::from(value.to_bits()));
     }
@@ -61,6 +55,8 @@ pub(super) struct GxtbResidentDensityFockGraph {
     repulsion: Option<GxtbResidentRepulsionGraph>,
     d4: Option<GxtbResidentD4Graph>,
     potential_dispatches: Box<[ResidentDispatch]>,
+    final_atom_scalar: wgpu::Buffer,
+    final_atom_scalar_dispatch: ResidentDispatch,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -113,7 +109,7 @@ impl GxtbResidentDensityFockGraph {
             potential,
             fock,
             density,
-            mulliken_input,
+            mulliken_input.reference(),
             None,
             None,
         )
@@ -134,7 +130,7 @@ impl GxtbResidentDensityFockGraph {
             potential,
             fock,
             density,
-            mulliken_input,
+            mulliken_input.reference(),
             Some((repulsion_input, extra_energy, energy_slot)),
             None,
         )
@@ -146,7 +142,7 @@ impl GxtbResidentDensityFockGraph {
         potential: &GxtbPotentialResident,
         fock: &GxtbScfFockResident,
         density: &wgpu::Buffer,
-        mulliken_input: GxtbMullikenInputF32<'_>,
+        mulliken_input: GxtbMullikenReferenceF32<'_>,
         repulsion_input: Option<GxtbResidentRepulsionInputF32<'_>>,
         d4_input: Option<GxtbResidentD4InputF32<'_>>,
         extra_energy: &wgpu::Buffer,
@@ -169,7 +165,7 @@ impl GxtbResidentDensityFockGraph {
         potential: &GxtbPotentialResident,
         fock: &GxtbScfFockResident,
         density: &wgpu::Buffer,
-        mulliken_input: GxtbMullikenInputF32<'_>,
+        mulliken_input: GxtbMullikenReferenceF32<'_>,
         repulsion_input: Option<(GxtbResidentRepulsionInputF32<'_>, &wgpu::Buffer, usize)>,
         d4_input: Option<(GxtbResidentD4InputF32<'_>, &wgpu::Buffer, usize)>,
     ) -> Result<Self> {
@@ -186,7 +182,9 @@ impl GxtbResidentDensityFockGraph {
             ));
         }
         let density_buffer = density.clone();
-        let mulliken = context.prepare_gxtb_mulliken_graph(mulliken_input, 1, fock.n)?;
+        let mulliken = context.prepare_gxtb_mulliken_graph_from_buffer(
+            mulliken_input, 1, fock.n, fock._integral_buffer.clone(),
+        )?;
         let shell_params_value = ResidentShellParamsGpu {
             counts: [
                 to_u32(potential.shell_count, "resident direct shell count")?,
@@ -315,6 +313,25 @@ impl GxtbResidentDensityFockGraph {
                 1,
             ],
         )?;
+        let final_atom_scalar = context.create_output::<f32>(
+            "resident final atom scalar potential", potential.atom_count,
+        )?;
+        let final_atom_scalar_dispatch = resident_dispatch(
+            context,
+            "resident final atom scalar potential",
+            "gxtb_resident_final_atom_scalar_main",
+            &[
+                (0, &shell_params),
+                (1, &mulliken.shell_output),
+                (2, &mulliken.atom_output),
+                (3, &potential.shell_to_atom),
+                (4, &potential.fused_shell_static),
+                (5, &potential.aes_scalar_output),
+                (6, &repulsion_atom),
+                (7, &final_atom_scalar),
+            ],
+            [div_ceil(to_u32(potential.atom_count, "final atom count")?, 64), 1, 1],
+        )?;
         Ok(Self {
             potential_signature: potential.signature,
             fock_signature: fock.signature,
@@ -335,7 +352,26 @@ impl GxtbResidentDensityFockGraph {
             repulsion,
             d4,
             potential_dispatches: vec![atom_dispatch, shell_dispatch].into_boxed_slice(),
+            final_atom_scalar,
+            final_atom_scalar_dispatch,
         })
+    }
+
+    pub(super) fn final_atom_scalar(&self) -> &wgpu::Buffer {
+        &self.final_atom_scalar
+    }
+
+    pub(super) fn encode_final_atom_scalar(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
+        let dispatch = &self.final_atom_scalar_dispatch;
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("resident final atom scalar potential"),
+            ..Default::default()
+        });
+        pass.set_pipeline(&dispatch.pipeline);
+        pass.set_bind_group(0, &dispatch.bind_group, &[]);
+        let [x, y, z] = dispatch.workgroups;
+        pass.dispatch_workgroups(x, y, z);
+        context.telemetry.record_dispatch();
     }
 
     pub(super) fn density(&self) -> &wgpu::Buffer {
@@ -413,6 +449,18 @@ impl GxtbResidentDensityFockGraph {
         pass.set_bind_group(0, &self.mulliken_dispatch.bind_group, &[]);
         cursor.dispatch(pass, self.mulliken_dispatch.workgroups);
         context.telemetry.record_dispatch();
+        self.encode_potential_in_pass_with_cursor(context, fock, pass, cursor)
+    }
+
+    // EEQBC/SAD seeds supply populations independently of their initial density.
+    // Subsequent cycles reach this same producer after the Mulliken projection.
+    pub(super) fn encode_potential_in_pass_with_cursor(
+        &self,
+        context: &WebGpuContext,
+        fock: &GxtbScfFockResident,
+        pass: &mut wgpu::ComputePass<'_>,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) -> Result<()> {
         if let Some(repulsion) = self.repulsion.as_ref() {
             repulsion.encode_in_pass_with_cursor(context, pass, cursor);
         }
@@ -532,7 +580,7 @@ impl WebGpuContext {
         let fock = fock_guard.as_ref().ok_or_else(|| {
             Error::InvalidInput("resident density-to-Fock Fock state is absent".to_string())
         })?;
-        let signature = mulliken_signature(mulliken_input);
+        let signature = mulliken_signature(mulliken_input.reference());
         let square = fock.n.checked_mul(fock.n).ok_or_else(|| {
             Error::InvalidInput("resident density-to-Fock AO-square overflows usize".to_string())
         })?;

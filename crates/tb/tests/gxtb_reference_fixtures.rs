@@ -906,7 +906,7 @@ fn gxtb_public_water_scf_convergence_follows_binary_full_fock_policy_without_dup
         .energy(&ScfOptions::default())
         .expect("run public g-xTB water singlepoint");
     let charges = public
-        .state()
+        .state().unwrap()
         .expect("public g-xTB result should retain the final electronic state")
         .qat
         .first()
@@ -961,7 +961,7 @@ fn gxtb_public_water_total_parity_regresses_scf_d4_reactivation() {
         .energy(&ScfOptions::default())
         .expect("run public g-xTB water singlepoint");
     let charges = public
-        .state()
+        .state().unwrap()
         .expect("public g-xTB result should retain the final electronic state")
         .qat
         .first()
@@ -1270,7 +1270,7 @@ fn gxtb_public_water_classical_components_pin_prescf_and_binary_repulsion_gap() 
     );
     assert_close(
         components.repulsion_energy,
-        prepared.repulsion_energy,
+        prepared.repulsion_energy.unwrap(),
         1.0e-12,
         "public g-xTB water pre-SCF repulsion component",
     );
@@ -2159,7 +2159,7 @@ fn gxtb_public_water_cation_enables_open_shell_runtime_from_fixture_state() {
         })
         .expect("open-shell g-xTB water cation should run one prepared SCF iteration");
     let wfn = direct
-        .state()
+        .state().unwrap()
         .expect("water-cation fixture requires the accepted electronic state");
 
     assert_eq!(result.convergence.iterations, 1);
@@ -2218,7 +2218,7 @@ fn gxtb_public_hydroxyl_radical_enables_open_shell_runtime_from_fixture_state() 
         })
         .expect("open-shell g-xTB hydroxyl radical should run one prepared SCF iteration");
     let wfn = direct
-        .state()
+        .state().unwrap()
         .expect("hydroxyl fixture requires the accepted electronic state");
 
     assert_eq!(result.convergence.iterations, 1);
@@ -2272,7 +2272,7 @@ fn gxtb_public_gxtb_infers_unrestricted_runtime_for_odd_electron_systems() {
         })
         .expect("inferred open-shell g-xTB hydroxyl radical should run one prepared SCF iteration");
     let wfn = direct
-        .state()
+        .state().unwrap()
         .expect("inferred radical fixture requires the accepted electronic state");
 
     assert_eq!(result.convergence.iterations, 1);

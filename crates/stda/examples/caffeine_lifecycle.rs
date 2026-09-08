@@ -256,7 +256,7 @@ fn run() -> Result<()> {
         Default::default(),
         started,
     )?;
-    let frozen = session.state().ok_or("missing converged state")?.clone();
+    let frozen = session.state()?.ok_or("missing converged state")?.clone();
     for repetition in 0..repeats {
         let started = Instant::now();
         let mut fresh = method.clone().prepare(structure.clone())?;
@@ -298,7 +298,7 @@ fn run() -> Result<()> {
     let input = stda::prepare_gxtb_response(
         session.structure(),
         session.basis(),
-        session.state().ok_or("missing state")?,
+        session.state()?.ok_or("missing state")?,
     )?;
     println!(
         "{}",

@@ -1712,7 +1712,7 @@ fn gxtb_repulsion_eeqbc_gradient_and_sigma_match_central_difference_water() {
         .unwrap();
     assert_close(
         analytic_energy,
-        components.repulsion_energy,
+        components.repulsion_energy.expect("host-prepared repulsion"),
         1.0e-10,
         "g-xTB repulsion derivative scalar",
     );
@@ -1734,7 +1734,8 @@ fn gxtb_repulsion_eeqbc_gradient_and_sigma_match_central_difference_water() {
                 .prepare_finite_pre_scf_components_with_gxtb_defaults(&minus, 0.0)
                 .unwrap();
 
-            let numerical = (plus_components.repulsion_energy - minus_components.repulsion_energy)
+            let numerical = (plus_components.repulsion_energy.expect("host-prepared repulsion")
+                - minus_components.repulsion_energy.expect("host-prepared repulsion"))
                 / (2.0 * step);
             let actual = gradient[[atom, cart]];
             assert!(
@@ -1763,7 +1764,8 @@ fn gxtb_repulsion_eeqbc_gradient_and_sigma_match_central_difference_water() {
                 .prepare_finite_pre_scf_components_with_gxtb_defaults(&minus, 0.0)
                 .unwrap();
 
-            let numerical = (plus_components.repulsion_energy - minus_components.repulsion_energy)
+            let numerical = (plus_components.repulsion_energy.expect("host-prepared repulsion")
+                - minus_components.repulsion_energy.expect("host-prepared repulsion"))
                 / (2.0 * strain_step);
             let actual = sigma[[row, col]];
             assert!(
@@ -1914,7 +1916,7 @@ fn gxtb_periodic_repulsion_source_half_weight_stress_matches_central_difference(
         .unwrap();
     assert_close(
         analytic,
-        components.repulsion_energy,
+        components.repulsion_energy.expect("host-prepared repulsion"),
         1.0e-10,
         "periodic fixed-charge repulsion scalar",
     );

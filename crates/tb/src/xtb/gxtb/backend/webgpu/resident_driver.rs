@@ -3,7 +3,7 @@ use crate::scf::types::{ScfSettings, ScfTranslationBlockPolicy};
 use mctc::io::{PeriodicBoundary, Structure};
 
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-use crate::basis::{lowdin_orthogonalization, BasisSet};
+use crate::basis::BasisSet;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::container::{ContainerCache, InteractionList};
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
@@ -15,7 +15,9 @@ use crate::disp::D4Dispersion;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::convergence::ConvergenceStatus;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-use crate::scf::dense_fock::{DenseFockInput, DenseFockStateGeneration};
+use crate::scf::dense_fock::DenseFockInput;
+#[cfg(all(feature = "webgpu", feature = "runtime-diagnostics", not(target_arch = "wasm32")))]
+use crate::scf::dense_fock::DenseFockStateGeneration;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::f32_native::{GxtbKfockShellMetaF32, GxtbResidentScfExecutionInputF32};
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
@@ -25,14 +27,16 @@ use crate::scf::model::ScfMethodInput;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::problem::ScfProblem;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-use crate::scf::runtime::{GxtbSinglepointScfRuntime, RestartWavefunctionGuard, ScfScratch};
+use crate::scf::runtime::{GxtbSinglepointScfRuntime, RestartWavefunctionGuard};
+#[cfg(all(feature = "webgpu", feature = "runtime-diagnostics", not(target_arch = "wasm32")))]
+use crate::scf::runtime::ScfScratch;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::types::{InitialGuess, ScfGxtbScfPolicy, ScfResult};
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::spin::SpinPolarization;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::xtb::gxtb::exchange::{GxtbKfockDirectPreparedF32, GxtbMfxOfxDenseFock};
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "webgpu", feature = "runtime-diagnostics", not(target_arch = "wasm32")))]
 use crate::xtb::gxtb::scf::hooks::GxtbScfHooks;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::xtb::h0::CoreHamiltonian;
@@ -41,7 +45,7 @@ use mctc::env::Real;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use ndarray::{Array1, Array2};
 
-pub(super) const RESIDENT_SCF_MAX_NAO: usize = 256;
+pub(super) const RESIDENT_SCF_MAX_NAO: usize = 1024;
 
 /// Complete ownership boundary for the device-resident g-xTB SCF executor.
 ///
@@ -140,10 +144,9 @@ fn resident_repulsion_charge_parameters(model: &crate::xtb::gxtb::Model) -> Resu
 /// Execute the calculation-owned resident SCF path.
 ///
 /// Geometry-static model state is lowered once, every SCF macrocycle is encoded
-/// into one indirect-dispatch budget, and all accepted terminal arrays are
-/// decoded by one readback. The returned energy and potential are then
-/// recomputed through the maintained f64 owners, including the charge-independent
-/// D4S-rev ATM contribution that does not enter the resident Fock recurrence.
+/// into one indirect-dispatch budget, and the accepted device energy, potential,
+/// and electronic state are decoded by one terminal readback. Explicit parity
+/// diagnostics may independently evaluate the CPU reference after acceptance.
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 #[allow(clippy::too_many_lines)]
 pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<ScfResult> {
@@ -155,7 +158,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         spin_polarization,
         settings,
         coordination_numbers,
-        shell_selfenergy,
+        shell_selfenergy: _,
         geometry,
         runtime,
         interactions,
@@ -191,24 +194,10 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
     let build_xmat = settings.build_xmat;
     let collect_info = settings.collect_info;
     let include_stabilizers = settings.include_stabilizers;
+    let materialize_host_state = !runtime.defer_resident_state
+        || build_xmat || collect_info || crate::diagnostics::flag("TB_DEBUG_RESIDENT_PARITY");
+    let restart_device_state = runtime.resident_restart;
 
-    let owned_geometry;
-    let geometry = if let Some(geometry) = geometry {
-        geometry
-    } else {
-        owned_geometry = super::build_scf_geometry_cache(
-            hamiltonian,
-            basis,
-            structure,
-            coordination_numbers,
-            shell_selfenergy,
-            None,
-        )?;
-        owned_geometry.as_problem()
-    };
-    let integrals = &geometry.integrals;
-    let overlap = &integrals.overlap;
-    let h0_matrix = &geometry.h0_matrix;
     let basis_layout = basis.layout();
     debug_assert!(basis_layout.is_consistent());
     let n = basis_layout.nao;
@@ -228,18 +217,45 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         model,
         model_cache,
         dense_fock,
+        resident_state_pending,
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
         webgpu,
         ..
     } = runtime;
+    if aes.term_weights() != aes.fock_term_weights() {
+        return Err(Error::InvalidInput(
+            "resident AES energy requires matching energy and potential rank weights".into(),
+        ));
+    }
     let context = webgpu.as_ref().ok_or_else(|| {
         Error::InvalidInput(
             "resident g-xTB SCF requires a calculation-owned WebGPU context".to_string(),
         )
     })?;
-    let initial_charge_seed = pre_scf_components
-        .as_deref()
-        .map(|prepared| prepared.state.eeqbc_charges());
+    let prepared = pre_scf_components.as_deref().ok_or_else(|| {
+        Error::InvalidInput("resident SCF requires the prepared one-electron model".into())
+    })?;
+    let initial_charge_seed = Some(prepared.state.eeqbc_charges());
+    let parity_diagnostics = diagnostic_env_var_os!("TB_DEBUG_RESIDENT_PARITY").is_some();
+    let host_geometry_storage = if (collect_info || parity_diagnostics) && geometry.is_none() {
+        let device = prepared.device_one_electron.as_ref().ok_or_else(|| {
+            Error::InvalidInput("resident host diagnostics require one-electron buffers".into())
+        })?;
+        let (h0, integrals) = context.materialize_gxtb_one_electron(basis, device)?;
+        let sparse = crate::electronic::integrals::SparseIntegralKernelCache::from_integrals(&integrals);
+        let projection = crate::electronic::integrals::MullikenProjectionCache::from_basis(basis, basis.nsh, nat);
+        Some((h0, integrals, sparse, projection))
+    } else {
+        None
+    };
+    let host_geometry = geometry.or_else(|| host_geometry_storage.as_ref().map(|(h0, integrals, sparse, projection)| {
+        crate::scf::problem::ScfProblem {
+            integrals,
+            h0_matrix: &h0.hamiltonian,
+            sparse_kernel_cache: sparse,
+            mulliken_projection_cache: projection,
+        }
+    }));
     let initial_wfn = if let Some(restart_wfn) = settings.restart_wfn.take() {
         restart_wfn
     } else {
@@ -258,14 +274,13 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
                 )?
             }
             InitialGuess::Eeq => {
-                <super::GxtbIterationPolicy as super::ScfIterationPolicy>::initial_eeq(
+                super::initial_guess_gxtb_eeqbc_seed(
                     hamiltonian,
                     basis,
                     structure,
-                    geometry,
                     spin,
                     target_electrons,
-                    initial_charge_seed,
+                    prepared.state.eeqbc_charges(),
                 )?
             }
             InitialGuess::Ceh => super::initial_guess_ceh(
@@ -297,68 +312,9 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         .or_else(|| owned_dcache.as_mut());
     let dispersion_ref = prepared_dispersion.as_ref();
 
-    let mut raw_build = {
-        let mut hooks = GxtbScfHooks::new(
-            aes,
-            shell_tb_runtime,
-            gxtb_spin,
-            pre_scf_components.as_deref(),
-            model,
-            model_cache,
-            ScfGxtbScfPolicy::CpuF64,
-            None,
-        );
-        super::build_raw_focks_for_wavefunction_with_method_hooks(
-            &wfn,
-            hamiltonian,
-            false,
-            true,
-            structure,
-            basis,
-            h0_matrix,
-            overlap,
-            integrals,
-            &geometry.sparse_kernel_cache,
-            coulomb,
-            None,
-            None,
-            &mut hooks,
-            coordination_numbers,
-            None,
-            None,
-            None,
-            include_stabilizers,
-            dispersion_ref,
-            None,
-            dcache.as_deref_mut(),
-            None,
-        )?
-    };
-    {
-        let contribution = dense_fock.as_deref_mut().ok_or_else(|| {
-            Error::InvalidInput(
-                "resident g-xTB SCF requires the released dense KFOCK owner".to_string(),
-            )
-        })?;
-        super::add_dense_fock_contribution_to_channels(
-            contribution,
-            structure,
-            basis,
-            overlap,
-            &wfn.density,
-            1,
-            wfn.qsh.first().map(|charges| charges.view()),
-            Some(DenseFockStateGeneration::new(0)),
-            &mut raw_build.focks,
-        )?;
-    }
-    let initial_raw_fock = checked_f32_vec(raw_build.focks[0].iter().copied(), "initial raw Fock")?;
-
     let kfock_prepared: GxtbKfockDirectPreparedF32 = {
         let contribution = dense_fock.as_deref_mut().ok_or_else(|| {
-            Error::InvalidInput(
-                "resident g-xTB SCF lost the released dense KFOCK owner".to_string(),
-            )
+            Error::InvalidInput("resident g-xTB SCF requires the released dense KFOCK owner".into())
         })?;
         let owner = contribution
             .as_any_mut()
@@ -369,14 +325,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
                         .to_string(),
                 )
             })?;
-        owner.prepare_direct_webgpu_coefficients_f32(DenseFockInput {
-            structure,
-            basis,
-            overlap,
-            density: &wfn.density,
-            nspin: 1,
-            charge_shell_charges: wfn.qsh.first().map(|charges| charges.view()),
-        })?
+        owner.prepare_resident_webgpu_metadata_f32(structure, basis)?
     };
     if kfock_prepared.n != n
         || kfock_prepared.atom_count != nat
@@ -397,29 +346,12 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         })
         .collect::<Vec<_>>();
 
-    let h0_f32 = checked_f32_vec(h0_matrix.iter().copied(), "H0")?;
-    let overlap_f32 = checked_f32_vec(overlap.iter().copied(), "overlap")?;
-    let dipole_dense = integrals.materialize_dipole_dense(n);
-    let dipole_f32 = checked_f32_vec(
-        dipole_dense
-            .iter()
-            .flat_map(|matrix| matrix.iter().copied()),
-        "dipole integrals",
-    )?;
-    let quadrupole_dense = integrals.materialize_quadrupole_dense(n);
-    let quadrupole_f32 = checked_f32_vec(
-        quadrupole_dense
-            .iter()
-            .flat_map(|matrix| matrix.iter().copied()),
-        "quadrupole integrals",
-    )?;
     let ao_to_atom = checked_u32_vec(basis_layout.ao_to_atom.iter().copied(), "AO-to-atom")?;
     let ao_to_shell = checked_u32_vec(basis_layout.ao_to_shell.iter().copied(), "AO-to-shell")?;
     let reference_shell = checked_f32_vec(wfn.n0sh.iter().copied(), "shell reference")?;
     let reference_atom = checked_f32_vec(wfn.n0at.iter().copied(), "atom reference")?;
 
-    let mut multipole_input = MultipoleInputScratch::default();
-    let _ = crate::xtb::gxtb::scf::webgpu::prepare_fused_dynamic_inputs(
+    crate::xtb::gxtb::scf::webgpu::ensure_potential_resident(
         context,
         aes,
         shell_tb_runtime,
@@ -429,42 +361,40 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             basis,
             wavefunction: &wfn,
         },
-        &mut multipole_input,
     )?;
-    context.prepare_gxtb_scf_fock_resident_f32(
-        &h0_f32,
-        &overlap_f32,
-        &dipole_f32,
-        &quadrupole_f32,
-        &ao_to_atom,
-        &ao_to_shell,
-        0,
-        1,
-        n,
-        basis_layout.nshell,
-        nat,
-    )?;
+    let initial_density = if restart_device_state {
+        Vec::new()
+    } else {
+        checked_f32_vec(wfn.density[0].iter().copied(), "initial density")?
+    };
+    let mut multipole_input = MultipoleInputScratch::default();
+    let multipoles = multipole_input.prepare(&wfn, nat, 0)?;
+    let initial_populations = crate::scf::f32_native::GxtbMullikenStateF32 {
+        shell: wfn.qsh[0].iter().map(|&q| [q as f32, 0.0]).collect(),
+        atom: wfn.qat[0].iter().map(|&q| [q as f32, 0.0]).collect(),
+        dipole: (0..nat).map(|atom| [
+            std::array::from_fn(|axis| multipoles.dipoles[[axis, atom]] as f32), [0.0; 3]
+        ]).collect(),
+        quadrupole: (0..nat).map(|atom| [
+            std::array::from_fn(|axis| multipoles.quadrupoles_fortran[[axis, atom]] as f32), [0.0; 6]
+        ]).collect(),
+    };
+    if !context.gxtb_scf_fock_resident_matches(0, n, 1, basis_layout.nshell, nat) {
+        let prepared = pre_scf_components.as_deref().ok_or_else(|| {
+            Error::InvalidInput("resident SCF requires the prepared one-electron model".into())
+        })?;
+        let one_electron = if let Some(buffers) = prepared.device_one_electron.as_ref() {
+            buffers.clone()
+        } else {
+            context.gxtb_prepared_one_electron_buffers_f32(
+                structure, &prepared.state, &prepared.h0_basis, &prepared.acp_basis,
+            )?
+        };
+        context.prepare_gxtb_scf_fock_from_buffers_f32(
+            one_electron, &ao_to_atom, &ao_to_shell, 0, 1, basis_layout.nshell, nat,
+        )?;
+    }
 
-    let orthogonalization = lowdin_orthogonalization(overlap, 1.0e-12)?;
-    if orthogonalization.has_linear_deps {
-        return Err(Error::InvalidInput(
-            "resident g-xTB SCF does not support a rank-deficient overlap matrix".to_string(),
-        ));
-    }
-    let orthogonalizer = checked_f32_vec(
-        orthogonalization.matrix.iter().copied(),
-        "Löwdin orthogonalizer",
-    )?;
-    let repulsion_kernel_matrix = checked_f32_vec(
-        model_cache.repulsion.matrix.iter().copied(),
-        "repulsion kernel matrix",
-    )?;
-    if repulsion_kernel_matrix.len() != nat * nat {
-        return Err(Error::InvalidInput(format!(
-            "resident repulsion matrix has {} entries for {nat} atoms",
-            repulsion_kernel_matrix.len()
-        )));
-    }
     let repulsion_charge_parameters = resident_repulsion_charge_parameters(model)?;
     let d4_prepared = if let Some(dispersion) = prepared_dispersion.as_ref() {
         let cache = dcache.as_deref_mut().ok_or_else(|| {
@@ -476,17 +406,16 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
     };
     let half_electrons = 0.5 * target_electrons as f32;
 
-    context.reset_telemetry();
     let resident = context.run_gxtb_resident_scf_f32(GxtbResidentScfExecutionInputF32 {
-        initial_raw_fock: &initial_raw_fock,
-        orthogonalizer: &orthogonalizer,
+        initial_density: &initial_density,
+        materialize_host_state,
+        restart_device_state,
+        initial_populations: &initial_populations,
+        build_xmat,
         electron_counts: [half_electrons, half_electrons],
-        max_jacobi_sweeps: 32,
+        max_jacobi_sweeps: crate::scf::f32_native::resident_block_jacobi_sweep_budget(n),
         jacobi_tolerance: 1.0e-6,
-        mulliken: crate::scf::f32_native::GxtbMullikenInputF32 {
-            overlap: &overlap_f32,
-            dipole_integrals: &dipole_f32,
-            quadrupole_integrals: &quadrupole_f32,
+        mulliken: crate::scf::f32_native::GxtbMullikenReferenceF32 {
             ao_to_shell: &ao_to_shell,
             ao_to_atom: &ao_to_atom,
             reference_shell: &reference_shell,
@@ -503,21 +432,23 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         max_cycles,
         energy_threshold: energy_threshold as f32,
         density_threshold: density_threshold as f32,
-        repulsion_kernel_matrix: &repulsion_kernel_matrix,
+        repulsion_model: model,
+        pre_scf: pre_scf_components.as_deref().ok_or_else(|| {
+            Error::InvalidInput("resident repulsion requires the prepared geometry".into())
+        })?,
         repulsion_charge_parameters: &repulsion_charge_parameters,
-        d4_kernel_matrix: d4_prepared
-            .as_ref()
-            .map(|prepared| prepared.kernel_matrix.as_slice()),
-        d4_charge_parameters: d4_prepared
-            .as_ref()
-            .map(|prepared| prepared.charge_parameters.as_slice()),
+        d4: d4_prepared.as_ref().ok_or_else(|| {
+            Error::InvalidInput("resident final energy requires native D4S-rev".into())
+        })?,
     })?;
 
-    wfn.coeff[0] = array2_from_f32(&resident.coefficients, n, "coefficient matrix")?;
+    if materialize_host_state {
+        wfn.coeff[0] = array2_from_f32(&resident.coefficients, n, "coefficient matrix")?;
+        wfn.density[0] = array2_from_f32(&resident.density, n, "density matrix")?;
+    }
     wfn.emo[0] = Array1::from_iter(resident.orbital_energies.iter().copied().map(Real::from));
     wfn.focc[0] = Array1::from_iter(resident.alpha_occupations.iter().copied().map(Real::from));
     wfn.focc[1] = Array1::from_iter(resident.beta_occupations.iter().copied().map(Real::from));
-    wfn.density[0] = array2_from_f32(&resident.density, n, "density matrix")?;
     if build_xmat {
         wfn.xmat[0] = array2_from_f32(
             &resident.weighted_density,
@@ -525,6 +456,40 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             "energy-weighted density matrix",
         )?;
     }
+    // The device populations and potential have the same accepted density
+    // generation. Preserve the tblite vat/vsh and Fortran multipole layout.
+    let mut final_potential = crate::scf::potential::ScfPotentialScratch::new(structure, basis, 1);
+    for shell in 0..basis.nsh {
+        wfn.qsh[0][shell] = Real::from(resident.mulliken.shell[shell][0]);
+        final_potential.vsh[[shell, 0]] = Real::from(resident.shell_potential[shell][0]);
+    }
+    for atom in 0..nat {
+        wfn.qat[0][atom] = Real::from(resident.mulliken.atom[atom][0]);
+        final_potential.vat[[atom, 0]] = Real::from(resident.atom_scalar_potential[atom]);
+        for axis in 0..3 {
+            wfn.dpat[0][[axis, atom]] = Real::from(resident.mulliken.dipole[atom][0][axis]);
+            final_potential.vdp[[axis, atom, 0]] = Real::from(resident.atom_potential[atom * 6][axis]);
+        }
+        for axis in 0..6 {
+            wfn.qpat[0][[axis, atom]] = Real::from(resident.mulliken.quadrupole[atom][0][axis]);
+            final_potential.vqp[[axis, atom, 0]] =
+                Real::from(resident.atom_potential[atom * 6 + 2 + axis / 4][axis % 4]);
+        }
+    }
+    let energy = resident.device_energy;
+
+    #[cfg(feature = "runtime-diagnostics")]
+    if parity_diagnostics {
+        let geometry = host_geometry.expect("requested resident diagnostic geometry");
+        let integrals = geometry.integrals;
+        let overlap = &integrals.overlap;
+        let h0_matrix = geometry.h0_matrix;
+        let same_charge_tb = shell_tb_runtime.energy(basis, &wfn)?;
+        eprintln!("RESIDENT_SHELL_TB_SAME_CHARGE first={:.12} second={:.12} third={:.12} fourth={:.12} total={:.12}",
+            same_charge_tb.first_order_onsite + same_charge_tb.first_order_offsite,
+            same_charge_tb.second_order, same_charge_tb.third_order,
+            same_charge_tb.fourth_order, same_charge_tb.total);
+    let mut wfn = (*wfn).clone();
     wfn.refresh_mulliken_channels_from_integrals_precomputed(
         integrals,
         &geometry.sparse_kernel_cache,
@@ -611,7 +576,198 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             e_dense_fock,
         )?
     };
-    let final_potential = final_scratch.scc_potential.clone();
+        let mut hooks = GxtbScfHooks::new(aes, shell_tb_runtime, gxtb_spin,
+            pre_scf_components.as_deref(), model, model_cache, ScfGxtbScfPolicy::CpuF64, None);
+        let mut reference = super::build_raw_focks_for_wavefunction_with_method_hooks(
+            &wfn, hamiltonian, false, true, structure, basis, h0_matrix, overlap, integrals,
+            &geometry.sparse_kernel_cache, coulomb, None, None, &mut hooks,
+            coordination_numbers, None, None, None, include_stabilizers,
+            dispersion_ref, None, dcache.as_deref_mut(), None,
+        )?;
+        drop(hooks);
+        let reference_base = reference.focks[0].clone();
+        super::add_dense_fock_contribution_to_channels(
+            dense_fock.as_deref_mut().expect("validated resident exchange owner"),
+            structure, basis, overlap, &wfn.density, 1,
+            wfn.qsh.first().map(|charges| charges.view()), Some(final_generation),
+            &mut reference.focks,
+        )?;
+        let mut fock_error = 0.0_f64;
+        let mut fock_location = (0, 0);
+        for row in 0..n { for col in row..n {
+            let difference = (reference.focks[0][[row,col]]-f64::from(resident.next_raw_fock[row*n+col])).abs();
+            if difference > fock_error { fock_error = difference; fock_location = (row,col); }
+        }}
+        let mut base_error = 0.0_f64;
+        let mut exchange_error = 0.0_f64;
+        for row in 0..n { for col in row..n {
+            let gpu_base = f64::from(resident.diagnostic_base_fock[row*n+col]);
+            base_error = base_error.max((reference_base[[row,col]]-gpu_base).abs());
+            exchange_error = exchange_error.max((reference.focks[0][[row,col]]-reference_base[[row,col]]
+                -f64::from(resident.next_raw_fock[row*n+col])+gpu_base).abs());
+        }}
+        for shell in 0..basis.nsh {
+            let atom = basis_layout.ao_to_atom[basis.iao_sh[shell]];
+            let host = final_scratch.scc_potential.vsh[[shell,0]];
+            let gpu = f64::from(resident.shell_potential[shell][0]);
+            if (host-gpu).abs() > 1.0e-5 {
+                eprintln!("RESIDENT_SHELL shell={shell} atom={atom} cpu={host:.10} gpu={gpu:.10} diff={:.7e} exchange_response={:.7e}",host-gpu,resident.exchange_scalar_response[shell]);
+            }
+        }
+        let mut dipole_error = 0.0_f64;
+        let mut quadrupole_error = 0.0_f64;
+        for atom in 0..nat {
+            for axis in 0..3 {
+                dipole_error = dipole_error.max((final_scratch.scc_potential.vdp[[axis,atom,0]]
+                    -f64::from(resident.atom_potential[atom*6][axis])).abs());
+            }
+            for axis in 0..6 {
+                quadrupole_error = quadrupole_error.max((final_scratch.scc_potential.vqp[[axis,atom,0]]
+                    -f64::from(resident.atom_potential[atom*6+2+axis/4][axis%4])).abs());
+            }
+        }
+        eprintln!("RESIDENT_COMPONENT base_max={base_error:e} exchange_max={exchange_error:e} dipole_potential_max={dipole_error:e} quadrupole_potential_max={quadrupole_error:e} extra_energy={:?}",resident.diagnostic_energy_terms);
+        let response = aes.dipole_response_scales();
+        let shell_charge = resident.mulliken.shell.iter().map(|state| state[0]).collect::<Vec<_>>();
+        let atomic_charge = resident.mulliken.atom.iter().map(|state| state[0]).collect::<Vec<_>>();
+        let aes_atoms = (0..nat).map(|atom| crate::scf::f32_native::GxtbAesAtomF32 {
+            charge: resident.mulliken.atom[atom][0],
+            dipole: resident.mulliken.dipole[atom][0],
+            quadrupole: resident.mulliken.quadrupole[atom][0],
+            dipole_response: response[atom] as f32,
+        }).collect::<Vec<_>>();
+        let potential_bundle = context.gxtb_potential_resident_f32(
+            &shell_charge, &atomic_charge, None, &aes_atoms,
+        )?;
+        let host_shell_tb = shell_tb_runtime.energy(basis, &wfn)?;
+        let shell_to_atom_f32 = checked_u32_vec(basis.sh2at.iter().copied(), "diagnostic shell-to-atom")?;
+        let onsite_f32 = shell_tb_runtime.first_order().onsite_chemical_potential()
+            .iter().map(|&value| value as f32).collect::<Vec<_>>();
+        let offsite_f32 = shell_tb_runtime.retained_first_order_offsite_potential(basis)?
+            .iter().map(|&value| value as f32).collect::<Vec<_>>();
+        let native_tb1 = crate::scf::f32_native::gxtb_first_order_energy_potential_f32(
+            &shell_charge, &atomic_charge, &shell_to_atom_f32, &onsite_f32, &offsite_f32,
+            crate::scf::f32_native::GxtbFirstOrderSwitchF32::default(),
+        )?;
+        let second_kernel_f32 = shell_tb_runtime.second_order_cache().amat()
+            .iter().map(|&value| value as f32).collect::<Vec<_>>();
+        let native_tb2 = crate::scf::f32_native::gxtb_second_order_energy_potential_f32(
+            &shell_charge, &second_kernel_f32,
+        )?;
+        let sum_shell = |values: &[[f32; 2]]| values.iter()
+            .map(|value| f64::from(value[0])).sum::<f64>();
+        let tb1_energy = sum_shell(&potential_bundle.tb1_shell);
+        let tb2_energy = sum_shell(&potential_bundle.tb2);
+        let tb3_energy = potential_bundle.tb3.as_deref().map(sum_shell).unwrap_or(0.0);
+        let tb4_energy = sum_shell(&potential_bundle.tb4);
+        let mut aes_contract = 0.0_f64;
+        for atom in 0..nat {
+            aes_contract += f64::from(aes_atoms[atom].charge)
+                * f64::from(potential_bundle.aes.atom_scalar[atom]);
+            for axis in 0..3 {
+                aes_contract += f64::from(aes_atoms[atom].dipole[axis])
+                    * f64::from(potential_bundle.aes.atom_dipole[atom][axis]);
+            }
+            for (fortran, native) in [0, 1, 3, 2, 4, 5].into_iter().enumerate() {
+                aes_contract += f64::from(aes_atoms[atom].quadrupole[fortran])
+                    * f64::from(potential_bundle.aes.atom_quadrupole[atom][native]);
+            }
+        }
+        eprintln!("RESIDENT_POTENTIAL_ENERGY tb1={tb1_energy:.12} tb2={tb2_energy:.12} tb3={tb3_energy:.12} tb4={tb4_energy:.12} aes={:.12}", 0.5 * aes_contract);
+        eprintln!("RESIDENT_SHELL_TB_REFERENCE onsite={:.12} offsite={:.12} second={:.12} third={:.12} fourth={:.12} total={:.12}",
+            host_shell_tb.first_order_onsite, host_shell_tb.first_order_offsite,
+            host_shell_tb.second_order, host_shell_tb.third_order,
+            host_shell_tb.fourth_order, host_shell_tb.total);
+        eprintln!("RESIDENT_SHELL_TB_NATIVE_F32 first={:.12} second={:.12}",
+            native_tb1.energy, native_tb2.energy);
+        // scf/hooks.rs::gxtb_energy already includes charge-dependent repulsion.
+        // The classical resident graph adds only atomic increments and D4 ATM.
+        let host_atm = if let Some(dispersion) = dispersion_ref {
+            let mut cache = ContainerCache::new();
+            dispersion.update(structure, &mut cache)?;
+            dispersion.non_scf_energy(structure, &mut cache)?
+        } else {
+            0.0
+        };
+        let host_classical = prepared.atomic_increment_energy + host_atm;
+        let mut host_h0 = 0.0;
+        for row in 0..n { for col in 0..n {
+            host_h0 += wfn.density[0][[row, col]] * h0_matrix[[col, row]];
+        }}
+        let terms: Vec<f64> = resident.diagnostic_energy_terms.iter()
+            .map(|pair| f64::from(pair[0]) + f64::from(pair[1])).collect();
+        let device_h0 = resident.device_energy - terms.iter().sum::<f64>();
+        eprintln!("RESIDENT_ENERGY_TERMS cpu_h0={host_h0:.12} device_h0={device_h0:.12} cpu_interaction={:.12} device_terms={terms:?}", energy - host_h0);
+        eprintln!(
+            "RESIDENT_ENERGY cpu_scf={energy:.12} device_scf={:.12} cpu_classical={host_classical:.12} device_classical={:.12} cpu_total={:.12} device_total={:.12}",
+            resident.device_energy, resident.classical_energy, energy + host_classical, resident.total_energy,
+        );
+        let shell_error = wfn.qsh[0].iter().zip(&resident.mulliken.shell)
+            .map(|(&q,g)| (q-f64::from(g[0])).abs()).fold(0.0_f64,f64::max);
+        let atom_error = wfn.qat[0].iter().zip(&resident.mulliken.atom)
+            .map(|(&q,g)| (q-f64::from(g[0])).abs()).fold(0.0_f64,f64::max);
+        let mut electrons = 0.0;
+        for row in 0..n { for col in 0..n { electrons += wfn.density[0][[row,col]]*overlap[[col,row]]; }}
+        if !wfn.coeff[0].iter().chain(wfn.emo[0].iter()).chain(wfn.density[0].iter())
+            .all(|value| value.is_finite())
+        {
+            return Err(Error::Numerical("resident parity state is non-finite".into()));
+        }
+        let sc_full = overlap.dot(&wfn.coeff[0]);
+        let metric_full = wfn.coeff[0].t().dot(&sc_full);
+        if !sc_full.iter().chain(metric_full.iter()).all(|value| value.is_finite()) {
+            return Err(Error::Numerical("resident parity metric is non-finite".into()));
+        }
+        let mut full_metric_error = 0.0_f64;
+        for row in 0..n { for col in 0..n {
+            full_metric_error = full_metric_error.max(
+                (metric_full[[row, col]] - if row == col { 1.0 } else { 0.0 }).abs(),
+            );
+        }}
+        let mut symmetric_reference_fock = Array2::zeros((n, n));
+        for row in 0..n { for col in row..n {
+            let value = reference.focks[0][[row, col]];
+            symmetric_reference_fock[[row, col]] = value;
+            symmetric_reference_fock[[col, row]] = value;
+        }}
+        let fc_full = symmetric_reference_fock.dot(&wfn.coeff[0]);
+        let mixed_full = ndarray::ArrayView2::from_shape((n, n), &resident.mixed_fock)
+            .map_err(|error| Error::InvalidInput(format!("resident parity Fock shape: {error}")))?
+            .mapv(f64::from).dot(&wfn.coeff[0]);
+        let occupied = wfn.coeff[0].slice(ndarray::s![.., ..target_electrons / 2]);
+        let projector = occupied.dot(&occupied.t());
+        if !fc_full.iter().chain(mixed_full.iter()).chain(projector.iter())
+            .all(|value| value.is_finite())
+        {
+            return Err(Error::Numerical("resident parity contraction is non-finite".into()));
+        }
+        let mut full_residual = 0.0_f64;
+        for row in 0..n { for col in 0..n {
+            full_residual = full_residual.max(
+                (fc_full[[row, col]] - wfn.emo[0][col] * sc_full[[row, col]]).abs(),
+            );
+        }}
+        let mut metric_error = 0.0_f64;
+        let mut residual = 0.0_f64;
+        let mut mixed_residual = 0.0_f64;
+        let mut full_mixed_residual = 0.0_f64;
+        let mut projector_error = 0.0_f64;
+        for col in 0..n {
+            for row in 0..n {
+                let mixed_error = (mixed_full[[row, col]] - wfn.emo[0][col] * sc_full[[row, col]]).abs();
+                full_mixed_residual = full_mixed_residual.max(mixed_error);
+                projector_error = projector_error.max((wfn.density[0][[row, col]] - 2.0 * projector[[row, col]]).abs());
+                if col < target_electrons / 2 {
+                    residual = residual.max((fc_full[[row, col]] - wfn.emo[0][col] * sc_full[[row, col]]).abs());
+                    mixed_residual = mixed_residual.max(mixed_error);
+                }
+            }
+            if col < target_electrons / 2 {
+                metric_error = metric_error.max((metric_full[[col, col]] - 1.0).abs());
+            }
+        }
+        eprintln!("RESIDENT_PARITY n={n} cycles={} fock_max={fock_error:e} at={fock_location:?} shell_max={shell_error:e} atom_max={atom_error:e} electrons={electrons:.12} expected={target_electrons} metric_diag={metric_error:e} metric_full={full_metric_error:e} projector_max={projector_error:e} columns={n} residual={residual:e} residual_full={full_residual:e} mixed_residual={mixed_residual:e} mixed_residual_full={full_mixed_residual:e} cpu_energy={energy:.12} device_energy={:.12} exchange={e_dense_fock:.12}", resident.cycles, resident.device_energy);
+    }
     let delta_e = Real::from(resident.delta_energy);
     let delta_p = Real::from(resident.density_rmsd);
     let status = if resident.converged {
@@ -621,7 +777,9 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
     };
     let mut info = ScfInfo::new(max_cycles);
     if collect_info {
-        let dipole = super::compute_wavefunction_dipole(&wfn, integrals);
+        let dipole = super::compute_wavefunction_dipole(
+            &wfn, host_geometry.expect("requested resident information geometry").integrals,
+        );
         info.record_iteration(
             resident.cycles,
             energy,
@@ -636,10 +794,13 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         }
     }
 
+    *resident_state_pending = !materialize_host_state;
     Ok(ScfResult {
         status,
         iterations: resident.cycles,
         energy,
+        classical_energy: Some(resident.classical_energy),
+        total_energy: Some(resident.total_energy),
         wavefunction: wfn.into_inner(),
         final_potential,
         delta_e,
@@ -821,6 +982,187 @@ mod tests {
             dense_exchange_owner: true,
             webgpu_context: true,
         }
+    }
+
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[test]
+    fn caffeine_terminal_state_is_device_owned_and_scheduling_is_bounded() {
+        use crate::xtb::{Gxtb, ScfOptions};
+        use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy};
+        use mctc::io::{read_structure, CoordinateUnit};
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../bench_data/caffeine.xyz");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let options = ScfOptions::default();
+        let mut reference = Gxtb::default().prepare(structure.clone()).unwrap();
+        let expected = reference.energy(&options).unwrap();
+        let mut resident = Gxtb::default().with_execution(GxtbExecutionPolicy {
+            one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
+            scf: ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired,
+        }).prepare(structure).unwrap();
+        let prepared_telemetry = resident.gpu_telemetry().unwrap();
+        assert_eq!(prepared_telemetry.readback_calls, 0);
+        assert_eq!(prepared_telemetry.hard_waits, 0);
+        let first = resident.energy(&options).unwrap();
+        let first_scalar = resident.gpu_telemetry().unwrap().delta_since(prepared_telemetry);
+        let plane_bytes = (resident.basis().nao().pow(2) * size_of::<f32>()) as u64;
+        assert!(first_scalar.readback_bytes < plane_bytes);
+        let first_density = resident.state().unwrap().unwrap().density[0].clone();
+        assert!(first.convergence.converged && expected.convergence.converged);
+        assert!((1..=options.max_iterations).contains(&first.convergence.iterations));
+        // Cross-precision rounding can shift a threshold crossing; same-backend
+        // reset determinism is checked below, with the physical error gate unchanged.
+        assert!((first.total - expected.total).abs() < 2.0e-5);
+        eprintln!("RESIDENT_PUBLIC cpu_cycles={} gpu_cycles={} energy_error={:e}",
+            expected.convergence.iterations, first.convergence.iterations,
+            (first.total - expected.total).abs());
+
+        resident.reset_state();
+        let before = resident.gpu_telemetry().unwrap();
+        let warm = resident.energy(&options).unwrap();
+        let telemetry = resident.gpu_telemetry().unwrap().delta_since(before);
+        assert_eq!(warm.total, first.total);
+        assert_eq!(warm.convergence.iterations, first.convergence.iterations);
+        // Scalar checkpoints bound queued commands independently of the maximum
+        // iteration budget. Terminal matrices remain device-owned.
+        let checkpoints = warm.convergence.iterations.div_ceil(4)
+            .min((options.max_iterations - 1) / 4) as u64;
+        assert_eq!(telemetry.submissions, checkpoints + 1);
+        assert_eq!(telemetry.hard_waits, checkpoints + 1);
+        assert_eq!(telemetry.readback_calls, checkpoints + 1);
+        // Energy-only results transfer O(n) channels; both AO-square planes stay resident.
+        assert!(telemetry.readback_bytes < plane_bytes);
+        assert_eq!(telemetry.pipeline_compilations, 0);
+        assert_eq!(telemetry.buffer_allocations, 0);
+        let before_state = resident.gpu_telemetry().unwrap();
+        let state = resident.state().unwrap().unwrap();
+        assert_eq!(state.density[0], first_density);
+        let density_pointer = state.density[0].as_ptr();
+        let state_io = resident.gpu_telemetry().unwrap().delta_since(before_state);
+        assert_eq!(state_io.readback_calls, 1);
+        assert_eq!(state_io.readback_bytes, 2 * plane_bytes);
+        let before_cached = resident.gpu_telemetry().unwrap();
+        assert_eq!(resident.state().unwrap().unwrap().density[0].as_ptr(), density_pointer);
+        assert_eq!(resident.gpu_telemetry().unwrap().delta_since(before_cached).readback_calls, 0);
+        // A host Mulliken refresh produces f64 contractions here. The accepted
+        // device populations must survive the public-state boundary unchanged.
+        for &value in state.qsh[0].iter().chain(state.qat[0].iter())
+            .chain(state.dpat[0].iter()).chain(state.qpat[0].iter())
+        {
+            assert_eq!(value, f64::from(value as f32));
+        }
+        assert!(state.qat[0].iter().any(|q| q.abs() > 0.1));
+        assert!(state.qat[0].sum().abs() < 2.0e-5);
+
+        let before = resident.gpu_telemetry().unwrap();
+        let overlap = resident.overlap().expect("explicit device overlap read");
+        let pointer = overlap.as_ptr();
+        let cpu_overlap = reference.overlap().unwrap();
+        assert_eq!(overlap.dim(), cpu_overlap.dim());
+        let overlap_error = overlap.iter().zip(cpu_overlap.iter())
+            .map(|(a, b)| (a - b).abs()).fold(0.0_f64, f64::max);
+        assert!(overlap_error < 2.0e-6);
+        let telemetry = resident.gpu_telemetry().unwrap().delta_since(before);
+        assert_eq!(telemetry.readback_calls, 1);
+        assert_eq!(telemetry.readback_bytes, (first_density.len() * size_of::<f32>()) as u64);
+        let before = resident.gpu_telemetry().unwrap();
+        assert_eq!(resident.overlap().unwrap().as_ptr(), pointer);
+        assert_eq!(resident.gpu_telemetry().unwrap().delta_since(before).readback_calls, 0);
+
+        let before = resident.gpu_telemetry().unwrap();
+        let reference_classical = reference.classical_components().unwrap();
+        let resident_classical = resident.classical_components().unwrap();
+        assert!((resident_classical.repulsion_energy - reference_classical.repulsion_energy).abs() < 1.0e-12);
+        assert_eq!(resident.state().unwrap().unwrap().density[0], first_density);
+        assert_eq!(resident.gpu_telemetry().unwrap().delta_since(before).readback_calls, 0);
+
+        resident.energy(&options).unwrap();
+        let before_restart = resident.gpu_telemetry().unwrap();
+        let restart = resident.energy(&options).unwrap();
+        let restart_io = resident.gpu_telemetry().unwrap().delta_since(before_restart);
+        assert!(restart.convergence.converged);
+        // Restart improves on a fresh solve; its precise threshold-crossing cycle
+        // depends on f32 rounding and is measured separately from physical accuracy.
+        assert!(restart.convergence.iterations < first.convergence.iterations);
+        eprintln!("RESIDENT_RESTART fresh_cycles={} restart_cycles={} energy_change={:e}",
+            first.convergence.iterations, restart.convergence.iterations,
+            (restart.total - first.total).abs());
+        assert!((restart.total - first.total).abs() < 2.0e-5);
+        assert!(restart_io.upload_bytes < plane_bytes);
+        assert!(restart_io.readback_bytes < plane_bytes);
+        assert_eq!(restart_io.buffer_allocations, 0);
+        assert_eq!(restart_io.readback_calls, restart.convergence.iterations.div_ceil(4) as u64 + 1);
+
+        let changed_budget = ScfOptions { max_iterations: options.max_iterations - 1, ..options };
+        let changed = resident.energy(&changed_budget).unwrap();
+        assert!(changed.convergence.converged);
+        assert!((changed.total - first.total).abs() < 2.0e-5);
+        assert!(resident.state().unwrap().unwrap().density[0].iter().all(|value| value.is_finite()));
+
+        for max_iterations in [15, 16, 17, 31, 32, 33, 64] {
+            let bounded = ScfOptions { max_iterations, ..changed_budget.clone() };
+            assert!(resident.energy(&bounded).unwrap().convergence.converged);
+            let before = resident.gpu_telemetry().unwrap();
+            let result = resident.energy(&bounded).unwrap();
+            let io = resident.gpu_telemetry().unwrap().delta_since(before);
+            assert!(result.convergence.converged);
+            assert!((result.total - first.total).abs() < 2.0e-5);
+            let joins = 1 + result.convergence.iterations.div_ceil(4)
+                .min((max_iterations - 1) / 4) as u64;
+            assert_eq!(io.submissions, joins);
+            assert_eq!(io.hard_waits, joins);
+            assert_eq!(io.readback_calls, joins);
+            assert_eq!(io.buffer_allocations, 0);
+        }
+
+        resident.energy(&changed_budget).unwrap();
+        let before_geometry = resident.gpu_telemetry().unwrap();
+        let mut invalid = resident.structure().clone();
+        invalid.total_charge += 1.0;
+        assert!(resident.replace_structure(invalid, crate::xtb::StateReuse::Preserve).is_err());
+        assert_eq!(resident.gpu_telemetry().unwrap().delta_since(before_geometry).readback_calls, 0);
+        let geometry = resident.structure().clone();
+        for displacement in [0.002, 0.004, 0.006] {
+            let before_geometry = resident.gpu_telemetry().unwrap();
+            let mut moved = geometry.clone();
+            moved.positions[0].x += displacement;
+            resident.replace_structure(moved.clone(), crate::xtb::StateReuse::Preserve).unwrap();
+            let geometry_io = resident.gpu_telemetry().unwrap().delta_since(before_geometry);
+            assert_eq!(geometry_io.readback_calls, 1);
+            assert_eq!(geometry_io.readback_bytes, 2 * plane_bytes);
+            let actual = resident.energy(&changed_budget).unwrap();
+            let mut independent = Gxtb::default().prepare(moved).unwrap();
+            let expected = independent.energy(&changed_budget).unwrap();
+            assert!(actual.convergence.converged && expected.convergence.converged);
+            assert!((actual.total - expected.total).abs() < 2.0e-5);
+        }
+    }
+
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[test]
+    fn caffeine_cluster_first_cycle_matches_cpu() {
+        use crate::xtb::{Gxtb, ScfOptions};
+        use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy};
+        use mctc::io::{read_structure, CoordinateUnit};
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../bench_data/caffeine2_dense.xyz");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let options = ScfOptions { max_iterations: 1, ..ScfOptions::default() };
+        let mut reference = Gxtb::default().prepare(structure.clone()).unwrap();
+        let expected = reference.energy(&options).unwrap();
+        let mut resident = Gxtb::default().with_execution(GxtbExecutionPolicy {
+            one_electron: ScfGxtbOneElectronPolicy::CpuF64,
+            scf: ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired,
+        }).prepare(structure).unwrap();
+        let actual = resident.energy(&options).expect("first resident eigensolve must complete");
+        eprintln!("RESIDENT_FIRST_CYCLE cpu={:.12} gpu={:.12} error={:e}",
+            expected.total, actual.total, (expected.total-actual.total).abs());
+        assert_eq!(actual.convergence.iterations, 1);
+        assert!(!actual.convergence.converged);
+        assert!(actual.total.is_finite());
+        assert!(resident.state().unwrap().unwrap().emo[0].iter().all(|value| value.is_finite()));
+        assert!((actual.total-expected.total).abs() < 2.0e-5);
     }
 
     #[test]

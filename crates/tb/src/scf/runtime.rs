@@ -92,6 +92,9 @@ pub(crate) struct GxtbSinglepointScfRuntime {
     pub(crate) dense_fock: Option<Box<dyn DenseFockContribution>>,
     pub(crate) dense_fock_auto: bool,
     pub(crate) webgpu_policy: ScfGxtbScfPolicy,
+    pub(crate) defer_resident_state: bool,
+    pub(crate) resident_restart: bool,
+    pub(crate) resident_state_pending: bool,
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
     pub(crate) webgpu: Option<crate::scf::f32_native::WebGpuContext>,
 }
@@ -248,6 +251,17 @@ impl PreparedSinglepointScfState {
         let runtime = self.gxtb_runtime_mut().ok_or_else(|| {
             Error::InvalidInput("WebGPU SCF policy requires a prepared g-xTB runtime".to_string())
         })?;
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        if !policy.uses_resident_scf()
+            && runtime.pre_scf_components.as_deref().is_some_and(|components| {
+                components.device_one_electron.is_some()
+                    && components.one_electron.hamiltonian.is_empty()
+            })
+        {
+            return Err(Error::InvalidInput(
+                "device-only g-xTB geometry requires resident SCF or explicit host materialization".into(),
+            ));
+        }
         runtime.webgpu_policy = policy;
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
         {
@@ -515,6 +529,9 @@ impl PreparedSinglepointScfState {
                             dense_fock,
                             dense_fock_auto,
                             webgpu_policy: ScfGxtbScfPolicy::CpuF64,
+                            defer_resident_state: false,
+                            resident_restart: false,
+                            resident_state_pending: false,
                             #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
                             webgpu: retained_gxtb_webgpu,
                         }));
@@ -522,6 +539,15 @@ impl PreparedSinglepointScfState {
                 }
             }
 
+            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            if self.gxtb_runtime()
+                .and_then(|runtime| runtime.pre_scf_components.as_deref())
+                .is_some_and(|components| components.device_one_electron.is_some()
+                    && components.one_electron.hamiltonian.is_empty())
+            {
+                self.geometry = None;
+                return Ok(());
+            }
             let shell_selfenergy = self.shell_selfenergy.as_deref();
             let geometry = match hamiltonian.method_kind() {
                 CoreMethod::Gxtb

@@ -332,7 +332,7 @@ fn run_case(case: &MoleculeChargeCase, compute_gradient: bool) -> FinalObservabl
     FinalObservables {
         energy: energy.total,
         charges: calculation
-            .state()
+            .state().unwrap()
             .expect("accepted state")
             .qat
             .first()

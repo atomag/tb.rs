@@ -101,8 +101,13 @@ fn xtb_singlepoint_with_runtime_impl_inner(
     if debug_exit_after_stage("runtime") {
         return Ok((debug_stage_result(), None));
     }
-    let classical_energy =
-        prepare_classical_prescf(mol, xtb_calc, accuracy.compute_gradient, runtime)?;
+    let device_total = accuracy.gxtb_execution.scf
+        == crate::xtb::gxtb::scf::ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired;
+    let host_classical_energy = if device_total {
+        None
+    } else {
+        Some(prepare_classical_prescf(mol, xtb_calc, accuracy.compute_gradient, runtime)?)
+    };
     if let Some(started) = stage_started.replace(Instant::now()) {
         eprintln!(
             "DBG_SINGLEPOINT_BUCKET name=classical_prescf total_ms={:.3}",
@@ -125,7 +130,13 @@ fn xtb_singlepoint_with_runtime_impl_inner(
     // 4. Compute total energy
     // Follow Fortran tblite directly: no additional post-SCF atomic shift is applied.
     let scf_energy = scf_result.energy;
-    let total_energy = classical_energy + scf_energy;
+    let (classical_energy, total_energy) = match (
+        scf_result.classical_energy, scf_result.total_energy, host_classical_energy,
+    ) {
+        (Some(classical), Some(total), _) => (classical, total),
+        (None, None, Some(classical)) => (classical, classical + scf_energy),
+        _ => return Err(Error::InvalidInput("SCF energy ownership is incomplete".into())),
+    };
     let energies = if accuracy.atom_energy_mode == AtomEnergyMode::Atomwise {
         compute_singlepoint_energies_fortran(
             mol,

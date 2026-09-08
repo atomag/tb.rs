@@ -33,6 +33,8 @@ pub(crate) struct GxtbSystem {
     prepared: Arc<PreparedSystem>,
     pub(super) structure: Structure,
     h0_digest: [u8; 32],
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    host_overlap: std::sync::OnceLock<ndarray::Array2<Real>>,
 }
 
 impl GxtbSystem {
@@ -44,6 +46,14 @@ impl GxtbSystem {
             canonical_structure.total_charge,
             response_level,
         )?;
+        Self::from_prepared(structure, canonical_structure, prepared)
+    }
+
+    pub(super) fn from_prepared(
+        structure: &Structure,
+        canonical_structure: Structure,
+        prepared: super::PreparedSystem,
+    ) -> Result<Self> {
         let basis = prepared.acp_basis.clone();
         let h0 = CoreHamiltonian::new_gxtb(&canonical_structure, &basis)?;
         let target_electrons = reference_electron_count(&h0, &basis, &canonical_structure);
@@ -69,6 +79,8 @@ impl GxtbSystem {
             prepared: Arc::new(prepared),
             structure: structure.clone(),
             h0_digest,
+            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            host_overlap: std::sync::OnceLock::new(),
         })
     }
 
@@ -107,8 +119,24 @@ impl GxtbSystem {
         )
     }
 
-    pub(crate) fn overlap(&self) -> &ndarray::Array2<Real> {
-        &self.prepared.scf_integrals.overlap
+    pub(crate) fn overlap(
+        &self,
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        context: Option<&crate::scf::f32_native::WebGpuContext>,
+    ) -> Result<&ndarray::Array2<Real>> {
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        if let Some(device) = self.prepared.device_one_electron.as_ref() {
+            if let Some(overlap) = self.host_overlap.get() {
+                return Ok(overlap);
+            }
+            let context = context.ok_or_else(|| {
+                Error::InvalidInput("device overlap requires its calculation context".into())
+            })?;
+            let overlap = context.materialize_gxtb_overlap(device)?;
+            let _ = self.host_overlap.set(overlap);
+            return Ok(self.host_overlap.get().expect("initialized host overlap"));
+        }
+        Ok(&self.prepared.scf_integrals.overlap)
     }
 
     pub(crate) fn derivative_capability(&self) -> ResponseLevel {
@@ -172,9 +200,17 @@ impl GxtbSystem {
         let dispersion_energy = self
             .dispersion
             .non_scf_energy(&canonical_structure, &mut dispersion_cache)?;
+        let repulsion_energy = match prepared.repulsion_energy {
+            Some(energy) => energy,
+            None => {
+                // Explicit pre-SCF reference query; accepted SCF energy is unchanged.
+                let model = Model::from_gxtb_tables(&canonical_structure)?;
+                model.repulsion_energy_from_pre_scf_state(&prepared.state, &mut model.new_cache())?
+            }
+        };
         GxtbClassicalEnergyComponents::new(
             prepared.atomic_increment_energy,
-            prepared.repulsion_energy,
+            repulsion_energy,
             dispersion_energy,
             interaction_energy,
         )

@@ -638,13 +638,14 @@ impl GxtbMfxOfxDenseFock {
     }
 
     #[cfg(feature = "webgpu")]
-    pub(crate) fn prepare_direct_webgpu_coefficients_f32(
+    pub(crate) fn prepare_resident_webgpu_metadata_f32(
         &mut self,
-        input: DenseFockInput<'_>,
+        structure: &Structure,
+        basis: &BasisSet,
     ) -> Result<GxtbKfockDirectPreparedF32> {
-        let mut output = GxtbKfockDirectPreparedF32::default();
-        self.prepare_direct_webgpu_coefficients_f32_into(input, &mut output)?;
-        Ok(output)
+        self.kfock_mut()
+            .ok_or_else(|| Error::InvalidInput("resident KFOCK requires an active owner".into()))?
+            .prepare_resident_webgpu_metadata_f32(structure, basis)
     }
 
     #[cfg(all(test, feature = "gxtb-audit"))]

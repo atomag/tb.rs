@@ -101,21 +101,58 @@ impl Gxtb {
     /// prepared here. SCF starts only when an operation is requested. Invalid
     /// geometry, unsupported elements or solvation preparation errors yield no session.
     pub fn prepare(self, structure: Structure) -> Result<GxtbCalculation> {
-        let system = self.prepare_system(structure)?;
-        Ok(GxtbCalculation::from_system(self, system))
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        let context = if self.execution.scf == super::scf::ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired {
+            Some(crate::scf::f32_native::WebGpuContext::request_blocking()?)
+        } else {
+            None
+        };
+        let system = self.prepare_system(
+            structure,
+            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            context.as_ref(),
+        )?;
+        Ok(GxtbCalculation::from_system(
+            self, system,
+            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            context,
+        ))
     }
 
     pub(super) fn execution(&self) -> &GxtbExecutionPolicy {
         &self.execution
     }
 
-    pub(super) fn prepare_system(&self, structure: Structure) -> Result<GxtbSystem> {
-        let mut system = match &self.dispersion {
+    pub(super) fn prepare_system(
+        &self,
+        structure: Structure,
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        context: Option<&crate::scf::f32_native::WebGpuContext>,
+    ) -> Result<GxtbSystem> {
+        let device_system: Option<GxtbSystem> = {
+            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            {
+                if let Some(context) = context.filter(|_| self.execution.scf == super::scf::ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired) {
+                    if !matches!(self.dispersion, GxtbDispersion::NativeRevD4) {
+                        return Err(crate::error::Error::InvalidInput("resident preparation requires native revD4".into()));
+                    }
+                    let canonical = structure.central_cell_canonicalized()?;
+                    let model = super::Model::from_gxtb_tables(&canonical)?;
+                    let prepared = model.prepare_resident_pre_scf_components(&canonical, self.response_level, context)?;
+                    Some(GxtbSystem::from_prepared(&structure, canonical, prepared)?)
+                } else {
+                    None
+                }
+            }
+            #[cfg(not(all(feature = "webgpu", not(target_arch = "wasm32"))))]
+            { None }
+        };
+        let mut system = if let Some(system) = device_system { system } else { match &self.dispersion {
             GxtbDispersion::NativeRevD4 => GxtbSystem::new(&structure, self.response_level)?,
             GxtbDispersion::D3(parameters) => {
                 GxtbSystem::with_d3(&structure, self.response_level, parameters.clone())?
             }
-        };
+        }};
         if self.spin_polarized {
             system = system.with_spin_polarization(&structure);
         }

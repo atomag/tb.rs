@@ -1,8 +1,10 @@
 # Calculation ownership and repository governance
 
-This document distinguishes implemented boundaries from remaining migration work.
-Numerical formulas, captured references and parity tolerances are unchanged by
-the ownership migration.
+This document records the maintained calculation and response ownership boundaries.
+Structural optimizations preserve numerical formulas. External-reference and
+CPU/GPU comparisons use the approved relative tolerance 1e-3 plus a documented,
+observable-specific absolute floor. Convergence, finite values and valid shapes
+remain independent requirements. Historical records retain their original gates.
 
 ## Supported public facade
 
@@ -36,8 +38,9 @@ tb-cli       -> [mctc, stda, tb]
 ```
 
 DFT-D3 numerical kernels are owned by `dftd3`, with no `tb` dependency.
-`tb::disp::d3` retains the tight-binding lifecycle adapter. Shared lattice
-construction and cutoffs are owned by `mctc::lattice`.
+`DispersionCorrection` in `crates/tb/src/disp/correction` supplies the tight-binding
+lifecycle adapter; the obsolete `tb::disp::d3` module has been removed. Shared
+lattice construction and cutoffs are owned by `mctc::lattice`.
 
 DFT-D4 coefficient algorithms and DFT-revD4 reference data have independent
 package ownership. `dftd4` owns generic D4/D4S models and depends only on `mctc`
@@ -74,24 +77,27 @@ Canonical generic facilities remain `tb::blas`, `tb::lapack`, `tb::parallel`,
 `tb::electronic::hdf5`, and `tb::solvation::lebedev`. Native post-processing owns
 `post_processing::dictionary`.
 
-### Internal ownership work still pending
+### Internal ownership and lifetime pins
 
-The public session migration is implemented. The following internal work remains:
+GFN2-specific Coulomb, repulsion and halogen objects belong to `Gfn2System`.
+`GxtbSystem` retains its own prepared graph and constructs no inactive GFN2
+objects. Shared execution borrows the applicable model through the concrete
+method contract; missing required GFN2 input is an error.
 
-* consolidate `PreparedSinglepointScfState` and method runtime data into
-  method-owned system/work structures;
-* replace the remaining `Arc<PreparedSystem>` storage paths and H0/integral
-  storage wrappers with the prepared system's borrowed problem;
-* remove reverse `scf` imports of xTB implementations and finish static method
-  adapter dispatch;
-* separate accepted electronic state from mapping, projector and derivative
-  scratch;
-* consolidate resident GPU authority and transfer reporting;
-* remove remaining nominal compatibility aliases and physically remove retired
-  source files through the guarded removal operation.
+`PreparedSinglepointScfState` transfers an incoming prepared owner into its
+method runtime. Its pending slot is empty after successful preparation.
+`ScfGeometryStorage` owns one integral/H0 pair or one lifetime pin to the prepared
+g-xTB graph, with an optional backend H0 override. The solver receives only
+`ScfProblem` references. The ownership regression checks three strong references
+in its isolated setup (caller, method runtime, geometry) and unchanged matrix
+addresses. Failed preparation retains the incoming graph for a corrected retry.
 
-No orphan-source exemption or compatibility shim is used to declare these steps
-complete.
+The shared orchestration and closed method-runtime dispatch remain explicit
+internal implementation details. Remaining Arc handles pin immutable graph or
+device-cache lifetimes; they do not duplicate the prepared numerical matrices.
+Geometry updates invalidate dependent buffers; electronic resets retain valid
+geometry work. Retired source files have been physically removed and the strict
+orphan-source audit reports zero. No exemption is used.
 
 ### Dispersion lifecycle
 
@@ -99,8 +105,9 @@ complete.
 contains the tight-binding lifecycle adapters. D3 remains in the
 charge-independent energy path. D4 can contribute to SCF. Concrete
 method configurations distinguish native dispersion from explicit D3 ablations.
-The current internal `DispersionCorrection` owner is retained until the remaining
-method-local runtime split is completed.
+The internal `DispersionCorrection` is the sole closed owner of the selected
+correction. Numerical kernels and parameter tables remain in independent crates;
+calculation-specific caches stay with the session work.
 
 ## STDA response boundary
 
@@ -121,15 +128,33 @@ metadata and electric-dipole integrals are prepared once per response input. A
 subsequent response request does not re-import the ground state. The response-only
 constructor also accepts caller-owned basis and integrals by reference.
 
-The existing std2-compatible linear-response gauge copies coefficients only when
-rotating a degenerate orbital pair. Input orbitals remain unchanged. Active-space
-solver arrays still allocate; this interface does not claim an allocation-free
-response algorithm. Response workspace still constructs the Cartesian overlap
-and its Löwdin factor using the existing response-specific basis convention;
-these differ from the ground-state spherical overlap. Their reuse across requests
-remains separate work. `ResponseInput::new` uses the established `StdaXtb` or
-`StdaGxtb` response models. A separately parametrized GFN2 response model and the
-distinct `GxtbTda` kernel have not been added by this ownership refactor.
+`ResponseInput::prepare` creates a `PreparedResponse` with one geometry snapshot,
+Cartesian response overlap, Löwdin factor and geometry interaction data. These
+use the response-specific basis convention, distinct from spherical ground-state
+overlap. Repeated spectrum, SOS and linear-response requests reuse these products.
+Only one spectrum and one linear-response active space are retained at a time.
+
+The std2-compatible response gauge uses copy-on-write for a rotated degenerate
+pair, preserving caller orbitals. Linear response retains A+B and the A-B inverse;
+the original A-B allocation is released after inversion. A single contiguous pass
+assembles the frequency-dependent packed operator. Factor, pivot and RHS capacity
+is reused through active-space shape changes. The static tensor and eight dynamic
+3x3 tensors are cached by the actual f32 frequency operator. New frequencies
+require factorization, while cached operators require no matrix traversal.
+`ResponseWorkStats` distinguishes builds, factorizations, scratch capacity and
+retained packed-matrix bytes; these are separate from process RSS.
+
+Replacing electronic input clears state-dependent products and tensor caches;
+unchanged AO functions retain geometry work. Geometry or AO-function changes
+rebuild overlap and Löwdin preparation. Invalid replacement leaves the prior
+prepared response usable. Public inputs validate dimensions, atom/AO maps, finite
+values, method choice and request scope; session adapters also check convergence.
+
+`prepare_gfn2_response` borrows a converged GFN2 session with an explicit
+`StdaXtb` or `StdaGxtb` response-model choice. This is a ground-state provider,
+with no claim of a separately parameterized GFN2 response method. The distinct
+source-derived `GxtbTda` kernel and the released periodic model's molecular
+large-cell ground-state limit remain separate documented model-scope limitations.
 
 The standalone `cargo run -p stda --release --offline --example response_input`
 example passes explicit borrowed arrays. `crates/stda/tests/response_input.rs`
@@ -157,7 +182,8 @@ Supported production and maintained-target checks are:
 ```text
 cargo check --workspace --all-features --lib --bins --examples --locked --offline
 cargo check -p tb -p tb-cli -p stda --all-features --all-targets --offline
-ast-grep test -c tools/ast-grep/sgconfig.yml --skip-snapshot-tests
+ast-grep test -c tools/ast-grep/sgconfig.yml
+cargo test --workspace --release --locked --offline
 ```
 
 `hdf5-lite` omits upstream-only `tempfile` and system-HDF5 test dependencies. Its
@@ -173,8 +199,11 @@ separate from structural changes.
 
 ## Vendor integrity
 
-All vendored checksum files remain authoritative. The migration does not modify
-vendor code, numerical reference arrays or fixture tolerances.
+All vendored checksum files remain authoritative. Numerical reference arrays
+remain source-owned. The periodic STDA reference now records an independent
+Fortran std2 calculation on frozen native orbitals, with input/output/binary
+checksums and the previous Rust-only self-reference retained in its provenance.
+The approved relative tolerance policy is recorded independently from code fixes.
 
 ## Performance review
 
@@ -207,23 +236,32 @@ geometry updates. The cache compares complete bytes and length, never overwrites
 an existing buffer, and retains at most 64 buffers of at most 256 payload bytes.
 Its bounds control resource retention only; they do not select a numerical method.
 
-The instrumented pre-optimization and paired A/B records for this continuation
-are `benchmarks/architecture-continuation-20260905-before.json` and
-`benchmarks/architecture-continuation-20260905-final-paired.json`. The earlier
-`architecture-continuation-20260905-paired.json` remains as an intermediate
-measurement. The final formatted build was measured again because its binary
-checksum changed. Timing, RSS and API payloads are kept together with commands
-and binary checksums. These measurements cover two molecular fixtures and four
-native lifecycle modes. Other GPU workloads require separate verification.
-See `architecture-continuation-2026-09-05.md` for actual outcomes and open gates.
+Complete GPU Fock tickets overwrite the destination directly. The combination
+shader writes both triangles from the canonical upper entries, removing host
+zeroing, accumulation and subsequent symmetry passes. Partial tickets retain
+additive semantics. A hardware test poisons redundant inputs and checks exact
+symmetry and the canonical expression. Scalar readback converts directly into its
+final f64 allocation. Device payload counters measure API requests; reducing host
+passes can improve memory traffic without changing GPU payload bytes.
+
+`caffeine_lifecycle` constructs deterministic 1/2/4/8-monomer clusters from
+`bench_data/caffeine.xyz`, verifies its SHA-256 and checks intermolecular distances.
+They are constructed benchmark geometries. The runner records original transforms,
+charge/spin, SCF convergence, energies, roots, oscillator strengths and response
+tensors, together with timing, RSS and GPU allocation/transfer counters. Final
+paired runs use frozen correctness-equivalent binaries and isolated serial runs.
+
+Earlier CO2/07-mb33 measurements and interrupted candidate caffeine measurements
+are historical evidence with their original scope. Current results and exact
+source/binary provenance are recorded in `five-item-closure-2026-09-05.md`.
 
 ## Architecture audit
 
 The `architecture-audit` tool records source dependencies and public exposure.
 The orphan-source test remains active. Removing an old module declaration is
 insufficient while its unreferenced implementation remains in the repository.
-Generated audit reports must be refreshed after the final physical source cleanup;
-existing graph-budget checks must remain enforced.
+Generated audit reports and graph budgets are checked on the final source. The
+strict zero-orphan test and existing graph-budget checks remain enforced.
 
 ## Governed Rustdoc publication
 
@@ -238,6 +276,6 @@ RUSTDOCFLAGS="-D warnings" cargo doc -p tb --all-features --document-private-ite
 cargo test --workspace --doc --locked --offline
 ```
 
-The existing publication workflow controls Pages deployment. Source cleanup,
-private-item documentation and remaining nominal alias removal are required
-before this migration can be marked complete.
+The publication workflow validates the `xtb` and `electronic` public entry points
+and the private SCF view before Pages deployment. The removed `calculation` entry
+must remain absent. Completion evidence is tied to final test logs and Git hashes.

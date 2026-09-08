@@ -180,10 +180,35 @@ pub(super) fn prepare_singlepoint_runtime(
             Arc::new(gxtb_runtime_pre_scf_components(mol, requested)?)
         };
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        let components = if (compute_derivatives || !gxtb_scf_policy.uses_resident_scf())
+            && components.device_one_electron.is_some()
+            && components.one_electron.hamiltonian.is_empty()
+        {
+            if runtime.webgpu.is_none() {
+                runtime.webgpu = runtime.scf.take_gxtb_webgpu_context();
+                if runtime.webgpu.is_none() {
+                    runtime.webgpu = Some(crate::scf::f32_native::WebGpuContext::request_blocking()?);
+                }
+            }
+            let context = runtime.webgpu.as_ref().expect("requested host-view context");
+            let (one_electron, scf_integrals) = context.materialize_gxtb_one_electron(
+                &components.acp_basis,
+                components.device_one_electron.as_ref().expect("validated device geometry"),
+            )?;
+            let mut host_components = (*components).clone();
+            host_components.one_electron = one_electron;
+            host_components.scf_integrals = scf_integrals;
+            Arc::new(host_components)
+        } else {
+            components
+        };
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
         {
             gxtb_webgpu_signature = Some(gxtb_prepared_identity(&components));
         }
-        prepare_h0(runtime, mol, &components, gxtb_one_electron_policy)?;
+        if !gxtb_scf_policy.uses_resident_scf() {
+            prepare_h0(runtime, mol, &components, gxtb_one_electron_policy)?;
+        }
         if let Some(started) = stage_started.replace(Instant::now()) {
             eprintln!(
                 "DBG_RUNTIME_TIMING name=gxtb_components total_ms={:.3}",

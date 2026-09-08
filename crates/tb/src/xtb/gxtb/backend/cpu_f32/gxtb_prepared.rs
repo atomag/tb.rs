@@ -28,6 +28,14 @@ const DESCRIPTOR_RELATIVE_GATE_F32: f32 = 2.0e-4;
 /// remain host-owned. All calculation-heavy q-vSZP roots, overlap recurrences,
 /// diatomic scaling, EHT shell factors, and ACP contractions are represented by
 /// the resident kernels consumed by this plan.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "webgpu", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub(crate) struct GxtbH0OnsiteF32 {
+    pub coefficients: [f32; 6],
+    pub ao_range: [u32; 2],
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct GxtbPreparedOneElectronPlanF32 {
     pub nao: usize,
@@ -36,7 +44,7 @@ pub(crate) struct GxtbPreparedOneElectronPlanF32 {
     pub eht_shells: Vec<GxtbEhtShellF32>,
     pub h0_pairs: Vec<GxtbQvszpH0AtomPairF32>,
     pub h0_pair_ao_offsets: Vec<[usize; 2]>,
-    pub h0_onsite: Vec<f32>,
+    pub h0_onsite: Vec<GxtbH0OnsiteF32>,
     pub acp_atoms: Vec<GxtbQvszpAtomF32>,
     pub positions: Vec<[f32; 3]>,
     pub acp_shells: Vec<GxtbQvszpShellInputF32>,
@@ -85,14 +93,29 @@ impl GxtbPreparedOneElectronPlanF32 {
         let matrix_len = self.nao.checked_mul(self.nao).ok_or_else(|| {
             Error::InvalidInput("prepared native-f32 H0 matrix extent overflows usize".to_string())
         })?;
-        if self.h0_onsite.len() != matrix_len {
-            return Err(Error::InvalidInput(format!(
-                "prepared native-f32 H0 onsite plane needs {matrix_len} values, got {}",
-                self.h0_onsite.len()
-            )));
+        let mut h_eht = vec![0.0_f32; matrix_len];
+        let mut next_ao = 0_usize;
+        for shell in &self.h0_onsite {
+            let start = shell.ao_range[0] as usize;
+            let end = start.checked_add(shell.ao_range[1] as usize).ok_or_else(|| {
+                Error::InvalidInput("prepared native-f32 H0 onsite AO range overflows usize".into())
+            })?;
+            if start != next_ao || end <= start || end > self.nao {
+                return Err(Error::InvalidInput("prepared native-f32 H0 onsite AO coverage is inconsistent".into()));
+            }
+            let c = shell.coefficients;
+            let level = f64::from(c[0]) + f64::from(c[1]);
+            let coefficient = f64::from(c[2]) + f64::from(c[3]);
+            let coordination = f64::from(c[4]) + f64::from(c[5]);
+            let value = (level - coefficient * coordination) as f32;
+            for ao in start..end {
+                h_eht[ao * self.nao + ao] = value;
+            }
+            next_ao = end;
         }
-
-        let mut h_eht = self.h0_onsite.clone();
+        if next_ao != self.nao {
+            return Err(Error::InvalidInput("prepared native-f32 H0 onsite shells do not cover the AO space".into()));
+        }
         for (block_index, ((request, block), offsets)) in self
             .h0_pairs
             .iter()
@@ -366,7 +389,10 @@ fn validate_descriptor_source(
 /// Lower a maintained finite g-xTB pre-SCF graph into resident native-f32 inputs.
 pub(crate) fn gxtb_prepared_one_electron_plan_f32(
     structure: &Structure,
-    prepared: &PreparedSystem,
+    state: &crate::xtb::gxtb::AtomicEnvironment,
+    h0_basis: &BasisSet,
+    acp_basis: &BasisSet,
+    h1_reference: Option<&ndarray::Array2<mctc::env::Real>>,
 ) -> Result<GxtbPreparedOneElectronPlanF32> {
     if structure.periodic != PeriodicBoundary::None {
         return Err(Error::InvalidInput(
@@ -377,7 +403,7 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
     if structure.natoms == 0
         || structure.natoms != structure.elements.len()
         || structure.natoms != structure.positions.len()
-        || prepared.state.atomic_numbers().len() != structure.natoms
+        || state.atomic_numbers().len() != structure.natoms
     {
         return Err(Error::InvalidInput(
             "prepared native-f32 one-electron lowering received inconsistent atom arrays"
@@ -386,54 +412,39 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
     }
     for (atom, element) in structure.elements.iter().enumerate() {
         let actual = usize::from(element.atomic_number());
-        if prepared.state.atomic_numbers()[atom] != actual {
+        if state.atomic_numbers()[atom] != actual {
             return Err(Error::InvalidInput(format!(
                 "prepared native-f32 atom {atom} has state Z={} and structure Z={actual}",
-                prepared.state.atomic_numbers()[atom]
+                state.atomic_numbers()[atom]
             )));
         }
     }
 
-    let nao = prepared.h0_basis.nao();
-    let matrix_shape = (nao, nao);
-    let component_shapes = [
-        prepared.one_electron.h_eht.dim(),
-        prepared.one_electron.h_h1_anisotropy.dim(),
-        prepared.one_electron.h_acp.dim(),
-    ];
-    let component_planes_available = component_shapes.iter().all(|shape| *shape == matrix_shape);
-    let component_planes_dropped = component_shapes.iter().all(|shape| *shape == (0, 0));
-    if nao == 0
-        || prepared.acp_basis.nao() != nao
-        || prepared.one_electron.hamiltonian.dim() != matrix_shape
-        || (!component_planes_available && !component_planes_dropped)
+    let nao = h0_basis.nao();
+    if nao == 0 || acp_basis.nao() != nao
+        || h1_reference.is_some_and(|matrix| matrix.dim() != (nao, nao))
     {
         return Err(Error::InvalidInput(format!(
-            "prepared native-f32 one-electron dimensions are inconsistent: H0 basis={nao}, SCF basis={}, aggregate={:?}, H_EHT={:?}, H_H1={:?}, H_ACP={:?}",
-            prepared.acp_basis.nao(),
-            prepared.one_electron.hamiltonian.dim(),
-            prepared.one_electron.h_eht.dim(),
-            prepared.one_electron.h_h1_anisotropy.dim(),
-            prepared.one_electron.h_acp.dim()
+            "prepared native-f32 one-electron dimensions are inconsistent: H0 basis={nao}, SCF basis={}, H1 reference={:?}",
+            acp_basis.nao(), h1_reference.map(|matrix| matrix.dim())
         )));
     }
-
-    let state = &prepared.state;
+    let component_planes_available = h1_reference.is_some();
     let qvszp_cn = state.coordination_numbers().qvszp();
     let internal_cn = state.coordination_numbers().internal();
     let qvszp_charges = state.qvszp_charges();
     let eeqbc_charges = state.eeqbc_charges();
     let base_parameters = gxtb_qvszp_effective_charge_parameters();
     let basis_table = gxtb_qvszp_basis_table();
-    let h0 = CoreHamiltonian::new_gxtb(structure, &prepared.h0_basis)?;
+    let h0 = CoreHamiltonian::new_gxtb(structure, h0_basis)?;
 
     let mut h0_atoms = Vec::with_capacity(structure.natoms);
-    let mut h0_shells = Vec::with_capacity(prepared.h0_basis.nsh);
-    let mut eht_shells = Vec::with_capacity(prepared.h0_basis.nsh);
-    let mut h0_onsite = vec![0.0_f32; nao * nao];
+    let mut h0_shells = Vec::with_capacity(h0_basis.nsh);
+    let mut eht_shells = Vec::with_capacity(h0_basis.nsh);
+    let mut h0_onsite = Vec::with_capacity(h0_basis.nsh);
 
     for atom in 0..structure.natoms {
-        let atomic_number = prepared.state.atomic_numbers()[atom];
+        let atomic_number = state.atomic_numbers()[atom];
         let base = *base_parameters.get(atomic_number - 1).ok_or_else(|| {
             Error::InvalidInput(format!(
                 "prepared native-f32 q-vSZP parameters do not cover Z={atomic_number}"
@@ -455,27 +466,37 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
         h0_atoms.push(atom_input);
 
         let descriptors = basis_table.gxtb_h0_element_shell_descriptors(atomic_number)?;
-        let expected_shells = prepared.h0_basis.nsh_at[atom];
+        let expected_shells = h0_basis.nsh_at[atom];
         if descriptors.len() != expected_shells {
             return Err(Error::InvalidInput(format!(
                 "prepared native-f32 H0 atom {atom} needs {expected_shells} descriptors, got {}",
                 descriptors.len()
             )));
         }
-        let type_index = prepared.h0_basis.atom_types[atom];
-        let shell_start = prepared.h0_basis.ish_at[atom];
+        let type_index = h0_basis.atom_types[atom];
+        let shell_start = h0_basis.ish_at[atom];
         for (local_shell, descriptor) in descriptors.iter().enumerate() {
             h0_shells.push(shell_input_f32(atom, descriptor)?);
             let global_shell = shell_start + local_shell;
             let base_level = h0.selfenergy[[local_shell, type_index]];
             let cn_coefficient = h0.kcn[[local_shell, type_index]];
-            let shifted_level = base_level - cn_coefficient * internal_cn[atom];
-            let ao_start = prepared.h0_basis.iao_sh[global_shell];
-            let ao_count = prepared.h0_basis.nao_sh[global_shell];
-            for local_ao in 0..ao_count {
-                let ao = ao_start + local_ao;
-                h0_onsite[ao * nao + ao] = shifted_level as f32;
+            let mut coefficients = [0.0_f32; 6];
+            for (index, value) in [base_level, cn_coefficient, internal_cn[atom]].into_iter().enumerate() {
+                let high = value as f32;
+                coefficients[index * 2] = high;
+                coefficients[index * 2 + 1] = (value - f64::from(high)) as f32;
             }
+            h0_onsite.push(GxtbH0OnsiteF32 {
+                coefficients,
+                ao_range: [
+                    u32::try_from(h0_basis.iao_sh[global_shell]).map_err(|_| {
+                        Error::InvalidInput("prepared native-f32 H0 AO offset exceeds u32".into())
+                    })?,
+                    u32::try_from(h0_basis.nao_sh[global_shell]).map_err(|_| {
+                        Error::InvalidInput("prepared native-f32 H0 shell AO count exceeds u32".into())
+                    })?,
+                ],
+            });
             eht_shells.push(GxtbEhtShellF32 {
                 base_level: base_level as f32,
                 cn_coefficient: cn_coefficient as f32,
@@ -490,7 +511,7 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
         }
     }
 
-    let pair_list = PeriodicPairList::new(structure, prepared.h0_basis.realspace_cutoff(None))?;
+    let pair_list = PeriodicPairList::new(structure, h0_basis.realspace_cutoff(None))?;
     let mut h0_pairs = Vec::new();
     let mut h0_pair_ao_offsets = Vec::new();
     for pair in pair_list.pairs() {
@@ -504,10 +525,10 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
         }
         let iat = pair.iat;
         let jat = pair.jat;
-        let type_i = prepared.h0_basis.atom_types[iat];
-        let type_j = prepared.h0_basis.atom_types[jat];
-        let row_shell_count = prepared.h0_basis.nsh_at[jat];
-        let col_shell_count = prepared.h0_basis.nsh_at[iat];
+        let type_i = h0_basis.atom_types[iat];
+        let type_j = h0_basis.atom_types[jat];
+        let row_shell_count = h0_basis.nsh_at[jat];
+        let col_shell_count = h0_basis.nsh_at[iat];
         let mut hscale = Vec::with_capacity(row_shell_count * col_shell_count);
         for local_row in 0..row_shell_count {
             for local_col in 0..col_shell_count {
@@ -533,18 +554,18 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
                 h0.kdel[[type_j, type_i]] as f32,
             ],
             hscale,
-            intcut: prepared.h0_basis.intcut as f32,
+            intcut: h0_basis.intcut as f32,
         });
         h0_pair_ao_offsets.push([
-            atom_ao_start(&prepared.h0_basis, jat)?,
-            atom_ao_start(&prepared.h0_basis, iat)?,
+            atom_ao_start(h0_basis, jat)?,
+            atom_ao_start(h0_basis, iat)?,
         ]);
     }
 
     let mut acp_atoms = Vec::with_capacity(structure.natoms);
-    let mut acp_shells = Vec::with_capacity(prepared.acp_basis.nsh);
+    let mut acp_shells = Vec::with_capacity(acp_basis.nsh);
     for atom in 0..structure.natoms {
-        let atomic_number = prepared.state.atomic_numbers()[atom];
+        let atomic_number = state.atomic_numbers()[atom];
         let parameters = *base_parameters.get(atomic_number - 1).ok_or_else(|| {
             Error::InvalidInput(format!(
                 "prepared native-f32 normal q-vSZP parameters do not cover Z={atomic_number}"
@@ -564,7 +585,7 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
         )?;
         acp_atoms.push(atom_input);
         let descriptors = basis_table.gxtb_element_shell_descriptors(atomic_number)?;
-        let expected_shells = prepared.acp_basis.nsh_at[atom];
+        let expected_shells = acp_basis.nsh_at[atom];
         if descriptors.len() != expected_shells {
             return Err(Error::InvalidInput(format!(
                 "prepared native-f32 ACP atom {atom} needs {expected_shells} descriptors, got {}",
@@ -579,7 +600,7 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
     let acp_parameters = AcpParameters::from_gxtb_tables();
     let mut projectors = Vec::new();
     for atom in 0..structure.natoms {
-        let atomic_number = prepared.state.atomic_numbers()[atom];
+        let atomic_number = state.atomic_numbers()[atom];
         let element = acp_parameters
             .elements
             .iter()
@@ -615,18 +636,12 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
         .iter()
         .map(|position| [position.x as f32, position.y as f32, position.z as f32])
         .collect::<Vec<_>>();
-    let h_h1_anisotropy = if component_planes_available {
-        prepared
-            .one_electron
-            .h_h1_anisotropy
-            .iter()
-            .map(|value| *value as f32)
-            .collect::<Vec<_>>()
-    } else {
-        vec![0.0; nao * nao]
-    };
-    let acp_shell_ao_offsets = prepared.acp_basis.iao_sh.clone();
-    let acp_shell_ao_counts = prepared.acp_basis.nao_sh.clone();
+    let h_h1_anisotropy = h1_reference.map_or_else(
+        || vec![0.0; nao * nao],
+        |matrix| matrix.iter().map(|value| *value as f32).collect(),
+    );
+    let acp_shell_ao_offsets = acp_basis.iao_sh.clone();
+    let acp_shell_ao_counts = acp_basis.nao_sh.clone();
     if acp_shell_ao_offsets.len() != acp_shells.len()
         || acp_shell_ao_counts.len() != acp_shells.len()
     {
@@ -637,7 +652,7 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
             acp_shell_ao_counts.len()
         )));
     }
-    let ao_atoms = ao_atom_map(&prepared.acp_basis, structure.natoms)?;
+    let ao_atoms = ao_atom_map(acp_basis, structure.natoms)?;
     let h1_field = finite_h1_field_input(structure)?;
 
     Ok(GxtbPreparedOneElectronPlanF32 {
@@ -657,7 +672,7 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
         h1_field,
         component_planes_available,
         projectors,
-        acp_intcut: prepared.acp_basis.intcut as f32,
+        acp_intcut: acp_basis.intcut as f32,
         h_h1_anisotropy,
     })
 }
@@ -684,7 +699,11 @@ pub(crate) fn gxtb_prepared_one_electron_f32(
     structure: &Structure,
     prepared: &PreparedSystem,
 ) -> Result<GxtbPreparedOneElectronOutputF32> {
-    let plan = gxtb_prepared_one_electron_plan_f32(structure, prepared)?;
+    let plan = gxtb_prepared_one_electron_plan_f32(
+        structure, &prepared.state, &prepared.h0_basis, &prepared.acp_basis,
+        (!prepared.one_electron.h_h1_anisotropy.is_empty())
+            .then_some(&prepared.one_electron.h_h1_anisotropy),
+    )?;
     let h0_blocks = gxtb_qvszp_h0_atom_pairs_f32(
         &plan.h0_atoms,
         &plan.h0_shells,

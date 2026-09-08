@@ -81,6 +81,108 @@ include!(concat!(env!("OUT_DIR"), "/native_f32_shader_manifest.rs"));
 
 const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
     WgslKernelSource {
+        source_name: "density_compensated_main.wgsl",
+        canonical_source_name: "density_compensated_main.wgsl",
+        entry_point: "density_compensated_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/density_compensated_main.wgsl")),
+        workgroup_size: [8, 8, 1],
+    },
+    WgslKernelSource {
+        source_name: "block_jacobi_init_main.wgsl",
+        canonical_source_name: "block_jacobi_init_main.wgsl",
+        entry_point: "block_jacobi_init_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/block_jacobi_init_main.wgsl")),
+        workgroup_size: [128, 1, 1],
+    },
+    WgslKernelSource {
+        source_name: "block_jacobi_rotation_main.wgsl",
+        canonical_source_name: "block_jacobi_rotation_main.wgsl",
+        entry_point: "block_jacobi_rotation_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/block_jacobi_rotation_main.wgsl")),
+        workgroup_size: [128, 1, 1],
+    },
+    WgslKernelSource {
+        source_name: "block_jacobi_right_main.wgsl",
+        canonical_source_name: "block_jacobi_right_main.wgsl",
+        entry_point: "block_jacobi_right_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/block_jacobi_right_main.wgsl")),
+        workgroup_size: [128, 1, 1],
+    },
+    WgslKernelSource {
+        source_name: "block_jacobi_left_main.wgsl",
+        canonical_source_name: "block_jacobi_left_main.wgsl",
+        entry_point: "block_jacobi_left_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/block_jacobi_left_main.wgsl")),
+        workgroup_size: [128, 1, 1],
+    },
+    WgslKernelSource {
+        source_name: "block_jacobi_norm_main.wgsl",
+        canonical_source_name: "block_jacobi_norm_main.wgsl",
+        entry_point: "block_jacobi_norm_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/block_jacobi_norm_main.wgsl")),
+        workgroup_size: [128, 1, 1],
+    },
+    WgslKernelSource {
+        source_name: "block_jacobi_control_main.wgsl",
+        canonical_source_name: "block_jacobi_control_main.wgsl",
+        entry_point: "block_jacobi_control_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/block_jacobi_control_main.wgsl")),
+        workgroup_size: [128, 1, 1],
+    },
+    WgslKernelSource {
+        source_name: "block_jacobi_sort_main.wgsl",
+        canonical_source_name: "block_jacobi_sort_main.wgsl",
+        entry_point: "block_jacobi_sort_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/block_jacobi_sort_main.wgsl")),
+        workgroup_size: [128, 1, 1],
+    },
+    WgslKernelSource {
+        source_name: "gxtb_kfock_energy_pair_main.wgsl",
+        canonical_source_name: "gxtb_kfock_energy_pair_main.wgsl",
+        entry_point: "gxtb_kfock_energy_pair_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/gxtb_kfock_energy_pair_main.wgsl"
+        )),
+        workgroup_size: [256, 1, 1],
+    },
+    WgslKernelSource {
+        source_name: "gxtb_kfock_scalar_response_local_main.wgsl",
+        canonical_source_name: "gxtb_kfock_scalar_response_local_main.wgsl",
+        entry_point: "gxtb_kfock_scalar_response_local_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/gxtb_kfock_scalar_response_local_main.wgsl"
+        )),
+        workgroup_size: [64, 1, 1],
+    },
+    WgslKernelSource {
+        source_name: "transpose_left_matmul_tiled_main.wgsl",
+        canonical_source_name: "transpose_left_matmul_tiled_main.wgsl",
+        entry_point: "transpose_left_matmul_tiled_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/transpose_left_matmul_tiled_main.wgsl"
+        )),
+        workgroup_size: [8, 8, 1],
+    },
+    WgslKernelSource {
+        source_name: "gxtb_resident_classical_main.wgsl",
+        canonical_source_name: "gxtb_resident_classical_main.wgsl",
+        entry_point: "gxtb_resident_classical_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/gxtb_resident_classical_main.wgsl")),
+        workgroup_size: [64, 1, 1],
+    },
+    WgslKernelSource {
+        source_name: "gxtb_resident_classical_main.wgsl",
+        canonical_source_name: "gxtb_resident_classical_main.wgsl",
+        entry_point: "gxtb_resident_final_energy_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/gxtb_resident_classical_main.wgsl")),
+        workgroup_size: [256, 1, 1],
+    },
+    WgslKernelSource {
         source_name: "gxtb_resident_d4_main.wgsl",
         canonical_source_name: "gxtb_resident_d4_main.wgsl",
         entry_point: "gxtb_resident_d4_main",
@@ -89,6 +191,15 @@ const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
             "/shaders/native_f32/wgsl/gxtb_resident_d4_main.wgsl"
         )),
         workgroup_size: [256, 1, 1],
+    },
+    WgslKernelSource {
+        source_name: "gxtb_repulsion_matrix_main.wgsl",
+        canonical_source_name: "gxtb_repulsion_matrix_main.wgsl",
+        entry_point: "gxtb_repulsion_matrix_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/gxtb_repulsion_matrix_main.wgsl"
+        )),
+        workgroup_size: [64, 1, 1],
     },
     WgslKernelSource {
         source_name: "gxtb_resident_repulsion_main.wgsl",
@@ -121,6 +232,43 @@ const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
         workgroup_size: [256, 1, 1],
     },
     WgslKernelSource {
+        source_name: "lowdin_metric_main.wgsl",
+        canonical_source_name: "lowdin_metric_main.wgsl",
+        entry_point: "lowdin_metric_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/lowdin_metric_main.wgsl"
+        )),
+        workgroup_size: [8, 8, 1],
+    },
+    WgslKernelSource {
+        source_name: "lowdin_refine_main.wgsl",
+        canonical_source_name: "lowdin_refine_main.wgsl",
+        entry_point: "lowdin_refine_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/lowdin_refine_main.wgsl"
+        )),
+        workgroup_size: [8, 8, 1],
+    },
+    WgslKernelSource {
+        source_name: "lowdin_main.wgsl",
+        canonical_source_name: "lowdin_main.wgsl",
+        entry_point: "lowdin_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/lowdin_main.wgsl"
+        )),
+        workgroup_size: [8, 8, 1],
+    },
+    WgslKernelSource {
+        source_name: "gxtb_resident_scf_handoff_main.wgsl",
+        canonical_source_name: "gxtb_resident_scf_handoff_main.wgsl",
+        entry_point: "gxtb_resident_scf_handoff_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/gxtb_resident_scf_handoff_main.wgsl"
+        )),
+        workgroup_size: [64, 1, 1],
+    },
+    WgslKernelSource {
         source_name: "gxtb_resident_scf_control_main.wgsl",
         canonical_source_name: "gxtb_resident_scf_control_main.wgsl",
         entry_point: "gxtb_resident_scf_control_main",
@@ -128,7 +276,7 @@ const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
             env!("CARGO_MANIFEST_DIR"),
             "/shaders/native_f32/wgsl/gxtb_resident_scf_control_main.wgsl"
         )),
-        workgroup_size: [1, 1, 1],
+        workgroup_size: [256, 1, 1],
     },
     WgslKernelSource {
         source_name: "gxtb_kfock_coefficients_resident_main.wgsl",
@@ -159,6 +307,26 @@ const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
             "/shaders/native_f32/wgsl/resident_subspace_residual_main.wgsl"
         )),
         workgroup_size: [8, 8, 1],
+    },
+    WgslKernelSource {
+        source_name: "gxtb_h0_onsite_main.wgsl",
+        canonical_source_name: "gxtb_h0_onsite_main.wgsl",
+        entry_point: "gxtb_h0_onsite_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/gxtb_h0_onsite_main.wgsl"
+        )),
+        workgroup_size: [64, 1, 1],
+    },
+    WgslKernelSource {
+        source_name: "gxtb_resident_final_atom_scalar_main.wgsl",
+        canonical_source_name: "gxtb_resident_final_atom_scalar_main.wgsl",
+        entry_point: "gxtb_resident_final_atom_scalar_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/gxtb_resident_final_atom_scalar_main.wgsl"
+        )),
+        workgroup_size: [64, 1, 1],
     },
     WgslKernelSource {
         source_name: "gxtb_scf_shell_potential_resident_main.wgsl",

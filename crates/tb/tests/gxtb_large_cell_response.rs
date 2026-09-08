@@ -69,7 +69,7 @@ fn fixed_density_large_cell_boundary_is_finite_and_observable() {
     let mut finite = Gxtb::default().prepare(water()).unwrap();
     let reference = finite.energy(&options).unwrap();
     assert!(reference.convergence.converged);
-    let state = finite.state().unwrap().clone();
+    let state = finite.state().unwrap().unwrap().clone();
     let origin = finite
         .fixed_density_full_ledger_from_density(state.density[0].view(), &options)
         .unwrap();

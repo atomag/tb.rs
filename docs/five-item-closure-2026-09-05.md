@@ -224,9 +224,54 @@ convergence step. Production convergence settings, response equations and the
 performance/precision audit with an explicit cross-backend response limitation,
 not as a claim of `1e-3` WebGPU response parity.
 
+## 4. Final validation and code review
+
+The maintained offline workspace default test matrix passes 2,024 tests across
+57 test harness summaries, with five pre-existing ignored tests. Counts from
+other feature matrices are reported separately and overlap the default tests.
+The final native webgpu/gxtb-audit TB library has 1,283 passes and five existing
+ignored tests. STDA's slow-test matrix has 123 passes (82 library, 4+4 public
+input/preparation, 33 excitation integration), with three existing ignored tests.
+The scientific feature checks additionally pass six molecular/one-center parity
+tests, eight periodic dispersion/workflow tests and six finite-difference AES
+gradient tests. The Molden CLI integration passes. Strict repository policy has
+29 passes and zero orphan files; all 50 AST tests including snapshots pass.
+
+The source-derived architecture report was refreshed after the ownership changes
+and passes its unchanged check. All-feature/all-target tb/stda/CLI compilation,
+workspace default all-target compilation and workspace all-feature library,
+binary and example compilation pass. The final source is rustfmt-clean.
+Three separate Rustdoc trees pass -D warnings and validate the xtb/electronic
+public entries, the private SCF entry, and the absence of the removed calculation
+entry. The executable standalone response example runs successfully. Workspace
+documentation tests report 18 passes and two pre-existing ignored examples.
+
+Clippy passes for all workspace production libraries/binaries/examples with all
+features, and for every tb/stda/CLI target with all features. The exploratory
+workspace-wide Clippy --all-targets invocation also forces upstream hdf5-lite
+library test code, even though its existing manifest declares lib.test=false.
+That upstream test code requires external tempfile/hdf5 development dependencies
+outside the maintained offline target set. Its seven unresolved imports remain in
+the original log; no source test was deleted or newly ignored. The maintained
+hdf5-lite read-util tests, production features and complete default workspace
+matrix pass. Existing Clippy advisory warnings are not represented as zero warnings.
+
+Code rereview covered failed preparation and retry, lifetime pins, input/geometry
+invalidation, cache eviction, f32 operator keys, source checksums, complete versus
+partial GPU Fock ownership, and scalar readback allocation. Historical unused
+accessors were removed; range-solver reference entry points used only by tests
+are compiled only for those tests. Sympy 1.14.0, obtained from the existing offline
+cache, verified the shifted-operator identity and packed f32 storage formula.
+No new numerical correction, fixture-fitting term, fallback, relaxed convergence
+criterion or ignored regression was introduced.
+
+Full records are in the five-item final-matrix, final-scientific-matrix, Rustdoc
+and final-build-validation JSON files. Original failed attempts remain available;
+`five-item-20260905-validation-summary.json` distinguishes each command's real
+exit code and avoids adding together overlapping feature-matrix test counts.
+
 ## Remaining item ledger
 
 | Item | Acceptance still required |
 |---|---|
-| 4. Final validation and rereview | Repeat the applicable full matrix after all production edits; inspect remaining dead paths and feature combinations |
 | 5. Documentation and Git consolidation | Update current documentation, preserve and review unique old worktree contents, push commits, remove redundant branches/worktrees and verify clean main |

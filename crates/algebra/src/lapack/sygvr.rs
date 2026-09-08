@@ -468,6 +468,7 @@ impl SygvrSolver {
             'U',
             hamiltonian,
             dsyevr_scratch,
+            usize::MAX,
         )?;
         let mut solved = SolveResult {
             m,

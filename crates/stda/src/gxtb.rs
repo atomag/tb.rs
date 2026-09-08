@@ -32,7 +32,7 @@ pub(crate) fn ground_state_from_gxtb(
             "STDA-g-xTB requires a converged g-xTB single point".to_string(),
         ));
     }
-    let state = calculation.state().ok_or_else(|| {
+    let state = calculation.state()?.ok_or_else(|| {
         Error::InvalidInput(
             "STDA-g-xTB requires an accepted electronic state in the g-xTB session".to_string(),
         )

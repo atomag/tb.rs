@@ -11,6 +11,109 @@ struct GxtbResidentD4ParamsGpu {
     reserved1: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GxtbResidentClassicalParamsGpu {
+    counts: [u32; 4],
+    damping: [f32; 4],
+    screening: [f32; 4],
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct GxtbResidentClassicalGraph {
+    atom_groups: u32,
+    _buffers: [wgpu::Buffer; 5],
+    pub(super) energy: wgpu::Buffer,
+    atom_pipeline: wgpu::ComputePipeline,
+    atom_bind_group: wgpu::BindGroup,
+    total_pipeline: wgpu::ComputePipeline,
+    total_bind_group: wgpu::BindGroup,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl GxtbResidentClassicalGraph {
+    pub(super) fn new(
+        context: &WebGpuContext,
+        electronic_energy: &wgpu::Buffer,
+        d4: &crate::disp::d4::GxtbD4SRevResidentF32,
+        increments: &[f64],
+    ) -> Result<Self> {
+        let n = d4.atm_atoms.len();
+        if n == 0 || n > 1024 || d4.atm_c6.len() != n * n || increments.len() != n
+            || electronic_energy.size() < size_of::<[f32; 2]>() as u64
+            || !d4.atm_atoms.iter().flatten().chain(&d4.atm_c6)
+                .chain(&d4.atm_damping).chain(&d4.atm_screening).all(|x| x.is_finite())
+            || d4.atm_atoms.iter().any(|atom| atom[3] <= 0.0)
+            || d4.atm_damping[0] <= 0.0
+            || increments.iter().any(|x| !x.is_finite() || !(*x as f32).is_finite())
+        {
+            return Err(Error::InvalidInput("resident classical inputs are inconsistent or non-finite".into()));
+        }
+        let increments: Vec<[f32; 2]> = increments.iter().map(|&value| {
+            let hi = value as f32;
+            [hi, (value - f64::from(hi)) as f32]
+        }).collect();
+        let params = context.create_uniform("resident classical params", &GxtbResidentClassicalParamsGpu {
+            counts: [n as u32, 0, 0, 0],
+            damping: d4.atm_damping,
+            screening: d4.atm_screening,
+        });
+        let atoms = context.create_storage("resident ATM atoms", &d4.atm_atoms)?;
+        let c6 = context.create_storage("resident ATM C6", &d4.atm_c6)?;
+        let increments = context.create_storage("resident atomic increments", &increments)?;
+        let atom_energy = context.create_output::<[f32; 2]>("resident classical atom energies", n)?;
+        let energy = context.create_output::<[f32; 4]>("resident final energy", 1)?;
+        let atom_pipeline = context.pipeline(find_kernel("gxtb_resident_classical_main")?);
+        let atom_bind_group = context.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("resident ATM and atomic increments"),
+            layout: &atom_pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: atoms.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: c6.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: increments.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: atom_energy.as_entire_binding() },
+            ],
+        });
+        let total_pipeline = context.pipeline(find_kernel("gxtb_resident_final_energy_main")?);
+        let total_bind_group = context.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("resident total energy"),
+            layout: &total_pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: atom_energy.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: electronic_energy.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: energy.as_entire_binding() },
+            ],
+        });
+        Ok(Self {
+            atom_groups: div_ceil(n as u32, 64),
+            _buffers: [params, atoms, c6, increments, atom_energy],
+            energy, atom_pipeline, atom_bind_group, total_pipeline, total_bind_group,
+        })
+    }
+
+    pub(super) fn encode_static(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("resident classical energy"), ..Default::default()
+        });
+        pass.set_pipeline(&self.atom_pipeline);
+        pass.set_bind_group(0, &self.atom_bind_group, &[]);
+        pass.dispatch_workgroups(self.atom_groups, 1, 1);
+        context.telemetry.record_dispatch();
+    }
+
+    pub(super) fn encode_total(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("resident total energy"), ..Default::default()
+        });
+        pass.set_pipeline(&self.total_pipeline);
+        pass.set_bind_group(0, &self.total_bind_group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+        context.telemetry.record_dispatch();
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct GxtbResidentD4InputF32<'a> {
     pub(super) kernel_matrix: &'a [f32],
@@ -66,7 +169,7 @@ impl GxtbResidentD4Graph {
                 Error::InvalidInput("resident D4 energy-slot bytes overflow usize".to_string())
             })? as u64;
         if input.atom_count == 0
-            || input.atom_count > 256
+            || input.atom_count > 1024
             || input.kernel_matrix.len() != matrix_len
             || input.charge_parameters.len() != input.atom_count
             || !input
@@ -185,6 +288,211 @@ impl GxtbResidentD4Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resident_atom_reductions_cover_strided_tail_atoms() {
+        use super::super::gxtb_resident_repulsion::{
+            GxtbResidentRepulsionGraph, GxtbResidentRepulsionInputF32,
+        };
+
+        let context = WebGpuContext::request_blocking().expect("GPU for atom reduction boundaries");
+        for n in [257, 288, 1024] {
+            let charges = (0..n).map(|i| (i % 13) as f32 * 0.02 - 0.12).collect::<Vec<_>>();
+            let states = charges.iter().map(|&q| {
+                let mut state = TestAtomMullikenStateGpu::zeroed();
+                state.charge_magnet[0] = q;
+                state
+            }).collect::<Vec<_>>();
+            let matrix = (0..n * n).map(|i| {
+                let row = i / n;
+                let col = i % n;
+                if row == col { 0.0 } else { -(((row + col) % 11 + 1) as f32) * 1.0e-5 }
+            }).collect::<Vec<_>>();
+            let repulsion_matrix = matrix.iter().map(|&v| -v).collect::<Vec<_>>();
+            let d4_parameters = vec![[1.05_f32, 0.21, 0.8, -0.1]; n];
+            let repulsion_parameters = vec![[2.0_f32, 0.2, 0.03, 0.0]; n];
+            let states = context.create_storage("atom boundary states", &states).unwrap();
+            let kernel = context.create_storage("atom boundary repulsion kernel", &repulsion_matrix).unwrap();
+            let d4_output = context.create_output::<[f32; 2]>("atom boundary D4", n).unwrap();
+            let repulsion_output = context.create_output::<[f32; 2]>("atom boundary repulsion", n).unwrap();
+            let energies = context.create_output::<[f32; 2]>("atom boundary totals", 2).unwrap();
+            let d4 = GxtbResidentD4Graph::new(&context, &states, &d4_output, &energies, 0, false,
+                GxtbResidentD4InputF32 {
+                    kernel_matrix: &matrix, charge_parameters: &d4_parameters, atom_count: n,
+                }).unwrap();
+            let repulsion = GxtbResidentRepulsionGraph::new(&context, &states, &repulsion_output, &energies, 1,
+                GxtbResidentRepulsionInputF32 {
+                    kernel_matrix: &kernel, charge_parameters: &repulsion_parameters, atom_count: n,
+                }).unwrap();
+            let mut encoder = context.device.create_command_encoder(&Default::default());
+            d4.encode_with_cursor(&context, &mut encoder, &mut ResidentDispatchCursor::direct());
+            repulsion.encode(&context, &mut encoder);
+            let (outputs, totals) = context.begin_readback_many(encoder, &[
+                (&d4_output, n * size_of::<[f32; 2]>()),
+                (&repulsion_output, n * size_of::<[f32; 2]>()),
+                (&energies, 2 * size_of::<[f32; 2]>()),
+            ], "atom boundary outputs").unwrap().wait_decode(|slices| {
+                Ok(([
+                    pod_vec_from_bytes::<[f32; 2]>(slices[0], n, "atom boundary D4")?,
+                    pod_vec_from_bytes::<[f32; 2]>(slices[1], n, "atom boundary repulsion")?,
+                ], pod_vec_from_bytes::<[f32; 2]>(slices[2], 2, "atom boundary totals")?))
+            }).unwrap();
+            let mut scales = Vec::with_capacity(n);
+            let mut derivatives = Vec::with_capacity(n);
+            for atom in 0..n {
+                let q = f64::from(charges[atom]);
+                let p = d4_parameters[atom].map(f64::from);
+                let r = repulsion_parameters[atom].map(f64::from);
+                let t = (p[2] * q + p[3]).tanh();
+                scales.push([p[0] + p[1] * t, r[0] * (1.0 - r[1] * q + r[2] * q * q)]);
+                derivatives.push([p[1] * p[2] * (1.0 - t * t), r[0] * (-r[1] + 2.0 * r[2] * q)]);
+            }
+            let mut expected_total = [0.0_f64; 2];
+            let mut max_error = [0.0_f64; 2];
+            for atom in 0..n {
+                let mut matvec = [0.0_f64; 2];
+                for source in 0..n {
+                    let value = f64::from(matrix[atom * n + source]);
+                    matvec[0] += value * scales[source][0];
+                    matvec[1] -= value * scales[source][1];
+                }
+                for kind in 0..2 {
+                    let expected = [0.5 * scales[atom][kind] * matvec[kind], derivatives[atom][kind] * matvec[kind]];
+                    for component in 0..2 {
+                        let error = (f64::from(outputs[kind][atom][component]) - expected[component]).abs();
+                        max_error[kind] = max_error[kind].max(error);
+                        assert!(error < 2.0e-6, "n={n} kind={kind} atom={atom} component={component} error={error:e}");
+                    }
+                    expected_total[kind] += expected[0];
+                }
+            }
+            for kind in 0..2 {
+                assert!(outputs[kind][n - 1][0].abs() > 1.0e-4);
+                assert!(outputs[kind][n - 1][1].abs() > 1.0e-4);
+                let error = (f64::from(totals[kind][0]) + f64::from(totals[kind][1]) - expected_total[kind]).abs();
+                assert!(error < 2.0e-6 * expected_total[kind].abs().max(1.0));
+                eprintln!("ATOM_REDUCTION n={n} kind={kind} max_error={:e} total_error={error:e}", max_error[kind]);
+            }
+        }
+    }
+
+    #[test]
+    fn resident_classical_reduction_includes_tail_increment_and_triangle() {
+        use crate::disp::d4::GxtbD4SRevResidentF32;
+
+        let context = WebGpuContext::request_blocking().expect("GPU for classical boundary");
+        let electronic = context.create_storage("classical boundary electronic", &[[0.0_f32; 2]]).unwrap();
+        for n in [257, 1024] {
+            let mut atoms = (0..n).map(|i| [1000.0 * (i + 1) as f32, 0.0, 0.0, 1.0]).collect::<Vec<_>>();
+            atoms[n - 3..].copy_from_slice(&[[0.0, 0.0, 0.0, 1.0], [2.0, 0.0, 0.0, 1.0], [1.0, 3.0_f32.sqrt(), 0.0, 1.0]]);
+            let triangle = n == 257;
+            let input = GxtbD4SRevResidentF32 {
+                kernel_matrix: Vec::new(), charge_parameters: Vec::new(),
+                atm_c6: vec![8.0; n * n], atm_atoms: atoms,
+                atm_damping: [100.0, if triangle { 2.0 } else { 0.0 }, 0.0, 2.0],
+                atm_screening: [0.0, 0.0, 16.0 / 3.0, 0.0],
+            };
+            let mut increments = vec![0.0; n];
+            increments[0] = -1234.567890123;
+            increments[n / 2] = 5.0000000001;
+            increments[n - 1] = 2345.678901234;
+            let graph = GxtbResidentClassicalGraph::new(&context, &electronic, &input, &increments).unwrap();
+            let mut encoder = context.device.create_command_encoder(&Default::default());
+            graph.encode_static(&context, &mut encoder);
+            graph.encode_total(&context, &mut encoder);
+            let actual = context.begin_readback_many(encoder, &[(&graph.energy, size_of::<[f32; 4]>())],
+                "classical boundary output").unwrap().wait_decode(|slices| {
+                    Ok(pod_vec_from_bytes::<[f32; 4]>(slices[0], 1, "classical boundary")?[0])
+                }).unwrap();
+            let expected = increments.iter().sum::<f64>()
+                + if triangle { 512.0_f64.sqrt() * 11.0 / 4096.0 * 2.0 / 7.0 } else { 0.0 };
+            let error = (f64::from(actual[2]) + f64::from(actual[3]) - expected).abs();
+            assert!(error < 2.0e-7, "n={n} error={error:e}");
+            assert_eq!(&actual[..2], &actual[2..]);
+            eprintln!("CLASSICAL_REDUCTION n={n} error={error:e}");
+        }
+    }
+
+    #[test]
+    fn resident_classical_energy_matches_cpu_and_preserves_low_words() {
+        use crate::container::ContainerCache;
+        use crate::disp::d4::D4Dispersion;
+        use mctc::io::{read_structure, CoordinateUnit};
+
+        let context = WebGpuContext::request_blocking().expect("GPU for resident classical test");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../bench_data/caffeine.xyz");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let dispersion = D4Dispersion::from_released_gxtb(&structure);
+        let mut cache = ContainerCache::new();
+        let input = dispersion.prepare_d4srev_resident_f32(&structure, &mut cache).unwrap();
+        let expected_atm = dispersion.non_scf_energy(&structure, &mut cache).unwrap();
+        assert!(expected_atm.abs() > 1.0e-6);
+        let increments = vec![-1234.567890123; input.atm_atoms.len()];
+        let electronic = 12345.678901234_f64;
+        let electronic_hi = electronic as f32;
+        let electronic_buffer = context.create_storage("classical test electronic energy", &[
+            [electronic_hi, (electronic - f64::from(electronic_hi)) as f32],
+        ]).unwrap();
+
+        for cutoff in [false, true] {
+            let mut input = input.clone();
+            if cutoff { input.atm_damping[0] = 1.0e-10; }
+            let graph = GxtbResidentClassicalGraph::new(
+                &context, &electronic_buffer, &input, &increments,
+            ).unwrap();
+            context.reset_telemetry();
+            let mut encoder = context.device.create_command_encoder(&Default::default());
+            graph.encode_static(&context, &mut encoder);
+            graph.encode_total(&context, &mut encoder);
+            let actual = context.begin_readback_many(
+                encoder, &[(&graph.energy, size_of::<[f32; 4]>())], "classical test energy",
+            ).unwrap().wait_decode(|slices| {
+                Ok(pod_vec_from_bytes::<[f32; 4]>(slices[0], 1, "classical test")?[0])
+            }).unwrap();
+            let classical = increments.iter().sum::<f64>() + if cutoff { 0.0 } else { expected_atm };
+            assert!((f64::from(actual[0]) + f64::from(actual[1]) - classical).abs() < 2.0e-7,
+                "cutoff={cutoff} actual={actual:?} expected_classical={classical:.15e}");
+            assert!((f64::from(actual[2]) + f64::from(actual[3]) - classical - electronic).abs() < 2.0e-7);
+            let telemetry = context.telemetry_snapshot();
+            assert_eq!(telemetry.dispatches, 2);
+            assert_eq!(telemetry.submissions, 1);
+            assert_eq!(telemetry.readback_calls, 1);
+            assert_eq!(telemetry.hard_waits, 1);
+        }
+    }
+
+    #[test]
+    fn resident_classical_energy_triangle_and_single_atom_limits() {
+        use crate::disp::d4::GxtbD4SRevResidentF32;
+
+        let context = WebGpuContext::request_blocking().expect("GPU for resident classical limits");
+        let electronic = context.create_storage("classical limits electronic", &[[0.0_f32; 2]]).unwrap();
+        for n in [1, 2, 3] {
+            let atoms = [[0.0, 0.0, 0.0, 1.0], [2.0, 0.0, 0.0, 1.0],
+                [1.0, 3.0_f32.sqrt(), 0.0, 1.0]];
+            let input = GxtbD4SRevResidentF32 {
+                kernel_matrix: Vec::new(), charge_parameters: Vec::new(),
+                atm_c6: vec![8.0; n * n], atm_atoms: atoms[..n].to_vec(),
+                atm_damping: [100.0, 2.0, 0.0, 2.0],
+                atm_screening: [0.0, 0.0, 16.0 / 3.0, 0.0],
+            };
+            let graph = GxtbResidentClassicalGraph::new(
+                &context, &electronic, &input, &vec![0.0; n],
+            ).unwrap();
+            let mut encoder = context.device.create_command_encoder(&Default::default());
+            graph.encode_static(&context, &mut encoder);
+            graph.encode_total(&context, &mut encoder);
+            let actual = context.begin_readback_many(
+                encoder, &[(&graph.energy, size_of::<[f32; 4]>())], "classical limits",
+            ).unwrap().wait_decode(|slices| {
+                Ok(pod_vec_from_bytes::<[f32; 4]>(slices[0], 1, "classical limits")?[0])
+            }).unwrap();
+            // Equilateral triangle: (1 + 3 cos^3(pi/3))/R^9 and damping s9/7.
+            let expected = if n == 3 { 512.0_f64.sqrt() * 11.0 / 4096.0 * 2.0 / 7.0 } else { 0.0 };
+            assert!((f64::from(actual[2]) + f64::from(actual[3]) - expected).abs() < 1.0e-8);
+        }
+    }
 
     #[repr(C)]
     #[derive(Debug, Clone, Copy, Pod, Zeroable)]

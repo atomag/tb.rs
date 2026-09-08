@@ -11,7 +11,8 @@ use wgpu::util::{DeviceExt, StagingBelt};
 #[cfg(not(target_arch = "wasm32"))]
 const UPLOAD_BELT_CHUNK_SIZE: u64 = 1 << 20;
 #[cfg(not(target_arch = "wasm32"))]
-const MAX_READBACK_RANGES: usize = 16;
+// Resident terminal state, parity/energy components, weighted density and timestamps.
+const MAX_READBACK_RANGES: usize = 22;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const DISPATCH_INDIRECT_ARGUMENT_BYTES: u64 = 3 * size_of::<u32>() as u64;
 
@@ -54,10 +55,14 @@ impl<'a> ResidentDispatchCursor<'a> {
     }
 
     pub(super) fn indirect(buffer: &'a wgpu::Buffer) -> Self {
+        Self::indirect_at(buffer, 0)
+    }
+
+    pub(super) fn indirect_at(buffer: &'a wgpu::Buffer, byte_offset: u64) -> Self {
         Self {
             mode: ResidentDispatchMode::Indirect {
                 buffer,
-                next_offset: 0,
+                next_offset: byte_offset,
             },
             count: 0,
         }
@@ -146,6 +151,7 @@ pub(crate) struct WebGpuShared {
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter_info: wgpu::AdapterInfo,
+    lost_reason: Arc<Mutex<Option<String>>>,
     pipelines: Mutex<HashMap<(&'static str, &'static str), wgpu::ComputePipeline>>,
 }
 
@@ -321,7 +327,12 @@ impl ReadbackTicket {
                 timeout: Some(Duration::from_secs(30)),
             })
             .map_err(|error| {
-                Error::External(format!("poll WebGPU readback {}: {error}", self.label))
+                let lost = self.shared.lost_reason.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                Error::External(format!(
+                    "poll WebGPU readback {}: {error}; device loss: {}",
+                    self.label, lost.as_deref().unwrap_or("none reported")
+                ))
             })?;
         let staging = self
             .staging
@@ -445,6 +456,8 @@ pub(crate) struct WebGpuContext {
     gxtb_resident_density_fock: Mutex<Option<gxtb_resident_fock::GxtbResidentDensityFockGraph>>,
     #[cfg(not(target_arch = "wasm32"))]
     gxtb_geometry_signature: Mutex<Option<u64>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    gxtb_resident_scf: Mutex<Option<gxtb_resident_scf::GxtbResidentCanonicalMacrocycle>>,
     telemetry: Arc<WebGpuTelemetry>,
     #[cfg(not(target_arch = "wasm32"))]
     readback_pool: Arc<Mutex<ReadbackPool>>,
@@ -489,12 +502,19 @@ impl WebGpuContext {
             })
             .await
             .map_err(|error| Error::External(format!("request WebGPU device: {error}")))?;
+        let lost_reason = Arc::new(Mutex::new(None));
+        let callback_reason = Arc::clone(&lost_reason);
+        device.set_device_lost_callback(move |reason, message| {
+            *callback_reason.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(format!("{reason:?}: {message}"));
+        });
         Ok(WebGpuShared {
             _instance: instance,
             adapter,
             device,
             queue,
             adapter_info,
+            lost_reason,
             pipelines: Mutex::new(HashMap::new()),
         })
     }
@@ -522,6 +542,8 @@ impl WebGpuContext {
             gxtb_resident_density_fock: Mutex::new(None),
             #[cfg(not(target_arch = "wasm32"))]
             gxtb_geometry_signature: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            gxtb_resident_scf: Mutex::new(None),
             telemetry: Arc::new(WebGpuTelemetry::new(
                 cfg!(test) || crate::diagnostics::flag("TB_DEBUG_WEBGPU_TELEMETRY"),
                 device_requests,
@@ -621,7 +643,15 @@ impl WebGpuContext {
                 layout: None,
                 module: &module,
                 entry_point: Some(kernel.entry_point),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    // These native kernels write every shared element before its
+                    // first read and barrier. Implicit clearing otherwise runs even
+                    // for the many workgroups whose Jacobi state is already inactive.
+                    zero_initialize_workgroup_memory: cfg!(target_arch = "wasm32")
+                        || !matches!(kernel.entry_point,
+                            "block_jacobi_rotation_main" | "block_jacobi_right_main"),
+                    ..Default::default()
+                },
                 cache: None,
             })
     }
@@ -785,6 +815,21 @@ impl WebGpuContext {
         workgroups: [u32; 3],
         cursor: &mut ResidentDispatchCursor<'_>,
     ) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(kernel.entry_point),
+            ..Default::default()
+        });
+        self.encode_dispatch_in_pass_with_cursor(&mut pass, kernel, bindings, workgroups, cursor);
+    }
+
+    fn encode_dispatch_in_pass_with_cursor(
+        &self,
+        pass: &mut wgpu::ComputePass<'_>,
+        kernel: WgslKernelSource,
+        bindings: &[(u32, &wgpu::Buffer)],
+        workgroups: [u32; 3],
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) {
         let pipeline = self.pipeline(kernel);
         let layout = pipeline.get_bind_group_layout(0);
         let entries = bindings
@@ -799,13 +844,9 @@ impl WebGpuContext {
             layout: &layout,
             entries: &entries,
         });
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some(kernel.entry_point),
-            ..Default::default()
-        });
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
-        cursor.dispatch(&mut pass, workgroups);
+        cursor.dispatch(pass, workgroups);
         self.telemetry.record_dispatch();
     }
 
@@ -1056,6 +1097,7 @@ impl WebGpuContext {
         &self,
         mut encoder: wgpu::CommandEncoder,
         sources: &[(&wgpu::Buffer, usize)],
+        commands: Vec<wgpu::CommandBuffer>,
         label: Cow<'static, str>,
     ) -> Result<ReadbackTicket> {
         let (ranges, range_count, payload_bytes, total_bytes) =
@@ -1081,7 +1123,8 @@ impl WebGpuContext {
             0..total_bytes as u64,
             move |result| signal.complete(result),
         );
-        let submission = self.submit(command_buffer);
+        self.telemetry.record_submission();
+        let submission = self.queue.submit(commands.into_iter().chain(std::iter::once(command_buffer)));
         self.telemetry.record_encode_time(encode_started.elapsed());
         Ok(ReadbackTicket {
             shared: Arc::clone(&self.shared),
@@ -1104,7 +1147,7 @@ impl WebGpuContext {
         sources: &[(&wgpu::Buffer, usize)],
         label: &str,
     ) -> Result<ReadbackTicket> {
-        self.begin_readback_many_impl(encoder, sources, Cow::Owned(label.to_string()))
+        self.begin_readback_many_impl(encoder, sources, Vec::new(), Cow::Owned(label.to_string()))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1114,7 +1157,7 @@ impl WebGpuContext {
         sources: &[(&wgpu::Buffer, usize)],
         label: &'static str,
     ) -> Result<ReadbackTicket> {
-        self.begin_readback_many_impl(encoder, sources, Cow::Borrowed(label))
+        self.begin_readback_many_impl(encoder, sources, Vec::new(), Cow::Borrowed(label))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1165,9 +1208,14 @@ impl WebGpuContext {
         }
     }
 
-    /// Drop geometry-resident SCF buffers while retaining the device and compiled pipelines.
+    /// Invalidate geometry products while retaining compatible algebra work and pipelines.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn reset_gxtb_scf_resident(&self) {
+        let previous = self.gxtb_resident_scf.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(graph) = previous {
+            graph.retain_algebra(self);
+        }
         *self
             .gxtb_scf_fock
             .lock()
@@ -1186,10 +1234,6 @@ impl WebGpuContext {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         *self
             .projector_resident
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        *self
-            .spectral_resident
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         *self
@@ -1885,6 +1929,9 @@ impl WebGpuContext {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod block_jacobi;
+pub(crate) use block_jacobi::resident_block_jacobi_sweep_budget;
 mod diis;
 mod eigensolver;
 mod electronic;
@@ -1927,6 +1974,8 @@ mod gxtb_pair;
 mod gxtb_potential;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_prepared.rs"]
 mod gxtb_prepared;
+#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+pub(crate) use gxtb_prepared::GxtbOneElectronResident;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_qvszp.rs"]
 mod gxtb_qvszp;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_resident_d4.rs"]
@@ -2013,6 +2062,32 @@ fn linear_workgroups_2d(count: u32) -> [u32; 3] {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod shared_lifetime_tests {
     use super::*;
+
+    #[test]
+    fn terminal_readback_ranges_preserve_alignment_and_order() {
+        let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+        let buffers = (0..MAX_READBACK_RANGES).map(|index| {
+            context.create_mutable_readback_storage(
+                "terminal range", &[index as u32, 2 * index as u32, 3 * index as u32],
+            ).unwrap()
+        }).collect::<Vec<_>>();
+        let sources = buffers.iter().map(|buffer| (buffer, 12)).collect::<Vec<_>>();
+        let before = context.telemetry.snapshot();
+        context.readback_many(&sources, "all terminal ranges", |slices| {
+            assert_eq!(slices.len(), MAX_READBACK_RANGES);
+            for (index, bytes) in slices.iter().enumerate() {
+                assert_eq!(pod_slice_from_bytes::<u32>(bytes, 3, "terminal range")?,
+                    &[index as u32, 2 * index as u32, 3 * index as u32]);
+            }
+            Ok(())
+        }).unwrap();
+        let telemetry = context.telemetry.snapshot().delta_since(before);
+        assert_eq!(telemetry.readback_calls, 1);
+        assert_eq!(telemetry.readback_bytes, (12 * MAX_READBACK_RANGES) as u64);
+        assert_eq!(telemetry.hard_waits, 1);
+        let too_many = vec![(&buffers[0], 12); MAX_READBACK_RANGES + 1];
+        assert!(matches!(context.readback_layout(&too_many, "overflow"), Err(Error::InvalidInput(_))));
+    }
 
     #[test]
     fn immutable_uniform_reuse_is_exact_bounded_and_session_local() {
@@ -2279,7 +2354,9 @@ mod resident_stage_composition_tests {
 
         let telemetry = context.telemetry_snapshot();
         assert_eq!(telemetry.submissions, 1);
-        assert_eq!(telemetry.dispatches, 9);
+        let mut spectral_dispatches = Vec::new();
+        spectral.append_dispatches(&mut spectral_dispatches).expect("spectral dispatch schedule");
+        assert_eq!(telemetry.dispatches, spectral_dispatches.len() as u64 + 2);
         assert_eq!(telemetry.hard_waits, 1);
         assert_eq!(telemetry.readback_calls, 1);
         assert_eq!(telemetry.upload_calls, 0);

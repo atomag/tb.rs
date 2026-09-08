@@ -335,7 +335,7 @@ fn borrowed_gxtb_state_matches_session_spectrum_and_preserves_state() {
     let structure = water();
     let (calculator, ground) = gxtb_ground(&structure);
     let electronic_state = calculator
-        .state()
+        .state().unwrap()
         .expect("session retains the accepted state");
     let coefficients = electronic_state.coeff.clone();
     let energies = electronic_state.emo.clone();
@@ -1032,20 +1032,20 @@ fn stda_gxtb_water_boundary_is_pinned_and_tracks_released_std2_interoperability(
         mctc::io::read_structure(&fixture, None, mctc::io::CoordinateUnit::Angstrom).unwrap();
     let spectrum = gxtb_spectrum(&structure, 6);
     let rust_energy = [
-        14.556_239_163_4,
-        15.831_389_406_3,
-        16.544_992_294_0,
-        17.537_775_031_8,
-        19.396_580_290_1,
-        22.163_003_908_0,
+        14.556_243_241_6,
+        15.831_392_244_8,
+        16.544_994_546_9,
+        17.537_776_342_6,
+        19.396_582_072_9,
+        22.163_005_296_1,
     ];
     let rust_oscillator = [
-        0.003_770_743_4,
-        0.049_775_459_6,
+        0.003_770_744_8,
+        0.049_775_446_3,
         0.0,
-        0.066_830_412_3,
-        1.016_536_578_2,
-        0.440_119_882_5,
+        0.066_830_509_1,
+        1.016_536_387_4,
+        0.440_119_844_8,
     ];
     let released_std2_energy = [16.081, 17.116, 18.077, 18.896, 20.548, 22.214];
 
@@ -1137,9 +1137,12 @@ fn stda_gxtb_uo2cl2_f_shell_executes_without_std2_fallback() {
         mctc::io::read_structure(&fixture, None, mctc::io::CoordinateUnit::Angstrom).unwrap();
     let spectrum = gxtb_spectrum(&structure, 2);
 
+    // This is a deterministic default-route regression, not an external f-shell
+    // production oracle: the released fixture explicitly records that std2 stops
+    // on its internal MO-norm check for this molecule.
     assert_eq!(spectrum.states.len(), 2);
-    assert!((spectrum.states[0].energy_ev - 3.994_092_363_4).abs() < 2.0e-8);
-    assert!((spectrum.states[1].energy_ev - 3.999_919_785_2).abs() < 2.0e-8);
+    assert!((spectrum.states[0].energy_ev - 3.994_349_855_9).abs() < 2.0e-8);
+    assert!((spectrum.states[1].energy_ev - 4.000_275_443_3).abs() < 2.0e-8);
     assert!(spectrum.states[0].oscillator_strength.unwrap() > 0.04);
 }
 

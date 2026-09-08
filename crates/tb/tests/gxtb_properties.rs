@@ -183,7 +183,7 @@ fn replay_case_with_gradient(case: &PropertyCase, compute_gradient: bool) -> Cas
         (result, None, None)
     };
     // This test capsule outlives its calculation and explicitly owns a snapshot.
-    let overlap = calculation.overlap().clone();
+    let overlap = calculation.overlap().expect("prepared overlap").clone();
     let wavefunction = calculation.take_state().expect("accepted property state");
     CaseReplay {
         structure,

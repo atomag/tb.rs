@@ -228,8 +228,8 @@ fn check_case(case: &Case, oracle: &Oracle, failures: &mut Vec<String>) {
     let result = calculator
         .gradient(&ScfOptions::default())
         .unwrap_or_else(|error| panic!("Z={} final product: {error}", case.atomic_number));
-    let overlap = calculator.overlap();
-    let wavefunction = calculator.state().expect("accepted heavy-element state");
+    let overlap = calculator.overlap().expect("prepared overlap");
+    let wavefunction = calculator.state().unwrap().expect("accepted heavy-element state");
     if !result.energy.convergence.converged {
         failures.push(format!(
             "Z={} {} did not converge",

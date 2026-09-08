@@ -96,7 +96,7 @@ fn state_model_basis_and_geometry_replacements_invalidate_exact_owners() {
     let mut gxtb = Gxtb::default().prepare(structure.clone()).unwrap();
     assert!(gxtb.energy(&options).unwrap().convergence.converged);
     let original =
-        stda::prepare_gxtb_response(&structure, gxtb.basis(), gxtb.state().unwrap()).unwrap();
+        stda::prepare_gxtb_response(&structure, gxtb.basis(), gxtb.state().unwrap().unwrap()).unwrap();
     let StdaSpinState::Closed(channel) = original.orbitals() else {
         panic!("closed water")
     };

@@ -232,7 +232,7 @@ pub(crate) fn dstemr(
         _ => return Err(xerbla("DSTEMR", -2)),
     };
     let mut scratch = DstemrScratch::new();
-    dstemr_with_range(jobz, eigen_range, d, e, tryrac, &mut scratch)
+    dstemr_with_range(jobz, eigen_range, d, e, tryrac, &mut scratch, usize::MAX)
 }
 
 pub(crate) fn dstemr_with_range(
@@ -242,6 +242,7 @@ pub(crate) fn dstemr_with_range(
     e: &mut [Real],
     tryrac: bool,
     scratch: &mut DstemrScratch,
+    value_count_limit: usize,
 ) -> Result<DstemrResult> {
     let n = d.len();
     let wantz = lsame(jobz, 'V');
@@ -278,11 +279,11 @@ pub(crate) fn dstemr_with_range(
             z,
             isuppz,
         };
-        return filter_precomputed_result(result, range);
+        return filter_precomputed_result(result, range, value_count_limit);
     }
     if n == 2 {
         let result = two_by_two(jobz, d, e)?;
-        return filter_precomputed_result(result, range);
+        return filter_precomputed_result(result, range, value_count_limit);
     }
 
     let safmin = dlamch_sfmin();
@@ -335,6 +336,7 @@ pub(crate) fn dstemr_with_range(
             tnorm,
             scale,
             scratch,
+            value_count_limit,
         );
     }
 
@@ -512,6 +514,7 @@ pub(crate) fn dstemr_with_range(
             isuppz: support_sorted,
         },
         range,
+        value_count_limit,
     )
 }
 
@@ -542,11 +545,11 @@ fn validate_range(range: EigenRange, n: usize) -> Result<()> {
     }
 }
 
-fn filter_precomputed_result(result: DstemrResult, range: EigenRange) -> Result<DstemrResult> {
+fn filter_precomputed_result(result: DstemrResult, range: EigenRange, value_count_limit: usize) -> Result<DstemrResult> {
     match range {
         EigenRange::All => Ok(result),
         EigenRange::Index { il, iu } => filter_index_range(result, il, iu),
-        EigenRange::Value { vl, vu } => filter_value_range(result, vl, vu),
+        EigenRange::Value { vl, vu } => filter_value_range(result, vl, vu, value_count_limit),
     }
 }
 
@@ -590,12 +593,13 @@ fn filter_index_range(result: DstemrResult, il: usize, iu: usize) -> Result<Dste
     })
 }
 
-fn filter_value_range(result: DstemrResult, vl: Real, vu: Real) -> Result<DstemrResult> {
+fn filter_value_range(result: DstemrResult, vl: Real, vu: Real, value_count_limit: usize) -> Result<DstemrResult> {
     let selected = result
         .w
         .iter()
         .enumerate()
         .filter_map(|(idx, &value)| (value > vl && value <= vu).then_some(idx))
+        .take(value_count_limit)
         .collect::<Vec<_>>();
     let wantz = result.z.ncols() != 0;
     let n = result.z.nrows();
@@ -795,6 +799,7 @@ fn stemr_value_range(
     tnorm: Real,
     scale: Real,
     scratch: &mut DstemrScratch,
+    value_count_limit: usize,
 ) -> Result<DstemrResult> {
     let n = d.len();
     let wantz = lsame(jobz, 'V');
@@ -814,7 +819,9 @@ fn stemr_value_range(
         .as_ref()
         .map(|started| 1.0e3 * started.elapsed().as_secs_f64())
         .unwrap_or(ZERO);
-    let selected_m = scratch.dlarre_entries.len();
+    // Preserve value-window bisection and block/cluster metadata. Only the
+    // requested prefix needs vectors; later vectors cannot alter that prefix.
+    let selected_m = scratch.dlarre_entries.len().min(value_count_limit);
 
     let vector_started = if debug_timing {
         Some(std::time::Instant::now())
@@ -1092,6 +1099,7 @@ fn expand_index_cluster_values(
             stack,
         )?;
         let base = expanded_il - probe_il;
+        let requested_last = base + (expanded_iu - expanded_il);
         let mut changed = false;
         if probe_il < expanded_il {
             let lower = probe_values[base - 1];
@@ -1102,7 +1110,6 @@ fn expand_index_cluster_values(
             }
         }
         if probe_iu > expanded_iu {
-            let requested_last = base + (expanded_iu - expanded_il);
             let last = probe_values[requested_last];
             let upper = probe_values[requested_last + 1];
             if same_boundary_cluster(last, upper, eps, tnorm) {
@@ -2720,6 +2727,18 @@ mod tests {
     }
 
     #[test]
+    fn dstemr_index_range_expands_both_cluster_boundaries() {
+        let mut d = vec![0.0, 1.0, 1.0, 1.0, 2.0];
+        let mut e = vec![0.0; 4];
+        let result = dstemr('V', 'I', &mut d, &mut e, 0.0, 0.0, 3, 3, true).unwrap();
+        assert_eq!(result.m, 1);
+        assert!((result.w[0] - 1.0).abs() < 1.0e-12);
+        assert_eq!(result.z.dim(), (5, 1));
+        assert!((result.z.column(0).mapv(|v| v * v).sum() - 1.0).abs() < 1.0e-12);
+        assert!(result.z[[0, 0]].abs() < 1.0e-12 && result.z[[4, 0]].abs() < 1.0e-12);
+    }
+
+    #[test]
     fn dstemr_index_range_matches_full_subset() {
         let d0 = vec![2.0, 2.4, 3.0, 3.8, 4.2];
         let e0 = vec![0.25, -0.15, 0.2, -0.1];
@@ -2748,6 +2767,7 @@ mod tests {
             &mut e,
             true,
             &mut scratch,
+            usize::MAX,
         )
         .unwrap();
 
@@ -2811,6 +2831,7 @@ mod tests {
             &mut e,
             true,
             &mut scratch,
+            usize::MAX,
         )
         .unwrap();
 

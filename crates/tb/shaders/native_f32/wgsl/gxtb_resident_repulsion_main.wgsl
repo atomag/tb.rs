@@ -1,7 +1,7 @@
 // Canonical direct WGSL source: gxtb_resident_repulsion_main.wgsl
 // Charge-dependent g-xTB semi-classical repulsion from a geometry/CN-static
-// atom-pair kernel matrix. One workgroup covers the complete finite-system
-// atom vector (resident SCF is currently restricted to <=256 AOs/atoms).
+// atom-pair kernel matrix. Each invocation accumulates a strided atom subset;
+// one workgroup reduces the complete finite-system energy.
 
 struct RepulsionParams {
     atom_count: u32,
@@ -32,11 +32,15 @@ struct AtomMullikenState {
 
 var<workgroup> partial_hi: array<f32, 256>;
 var<workgroup> partial_lo: array<f32, 256>;
+// Compute each charge polynomial once; 8 KiB covers the validated atom limit.
+var<workgroup> effective_charge: array<vec2<f32>, 1024>;
 
-fn scaled_zeff(atom: u32) -> f32 {
+fn scaled_zeff(atom: u32) -> vec2<f32> {
     let q = atom_state[atom].charge_magnet.x;
     let p = charge_parameters[atom];
-    return p.x * (1.0 - p.y * q + p.z * q * q);
+    let quadratic = mul_scalar(vec2<f32>(p.z, 0.0), q);
+    let linear = add_ds(quadratic, vec2<f32>(-p.y, 0.0));
+    return mul_scalar(add_ds(vec2<f32>(1.0, 0.0), mul_scalar(linear, q)), p.x);
 }
 
 fn scaled_zeff_derivative(atom: u32) -> f32 {
@@ -45,35 +49,54 @@ fn scaled_zeff_derivative(atom: u32) -> f32 {
     return p.x * (-p.y + 2.0 * p.z * q);
 }
 
+// Match the protected TwoSum used by the resident total-energy kernel.
+// reserved0 is an opaque zero mask; retain low parts throughout the tree.
+fn rounded(value: f32) -> f32 {
+    return bitcast<f32>(bitcast<u32>(value) ^ params.reserved0);
+}
+
 fn two_sum(a: f32, b: f32) -> vec2<f32> {
-    let s = a + b;
-    let bp = s - a;
-    let error = (a - (s - bp)) + (b - bp);
-    return vec2<f32>(s, error);
+    let sum = rounded(a + b);
+    let part = rounded(sum - a);
+    return vec2<f32>(sum, rounded(rounded(a - rounded(sum - part)) + rounded(b - part)));
+}
+
+fn add_ds(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+    let sum = two_sum(a.x, b.x);
+    return two_sum(sum.x, rounded(rounded(sum.y + a.y) + b.y));
+}
+
+fn mul_scalar(a: vec2<f32>, b: f32) -> vec2<f32> {
+    let product = rounded(a.x * b);
+    return two_sum(product, rounded(fma(a.x, b, -product) + a.y * b));
+}
+
+fn mul_ds(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+    return add_ds(mul_scalar(a, b.x), mul_scalar(a, b.y));
 }
 
 @compute @workgroup_size(256, 1, 1)
 fn gxtb_resident_repulsion_main(@builtin(local_invocation_id) local: vec3<u32>) {
-    let atom = local.x;
-    var energy = 0.0;
-    if atom < params.atom_count {
-        let zi = scaled_zeff(atom);
-        var matvec = 0.0;
-        var correction = 0.0;
+    let lane = local.x;
+    for (var atom = lane; atom < params.atom_count; atom += 256u) {
+        effective_charge[atom] = scaled_zeff(atom);
+    }
+    workgroupBarrier();
+    var lane_energy = vec2<f32>(0.0);
+    for (var atom = lane; atom < params.atom_count; atom += 256u) {
+        var matvec = vec2<f32>(0.0);
         for (var source = 0u; source < params.atom_count; source = source + 1u) {
-            let product = kernel_matrix[atom * params.atom_count + source] * scaled_zeff(source);
-            let adjusted = product - correction;
-            let updated = matvec + adjusted;
-            correction = (updated - matvec) - adjusted;
-            matvec = updated;
+            matvec = add_ds(matvec, mul_scalar(effective_charge[source],
+                kernel_matrix[atom * params.atom_count + source]));
         }
-        matvec = matvec - correction;
-        energy = 0.5 * zi * matvec;
-        atom_output[atom] = vec2<f32>(energy, scaled_zeff_derivative(atom) * matvec);
+        let energy = 0.5 * mul_ds(effective_charge[atom], matvec);
+        let potential = mul_scalar(matvec, scaled_zeff_derivative(atom));
+        atom_output[atom] = vec2<f32>(energy.x + energy.y, potential.x + potential.y);
+        lane_energy = add_ds(lane_energy, energy);
     }
 
-    partial_hi[atom] = energy;
-    partial_lo[atom] = 0.0;
+    partial_hi[lane] = lane_energy.x;
+    partial_lo[lane] = lane_energy.y;
     workgroupBarrier();
 
     var stride = 128u;
@@ -81,18 +104,17 @@ fn gxtb_resident_repulsion_main(@builtin(local_invocation_id) local: vec3<u32>) 
         if stride == 0u {
             break;
         }
-        if atom < stride {
-            let left = partial_hi[atom] + partial_lo[atom];
-            let right = partial_hi[atom + stride] + partial_lo[atom + stride];
-            let pair = two_sum(left, right);
-            partial_hi[atom] = pair.x;
-            partial_lo[atom] = pair.y;
+        if lane < stride {
+            let pair = add_ds(vec2<f32>(partial_hi[lane], partial_lo[lane]),
+                vec2<f32>(partial_hi[lane + stride], partial_lo[lane + stride]));
+            partial_hi[lane] = pair.x;
+            partial_lo[lane] = pair.y;
         }
         workgroupBarrier();
         stride = stride / 2u;
     }
 
-    if atom == 0u {
+    if lane == 0u {
         extra_energy[params.energy_slot] = vec2<f32>(partial_hi[0], partial_lo[0]);
     }
 }
