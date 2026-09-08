@@ -3,7 +3,7 @@
 #![allow(clippy::excessive_precision, clippy::too_many_arguments)]
 //! DFT-D3 dispersion correction with rational Becke–Johnson damping.
 //!
-//! The implementation is an exact pure-Rust translation of the model, data,
+//! The implementation is a pure-Rust implementation of the model, data,
 //! coordination-number interpolation, rational two-body damping, and
 //! Axilrod–Teller–Muto three-body kernels in simple-dftd3 v1.2.1, commit
 //! `3425201769e7c56e98e3831f9bdb7be71cfaec0d`. The calculator integration
@@ -15,6 +15,13 @@
 //! Returned gradients use contiguous `(natoms, 3)` Cartesian storage in
 //! Hartree/Bohr. The `(3, 3)` sigma is the unnormalized deformation derivative
 //! in Hartree. Charge and spin do not enter D3 and no electronic SCF is required.
+//!
+//! Molecular ATM evaluation preprocesses pairs and uses deterministic task-local
+//! reductions on reusable native worker pools. Small workloads stay serial.
+//! [`D3Dispersion::with_num_threads`] overrides the constructor's thread budget,
+//! selected from `DFTD3_NUM_THREADS`, `TB_THREADS`, `RAYON_NUM_THREADS` (in that
+//! order), then available parallelism. Periodic image sums and pair-resolved
+//! diagnostics retain the reference traversal. Geometry caches are evaluation-local.
 //!
 //! ```
 //! use dftd3::D3Dispersion;
@@ -34,7 +41,9 @@ mod error;
 pub use error::{Error, Result};
 
 mod atm;
+mod execution;
 mod model;
+mod molecular_atm;
 mod ncoord;
 mod rational;
 mod reference_data;
@@ -180,6 +189,7 @@ pub struct D3Dispersion {
     parameters: D3Parameters,
     cutoff: D3Cutoff,
     model: D3Model,
+    execution: execution::Execution,
 }
 
 #[derive(Debug)]
@@ -267,12 +277,14 @@ impl D3TranslationLists {
 impl D3Dispersion {
     /// Construct a D3(BJ) model for the structure topology.
     pub fn new(parameters: D3Parameters, structure: &Structure) -> Result<Self> {
+        validate_coordinates(structure)?;
         let parameters = parameters.validate()?;
         let model = D3Model::new(structure).map_err(Error::InvalidInput)?;
         Ok(Self {
             parameters,
             cutoff: D3Cutoff::default(),
             model,
+            execution: execution::Execution::from_environment()?,
         })
     }
 
@@ -290,6 +302,21 @@ impl D3Dispersion {
     pub fn with_cutoff(mut self, cutoff: D3Cutoff) -> Result<Self> {
         self.cutoff = cutoff.validate()?;
         Ok(self)
+    }
+
+    /// Set the maximum native worker count for molecular ATM evaluation.
+    ///
+    /// A budget of one uses the serial path without creating a pool. Larger
+    /// budgets share a lazily initialized pool; small jobs still run serially.
+    /// Zero is rejected. WebAssembly currently supports a budget of one only.
+    pub fn with_num_threads(mut self, threads: usize) -> Result<Self> {
+        self.execution = execution::Execution::new(threads)?;
+        Ok(self)
+    }
+
+    /// Return the configured maximum worker count.
+    pub const fn num_threads(&self) -> usize {
+        self.execution.threads
     }
 
     /// Return the damping parameters.
@@ -328,15 +355,30 @@ impl D3Dispersion {
             &c6,
             energies.as_slice_mut().expect("contiguous D3 energy array"),
         );
-        atm::add_three_body_energy(
-            self.parameters,
-            &canonical,
-            translations.three_body(),
-            self.cutoff.three_body,
-            &self.model,
-            &c6,
-            energies.as_slice_mut().expect("contiguous D3 energy array"),
-        );
+        if canonical.periodic == PeriodicBoundary::None {
+            let atm = molecular_atm::evaluate::<false>(
+                self.parameters,
+                &canonical,
+                self.cutoff.three_body,
+                &self.model,
+                &c6,
+                &[],
+                &self.execution,
+            )?;
+            for (energy, term) in energies.iter_mut().zip(atm.energies) {
+                *energy += term;
+            }
+        } else {
+            atm::add_three_body_energy(
+                self.parameters,
+                &canonical,
+                translations.three_body(),
+                self.cutoff.three_body,
+                &self.model,
+                &c6,
+                energies.as_slice_mut().expect("contiguous D3 energy array"),
+            );
+        }
         Ok(energies)
     }
 
@@ -435,6 +477,7 @@ impl D3Dispersion {
     }
 
     fn validated_structure<'a>(&self, structure: &'a Structure) -> Result<Cow<'a, Structure>> {
+        validate_coordinates(structure)?;
         if !self.model.topology_matches(structure) {
             return Err(Error::InvalidInput(
                 "DFT-D3 model topology does not match the requested structure".into(),
@@ -474,18 +517,44 @@ impl D3Dispersion {
             &mut gradient,
             &mut sigma,
         );
-        atm::add_three_body_derivatives(
-            self.parameters,
-            &canonical,
-            translations.three_body(),
-            self.cutoff.three_body,
-            &self.model,
-            &c6,
-            energies.as_slice_mut().expect("contiguous D3 energy array"),
-            &mut energy_derivative_cn,
-            &mut gradient,
-            &mut sigma,
-        );
+        if canonical.periodic == PeriodicBoundary::None {
+            let atm = molecular_atm::evaluate::<true>(
+                self.parameters,
+                &canonical,
+                self.cutoff.three_body,
+                &self.model,
+                &c6.values,
+                &c6.derivatives,
+                &self.execution,
+            )?;
+            for (energy, term) in energies.iter_mut().zip(atm.energies) {
+                *energy += term;
+            }
+            for (derivative, term) in energy_derivative_cn.iter_mut().zip(atm.dedcn) {
+                *derivative += term;
+            }
+            for (value, term) in gradient.iter_mut().zip(atm.gradient.as_flattened()) {
+                *value += term;
+            }
+            for r in 0..3 {
+                for c in 0..3 {
+                    sigma[[r, c]] += atm.sigma[r][c];
+                }
+            }
+        } else {
+            atm::add_three_body_derivatives(
+                self.parameters,
+                &canonical,
+                translations.three_body(),
+                self.cutoff.three_body,
+                &self.model,
+                &c6,
+                energies.as_slice_mut().expect("contiguous D3 energy array"),
+                &mut energy_derivative_cn,
+                &mut gradient,
+                &mut sigma,
+            );
+        }
         ncoord::add_coordination_number_derivatives(
             &canonical,
             translations.coordination(),
@@ -504,5 +573,29 @@ impl D3Dispersion {
     }
 }
 
+fn validate_coordinates(structure: &Structure) -> Result<()> {
+    if structure.natoms == 0
+        || structure.positions.len() != structure.natoms
+        || structure.elements.len() != structure.natoms
+    {
+        return Err(Error::InvalidInput(
+            "DFT-D3 requires consistent nonempty atom arrays".into(),
+        ));
+    }
+    if structure
+        .positions
+        .iter()
+        .any(|p| !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite())
+    {
+        return Err(Error::InvalidInput(
+            "DFT-D3 coordinates must be finite".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod profile;

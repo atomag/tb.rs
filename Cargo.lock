@@ -296,6 +296,7 @@ dependencies = [
  "mctc",
  "nalgebra",
  "ndarray",
+ "rayon",
 ]
 
 [[package]]
