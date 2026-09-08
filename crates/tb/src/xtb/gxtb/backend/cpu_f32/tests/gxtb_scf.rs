@@ -52,6 +52,36 @@ fn aes_fixture() -> (
     (positions, atoms, reference, damping, weights)
 }
 
+#[test]
+fn aes_energy_is_half_the_complete_multipole_potential_contraction() {
+    // ref/tblite/src/tblite/coulomb/multipole.f90::get_energy_aes uses the
+    // symmetric bilinear contraction. The same identity holds for all five
+    // released g-xTB rank blocks, with CN response scales fixed by geometry.
+    let (positions, atoms, reference, damping, weights) = aes_fixture();
+    for rank in 0..6 {
+        let w = GxtbAesWeightsF32 {
+            charge_dipole: if rank==0 || rank==5 {weights.charge_dipole} else {0.0},
+            dipole_dipole: if rank==1 || rank==5 {weights.dipole_dipole} else {0.0},
+            charge_quadrupole: if rank==2 || rank==5 {weights.charge_quadrupole} else {0.0},
+            dipole_quadrupole: if rank==3 || rank==5 {weights.dipole_quadrupole} else {0.0},
+            quadrupole_quadrupole: if rank==4 || rank==5 {weights.quadrupole_quadrupole} else {0.0},
+        };
+        let expected = gxtb_aes_pair_energy_f32(&positions, &[[1,0],[2,0],[2,1]],
+            &atoms, &[reference[3],reference[6],reference[7]], damping, w).unwrap().energy;
+        let potential = gxtb_aes_atom_potential_f32(&positions, &atoms, &reference, damping, w).unwrap();
+        let mut sum = 0.0_f64;
+        for atom in 0..3 {
+            sum += f64::from(atoms[atom].charge)*f64::from(potential.atom_scalar[atom]);
+            for k in 0..3 { sum += f64::from(atoms[atom].dipole[k])*f64::from(potential.atom_dipole[atom][k]); }
+            for (k, native) in [0,1,3,2,4,5].into_iter().enumerate() {
+                sum += f64::from(atoms[atom].quadrupole[k])*f64::from(potential.atom_quadrupole[atom][native]);
+            }
+        }
+        assert!(expected.abs()>1.0e-9, "rank {rank} must be non-vacuous");
+        assert!((0.5*sum-f64::from(expected)).abs() <= 2.0e-9, "rank={rank}, contract={}, pair={expected}",0.5*sum);
+    }
+}
+
 fn fock_fixture() -> (
     usize,
     Vec<f32>,

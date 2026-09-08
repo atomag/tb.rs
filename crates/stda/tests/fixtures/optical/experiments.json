@@ -1,0 +1,79 @@
+{
+  "atlas_doi": "10.5194/essd-5-365-2013",
+  "comparison": "Band maxima versus unshifted vertical stick energies; qualitative model validation, not reference-code numerical parity",
+  "records": [
+    {
+      "case": "acetone",
+      "phase": "gas",
+      "temperature_k": 298,
+      "url": "https://www.uv-vis-spectral-atlas-mainz.org/uvvis_data/cross_sections/Organics%20%28carbonyls%29/Ketones%2Cketenes/CH3C%28O%29CH3_Gierczak%281998%29_298K_215-349nm%28meas%29.txt",
+      "doi": "10.1016/S0301-0104(98)00006-8",
+      "file": "acetone-experimental.txt",
+      "sha256": "35391414d9a560da0773a5a27de7633b1b9e24ff7d0be458e0fe2910ab7e5b11",
+      "samples": 135,
+      "columns": [
+        "wavelength_nm",
+        "cross_section_cm2"
+      ],
+      "peak_window_nm": [
+        230,
+        330
+      ],
+      "peak_wavelength_nm": 273.0,
+      "peak_energy_ev": 4.541545730153856,
+      "peak_cross_section_cm2": 4.94e-20
+    },
+    {
+      "case": "water",
+      "phase": "gas",
+      "temperature_k": 295,
+      "url": "https://www.uv-vis-spectral-atlas-mainz.org/uvvis_data/cross_sections/Hydrogen%2Bwater/H2O_Chung%282001%29_295K_140-195nm%281nm%29.txt",
+      "doi": "10.1016/S0168-9002(01)00762-8",
+      "file": "water-experimental.txt",
+      "sha256": "0b2981258f6cffe3c6604fb31e9df19ecb1cfcfd057bc53bce5a581aeaa13d04",
+      "samples": 56,
+      "columns": [
+        "wavelength_nm",
+        "cross_section_cm2"
+      ],
+      "peak_window_nm": [
+        145,
+        190
+      ],
+      "peak_wavelength_nm": 166.0,
+      "peak_energy_ev": 7.468927616457846,
+      "peak_cross_section_cm2": 5.41e-18
+    },
+    {
+      "case": "benzene",
+      "phase": "gas",
+      "temperature_k": 298,
+      "url": "https://www.uv-vis-spectral-atlas-mainz.org/uvvis_data/cross_sections/Aromatic%20compounds/Benzene%2C%20biphenyl/C6H6_Capalbo%282016%29_298K_120.333-210.333nm%280.013nm%29.txt",
+      "doi": "10.1016/j.icarus.2015.10.006",
+      "file": "benzene-experimental.txt",
+      "sha256": "72da0564946a7377de338b345ac1a467fc08fa164a1c3f8e4e5d27c21e37a312",
+      "samples": 7201,
+      "columns": [
+        "wavelength_nm",
+        "cross_section_cm2"
+      ],
+      "peak_window_nm": [
+        170,
+        195
+      ],
+      "peak_wavelength_nm": 178.9455,
+      "peak_energy_ev": 6.928601078719512,
+      "peak_cross_section_cm2": 3.87719e-16
+    },
+    {
+      "case": "caffeine",
+      "phase": "aqueous solution",
+      "doi": "10.3390/molecules29133035",
+      "source_section": "2.2.1; experimental bands reported from references 70/71",
+      "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC11243038/",
+      "peak_wavelength_nm": 273.0,
+      "peak_energy_ev": 4.541545730153856,
+      "kind": "published band maximum; no digitized experimental curve used"
+    }
+  ]
+}

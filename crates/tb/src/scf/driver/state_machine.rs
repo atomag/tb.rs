@@ -839,6 +839,14 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 }
             }
         }
+        if std::env::var_os("TB_DEBUG_FOCK_DIIS").is_some() {
+            eprintln!(
+                "DBG_FOCK_DIIS_STATE iter={} present={} allowed={}",
+                iter + 1,
+                fock_diis.is_some(),
+                trah_phase.allow_fock_diis(),
+            );
+        }
         if trah_phase.allow_fock_diis() {
             if let Some(fock_diis) = fock_diis.as_mut() {
                 let nspin = wfn.nspin.max(1);
@@ -853,6 +861,14 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 trace_diis_coefficients_accepted = fock_diis.last_coefficients_accepted();
                 trace_diis_coefficients = fock_diis.last_coefficients().cloned();
                 gxtb_fock_error_rmsd = fock_diis.latest_error_rmsd();
+                if std::env::var_os("TB_DEBUG_FOCK_DIIS").is_some() {
+                    eprintln!(
+                        "DBG_FOCK_DIIS iter={} residual={:.16e} coefficients={:?}",
+                        iter + 1,
+                        gxtb_fock_error_rmsd.unwrap_or(0.0),
+                        fock_diis.last_coefficients(),
+                    );
+                }
             }
         }
         if collect_macrocycle_traces {
@@ -1330,7 +1346,11 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 // use only occupied columns.  The sygvd route still computes
                 // every f64 eigenvalue, but this opt-in avoids forming and
                 // backtransforming virtual eigenvectors.
-                let range_i_iu = if block_eigensolver.is_some() || !M::SUPPORTS_RANGE_I {
+                let range_i_iu = if block_eigensolver.is_some()
+                    || !M::SUPPORTS_RANGE_I
+                    || unrestricted_solver && !M::SUPPORTS_UNRESTRICTED_RANGE_I
+                    || temperature != 0.0 && !M::SUPPORTS_FINITE_TEMPERATURE_RANGE_I
+                {
                     None
                 } else {
                     eigensolver_algorithm
@@ -2090,11 +2110,12 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         }
         if diagnostic_env_var_os!("TB_DEBUG_SCF_CONV").is_some() {
             eprintln!(
-                "DBG_SCF_CONV iter={} energy={:.16e} delta_e={:.16e} delta_p={:.16e}",
+                "DBG_SCF_CONV iter={} energy={:.16e} delta_e={:.16e} delta_p={:.16e} diis_coefficients={:?}",
                 iter + 1,
                 energy,
                 delta_e,
-                delta_p
+                delta_p,
+                trace_diis_coefficients.as_ref(),
             );
         }
         if collect_macrocycle_traces {
@@ -2229,6 +2250,98 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         energy_prev = energy;
 
         if convergence_accepted {
+            let range_i_terminal_partial = range_i_last_limits
+                .iter()
+                .take(wfn.nspin.max(1))
+                .any(|limit| limit.is_some_and(|limit| limit < overlap.nrows()));
+            if range_i_terminal_partial {
+                if let Some(pending) = prefetched_method_fock.take() {
+                    pending.finish_discard()?;
+                }
+                let solver_started = timing.as_ref().map(|_| Instant::now());
+                let nspin = wfn.nspin.max(1);
+                let mut terminal = build_raw_focks_for_wavefunction_with_method_hooks(
+                    &wfn,
+                    hamiltonian,
+                    M::GFN2_MULTIPOLE_FALLBACK,
+                    M::GXTB_FOCK_STORAGE,
+                    structure,
+                    basis,
+                    h0_matrix,
+                    overlap,
+                    integral_bundle,
+                    sparse_kernel_cache,
+                    coulomb,
+                    shell_cache.as_deref_mut(),
+                    generic_spin_polarization,
+                    &mut *method_hooks,
+                    cn,
+                    third_order,
+                    multipole,
+                    interactions,
+                    settings.include_stabilizers,
+                    dispersion,
+                    external_electric_field,
+                    dcache.as_deref_mut(),
+                    icache.as_deref_mut(),
+                )?;
+                if terminal.focks.len() != nspin {
+                    return Err(Error::InvalidInput(format!(
+                        "Range-I terminal Fock channel mismatch: got {}, expected {nspin}",
+                        terminal.focks.len()
+                    )));
+                }
+                if let Some(contribution) = dense_fock.as_deref_mut() {
+                    add_dense_fock_contribution_to_channels(
+                        contribution,
+                        structure,
+                        basis,
+                        overlap,
+                        &wfn.density,
+                        nspin,
+                        wfn.qsh.first().map(|charges| charges.view()),
+                        None,
+                        &mut terminal.focks[..nspin],
+                    )?;
+                }
+                let eigensolver = eigensolver.as_mut().ok_or_else(|| {
+                    Error::InvalidInput(
+                        "Range-I terminal canonicalization requires the prepared dense eigensolver"
+                            .to_string(),
+                    )
+                })?;
+                let half_exposed_unrestricted_fock =
+                    wfn.nspin == 2 && M::HALF_EXPOSED_UNRESTRICTED_FOCK;
+                for ispin in 0..nspin {
+                    let energies = wfn.emo.get_mut(ispin).ok_or_else(|| {
+                        Error::InvalidInput(
+                            "Range-I terminal canonicalization is missing an orbital-energy channel"
+                                .to_string(),
+                        )
+                    })?;
+                    eigensolver.solve_values_into_prepared_in_place(
+                        &mut terminal.focks[ispin],
+                        overlap,
+                        energies,
+                    )?;
+                    scale_half_exposed_unrestricted_solver_eigenvalues(
+                        energies,
+                        half_exposed_unrestricted_fock,
+                    );
+                    let coefficients = wfn.coeff.get_mut(ispin).ok_or_else(|| {
+                        Error::InvalidInput(
+                            "Range-I terminal canonicalization is missing a coefficient channel"
+                                .to_string(),
+                        )
+                    })?;
+                    std::mem::swap(coefficients, &mut terminal.focks[ispin]);
+                    debug_print_coeff_array_if_requested(iter + 1, ispin, coefficients);
+                }
+                if let (Some(stats), Some(started)) = (timing.as_mut(), solver_started) {
+                    stats.eigensolver_time += started.elapsed();
+                    stats.solver_calls += nspin;
+                }
+            }
             if method_hooks.restore_resident_final_fock(&mut wfn)? {
                 let solver_started = timing.as_ref().map(|_| Instant::now());
                 let eigensolver = eigensolver.as_mut().ok_or_else(|| {
@@ -2323,6 +2436,8 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 status,
                 iterations: iter + 1,
                 energy,
+                classical_energy: None,
+                total_energy: None,
                 wavefunction: wfn_final,
                 final_potential,
                 delta_e,
@@ -2397,6 +2512,8 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         status: ConvergenceStatus::MaxIterationsReached,
         iterations: max_iter,
         energy: energy_prev,
+        classical_energy: None,
+        total_energy: None,
         wavefunction: wfn_final,
         final_potential,
         delta_e: 0.0,

@@ -46,7 +46,7 @@ fn concrete_session_matches_direct_scf_for_stda_geometries() {
         assert_eq!(session.convergence.converged, direct.converged);
         assert_eq!(session.convergence.iterations, direct.iterations);
         assert!((session.total - direct.energy).abs() <= 1.0e-12);
-        let accepted = calculation.state().unwrap();
+        let accepted = calculation.state().unwrap().unwrap();
         assert_eq!(accepted.density.len(), direct_state.density.len());
         for (left, right) in accepted.density.iter().zip(&direct_state.density) {
             assert_eq!(left.dim(), right.dim());
@@ -73,7 +73,7 @@ fn session_retains_and_invalidates_preparation() {
     let options = ScfOptions::default();
     let reference = calculation.energy(&options).unwrap();
     assert!(reference.convergence.converged);
-    let overlap = calculation.overlap().as_ptr();
+    let overlap = calculation.overlap().expect("prepared overlap").as_ptr();
     for _ in 0..3 {
         calculation.reset_state();
         let repeated = calculation.energy(&options).unwrap();
@@ -121,7 +121,7 @@ fn gpu_h0_keeps_the_integral_owner() {
         })
         .prepare(molecule)
         .unwrap();
-    let pointer = calculation.overlap().as_ptr();
+    let pointer = calculation.overlap().expect("prepared overlap").as_ptr();
     let first = calculation.energy(&ScfOptions::default()).unwrap();
     assert!(first.convergence.converged);
     assert_eq!(
@@ -205,7 +205,7 @@ fn audit_snapshot_preserves_the_prepared_geometry_cache() {
     )
     .unwrap();
     let mut calculation = crate::xtb::Gxtb::default().prepare(structure).unwrap();
-    let owner = calculation.overlap().as_ptr();
+    let owner = calculation.overlap().expect("prepared overlap").as_ptr();
     let snapshot = calculation
         .audit_run(&ScfOptions::default(), Some(false))
         .unwrap();
@@ -215,7 +215,7 @@ fn audit_snapshot_preserves_the_prepared_geometry_cache() {
         owner,
         "audit snapshot owns its copy"
     );
-    assert_eq!(matrices.overlap, *calculation.overlap());
+    assert_eq!(matrices.overlap, *calculation.overlap().expect("prepared overlap"));
     assert_eq!(calculation.work.prepared_overlap().unwrap().as_ptr(), owner);
     calculation.audit_run(&ScfOptions::default(), None).unwrap();
     assert_eq!(calculation.work.prepared_overlap().unwrap().as_ptr(), owner);

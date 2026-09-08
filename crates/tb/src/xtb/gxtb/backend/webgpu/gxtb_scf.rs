@@ -74,6 +74,7 @@ pub(super) struct GxtbScfFockResident {
     pub(super) atom_count: usize,
     pub(super) _params_buffer: wgpu::Buffer,
     pub(super) _h0_buffer: wgpu::Buffer,
+    pub(super) overlap_buffer: wgpu::Buffer,
     pub(super) _integral_buffer: wgpu::Buffer,
     pub(super) _owner_buffer: wgpu::Buffer,
     pub(super) shell_buffer: wgpu::Buffer,
@@ -195,7 +196,7 @@ impl GxtbScfFockTicket {
         )
     }
 
-    pub(crate) fn settle_restricted_generation(&mut self) -> Result<(f32, Vec<f64>)> {
+    pub(crate) fn settle_restricted_generation(&mut self) -> Result<(f64, Vec<f64>)> {
         let GxtbScfFockTicketLayout::RestrictedGeneration { shell_count, .. } = self.layout else {
             return Err(Error::InvalidInput(
                 "base WebGPU Fock ticket has no dense-exchange generation to settle".to_string(),
@@ -211,8 +212,8 @@ impl GxtbScfFockTicket {
             .copied()
             .map(f64::from)
             .collect();
-            let energy = pod_slice_from_bytes::<f32>(slices[2], 1, "resident KFOCK energy")?[0];
-            Ok((energy, response))
+            let energy = pod_slice_from_bytes::<f32>(slices[2], 2, "resident KFOCK energy")?;
+            Ok((f64::from(energy[0]) + f64::from(energy[1]), response))
         })
     }
 
@@ -465,8 +466,6 @@ impl WebGpuContext {
         shell_count: usize,
         atom_count: usize,
     ) -> Result<()> {
-        self.clear_gxtb_resident_density_fock();
-        self.clear_gxtb_fused_potential_fock_resident();
         let square = n.checked_mul(n).ok_or_else(|| {
             Error::InvalidInput("WebGPU resident SCF Fock extent overflows".to_string())
         })?;
@@ -521,6 +520,48 @@ impl WebGpuContext {
                 ],
             })
             .collect::<Vec<_>>();
+        let one_electron = super::gxtb_prepared::GxtbOneElectronResident {
+            nao: n,
+            hamiltonian: self.create_storage("g-xTB resident SCF Fock H0", h0)?,
+            overlap: self.create_storage("g-xTB resident SCF overlap", overlap)?,
+            integrals: self.create_storage("g-xTB resident SCF Fock integrals", &packed_integrals)?,
+        };
+        self.prepare_gxtb_scf_fock_from_buffers_f32(
+            one_electron, ao_to_atom, ao_to_shell, signature, nspin, shell_count, atom_count,
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_gxtb_scf_fock_from_buffers_f32(
+        &self,
+        one_electron: super::gxtb_prepared::GxtbOneElectronResident,
+        ao_to_atom: &[u32],
+        ao_to_shell: &[u32],
+        signature: u64,
+        nspin: usize,
+        shell_count: usize,
+        atom_count: usize,
+    ) -> Result<()> {
+        let super::gxtb_prepared::GxtbOneElectronResident {
+            nao: n, hamiltonian: h0_buffer, overlap: overlap_buffer, integrals: integral_buffer,
+        } = one_electron;
+        let square = n.checked_mul(n).ok_or_else(|| {
+            Error::InvalidInput("resident SCF buffer extent overflows".into())
+        })?;
+        if n == 0 || !(1..=2).contains(&nspin) || shell_count == 0 || atom_count == 0
+            || h0_buffer.size() != (square * size_of::<f32>()) as u64
+            || overlap_buffer.size() != (square * size_of::<f32>()) as u64
+            || integral_buffer.size() != (square * size_of::<DirectedIntegralGpu>()) as u64
+            || ao_to_atom.len() != n || ao_to_shell.len() != n
+            || ao_to_atom.iter().any(|&atom| atom as usize >= atom_count)
+            || ao_to_shell.iter().any(|&shell| shell as usize >= shell_count)
+        {
+            return Err(Error::InvalidInput("resident SCF device buffers have inconsistent extents".into()));
+        }
+        *self.gxtb_resident_scf.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.clear_gxtb_resident_density_fock();
+        self.clear_gxtb_fused_potential_fock_resident();
         let owners = ao_to_atom
             .iter()
             .zip(ao_to_shell)
@@ -538,15 +579,12 @@ impl WebGpuContext {
             reserved1: 0,
         };
         let params_buffer = self.create_uniform("g-xTB resident SCF Fock params", &params);
-        let h0_buffer = self.create_storage("g-xTB resident SCF Fock H0", h0)?;
-        let integral_buffer =
-            self.create_storage("g-xTB resident SCF Fock integrals", &packed_integrals)?;
         let owner_buffer = self.create_storage("g-xTB resident SCF Fock AO owners", &owners)?;
         let shell_buffer = self.create_mutable_readback_storage(
             "g-xTB resident SCF Fock shell potential",
             &vec![[0.0_f32; 4]; shell_count],
         )?;
-        let atom_buffer = self.create_storage_mutable(
+        let atom_buffer = self.create_mutable_readback_storage(
             "g-xTB resident SCF Fock atom potential",
             &vec![AtomPotentialGpu::zeroed(); atom_count],
         )?;
@@ -603,6 +641,7 @@ impl WebGpuContext {
             atom_count,
             _params_buffer: params_buffer,
             _h0_buffer: h0_buffer,
+            overlap_buffer,
             _integral_buffer: integral_buffer,
             _owner_buffer: owner_buffer,
             shell_buffer,

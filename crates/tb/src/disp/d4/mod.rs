@@ -271,6 +271,12 @@ pub(crate) struct GxtbD4SRevResidentF32 {
     pub(crate) kernel_matrix: Vec<f32>,
     /// Per atom `[a, b, c, d]` for `N(q) = a + b*tanh(c*q + d)`.
     pub(crate) charge_parameters: Vec<[f32; 4]>,
+    pub(crate) atm_c6: Vec<f32>,
+    /// Cartesian position in bohr and the element's r4/r2 factor.
+    pub(crate) atm_atoms: Vec<[f32; 4]>,
+    /// `[cutoff_squared, s9, a1, a2]` and `[beta, rs, alp/3, screened]`.
+    pub(crate) atm_damping: [f32; 4],
+    pub(crate) atm_screening: [f32; 4],
 }
 
 #[derive(Debug, Clone)]
@@ -1990,9 +1996,9 @@ impl D4Dispersion {
             }
         };
         let nat = structure.natoms;
-        if nat == 0 || nat > 256 || model.ncoup != nat {
+        if nat == 0 || nat > 1024 || model.ncoup != nat {
             return Err(Error::InvalidInput(format!(
-                "resident D4S-rev factorization requires 1..=256 coupled atoms, got nat={nat} ncoup={}",
+                "resident D4S-rev factorization requires 1..=1024 coupled atoms, got nat={nat} ncoup={}",
                 model.ncoup
             )));
         }
@@ -2072,9 +2078,36 @@ impl D4Dispersion {
             }
         }
 
+        let mut atm_c6 = Array2::zeros((nat, nat));
+        self.model.fill_atomic_c6(
+            structure, &zero_weights, None, None, &mut atm_c6, None, None,
+        );
+        let atm_atoms = structure.positions.iter().zip(&element_indices)
+            .map(|(position, &species)| [
+                position.x as f32, position.y as f32, position.z as f32,
+                self.model.r4r2()[species] as f32,
+            ]).collect();
+        let mut atm_damping = [
+            (self.cutoff.disp3 * self.cutoff.disp3) as f32,
+            self.damping.s9 as f32, self.damping.a1 as f32, self.damping.a2 as f32,
+        ];
+        let mut atm_screening = [0.0, 0.0, (self.damping.alp / 3.0) as f32, 0.0];
+        if let Some(screened) = self.screened_pair.as_ref() {
+            atm_damping[1..].copy_from_slice(&[
+                screened.s9 as f32, screened.a1 as f32, screened.a2 as f32,
+            ]);
+            atm_screening = [screened.beta as f32, screened.rs as f32, 0.0, 1.0];
+        }
+        if self.damping.s9.abs() < f64::EPSILON {
+            atm_damping[1] = 0.0;
+        }
         Ok(GxtbD4SRevResidentF32 {
             kernel_matrix,
             charge_parameters,
+            atm_c6: atm_c6.iter().map(|&value| value as f32).collect(),
+            atm_atoms,
+            atm_damping,
+            atm_screening,
         })
     }
 

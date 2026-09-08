@@ -18,7 +18,7 @@ use crate::scf::types::ScfGxtbScfPolicy;
 /// reaches one 64-thread scheduling quantum.
 const GENERATION_FOCK_PIPELINE_MIN_NAO: usize = 64;
 /// The retained direct KFOCK graph is specialized for the compact resident Fock path.
-const GENERATION_DENSE_KFOCK_MAX_NAO: usize = 256;
+const GENERATION_DENSE_KFOCK_MAX_NAO: usize = 1024;
 
 /// Borrowed g-xTB method state used by the production SCF loop.
 pub(crate) struct GxtbScfHooks<'a> {

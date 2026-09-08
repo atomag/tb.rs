@@ -132,7 +132,7 @@ fn build_paper_exchange_tda_blocks(
         ));
     }
     let structure = calculation.structure();
-    let wavefunction = calculation.state().ok_or_else(|| {
+    let wavefunction = calculation.state()?.ok_or_else(|| {
         Error::InvalidInput(
             "paper g-xTB exchange control requires an accepted session state".to_string(),
         )
@@ -787,7 +787,7 @@ mod tests {
         let energy = calculation.energy(&ScfOptions::default()).unwrap();
         assert!(energy.convergence.converged);
         let transitions = collect_gxtb_tda_transitions(
-            calculation.state().expect("accepted g-xTB state"),
+            calculation.state().unwrap().expect("accepted g-xTB state"),
             calculation.basis().nao(),
         )
         .unwrap();

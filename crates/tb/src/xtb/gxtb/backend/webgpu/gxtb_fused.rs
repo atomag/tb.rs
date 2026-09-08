@@ -9,7 +9,7 @@ use super::*;
 use crate::error::{Error, Result};
 use bytemuck::{Pod, Zeroable};
 
-const COMPACT_FUSED_MAX_NAO: usize = 256;
+const COMPACT_FUSED_MAX_NAO: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CompactDynamicLayout {
@@ -818,7 +818,7 @@ impl WebGpuContext {
                         &generation.scalar_response,
                         generation.shell_count * size_of::<f32>(),
                     ),
-                    (&generation.energy, size_of::<f32>()),
+                    (&generation.energy, 2 * size_of::<f32>()),
                 ];
                 let readback = self.begin_readback_many_static(
                     encoder,

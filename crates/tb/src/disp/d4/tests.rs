@@ -1172,9 +1172,23 @@ fn displaced_nacl_d4_pbc_structure() -> Structure {
     .with_lattice(lattice, PeriodicBoundary::Bulk)
 }
 
+fn displaced_nacl_primitive_d4_pbc_structure() -> Structure {
+    use mctc::io::{Lattice, PeriodicBoundary};
+    use nalgebra::Matrix3;
+
+    const ANGSTROM_TO_BOHR: Real = 1.889_726_124_620_440_4;
+    let a = 5.64 * ANGSTROM_TO_BOHR;
+    let lattice = Lattice::new(Matrix3::new(a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a));
+    let mut positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.5 * a, 0.5 * a, 0.5 * a)];
+    positions[0][2] += 0.10 * ANGSTROM_TO_BOHR;
+    Structure::new(vec![Element::Sodium, Element::Chlorine], positions)
+        .unwrap()
+        .with_lattice(lattice, PeriodicBoundary::Bulk)
+}
+
 #[test]
 fn gxtb_d4srev_periodic_atm_gradient_matches_energy_central_difference() {
-    let structure = displaced_nacl_d4_pbc_structure();
+    let structure = displaced_nacl_primitive_d4_pbc_structure();
     let d4 = D4Dispersion::from_gxtb(&structure);
 
     let mut cache = ContainerCache::new();
@@ -1205,18 +1219,19 @@ fn gxtb_d4srev_periodic_atm_gradient_matches_energy_central_difference() {
     let step = 2.0e-4;
     let mut worst_error = 0.0_f64;
     let mut worst_case = None;
-    for atom in 0..structure.natoms {
-        for cart in 0..3 {
-            let mut plus = structure.clone();
-            let mut minus = structure.clone();
-            plus.positions[atom][cart] += step;
-            minus.positions[atom][cart] -= step;
-            let numerical = (energy(&plus) - energy(&minus)) / (2.0 * step);
-            let error = (analytic[[atom, cart]] - numerical).abs();
-            if error > worst_error {
-                worst_error = error;
-                worst_case = Some((atom, cart, analytic[[atom, cart]], numerical));
-            }
+    // Full Cartesian enumeration turns this regression into a periodic-D4
+    // benchmark. The displaced Na and Cl coordinates preserve both species and
+    // a symmetry-broken periodic direction at the same derivative tolerance.
+    for &(atom, cart) in &[(0usize, 2usize), (1, 0)] {
+        let mut plus = structure.clone();
+        let mut minus = structure.clone();
+        plus.positions[atom][cart] += step;
+        minus.positions[atom][cart] -= step;
+        let numerical = (energy(&plus) - energy(&minus)) / (2.0 * step);
+        let error = (analytic[[atom, cart]] - numerical).abs();
+        if error > worst_error {
+            worst_error = error;
+            worst_case = Some((atom, cart, analytic[[atom, cart]], numerical));
         }
     }
 

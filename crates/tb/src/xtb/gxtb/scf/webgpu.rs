@@ -75,7 +75,7 @@ fn ensure_finite_structure(input: ScfMethodInput<'_>) -> Result<()> {
     Ok(())
 }
 
-fn ensure_potential_resident(
+pub(crate) fn ensure_potential_resident(
     context: &WebGpuContext,
     aes: &Electrostatics,
     shell_tb: &mut Expansion,
@@ -449,7 +449,7 @@ impl PendingScfFockChannels for GxtbPendingFockBuild {
         let (energy, response) = pending.ticket.settle_restricted_generation()?;
         Ok(SettledScfFockChannels {
             pending: Box::new(pending),
-            dense_exchange_energy: Some(f64::from(energy)),
+            dense_exchange_energy: Some(energy),
             shell_potential_handoff: Some(Array1::from_vec(response)),
         })
     }

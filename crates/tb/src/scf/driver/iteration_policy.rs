@@ -12,6 +12,8 @@ trait ScfIterationPolicy {
     const USE_GENERIC_STATE_MIXER: bool;
     const HALF_EXPOSED_UNRESTRICTED_FOCK: bool;
     const SUPPORTS_RANGE_I: bool;
+    const SUPPORTS_UNRESTRICTED_RANGE_I: bool;
+    const SUPPORTS_FINITE_TEMPERATURE_RANGE_I: bool;
     const SUPPORTS_ATOM_INITIAL_MOMENTS: bool;
 
     fn validate_prepared_components(third_order: Option<&ThirdOrderInteraction>) -> Result<()>;
@@ -69,6 +71,8 @@ impl ScfIterationPolicy for Gfn2IterationPolicy {
     const USE_GENERIC_STATE_MIXER: bool = true;
     const HALF_EXPOSED_UNRESTRICTED_FOCK: bool = true;
     const SUPPORTS_RANGE_I: bool = true;
+    const SUPPORTS_UNRESTRICTED_RANGE_I: bool = true;
+    const SUPPORTS_FINITE_TEMPERATURE_RANGE_I: bool = true;
     const SUPPORTS_ATOM_INITIAL_MOMENTS: bool = false;
 
     fn validate_prepared_components(third_order: Option<&ThirdOrderInteraction>) -> Result<()> {
@@ -155,7 +159,9 @@ impl ScfIterationPolicy for GxtbIterationPolicy {
     const GFN2_MULTIPOLE_FALLBACK: bool = false;
     const USE_GENERIC_STATE_MIXER: bool = false;
     const HALF_EXPOSED_UNRESTRICTED_FOCK: bool = false;
-    const SUPPORTS_RANGE_I: bool = false;
+    const SUPPORTS_RANGE_I: bool = true;
+    const SUPPORTS_UNRESTRICTED_RANGE_I: bool = false;
+    const SUPPORTS_FINITE_TEMPERATURE_RANGE_I: bool = false;
     const SUPPORTS_ATOM_INITIAL_MOMENTS: bool = true;
 
     fn validate_prepared_components(_third_order: Option<&ThirdOrderInteraction>) -> Result<()> {
@@ -275,5 +281,28 @@ impl ScfIterationPolicy for GxtbIterationPolicy {
             Some(TranslationBlockCycle::CanonicalValidation) => released_accepted,
             None => released_accepted,
         }
+    }
+}
+
+#[cfg(test)]
+mod iteration_policy_tests {
+    use super::{Gfn2IterationPolicy, GxtbIterationPolicy, ScfIterationPolicy};
+
+    #[test]
+    fn gxtb_range_i_scope_is_restricted_zero_temperature() {
+        assert!(<GxtbIterationPolicy as ScfIterationPolicy>::SUPPORTS_RANGE_I);
+        assert!(
+            !<GxtbIterationPolicy as ScfIterationPolicy>::SUPPORTS_UNRESTRICTED_RANGE_I
+        );
+        assert!(
+            !<GxtbIterationPolicy as ScfIterationPolicy>::SUPPORTS_FINITE_TEMPERATURE_RANGE_I
+        );
+        assert!(<Gfn2IterationPolicy as ScfIterationPolicy>::SUPPORTS_RANGE_I);
+        assert!(
+            <Gfn2IterationPolicy as ScfIterationPolicy>::SUPPORTS_UNRESTRICTED_RANGE_I
+        );
+        assert!(
+            <Gfn2IterationPolicy as ScfIterationPolicy>::SUPPORTS_FINITE_TEMPERATURE_RANGE_I
+        );
     }
 }

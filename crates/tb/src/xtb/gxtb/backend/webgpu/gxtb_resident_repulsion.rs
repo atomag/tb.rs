@@ -13,7 +13,7 @@ struct GxtbResidentRepulsionParamsGpu {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct GxtbResidentRepulsionInputF32<'a> {
-    pub(super) kernel_matrix: &'a [f32],
+    pub(super) kernel_matrix: &'a wgpu::Buffer,
     pub(super) charge_parameters: &'a [[f32; 4]],
     pub(super) atom_count: usize,
 }
@@ -69,14 +69,10 @@ impl GxtbResidentRepulsionGraph {
                 )
             })? as u64;
         if input.atom_count == 0
-            || input.atom_count > 256
-            || input.kernel_matrix.len() != matrix_len
+            || input.atom_count > 1024
+            || input.kernel_matrix.size() != (matrix_len * size_of::<f32>()) as u64
             || input.charge_parameters.len() != input.atom_count
-            || !input
-                .kernel_matrix
-                .iter()
-                .chain(input.charge_parameters.iter().flatten())
-                .all(|value| value.is_finite())
+            || !input.charge_parameters.iter().flatten().all(|value| value.is_finite())
             || atom_state.size() < atom_state_bytes
             || atom_output.size() < atom_output_bytes
             || extra_energy.size() < energy_bytes
@@ -95,10 +91,7 @@ impl GxtbResidentRepulsionGraph {
                 reserved1: 0,
             },
         );
-        let kernel_matrix = context.create_storage(
-            "resident g-xTB repulsion kernel matrix",
-            input.kernel_matrix,
-        )?;
+        let kernel_matrix = input.kernel_matrix.clone();
         let charge_parameters = context.create_storage(
             "resident g-xTB repulsion charge parameters",
             input.charge_parameters,
@@ -209,6 +202,37 @@ mod tests {
     }
 
     #[test]
+    fn resident_repulsion_preserves_small_pair_energy() {
+        let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+        for n in [4usize, 260] {
+            let atoms = context.create_storage("repulsion low-part atoms",
+                &vec![TestAtomMullikenStateGpu::zeroed(); n]).unwrap();
+            let mut matrix = vec![0.0_f32; n * n];
+            matrix[1] = 60.0;
+            matrix[n] = 60.0;
+            matrix[(n - 2) * n + n - 1] = 2.0_f32.powi(-20);
+            matrix[(n - 1) * n + n - 2] = 2.0_f32.powi(-20);
+            let kernel = context.create_storage("repulsion low-part kernel", &matrix).unwrap();
+            let output = context.create_output::<[f32; 2]>("repulsion low-part atoms output", n).unwrap();
+            let energy = context.create_output::<[f32; 2]>("repulsion low-part energy", 1).unwrap();
+            let graph = GxtbResidentRepulsionGraph::new(&context, &atoms, &output, &energy, 0,
+                GxtbResidentRepulsionInputF32 { kernel_matrix: &kernel,
+                    charge_parameters: &vec![[1.0, 0.0, 0.0, 0.0]; n], atom_count: n },
+            ).unwrap();
+            let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            graph.encode(&context, &mut encoder);
+            let actual = context.begin_readback_many(encoder, &[(&energy, size_of::<[f32; 2]>())],
+                "repulsion low-part result").unwrap().wait_decode(|slices| {
+                Ok(pod_slice_from_bytes::<[f32; 2]>(slices[0], 1, "repulsion low part")?[0])
+            }).unwrap();
+            // E = 1/2 z^T K z, with z=1 and two exactly representable distinct pairs.
+            assert_eq!(f64::from(actual[0]) + f64::from(actual[1]),
+                60.0 + 2.0_f64.powi(-20), "n={n}, energy={actual:?}");
+            assert_ne!(actual[1], 0.0);
+        }
+    }
+
+    #[test]
     fn resident_repulsion_matches_cpu_matrix_formula_and_uses_one_join() {
         let context = match WebGpuContext::request_blocking() {
             Ok(context) => context,
@@ -237,21 +261,21 @@ mod tests {
             [8.0_f32, 0.4, -0.02, 0.0],
         ];
         let scaled = std::array::from_fn::<_, 3, _>(|atom| {
-            let q = charges[atom];
-            let p = charge_parameters[atom];
+            let q = f64::from(charges[atom]);
+            let p = charge_parameters[atom].map(f64::from);
             p[0] * (1.0 - p[1] * q + p[2] * q * q)
         });
         let derivative = std::array::from_fn::<_, 3, _>(|atom| {
-            let q = charges[atom];
-            let p = charge_parameters[atom];
+            let q = f64::from(charges[atom]);
+            let p = charge_parameters[atom].map(f64::from);
             p[0] * (-p[1] + 2.0 * p[2] * q)
         });
-        let mut expected_atom = [[0.0_f32; 2]; 3];
-        let mut expected_energy = 0.0_f32;
+        let mut expected_atom = [[0.0_f64; 2]; 3];
+        let mut expected_energy = 0.0_f64;
         for atom in 0..3 {
             let matvec = (0..3)
-                .map(|source| matrix[atom * 3 + source] * scaled[source])
-                .sum::<f32>();
+                .map(|source| f64::from(matrix[atom * 3 + source]) * scaled[source])
+                .sum::<f64>();
             expected_atom[atom] = [0.5 * scaled[atom] * matvec, derivative[atom] * matvec];
             expected_energy += expected_atom[atom][0];
         }
@@ -265,6 +289,7 @@ mod tests {
         let extra_energy = context
             .create_output::<[f32; 2]>("resident repulsion test extra energy", 4)
             .expect("create resident repulsion extra energy");
+        let matrix_buffer = context.create_storage("repulsion test kernel", &matrix).unwrap();
         let graph = GxtbResidentRepulsionGraph::new(
             &context,
             &atom_state_buffer,
@@ -272,7 +297,7 @@ mod tests {
             &extra_energy,
             1,
             GxtbResidentRepulsionInputF32 {
-                kernel_matrix: &matrix,
+                kernel_matrix: &matrix_buffer,
                 charge_parameters: &charge_parameters,
                 atom_count: 3,
             },
@@ -311,16 +336,16 @@ mod tests {
         for (atom, (actual, expected)) in actual_atom.iter().zip(expected_atom).enumerate() {
             for component in 0..2 {
                 assert!(
-                    (actual[component] - expected[component]).abs() <= 2.0e-5,
+                    (f64::from(actual[component]) - expected[component]).abs() <= 2.0e-5,
                     "resident repulsion atom {atom} component {component}: actual={} expected={}",
                     actual[component],
                     expected[component]
                 );
             }
         }
-        let reduced = actual_energy[1][0] + actual_energy[1][1];
+        let reduced = f64::from(actual_energy[1][0]) + f64::from(actual_energy[1][1]);
         assert!(
-            (reduced - expected_energy).abs() <= 2.0e-5,
+            (reduced - expected_energy).abs() <= 2.0e-10,
             "resident repulsion energy: actual={reduced} expected={expected_energy}"
         );
         assert!(actual_energy[0] == [0.0; 2]);

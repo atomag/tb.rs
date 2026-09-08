@@ -1,5 +1,7 @@
 use super::super::{GeneralizedEigenOutputF32, GxtbMullikenInputF32, ScfSpectralOutputF32};
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
+use super::block_jacobi::{BlockJacobiGraph, MAX_BLOCK_JACOBI_N};
 use crate::error::{Error, Result};
 use bytemuck::{Pod, Zeroable};
 
@@ -29,6 +31,49 @@ struct OccupationParamsGpu {
     beta_electrons: f32,
     reserved2: f32,
     reserved3: f32,
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn resident_density_preserves_small_occupied_products() {
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    for (n, m, occupied) in [(1usize, 129usize, 129usize), (17, 129, 129),
+        (33, 137, 137), (33, 137, 35), (17, 129, 0)] {
+        let mut coefficients = vec![0.0_f32; n * m];
+        for row in 0..n {
+            for orbital in 0..m {
+                coefficients[row * m + orbital] = if orbital == 0 { 1.0 } else {
+                    ((row + orbital) % 3 + 1) as f32 * 2.0_f32.powi(-13)
+                };
+            }
+        }
+        let occupations = (0..m).map(|i| if i < occupied {
+            [1.0_f32, 0.5, 1.5, 2.0][i % 4]
+        } else { 0.0 }).collect::<Vec<_>>();
+        let params = context.create_uniform("density oracle parameters", &MatrixParamsGpu {
+            n: n as u32, m: m as u32, inner: occupied as u32, cols: 0,
+            diagonal_floor: 0.0, reserved0: 0.0, reserved1: 0.0, reserved2: 0.0,
+        });
+        let input = context.create_storage("density oracle coefficients", &coefficients).unwrap();
+        let occupation = context.create_storage("density oracle occupations", &occupations).unwrap();
+        let output = context.create_output::<f32>("density oracle output", n * n).unwrap();
+        let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        context.encode_dispatch(&mut encoder, find_kernel("density_compensated_main").unwrap(),
+            &[(0, &params), (1, &input), (4, &occupation), (10, &output)],
+            [div_ceil(n as u32, 16), div_ceil(n as u32, 16), 1]);
+        let density = context.begin_readback_many(encoder, &[(&output, n * n * size_of::<f32>())],
+            "density oracle readback").unwrap().wait_decode(|slices| {
+                pod_vec_from_bytes::<f32>(slices[0], n * n, "density oracle")
+            }).unwrap();
+        // ref/tblite/src/tblite/wavefunction/type.f90::get_density_matrix.
+        for row in 0..n { for col in 0..n {
+            let expected = (0..m).map(|orbital| f64::from(coefficients[row * m + orbital])
+                * f64::from(occupations[orbital]) * f64::from(coefficients[col * m + orbital]))
+                .sum::<f64>() as f32;
+            assert_eq!(density[row * n + col], expected, "n={n} m={m} ({row},{col})");
+            assert_eq!(density[row * n + col], density[col * n + row]);
+        }}
+    }
 }
 
 fn round_robin_schedule(n: usize) -> Result<(usize, usize, Vec<[u32; 2]>, Vec<[u32; 2]>)> {
@@ -72,13 +117,13 @@ pub(super) struct ScfSpectralChannelResident {
     fock: wgpu::Buffer,
     temp: wgpu::Buffer,
     projected: wgpu::Buffer,
-    scratch: wgpu::Buffer,
-    vectors: wgpu::Buffer,
+    #[cfg(not(target_arch = "wasm32"))]
+    jacobi: BlockJacobiGraph,
     sorted_vectors: wgpu::Buffer,
     eigenvalues: wgpu::Buffer,
     coefficients: wgpu::Buffer,
     density: wgpu::Buffer,
-    weighted_density: wgpu::Buffer,
+    weighted_density: Option<wgpu::Buffer>,
 }
 
 pub(super) struct ScfSpectralResident {
@@ -88,11 +133,8 @@ pub(super) struct ScfSpectralResident {
     max_sweeps: usize,
     tolerance: f32,
     matrix_params: wgpu::Buffer,
-    jacobi_params: wgpu::Buffer,
     occupation_params: wgpu::Buffer,
     orthogonalizer: wgpu::Buffer,
-    pairs: wgpu::Buffer,
-    mapping: wgpu::Buffer,
     alpha_occupation: wgpu::Buffer,
     beta_occupation: wgpu::Buffer,
     logical0_occupation: wgpu::Buffer,
@@ -116,20 +158,37 @@ impl ScfSpectralResident {
         let square = n.checked_mul(n).ok_or_else(|| {
             Error::InvalidInput("resident WebGPU spectral SCF shape overflows usize".to_string())
         })?;
+        if orthogonalizer.len() != square || !orthogonalizer.iter().all(|value| value.is_finite()) {
+            return Err(Error::InvalidInput("resident spectral orthogonalizer is invalid".into()));
+        }
+        let orthogonalizer = context.create_mutable_storage("resident spectral orthogonalizer", orthogonalizer)?;
+        Self::new_with_device_buffers(context, fock_channels, &orthogonalizer,
+            electron_counts, nspin, n, max_sweeps, tolerance)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new_with_device_buffers(
+        context: &WebGpuContext,
+        fock_channels: &[&wgpu::Buffer],
+        orthogonalizer: &wgpu::Buffer,
+        electron_counts: [f32; 2],
+        nspin: usize,
+        n: usize,
+        max_sweeps: usize,
+        tolerance: f32,
+    ) -> Result<Self> {
+        let square = n.checked_mul(n).ok_or_else(|| Error::InvalidInput("resident spectral extent overflows".into()))?;
         let matrix_bytes = square.checked_mul(size_of::<f32>()).ok_or_else(|| {
-            Error::InvalidInput(
-                "resident WebGPU spectral SCF byte extent overflows usize".to_string(),
-            )
+            Error::InvalidInput("resident spectral byte extent overflows".into())
         })? as u64;
         if !(1..=2).contains(&nspin)
             || fock_channels.len() != nspin
             || n == 0
-            || n > MAX_JACOBI_N
-            || orthogonalizer.len() != square
+            || n > MAX_BLOCK_JACOBI_N
+            || orthogonalizer.size() != matrix_bytes
             || max_sweeps == 0
             || !tolerance.is_finite()
             || tolerance <= 0.0
-            || !orthogonalizer.iter().all(|value| value.is_finite())
             || !electron_counts
                 .iter()
                 .all(|value| value.is_finite() && *value >= 0.0 && *value <= n as f32)
@@ -143,23 +202,12 @@ impl ScfSpectralResident {
             ));
         }
 
-        let (rounds, pairs_per_round, pairs, mapping) = round_robin_schedule(n)?;
         let matrix_params = MatrixParamsGpu {
             n: to_u32(n, "resident spectral SCF dimension")?,
             m: to_u32(n, "resident spectral SCF orbital count")?,
-            inner: 0,
+            inner: electron_counts[0].max(electron_counts[1]).ceil() as u32,
             cols: 0,
             diagonal_floor: 0.0,
-            reserved0: 0.0,
-            reserved1: 0.0,
-            reserved2: 0.0,
-        };
-        let jacobi_params = JacobiParamsGpu {
-            n: matrix_params.n,
-            rounds: to_u32(rounds, "resident spectral Jacobi round count")?,
-            pairs_per_round: to_u32(pairs_per_round, "resident spectral Jacobi pair count")?,
-            max_sweeps: to_u32(max_sweeps, "resident spectral Jacobi sweep count")?,
-            tolerance,
             reserved0: 0.0,
             reserved1: 0.0,
             reserved2: 0.0,
@@ -178,30 +226,28 @@ impl ScfSpectralResident {
             .iter()
             .enumerate()
             .map(|(spin, fock)| {
+                let projected = context.create_output::<f32>(
+                    &format!("resident spectral projected Fock {spin}"), square,
+                )?;
+                let vectors = context.create_output::<f32>(
+                    &format!("resident spectral Jacobi vectors {spin}"), square,
+                )?;
+                let sorted_vectors = context.create_output::<f32>(
+                    &format!("resident spectral sorted vectors {spin}"), square,
+                )?;
+                let eigenvalues = context.create_output::<f32>(
+                    &format!("resident spectral eigenvalues {spin}"), n,
+                )?;
+                let jacobi = BlockJacobiGraph::new(context, &projected, &vectors,
+                    &sorted_vectors, &eigenvalues, n, max_sweeps, tolerance)?;
                 Ok(ScfSpectralChannelResident {
                     fock: (*fock).clone(),
                     temp: context
                         .create_output::<f32>(&format!("resident spectral F X {spin}"), square)?,
-                    projected: context.create_output::<f32>(
-                        &format!("resident spectral projected Fock {spin}"),
-                        square,
-                    )?,
-                    scratch: context.create_output::<f32>(
-                        &format!("resident spectral Jacobi scratch {spin}"),
-                        square,
-                    )?,
-                    vectors: context.create_output::<f32>(
-                        &format!("resident spectral Jacobi vectors {spin}"),
-                        square,
-                    )?,
-                    sorted_vectors: context.create_output::<f32>(
-                        &format!("resident spectral sorted vectors {spin}"),
-                        square,
-                    )?,
-                    eigenvalues: context.create_output::<f32>(
-                        &format!("resident spectral eigenvalues {spin}"),
-                        n,
-                    )?,
+                    projected,
+                    jacobi,
+                    sorted_vectors,
+                    eigenvalues,
                     coefficients: context.create_output::<f32>(
                         &format!("resident spectral coefficients {spin}"),
                         square,
@@ -210,10 +256,7 @@ impl ScfSpectralResident {
                         &format!("resident spectral density {spin}"),
                         square,
                     )?,
-                    weighted_density: context.create_output::<f32>(
-                        &format!("resident spectral weighted density {spin}"),
-                        square,
-                    )?,
+                    weighted_density: None,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -226,14 +269,9 @@ impl ScfSpectralResident {
             tolerance,
             matrix_params: context
                 .create_uniform("resident spectral matrix params", &matrix_params),
-            jacobi_params: context
-                .create_uniform("resident spectral Jacobi params", &jacobi_params),
             occupation_params: context
                 .create_uniform("resident spectral occupation params", &occupation_params),
-            orthogonalizer: context
-                .create_storage("resident spectral orthogonalizer", orthogonalizer)?,
-            pairs: context.create_storage("resident spectral Jacobi pairs", &pairs)?,
-            mapping: context.create_storage("resident spectral Jacobi map", &mapping)?,
+            orthogonalizer: orthogonalizer.clone(),
             alpha_occupation: context
                 .create_output::<f32>("resident spectral alpha occupation", n)?,
             beta_occupation: context
@@ -246,19 +284,43 @@ impl ScfSpectralResident {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn rebind_device_buffers(
+        &mut self,
+        fock_channels: &[&wgpu::Buffer],
+        orthogonalizer: &wgpu::Buffer,
+        electron_counts: [f32; 2],
+        nspin: usize,
+        n: usize,
+        max_sweeps: usize,
+        tolerance: f32,
+    ) -> bool {
+        if self.n != n || self.nspin != nspin || self.electron_counts != electron_counts
+            || self.max_sweeps != max_sweeps || self.tolerance.to_bits() != tolerance.to_bits()
+            || fock_channels.len() != nspin || orthogonalizer.size() != (n * n * size_of::<f32>()) as u64
+            || fock_channels.iter().any(|buffer| buffer.size() < (n * n * size_of::<f32>()) as u64)
+        {
+            return false;
+        }
+        self.orthogonalizer = orthogonalizer.clone();
+        for (channel, fock) in self.channels.iter_mut().zip(fock_channels) {
+            channel.fock = (*fock).clone();
+        }
+        true
+    }
+
     pub(super) fn append_dispatches(
         &self,
         target: &mut Vec<ResidentDispatchIndirectArgs>,
     ) -> Result<()> {
         let n = to_u32(self.n, "resident spectral dispatch dimension")?;
         target.push([div_ceil(n, 64), 1, 1].into());
-        for _ in &self.channels {
-            target.push([div_ceil(n, 8), div_ceil(n, 8), 1].into());
-            target.push([div_ceil(n, 8), div_ceil(n, 8), 1].into());
-            target.push([1, 1, 1].into());
-            target.push([div_ceil(n, 8), div_ceil(n, 8), 1].into());
-            target.push([div_ceil(n, 8), div_ceil(n, 8), 1].into());
-            target.push([div_ceil(n, 8), div_ceil(n, 8), 1].into());
+        for channel in &self.channels {
+            target.push([div_ceil(n, 16), div_ceil(n, 16), 1].into());
+            target.push([div_ceil(n, 16), div_ceil(n, 16), 1].into());
+            channel.jacobi.append_dispatches(target);
+            target.push([div_ceil(n, 16), div_ceil(n, 16), 1].into());
+            target.push([div_ceil(n, 16), div_ceil(n, 16), 1].into());
         }
         Ok(())
     }
@@ -269,9 +331,22 @@ impl ScfSpectralResident {
         encoder: &mut wgpu::CommandEncoder,
         cursor: &mut ResidentDispatchCursor<'_>,
     ) -> Result<()> {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("resident spectral update"),
+            ..Default::default()
+        });
+        self.encode_in_pass_with_cursor(context, &mut pass, cursor)
+    }
+
+    pub(super) fn encode_in_pass_with_cursor(
+        &self,
+        context: &WebGpuContext,
+        mut pass: &mut wgpu::ComputePass<'_>,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) -> Result<()> {
         let n = to_u32(self.n, "resident spectral dispatch dimension")?;
-        context.encode_dispatch_with_cursor(
-            encoder,
+        context.encode_dispatch_in_pass_with_cursor(
+            pass,
             find_kernel("aufbau_occupation_main")?,
             &[
                 (0, &self.occupation_params),
@@ -284,56 +359,41 @@ impl ScfSpectralResident {
             cursor,
         );
         for (spin, channel) in self.channels.iter().enumerate() {
-            context.encode_dispatch_with_cursor(
-                encoder,
-                find_kernel("square_matmul_main")?,
+            context.encode_dispatch_in_pass_with_cursor(
+                &mut pass,
+                find_kernel("square_matmul_tiled_main")?,
                 &[
                     (0, &self.matrix_params),
                     (1, &channel.fock),
                     (2, &self.orthogonalizer),
                     (7, &channel.temp),
                 ],
-                [div_ceil(n, 8), div_ceil(n, 8), 1],
+                [div_ceil(n, 16), div_ceil(n, 16), 1],
                 cursor,
             );
-            context.encode_dispatch_with_cursor(
-                encoder,
-                find_kernel("transpose_left_matmul_main")?,
+            context.encode_dispatch_in_pass_with_cursor(
+                &mut pass,
+                find_kernel("transpose_left_matmul_tiled_main")?,
                 &[
                     (0, &self.matrix_params),
                     (1, &self.orthogonalizer),
                     (2, &channel.temp),
                     (7, &channel.projected),
                 ],
-                [div_ceil(n, 8), div_ceil(n, 8), 1],
+                [div_ceil(n, 16), div_ceil(n, 16), 1],
                 cursor,
             );
-            context.encode_dispatch_with_cursor(
-                encoder,
-                find_kernel("jacobi_eigensolve_main")?,
-                &[
-                    (0, &self.jacobi_params),
-                    (1, &channel.projected),
-                    (2, &channel.scratch),
-                    (3, &channel.vectors),
-                    (4, &channel.sorted_vectors),
-                    (5, &channel.eigenvalues),
-                    (6, &self.pairs),
-                    (7, &self.mapping),
-                ],
-                [1, 1, 1],
-                cursor,
-            );
-            context.encode_dispatch_with_cursor(
-                encoder,
-                find_kernel("square_matmul_main")?,
+            channel.jacobi.encode_in_pass_with_cursor(context, &mut pass, cursor);
+            context.encode_dispatch_in_pass_with_cursor(
+                &mut pass,
+                find_kernel("square_matmul_tiled_main")?,
                 &[
                     (0, &self.matrix_params),
                     (1, &self.orthogonalizer),
                     (2, &channel.sorted_vectors),
                     (7, &channel.coefficients),
                 ],
-                [div_ceil(n, 8), div_ceil(n, 8), 1],
+                [div_ceil(n, 16), div_ceil(n, 16), 1],
                 cursor,
             );
             let occupation = if spin == 0 {
@@ -341,29 +401,16 @@ impl ScfSpectralResident {
             } else {
                 &self.logical1_occupation
             };
-            context.encode_dispatch_with_cursor(
-                encoder,
-                find_kernel("density_main")?,
+            context.encode_dispatch_in_pass_with_cursor(
+                &mut pass,
+                find_kernel("density_compensated_main")?,
                 &[
                     (0, &self.matrix_params),
                     (1, &channel.coefficients),
                     (4, occupation),
                     (10, &channel.density),
                 ],
-                [div_ceil(n, 8), div_ceil(n, 8), 1],
-                cursor,
-            );
-            context.encode_dispatch_with_cursor(
-                encoder,
-                find_kernel("energy_weighted_density_main")?,
-                &[
-                    (0, &self.matrix_params),
-                    (1, &channel.coefficients),
-                    (2, &channel.eigenvalues),
-                    (4, occupation),
-                    (10, &channel.weighted_density),
-                ],
-                [div_ceil(n, 8), div_ceil(n, 8), 1],
+                [div_ceil(n, 16), div_ceil(n, 16), 1],
                 cursor,
             );
         }
@@ -377,6 +424,10 @@ impl ScfSpectralResident {
     ) -> Result<()> {
         let mut cursor = ResidentDispatchCursor::direct();
         self.encode_with_cursor(context, encoder, &mut cursor)
+    }
+
+    pub(super) fn decomposition_state(&self, spin: usize) -> Option<&wgpu::Buffer> {
+        self.channels.get(spin).map(|channel| &channel.jacobi.state)
     }
 
     pub(super) fn fock(&self, spin: usize) -> Option<&wgpu::Buffer> {
@@ -396,9 +447,33 @@ impl ScfSpectralResident {
     }
 
     pub(super) fn weighted_density(&self, spin: usize) -> Option<&wgpu::Buffer> {
-        self.channels
-            .get(spin)
-            .map(|channel| &channel.weighted_density)
+        self.channels.get(spin).and_then(|channel| channel.weighted_density.as_ref())
+    }
+
+    pub(super) fn prepare_weighted_density(&mut self, context: &WebGpuContext) -> Result<()> {
+        for (spin, channel) in self.channels.iter_mut().enumerate() {
+            if channel.weighted_density.is_none() {
+                channel.weighted_density = Some(context.create_output::<f32>(
+                    &format!("resident spectral weighted density {spin}"), self.n * self.n,
+                )?);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn encode_weighted_density(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) -> Result<()> {
+        let n = to_u32(self.n, "weighted density dimension")?;
+        for (spin, channel) in self.channels.iter().enumerate() {
+            let output = channel.weighted_density.as_ref().ok_or_else(|| {
+                Error::InvalidInput("weighted density was requested before storage preparation".into())
+            })?;
+            let occupation = if spin == 0 { &self.logical0_occupation } else { &self.logical1_occupation };
+            context.encode_dispatch(encoder, find_kernel("energy_weighted_density_main")?, &[
+                (0, &self.matrix_params), (1, &channel.coefficients),
+                (2, &channel.eigenvalues), (4, occupation), (10, output),
+            ], [div_ceil(n, 8), div_ceil(n, 8), 1]);
+        }
+        Ok(())
     }
 
     pub(super) fn alpha_occupation(&self) -> &wgpu::Buffer {
@@ -411,6 +486,63 @@ impl ScfSpectralResident {
 }
 
 impl WebGpuContext {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn lowdin_from_overlap_f32(&self, overlap: &wgpu::Buffer, n: usize) -> Result<(wgpu::Buffer, wgpu::Buffer)> {
+        let square = n.checked_mul(n).ok_or_else(|| Error::InvalidInput("Löwdin extent overflows".into()))?;
+        if n == 0 || n > MAX_BLOCK_JACOBI_N || overlap.size() != (square * size_of::<f32>()) as u64 {
+            return Err(Error::InvalidInput("device Löwdin requires a supported square overlap".into()));
+        }
+        let matrix = self.create_output::<f32>("Löwdin Jacobi matrix", square)?;
+        let vectors = self.create_output::<f32>("Löwdin Jacobi vectors", square)?;
+        let sorted = self.create_output::<f32>("Löwdin sorted vectors", square)?;
+        let eigenvalues = self.create_output::<f32>("Löwdin overlap eigenvalues", n)?;
+        let output = self.create_output::<f32>("Löwdin orthogonalizer", square)?;
+        let status = self.create_output::<u32>("Löwdin status and rank", 2)?;
+        let params = self.create_uniform("Löwdin params", &MatrixParamsGpu {
+            n: to_u32(n, "Löwdin dimension")?, m: 0, inner: 0, cols: 0,
+            diagonal_floor: 1.0e-12, reserved0: 0.0, reserved1: 0.0, reserved2: 0.0,
+        });
+        let transpose_params = self.create_uniform("Löwdin transpose product params", &MatrixParamsGpu {
+            n: to_u32(n, "Löwdin dimension")?, m: 1, inner: 0, cols: 0,
+            diagonal_floor: 1.0e-12, reserved0: 0.0, reserved1: 0.0, reserved2: 0.0,
+        });
+        // Nearly repeated fragment spectra need more block sweeps than an SCF
+        // Fock matrix. The device still stops at the unchanged residual bound.
+        let jacobi = BlockJacobiGraph::new(self, &matrix, &vectors, &sorted, &eigenvalues,
+            n, 32, 1.0e-7)?;
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("device Löwdin orthogonalization"), ..Default::default()
+        });
+        encoder.copy_buffer_to_buffer(overlap, 0, &matrix, 0, overlap.size());
+        let mut cursor = ResidentDispatchCursor::direct();
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            jacobi.encode_in_pass_with_cursor(self, &mut pass, &mut cursor);
+            self.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("lowdin_main")?,
+                &[(0, &params), (1, &sorted), (2, &eigenvalues), (3, &jacobi.state), (4, &output), (5, &status)],
+                [div_ceil(n as u32, 8), div_ceil(n as u32, 8), 1], &mut cursor);
+            self.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("lowdin_metric_main")?,
+                &[(0, &params), (1, overlap), (2, &output), (7, &matrix)],
+                [div_ceil(n as u32, 8), div_ceil(n as u32, 8), 1], &mut cursor);
+            self.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("lowdin_metric_main")?,
+                &[(0, &transpose_params), (1, &output), (2, &matrix), (7, &vectors)],
+                [div_ceil(n as u32, 8), div_ceil(n as u32, 8), 1], &mut cursor);
+            self.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("lowdin_refine_main")?,
+                &[(0, &params), (1, &output), (2, &vectors), (3, &status), (7, &sorted)],
+                [div_ceil(n as u32, 8), div_ceil(n as u32, 8), 1], &mut cursor);
+        }
+        self.submit(encoder.finish());
+        #[cfg(feature = "runtime-diagnostics")]
+        if std::env::var_os("TB_DEBUG_RESIDENT_PARITY").is_some() {
+            let state = self.readback::<u32>(&jacobi.state, 8, "Löwdin spectral diagnostic")?;
+            let spectrum = self.readback::<f32>(&eigenvalues, n, "Löwdin spectrum diagnostic")?;
+            eprintln!("DEVICE_LOWDIN_SPECTRUM n={n} flags={:?} norms={:?} min={} max={}",
+                &state[..4], state[4..].iter().map(|&bits| f32::from_bits(bits)).collect::<Vec<_>>(),
+                spectrum[0], spectrum[n - 1]);
+        }
+        Ok((sorted, status))
+    }
+
     /// Solve `F C = S C ε` with a static host-prepared `X = S⁻¹ᐟ²` and a
     /// storage-resident cyclic Jacobi diagonalization of `Xᵀ F X`.
     #[cfg(not(target_arch = "wasm32"))]
@@ -574,7 +706,7 @@ impl WebGpuContext {
         )
     }
 
-    /// Execute the n<=256 spectral SCF graph using session-resident static and
+    /// Execute the n<=1024 spectral SCF graph using session-resident static and
     /// channel work buffers. This first resident boundary excludes the optional
     /// Mulliken tail; that tail is integrated after the spectral state is pinned.
     #[cfg(not(target_arch = "wasm32"))]
@@ -594,7 +726,7 @@ impl WebGpuContext {
         if !(1..=2).contains(&nspin)
             || fock_channels.len() != nspin
             || n == 0
-            || n > MAX_JACOBI_N
+            || n > MAX_BLOCK_JACOBI_N
             || orthogonalizer.len() != square
             || max_sweeps == 0
             || !tolerance.is_finite()
@@ -649,6 +781,8 @@ impl WebGpuContext {
             let resident = resident_guard
                 .as_ref()
                 .expect("resident spectral state exists above");
+            // Fixed dimensions do not imply an unchanged overlap metric.
+            self.write_buffer(&resident.orthogonalizer, 0, bytemuck::cast_slice(orthogonalizer));
             for (spin, fock) in fock_channels.iter().enumerate() {
                 let buffer = resident.fock(spin).ok_or_else(|| {
                     Error::InvalidInput(
@@ -659,14 +793,16 @@ impl WebGpuContext {
             }
         }
         let resident = resident_guard
-            .as_ref()
+            .as_mut()
             .expect("resident spectral state initialized above");
+        resident.prepare_weighted_density(self)?;
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("resident spectral SCF graph"),
             });
         resident.encode(self, &mut encoder)?;
+        resident.encode_weighted_density(self, &mut encoder)?;
         let mut sources = Vec::with_capacity(2 + 4 * nspin);
         sources.push((&resident.alpha_occupation, n * size_of::<f32>()));
         sources.push((&resident.beta_occupation, n * size_of::<f32>()));
@@ -674,7 +810,7 @@ impl WebGpuContext {
             sources.push((&channel.eigenvalues, n * size_of::<f32>()));
             sources.push((&channel.coefficients, square * size_of::<f32>()));
             sources.push((&channel.density, square * size_of::<f32>()));
-            sources.push((&channel.weighted_density, square * size_of::<f32>()));
+            sources.push((channel.weighted_density.as_ref().expect("weighted density prepared above"), square * size_of::<f32>()));
         }
         self.begin_readback_many(encoder, &sources, "resident spectral SCF outputs")?
             .wait_decode(|slices| {

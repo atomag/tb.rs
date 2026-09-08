@@ -445,6 +445,10 @@ pub struct ScfResult {
     pub iterations: usize,
     /// Final energy
     pub energy: f64,
+    /// Classical contribution produced by a resident execution graph, when available.
+    pub classical_energy: Option<f64>,
+    /// Total energy assembled by the resident graph from its accepted electronic state.
+    pub total_energy: Option<f64>,
     /// Final wavefunction
     pub wavefunction: ElectronicState,
     /// Finalized density-dependent SCC channels used to build the final-cycle Fock matrix

@@ -116,6 +116,7 @@ pub(crate) struct ResidentFockDiisStepF32 {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) struct ResidentFockDiisGraph {
+    settings: FockDiisSettings,
     vector_len: usize,
     max_vectors: usize,
     state: wgpu::Buffer,
@@ -125,6 +126,7 @@ pub(super) struct ResidentFockDiisGraph {
     latest_error: wgpu::Buffer,
     _raw_history: wgpu::Buffer,
     _error_history: wgpu::Buffer,
+    _gram_history: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
     bind_group: wgpu::BindGroup,
 }
@@ -159,6 +161,12 @@ impl ResidentFockDiisGraph {
         let history_extent = vector_len.checked_mul(max_vectors).ok_or_else(|| {
             Error::InvalidInput("resident DIIS history extent overflows usize".to_string())
         })?;
+        let vector_state_extent = vector_len.checked_mul(2).ok_or_else(|| {
+            Error::InvalidInput("resident DIIS vector-state extent overflows usize".to_string())
+        })?;
+        let error_history_extent = history_extent.checked_mul(2).ok_or_else(|| {
+            Error::InvalidInput("resident DIIS error-history extent overflows usize".to_string())
+        })?;
         let params = ResidentFockDiisParamsGpu {
             vector_len: to_u32(vector_len, "resident DIIS vector length")?,
             max_vectors: to_u32(max_vectors, "resident DIIS history length")?,
@@ -177,20 +185,29 @@ impl ResidentFockDiisGraph {
             "resident full-Fock DIIS state",
             &[ResidentFockDiisStateGpu::zeroed()],
         )?;
-        let zeros = vec![0.0_f32; vector_len];
         let current_fock = current_fock.clone();
-        let previous_mixed_fock =
-            context.create_mutable_readback_storage("resident full-Fock DIIS previous", &zeros)?;
-        let latest_error =
-            context.create_mutable_storage("resident full-Fock DIIS error", &zeros)?;
-        let history_zeros = vec![0.0_f32; history_extent];
-        let raw_history = context
-            .create_mutable_storage("resident full-Fock DIIS raw history", &history_zeros)?;
-        let error_history = context
-            .create_mutable_storage("resident full-Fock DIIS error history", &history_zeros)?;
+        let previous_mixed_fock = context.create_mutable_readback_storage(
+            "resident full-Fock DIIS previous",
+            &vec![0.0_f32; vector_state_extent],
+        )?;
+        let latest_error = context.create_mutable_storage(
+            "resident full-Fock DIIS error",
+            &vec![0.0_f32; vector_state_extent],
+        )?;
+        let raw_history = context.create_mutable_storage(
+            "resident full-Fock DIIS raw history",
+            &vec![0.0_f32; history_extent],
+        )?;
+        let error_history = context.create_mutable_storage(
+            "resident full-Fock DIIS error history",
+            &vec![0.0_f32; error_history_extent],
+        )?;
         let coefficients = context.create_mutable_readback_storage(
             "resident full-Fock DIIS coefficients",
             &vec![0.0_f32; max_vectors],
+        )?;
+        let gram_history = context.create_output::<[f32; 2]>(
+            "resident full-Fock DIIS Gram history", max_vectors * max_vectors,
         )?;
         let pipeline = context.pipeline(find_kernel("resident_fock_diis_main")?);
         let layout = pipeline.get_bind_group_layout(0);
@@ -232,9 +249,14 @@ impl ResidentFockDiisGraph {
                         binding: 7,
                         resource: coefficients.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: gram_history.as_entire_binding(),
+                    },
                 ],
             });
         Ok(Self {
+            settings,
             vector_len,
             max_vectors,
             state,
@@ -244,9 +266,23 @@ impl ResidentFockDiisGraph {
             latest_error,
             _raw_history: raw_history,
             _error_history: error_history,
+            _gram_history: gram_history,
             pipeline,
             bind_group,
         })
+    }
+
+    pub(super) fn matches(&self, vector_len: usize, settings: &FockDiisSettings) -> bool {
+        self.vector_len == vector_len
+            && self.max_vectors == settings.max_vectors.max(1)
+            && self.settings.first_history_cycle.max(1) == settings.first_history_cycle.max(1)
+            && self.settings.start_cycle.max(1) == settings.start_cycle.max(1)
+            && (self.settings.simple_damping.clamp(0.0, 1.0) as f32).to_bits()
+                == (settings.simple_damping.clamp(0.0, 1.0) as f32).to_bits()
+    }
+
+    pub(super) fn clear_history(&self, context: &WebGpuContext) {
+        context.write_buffer(&self.state, 0, bytemuck::bytes_of(&ResidentFockDiisStateGpu::zeroed()));
     }
 
     pub(super) fn current_fock(&self) -> &wgpu::Buffer {
