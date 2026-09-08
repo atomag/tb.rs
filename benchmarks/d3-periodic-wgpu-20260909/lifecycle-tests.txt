@@ -1,0 +1,71 @@
+
+running 5 tests
+test webgpu::periodic::tests::hardware_periodic_fortran_all_fixtures ... ADAPTER Some(AdapterInfo { name: "Apple M4 Max", vendor: 0, device: 0, device_type: IntegratedGpu, device_pci_bus_id: "", driver: "", driver_info: "", backend: Metal, subgroup_min_size: 4, subgroup_max_size: 64, transient_saves_memory: Some(true), limit_bucket: None })
+FIXTURE rutile6
+PERIODIC atoms=6 energy L2=1.571375833e-7 Linf=1.571375833e-7 abs=8.008046948e-9
+PERIODIC atoms=6 gradient L2=3.341792794e-6 Linf=4.303261006e-6 abs=2.037272575e-10
+PERIODIC atoms=6 sigma L2=1.347567058e-7 Linf=2.271992879e-7 abs=1.115966577e-8
+ACCEPT rutile6 bytes=1613744 E=-5.096200108528e-2
+FIXTURE perturbed6
+PERIODIC atoms=6 energy L2=9.468049018e-8 Linf=9.468049018e-8 abs=4.824342315e-9
+PERIODIC atoms=6 gradient L2=1.317392908e-5 Linf=2.248636643e-5 abs=1.191636227e-9
+PERIODIC atoms=6 sigma L2=7.814566909e-8 Linf=8.641883291e-8 abs=4.246359279e-9
+ACCEPT perturbed6 bytes=1613744 E=-5.095391720533e-2
+FIXTURE sheared6
+PERIODIC atoms=6 energy L2=4.464072393e-8 Linf=4.464072393e-8 abs=2.216387032e-9
+PERIODIC atoms=6 gradient L2=1.544722090e-5 Linf=1.682298168e-5 abs=1.307532365e-9
+PERIODIC atoms=6 sigma L2=1.391911376e-7 Linf=2.029912509e-7 abs=9.770616857e-9
+ACCEPT sheared6 bytes=1613744 E=-4.964943975210e-2
+FIXTURE rutile12
+PERIODIC atoms=12 energy L2=1.571375833e-7 Linf=1.571375833e-7 abs=1.601609390e-8
+PERIODIC atoms=12 gradient L2=3.635323756e-6 Linf=5.634105896e-6 abs=2.884719173e-10
+PERIODIC atoms=12 sigma L2=1.470290978e-7 Linf=2.271992876e-7 abs=2.231933152e-8
+ACCEPT rutile12 bytes=3228656 E=-1.019240021706e-1
+FIXTURE perturbed48
+PERIODIC atoms=48 energy L2=7.002825908e-8 Linf=7.002825908e-8 abs=2.854968023e-8
+PERIODIC atoms=48 gradient L2=7.765385332e-6 Linf=2.472020900e-5 abs=1.359752882e-9
+PERIODIC atoms=48 sigma L2=1.932889529e-7 Linf=2.917923120e-7 abs=1.146640187e-7
+ACCEPT perturbed48 bytes=12966512 E=-4.076879620552e-1
+FIXTURE perturbed192
+PERIODIC atoms=192 energy L2=1.362411401e-7 Linf=1.362411401e-7 abs=2.221788182e-7
+PERIODIC atoms=192 gradient L2=6.585174690e-6 Linf=2.269074072e-5 abs=1.212669743e-9
+PERIODIC atoms=192 sigma L2=1.598670541e-7 Linf=2.428158392e-7 abs=3.816594210e-7
+ACCEPT perturbed192 bytes=52747376 E=-1.630776047707e0
+FIXTURE long6
+PERIODIC atoms=6 energy L2=1.560495709e-7 Linf=1.560495709e-7 abs=7.936999072e-9
+PERIODIC atoms=6 gradient L2=1.870452811e-5 Linf=3.082180860e-5 abs=1.608937534e-9
+PERIODIC atoms=6 sigma L2=2.148332066e-6 Linf=2.253787402e-6 abs=1.099634191e-7
+ACCEPT long6 bytes=1613744 E=-5.086202919483e-2
+ok
+test webgpu::periodic::tests::lifecycle::hardware_periodic_energy_derivative_convention ... ENERGY_DERIVATIVE gradient L2=1.234593872e-5 Linf=2.339721749e-5 abs=1.291414364e-9
+REFERENCE_V121 finite_difference_discrepancy=4.578724405e-2
+ENERGY_DERIVATIVE sigma L2=8.094674099e-8 abs=4.255763630e-9
+ok
+test webgpu::periodic::tests::lifecycle::hardware_periodic_geometry_lattice_and_domains ... PERIODIC atoms=6 energy L2=9.468049018e-8 Linf=9.468049018e-8 abs=4.824342315e-9
+PERIODIC atoms=6 gradient L2=1.317392908e-5 Linf=2.248636643e-5 abs=1.191636227e-9
+PERIODIC atoms=6 sigma L2=7.814566909e-8 Linf=8.641883291e-8 abs=4.246359279e-9
+PERIODIC atoms=6 energy L2=4.464072393e-8 Linf=4.464072393e-8 abs=2.216387032e-9
+PERIODIC atoms=6 gradient L2=1.544722090e-5 Linf=1.682298168e-5 abs=1.307532365e-9
+PERIODIC atoms=6 sigma L2=1.391911376e-7 Linf=2.029912509e-7 abs=9.770616857e-9
+PERIODIC atoms=6 energy L2=9.468049018e-8 Linf=9.468049018e-8 abs=4.824342315e-9
+PERIODIC atoms=6 gradient L2=1.317392908e-5 Linf=2.248636643e-5 abs=1.191636227e-9
+PERIODIC atoms=6 sigma L2=7.814566909e-8 Linf=8.641883291e-8 abs=4.246359279e-9
+PERIODIC atoms=6 energy L2=9.468049018e-8 Linf=9.468049018e-8 abs=4.824342315e-9
+PERIODIC atoms=6 gradient L2=1.365499346e-5 Linf=2.193717249e-5 abs=1.162532397e-9
+PERIODIC atoms=6 sigma L2=8.877870585e-8 Linf=8.641883291e-8 abs=4.246359279e-9
+PERIODIC atoms=6 energy L2=1.065202599e-7 Linf=1.065202599e-7 abs=1.762813746e-9
+PERIODIC atoms=6 gradient L2=3.475079126e-6 Linf=3.413182609e-6 abs=3.163895370e-9
+PERIODIC atoms=6 sigma L2=2.145177702e-6 Linf=1.979185614e-6 abs=3.765542604e-8
+PERIODIC atoms=6 energy L2=1.176539098e-7 Linf=1.176539098e-7 abs=3.495482119e-9
+PERIODIC atoms=6 gradient L2=5.649733171e-7 Linf=3.301836076e-7 abs=5.733092319e-10
+PERIODIC atoms=6 sigma L2=1.418097848e-7 Linf=1.722174022e-7 abs=5.625762460e-9
+ok
+test webgpu::periodic::tests::lifecycle::hardware_periodic_gpu_producer_consumer ... PERIODIC_GPU_CHAIN energy=-4.964943230152e-2 g2y=7.772313256282e-5 sigma01=-1.957771746675e-4
+ok
+test webgpu::periodic::tests::periodic_wgsl_validates ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 2.80s
+
+   Compiling dftd3 v0.1.0 (/Users/boyu/code/ctb.rs/crates/dftd3)
+    Finished `release` profile [optimized] target(s) in 2.59s
+     Running unittests src/lib.rs (target/release/build/dftd3/4c51f4f27c8b2758/out/dftd3-4c51f4f27c8b2758)

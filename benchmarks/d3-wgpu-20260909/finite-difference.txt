@@ -1,0 +1,12 @@
+
+running 1 test
+test webgpu::tests::hardware_finite_differences_and_device_domain_errors ... DEFORMATION_STEP h=5e-3 gpu_rel=3.383640428508742e-3 cpu_rel=3.290313581500911e-3
+DEFORMATION_STEP h=2.5e-3 gpu_rel=9.851464826180643e-4 cpu_rel=8.255251759596109e-4
+GPU_FINITE_DIFFERENCE gradient_rel=2.974963804205806e-4 sigma_rel=4.818555623166122e-4
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 28 filtered out; finished in 0.08s
+
+   Compiling dftd3 v0.1.0 (/Users/boyu/code/ctb.rs/crates/dftd3)
+    Finished `release` profile [optimized] target(s) in 1.68s
+     Running unittests src/lib.rs (target/release/build/dftd3/4c51f4f27c8b2758/out/dftd3-4c51f4f27c8b2758)

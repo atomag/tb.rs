@@ -1,0 +1,103 @@
+    Checking mctc v0.1.0 (/Users/boyu/code/ctb.rs/crates/mctc)
+    Checking dftd3 v0.1.0 (/Users/boyu/code/ctb.rs/crates/dftd3)
+warning: the loop variable `reference` is used to index `coordination`
+  --> crates/dftd3/src/model.rs:84:34
+   |
+84 |                 for reference in 0..count {
+   |                                  ^^^^^^^^
+   |
+note: for this index operation
+  --> crates/dftd3/src/model.rs:86:21
+   |
+86 |                     coordination[reference] = reference_cn;
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/main/index.html#needless_range_loop
+   = note: `#[warn(clippy::needless_range_loop)]` on by default
+help: consider using an iterator and `.enumerate()`
+   |
+84 -                 for reference in 0..count {
+84 +                 for (reference, <item>) in coordination.iter_mut().enumerate().take(count) {
+   |
+
+warning: the loop variable `reference` is only used to index `weights[atom]`
+   --> crates/dftd3/src/model.rs:191:30
+    |
+191 |             for reference in 0..species.count {
+    |                              ^^^^^^^^^^^^^^^^
+    |
+note: for this index operation
+   --> crates/dftd3/src/model.rs:193:17
+    |
+193 |                 weights[atom][reference] = if normalized.is_finite() {
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^^
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/main/index.html#needless_range_loop
+help: consider using an iterator
+    |
+191 -             for reference in 0..species.count {
+191 +             for <item> in weights[atom].iter_mut().take(species.count) {
+    |
+
+warning: the loop variable `reference_i` is used to index `weights_i`
+   --> crates/dftd3/src/model.rs:280:36
+    |
+280 |                 for reference_i in 0..references_i {
+    |                                    ^^^^^^^^^^^^^^^
+    |
+note: for this index operation
+   --> crates/dftd3/src/model.rs:282:36
+    |
+282 |                     let weight_i = weights_i[reference_i];
+    |                                    ^^^^^^^^^^^^^^^^^^^^^^
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/main/index.html#needless_range_loop
+help: consider using an iterator and `.enumerate()`
+    |
+280 -                 for reference_i in 0..references_i {
+280 +                 for (reference_i, <item>) in weights_i.iter().enumerate().take(references_i) {
+    |
+
+warning: large array defined as const
+  --> crates/dftd3/src/reference_data.rs:31:1
+   |
+31 |   pub(super) const PAIR_OFFSETS: [u32; 5357] = [
+   |   ^          ----- help: make this a static item: `static`
+   |  _|
+   | |
+32 | |     0, 4, 6, 7, 11, 13, 17, 23, 26, 32, 41, 51, 56, 66, 81, 106, 116, 121, 131, 146, 171, 196, 204, 208, 216, 228, 248, 268, 284, ...
+33 | |     1217, 1223, 1226, 1232, 1241, 1253, 1268, 1280, 1289, 1293, 1295, 1299, 1305, 1315, 1325, 1333, 1339, 1343, 1345, 1349, 1355, ...
+34 | |     2106, 2115, 2130, 2145, 2157, 2166, 2172, 2175, 2181, 2190, 2202, 2217, 2229, 2238, 2244, 2247, 2253, 2262, 2271, 2280, 2289, ...
+...  |
+73 | |     55213, 55255, 55304, 55353, 55395, 55444, 55458, 55465, 55479, 55500, 55535, 55570, 55598, 55619, 55633, 55640, 55654, 55675, ...
+74 | | ];
+   | |__^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/main/index.html#large_const_arrays
+   = note: `#[warn(clippy::large_const_arrays)]` on by default
+
+warning: large array defined as const
+   --> crates/dftd3/src/reference_data.rs:77:1
+    |
+ 77 |   pub(super) const C6_SCALED: [u32; 57810] = [
+    |   ^          ----- help: make this a static item: `static`
+    |  _|
+    | |
+ 78 | |     30267, 47379, 47379, 75916, 20835, 31287, 15583, 389448, 689391, 143165, 240573, 221508, 87773, 11634454, 2822106, 2822106, 8...
+ 79 | |     419713, 878183, 332158, 1029560, 770951, 515628, 965431, 723162, 483072, 767552, 578805, 392814, 716818, 540770, 366977, 5646...
+ 80 | |     238136, 200468, 305305, 286938, 238965, 224279, 189172, 269351, 253318, 211488, 198669, 168169, 252685, 236295, 222794, 19770...
+...   |
+529 | |     5790601, 7487287, 9259536, 9411771, 9582700, 7968680, 6787974, 4234627, 5229253, 6302338, 6398023, 6505809, 13907116, 1219745...
+530 | | ];
+    | |__^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/main/index.html#large_const_arrays
+
+warning: very complex type used. Consider factoring parts into `type` definitions
+   --> crates/dftd3/src/lib.rs:407:10
+    |
+407 |     ) -> Result<(Real, Array1<Real>, Array2<Real>, Array2<Real>)> {
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/main/index.html#type_complexity
+    = note: `#[warn(clippy::type_complexity)]` on by default
+
+warning: `dftd3` (lib) generated 6 warnings (run `cargo clippy --fix --lib -p dftd3 -- --no-deps` to apply 2 suggestions)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.14s

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #![deny(missing_docs)]
+#![cfg_attr(feature = "webgpu", recursion_limit = "256")]
 #![allow(clippy::excessive_precision, clippy::too_many_arguments)]
 //! DFT-D3 dispersion correction with rational Becke–Johnson damping.
 //!
@@ -47,6 +48,10 @@ mod molecular_atm;
 mod ncoord;
 mod rational;
 mod reference_data;
+
+/// GPU-resident molecular D3(BJ)+ATM evaluation in native f32 WGSL.
+#[cfg(feature = "webgpu")]
+pub mod webgpu;
 
 use std::borrow::Cow;
 

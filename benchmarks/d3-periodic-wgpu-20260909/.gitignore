@@ -1,0 +1,4 @@
+# Keep intentional numerical evidence despite benchmarks/.gitignore's *.json rule.
+!summary.json
+!reference.json
+!reference-gradient-diagnostic.json

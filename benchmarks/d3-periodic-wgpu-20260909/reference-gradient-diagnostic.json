@@ -1,0 +1,16 @@
+[
+  {
+    "atom": 1,
+    "axis": 0,
+    "finite_difference": -1.590030745957094e-05,
+    "reported_gradient": -1.5525102306078663e-05,
+    "difference": 3.752051534922767e-07
+  },
+  {
+    "atom": 2,
+    "axis": 1,
+    "finite_difference": 4.9696408446764366e-05,
+    "reported_gradient": 4.73363692017665e-05,
+    "difference": -2.3600392449978674e-06
+  }
+]

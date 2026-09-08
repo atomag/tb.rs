@@ -1,0 +1,60 @@
+
+running 29 tests
+test atm::tests::multiplicities_match_upstream_logic ... ok
+test model::tests::c6_directional_derivatives_match_finite_difference ... ok
+test ncoord::tests::exponential_counter_derivative_matches_finite_difference ... ok
+test profile::reference_stage_profile ... PROFILE bench_data/caffeine12_dense.xyz derivatives=false mean_ms cn,c6,bj,atm,cn_deriv [0.23803112500000004, 0.24070324999999998, 0.19059374999999998, 31.633224000000002, 1.05e-5]
+PROFILE bench_data/caffeine12_dense.xyz derivatives=true mean_ms cn,c6,bj,atm,cn_deriv [0.12978125, 0.26121874999999994, 0.465953125, 62.879630125000006, 0.364974]
+PROFILE target/d3-rust-fortran-bench/inputs/tio2_4x4x2_cluster.xyz derivatives=false mean_ms cn,c6,bj,atm,cn_deriv [0.06447925, 0.0531615, 0.051422, 12.838614625, 1.575e-5]
+PROFILE target/d3-rust-fortran-bench/inputs/tio2_4x4x2_cluster.xyz derivatives=true mean_ms cn,c6,bj,atm,cn_deriv [0.06534375, 0.09383837500000002, 0.21176062499999998, 32.45353637499999, 0.203666625]
+ok
+test rational::tests::rational_pair_radial_derivative_matches_finite_difference ... ok
+test tests::acceptance::benchmark_fixtures_componentwise_and_finite_difference ... ACCEPT bench_data/caffeine.xyz atoms=24 errors_E_atom_grad_sigma=[1.3877787807814457e-17, 7.806255641895632e-18, 1.734723475976807e-18, 3.8163916471489756e-17] grad_fd=2.311405841032288e-12 sigma_fd=4.2284543054493806e-11
+ACCEPT bench_data/caffeine4_dense.xyz atoms=96 errors_E_atom_grad_sigma=[1.1102230246251565e-16, 1.691355389077387e-17, 9.324138683375338e-18, 2.4147350785597155e-15] grad_fd=1.9656098444861478e-12 sigma_fd=1.8392844192138824e-10
+ACCEPT bench_data/caffeine8_dense.xyz atoms=192 errors_E_atom_grad_sigma=[2.220446049250313e-16, 3.0791341698588326e-17, 1.8214596497756474e-17, 3.635980405647388e-15] grad_fd=2.4719302668153864e-12 sigma_fd=3.7217337545136786e-10
+ACCEPT bench_data/caffeine12_dense.xyz atoms=288 errors_E_atom_grad_sigma=[3.3306690738754696e-16, 6.331740687315346e-17, 2.168404344971009e-17, 9.270362255620057e-15] grad_fd=4.801650234104865e-12 sigma_fd=5.740040942558977e-10
+ACCEPT target/d3-rust-fortran-bench/inputs/tio2_1x1x2_cluster.xyz atoms=12 errors_E_atom_grad_sigma=[1.0408340855860843e-17, 1.734723475976807e-18, 2.710505431213761e-19, 3.469446951953614e-18] grad_fd=3.519980531010991e-13 sigma_fd=3.0251339627751506e-12
+ACCEPT target/d3-rust-fortran-bench/inputs/tio2_2x2x2_cluster.xyz atoms=48 errors_E_atom_grad_sigma=[5.551115123125783e-17, 4.5102810375396984e-17, 4.9873299934333204e-18, 7.494005416219807e-16] grad_fd=1.4142426311525118e-12 sigma_fd=2.8030910925735952e-12
+ACCEPT target/d3-rust-fortran-bench/inputs/tio2_3x3x2_cluster.xyz atoms=108 errors_E_atom_grad_sigma=[4.996003610813204e-16, 7.979727989493313e-17, 1.8648277366750676e-17, 2.942091015256665e-15] grad_fd=7.340686760705373e-12 sigma_fd=1.3718803870688134e-10
+ACCEPT target/d3-rust-fortran-bench/inputs/tio2_4x4x2_cluster.xyz atoms=192 errors_E_atom_grad_sigma=[9.992007221626409e-16, 1.682681771697503e-16, 3.729655473350135e-17, 9.670042544485113e-14] grad_fd=1.4951062123644363e-11 sigma_fd=3.056375152965529e-10
+ok
+test tests::atomwise_and_pairwise_ledgers_sum_to_total_energy ... ok
+test tests::complete_gradient_matches_finite_difference ... ok
+test tests::d3_exposes_only_charge_independent_evaluation ... ok
+test tests::energy_and_derivatives_are_independent_of_charge_and_spin_state ... ok
+test tests::energy_is_translation_invariant ... ok
+test tests::main_group_matches_simple_dftd3_v1_2_1 ... ok
+test tests::oracle::lawrencium_matches_simple_dftd3_v1_2_1 ... ok
+test tests::oracle::periodic_cell_matches_simple_dftd3_v1_2_1 ... ok
+test tests::oracle::tblite_default_cutoffs_match_simple_dftd3_v1_2_1 ... ok
+test tests::parallel::cutoff_is_inclusive_at_exact_pair_distance ... ok
+test tests::parallel::extreme_pair_powers_retain_finite_combined_expression ... ok
+test tests::parallel::invalid_geometry_and_thread_budgets_return_errors ... ok
+test tests::parallel::optimized_atm_handles_disabled_empty_and_cutoff_boundary_cases ... ok
+test tests::parallel::optimized_atm_matches_source_translation_and_thread_counts ... ok
+test tests::parallel::public_parallel_gradient_virial_and_geometry_refresh ... ok
+test tests::parallel::shared_calculator_calls_are_reentrant ... ok
+test tests::parallel::worker_budget_is_exact_and_zero_is_rejected ... ok
+test tests::pbe_bj_and_cutoff_defaults_match_tblite_source ... ok
+test tests::reference_tables_cover_hydrogen_through_lawrencium ... ok
+test webgpu::tests::hardware_finite_differences_and_device_domain_errors ... DEFORMATION_STEP h=5e-3 gpu_rel=3.383640428508742e-3 cpu_rel=3.290313581500911e-3
+DEFORMATION_STEP h=2.5e-3 gpu_rel=9.851464826180643e-4 cpu_rel=8.255251759596109e-4
+GPU_FINITE_DIFFERENCE gradient_rel=2.974963804205806e-4 sigma_rel=4.818555623166122e-4
+ok
+test webgpu::tests::hardware_gpu_producer_d3_consumer_single_submission ... ok
+test webgpu::tests::hardware_small_numerics_and_lifecycle ... D3 adapter Some(AdapterInfo { name: "Apple M4 Max", vendor: 0, device: 0, device_type: IntegratedGpu, device_pci_bus_id: "", driver: "", driver_info: "", backend: Metal, subgroup_min_size: 4, subgroup_max_size: 64, transient_saves_memory: Some(true), limit_bucket: None })
+ok
+test webgpu::tests::wgsl_graph_validates_without_optional_capabilities ... ok
+
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.79s
+
+
+running 1 test
+test crates/dftd3/src/lib.rs - (line 26) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+
+   Compiling dftd3 v0.1.0 (/Users/boyu/code/ctb.rs/crates/dftd3)
+    Finished `release` profile [optimized] target(s) in 2.25s
+     Running unittests src/lib.rs (target/release/build/dftd3/4c51f4f27c8b2758/out/dftd3-4c51f4f27c8b2758)
+   Doc-tests dftd3
