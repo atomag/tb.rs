@@ -345,7 +345,7 @@ fn scaled_vector(vector: [Real; 3], scale: Real) -> [Real; 3] {
 }
 
 #[inline]
-fn angular_derivative(primary: Real, other_a: Real, other_b: Real, r5: Real) -> Real {
+pub(super) fn angular_derivative(primary: Real, other_a: Real, other_b: Real, r5: Real) -> Real {
     -0.375
         * (primary.powi(3)
             + primary.powi(2) * (other_a + other_b)

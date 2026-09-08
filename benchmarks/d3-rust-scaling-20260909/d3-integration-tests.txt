@@ -1,0 +1,138 @@
+
+running 1 test
+test checked_in_simple_dftd3_table_has_pinned_provenance_and_digest ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+
+running 1 test
+test d3_runs_through_the_closed_owner_exclusively_as_a_non_scf_correction ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test rational_d3_energy_and_gradient_match_released_library ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test periodic_energy_gradient_and_virial_match_simple_dftd3 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 2 tests
+test independent_d3_runs_full_gfn2_and_gxtb_single_points ... ok
+test public_builders_select_independent_d3_for_gfn2_and_gxtb ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+   Compiling dftd3 v0.1.0 (/Users/boyu/code/ctb.rs/crates/dftd3)
+   Compiling tb v0.1.0 (/Users/boyu/code/ctb.rs/crates/tb)
+warning: unused import: `system::Gfn2System`
+  --> crates/tb/src/xtb/gfn2.rs:19:16
+   |
+19 | pub(crate) use system::Gfn2System;
+   |                ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+  --> crates/tb/src/xtb/gxtb/calculation.rs:80:13
+   |
+80 |         let mut work = SinglepointExecutionRuntime::for_session();
+   |             ----^^^^
+   |             |
+   |             help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `input`
+   --> crates/tb/src/xtb/gxtb/scf/hooks.rs:483:9
+    |
+483 |         input: ScfExecutionFockInput<'_>,
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_input`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `channels`
+   --> crates/tb/src/xtb/gxtb/scf/hooks.rs:484:9
+    |
+484 |         channels: &mut [ndarray::Array2<Real>],
+    |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_channels`
+
+warning: unused variable: `wavefunction`
+   --> crates/tb/src/xtb/gxtb/scf/hooks.rs:531:9
+    |
+531 |         wavefunction: &mut crate::electronic::ElectronicState,
+    |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_wavefunction`
+
+warning: unused variable: `wavefunction`
+   --> crates/tb/src/xtb/gxtb/scf/hooks.rs:553:9
+    |
+553 |         wavefunction: &mut crate::electronic::ElectronicState,
+    |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_wavefunction`
+
+warning: variable does not need to be mutable
+   --> crates/tb/src/scf/runtime.rs:432:17
+    |
+432 |             let mut previous_runtime = self.method_runtime.take();
+    |                 ----^^^^^^^^^^^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: method `set_max_iterations` is never used
+  --> crates/tb/src/xtb/common.rs:83:19
+   |
+66 | impl XtbCommon {
+   | -------------- method in this implementation
+...
+83 |     pub(crate) fn set_max_iterations(&mut self, max_iterations: usize) {
+   |                   ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: methods `uses_async_fock_overlap` and `uses_gpu_density_and_xmat` are never used
+   --> crates/tb/src/xtb/gxtb/scf/policy.rs:104:25
+    |
+ 73 | impl ScfGxtbScfPolicy {
+    | --------------------- methods in this implementation
+...
+104 |     pub(crate) const fn uses_async_fock_overlap(self) -> bool {
+    |                         ^^^^^^^^^^^^^^^^^^^^^^^
+...
+119 |     pub(crate) const fn uses_gpu_density_and_xmat(self) -> bool {
+    |                         ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `periodic_trace` is never read
+ --> crates/tb/src/xtb/singlepoint/runtime.rs:7:5
+  |
+4 | struct FinalDerivativeOutput {
+  |        --------------------- field in this struct
+...
+7 |     periodic_trace: Vec<GxtbPeriodicDerivativeBoundary>,
+  |     ^^^^^^^^^^^^^^
+  |
+  = note: `FinalDerivativeOutput` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: function `validate_gxtb_periodic_derivative_replay_input` is never used
+   --> crates/tb/src/xtb/singlepoint.rs:425:4
+    |
+425 | fn validate_gxtb_periodic_derivative_replay_input(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `xtb_gxtb_replay_periodic_derivative_ledger` is never used
+   --> crates/tb/src/xtb/singlepoint.rs:565:15
+    |
+565 | pub(crate) fn xtb_gxtb_replay_periodic_derivative_ledger(
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `tb` (lib) generated 12 warnings (run `cargo fix --lib -p tb` to apply 7 suggestions)
+    Finished `release` profile [optimized] target(s) in 13.98s
+     Running tests/d3_data_provenance.rs (target/release/build/tb/a90d29632fb9a291/out/d3_data_provenance-a90d29632fb9a291)
+     Running tests/d3_owner_integration.rs (target/release/build/tb/4805753cec355c0b/out/d3_owner_integration-4805753cec355c0b)
+     Running tests/d3_parity.rs (target/release/build/tb/186e5e5bf1c1f67b/out/d3_parity-186e5e5bf1c1f67b)
+     Running tests/d3_periodic_parity.rs (target/release/build/tb/d81b167d4b2ce6a6/out/d3_periodic_parity-d81b167d4b2ce6a6)
+     Running tests/d3_xtb_integration.rs (target/release/build/tb/761837ec0e49f75f/out/d3_xtb_integration-761837ec0e49f75f)

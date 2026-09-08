@@ -256,4 +256,8 @@ fn main_group_matches_simple_dftd3_v1_2_1() {
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod acceptance;
 mod oracle;
+#[cfg(not(target_arch = "wasm32"))]
+mod parallel;

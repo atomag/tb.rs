@@ -1,0 +1,101 @@
+warning: unused import: `system::Gfn2System`
+  --> crates/tb/src/xtb/gfn2.rs:19:16
+   |
+19 | pub(crate) use system::Gfn2System;
+   |                ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+  --> crates/tb/src/xtb/gxtb/calculation.rs:80:13
+   |
+80 |         let mut work = SinglepointExecutionRuntime::for_session();
+   |             ----^^^^
+   |             |
+   |             help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `input`
+   --> crates/tb/src/xtb/gxtb/scf/hooks.rs:483:9
+    |
+483 |         input: ScfExecutionFockInput<'_>,
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_input`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `channels`
+   --> crates/tb/src/xtb/gxtb/scf/hooks.rs:484:9
+    |
+484 |         channels: &mut [ndarray::Array2<Real>],
+    |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_channels`
+
+warning: unused variable: `wavefunction`
+   --> crates/tb/src/xtb/gxtb/scf/hooks.rs:531:9
+    |
+531 |         wavefunction: &mut crate::electronic::ElectronicState,
+    |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_wavefunction`
+
+warning: unused variable: `wavefunction`
+   --> crates/tb/src/xtb/gxtb/scf/hooks.rs:553:9
+    |
+553 |         wavefunction: &mut crate::electronic::ElectronicState,
+    |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_wavefunction`
+
+warning: variable does not need to be mutable
+   --> crates/tb/src/scf/runtime.rs:432:17
+    |
+432 |             let mut previous_runtime = self.method_runtime.take();
+    |                 ----^^^^^^^^^^^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: method `set_max_iterations` is never used
+  --> crates/tb/src/xtb/common.rs:83:19
+   |
+66 | impl XtbCommon {
+   | -------------- method in this implementation
+...
+83 |     pub(crate) fn set_max_iterations(&mut self, max_iterations: usize) {
+   |                   ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: methods `uses_async_fock_overlap` and `uses_gpu_density_and_xmat` are never used
+   --> crates/tb/src/xtb/gxtb/scf/policy.rs:104:25
+    |
+ 73 | impl ScfGxtbScfPolicy {
+    | --------------------- methods in this implementation
+...
+104 |     pub(crate) const fn uses_async_fock_overlap(self) -> bool {
+    |                         ^^^^^^^^^^^^^^^^^^^^^^^
+...
+119 |     pub(crate) const fn uses_gpu_density_and_xmat(self) -> bool {
+    |                         ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `periodic_trace` is never read
+ --> crates/tb/src/xtb/singlepoint/runtime.rs:7:5
+  |
+4 | struct FinalDerivativeOutput {
+  |        --------------------- field in this struct
+...
+7 |     periodic_trace: Vec<GxtbPeriodicDerivativeBoundary>,
+  |     ^^^^^^^^^^^^^^
+  |
+  = note: `FinalDerivativeOutput` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: function `validate_gxtb_periodic_derivative_replay_input` is never used
+   --> crates/tb/src/xtb/singlepoint.rs:425:4
+    |
+425 | fn validate_gxtb_periodic_derivative_replay_input(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `xtb_gxtb_replay_periodic_derivative_ledger` is never used
+   --> crates/tb/src/xtb/singlepoint.rs:565:15
+    |
+565 | pub(crate) fn xtb_gxtb_replay_periodic_derivative_ledger(
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `tb` (lib) generated 12 warnings (run `cargo fix --lib -p tb` to apply 7 suggestions)
+   Compiling tb v0.1.0 (/Users/boyu/code/ctb.rs/crates/tb)
+    Finished `release` profile [optimized] target(s) in 1.09s

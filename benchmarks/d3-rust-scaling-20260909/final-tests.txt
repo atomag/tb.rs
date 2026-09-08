@@ -1,0 +1,39 @@
+
+running 24 tests
+test atm::tests::multiplicities_match_upstream_logic ... ok
+test model::tests::c6_directional_derivatives_match_finite_difference ... ok
+test ncoord::tests::exponential_counter_derivative_matches_finite_difference ... ok
+test profile::reference_stage_profile ... ignored, opt-in performance diagnostic
+test rational::tests::rational_pair_radial_derivative_matches_finite_difference ... ok
+test tests::atomwise_and_pairwise_ledgers_sum_to_total_energy ... ok
+test tests::complete_gradient_matches_finite_difference ... ok
+test tests::d3_exposes_only_charge_independent_evaluation ... ok
+test tests::energy_and_derivatives_are_independent_of_charge_and_spin_state ... ok
+test tests::energy_is_translation_invariant ... ok
+test tests::main_group_matches_simple_dftd3_v1_2_1 ... ok
+test tests::oracle::lawrencium_matches_simple_dftd3_v1_2_1 ... ok
+test tests::oracle::periodic_cell_matches_simple_dftd3_v1_2_1 ... ok
+test tests::oracle::tblite_default_cutoffs_match_simple_dftd3_v1_2_1 ... ok
+test tests::parallel::cutoff_is_inclusive_at_exact_pair_distance ... ok
+test tests::parallel::extreme_pair_powers_retain_finite_combined_expression ... ok
+test tests::parallel::invalid_geometry_and_thread_budgets_return_errors ... ok
+test tests::parallel::optimized_atm_handles_disabled_empty_and_cutoff_boundary_cases ... ok
+test tests::parallel::optimized_atm_matches_source_translation_and_thread_counts ... ok
+test tests::parallel::public_parallel_gradient_virial_and_geometry_refresh ... ok
+test tests::parallel::shared_calculator_calls_are_reentrant ... ok
+test tests::parallel::worker_budget_is_exact_and_zero_is_rejected ... ok
+test tests::pbe_bj_and_cutoff_defaults_match_tblite_source ... ok
+test tests::reference_tables_cover_hydrogen_through_lawrencium ... ok
+
+test result: ok. 23 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+
+running 1 test
+test crates/dftd3/src/lib.rs - (line 25) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
+   Compiling dftd3 v0.1.0 (/Users/boyu/code/ctb.rs/crates/dftd3)
+    Finished `release` profile [optimized] target(s) in 1.46s
+     Running unittests src/lib.rs (target/release/build/dftd3/0ffd9898d8d22cf1/out/dftd3-0ffd9898d8d22cf1)
+   Doc-tests dftd3
