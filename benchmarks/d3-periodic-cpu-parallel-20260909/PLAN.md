@@ -1,0 +1,11 @@
+# Periodic CPU D3 parallel execution
+
+Target: for the existing perturbed periodic TiO2-192 input, both CSO+ATM and explicit Z+ATM, energy-only and energy+Cartesian gradient+virial, achieve median T1/(8*T8) >= 0.90. T1 and T8 must use the same optimized code, formulas, cutoffs, geometry, allocation policy and output scope. No serial padding, stale-geometry caching, weakened precision or selective timing exclusions. Absolute times are also compared to the preserved scalar executable.
+
+Implement evaluation-local periodic neighbor preparation; task decomposition weighted by candidate image-triplet count; shared immutable geometry/C6 tables and private result accumulation with fixed reduction order. Reuse the existing explicit-budget worker pools. Preserve v1.2.1 versus v1.6 ATM Cartesian multiplicity conventions. All numerical damping families use the common traversal. Preserve the scalar reference for isolated parity tests and pairwise diagnostics.
+
+Validate all Cartesian and virial components against the scalar reference and the existing v1.6 Fortran build, exercise all damping families, bulk/slab/chain/skew cells, self images, changed geometry/lattice, cutoff boundaries, and reentrancy. Profile serial fractions and load balance if the first performance gate fails.
+
+Benchmark 1, 4, and 8 workers on the same fixed input, using warm, in-process end-to-end public evaluation. Archive every measured sample, alternating/reversed order, inputs, binaries, source hashes, system load and memory counters. Keep initial pool/model construction outside the warm metric and state this clearly. Report actual worker counts and OS scheduling limits. No commit was requested.
+
+Delivery status: complete. `acceptance-final.json` records all four eight-worker efficiencies above 0.90 (90.75%, 90.60%, 91.83%, 90.09%). The preceding v13 campaign also passed; both campaigns retain all samples, including host-load excursions. Final componentwise Fortran/scalar checks, worker determinism, finite differences, CPU/feature suites, integration, doctest, scoped Clippy, formatting and source/binary/input provenance checks passed. See `README.md`, `delivery-validation.json` and `delivery-provenance.json`. The numerical and performance gates are recorded separately.

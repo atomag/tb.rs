@@ -1,0 +1,10 @@
+
+running 1 test
+test crates/dftd3/src/lib.rs - (line 40) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.63s
+
+
+   Compiling dftd3 v0.1.0 (/Users/boyu/code/ctb.rs/crates/dftd3)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.32s
+   Doc-tests dftd3

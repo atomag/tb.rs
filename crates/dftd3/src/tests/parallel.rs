@@ -51,7 +51,9 @@ fn optimized_atm_matches_source_translation_and_thread_counts() {
         let mut gradient = Array2::zeros((n, 3));
         let mut sigma = Array2::zeros((3, 3));
         atm::add_three_body_derivatives(
-            params,
+            params.s9,
+            params.alp,
+            false,
             &mol,
             &ORIGIN_TRANSLATIONS,
             cutoff,
@@ -67,7 +69,8 @@ fn optimized_atm_matches_source_translation_and_thread_counts() {
         for threads in [1, 2, 4, 8] {
             let execution = Execution::new(threads).unwrap();
             let actual = molecular_atm::evaluate::<true>(
-                params,
+                params.s9,
+                params.alp,
                 &mol,
                 cutoff,
                 &d3.model,
@@ -77,7 +80,8 @@ fn optimized_atm_matches_source_translation_and_thread_counts() {
             )
             .unwrap();
             let energy = molecular_atm::evaluate::<false>(
-                params,
+                params.s9,
+                params.alp,
                 &mol,
                 cutoff,
                 &d3.model,
@@ -124,7 +128,8 @@ fn optimized_atm_handles_disabled_empty_and_cutoff_boundary_cases() {
             params.s9 = s9;
             let mut expected = vec![0.0; n];
             atm::add_three_body_energy(
-                params,
+                params.s9,
+                params.alp,
                 &mol,
                 &ORIGIN_TRANSLATIONS,
                 cutoff,
@@ -133,7 +138,8 @@ fn optimized_atm_handles_disabled_empty_and_cutoff_boundary_cases() {
                 &mut expected,
             );
             let actual = molecular_atm::evaluate::<false>(
-                params,
+                params.s9,
+                params.alp,
                 &mol,
                 cutoff,
                 &d3.model,
@@ -267,7 +273,9 @@ fn extreme_pair_powers_retain_finite_combined_expression() {
     let mut g = Array2::zeros((3, 3));
     let mut s = Array2::zeros((3, 3));
     atm::add_three_body_derivatives(
-        params,
+        params.s9,
+        params.alp,
+        false,
         &mol,
         &ORIGIN_TRANSLATIONS,
         200.0,
@@ -280,7 +288,8 @@ fn extreme_pair_powers_retain_finite_combined_expression() {
     );
     assert!(e.iter().any(|v| v.abs() > 1e-20));
     let actual = molecular_atm::evaluate::<true>(
-        params,
+        params.s9,
+        params.alp,
         &mol,
         200.0,
         &d3.model,
@@ -312,7 +321,8 @@ fn cutoff_is_inclusive_at_exact_pair_distance() {
         .atomic_c6_values(d3.coordination_numbers(&mol).unwrap().as_slice().unwrap());
     let run = |cutoff| {
         molecular_atm::evaluate::<false>(
-            D3Parameters::PBE_BJ,
+            D3Parameters::PBE_BJ.s9,
+            D3Parameters::PBE_BJ.alp,
             &mol,
             cutoff,
             &d3.model,

@@ -158,6 +158,14 @@ impl D3Model {
         self.vdw_radii[atom_i * self.atomic_numbers.len() + atom_j]
     }
 
+    /// One-based chemical identity assigned by first element occurrence.
+    /// This reproduces `mctc_io::structure_type%id`, which is used directly
+    /// by simple-dftd3 v1.6.0 Z damping.
+    #[inline]
+    pub(super) fn species_id(&self, atom: usize) -> usize {
+        self.atom_species[atom] + 1
+    }
+
     #[inline]
     fn c6_block(&self, species_i: usize, species_j: usize) -> &[Real; REFERENCE_BLOCK_SIZE] {
         &self.reference_c6[species_i * self.reference_species.len() + species_j]
@@ -352,6 +360,32 @@ mod tests {
             vec![Point3::origin(), Point3::new(3.0, 0.0, 0.0)],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn species_identity_is_one_based_first_occurrence() {
+        let structure = Structure::new(
+            vec![
+                Element::Oxygen,
+                Element::Carbon,
+                Element::Oxygen,
+                Element::Hydrogen,
+                Element::Carbon,
+            ],
+            vec![
+                Point3::origin(),
+                Point3::new(2.0, 0.0, 0.0),
+                Point3::new(4.0, 0.0, 0.0),
+                Point3::new(6.0, 0.0, 0.0),
+                Point3::new(8.0, 0.0, 0.0),
+            ],
+        )
+        .unwrap();
+        let model = D3Model::new(&structure).unwrap();
+        let ids: Vec<_> = (0..structure.natoms)
+            .map(|atom| model.species_id(atom))
+            .collect();
+        assert_eq!(ids, [1, 2, 1, 3, 2]);
     }
 
     #[test]

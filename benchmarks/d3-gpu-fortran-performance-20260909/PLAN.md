@@ -1,0 +1,11 @@
+# Periodic GPU / Fortran speed and memory comparison
+
+Compare the committed D3 kernels at main 32ec126a against the same pinned simple-dftd3 v1.2.1 static library used for numerical acceptance. All measured evaluations compute PBE-D3(BJ)+ATM energy, Cartesian gradients and the full virial with identical cutoffs and the ReferenceV121 gradient convention. The seven inputs and numerical references remain unchanged.
+
+Build thin benchmark drivers only. Measure Fortran OpenMP teams of 1, 2, 4 and 8. GPU regions distinguish batched residency, individual submitted-and-completed calls, and full host result materialization. Exclude setup, first evaluation and warmups from recurring evaluation timing; retain them separately. Calibrate a common iteration count per fixture, use three samples per process, four rounds, and reversed case/backend order. The CPU and GPU processes never overlap. Validate every run's full numerical arrays against the saved Fortran oracle at 1e-3 for GPU and 1e-8 for Fortran.
+
+Measure process maximum resident set size and peak memory footprint with macOS /usr/bin/time -l. Record GPU persistent buffer allocation independently. These fields have different accounting boundaries and must never be summed or presented as interchangeable. Sample GPU context-only and initialized-only processes to expose framework overhead. Retain raw outputs and process instruction/cycle counters when available; those counters exclude GPU instructions/cycles.
+
+Freeze production source, libraries, inputs, reference values, benchmark driver sources and binaries with SHA256 checks across the campaign. Record toolchains, compiler flags, host load, adapter and unpinned scheduling. Do not claim cross-hardware applicability or pure GPU kernel time from wall-time measurements. No production changes or automatic commit/push are part of this comparison.
+
+Commands use the active osku session, workspace_task(action=start,runtime=python,script=...), and subprocess argument arrays. Omit top-level cwd in Python-runtime mode. Read/observe existing task outputs rather than rerunning effects. Current wgpu Device::poll and GNU omp_get_wtime documentation were consulted for completion and wall-time semantics. A missing CMake flags path was resolved by a bounded directory listing; no command safety failure occurred.

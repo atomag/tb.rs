@@ -1,0 +1,32 @@
+{
+  "command": [
+    "gfortran",
+    "-O3",
+    "-fopenmp",
+    "-I",
+    "/Users/boyu/code/ctb.rs/target/simple-dftd3-1.6.0/build-omp-bench/libs-dftd3.1.dylib.p",
+    "-I",
+    "/Users/boyu/code/ctb.rs/target/simple-dftd3-1.6.0/build-omp-bench/subprojects/mctc-lib/libmctc-lib.a.p",
+    "/Users/boyu/code/ctb.rs/benchmarks/d3-periodic-cpu-parallel-20260909/reference.f90",
+    "/Users/boyu/code/ctb.rs/target/simple-dftd3-1.6.0/build-omp-bench/libs-dftd3.1.dylib",
+    "/Users/boyu/code/ctb.rs/target/simple-dftd3-1.6.0/build-omp-bench/subprojects/mctc-lib/libmctc-lib.a",
+    "/Users/boyu/code/ctb.rs/target/simple-dftd3-1.6.0/build-omp-bench/subprojects/jonquil/libjonquil.a",
+    "/Users/boyu/code/ctb.rs/target/simple-dftd3-1.6.0/build-omp-bench/subprojects/toml-f/libtoml-f.a",
+    "-Wl,-rpath,/Users/boyu/code/ctb.rs/target/simple-dftd3-1.6.0/build-omp-bench",
+    "-o",
+    "/Users/boyu/code/ctb.rs/target/simple-dftd3-1.6.0/build-omp-bench/periodic_parallel_reference"
+  ],
+  "environment": {
+    "OMP_NUM_THREADS": "1",
+    "OMP_DYNAMIC": "FALSE",
+    "OMP_SCHEDULE": "dynamic,1"
+  },
+  "source_revision": "6004cfd62ad2a248ad32167392bd08c674da6161",
+  "sha256": {
+    "benchmarks/d3-periodic-cpu-parallel-20260909/reference.f90": "8cf700e60a85add7dc91f7884c7aa8d01f0eb7f293655c3c63a773bef9f75382",
+    "target/simple-dftd3-1.6.0/build-omp-bench/libs-dftd3.1.dylib": "2119ee084442181a3485e9001bc7a3cfa8424851cb85ec36aa807f697453080a",
+    "target/simple-dftd3-1.6.0/build-omp-bench/periodic_parallel_reference": "8a1547fd57a645d5a65f2936f44035593b00ddffeb1bada10e2f0868ef49ef69",
+    "benchmarks/d3-periodic-cpu-parallel-20260909/fortran-cso.txt": "4395f03a59b4c3bc5b9d4c7b2e5b122fc4941bdefa1aa7f02968be1e0e75928b",
+    "benchmarks/d3-periodic-cpu-parallel-20260909/fortran-z.txt": "6fee171cafb521ecb4bc78cdf3e6c3f05db5dee6707998b37a3e85c94d21190d"
+  }
+}

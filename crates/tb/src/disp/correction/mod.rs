@@ -3,7 +3,7 @@ use mctc::io::Structure;
 use crate::error::Result;
 
 use super::d4::D4Dispersion;
-use dftd3::D3Dispersion;
+use dftd3::{D3DampingScheme, D3Dispersion};
 
 /// Physical family of an installed dispersion correction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -64,7 +64,15 @@ impl DispersionCorrection {
     pub const fn model_name(&self) -> &'static str {
         match self {
             Self::None => "none",
-            Self::D3(_) => "DFT-D3(BJ)",
+            Self::D3(model) => match model.damping_parameters().scheme() {
+                D3DampingScheme::Bj => "DFT-D3(BJ)",
+                D3DampingScheme::Zero => "DFT-D3(0)",
+                D3DampingScheme::ModifiedBj => "DFT-D3(BJM)",
+                D3DampingScheme::ModifiedZero => "DFT-D3(0M)",
+                D3DampingScheme::OptimizedPower => "DFT-D3(OP)",
+                D3DampingScheme::Cso => "DFT-D3(CSO)",
+                D3DampingScheme::Z => "DFT-D3(Z)",
+            },
             Self::D4(_) => "DFT-D4",
         }
     }
@@ -83,7 +91,8 @@ impl DispersionCorrection {
         match self {
             Self::None => Ok(Self::None),
             Self::D3(model) => Ok(Self::from(
-                D3Dispersion::new(model.parameters(), structure)?.with_cutoff(model.cutoff())?,
+                D3Dispersion::new_with_damping(model.damping_parameters(), structure)?
+                    .with_cutoff(model.cutoff())?,
             )),
             Self::D4(model) => Ok(Self::from(model.rebuilt_for_geometry(structure)?)),
         }
@@ -111,6 +120,39 @@ mod tests {
         assert_eq!(
             std::mem::size_of::<DispersionCorrection>(),
             2 * std::mem::size_of::<usize>()
+        );
+    }
+
+    #[test]
+    fn d3_damping_family_survives_geometry_rebuild() {
+        let structure = hydrogen_dimer();
+        for (scheme, label) in [
+            (D3DampingScheme::Bj, "DFT-D3(BJ)"),
+            (D3DampingScheme::Zero, "DFT-D3(0)"),
+            (D3DampingScheme::ModifiedBj, "DFT-D3(BJM)"),
+            (D3DampingScheme::ModifiedZero, "DFT-D3(0M)"),
+            (D3DampingScheme::OptimizedPower, "DFT-D3(OP)"),
+            (D3DampingScheme::Cso, "DFT-D3(CSO)"),
+        ] {
+            let correction = DispersionCorrection::from(
+                D3Dispersion::for_method_with_damping("PBE", scheme, &structure).unwrap(),
+            );
+            assert_eq!(correction.model_name(), label);
+            let rebuilt = correction.rebuilt_for_geometry(&structure).unwrap();
+            assert_eq!(rebuilt.model_name(), label);
+        }
+
+        let z = DispersionCorrection::from(
+            D3Dispersion::new_with_damping(
+                dftd3::D3DampingParameters::Z(dftd3::D3ZParameters::new(1.0, 1.0, 0.0, 200770.0)),
+                &structure,
+            )
+            .unwrap(),
+        );
+        assert_eq!(z.model_name(), "DFT-D3(Z)");
+        assert_eq!(
+            z.rebuilt_for_geometry(&structure).unwrap().model_name(),
+            "DFT-D3(Z)"
         );
     }
 

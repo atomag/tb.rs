@@ -1,0 +1,69 @@
+{
+  "load": [
+    2.7177734375,
+    3.419921875,
+    4.18359375
+  ],
+  "top_cpu": [
+    [
+      125.3,
+      30638,
+      "/Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/152.1.94.121/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)"
+    ],
+    [
+      42.5,
+      176,
+      "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer"
+    ],
+    [
+      25.8,
+      97366,
+      "/Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/152.1.94.121/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)"
+    ],
+    [
+      11.3,
+      69918,
+      "/Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/152.1.94.121/Helpers/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)"
+    ],
+    [
+      8.9,
+      28299,
+      "/Applications/Brave Browser.app/Contents/Frameworks/Brave Browser Framework.framework/Versions/152.1.94.121/Helpers/Brave Browser Helper.app/Contents/MacOS/Brave Browser Helper"
+    ],
+    [
+      5.4,
+      28260,
+      "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
+    ],
+    [
+      4.5,
+      9515,
+      "/Users/boyu/.local/bin/mcpx"
+    ],
+    [
+      3.4,
+      495,
+      "/System/Applications/Utilities/Activity Monitor.app/Contents/MacOS/Activity Monitor"
+    ],
+    [
+      2.1,
+      170,
+      "/usr/sbin/bluetoothd"
+    ],
+    [
+      2.0,
+      460,
+      "/System/Library/CoreServices/MenuBarAgent.app/Contents/MacOS/MenuBarAgent"
+    ],
+    [
+      1.5,
+      65500,
+      "/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine"
+    ],
+    [
+      1.5,
+      395,
+      "/usr/sbin/BTLEServer"
+    ]
+  ]
+}

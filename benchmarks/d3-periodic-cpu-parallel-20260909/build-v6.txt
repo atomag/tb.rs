@@ -1,0 +1,24 @@
+
+   Compiling dftd3 v0.1.0 (/Users/boyu/code/ctb.rs/crates/dftd3)
+warning: function `add_three_body_energy` is never used
+  --> crates/dftd3/src/atm.rs:52:15
+   |
+52 | pub(super) fn add_three_body_energy(
+   |               ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `add_three_body_derivatives` is never used
+   --> crates/dftd3/src/atm.rs:129:15
+    |
+129 | pub(super) fn add_three_body_derivatives(
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `scaled_vector` is never used
+   --> crates/dftd3/src/atm.rs:351:4
+    |
+351 | fn scaled_vector(vector: [Real; 3], scale: Real) -> [Real; 3] {
+    |    ^^^^^^^^^^^^^
+
+warning: `dftd3` (lib) generated 3 warnings
+    Finished `release` profile [optimized] target(s) in 2.22s

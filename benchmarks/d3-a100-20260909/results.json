@@ -1,0 +1,2373 @@
+{
+  "metadata": {
+    "source_commit": "32ec126a1d93c1fdbd455d6446b4a068ac13fc3f",
+    "archive_sha256": "768ba94fe1b0b244354a550c5297c078fff10c36959fa31728b290c8b6d686eb",
+    "harness_sha256": "0f2a59bfe8298199b4e32d0d44d8a0a4f0bed0f95429c6a8022b34e6415a8438",
+    "binary_sha256": "6d60c5ba46930c5f101fa56667a42d15ec1e0c8b133f8ba3ca7593dd9dc62d5c",
+    "periodic_wgsl_sha256": "9a048fddeaad184ba4d4a074d65e8e97d6fa7fbfb0907055a3c8a4c30f58ae31",
+    "rounds": 3,
+    "elapsed_s": 35.798588037490845,
+    "nvidia": [
+      "0, 00000000:81:00.0, NVIDIA A100-PCIE-40GB, 580.178.04, 40960",
+      "1, 00000000:82:00.0, NVIDIA A100-PCIE-40GB, 580.178.04, 40960",
+      "2, 00000000:C1:00.0, NVIDIA A100-PCIE-40GB, 580.178.04, 40960",
+      "3, 00000000:C2:00.0, NVIDIA A100-PCIE-40GB, 580.178.04, 40960"
+    ]
+  },
+  "summary": [
+    {
+      "case": "rutile6",
+      "atoms": 6,
+      "latency_median_ms": 1.357295,
+      "latency_min_round_ms": 1.356305,
+      "latency_max_round_ms": 2.376429,
+      "throughput_median_ms": 1.41634140625,
+      "throughput_min_round_ms": 1.38650225,
+      "throughput_max_round_ms": 1.562408421875,
+      "owned_mib": 1.5389862060546875,
+      "context_median_ms": 369.3326255,
+      "init_median_ms": 7.476733,
+      "first_eval_median_ms": 1.431662,
+      "first_readback_median_ms": 9.836276,
+      "max_energy_rel": 1.57137583275365e-07,
+      "max_gradient_rel": 4.0335237707930634e-06,
+      "max_sigma_rel": 1.4028010606618715e-07
+    },
+    {
+      "case": "perturbed6",
+      "atoms": 6,
+      "latency_median_ms": 1.368695,
+      "latency_min_round_ms": 1.367606,
+      "latency_max_round_ms": 1.371476,
+      "throughput_median_ms": 1.404724921875,
+      "throughput_min_round_ms": 1.3361945,
+      "throughput_max_round_ms": 1.40775671875,
+      "owned_mib": 1.5389862060546875,
+      "context_median_ms": 360.852124,
+      "init_median_ms": 7.462332999999999,
+      "first_eval_median_ms": 1.441188,
+      "first_readback_median_ms": 9.8562875,
+      "max_energy_rel": 1.6779145299172406e-07,
+      "max_gradient_rel": 1.5688616780723377e-05,
+      "max_sigma_rel": 1.8053202218000873e-07
+    },
+    {
+      "case": "sheared6",
+      "atoms": 6,
+      "latency_median_ms": 1.368855,
+      "latency_min_round_ms": 1.367566,
+      "latency_max_round_ms": 1.369305,
+      "throughput_median_ms": 1.337185484375,
+      "throughput_min_round_ms": 1.3366446875,
+      "throughput_max_round_ms": 1.393106703125,
+      "owned_mib": 1.5389862060546875,
+      "context_median_ms": 355.544988,
+      "init_median_ms": 7.478223,
+      "first_eval_median_ms": 1.4396680000000002,
+      "first_readback_median_ms": 9.871798,
+      "max_energy_rel": 4.464072393090736e-08,
+      "max_gradient_rel": 1.8160268664615368e-05,
+      "max_sigma_rel": 2.2409046592061008e-07
+    },
+    {
+      "case": "rutile12",
+      "atoms": 12,
+      "latency_median_ms": 1.629985,
+      "latency_min_round_ms": 1.629804,
+      "latency_max_round_ms": 1.631074,
+      "throughput_median_ms": 1.678157125,
+      "throughput_min_round_ms": 1.668279453125,
+      "throughput_max_round_ms": 1.698043875,
+      "owned_mib": 3.0790863037109375,
+      "context_median_ms": 364.233006,
+      "init_median_ms": 7.4600625,
+      "first_eval_median_ms": 1.703181,
+      "first_readback_median_ms": 9.7771045,
+      "max_energy_rel": 1.57137583275365e-07,
+      "max_gradient_rel": 3.2645716225347736e-06,
+      "max_sigma_rel": 1.0766145259301381e-07
+    },
+    {
+      "case": "perturbed48",
+      "atoms": 48,
+      "latency_median_ms": 2.649558,
+      "latency_min_round_ms": 2.646377,
+      "latency_max_round_ms": 2.649869,
+      "throughput_median_ms": 2.7179174375,
+      "throughput_min_round_ms": 2.6122898125,
+      "throughput_max_round_ms": 2.723721375,
+      "host_median_ms": 2.667569,
+      "host_min_round_ms": 2.664718,
+      "host_max_round_ms": 2.671969,
+      "owned_mib": 12.365829467773438,
+      "context_median_ms": 361.703147,
+      "init_median_ms": 7.491348,
+      "first_eval_median_ms": 2.71937,
+      "first_readback_median_ms": 9.789125,
+      "max_energy_rel": 7.002825908280459e-08,
+      "max_gradient_rel": 7.235214851558405e-06,
+      "max_sigma_rel": 1.081133956551168e-07
+    },
+    {
+      "case": "perturbed192",
+      "atoms": 192,
+      "latency_median_ms": 6.980612,
+      "latency_min_round_ms": 6.977922,
+      "latency_max_round_ms": 6.995742,
+      "throughput_median_ms": 7.11710225,
+      "throughput_min_round_ms": 7.02522875,
+      "throughput_max_round_ms": 7.13476935,
+      "host_median_ms": 7.000552,
+      "host_min_round_ms": 6.995032,
+      "host_max_round_ms": 7.012362,
+      "owned_mib": 50.30381774902344,
+      "context_median_ms": 359.207244,
+      "init_median_ms": 7.471638,
+      "first_eval_median_ms": 7.037483,
+      "first_readback_median_ms": 9.966091,
+      "max_energy_rel": 6.314141956984654e-08,
+      "max_gradient_rel": 6.3522461163159746e-06,
+      "max_sigma_rel": 4.96134978397681e-08
+    },
+    {
+      "case": "long6",
+      "atoms": 6,
+      "latency_median_ms": 3.792626,
+      "latency_min_round_ms": 3.786096,
+      "latency_max_round_ms": 3.798646,
+      "throughput_median_ms": 3.93223365625,
+      "throughput_min_round_ms": 3.8244113125,
+      "throughput_max_round_ms": 3.9366544375,
+      "owned_mib": 1.5389862060546875,
+      "context_median_ms": 367.50842,
+      "init_median_ms": 7.4757335000000005,
+      "first_eval_median_ms": 3.823172,
+      "first_readback_median_ms": 9.8021055,
+      "max_energy_rel": 8.280652940598077e-08,
+      "max_gradient_rel": 1.913459089545168e-05,
+      "max_sigma_rel": 2.3257555882108647e-06
+    }
+  ],
+  "runs": [
+    {
+      "case": "rutile6",
+      "round": 0,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        2.389629,
+        2.437961,
+        2.375139,
+        2.390249,
+        2.369299,
+        2.366618,
+        2.42888,
+        2.376429,
+        2.373629
+      ],
+      "median_ms": 2.376429,
+      "min_ms": 2.366618,
+      "max_ms": 2.437961,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 427.562224,
+        "init_ms": 7.504969,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 2.460782,
+        "first_readback_ms": 10.083464
+      },
+      "errors": {
+        "energy": {
+          "l2": 1.57137583275365e-07,
+          "linf": 1.57137583275365e-07,
+          "abs": 8.008046947782788e-09
+        },
+        "gradient": {
+          "l2": 4.0335237707930634e-06,
+          "linf": 4.917997166579993e-06,
+          "abs": 2.3283042187479095e-10
+        },
+        "sigma": {
+          "l2": 1.4028010606618715e-07,
+          "linf": 1.9522412375837467e-07,
+          "abs": 9.58909683601572e-09
+        }
+      },
+      "values_sha256": "d00d6e93b5875ca7846d36998e052e532804beae80eca9a0933bb4ae7d60ef0c",
+      "kind": "latency"
+    },
+    {
+      "case": "rutile6",
+      "round": 0,
+      "mode": "resident",
+      "iterations": 64,
+      "samples_ms": [
+        2.4484726875,
+        2.14452946875,
+        1.4635146875,
+        1.533326234375,
+        1.562408421875
+      ],
+      "median_ms": 1.562408421875,
+      "min_ms": 1.4635146875,
+      "max_ms": 2.4484726875,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 443.942157,
+        "init_ms": 7.476098,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 2.460332,
+        "first_readback_ms": 10.083285
+      },
+      "errors": {
+        "energy": {
+          "l2": 1.57137583275365e-07,
+          "linf": 1.57137583275365e-07,
+          "abs": 8.008046947782788e-09
+        },
+        "gradient": {
+          "l2": 4.0335237707930634e-06,
+          "linf": 4.917997166579993e-06,
+          "abs": 2.3283042187479095e-10
+        },
+        "sigma": {
+          "l2": 1.4028010606618715e-07,
+          "linf": 1.9522412375837467e-07,
+          "abs": 9.58909683601572e-09
+        }
+      },
+      "values_sha256": "d00d6e93b5875ca7846d36998e052e532804beae80eca9a0933bb4ae7d60ef0c",
+      "kind": "throughput"
+    },
+    {
+      "case": "perturbed6",
+      "round": 0,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        1.378686,
+        1.367736,
+        1.375365,
+        1.370605,
+        1.374376,
+        1.368155,
+        1.371476,
+        1.371536,
+        1.368145
+      ],
+      "median_ms": 1.371476,
+      "min_ms": 1.367736,
+      "max_ms": 1.378686,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 362.586656,
+        "init_ms": 7.51934,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 1.446498,
+        "first_readback_ms": 9.874628
+      },
+      "errors": {
+        "energy": {
+          "l2": 1.6779145299172406e-07,
+          "linf": 1.6779145299172406e-07,
+          "abs": 8.549632612986358e-09
+        },
+        "gradient": {
+          "l2": 1.5688616780723377e-05,
+          "linf": 2.26751518473518e-05,
+          "abs": 1.2016406688859348e-09
+        },
+        "sigma": {
+          "l2": 1.8053202218000873e-07,
+          "linf": 2.2543971621392568e-07,
+          "abs": 1.1077423735239567e-08
+        }
+      },
+      "values_sha256": "7282cfa54b5afcabad916bd24e60a9d8432b40a23bbc278d1f7d1531ae590c59",
+      "kind": "latency"
+    },
+    {
+      "case": "perturbed6",
+      "round": 0,
+      "mode": "resident",
+      "iterations": 64,
+      "samples_ms": [
+        1.445405171875,
+        1.34155140625,
+        1.3301043125,
+        1.3361945,
+        1.333165671875
+      ],
+      "median_ms": 1.3361945,
+      "min_ms": 1.3301043125,
+      "max_ms": 1.445405171875,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 362.539035,
+        "init_ms": 7.653234,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 1.443378,
+        "first_readback_ms": 9.923709
+      },
+      "errors": {
+        "energy": {
+          "l2": 1.6779145299172406e-07,
+          "linf": 1.6779145299172406e-07,
+          "abs": 8.549632612986358e-09
+        },
+        "gradient": {
+          "l2": 1.5688616780723377e-05,
+          "linf": 2.26751518473518e-05,
+          "abs": 1.2016406688859348e-09
+        },
+        "sigma": {
+          "l2": 1.8053202218000873e-07,
+          "linf": 2.2543971621392568e-07,
+          "abs": 1.1077423735239567e-08
+        }
+      },
+      "values_sha256": "7282cfa54b5afcabad916bd24e60a9d8432b40a23bbc278d1f7d1531ae590c59",
+      "kind": "throughput"
+    },
+    {
+      "case": "sheared6",
+      "round": 0,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        1.368855,
+        1.370036,
+        1.364905,
+        1.374446,
+        1.363785,
+        1.385076,
+        1.376816,
+        1.364305,
+        1.364556
+      ],
+      "median_ms": 1.368855,
+      "min_ms": 1.363785,
+      "max_ms": 1.385076,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 359.881846,
+        "init_ms": 7.460327,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 1.435197,
+        "first_readback_ms": 9.862268
+      },
+      "errors": {
+        "energy": {
+          "l2": 4.464072393090736e-08,
+          "linf": 4.4640723930907364e-08,
+          "abs": 2.21638703223892e-09
+        },
+        "gradient": {
+          "l2": 1.8160268664615368e-05,
+          "linf": 1.9365917533297206e-05,
+          "abs": 1.505176932494061e-09
+        },
+        "sigma": {
+          "l2": 2.2409046592061008e-07,
+          "linf": 2.052576690144358e-07,
+          "abs": 9.879706795723475e-09
+        }
+      },
+      "values_sha256": "d7bffdcedc5412246549a242fe2bc446a6203a63157d71b9573ea16ba328df38",
+      "kind": "latency"
+    },
+    {
+      "case": "sheared6",
+      "round": 0,
+      "mode": "resident",
+      "iterations": 64,
+      "samples_ms": [
+        1.43790275,
+        1.335779359375,
+        1.327421546875,
+        1.393106703125,
+        1.4965634375
+      ],
+      "median_ms": 1.393106703125,
+      "min_ms": 1.327421546875,
+      "max_ms": 1.4965634375,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 368.543135,
+        "init_ms": 7.455308,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 1.441218,
+        "first_readback_ms": 9.926469
+      },
+      "errors": {
+        "energy": {
+          "l2": 4.464072393090736e-08,
+          "linf": 4.4640723930907364e-08,
+          "abs": 2.21638703223892e-09
+        },
+        "gradient": {
+          "l2": 1.8160268664615368e-05,
+          "linf": 1.9365917533297206e-05,
+          "abs": 1.505176932494061e-09
+        },
+        "sigma": {
+          "l2": 2.2409046592061008e-07,
+          "linf": 2.052576690144358e-07,
+          "abs": 9.879706795723475e-09
+        }
+      },
+      "values_sha256": "d7bffdcedc5412246549a242fe2bc446a6203a63157d71b9573ea16ba328df38",
+      "kind": "throughput"
+    },
+    {
+      "case": "rutile12",
+      "round": 0,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        1.631534,
+        1.629434,
+        1.634204,
+        1.631074,
+        1.625694,
+        1.627794,
+        1.635315,
+        1.641384,
+        1.626324
+      ],
+      "median_ms": 1.631074,
+      "min_ms": 1.625694,
+      "max_ms": 1.641384,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 367.944004,
+        "init_ms": 7.473898,
+        "atoms": 12.0,
+        "owned_bytes": 3228656.0,
+        "first_ms": 1.704466,
+        "first_readback_ms": 9.856917
+      },
+      "errors": {
+        "energy": {
+          "l2": 1.57137583275365e-07,
+          "linf": 1.57137583275365e-07,
+          "abs": 1.6016093895565575e-08
+        },
+        "gradient": {
+          "l2": 3.2645716225347736e-06,
+          "linf": 6.109848619645508e-06,
+          "abs": 3.128304256792629e-10
+        },
+        "sigma": {
+          "l2": 1.0766145259301381e-07,
+          "linf": 1.1938106804529684e-07,
+          "abs": 1.1727614393497454e-08
+        }
+      },
+      "values_sha256": "efbee49124789c3bc0638eb2718cc2303218bb35989f1304c5515efff1b1352b",
+      "kind": "latency"
+    },
+    {
+      "case": "rutile12",
+      "round": 0,
+      "mode": "resident",
+      "iterations": 64,
+      "samples_ms": [
+        1.709468,
+        1.59929715625,
+        1.668279453125,
+        1.726442,
+        1.5937268125
+      ],
+      "median_ms": 1.668279453125,
+      "min_ms": 1.5937268125,
+      "max_ms": 1.726442,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 365.671519,
+        "init_ms": 7.492968,
+        "atoms": 12.0,
+        "owned_bytes": 3228656.0,
+        "first_ms": 1.697346,
+        "first_readback_ms": 9.806456
+      },
+      "errors": {
+        "energy": {
+          "l2": 1.57137583275365e-07,
+          "linf": 1.57137583275365e-07,
+          "abs": 1.6016093895565575e-08
+        },
+        "gradient": {
+          "l2": 3.2645716225347736e-06,
+          "linf": 6.109848619645508e-06,
+          "abs": 3.128304256792629e-10
+        },
+        "sigma": {
+          "l2": 1.0766145259301381e-07,
+          "linf": 1.1938106804529684e-07,
+          "abs": 1.1727614393497454e-08
+        }
+      },
+      "values_sha256": "efbee49124789c3bc0638eb2718cc2303218bb35989f1304c5515efff1b1352b",
+      "kind": "throughput"
+    },
+    {
+      "case": "perturbed48",
+      "round": 0,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        2.641808,
+        2.649158,
+        2.641028,
+        2.683059,
+        2.6976,
+        2.682709,
+        2.638458,
+        2.655048,
+        2.649558
+      ],
+      "median_ms": 2.649558,
+      "min_ms": 2.638458,
+      "max_ms": 2.6976,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 365.180392,
+        "init_ms": 7.417956,
+        "atoms": 48.0,
+        "owned_bytes": 12966512.0,
+        "first_ms": 2.71397,
+        "first_readback_ms": 9.875877
+      },
+      "errors": {
+        "energy": {
+          "l2": 7.002825908280459e-08,
+          "linf": 7.002825908280459e-08,
+          "abs": 2.8549680231026997e-08
+        },
+        "gradient": {
+          "l2": 7.235214851558405e-06,
+          "linf": 2.247708789424365e-05,
+          "abs": 1.2363683920185842e-09
+        },
+        "sigma": {
+          "l2": 1.081133956551168e-07,
+          "linf": 1.4403790999453216e-07,
+          "abs": 5.660178464816923e-08
+        }
+      },
+      "values_sha256": "9a6aad3fe1ebb220811a01164c3f60f2b1b11e836baae472c4f140b57a2686f3",
+      "kind": "latency"
+    },
+    {
+      "case": "perturbed48",
+      "round": 0,
+      "mode": "resident",
+      "iterations": 32,
+      "samples_ms": [
+        2.723721375,
+        2.61142728125,
+        2.61125009375,
+        2.7906798125,
+        2.80526
+      ],
+      "median_ms": 2.723721375,
+      "min_ms": 2.61125009375,
+      "max_ms": 2.80526,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 371.495082,
+        "init_ms": 7.52384,
+        "atoms": 48.0,
+        "owned_bytes": 12966512.0,
+        "first_ms": 2.719521,
+        "first_readback_ms": 9.808515
+      },
+      "errors": {
+        "energy": {
+          "l2": 7.002825908280459e-08,
+          "linf": 7.002825908280459e-08,
+          "abs": 2.8549680231026997e-08
+        },
+        "gradient": {
+          "l2": 7.235214851558405e-06,
+          "linf": 2.247708789424365e-05,
+          "abs": 1.2363683920185842e-09
+        },
+        "sigma": {
+          "l2": 1.081133956551168e-07,
+          "linf": 1.4403790999453216e-07,
+          "abs": 5.660178464816923e-08
+        }
+      },
+      "values_sha256": "9a6aad3fe1ebb220811a01164c3f60f2b1b11e836baae472c4f140b57a2686f3",
+      "kind": "throughput"
+    },
+    {
+      "case": "perturbed48",
+      "round": 0,
+      "mode": "host",
+      "iterations": 1,
+      "samples_ms": [
+        2.652908,
+        2.728761,
+        2.698429,
+        2.649739,
+        2.654228,
+        2.691359,
+        2.671969,
+        2.68904,
+        2.651428
+      ],
+      "median_ms": 2.671969,
+      "min_ms": 2.649739,
+      "max_ms": 2.728761,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 362.69245,
+        "init_ms": 7.455558,
+        "atoms": 48.0,
+        "owned_bytes": 12966512.0,
+        "first_ms": 2.732321,
+        "first_readback_ms": 9.772834
+      },
+      "errors": {
+        "energy": {
+          "l2": 7.002825908280459e-08,
+          "linf": 7.002825908280459e-08,
+          "abs": 2.8549680231026997e-08
+        },
+        "gradient": {
+          "l2": 7.235214851558405e-06,
+          "linf": 2.247708789424365e-05,
+          "abs": 1.2363683920185842e-09
+        },
+        "sigma": {
+          "l2": 1.081133956551168e-07,
+          "linf": 1.4403790999453216e-07,
+          "abs": 5.660178464816923e-08
+        }
+      },
+      "values_sha256": "9a6aad3fe1ebb220811a01164c3f60f2b1b11e836baae472c4f140b57a2686f3",
+      "kind": "host"
+    },
+    {
+      "case": "perturbed192",
+      "round": 0,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        6.946541,
+        6.980612,
+        6.936971,
+        6.989231,
+        6.972961,
+        6.967711,
+        7.010784,
+        6.999522,
+        6.988862
+      ],
+      "median_ms": 6.980612,
+      "min_ms": 6.936971,
+      "max_ms": 7.010784,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 364.5171,
+        "init_ms": 7.447287,
+        "atoms": 192.0,
+        "owned_bytes": 52747376.0,
+        "first_ms": 7.051414,
+        "first_readback_ms": 10.129336
+      },
+      "errors": {
+        "energy": {
+          "l2": 6.314141956984654e-08,
+          "linf": 6.314141956984654e-08,
+          "abs": 1.0296952868138476e-07
+        },
+        "gradient": {
+          "l2": 6.3522461163159746e-06,
+          "linf": 2.063826708234745e-05,
+          "abs": 1.1029786266388717e-09
+        },
+        "sigma": {
+          "l2": 4.96134978397681e-08,
+          "linf": 6.822654808753742e-08,
+          "abs": 1.0723890553343551e-07
+        }
+      },
+      "values_sha256": "ab94f5178d3c4f0a38cc9bb790efcd15c993791796bcf6ad2c9ef0800b9e3133",
+      "kind": "latency"
+    },
+    {
+      "case": "perturbed192",
+      "round": 0,
+      "mode": "resident",
+      "iterations": 20,
+      "samples_ms": [
+        7.02319765,
+        7.04257425,
+        7.1980099,
+        7.11710225,
+        7.15894115
+      ],
+      "median_ms": 7.11710225,
+      "min_ms": 7.02319765,
+      "max_ms": 7.1980099,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 369.210386,
+        "init_ms": 7.54011,
+        "atoms": 192.0,
+        "owned_bytes": 52747376.0,
+        "first_ms": 7.043054,
+        "first_readback_ms": 9.966091
+      },
+      "errors": {
+        "energy": {
+          "l2": 6.314141956984654e-08,
+          "linf": 6.314141956984654e-08,
+          "abs": 1.0296952868138476e-07
+        },
+        "gradient": {
+          "l2": 6.3522461163159746e-06,
+          "linf": 2.063826708234745e-05,
+          "abs": 1.1029786266388717e-09
+        },
+        "sigma": {
+          "l2": 4.96134978397681e-08,
+          "linf": 6.822654808753742e-08,
+          "abs": 1.0723890553343551e-07
+        }
+      },
+      "values_sha256": "ab94f5178d3c4f0a38cc9bb790efcd15c993791796bcf6ad2c9ef0800b9e3133",
+      "kind": "throughput"
+    },
+    {
+      "case": "perturbed192",
+      "round": 0,
+      "mode": "host",
+      "iterations": 1,
+      "samples_ms": [
+        6.944921,
+        7.024253,
+        7.015413,
+        6.948211,
+        7.003043,
+        7.012362,
+        7.012603,
+        7.007003,
+        7.020103
+      ],
+      "median_ms": 7.012362,
+      "min_ms": 6.944921,
+      "max_ms": 7.024253,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 365.231124,
+        "init_ms": 7.52101,
+        "atoms": 192.0,
+        "owned_bytes": 52747376.0,
+        "first_ms": 7.033433,
+        "first_readback_ms": 9.828106
+      },
+      "errors": {
+        "energy": {
+          "l2": 6.314141956984654e-08,
+          "linf": 6.314141956984654e-08,
+          "abs": 1.0296952868138476e-07
+        },
+        "gradient": {
+          "l2": 6.3522461163159746e-06,
+          "linf": 2.063826708234745e-05,
+          "abs": 1.1029786266388717e-09
+        },
+        "sigma": {
+          "l2": 4.96134978397681e-08,
+          "linf": 6.822654808753742e-08,
+          "abs": 1.0723890553343551e-07
+        }
+      },
+      "values_sha256": "ab94f5178d3c4f0a38cc9bb790efcd15c993791796bcf6ad2c9ef0800b9e3133",
+      "kind": "host"
+    },
+    {
+      "case": "long6",
+      "round": 0,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        3.800956,
+        3.808036,
+        3.752955,
+        3.797566,
+        3.778406,
+        3.764045,
+        3.752214,
+        3.793845,
+        3.792626
+      ],
+      "median_ms": 3.792626,
+      "min_ms": 3.752214,
+      "max_ms": 3.808036,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 375.881698,
+        "init_ms": 7.412276,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 3.824247,
+        "first_readback_ms": 9.833356
+      },
+      "errors": {
+        "energy": {
+          "l2": 8.280652940598077e-08,
+          "linf": 8.280652940598077e-08,
+          "abs": 4.211708773405043e-09
+        },
+        "gradient": {
+          "l2": 1.913459089545168e-05,
+          "linf": 2.938362746120114e-05,
+          "abs": 1.533862652818584e-09
+        },
+        "sigma": {
+          "l2": 2.3257555882108647e-06,
+          "linf": 2.4064929543471927e-06,
+          "abs": 1.1741399974507516e-07
+        }
+      },
+      "values_sha256": "d1a2fe322198e27f7a74d54d5025ac9fe350042ab1aa2c37d64c7899816a2f19",
+      "kind": "latency"
+    },
+    {
+      "case": "long6",
+      "round": 0,
+      "mode": "resident",
+      "iterations": 32,
+      "samples_ms": [
+        3.8244113125,
+        3.73980728125,
+        3.97127871875,
+        3.86694934375,
+        3.713667625
+      ],
+      "median_ms": 3.8244113125,
+      "min_ms": 3.713667625,
+      "max_ms": 3.97127871875,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 359.996611,
+        "init_ms": 7.498479,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 3.833468,
+        "first_readback_ms": 9.782614
+      },
+      "errors": {
+        "energy": {
+          "l2": 8.280652940598077e-08,
+          "linf": 8.280652940598077e-08,
+          "abs": 4.211708773405043e-09
+        },
+        "gradient": {
+          "l2": 1.913459089545168e-05,
+          "linf": 2.938362746120114e-05,
+          "abs": 1.533862652818584e-09
+        },
+        "sigma": {
+          "l2": 2.3257555882108647e-06,
+          "linf": 2.4064929543471927e-06,
+          "abs": 1.1741399974507516e-07
+        }
+      },
+      "values_sha256": "d1a2fe322198e27f7a74d54d5025ac9fe350042ab1aa2c37d64c7899816a2f19",
+      "kind": "throughput"
+    },
+    {
+      "case": "long6",
+      "round": 1,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        3.786096,
+        3.750385,
+        3.748574,
+        3.805506,
+        3.766776,
+        3.762125,
+        3.818027,
+        3.792596,
+        3.799166
+      ],
+      "median_ms": 3.786096,
+      "min_ms": 3.748574,
+      "max_ms": 3.818027,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 359.233325,
+        "init_ms": 7.546281,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 3.822097,
+        "first_readback_ms": 9.686731
+      },
+      "errors": {
+        "energy": {
+          "l2": 8.280652940598077e-08,
+          "linf": 8.280652940598077e-08,
+          "abs": 4.211708773405043e-09
+        },
+        "gradient": {
+          "l2": 1.913459089545168e-05,
+          "linf": 2.938362746120114e-05,
+          "abs": 1.533862652818584e-09
+        },
+        "sigma": {
+          "l2": 2.3257555882108647e-06,
+          "linf": 2.4064929543471927e-06,
+          "abs": 1.1741399974507516e-07
+        }
+      },
+      "values_sha256": "d1a2fe322198e27f7a74d54d5025ac9fe350042ab1aa2c37d64c7899816a2f19",
+      "kind": "latency"
+    },
+    {
+      "case": "long6",
+      "round": 1,
+      "mode": "resident",
+      "iterations": 32,
+      "samples_ms": [
+        3.8387511875,
+        3.7585498125,
+        3.9366544375,
+        4.00236878125,
+        3.99781303125
+      ],
+      "median_ms": 3.9366544375,
+      "min_ms": 3.7585498125,
+      "max_ms": 4.00236878125,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 364.931815,
+        "init_ms": 7.482719,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 3.820697,
+        "first_readback_ms": 9.777914
+      },
+      "errors": {
+        "energy": {
+          "l2": 8.280652940598077e-08,
+          "linf": 8.280652940598077e-08,
+          "abs": 4.211708773405043e-09
+        },
+        "gradient": {
+          "l2": 1.913459089545168e-05,
+          "linf": 2.938362746120114e-05,
+          "abs": 1.533862652818584e-09
+        },
+        "sigma": {
+          "l2": 2.3257555882108647e-06,
+          "linf": 2.4064929543471927e-06,
+          "abs": 1.1741399974507516e-07
+        }
+      },
+      "values_sha256": "d1a2fe322198e27f7a74d54d5025ac9fe350042ab1aa2c37d64c7899816a2f19",
+      "kind": "throughput"
+    },
+    {
+      "case": "perturbed192",
+      "round": 1,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        6.989422,
+        6.995742,
+        6.977822,
+        6.927971,
+        7.005382,
+        6.994992,
+        6.999882,
+        7.007233,
+        7.001882
+      ],
+      "median_ms": 6.995742,
+      "min_ms": 6.927971,
+      "max_ms": 7.007233,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 361.050016,
+        "init_ms": 7.471638,
+        "atoms": 192.0,
+        "owned_bytes": 52747376.0,
+        "first_ms": 7.034003,
+        "first_readback_ms": 10.27404
+      },
+      "errors": {
+        "energy": {
+          "l2": 6.314141956984654e-08,
+          "linf": 6.314141956984654e-08,
+          "abs": 1.0296952868138476e-07
+        },
+        "gradient": {
+          "l2": 6.3522461163159746e-06,
+          "linf": 2.063826708234745e-05,
+          "abs": 1.1029786266388717e-09
+        },
+        "sigma": {
+          "l2": 4.96134978397681e-08,
+          "linf": 6.822654808753742e-08,
+          "abs": 1.0723890553343551e-07
+        }
+      },
+      "values_sha256": "ab94f5178d3c4f0a38cc9bb790efcd15c993791796bcf6ad2c9ef0800b9e3133",
+      "kind": "latency"
+    },
+    {
+      "case": "perturbed192",
+      "round": 1,
+      "mode": "resident",
+      "iterations": 20,
+      "samples_ms": [
+        7.03928115,
+        6.95466535,
+        7.14641825,
+        7.13476935,
+        7.18201445
+      ],
+      "median_ms": 7.13476935,
+      "min_ms": 6.95466535,
+      "max_ms": 7.18201445,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 354.041523,
+        "init_ms": 7.485178,
+        "atoms": 192.0,
+        "owned_bytes": 52747376.0,
+        "first_ms": 7.034914,
+        "first_readback_ms": 9.740663
+      },
+      "errors": {
+        "energy": {
+          "l2": 6.314141956984654e-08,
+          "linf": 6.314141956984654e-08,
+          "abs": 1.0296952868138476e-07
+        },
+        "gradient": {
+          "l2": 6.3522461163159746e-06,
+          "linf": 2.063826708234745e-05,
+          "abs": 1.1029786266388717e-09
+        },
+        "sigma": {
+          "l2": 4.96134978397681e-08,
+          "linf": 6.822654808753742e-08,
+          "abs": 1.0723890553343551e-07
+        }
+      },
+      "values_sha256": "ab94f5178d3c4f0a38cc9bb790efcd15c993791796bcf6ad2c9ef0800b9e3133",
+      "kind": "throughput"
+    },
+    {
+      "case": "perturbed192",
+      "round": 1,
+      "mode": "host",
+      "iterations": 1,
+      "samples_ms": [
+        6.94165,
+        6.990882,
+        6.933701,
+        6.95158,
+        7.006393,
+        7.000552,
+        7.014433,
+        7.020893,
+        7.029784
+      ],
+      "median_ms": 7.000552,
+      "min_ms": 6.933701,
+      "max_ms": 7.029784,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 355.612455,
+        "init_ms": 7.486259,
+        "atoms": 192.0,
+        "owned_bytes": 52747376.0,
+        "first_ms": 7.042584,
+        "first_readback_ms": 9.756954
+      },
+      "errors": {
+        "energy": {
+          "l2": 6.314141956984654e-08,
+          "linf": 6.314141956984654e-08,
+          "abs": 1.0296952868138476e-07
+        },
+        "gradient": {
+          "l2": 6.3522461163159746e-06,
+          "linf": 2.063826708234745e-05,
+          "abs": 1.1029786266388717e-09
+        },
+        "sigma": {
+          "l2": 4.96134978397681e-08,
+          "linf": 6.822654808753742e-08,
+          "abs": 1.0723890553343551e-07
+        }
+      },
+      "values_sha256": "ab94f5178d3c4f0a38cc9bb790efcd15c993791796bcf6ad2c9ef0800b9e3133",
+      "kind": "host"
+    },
+    {
+      "case": "perturbed48",
+      "round": 1,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        2.653048,
+        2.633337,
+        2.649869,
+        2.652848,
+        2.70621,
+        2.641228,
+        2.692279,
+        2.646108,
+        2.644378
+      ],
+      "median_ms": 2.649869,
+      "min_ms": 2.633337,
+      "max_ms": 2.70621,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 360.27273,
+        "init_ms": 7.503479,
+        "atoms": 48.0,
+        "owned_bytes": 12966512.0,
+        "first_ms": 2.72229,
+        "first_readback_ms": 9.789125
+      },
+      "errors": {
+        "energy": {
+          "l2": 7.002825908280459e-08,
+          "linf": 7.002825908280459e-08,
+          "abs": 2.8549680231026997e-08
+        },
+        "gradient": {
+          "l2": 7.235214851558405e-06,
+          "linf": 2.247708789424365e-05,
+          "abs": 1.2363683920185842e-09
+        },
+        "sigma": {
+          "l2": 1.081133956551168e-07,
+          "linf": 1.4403790999453216e-07,
+          "abs": 5.660178464816923e-08
+        }
+      },
+      "values_sha256": "9a6aad3fe1ebb220811a01164c3f60f2b1b11e836baae472c4f140b57a2686f3",
+      "kind": "latency"
+    },
+    {
+      "case": "perturbed48",
+      "round": 1,
+      "mode": "resident",
+      "iterations": 32,
+      "samples_ms": [
+        2.7179174375,
+        2.6076246875,
+        2.64567065625,
+        2.857481125,
+        2.82563378125
+      ],
+      "median_ms": 2.7179174375,
+      "min_ms": 2.6076246875,
+      "max_ms": 2.857481125,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 361.703147,
+        "init_ms": 7.474158,
+        "atoms": 48.0,
+        "owned_bytes": 12966512.0,
+        "first_ms": 2.72454,
+        "first_readback_ms": 9.769255
+      },
+      "errors": {
+        "energy": {
+          "l2": 7.002825908280459e-08,
+          "linf": 7.002825908280459e-08,
+          "abs": 2.8549680231026997e-08
+        },
+        "gradient": {
+          "l2": 7.235214851558405e-06,
+          "linf": 2.247708789424365e-05,
+          "abs": 1.2363683920185842e-09
+        },
+        "sigma": {
+          "l2": 1.081133956551168e-07,
+          "linf": 1.4403790999453216e-07,
+          "abs": 5.660178464816923e-08
+        }
+      },
+      "values_sha256": "9a6aad3fe1ebb220811a01164c3f60f2b1b11e836baae472c4f140b57a2686f3",
+      "kind": "throughput"
+    },
+    {
+      "case": "perturbed48",
+      "round": 1,
+      "mode": "host",
+      "iterations": 1,
+      "samples_ms": [
+        2.664718,
+        2.783143,
+        2.651608,
+        2.667468,
+        2.698849,
+        2.663689,
+        2.69082,
+        2.656258,
+        2.661288
+      ],
+      "median_ms": 2.664718,
+      "min_ms": 2.651608,
+      "max_ms": 2.783143,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 358.690757,
+        "init_ms": 7.501229,
+        "atoms": 48.0,
+        "owned_bytes": 12966512.0,
+        "first_ms": 2.717761,
+        "first_readback_ms": 9.740213
+      },
+      "errors": {
+        "energy": {
+          "l2": 7.002825908280459e-08,
+          "linf": 7.002825908280459e-08,
+          "abs": 2.8549680231026997e-08
+        },
+        "gradient": {
+          "l2": 7.235214851558405e-06,
+          "linf": 2.247708789424365e-05,
+          "abs": 1.2363683920185842e-09
+        },
+        "sigma": {
+          "l2": 1.081133956551168e-07,
+          "linf": 1.4403790999453216e-07,
+          "abs": 5.660178464816923e-08
+        }
+      },
+      "values_sha256": "9a6aad3fe1ebb220811a01164c3f60f2b1b11e836baae472c4f140b57a2686f3",
+      "kind": "host"
+    },
+    {
+      "case": "rutile12",
+      "round": 1,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        1.634084,
+        1.625024,
+        1.629985,
+        1.630234,
+        1.627444,
+        1.626684,
+        1.633854,
+        1.652595,
+        1.626034
+      ],
+      "median_ms": 1.629985,
+      "min_ms": 1.625024,
+      "max_ms": 1.652595,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 362.794493,
+        "init_ms": 7.467628,
+        "atoms": 12.0,
+        "owned_bytes": 3228656.0,
+        "first_ms": 1.705897,
+        "first_readback_ms": 9.733043
+      },
+      "errors": {
+        "energy": {
+          "l2": 1.57137583275365e-07,
+          "linf": 1.57137583275365e-07,
+          "abs": 1.6016093895565575e-08
+        },
+        "gradient": {
+          "l2": 3.2645716225347736e-06,
+          "linf": 6.109848619645508e-06,
+          "abs": 3.128304256792629e-10
+        },
+        "sigma": {
+          "l2": 1.0766145259301381e-07,
+          "linf": 1.1938106804529684e-07,
+          "abs": 1.1727614393497454e-08
+        }
+      },
+      "values_sha256": "efbee49124789c3bc0638eb2718cc2303218bb35989f1304c5515efff1b1352b",
+      "kind": "latency"
+    },
+    {
+      "case": "rutile12",
+      "round": 1,
+      "mode": "resident",
+      "iterations": 64,
+      "samples_ms": [
+        1.698043875,
+        1.59806165625,
+        1.67268521875,
+        1.79337015625,
+        1.839830765625
+      ],
+      "median_ms": 1.698043875,
+      "min_ms": 1.59806165625,
+      "max_ms": 1.839830765625,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 367.083476,
+        "init_ms": 7.445827,
+        "atoms": 12.0,
+        "owned_bytes": 3228656.0,
+        "first_ms": 1.707876,
+        "first_readback_ms": 9.782165
+      },
+      "errors": {
+        "energy": {
+          "l2": 1.57137583275365e-07,
+          "linf": 1.57137583275365e-07,
+          "abs": 1.6016093895565575e-08
+        },
+        "gradient": {
+          "l2": 3.2645716225347736e-06,
+          "linf": 6.109848619645508e-06,
+          "abs": 3.128304256792629e-10
+        },
+        "sigma": {
+          "l2": 1.0766145259301381e-07,
+          "linf": 1.1938106804529684e-07,
+          "abs": 1.1727614393497454e-08
+        }
+      },
+      "values_sha256": "efbee49124789c3bc0638eb2718cc2303218bb35989f1304c5515efff1b1352b",
+      "kind": "throughput"
+    },
+    {
+      "case": "sheared6",
+      "round": 1,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        1.370496,
+        1.364375,
+        1.368685,
+        1.365055,
+        1.371976,
+        1.377175,
+        1.365536,
+        1.367566,
+        1.359615
+      ],
+      "median_ms": 1.367566,
+      "min_ms": 1.359615,
+      "max_ms": 1.377175,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 357.739336,
+        "init_ms": 7.504729,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 1.428677,
+        "first_readback_ms": 9.881328
+      },
+      "errors": {
+        "energy": {
+          "l2": 4.464072393090736e-08,
+          "linf": 4.4640723930907364e-08,
+          "abs": 2.21638703223892e-09
+        },
+        "gradient": {
+          "l2": 1.8160268664615368e-05,
+          "linf": 1.9365917533297206e-05,
+          "abs": 1.505176932494061e-09
+        },
+        "sigma": {
+          "l2": 2.2409046592061008e-07,
+          "linf": 2.052576690144358e-07,
+          "abs": 9.879706795723475e-09
+        }
+      },
+      "values_sha256": "d7bffdcedc5412246549a242fe2bc446a6203a63157d71b9573ea16ba328df38",
+      "kind": "latency"
+    },
+    {
+      "case": "sheared6",
+      "round": 1,
+      "mode": "resident",
+      "iterations": 64,
+      "samples_ms": [
+        1.4369444375,
+        1.3334225625,
+        1.325745265625,
+        1.3801595625,
+        1.3366446875
+      ],
+      "median_ms": 1.3366446875,
+      "min_ms": 1.325745265625,
+      "max_ms": 1.4369444375,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 345.965194,
+        "init_ms": 7.496119,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 1.438118,
+        "first_readback_ms": 9.887698
+      },
+      "errors": {
+        "energy": {
+          "l2": 4.464072393090736e-08,
+          "linf": 4.4640723930907364e-08,
+          "abs": 2.21638703223892e-09
+        },
+        "gradient": {
+          "l2": 1.8160268664615368e-05,
+          "linf": 1.9365917533297206e-05,
+          "abs": 1.505176932494061e-09
+        },
+        "sigma": {
+          "l2": 2.2409046592061008e-07,
+          "linf": 2.052576690144358e-07,
+          "abs": 9.879706795723475e-09
+        }
+      },
+      "values_sha256": "d7bffdcedc5412246549a242fe2bc446a6203a63157d71b9573ea16ba328df38",
+      "kind": "throughput"
+    },
+    {
+      "case": "perturbed6",
+      "round": 1,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        1.368265,
+        1.377476,
+        1.366776,
+        1.376575,
+        1.368695,
+        1.376546,
+        1.381646,
+        1.367755,
+        1.366956
+      ],
+      "median_ms": 1.368695,
+      "min_ms": 1.366776,
+      "max_ms": 1.381646,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 363.720934,
+        "init_ms": 7.485249,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 1.439818,
+        "first_readback_ms": 9.811926
+      },
+      "errors": {
+        "energy": {
+          "l2": 1.6779145299172406e-07,
+          "linf": 1.6779145299172406e-07,
+          "abs": 8.549632612986358e-09
+        },
+        "gradient": {
+          "l2": 1.5688616780723377e-05,
+          "linf": 2.26751518473518e-05,
+          "abs": 1.2016406688859348e-09
+        },
+        "sigma": {
+          "l2": 1.8053202218000873e-07,
+          "linf": 2.2543971621392568e-07,
+          "abs": 1.1077423735239567e-08
+        }
+      },
+      "values_sha256": "7282cfa54b5afcabad916bd24e60a9d8432b40a23bbc278d1f7d1531ae590c59",
+      "kind": "latency"
+    },
+    {
+      "case": "perturbed6",
+      "round": 1,
+      "mode": "resident",
+      "iterations": 64,
+      "samples_ms": [
+        1.437790703125,
+        1.337905359375,
+        1.33027040625,
+        1.404724921875,
+        1.515773265625
+      ],
+      "median_ms": 1.404724921875,
+      "min_ms": 1.33027040625,
+      "max_ms": 1.515773265625,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 359.165213,
+        "init_ms": 7.439417,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 1.441108,
+        "first_readback_ms": 9.807895
+      },
+      "errors": {
+        "energy": {
+          "l2": 1.6779145299172406e-07,
+          "linf": 1.6779145299172406e-07,
+          "abs": 8.549632612986358e-09
+        },
+        "gradient": {
+          "l2": 1.5688616780723377e-05,
+          "linf": 2.26751518473518e-05,
+          "abs": 1.2016406688859348e-09
+        },
+        "sigma": {
+          "l2": 1.8053202218000873e-07,
+          "linf": 2.2543971621392568e-07,
+          "abs": 1.1077423735239567e-08
+        }
+      },
+      "values_sha256": "7282cfa54b5afcabad916bd24e60a9d8432b40a23bbc278d1f7d1531ae590c59",
+      "kind": "throughput"
+    },
+    {
+      "case": "rutile6",
+      "round": 1,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        1.356166,
+        1.360665,
+        1.356625,
+        1.359655,
+        1.366446,
+        1.356035,
+        1.354785,
+        1.354115,
+        1.356305
+      ],
+      "median_ms": 1.356305,
+      "min_ms": 1.354115,
+      "max_ms": 1.366446,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 365.71448,
+        "init_ms": 7.431836,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 1.426007,
+        "first_readback_ms": 9.785085
+      },
+      "errors": {
+        "energy": {
+          "l2": 1.57137583275365e-07,
+          "linf": 1.57137583275365e-07,
+          "abs": 8.008046947782788e-09
+        },
+        "gradient": {
+          "l2": 4.0335237707930634e-06,
+          "linf": 4.917997166579993e-06,
+          "abs": 2.3283042187479095e-10
+        },
+        "sigma": {
+          "l2": 1.4028010606618715e-07,
+          "linf": 1.9522412375837467e-07,
+          "abs": 9.58909683601572e-09
+        }
+      },
+      "values_sha256": "d00d6e93b5875ca7846d36998e052e532804beae80eca9a0933bb4ae7d60ef0c",
+      "kind": "latency"
+    },
+    {
+      "case": "rutile6",
+      "round": 1,
+      "mode": "resident",
+      "iterations": 64,
+      "samples_ms": [
+        1.426797984375,
+        1.326623578125,
+        1.31834046875,
+        1.41634140625,
+        1.435411859375
+      ],
+      "median_ms": 1.41634140625,
+      "min_ms": 1.31834046875,
+      "max_ms": 1.435411859375,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 368.384379,
+        "init_ms": 7.439757,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 1.430947,
+        "first_readback_ms": 9.818746
+      },
+      "errors": {
+        "energy": {
+          "l2": 1.57137583275365e-07,
+          "linf": 1.57137583275365e-07,
+          "abs": 8.008046947782788e-09
+        },
+        "gradient": {
+          "l2": 4.0335237707930634e-06,
+          "linf": 4.917997166579993e-06,
+          "abs": 2.3283042187479095e-10
+        },
+        "sigma": {
+          "l2": 1.4028010606618715e-07,
+          "linf": 1.9522412375837467e-07,
+          "abs": 9.58909683601572e-09
+        }
+      },
+      "values_sha256": "d00d6e93b5875ca7846d36998e052e532804beae80eca9a0933bb4ae7d60ef0c",
+      "kind": "throughput"
+    },
+    {
+      "case": "rutile6",
+      "round": 2,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        1.362205,
+        1.359015,
+        1.352926,
+        1.369825,
+        1.350835,
+        1.357295,
+        1.357215,
+        1.351255,
+        1.362455
+      ],
+      "median_ms": 1.357295,
+      "min_ms": 1.350835,
+      "max_ms": 1.369825,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 346.495733,
+        "init_ms": 7.652004,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 1.421887,
+        "first_readback_ms": 9.835006
+      },
+      "errors": {
+        "energy": {
+          "l2": 1.57137583275365e-07,
+          "linf": 1.57137583275365e-07,
+          "abs": 8.008046947782788e-09
+        },
+        "gradient": {
+          "l2": 4.0335237707930634e-06,
+          "linf": 4.917997166579993e-06,
+          "abs": 2.3283042187479095e-10
+        },
+        "sigma": {
+          "l2": 1.4028010606618715e-07,
+          "linf": 1.9522412375837467e-07,
+          "abs": 9.58909683601572e-09
+        }
+      },
+      "values_sha256": "d00d6e93b5875ca7846d36998e052e532804beae80eca9a0933bb4ae7d60ef0c",
+      "kind": "latency"
+    },
+    {
+      "case": "rutile6",
+      "round": 2,
+      "mode": "resident",
+      "iterations": 64,
+      "samples_ms": [
+        1.435173265625,
+        1.328927859375,
+        1.319063015625,
+        1.38650225,
+        1.459710640625
+      ],
+      "median_ms": 1.38650225,
+      "min_ms": 1.319063015625,
+      "max_ms": 1.459710640625,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 370.280872,
+        "init_ms": 7.477368,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 1.432377,
+        "first_readback_ms": 9.837546
+      },
+      "errors": {
+        "energy": {
+          "l2": 1.57137583275365e-07,
+          "linf": 1.57137583275365e-07,
+          "abs": 8.008046947782788e-09
+        },
+        "gradient": {
+          "l2": 4.0335237707930634e-06,
+          "linf": 4.917997166579993e-06,
+          "abs": 2.3283042187479095e-10
+        },
+        "sigma": {
+          "l2": 1.4028010606618715e-07,
+          "linf": 1.9522412375837467e-07,
+          "abs": 9.58909683601572e-09
+        }
+      },
+      "values_sha256": "d00d6e93b5875ca7846d36998e052e532804beae80eca9a0933bb4ae7d60ef0c",
+      "kind": "throughput"
+    },
+    {
+      "case": "perturbed6",
+      "round": 2,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        1.371356,
+        1.374845,
+        1.367606,
+        1.362665,
+        1.373336,
+        1.365625,
+        1.365445,
+        1.364785,
+        1.369486
+      ],
+      "median_ms": 1.367606,
+      "min_ms": 1.362665,
+      "max_ms": 1.374845,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 350.664161,
+        "init_ms": 7.421557,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 1.439008,
+        "first_readback_ms": 9.891618
+      },
+      "errors": {
+        "energy": {
+          "l2": 1.6779145299172406e-07,
+          "linf": 1.6779145299172406e-07,
+          "abs": 8.549632612986358e-09
+        },
+        "gradient": {
+          "l2": 1.5688616780723377e-05,
+          "linf": 2.26751518473518e-05,
+          "abs": 1.2016406688859348e-09
+        },
+        "sigma": {
+          "l2": 1.8053202218000873e-07,
+          "linf": 2.2543971621392568e-07,
+          "abs": 1.1077423735239567e-08
+        }
+      },
+      "values_sha256": "7282cfa54b5afcabad916bd24e60a9d8432b40a23bbc278d1f7d1531ae590c59",
+      "kind": "latency"
+    },
+    {
+      "case": "perturbed6",
+      "round": 2,
+      "mode": "resident",
+      "iterations": 64,
+      "samples_ms": [
+        1.4451396875,
+        1.341376734375,
+        1.330388078125,
+        1.40775671875,
+        1.50124421875
+      ],
+      "median_ms": 1.40775671875,
+      "min_ms": 1.330388078125,
+      "max_ms": 1.50124421875,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 342.483519,
+        "init_ms": 7.416096,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 1.441268,
+        "first_readback_ms": 9.837947
+      },
+      "errors": {
+        "energy": {
+          "l2": 1.6779145299172406e-07,
+          "linf": 1.6779145299172406e-07,
+          "abs": 8.549632612986358e-09
+        },
+        "gradient": {
+          "l2": 1.5688616780723377e-05,
+          "linf": 2.26751518473518e-05,
+          "abs": 1.2016406688859348e-09
+        },
+        "sigma": {
+          "l2": 1.8053202218000873e-07,
+          "linf": 2.2543971621392568e-07,
+          "abs": 1.1077423735239567e-08
+        }
+      },
+      "values_sha256": "7282cfa54b5afcabad916bd24e60a9d8432b40a23bbc278d1f7d1531ae590c59",
+      "kind": "throughput"
+    },
+    {
+      "case": "sheared6",
+      "round": 2,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        1.369305,
+        1.369076,
+        1.363645,
+        1.369876,
+        1.375495,
+        1.366386,
+        1.377116,
+        1.423187,
+        1.361675
+      ],
+      "median_ms": 1.369305,
+      "min_ms": 1.361675,
+      "max_ms": 1.423187,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 353.35064,
+        "init_ms": 7.503819,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 1.443947,
+        "first_readback_ms": 9.810745
+      },
+      "errors": {
+        "energy": {
+          "l2": 4.464072393090736e-08,
+          "linf": 4.4640723930907364e-08,
+          "abs": 2.21638703223892e-09
+        },
+        "gradient": {
+          "l2": 1.8160268664615368e-05,
+          "linf": 1.9365917533297206e-05,
+          "abs": 1.505176932494061e-09
+        },
+        "sigma": {
+          "l2": 2.2409046592061008e-07,
+          "linf": 2.052576690144358e-07,
+          "abs": 9.879706795723475e-09
+        }
+      },
+      "values_sha256": "d7bffdcedc5412246549a242fe2bc446a6203a63157d71b9573ea16ba328df38",
+      "kind": "latency"
+    },
+    {
+      "case": "sheared6",
+      "round": 2,
+      "mode": "resident",
+      "iterations": 64,
+      "samples_ms": [
+        1.441390359375,
+        1.337185484375,
+        1.32563759375,
+        1.331507625,
+        1.428277109375
+      ],
+      "median_ms": 1.337185484375,
+      "min_ms": 1.32563759375,
+      "max_ms": 1.441390359375,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 348.180768,
+        "init_ms": 7.392625,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 1.443158,
+        "first_readback_ms": 9.717563
+      },
+      "errors": {
+        "energy": {
+          "l2": 4.464072393090736e-08,
+          "linf": 4.4640723930907364e-08,
+          "abs": 2.21638703223892e-09
+        },
+        "gradient": {
+          "l2": 1.8160268664615368e-05,
+          "linf": 1.9365917533297206e-05,
+          "abs": 1.505176932494061e-09
+        },
+        "sigma": {
+          "l2": 2.2409046592061008e-07,
+          "linf": 2.052576690144358e-07,
+          "abs": 9.879706795723475e-09
+        }
+      },
+      "values_sha256": "d7bffdcedc5412246549a242fe2bc446a6203a63157d71b9573ea16ba328df38",
+      "kind": "throughput"
+    },
+    {
+      "case": "rutile12",
+      "round": 2,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        1.636244,
+        1.627503,
+        1.629924,
+        1.629804,
+        1.650235,
+        1.625414,
+        1.629524,
+        1.626924,
+        1.630334
+      ],
+      "median_ms": 1.629804,
+      "min_ms": 1.625414,
+      "max_ms": 1.650235,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 358.48983,
+        "init_ms": 7.452497,
+        "atoms": 12.0,
+        "owned_bytes": 3228656.0,
+        "first_ms": 1.694237,
+        "first_readback_ms": 9.772044
+      },
+      "errors": {
+        "energy": {
+          "l2": 1.57137583275365e-07,
+          "linf": 1.57137583275365e-07,
+          "abs": 1.6016093895565575e-08
+        },
+        "gradient": {
+          "l2": 3.2645716225347736e-06,
+          "linf": 6.109848619645508e-06,
+          "abs": 3.128304256792629e-10
+        },
+        "sigma": {
+          "l2": 1.0766145259301381e-07,
+          "linf": 1.1938106804529684e-07,
+          "abs": 1.1727614393497454e-08
+        }
+      },
+      "values_sha256": "efbee49124789c3bc0638eb2718cc2303218bb35989f1304c5515efff1b1352b",
+      "kind": "latency"
+    },
+    {
+      "case": "rutile12",
+      "round": 2,
+      "mode": "resident",
+      "iterations": 64,
+      "samples_ms": [
+        1.70775309375,
+        1.5994498125,
+        1.678157125,
+        1.63506740625,
+        1.800368671875
+      ],
+      "median_ms": 1.678157125,
+      "min_ms": 1.5994498125,
+      "max_ms": 1.800368671875,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 361.78515,
+        "init_ms": 7.419946,
+        "atoms": 12.0,
+        "owned_bytes": 3228656.0,
+        "first_ms": 1.701896,
+        "first_readback_ms": 9.748184
+      },
+      "errors": {
+        "energy": {
+          "l2": 1.57137583275365e-07,
+          "linf": 1.57137583275365e-07,
+          "abs": 1.6016093895565575e-08
+        },
+        "gradient": {
+          "l2": 3.2645716225347736e-06,
+          "linf": 6.109848619645508e-06,
+          "abs": 3.128304256792629e-10
+        },
+        "sigma": {
+          "l2": 1.0766145259301381e-07,
+          "linf": 1.1938106804529684e-07,
+          "abs": 1.1727614393497454e-08
+        }
+      },
+      "values_sha256": "efbee49124789c3bc0638eb2718cc2303218bb35989f1304c5515efff1b1352b",
+      "kind": "throughput"
+    },
+    {
+      "case": "perturbed48",
+      "round": 2,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        2.632377,
+        2.657389,
+        2.646377,
+        2.68643,
+        2.636557,
+        2.639118,
+        2.690799,
+        2.676999,
+        2.643348
+      ],
+      "median_ms": 2.646377,
+      "min_ms": 2.632377,
+      "max_ms": 2.690799,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 362.944118,
+        "init_ms": 7.491348,
+        "atoms": 48.0,
+        "owned_bytes": 12966512.0,
+        "first_ms": 2.713571,
+        "first_readback_ms": 9.807615
+      },
+      "errors": {
+        "energy": {
+          "l2": 7.002825908280459e-08,
+          "linf": 7.002825908280459e-08,
+          "abs": 2.8549680231026997e-08
+        },
+        "gradient": {
+          "l2": 7.235214851558405e-06,
+          "linf": 2.247708789424365e-05,
+          "abs": 1.2363683920185842e-09
+        },
+        "sigma": {
+          "l2": 1.081133956551168e-07,
+          "linf": 1.4403790999453216e-07,
+          "abs": 5.660178464816923e-08
+        }
+      },
+      "values_sha256": "9a6aad3fe1ebb220811a01164c3f60f2b1b11e836baae472c4f140b57a2686f3",
+      "kind": "latency"
+    },
+    {
+      "case": "perturbed48",
+      "round": 2,
+      "mode": "resident",
+      "iterations": 32,
+      "samples_ms": [
+        2.7230163125,
+        2.611322,
+        2.6122898125,
+        2.6053355625,
+        2.6510505
+      ],
+      "median_ms": 2.6122898125,
+      "min_ms": 2.6053355625,
+      "max_ms": 2.7230163125,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 351.478338,
+        "init_ms": 7.52221,
+        "atoms": 48.0,
+        "owned_bytes": 12966512.0,
+        "first_ms": 2.70665,
+        "first_readback_ms": 9.832266
+      },
+      "errors": {
+        "energy": {
+          "l2": 7.002825908280459e-08,
+          "linf": 7.002825908280459e-08,
+          "abs": 2.8549680231026997e-08
+        },
+        "gradient": {
+          "l2": 7.235214851558405e-06,
+          "linf": 2.247708789424365e-05,
+          "abs": 1.2363683920185842e-09
+        },
+        "sigma": {
+          "l2": 1.081133956551168e-07,
+          "linf": 1.4403790999453216e-07,
+          "abs": 5.660178464816923e-08
+        }
+      },
+      "values_sha256": "9a6aad3fe1ebb220811a01164c3f60f2b1b11e836baae472c4f140b57a2686f3",
+      "kind": "throughput"
+    },
+    {
+      "case": "perturbed48",
+      "round": 2,
+      "mode": "host",
+      "iterations": 1,
+      "samples_ms": [
+        2.642098,
+        2.734461,
+        2.70912,
+        2.642188,
+        2.651208,
+        2.654278,
+        2.679959,
+        2.667569,
+        2.71337
+      ],
+      "median_ms": 2.667569,
+      "min_ms": 2.642098,
+      "max_ms": 2.734461,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 357.955783,
+        "init_ms": 7.414026,
+        "atoms": 48.0,
+        "owned_bytes": 12966512.0,
+        "first_ms": 2.71937,
+        "first_readback_ms": 9.755494
+      },
+      "errors": {
+        "energy": {
+          "l2": 7.002825908280459e-08,
+          "linf": 7.002825908280459e-08,
+          "abs": 2.8549680231026997e-08
+        },
+        "gradient": {
+          "l2": 7.235214851558405e-06,
+          "linf": 2.247708789424365e-05,
+          "abs": 1.2363683920185842e-09
+        },
+        "sigma": {
+          "l2": 1.081133956551168e-07,
+          "linf": 1.4403790999453216e-07,
+          "abs": 5.660178464816923e-08
+        }
+      },
+      "values_sha256": "9a6aad3fe1ebb220811a01164c3f60f2b1b11e836baae472c4f140b57a2686f3",
+      "kind": "host"
+    },
+    {
+      "case": "perturbed192",
+      "round": 2,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        6.977922,
+        6.94266,
+        6.91947,
+        6.92637,
+        6.981542,
+        6.977842,
+        6.998152,
+        6.996553,
+        7.003573
+      ],
+      "median_ms": 6.977922,
+      "min_ms": 6.91947,
+      "max_ms": 7.003573,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 353.556246,
+        "init_ms": 7.451097,
+        "atoms": 192.0,
+        "owned_bytes": 52747376.0,
+        "first_ms": 7.039463,
+        "first_readback_ms": 10.001051
+      },
+      "errors": {
+        "energy": {
+          "l2": 6.314141956984654e-08,
+          "linf": 6.314141956984654e-08,
+          "abs": 1.0296952868138476e-07
+        },
+        "gradient": {
+          "l2": 6.3522461163159746e-06,
+          "linf": 2.063826708234745e-05,
+          "abs": 1.1029786266388717e-09
+        },
+        "sigma": {
+          "l2": 4.96134978397681e-08,
+          "linf": 6.822654808753742e-08,
+          "abs": 1.0723890553343551e-07
+        }
+      },
+      "values_sha256": "ab94f5178d3c4f0a38cc9bb790efcd15c993791796bcf6ad2c9ef0800b9e3133",
+      "kind": "latency"
+    },
+    {
+      "case": "perturbed192",
+      "round": 2,
+      "mode": "resident",
+      "iterations": 20,
+      "samples_ms": [
+        7.02522875,
+        6.9417809,
+        6.9661243,
+        7.1272116,
+        7.1789743
+      ],
+      "median_ms": 7.02522875,
+      "min_ms": 6.9417809,
+      "max_ms": 7.1789743,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 359.207244,
+        "init_ms": 7.462767,
+        "atoms": 192.0,
+        "owned_bytes": 52747376.0,
+        "first_ms": 7.036723,
+        "first_readback_ms": 9.809766
+      },
+      "errors": {
+        "energy": {
+          "l2": 6.314141956984654e-08,
+          "linf": 6.314141956984654e-08,
+          "abs": 1.0296952868138476e-07
+        },
+        "gradient": {
+          "l2": 6.3522461163159746e-06,
+          "linf": 2.063826708234745e-05,
+          "abs": 1.1029786266388717e-09
+        },
+        "sigma": {
+          "l2": 4.96134978397681e-08,
+          "linf": 6.822654808753742e-08,
+          "abs": 1.0723890553343551e-07
+        }
+      },
+      "values_sha256": "ab94f5178d3c4f0a38cc9bb790efcd15c993791796bcf6ad2c9ef0800b9e3133",
+      "kind": "throughput"
+    },
+    {
+      "case": "perturbed192",
+      "round": 2,
+      "mode": "host",
+      "iterations": 1,
+      "samples_ms": [
+        6.974101,
+        6.983641,
+        6.94503,
+        6.94007,
+        6.995032,
+        7.002892,
+        7.009203,
+        7.002353,
+        7.016133
+      ],
+      "median_ms": 6.995032,
+      "min_ms": 6.94007,
+      "max_ms": 7.016133,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 349.083238,
+        "init_ms": 7.450037,
+        "atoms": 192.0,
+        "owned_bytes": 52747376.0,
+        "first_ms": 7.037483,
+        "first_readback_ms": 10.165968
+      },
+      "errors": {
+        "energy": {
+          "l2": 6.314141956984654e-08,
+          "linf": 6.314141956984654e-08,
+          "abs": 1.0296952868138476e-07
+        },
+        "gradient": {
+          "l2": 6.3522461163159746e-06,
+          "linf": 2.063826708234745e-05,
+          "abs": 1.1029786266388717e-09
+        },
+        "sigma": {
+          "l2": 4.96134978397681e-08,
+          "linf": 6.822654808753742e-08,
+          "abs": 1.0723890553343551e-07
+        }
+      },
+      "values_sha256": "ab94f5178d3c4f0a38cc9bb790efcd15c993791796bcf6ad2c9ef0800b9e3133",
+      "kind": "host"
+    },
+    {
+      "case": "long6",
+      "round": 2,
+      "mode": "resident",
+      "iterations": 1,
+      "samples_ms": [
+        3.794487,
+        3.802326,
+        3.797086,
+        3.815657,
+        3.806436,
+        3.798606,
+        3.749434,
+        3.798646,
+        3.800046
+      ],
+      "median_ms": 3.798646,
+      "min_ms": 3.749434,
+      "max_ms": 3.815657,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 370.085025,
+        "init_ms": 7.468748,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 3.842428,
+        "first_readback_ms": 10.215829
+      },
+      "errors": {
+        "energy": {
+          "l2": 8.280652940598077e-08,
+          "linf": 8.280652940598077e-08,
+          "abs": 4.211708773405043e-09
+        },
+        "gradient": {
+          "l2": 1.913459089545168e-05,
+          "linf": 2.938362746120114e-05,
+          "abs": 1.533862652818584e-09
+        },
+        "sigma": {
+          "l2": 2.3257555882108647e-06,
+          "linf": 2.4064929543471927e-06,
+          "abs": 1.1741399974507516e-07
+        }
+      },
+      "values_sha256": "d1a2fe322198e27f7a74d54d5025ac9fe350042ab1aa2c37d64c7899816a2f19",
+      "kind": "latency"
+    },
+    {
+      "case": "long6",
+      "round": 2,
+      "mode": "resident",
+      "iterations": 32,
+      "samples_ms": [
+        3.8218603125,
+        3.75169703125,
+        3.93223365625,
+        4.02673209375,
+        3.97676140625
+      ],
+      "median_ms": 3.93223365625,
+      "min_ms": 3.75169703125,
+      "max_ms": 4.02673209375,
+      "info": {
+        "adapter": "Some(AdapterInfo { name: \"NVIDIA A100-PCIE-40GB\", vendor: 4318, device: 8433, device_type: DiscreteGpu, device_pci_bus_id: \"0000:81:00.0\", driver: \"NVIDIA\", driver_info: \"580.178.04\", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None })",
+        "context_ms": 373.380125,
+        "init_ms": 7.444897,
+        "atoms": 6.0,
+        "owned_bytes": 1613744.0,
+        "first_ms": 3.811566,
+        "first_readback_ms": 9.821597
+      },
+      "errors": {
+        "energy": {
+          "l2": 8.280652940598077e-08,
+          "linf": 8.280652940598077e-08,
+          "abs": 4.211708773405043e-09
+        },
+        "gradient": {
+          "l2": 1.913459089545168e-05,
+          "linf": 2.938362746120114e-05,
+          "abs": 1.533862652818584e-09
+        },
+        "sigma": {
+          "l2": 2.3257555882108647e-06,
+          "linf": 2.4064929543471927e-06,
+          "abs": 1.1741399974507516e-07
+        }
+      },
+      "values_sha256": "d1a2fe322198e27f7a74d54d5025ac9fe350042ab1aa2c37d64c7899816a2f19",
+      "kind": "throughput"
+    }
+  ]
+}

@@ -1,0 +1,106 @@
+{
+  "date": "2026-09-09",
+  "base_head": "32ec126a1d93c1fdbd455d6446b4a068ac13fc3f",
+  "hardware": "Apple M4 Max / Metal",
+  "validated_hardware": ["Apple M4 Max / Metal", "NVIDIA A100-PCIE-40GB / Vulkan / driver 580.178.04"],
+  "source_revision_cso_z": "6004cfd62ad2a248ad32167392bd08c674da6161",
+  "tio2_192": {
+    "atoms": 192,
+    "cutoffs_bohr": [25.0, 50.0, 25.0],
+    "allocated_bytes": 52747408,
+    "cso_gpu_fortran": {
+      "energy_rel": 1.7069877821010152e-7,
+      "gradient_l2_rel": 8.292041508763902e-6,
+      "gradient_linf_rel": 2.8687488664167804e-5,
+      "gradient_max_abs": 3.018071133404116e-9,
+      "virial_l2_rel": 1.757761509100804e-7,
+      "virial_linf_rel": 1.9647827589116126e-7,
+      "virial_max_abs": 5.544693038039838e-7
+    },
+    "z_gpu_fortran": {
+      "energy_rel": 1.1772476188955346e-7,
+      "gradient_l2_rel": 1.590791530824914e-5,
+      "gradient_linf_rel": 3.346533679395944e-5,
+      "gradient_max_abs": 7.10021887934482e-11,
+      "virial_l2_rel": 1.9961691641232663e-7,
+      "virial_linf_rel": 2.1340753130505137e-7,
+      "virial_max_abs": 2.046336247674141e-8
+    }
+  },
+  "a100_vulkan": {
+    "adapter": "NVIDIA A100-PCIE-40GB",
+    "pci_bus": "0000:81:00.0",
+    "driver": "580.178.04",
+    "initial_utilization_percent": 0,
+    "preexisting_device_memory_mib": 5450,
+    "correctness_tio2_192": {
+      "cso_gpu_fortran": {
+        "energy_rel": 7.338104712071868e-8,
+        "gradient_l2_rel": 1.0861460799451263e-5,
+        "gradient_linf_rel": 3.549181047600476e-5,
+        "gradient_max_abs": 3.733920731920823e-9,
+        "virial_l2_rel": 6.872805397691123e-8,
+        "virial_linf_rel": 1.0093740701879642e-7,
+        "virial_max_abs": 2.848492717255624e-7
+      },
+      "z_gpu_fortran": {
+        "energy_rel": 8.986747147692413e-8,
+        "gradient_l2_rel": 1.702269431053814e-5,
+        "gradient_linf_rel": 3.8846515958605797e-5,
+        "gradient_max_abs": 8.241924105059314e-11,
+        "virial_l2_rel": 1.4690761067087182e-6,
+        "virial_linf_rel": 1.4968094157986144e-6,
+        "virial_max_abs": 1.4352705102194108e-7
+      }
+    },
+    "residency_tio2_192_ms": {
+      "cso": {
+        "resident": 7.0804801875,
+        "external_gpu_buffers": 7.105364296875,
+        "submit_wait_each_eval": 7.35970840625,
+        "host_readback_each_eval": 7.377070390625001,
+        "external_overhead_percent": 0.351446635200392,
+        "submit_wait_overhead_percent": 3.943633925322665,
+        "host_readback_overhead_percent": 4.188843062488989
+      },
+      "z": {
+        "resident": 7.0691869687499995,
+        "external_gpu_buffers": 7.093924203125,
+        "submit_wait_each_eval": 7.353408703125,
+        "host_readback_each_eval": 7.3798435,
+        "external_overhead_percent": 0.3499304019592753,
+        "submit_wait_overhead_percent": 4.020571752189173,
+        "host_readback_overhead_percent": 4.3945157006496816
+      }
+    },
+    "context_creation_median_ms_range": [355.8404685, 362.0305075],
+    "model_initialization_median_ms_range": [8.2688635, 8.3029245],
+    "readback_payload_bytes": 6224,
+    "producer_d3_consumer_single_submission": "passed",
+    "resident_timing_binary_sha256": "d380f17d4aff0da64a31d1660c6e28da2df7503b156ad570d2bc03e4a8ed26fa",
+    "external_timing_binary_sha256": "c453d56c5963a4f04fa5b7db0206e81f09d0a403897fbfe611111c06e447a0b5",
+    "benchmark_harness_sha256": "fbde076104c239d933fcd3225c6724d3f10b8821b0f020f96d7ec98966ddb77e",
+    "transferred_snapshot_sha256": "a6360ddc4fdc774f7c30b7a8edd3b1044e773de5646ab69efec35093e4898fc5"
+  },
+  "tests": {
+    "release_webgpu": {"passed": 47, "failed": 0, "ignored": 14},
+    "wgsl_validation": "passed",
+    "all_cso_presets_molecular_hardware": "passed",
+    "z_molecular_hardware": "passed",
+    "legacy_bj_periodic_fortran": "passed",
+    "periodic_convention_finite_difference": "passed",
+    "clippy": "passed",
+    "doctest": "passed",
+    "rustfmt": "passed",
+    "diff_check": "passed"
+  },
+  "sha256": {
+    "webgpu_mod": "50b77cc239b8d837da22011580bb04970f778cbd46444249916e9df8c90f8432",
+    "periodic_rs": "11d007f20b353fa57faf8f5efd753418cef5bb111d03b8b0ae0747586a04fe46",
+    "molecular_wgsl": "ac3592df1825e7e87d5cb727d14e9e056c332140a8f30bae3cd305555c637205",
+    "periodic_wgsl": "e8866890729acdbf988789c879909d0588a8e9caf32dd09c58f1a9a58a989df5",
+    "fortran_cso": "4395f03a59b4c3bc5b9d4c7b2e5b122fc4941bdefa1aa7f02968be1e0e75928b",
+    "fortran_z": "6fee171cafb521ecb4bc78cdf3e6c3f05db5dee6707998b37a3e85c94d21190d",
+    "tio2_192_input": "487d16c35eb2dbde515d2e7c8d6e1c00fbbfd4a860f7b0ce6b323b96021c8ecd"
+  }
+}

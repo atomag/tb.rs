@@ -1,0 +1,3 @@
+
+    Checking dftd3 v0.1.0 (/Users/boyu/code/ctb.rs/crates/dftd3)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.22s

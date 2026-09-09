@@ -1,0 +1,33 @@
+[
+  [
+    "rustfmt",
+    "--edition",
+    "2024",
+    "crates/dftd3/examples/d3_periodic_benchmark.rs"
+  ],
+  [
+    "cargo",
+    "build",
+    "--release",
+    "--locked",
+    "-p",
+    "dftd3",
+    "--features",
+    "webgpu",
+    "--example",
+    "d3_periodic_benchmark"
+  ],
+  [
+    "gfortran",
+    "-O3",
+    "-fopenmp",
+    "-ffree-line-length-none",
+    "-I/Users/boyu/code/ctb.rs/ref/tblite/build/_deps/s-dftd3-build/include",
+    "-I/Users/boyu/code/ctb.rs/ref/tblite/build/_deps/mctc-lib-build/include",
+    "/Users/boyu/code/ctb.rs/benchmarks/d3-gpu-fortran-performance-20260909/fortran_benchmark.f90",
+    "/Users/boyu/code/ctb.rs/ref/tblite/build/_deps/s-dftd3-build/libs-dftd3.a",
+    "/Users/boyu/code/ctb.rs/ref/tblite/build/_deps/mctc-lib-build/libmctc-lib.a",
+    "-o",
+    "/Users/boyu/code/ctb.rs/target/d3-gpu-fortran-performance/fortran-benchmark"
+  ]
+]

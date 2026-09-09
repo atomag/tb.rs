@@ -6,7 +6,7 @@
 
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::Array2;
+use ndarray::{Array2, ArrayViewMut2};
 
 const KCN: Real = 16.0;
 const MIN_DISTANCE_SQUARED: Real = 1.0e-12;
@@ -23,19 +23,19 @@ fn exp_count_derivative(distance: Real, cutoff_radius: Real) -> Real {
         / (distance * distance * (exponential + 1.0) * (exponential + 1.0))
 }
 
-pub(super) fn coordination_numbers(
+fn add_coordination_numbers_range(
+    atoms: std::ops::Range<usize>,
     structure: &Structure,
     translations: &[[Real; 3]],
     cutoff: Real,
     covalent_radii: &[Real],
-) -> Vec<Real> {
+    coordination: &mut [Real],
+) {
     debug_assert_eq!(structure.natoms, covalent_radii.len());
 
-    let natoms = structure.natoms;
     let cutoff_squared = cutoff * cutoff;
-    let mut coordination = vec![0.0; natoms];
 
-    for atom_i in 0..natoms {
+    for atom_i in atoms {
         let position_i = structure.positions[atom_i];
         for atom_j in 0..=atom_i {
             let position_j = structure.positions[atom_j];
@@ -59,28 +59,26 @@ pub(super) fn coordination_numbers(
             }
         }
     }
-
-    coordination
 }
 
-pub(super) fn add_coordination_number_derivatives(
+fn add_coordination_number_derivatives_range(
+    atoms: std::ops::Range<usize>,
     structure: &Structure,
     translations: &[[Real; 3]],
     cutoff: Real,
     covalent_radii: &[Real],
     energy_derivative: &[Real],
-    gradient: &mut Array2<Real>,
-    sigma: &mut Array2<Real>,
+    mut gradient: ArrayViewMut2<'_, Real>,
+    mut sigma: ArrayViewMut2<'_, Real>,
 ) {
     debug_assert_eq!(structure.natoms, covalent_radii.len());
     debug_assert_eq!(structure.natoms, energy_derivative.len());
     debug_assert_eq!(gradient.dim(), (structure.natoms, 3));
     debug_assert_eq!(sigma.dim(), (3, 3));
 
-    let natoms = structure.natoms;
     let cutoff_squared = cutoff * cutoff;
 
-    for atom_i in 0..natoms {
+    for atom_i in atoms {
         let position_i = structure.positions[atom_i];
         for atom_j in 0..=atom_i {
             let position_j = structure.positions[atom_j];
@@ -123,6 +121,130 @@ pub(super) fn add_coordination_number_derivatives(
             }
         }
     }
+}
+
+pub(super) fn coordination_numbers(
+    structure: &Structure,
+    translations: &[[Real; 3]],
+    cutoff: Real,
+    radii: &[Real],
+) -> Vec<Real> {
+    let mut cn = vec![0.0; structure.natoms];
+    add_coordination_numbers_range(
+        0..structure.natoms,
+        structure,
+        translations,
+        cutoff,
+        radii,
+        &mut cn,
+    );
+    cn
+}
+
+pub(super) fn coordination_numbers_parallel(
+    structure: &Structure,
+    translations: &[[Real; 3]],
+    cutoff: Real,
+    radii: &[Real],
+    execution: &super::execution::Execution,
+) -> super::Result<Vec<Real>> {
+    if structure.periodic == mctc::io::PeriodicBoundary::None {
+        return Ok(coordination_numbers(structure, translations, cutoff, radii));
+    }
+    let n = structure.natoms;
+    let ranges = super::execution::pair_row_ranges(n);
+    let stride = n.div_ceil(16) * 16 + 16;
+    let mut scratch = vec![0.0; ranges.len() * stride];
+    execution.for_each_chunk_mut(&mut scratch, stride, |i, data| {
+        add_coordination_numbers_range(
+            ranges[i].clone(),
+            structure,
+            translations,
+            cutoff,
+            radii,
+            &mut data[..n],
+        );
+    })?;
+    let mut cn = vec![0.0; n];
+    for part in scratch.chunks(stride) {
+        for (a, b) in cn.iter_mut().zip(&part[..n]) {
+            *a += b;
+        }
+    }
+    Ok(cn)
+}
+
+pub(super) fn add_coordination_number_derivatives(
+    structure: &Structure,
+    translations: &[[Real; 3]],
+    cutoff: Real,
+    radii: &[Real],
+    dedcn: &[Real],
+    gradient: &mut Array2<Real>,
+    sigma: &mut Array2<Real>,
+) {
+    add_coordination_number_derivatives_range(
+        0..structure.natoms,
+        structure,
+        translations,
+        cutoff,
+        radii,
+        dedcn,
+        gradient.view_mut(),
+        sigma.view_mut(),
+    );
+}
+
+pub(super) fn add_coordination_number_derivatives_parallel(
+    structure: &Structure,
+    translations: &[[Real; 3]],
+    cutoff: Real,
+    radii: &[Real],
+    dedcn: &[Real],
+    gradient: &mut Array2<Real>,
+    sigma: &mut Array2<Real>,
+    execution: &super::execution::Execution,
+) -> super::Result<()> {
+    if structure.periodic == mctc::io::PeriodicBoundary::None {
+        add_coordination_number_derivatives(
+            structure,
+            translations,
+            cutoff,
+            radii,
+            dedcn,
+            gradient,
+            sigma,
+        );
+        return Ok(());
+    }
+    let n = structure.natoms;
+    let ranges = super::execution::pair_row_ranges(n);
+    let stride = (3 * n + 9).div_ceil(16) * 16 + 16;
+    let mut scratch = vec![0.0; ranges.len() * stride];
+    execution.for_each_chunk_mut(&mut scratch, stride, |i, data| {
+        let (g, data) = data.split_at_mut(3 * n);
+        let g = ArrayViewMut2::from_shape((n, 3), g).expect("contiguous CN gradients");
+        let s = ArrayViewMut2::from_shape((3, 3), &mut data[..9]).expect("CN virial");
+        add_coordination_number_derivatives_range(
+            ranges[i].clone(),
+            structure,
+            translations,
+            cutoff,
+            radii,
+            dedcn,
+            g,
+            s,
+        );
+    })?;
+    for part in scratch.chunks(stride) {
+        for (a, b) in gradient.iter_mut().zip(&part[..3 * n]) {
+            *a += b;
+        }
+        for (a, b) in sigma.iter_mut().zip(&part[3 * n..3 * n + 9]) {
+            *a += b;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

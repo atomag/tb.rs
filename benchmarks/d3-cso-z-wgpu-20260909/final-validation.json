@@ -1,0 +1,115 @@
+[
+  {
+    "tag": "fmt",
+    "cmd": [
+      "rustfmt",
+      "--check",
+      "--edition",
+      "2021",
+      "--config",
+      "skip_children=true",
+      "crates/dftd3/src/atm.rs",
+      "crates/dftd3/src/execution.rs",
+      "crates/dftd3/src/lib.rs",
+      "crates/dftd3/src/model.rs",
+      "crates/dftd3/src/molecular_atm.rs",
+      "crates/dftd3/src/ncoord.rs",
+      "crates/dftd3/src/profile.rs",
+      "crates/dftd3/src/tests.rs",
+      "crates/dftd3/src/tests/acceptance.rs",
+      "crates/dftd3/src/tests/oracle.rs",
+      "crates/dftd3/src/tests/parallel.rs",
+      "crates/dftd3/src/webgpu/mod.rs",
+      "crates/dftd3/src/webgpu/periodic.rs",
+      "crates/dftd3/src/webgpu/periodic/tests.rs",
+      "crates/dftd3/src/webgpu/tests.rs",
+      "crates/dftd3/examples/d3_cpu_damping_benchmark.rs",
+      "crates/dftd3/examples/d3_periodic_benchmark.rs",
+      "crates/dftd3/src/damping.rs",
+      "crates/dftd3/src/parameters.rs",
+      "crates/dftd3/src/periodic_atm.rs",
+      "crates/dftd3/src/periodic_atm/kernel.rs",
+      "crates/dftd3/src/periodic_atm/tests.rs",
+      "crates/dftd3/src/tests/periodic_parallel.rs",
+      "crates/dftd3/src/two_body.rs"
+    ],
+    "exit": 0,
+    "tail": "\n"
+  },
+  {
+    "tag": "clippy",
+    "cmd": [
+      "cargo",
+      "clippy",
+      "-p",
+      "dftd3",
+      "--features",
+      "webgpu",
+      "--all-targets",
+      "--no-deps",
+      "--",
+      "-A",
+      "clippy::needless_range_loop",
+      "-A",
+      "clippy::large_const_arrays",
+      "-A",
+      "clippy::type_complexity",
+      "-D",
+      "warnings"
+    ],
+    "exit": 0,
+    "tail": "\n    Checking dftd3 v0.1.0 (/Users/boyu/code/ctb.rs/crates/dftd3)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.47s\n"
+  },
+  {
+    "tag": "full-release",
+    "cmd": [
+      "cargo",
+      "test",
+      "--release",
+      "-p",
+      "dftd3",
+      "--features",
+      "webgpu",
+      "--",
+      "--include-ignored",
+      "--nocapture",
+      "--test-threads=1"
+    ],
+    "exit": 0,
+    "tail": "s=4.824374760792e-9\nPERIODIC atoms=6 energy L2=9.468049018e-8 Linf=9.468049018e-8 abs=4.824342315e-9\nCPU_FORTRAN gradient L2=2.382219272135e-12 Linf=3.088807884027e-12 abs=1.636874229910e-16\nGPU_CPU gradient L2=1.317392903077e-5 Linf=2.248636691761e-5 abs=1.191636253006e-9\nPERIODIC atoms=6 gradient L2=1.317392908e-5 Linf=2.248636643e-5 abs=1.191636227e-9\nCPU_FORTRAN sigma L2=1.411321715035e-12 Linf=1.441243864556e-12 abs=7.081835118328e-14\nGPU_CPU sigma L2=7.814595597149e-8 Linf=8.641883463407e-8 abs=4.246359363938e-9\nPERIODIC atoms=6 sigma L2=7.814566909e-8 Linf=8.641883291e-8 abs=4.246359279e-9\nCPU_FORTRAN energy L2=6.367766523600e-13 Linf=6.367766523600e-13 abs=3.244626789467e-14\nGPU_CPU energy L2=9.468112695976e-8 Linf=9.468112695976e-8 abs=4.824374760792e-9\nPERIODIC atoms=6 energy L2=9.468049018e-8 Linf=9.468049018e-8 abs=4.824342315e-9\nCPU_FORTRAN gradient L2=2.381958369382e-12 Linf=3.089319360743e-12 abs=1.637145280453e-16\nGPU_CPU gradient L2=1.365499340843e-5 Linf=2.193717297745e-5 abs=1.162532422609e-9\nPERIODIC atoms=6 gradient L2=1.365499346e-5 Linf=2.193717249e-5 abs=1.162532397e-9\nCPU_FORTRAN sigma L2=1.411225649022e-12 Linf=1.441243864556e-12 abs=7.081835118328e-14\nGPU_CPU sigma L2=8.877936936841e-8 Linf=8.641883463983e-8 abs=4.246359364221e-9\nPERIODIC atoms=6 sigma L2=8.877870585e-8 Linf=8.641883291e-8 abs=4.246359279e-9\nCPU_FORTRAN energy L2=0.000000000000e0 Linf=0.000000000000e0 abs=0.000000000000e0\nGPU_CPU energy L2=1.065202598834e-7 Linf=1.065202598834e-7 abs=1.762813745670e-9\nPERIODIC atoms=6 energy L2=1.065202599e-7 Linf=1.065202599e-7 abs=1.762813746e-9\nCPU_FORTRAN gradient L2=0.000000000000e0 Linf=0.000000000000e0 abs=0.000000000000e0\nGPU_CPU gradient L2=3.475079128772e-6 Linf=3.413182614190e-6 abs=3.163895374750e-9\nPERIODIC atoms=6 gradient L2=3.475079129e-6 Linf=3.413182614e-6 abs=3.163895375e-9\nCPU_FORTRAN sigma L2=0.000000000000e0 Linf=0.000000000000e0 abs=0.000000000000e0\nGPU_CPU sigma L2=2.145177705205e-6 Linf=1.979185617067e-6 abs=3.765542610015e-8\nPERIODIC atoms=6 sigma L2=2.145177705e-6 Linf=1.979185617e-6 abs=3.765542610e-8\nCPU_FORTRAN energy L2=0.000000000000e0 Linf=0.000000000000e0 abs=0.000000000000e0\nGPU_CPU energy L2=1.176539197453e-7 Linf=1.176539197453e-7 abs=3.495482413934e-9\nPERIODIC atoms=6 energy L2=1.176539197e-7 Linf=1.176539197e-7 abs=3.495482414e-9\nCPU_FORTRAN gradient L2=0.000000000000e0 Linf=0.000000000000e0 abs=0.000000000000e0\nGPU_CPU gradient L2=5.649733159604e-7 Linf=3.301836077035e-7 abs=5.733092320346e-10\nPERIODIC atoms=6 gradient L2=5.649733160e-7 Linf=3.301836077e-7 abs=5.733092320e-10\nCPU_FORTRAN sigma L2=0.000000000000e0 Linf=0.000000000000e0 abs=0.000000000000e0\nGPU_CPU sigma L2=1.418097865674e-7 Linf=1.722174068764e-7 abs=5.625762612704e-9\nPERIODIC atoms=6 sigma L2=1.418097866e-7 Linf=1.722174069e-7 abs=5.625762613e-9\nok\ntest webgpu::periodic::tests::lifecycle::hardware_periodic_gpu_producer_consumer ... PERIODIC_GPU_CHAIN energy=-4.964943230152e-2 g2y=7.772313256282e-5 sigma01=-1.957771746675e-4\nok\ntest webgpu::periodic::tests::periodic_wgsl_validates ... ok\ntest webgpu::tests::cso_and_z_pack_for_gpu_with_explicit_domains ... ok\ntest webgpu::tests::hardware_all_pinned_pair_damping_families ... GPU_DAMPING zero E=-5.777545738965e-4\nGPU_DAMPING zerom E=-3.183346241713e-3\nGPU_DAMPING op E=-4.530652659014e-4\nGPU_DAMPING cso E=-2.883050125092e-3\nGPU_DAMPING cso E=-3.270016983151e-3\nGPU_DAMPING cso E=-1.779477810487e-3\nGPU_DAMPING cso E=-2.668068511412e-3\nGPU_DAMPING cso E=-2.467419020832e-3\nGPU_DAMPING cso E=-1.722149318084e-3\nGPU_DAMPING cso E=-1.220525475219e-3\nGPU_DAMPING cso E=-1.391821540892e-3\nGPU_DAMPING z E=-2.856064238586e-4\nok\ntest webgpu::tests::hardware_finite_differences_and_device_domain_errors ... DEFORMATION_STEP h=5e-3 gpu_rel=3.383640428508742e-3 cpu_rel=3.290313581500911e-3\nDEFORMATION_STEP h=2.5e-3 gpu_rel=9.851464826180643e-4 cpu_rel=8.255251759596109e-4\nGPU_FINITE_DIFFERENCE gradient_rel=2.974963804205806e-4 sigma_rel=4.818555623166122e-4\nok\ntest webgpu::tests::hardware_gpu_producer_d3_consumer_single_submission ... ok\ntest webgpu::tests::hardware_small_numerics_and_lifecycle ... D3 adapter Some(AdapterInfo { name: \"Apple M4 Max\", vendor: 0, device: 0, device_type: IntegratedGpu, device_pci_bus_id: \"\", driver: \"\", driver_info: \"\", backend: Metal, subgroup_min_size: 4, subgroup_max_size: 64, transient_saves_memory: Some(true), limit_bucket: None })\nok\ntest webgpu::tests::wgsl_graph_validates_without_optional_capabilities ... ok\n\ntest result: ok. 61 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.50s\n\n\nrunning 1 test\ntest crates/dftd3/src/lib.rs - (line 41) ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s\n\n\n   Compiling dftd3 v0.1.0 (/Users/boyu/code/ctb.rs/crates/dftd3)\n    Finished `release` profile [optimized] target(s) in 3.00s\n     Running unittests src/lib.rs (target/release/build/dftd3/4c51f4f27c8b2758/out/dftd3-4c51f4f27c8b2758)\n   Doc-tests dftd3\n"
+  },
+  {
+    "tag": "tb-integration",
+    "cmd": [
+      "cargo",
+      "test",
+      "-p",
+      "tb",
+      "--test",
+      "d3_owner_integration",
+      "--test",
+      "d3_xtb_integration"
+    ],
+    "exit": 0,
+    "tail": "\nrunning 1 test\ntest d3_runs_through_the_closed_owner_exclusively_as_a_non_scf_correction ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 2 tests\ntest public_builders_select_independent_d3_for_gfn2_and_gxtb ... ok\ntest independent_d3_runs_full_gfn2_and_gxtb_single_points ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s\n\n\n   Compiling dftd3 v0.1.0 (/Users/boyu/code/ctb.rs/crates/dftd3)\n   Compiling tb v0.1.0 (/Users/boyu/code/ctb.rs/crates/tb)\nwarning: unused import: `system::Gfn2System`\n  --> crates/tb/src/xtb/gfn2.rs:19:16\n   |\n19 | pub(crate) use system::Gfn2System;\n   |                ^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default\n\nwarning: variable does not need to be mutable\n  --> crates/tb/src/xtb/gxtb/calculation.rs:80:13\n   |\n80 |         let mut work = SinglepointExecutionRuntime::for_session();\n   |             ----^^^^\n   |             |\n   |             help: remove this `mut`\n   |\n   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default\n\nwarning: unused variable: `input`\n   --> crates/tb/src/xtb/gxtb/scf/hooks.rs:483:9\n    |\n483 |         input: ScfExecutionFockInput<'_>,\n    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_input`\n    |\n    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nwarning: unused variable: `channels`\n   --> crates/tb/src/xtb/gxtb/scf/hooks.rs:484:9\n    |\n484 |         channels: &mut [ndarray::Array2<Real>],\n    |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_channels`\n\nwarning: unused variable: `wavefunction`\n   --> crates/tb/src/xtb/gxtb/scf/hooks.rs:531:9\n    |\n531 |         wavefunction: &mut crate::electronic::ElectronicState,\n    |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_wavefunction`\n\nwarning: unused variable: `wavefunction`\n   --> crates/tb/src/xtb/gxtb/scf/hooks.rs:553:9\n    |\n553 |         wavefunction: &mut crate::electronic::ElectronicState,\n    |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_wavefunction`\n\nwarning: variable does not need to be mutable\n   --> crates/tb/src/scf/runtime.rs:432:17\n    |\n432 |             let mut previous_runtime = self.method_runtime.take();\n    |                 ----^^^^^^^^^^^^^^^^\n    |                 |\n    |                 help: remove this `mut`\n\nwarning: method `set_max_iterations` is never used\n  --> crates/tb/src/xtb/common.rs:83:19\n   |\n66 | impl XtbCommon {\n   | -------------- method in this implementation\n...\n83 |     pub(crate) fn set_max_iterations(&mut self, max_iterations: usize) {\n   |                   ^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: methods `uses_async_fock_overlap` and `uses_gpu_density_and_xmat` are never used\n   --> crates/tb/src/xtb/gxtb/scf/policy.rs:104:25\n    |\n 73 | impl ScfGxtbScfPolicy {\n    | --------------------- methods in this implementation\n...\n104 |     pub(crate) const fn uses_async_fock_overlap(self) -> bool {\n    |                         ^^^^^^^^^^^^^^^^^^^^^^^\n...\n119 |     pub(crate) const fn uses_gpu_density_and_xmat(self) -> bool {\n    |                         ^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: field `periodic_trace` is never read\n --> crates/tb/src/xtb/singlepoint/runtime.rs:7:5\n  |\n4 | struct FinalDerivativeOutput {\n  |        --------------------- field in this struct\n...\n7 |     periodic_trace: Vec<GxtbPeriodicDerivativeBoundary>,\n  |     ^^^^^^^^^^^^^^\n  |\n  = note: `FinalDerivativeOutput` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis\n\nwarning: function `validate_gxtb_periodic_derivative_replay_input` is never used\n   --> crates/tb/src/xtb/singlepoint.rs:425:4\n    |\n425 | fn validate_gxtb_periodic_derivative_replay_input(\n    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `xtb_gxtb_replay_periodic_derivative_ledger` is never used\n   --> crates/tb/src/xtb/singlepoint.rs:565:15\n    |\n565 | pub(crate) fn xtb_gxtb_replay_periodic_derivative_ledger(\n    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `tb` (lib) generated 12 warnings (run `cargo fix --lib -p tb` to apply 7 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.03s\n     Running tests/d3_owner_integration.rs (target/debug/build/tb/7620582236ea0312/out/d3_owner_integration-7620582236ea0312)\n     Running tests/d3_xtb_integration.rs (target/debug/build/tb/48d1e6635c5b62a6/out/d3_xtb_integration-48d1e6635c5b62a6)\n"
+  },
+  {
+    "tag": "diff-check",
+    "cmd": [
+      "git",
+      "diff",
+      "--check",
+      "--",
+      "crates/dftd3",
+      "benchmarks/d3-cso-z-cpu-20260909",
+      "benchmarks/d3-periodic-cpu-parallel-20260909",
+      "benchmarks/d3-cso-z-wgpu-20260909",
+      "benchmarks/d3-a100-20260909",
+      "benchmarks/d3-gpu-fortran-performance-20260909",
+      "benchmarks/d3_default_schedule_comparison.py",
+      "benchmarks/d3_gpu_fortran_performance.py"
+    ],
+    "exit": 0,
+    "tail": "\n"
+  }
+]

@@ -1,0 +1,129 @@
+[
+  {
+    "tag": "delivery-format",
+    "cmd": [
+      "rustfmt",
+      "--edition",
+      "2021",
+      "--config",
+      "skip_children=true",
+      "crates/dftd3/src/lib.rs",
+      "crates/dftd3/src/execution.rs",
+      "crates/dftd3/src/ncoord.rs",
+      "crates/dftd3/src/two_body.rs",
+      "crates/dftd3/src/periodic_atm.rs",
+      "crates/dftd3/src/periodic_atm/kernel.rs",
+      "crates/dftd3/src/periodic_atm/tests.rs",
+      "crates/dftd3/src/tests/periodic_parallel.rs",
+      "crates/dftd3/examples/d3_cpu_damping_benchmark.rs"
+    ],
+    "exit": 0
+  },
+  {
+    "tag": "delivery-default",
+    "cmd": [
+      "cargo",
+      "test",
+      "-p",
+      "dftd3",
+      "--lib",
+      "--",
+      "--test-threads=1"
+    ],
+    "exit": 0
+  },
+  {
+    "tag": "delivery-components",
+    "cmd": [
+      "cargo",
+      "test",
+      "--release",
+      "-p",
+      "dftd3",
+      "periodic_titanium_componentwise_acceptance",
+      "--lib",
+      "--",
+      "--ignored",
+      "--nocapture",
+      "--test-threads=1"
+    ],
+    "exit": 0
+  },
+  {
+    "tag": "delivery-gpu-feature",
+    "cmd": [
+      "cargo",
+      "test",
+      "--release",
+      "-p",
+      "dftd3",
+      "--features",
+      "webgpu",
+      "--lib",
+      "--",
+      "--test-threads=1"
+    ],
+    "exit": 0
+  },
+  {
+    "tag": "delivery-doc",
+    "cmd": [
+      "cargo",
+      "test",
+      "-p",
+      "dftd3",
+      "--doc"
+    ],
+    "exit": 0
+  },
+  {
+    "tag": "delivery-clippy",
+    "cmd": [
+      "cargo",
+      "clippy",
+      "-p",
+      "dftd3",
+      "--features",
+      "webgpu",
+      "--lib",
+      "--no-deps",
+      "--",
+      "-A",
+      "clippy::needless_range_loop",
+      "-A",
+      "clippy::large_const_arrays",
+      "-A",
+      "clippy::type_complexity",
+      "-D",
+      "warnings"
+    ],
+    "exit": 0
+  },
+  {
+    "tag": "delivery-integration",
+    "cmd": [
+      "cargo",
+      "test",
+      "-p",
+      "tb",
+      "--test",
+      "d3_owner_integration",
+      "--test",
+      "d3_xtb_integration"
+    ],
+    "exit": 0
+  },
+  {
+    "tag": "delivery-build",
+    "cmd": [
+      "cargo",
+      "build",
+      "--release",
+      "-p",
+      "dftd3",
+      "--example",
+      "d3_cpu_damping_benchmark"
+    ],
+    "exit": 0
+  }
+]

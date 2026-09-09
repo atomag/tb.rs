@@ -1,7 +1,7 @@
 //! Opt-in benchmark-scale acceptance against the retained scalar source translation.
 //! No external executable is launched. Fixed released-binary oracles remain in oracle.rs.
 use super::*;
-use mctc::io::{CoordinateUnit, read_xyz};
+use mctc::io::{read_xyz, CoordinateUnit};
 use std::{fs::File, path::Path};
 
 fn scalar_reference(d3: &D3Dispersion, mol: &Structure) -> D3Evaluation {
@@ -16,8 +16,8 @@ fn scalar_reference(d3: &D3Dispersion, mol: &Structure) -> D3Evaluation {
     let mut dedcn = vec![0.0; mol.natoms];
     let mut gradient = Array2::zeros((mol.natoms, 3));
     let mut sigma = Array2::zeros((3, 3));
-    rational::add_two_body_derivatives(
-        d3.parameters,
+    two_body::add_two_body_derivatives(
+        d3.damping,
         mol,
         &ORIGIN_TRANSLATIONS,
         d3.cutoff.two_body,
@@ -29,7 +29,9 @@ fn scalar_reference(d3: &D3Dispersion, mol: &Structure) -> D3Evaluation {
         &mut sigma,
     );
     atm::add_three_body_derivatives(
-        d3.parameters,
+        d3.damping.s9(),
+        d3.damping.alp(),
+        d3.damping.atm_cartesian_multiplicity(),
         mol,
         &ORIGIN_TRANSLATIONS,
         d3.cutoff.three_body,

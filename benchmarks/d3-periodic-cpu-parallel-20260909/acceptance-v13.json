@@ -1,0 +1,2912 @@
+{
+  "metadata": {
+    "captured_at": 1788940860.518498,
+    "platform": "macOS-27.0-arm64-arm-64bit-Mach-O",
+    "git_head": "32ec126a1d93c1fdbd455d6446b4a068ac13fc3f",
+    "hashes": {
+      "binary": "722651691892f4ecfaf40b7d0337161e4c1f2e006b92cc221a10b7af1b5c118f",
+      "input": "487d16c35eb2dbde515d2e7c8d6e1c00fbbfd4a860f7b0ce6b323b96021c8ecd",
+      "runner": "448a68461b2cdef0a7a45a4985021dd21b54bb91b13ccb2d8434be17d828f20f"
+    },
+    "source_before": {
+      "Cargo.lock": "a83d50930c0d8e8b2d3c979b4a949695858d9b321e065b3e7874d16825b18a96",
+      "Cargo.toml": "f9dc5a29c0c2a6f409773d02df4b693dc587d1e82345f233a7c9c7e01594dac4",
+      "crates/dftd3/Cargo.toml": "05d1f987d1f045e7e6266b4f7df9e7bd6d5c0c526d1426ae8478186f296853c9",
+      "crates/dftd3/examples/d3_cpu_damping_benchmark.rs": "867209063600e802c844a22b443f0657148489d566583e63aac875a22a30d6d6",
+      "crates/dftd3/examples/d3_gpu_acceptance.rs": "1613855a54c9043f5b8ea8f415902f75944f605136c5f79659f0fe9cec3028e9",
+      "crates/dftd3/examples/d3_periodic_benchmark.rs": "0f2a59bfe8298199b4e32d0d44d8a0a4f0bed0f95429c6a8022b34e6415a8438",
+      "crates/dftd3/src/additional_parameter_data.in": "0635536ef82d637fdaae9e493bd659f661477a860e61e63ae6308b6422bda45a",
+      "crates/dftd3/src/atm.rs": "9f55b536e3218702ac8a179971fb6df1b095de89e2af17be483535e07d46de82",
+      "crates/dftd3/src/cso_parameter_data.in": "b3e77e3d14255af593a96a1d5d46bfe78ec675a36e162cc87931a762f5c493a0",
+      "crates/dftd3/src/damping.rs": "2a714e9e67a822dcade6e2d90654709db7000a605bc55a209a8f27716fafba3d",
+      "crates/dftd3/src/error.rs": "cdb415863338328c7d2ffa298bb2b3d400a57912a6e4540d39ba0e58e489ee92",
+      "crates/dftd3/src/execution.rs": "334f179eeef5da264370fcfd68ae204ba656f2037f5568226978a813d5d27129",
+      "crates/dftd3/src/lib.rs": "91fbe2caf0d4d7ceafd5a9be2a44e1cea621cd645d841445d709152499f916cf",
+      "crates/dftd3/src/model.rs": "d360e219e93963061d03a22e3e1df5c97d989a927f65bef46004380721cd51c2",
+      "crates/dftd3/src/molecular_atm.rs": "8fdaffe87f32d8ba9dbb4db64ffddffc7a7439622ad4955cb3e1bf555c46acaa",
+      "crates/dftd3/src/ncoord.rs": "1314df97395f519495fe5cd6075512b2cee92c7a06fa853a2c3ed2810c2e04a4",
+      "crates/dftd3/src/parameter_data.in": "ef16801e7a40627fbd7d195056e382467f2bcf605c7b41407b42a56c78f5b7bf",
+      "crates/dftd3/src/parameters.rs": "4bbb0c1a7b202646bdfc16e87bbe1ce02005d75b796ab1742b1397a32d714293",
+      "crates/dftd3/src/periodic_atm/kernel.rs": "86c3b0a6ce335115acb973ff0b1fd3b869e80de88855a1d4252b7823102227e9",
+      "crates/dftd3/src/periodic_atm/tests.rs": "6bbebfd77feb8632713f832ee93e6ad888b4e6ae8b2d8a4b14f1bd529a2517a0",
+      "crates/dftd3/src/periodic_atm.rs": "27df296529ac5f0c4b89e1665abfd30f432535a5e6e50fd1804e8159db6ddcff",
+      "crates/dftd3/src/profile.rs": "ecc0cf868f5e478f2be5d9cfc4a43bbfb320e28c1968373b946c7f481543bf2f",
+      "crates/dftd3/src/reference_data.rs": "dd12fd2ae0661e8c4586650f3f9df250d782df30f9149d50640481f873399638",
+      "crates/dftd3/src/tests/acceptance.rs": "68f0dd909bb1a6ae25cb0e79a01161d354407d97fe742743feb8a91dcef7307c",
+      "crates/dftd3/src/tests/oracle.rs": "49d853d4ed404965e02870a47b2107fb3ce97a9534a9671d6744c12b52a270fe",
+      "crates/dftd3/src/tests/parallel.rs": "ce32d053531a5e059c5d8e0e323c1e73aa53fc3630693de7c800db87d65dd982",
+      "crates/dftd3/src/tests/periodic_parallel.rs": "f3c5f32d85d45a550af40a5cb1be75f4b73749620ffd6690280176fb8bbc6aca",
+      "crates/dftd3/src/tests.rs": "bf9539081fd7244da3f4877aac5ce07c6b69f7d759cc9156f764e61ec4b804fc",
+      "crates/dftd3/src/two_body.rs": "8d41f27da7fb6df8cd635d6db1220b9da99f2ad9ce32ebad159fa10200ebfcd9",
+      "crates/dftd3/src/webgpu/d3.wgsl": "1a64554bc3b864d34ce7d6cf3aadf2c6639265ceef390db0fd5486ffcdf6dbb3",
+      "crates/dftd3/src/webgpu/mod.rs": "b989fb995a14c840afec0255bc6f4ba4f21038211749c7dd1ecb3ae3044aa0d9",
+      "crates/dftd3/src/webgpu/periodic/tests/lifecycle.rs": "d33ff11a13587a5790ea6bd17017e45ce739051c9e77354fff39c6c7e6b17b98",
+      "crates/dftd3/src/webgpu/periodic/tests.rs": "fa7fab961e288843d20b2b56adf32f45ec8bc90a7e244d02735755fcee228745",
+      "crates/dftd3/src/webgpu/periodic.rs": "48226e10737a2c6bc526e1cd738db81b378d53557d48f885097f03abbcc0896d",
+      "crates/dftd3/src/webgpu/periodic.wgsl": "0935c70f8ebb160cf261f596266bb485f10057a9216ff1a6fe823396e7ac3e08",
+      "crates/dftd3/src/webgpu/tests.rs": "5889e5b4fe6d2c0eb7c18e82c20c21c5b61efa2cf32e6557715627c93c155236"
+    },
+    "configuration": {
+      "label": "acceptance-v13",
+      "rounds": 4,
+      "iterations": 8,
+      "samples": 5,
+      "warmup_ms": 1000
+    },
+    "efficiency_definition": "median(T1)/(8*median(T8)); same optimized binary",
+    "timing_scope": "warm complete public evaluation including allocations, image/power reconstruction, CN, C6, pair, ATM, derivatives, reductions, checksums and result return",
+    "excluded": "process launch, parsing, model and initial worker pool creation, warmups, output I/O",
+    "scheduling": "OS scheduled dedicated worker threads; no hard affinity; macOS workers all use user-initiated QoS",
+    "cutoffs_bohr": [
+      25,
+      50,
+      25
+    ],
+    "arithmetic": "f64",
+    "cso": {
+      "s6": 1,
+      "s9": 1,
+      "a1": 0.24,
+      "a2": 2.5,
+      "a3": 0,
+      "a4": 6.25,
+      "alp": 14
+    },
+    "z": {
+      "s6": 1,
+      "s8": 1,
+      "s9": 1,
+      "a1": 200770,
+      "alp": 14
+    }
+  },
+  "rows": [
+    {
+      "scheme": "cso",
+      "mode": "energy",
+      "threads": 1,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "energy",
+        "1",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940860.5741482,
+      "wall_seconds": 6.235478639602661,
+      "load_before": [
+        2.6533203125,
+        3.24365234375,
+        3.59619140625
+      ],
+      "load_after": [
+        2.8408203125,
+        3.2724609375,
+        3.60400390625
+      ],
+      "stdout": "SAMPLES_NS 123687151.125000 118102531.250000 116991046.875000 115379135.500000 116175427.125000\nrust,cso,energy,192,1,1,8,5,9,116991046.875000,115379135.500000,123687151.125000,-2.44989866114618415e0,0.00000000000000000e0,0.00000000000000000e0,-1.20045034396162933e2\n",
+      "stderr": "        6.23 real         5.90 user         0.05 sys\n            57393152  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3710  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                2605  involuntary context switches\n         98665205236  instructions retired\n         25097272027  cycles elapsed\n            56377800  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 9,
+      "samples_ns": [
+        123687151.125,
+        118102531.25,
+        116991046.875,
+        115379135.5,
+        116175427.125
+      ],
+      "median_ns": 116991046.875,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 57393152,
+        "instructions retired": 98665205236,
+        "cycles elapsed": 25097272027,
+        "peak memory footprint": 56377800
+      },
+      "round": 0,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "energy",
+      "threads": 4,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "energy",
+        "4",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940866.810946,
+      "wall_seconds": 2.3329501152038574,
+      "load_before": [
+        2.8408203125,
+        3.2724609375,
+        3.60400390625
+      ],
+      "load_after": [
+        3.013671875,
+        3.30078125,
+        3.61181640625
+      ],
+      "stdout": "SAMPLES_NS 32037026.000000 31893348.875000 31880343.750000 31798885.500000 31916338.500000\nrust,cso,energy,192,1,4,8,5,32,31893348.875000,31798885.500000,32037026.000000,-2.44989866114618415e0,0.00000000000000000e0,0.00000000000000000e0,-1.76392703602525330e2\n",
+      "stderr": "        2.33 real         9.20 user         0.04 sys\n            49397760  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3234  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                2445  involuntary context switches\n        144129475099  instructions retired\n         36514229258  cycles elapsed\n            48349616  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 32,
+      "samples_ns": [
+        32037026.0,
+        31893348.875,
+        31880343.75,
+        31798885.5,
+        31916338.5
+      ],
+      "median_ns": 31893348.875,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 49397760,
+        "instructions retired": 144129475099,
+        "cycles elapsed": 36514229258,
+        "peak memory footprint": 48349616
+      },
+      "round": 0,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "energy",
+      "threads": 8,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "energy",
+        "8",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940869.145165,
+      "wall_seconds": 1.721452236175537,
+      "load_before": [
+        3.013671875,
+        3.30078125,
+        3.61181640625
+      ],
+      "load_after": [
+        3.013671875,
+        3.30078125,
+        3.61181640625
+      ],
+      "stdout": "SAMPLES_NS 17852677.000000 18216520.750000 16624359.375000 17159645.750000 16405307.375000\nrust,cso,energy,192,1,8,8,5,61,17159645.750000,16405307.375000,18216520.750000,-2.44989866114618415e0,0.00000000000000000e0,0.00000000000000000e0,-2.47439764775764928e2\n",
+      "stderr": "        1.71 real        13.18 user         0.13 sys\n            48955392  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3218  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n               13028  involuntary context switches\n        201922849396  instructions retired\n         51935091416  cycles elapsed\n            47940064  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 61,
+      "samples_ns": [
+        17852677.0,
+        18216520.75,
+        16624359.375,
+        17159645.75,
+        16405307.375
+      ],
+      "median_ns": 17159645.75,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 48955392,
+        "instructions retired": 201922849396,
+        "cycles elapsed": 51935091416,
+        "peak memory footprint": 47940064
+      },
+      "round": 0,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "gradient",
+      "threads": 1,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "gradient",
+        "1",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940870.867871,
+      "wall_seconds": 12.736278057098389,
+      "load_before": [
+        3.013671875,
+        3.30078125,
+        3.61181640625
+      ],
+      "load_after": [
+        2.849609375,
+        3.251953125,
+        3.58837890625
+      ],
+      "stdout": "SAMPLES_NS 279792328.125000 288131875.000000 285143453.125000 277778244.750000 283240281.250000\nrust,cso,gradient,192,1,1,8,5,4,283240281.250000,277778244.750000,288131875.000000,-2.44989866114618415e0,2.47150931389399137e-6,2.30578556675740316e1,9.69376164496200587e0\n",
+      "stderr": "       12.73 real        12.62 user         0.06 sys\n            50823168  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3309  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                1771  involuntary context switches\n        234205797622  instructions retired\n         54494418117  cycles elapsed\n            49807816  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 4,
+      "samples_ns": [
+        279792328.125,
+        288131875.0,
+        285143453.125,
+        277778244.75,
+        283240281.25
+      ],
+      "median_ns": 283240281.25,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 2.4715093138939914e-06,
+      "sigma_l2_sq": 23.05785566757403,
+      "counters": {
+        "maximum resident set size": 50823168,
+        "instructions retired": 234205797622,
+        "cycles elapsed": 54494418117,
+        "peak memory footprint": 49807816
+      },
+      "round": 0,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 6.460251218146709e-14,
+        "sigma_l2_sq": 2.0376846433428873e-12
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "gradient",
+      "threads": 4,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "gradient",
+        "4",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940883.605747,
+      "wall_seconds": 4.166757106781006,
+      "load_before": [
+        2.849609375,
+        3.251953125,
+        3.58837890625
+      ],
+      "load_after": [
+        3.181640625,
+        3.31396484375,
+        3.60791015625
+      ],
+      "stdout": "SAMPLES_NS 76769849.000000 76446453.125000 76809031.250000 76672583.375000 78713869.750000\nrust,cso,gradient,192,1,4,8,5,13,76769849.000000,76446453.125000,78713869.750000,-2.44989866114618415e0,2.47150931389399137e-6,2.30578556675740316e1,1.16765765268860591e1\n",
+      "stderr": "        4.16 real        16.38 user         0.11 sys\n            53641216  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3484  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                8210  involuntary context switches\n        281258368315  instructions retired\n         65801615498  cycles elapsed\n            52593072  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 13,
+      "samples_ns": [
+        76769849.0,
+        76446453.125,
+        76809031.25,
+        76672583.375,
+        78713869.75
+      ],
+      "median_ns": 76769849.0,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 2.4715093138939914e-06,
+      "sigma_l2_sq": 23.05785566757403,
+      "counters": {
+        "maximum resident set size": 53641216,
+        "instructions retired": 281258368315,
+        "cycles elapsed": 65801615498,
+        "peak memory footprint": 52593072
+      },
+      "round": 0,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 6.460251218146709e-14,
+        "sigma_l2_sq": 2.0376846433428873e-12
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "gradient",
+      "threads": 8,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "gradient",
+        "8",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940887.773773,
+      "wall_seconds": 2.6310880184173584,
+      "load_before": [
+        3.181640625,
+        3.31396484375,
+        3.60791015625
+      ],
+      "load_after": [
+        3.181640625,
+        3.31396484375,
+        3.60791015625
+      ],
+      "stdout": "SAMPLES_NS 39225171.875000 39637916.750000 39167989.625000 39047734.375000 39001994.750000\nrust,cso,gradient,192,1,8,8,5,26,39167989.625000,39001994.750000,39637916.750000,-2.44989866114618415e0,2.47150931389399137e-6,2.30578556675740316e1,1.45406424674430248e1\n",
+      "stderr": "        2.62 real        20.54 user         0.13 sys\n            47628288  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3139  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n               11470  involuntary context switches\n        349321054438  instructions retired\n         81561990837  cycles elapsed\n            46596552  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 26,
+      "samples_ns": [
+        39225171.875,
+        39637916.75,
+        39167989.625,
+        39047734.375,
+        39001994.75
+      ],
+      "median_ns": 39167989.625,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 2.4715093138939914e-06,
+      "sigma_l2_sq": 23.05785566757403,
+      "counters": {
+        "maximum resident set size": 47628288,
+        "instructions retired": 349321054438,
+        "cycles elapsed": 81561990837,
+        "peak memory footprint": 46596552
+      },
+      "round": 0,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 6.460251218146709e-14,
+        "sigma_l2_sq": 2.0376846433428873e-12
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "energy",
+      "threads": 1,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "energy",
+        "1",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940890.406143,
+      "wall_seconds": 5.921110153198242,
+      "load_before": [
+        3.181640625,
+        3.31396484375,
+        3.60791015625
+      ],
+      "load_after": [
+        3.0068359375,
+        3.275390625,
+        3.59228515625
+      ],
+      "stdout": "SAMPLES_NS 119453687.500000 116637609.375000 119765494.875000 118332932.250000 117963505.250000\nrust,z,energy,192,1,1,8,5,9,118332932.250000,116637609.375000,119765494.875000,-2.15342755635950928e-1,0.00000000000000000e0,0.00000000000000000e0,-1.05517950261616029e1\n",
+      "stderr": "        5.91 real         5.84 user         0.05 sys\n            47677440  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3117  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                2168  involuntary context switches\n         96750200862  instructions retired\n         24796434398  cycles elapsed\n            46645680  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 9,
+      "samples_ns": [
+        119453687.5,
+        116637609.375,
+        119765494.875,
+        118332932.25,
+        117963505.25
+      ],
+      "median_ns": 118332932.25,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 47677440,
+        "instructions retired": 96750200862,
+        "cycles elapsed": 24796434398,
+        "peak memory footprint": 46645680
+      },
+      "round": 0,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "energy",
+      "threads": 4,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "energy",
+        "4",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940896.32861,
+      "wall_seconds": 2.3019721508026123,
+      "load_before": [
+        3.0068359375,
+        3.275390625,
+        3.59228515625
+      ],
+      "load_after": [
+        3.326171875,
+        3.3369140625,
+        3.61181640625
+      ],
+      "stdout": "SAMPLES_NS 31432666.750000 31465083.375000 31399885.375000 31595494.750000 31407177.125000\nrust,z,energy,192,1,4,8,5,32,31432666.750000,31399885.375000,31595494.750000,-2.15342755635950928e-1,0.00000000000000000e0,0.00000000000000000e0,-1.55046784057884928e1\n",
+      "stderr": "        2.29 real         9.04 user         0.06 sys\n            49430528  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3227  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                3786  involuntary context switches\n        141368667975  instructions retired\n         36187211717  cycles elapsed\n            48398792  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 32,
+      "samples_ns": [
+        31432666.75,
+        31465083.375,
+        31399885.375,
+        31595494.75,
+        31407177.125
+      ],
+      "median_ns": 31432666.75,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 49430528,
+        "instructions retired": 141368667975,
+        "cycles elapsed": 36187211717,
+        "peak memory footprint": 48398792
+      },
+      "round": 0,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "energy",
+      "threads": 8,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "energy",
+        "8",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940898.63192,
+      "wall_seconds": 1.6823909282684326,
+      "load_before": [
+        3.326171875,
+        3.3369140625,
+        3.61181640625
+      ],
+      "load_after": [
+        3.326171875,
+        3.3369140625,
+        3.61181640625
+      ],
+      "stdout": "SAMPLES_NS 16026963.500000 16066359.375000 16243380.250000 16424984.375000 16279281.250000\nrust,z,energy,192,1,8,8,5,63,16243380.250000,16026963.500000,16424984.375000,-2.15342755635950928e-1,0.00000000000000000e0,0.00000000000000000e0,-2.21803038305029965e1\n",
+      "stderr": "        1.67 real        13.04 user         0.11 sys\n            43663360  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                2902  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                9625  involuntary context switches\n        201834353457  instructions retired\n         51847273188  cycles elapsed\n            42631624  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 63,
+      "samples_ns": [
+        16026963.5,
+        16066359.375,
+        16243380.25,
+        16424984.375,
+        16279281.25
+      ],
+      "median_ns": 16243380.25,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 43663360,
+        "instructions retired": 201834353457,
+        "cycles elapsed": 51847273188,
+        "peak memory footprint": 42631624
+      },
+      "round": 0,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "gradient",
+      "threads": 1,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "gradient",
+        "1",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940900.315688,
+      "wall_seconds": 12.560858249664307,
+      "load_before": [
+        3.326171875,
+        3.3369140625,
+        3.61181640625
+      ],
+      "load_after": [
+        3.26513671875,
+        3.31982421875,
+        3.60009765625
+      ],
+      "stdout": "SAMPLES_NS 276203906.250000 278313807.250000 287258161.375000 277089239.500000 275315005.250000\nrust,z,gradient,192,1,1,8,5,4,277089239.500000,275315005.250000,287258161.375000,-2.15342755635950928e-1,8.55284153096485014e-10,2.64677193165073418e-2,-5.52035187225464252e0\n",
+      "stderr": "       12.55 real        12.41 user         0.10 sys\n            49692672  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3240  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                3063  involuntary context switches\n        231938949193  instructions retired\n         53813525384  cycles elapsed\n            48660912  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 4,
+      "samples_ns": [
+        276203906.25,
+        278313807.25,
+        287258161.375,
+        277089239.5,
+        275315005.25
+      ],
+      "median_ns": 277089239.5,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 8.55284153096485e-10,
+      "sigma_l2_sq": 0.026467719316507342,
+      "counters": {
+        "maximum resident set size": 49692672,
+        "instructions retired": 231938949193,
+        "cycles elapsed": 53813525384,
+        "peak memory footprint": 48660912
+      },
+      "round": 0,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 2.5236342834842828e-12,
+        "sigma_l2_sq": 5.03503781790412e-11
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "gradient",
+      "threads": 4,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "gradient",
+        "4",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940912.877881,
+      "wall_seconds": 4.175958871841431,
+      "load_before": [
+        3.26513671875,
+        3.31982421875,
+        3.60009765625
+      ],
+      "load_after": [
+        3.26513671875,
+        3.31982421875,
+        3.60009765625
+      ],
+      "stdout": "SAMPLES_NS 75777609.375000 75596114.500000 75799416.750000 75749458.375000 76147989.625000\nrust,z,gradient,192,1,4,8,5,14,75777609.375000,75596114.500000,76147989.625000,-2.15342755635950928e-1,8.55284153096485014e-10,2.64677193165073418e-2,-6.77497729776706148e0\n",
+      "stderr": "        4.17 real        16.51 user         0.06 sys\n            53657600  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3489  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                3259  involuntary context switches\n        283571211728  instructions retired\n         65459808434  cycles elapsed\n            52609456  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 14,
+      "samples_ns": [
+        75777609.375,
+        75596114.5,
+        75799416.75,
+        75749458.375,
+        76147989.625
+      ],
+      "median_ns": 75777609.375,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 8.55284153096485e-10,
+      "sigma_l2_sq": 0.026467719316507342,
+      "counters": {
+        "maximum resident set size": 53657600,
+        "instructions retired": 283571211728,
+        "cycles elapsed": 65459808434,
+        "peak memory footprint": 52609456
+      },
+      "round": 0,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 2.5236342834842828e-12,
+        "sigma_l2_sq": 5.03503781790412e-11
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "gradient",
+      "threads": 8,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "gradient",
+        "8",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940917.0553641,
+      "wall_seconds": 2.6024739742279053,
+      "load_before": [
+        3.26513671875,
+        3.31982421875,
+        3.60009765625
+      ],
+      "load_after": [
+        3.72412109375,
+        3.4140625,
+        3.63134765625
+      ],
+      "stdout": "SAMPLES_NS 39005911.500000 38483682.375000 38441026.000000 38331104.125000 38466005.250000\nrust,z,gradient,192,1,8,8,5,26,38466005.250000,38331104.125000,39005911.500000,-2.15342755635950928e-1,8.55284153096485014e-10,2.64677193165073418e-2,-8.28052780838196334e0\n",
+      "stderr": "        2.59 real        20.30 user         0.13 sys\n            51200000  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3353  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n               11193  involuntary context switches\n        345894060207  instructions retired\n         80458812335  cycles elapsed\n            50184672  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 26,
+      "samples_ns": [
+        39005911.5,
+        38483682.375,
+        38441026.0,
+        38331104.125,
+        38466005.25
+      ],
+      "median_ns": 38466005.25,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 8.55284153096485e-10,
+      "sigma_l2_sq": 0.026467719316507342,
+      "counters": {
+        "maximum resident set size": 51200000,
+        "instructions retired": 345894060207,
+        "cycles elapsed": 80458812335,
+        "peak memory footprint": 50184672
+      },
+      "round": 0,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 2.5236342834842828e-12,
+        "sigma_l2_sq": 5.03503781790412e-11
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "gradient",
+      "threads": 8,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "gradient",
+        "8",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940919.659174,
+      "wall_seconds": 2.637753963470459,
+      "load_before": [
+        3.72412109375,
+        3.4140625,
+        3.63134765625
+      ],
+      "load_after": [
+        3.72412109375,
+        3.4140625,
+        3.63134765625
+      ],
+      "stdout": "SAMPLES_NS 38438614.625000 38327364.625000 38630531.250000 40603406.250000 38784974.000000\nrust,z,gradient,192,1,8,8,5,27,38630531.250000,38327364.625000,40603406.250000,-2.15342755635950928e-1,8.55284153096485014e-10,2.64677193165073418e-2,-8.40599035093320524e0\n",
+      "stderr": "        2.63 real        20.57 user         0.12 sys\n            47448064  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3129  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n               11008  involuntary context switches\n        351043631211  instructions retired\n         81433854814  cycles elapsed\n            46416328  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 27,
+      "samples_ns": [
+        38438614.625,
+        38327364.625,
+        38630531.25,
+        40603406.25,
+        38784974.0
+      ],
+      "median_ns": 38630531.25,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 8.55284153096485e-10,
+      "sigma_l2_sq": 0.026467719316507342,
+      "counters": {
+        "maximum resident set size": 47448064,
+        "instructions retired": 351043631211,
+        "cycles elapsed": 81433854814,
+        "peak memory footprint": 46416328
+      },
+      "round": 1,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 2.5236342834842828e-12,
+        "sigma_l2_sq": 5.03503781790412e-11
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "gradient",
+      "threads": 4,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "gradient",
+        "4",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940922.29825,
+      "wall_seconds": 4.1864471435546875,
+      "load_before": [
+        3.72412109375,
+        3.4140625,
+        3.63134765625
+      ],
+      "load_after": [
+        3.90625,
+        3.45654296875,
+        3.64501953125
+      ],
+      "stdout": "SAMPLES_NS 75815807.375000 75957927.125000 75609281.250000 76266088.625000 76092875.000000\nrust,z,gradient,192,1,4,8,5,14,75957927.125000,75609281.250000,76266088.625000,-2.15342755635950928e-1,8.55284153096485014e-10,2.64677193165073418e-2,-6.77497729776706148e0\n",
+      "stderr": "        4.18 real        16.54 user         0.07 sys\n            53641216  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3484  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                4411  involuntary context switches\n        283584292173  instructions retired\n         65549799045  cycles elapsed\n            52609480  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 14,
+      "samples_ns": [
+        75815807.375,
+        75957927.125,
+        75609281.25,
+        76266088.625,
+        76092875.0
+      ],
+      "median_ns": 75957927.125,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 8.55284153096485e-10,
+      "sigma_l2_sq": 0.026467719316507342,
+      "counters": {
+        "maximum resident set size": 53641216,
+        "instructions retired": 283584292173,
+        "cycles elapsed": 65549799045,
+        "peak memory footprint": 52609480
+      },
+      "round": 1,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 2.5236342834842828e-12,
+        "sigma_l2_sq": 5.03503781790412e-11
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "gradient",
+      "threads": 1,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "gradient",
+        "1",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940926.486204,
+      "wall_seconds": 12.777947187423706,
+      "load_before": [
+        3.90625,
+        3.45654296875,
+        3.64501953125
+      ],
+      "load_after": [
+        4.13427734375,
+        3.53076171875,
+        3.66796875
+      ],
+      "stdout": "SAMPLES_NS 285290723.875000 285944968.750000 283938645.875000 282701791.625000 280555557.375000\nrust,z,gradient,192,1,1,8,5,4,283938645.875000,280555557.375000,285944968.750000,-2.15342755635950928e-1,8.55284153096485014e-10,2.64677193165073418e-2,-5.52035187225464252e0\n",
+      "stderr": "       12.77 real        12.60 user         0.12 sys\n            50200576  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3273  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                5385  involuntary context switches\n        231976014879  instructions retired\n         54007855704  cycles elapsed\n            49185224  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 4,
+      "samples_ns": [
+        285290723.875,
+        285944968.75,
+        283938645.875,
+        282701791.625,
+        280555557.375
+      ],
+      "median_ns": 283938645.875,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 8.55284153096485e-10,
+      "sigma_l2_sq": 0.026467719316507342,
+      "counters": {
+        "maximum resident set size": 50200576,
+        "instructions retired": 231976014879,
+        "cycles elapsed": 54007855704,
+        "peak memory footprint": 49185224
+      },
+      "round": 1,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 2.5236342834842828e-12,
+        "sigma_l2_sq": 5.03503781790412e-11
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "energy",
+      "threads": 8,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "energy",
+        "8",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940939.265537,
+      "wall_seconds": 1.6731431484222412,
+      "load_before": [
+        4.13427734375,
+        3.53076171875,
+        3.66796875
+      ],
+      "load_after": [
+        4.13427734375,
+        3.53076171875,
+        3.66796875
+      ],
+      "stdout": "SAMPLES_NS 16132567.750000 16132750.000000 16175286.500000 16263661.375000 16363989.625000\nrust,z,energy,192,1,8,8,5,62,16175286.500000,16132567.750000,16363989.625000,-2.15342755635950928e-1,0.00000000000000000e0,0.00000000000000000e0,-2.19649610748670447e1\n",
+      "stderr": "        1.67 real        12.96 user         0.12 sys\n            44253184  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                2934  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n               10789  involuntary context switches\n        199923452163  instructions retired\n         51426684371  cycles elapsed\n            43237856  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 62,
+      "samples_ns": [
+        16132567.75,
+        16132750.0,
+        16175286.5,
+        16263661.375,
+        16363989.625
+      ],
+      "median_ns": 16175286.5,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 44253184,
+        "instructions retired": 199923452163,
+        "cycles elapsed": 51426684371,
+        "peak memory footprint": 43237856
+      },
+      "round": 1,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "energy",
+      "threads": 4,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "energy",
+        "4",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940940.940083,
+      "wall_seconds": 2.310391902923584,
+      "load_before": [
+        4.13427734375,
+        3.53076171875,
+        3.66796875
+      ],
+      "load_after": [
+        4.443359375,
+        3.6044921875,
+        3.69287109375
+      ],
+      "stdout": "SAMPLES_NS 31298270.875000 31423442.625000 31456234.375000 31704776.000000 31453145.875000\nrust,z,energy,192,1,4,8,5,32,31453145.875000,31298270.875000,31704776.000000,-2.15342755635950928e-1,0.00000000000000000e0,0.00000000000000000e0,-1.55046784057884928e1\n",
+      "stderr": "        2.30 real         9.09 user         0.05 sys\n            49414144  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3223  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                3124  involuntary context switches\n        141348232397  instructions retired\n         36075497784  cycles elapsed\n            48366000  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 32,
+      "samples_ns": [
+        31298270.875,
+        31423442.625,
+        31456234.375,
+        31704776.0,
+        31453145.875
+      ],
+      "median_ns": 31453145.875,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 49414144,
+        "instructions retired": 141348232397,
+        "cycles elapsed": 36075497784,
+        "peak memory footprint": 48366000
+      },
+      "round": 1,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "energy",
+      "threads": 1,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "energy",
+        "1",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940943.2518559,
+      "wall_seconds": 6.020708084106445,
+      "load_before": [
+        4.443359375,
+        3.6044921875,
+        3.69287109375
+      ],
+      "load_after": [
+        4.24755859375,
+        3.57763671875,
+        3.6826171875
+      ],
+      "stdout": "SAMPLES_NS 118885625.000000 117277849.000000 118294671.875000 121760875.000000 121690890.625000\nrust,z,energy,192,1,1,8,5,9,118885625.000000,117277849.000000,121760875.000000,-2.15342755635950928e-1,0.00000000000000000e0,0.00000000000000000e0,-1.05517950261616029e1\n",
+      "stderr": "        6.01 real         5.96 user         0.03 sys\n            46841856  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3067  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                2436  involuntary context switches\n         96734582637  instructions retired\n         24716626254  cycles elapsed\n            45826480  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 9,
+      "samples_ns": [
+        118885625.0,
+        117277849.0,
+        118294671.875,
+        121760875.0,
+        121690890.625
+      ],
+      "median_ns": 118885625.0,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 46841856,
+        "instructions retired": 96734582637,
+        "cycles elapsed": 24716626254,
+        "peak memory footprint": 45826480
+      },
+      "round": 1,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "gradient",
+      "threads": 8,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "gradient",
+        "8",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940949.278718,
+      "wall_seconds": 2.731482982635498,
+      "load_before": [
+        4.24755859375,
+        3.57763671875,
+        3.6826171875
+      ],
+      "load_after": [
+        4.24755859375,
+        3.57763671875,
+        3.6826171875
+      ],
+      "stdout": "SAMPLES_NS 41044000.000000 40583942.750000 42251890.625000 41186614.625000 41130270.750000\nrust,cso,gradient,192,1,8,8,5,26,41130270.750000,40583942.750000,42251890.625000,-2.44989866114618415e0,2.47150931389399137e-6,2.30578556675740316e1,1.45406424674430248e1\n",
+      "stderr": "        2.72 real        21.02 user         0.21 sys\n            46432256  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3065  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n               31405  involuntary context switches\n        349589257408  instructions retired\n         82355966021  cycles elapsed\n            45400520  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 26,
+      "samples_ns": [
+        41044000.0,
+        40583942.75,
+        42251890.625,
+        41186614.625,
+        41130270.75
+      ],
+      "median_ns": 41130270.75,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 2.4715093138939914e-06,
+      "sigma_l2_sq": 23.05785566757403,
+      "counters": {
+        "maximum resident set size": 46432256,
+        "instructions retired": 349589257408,
+        "cycles elapsed": 82355966021,
+        "peak memory footprint": 45400520
+      },
+      "round": 1,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 6.460251218146709e-14,
+        "sigma_l2_sq": 2.0376846433428873e-12
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "gradient",
+      "threads": 4,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "gradient",
+        "4",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940952.012058,
+      "wall_seconds": 4.214806795120239,
+      "load_before": [
+        4.24755859375,
+        3.57763671875,
+        3.6826171875
+      ],
+      "load_after": [
+        4.5478515625,
+        3.65087890625,
+        3.70751953125
+      ],
+      "stdout": "SAMPLES_NS 77057145.875000 76116692.750000 78070369.875000 77139604.125000 81259927.125000\nrust,cso,gradient,192,1,4,8,5,13,77139604.125000,76116692.750000,81259927.125000,-2.44989866114618415e0,2.47150931389399137e-6,2.30578556675740316e1,1.16765765268860591e1\n",
+      "stderr": "        4.21 real        16.50 user         0.07 sys\n            54116352  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3515  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n               10611  involuntary context switches\n        281277197017  instructions retired\n         65798547542  cycles elapsed\n            53101024  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 13,
+      "samples_ns": [
+        77057145.875,
+        76116692.75,
+        78070369.875,
+        77139604.125,
+        81259927.125
+      ],
+      "median_ns": 77139604.125,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 2.4715093138939914e-06,
+      "sigma_l2_sq": 23.05785566757403,
+      "counters": {
+        "maximum resident set size": 54116352,
+        "instructions retired": 281277197017,
+        "cycles elapsed": 65798547542,
+        "peak memory footprint": 53101024
+      },
+      "round": 1,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 6.460251218146709e-14,
+        "sigma_l2_sq": 2.0376846433428873e-12
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "gradient",
+      "threads": 1,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "gradient",
+        "1",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940956.228831,
+      "wall_seconds": 13.555274963378906,
+      "load_before": [
+        4.5478515625,
+        3.65087890625,
+        3.70751953125
+      ],
+      "load_after": [
+        4.1123046875,
+        3.60107421875,
+        3.6884765625
+      ],
+      "stdout": "SAMPLES_NS 310588552.125000 298008744.750000 308820604.250000 300827651.125000 289843083.375000\nrust,cso,gradient,192,1,1,8,5,4,300827651.125000,289843083.375000,310588552.125000,-2.44989866114618415e0,2.47150931389399137e-6,2.30578556675740316e1,9.69376164496200587e0\n",
+      "stderr": "       13.55 real        13.28 user         0.07 sys\n            53329920  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3462  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                8329  involuntary context switches\n        234283339787  instructions retired\n         54750542512  cycles elapsed\n            52314568  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 4,
+      "samples_ns": [
+        310588552.125,
+        298008744.75,
+        308820604.25,
+        300827651.125,
+        289843083.375
+      ],
+      "median_ns": 300827651.125,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 2.4715093138939914e-06,
+      "sigma_l2_sq": 23.05785566757403,
+      "counters": {
+        "maximum resident set size": 53329920,
+        "instructions retired": 234283339787,
+        "cycles elapsed": 54750542512,
+        "peak memory footprint": 52314568
+      },
+      "round": 1,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 6.460251218146709e-14,
+        "sigma_l2_sq": 2.0376846433428873e-12
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "energy",
+      "threads": 8,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "energy",
+        "8",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940969.785772,
+      "wall_seconds": 1.7299880981445312,
+      "load_before": [
+        4.1123046875,
+        3.60107421875,
+        3.6884765625
+      ],
+      "load_after": [
+        4.1123046875,
+        3.60107421875,
+        3.6884765625
+      ],
+      "stdout": "SAMPLES_NS 16758739.625000 19027057.250000 16884020.750000 16691947.875000 16789656.250000\nrust,cso,energy,192,1,8,8,5,61,16789656.250000,16691947.875000,19027057.250000,-2.44989866114618415e0,0.00000000000000000e0,0.00000000000000000e0,-2.47439764775764928e2\n",
+      "stderr": "        1.72 real        13.25 user         0.14 sys\n            43089920  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                2862  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n               17004  involuntary context switches\n        201984284050  instructions retired\n         52042444535  cycles elapsed\n            42041776  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 61,
+      "samples_ns": [
+        16758739.625,
+        19027057.25,
+        16884020.75,
+        16691947.875,
+        16789656.25
+      ],
+      "median_ns": 16789656.25,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 43089920,
+        "instructions retired": 201984284050,
+        "cycles elapsed": 52042444535,
+        "peak memory footprint": 42041776
+      },
+      "round": 1,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "energy",
+      "threads": 4,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "energy",
+        "4",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940971.517504,
+      "wall_seconds": 2.3831028938293457,
+      "load_before": [
+        4.1123046875,
+        3.60107421875,
+        3.6884765625
+      ],
+      "load_after": [
+        4.26318359375,
+        3.640625,
+        3.70166015625
+      ],
+      "stdout": "SAMPLES_NS 33131974.000000 32204625.000000 32937062.500000 32549448.000000 33441833.375000\nrust,cso,energy,192,1,4,8,5,32,32937062.500000,32204625.000000,33441833.375000,-2.44989866114618415e0,0.00000000000000000e0,0.00000000000000000e0,-1.76392703602525330e2\n",
+      "stderr": "        2.38 real         9.27 user         0.07 sys\n            49971200  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3265  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                6303  involuntary context switches\n        144210325121  instructions retired\n         36936647449  cycles elapsed\n            48955872  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 32,
+      "samples_ns": [
+        33131974.0,
+        32204625.0,
+        32937062.5,
+        32549448.0,
+        33441833.375
+      ],
+      "median_ns": 32937062.5,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 49971200,
+        "instructions retired": 144210325121,
+        "cycles elapsed": 36936647449,
+        "peak memory footprint": 48955872
+      },
+      "round": 1,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "energy",
+      "threads": 1,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "energy",
+        "1",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940973.902348,
+      "wall_seconds": 6.104585886001587,
+      "load_before": [
+        4.26318359375,
+        3.640625,
+        3.70166015625
+      ],
+      "load_after": [
+        4.32177734375,
+        3.6630859375,
+        3.708984375
+      ],
+      "stdout": "SAMPLES_NS 128212291.625000 124083192.750000 122825911.375000 121068901.000000 123837630.125000\nrust,cso,energy,192,1,1,8,5,8,123837630.125000,121068901.000000,128212291.625000,-2.44989866114618415e0,0.00000000000000000e0,0.00000000000000000e0,-1.17595135735016754e2\n",
+      "stderr": "        6.10 real         6.03 user         0.03 sys\n            48529408  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3169  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                1929  involuntary context switches\n         96681682542  instructions retired\n         24578077507  cycles elapsed\n            47497648  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 8,
+      "samples_ns": [
+        128212291.625,
+        124083192.75,
+        122825911.375,
+        121068901.0,
+        123837630.125
+      ],
+      "median_ns": 123837630.125,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 48529408,
+        "instructions retired": 96681682542,
+        "cycles elapsed": 24578077507,
+        "peak memory footprint": 47497648
+      },
+      "round": 1,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "energy",
+      "threads": 1,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "energy",
+        "1",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940980.008641,
+      "wall_seconds": 6.369007110595703,
+      "load_before": [
+        4.32177734375,
+        3.6630859375,
+        3.708984375
+      ],
+      "load_after": [
+        4.4560546875,
+        3.70166015625,
+        3.72216796875
+      ],
+      "stdout": "SAMPLES_NS 125473453.125000 122658453.125000 126506166.625000 141397109.375000 125042859.375000\nrust,cso,energy,192,1,1,8,5,9,125473453.125000,122658453.125000,141397109.375000,-2.44989866114618415e0,0.00000000000000000e0,0.00000000000000000e0,-1.20045034396162933e2\n",
+      "stderr": "        6.36 real         6.23 user         0.03 sys\n            54689792  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3545  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                3902  involuntary context switches\n         98673230322  instructions retired\n         25216877386  cycles elapsed\n            53674440  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 9,
+      "samples_ns": [
+        125473453.125,
+        122658453.125,
+        126506166.625,
+        141397109.375,
+        125042859.375
+      ],
+      "median_ns": 125473453.125,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 54689792,
+        "instructions retired": 98673230322,
+        "cycles elapsed": 25216877386,
+        "peak memory footprint": 53674440
+      },
+      "round": 2,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "energy",
+      "threads": 4,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "energy",
+        "4",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940986.379435,
+      "wall_seconds": 2.3497588634490967,
+      "load_before": [
+        4.4560546875,
+        3.70166015625,
+        3.72216796875
+      ],
+      "load_after": [
+        4.81982421875,
+        3.78955078125,
+        3.7529296875
+      ],
+      "stdout": "SAMPLES_NS 32773708.375000 33120119.750000 32347890.625000 32717770.875000 32667041.625000\nrust,cso,energy,192,1,4,8,5,31,32717770.875000,32347890.625000,33120119.750000,-2.44989866114618415e0,0.00000000000000000e0,0.00000000000000000e0,-1.73942804941379137e2\n",
+      "stderr": "        2.34 real         9.17 user         0.08 sys\n            49463296  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3232  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                8028  involuntary context switches\n        142271864415  instructions retired\n         36529245662  cycles elapsed\n            48415152  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 31,
+      "samples_ns": [
+        32773708.375,
+        33120119.75,
+        32347890.625,
+        32717770.875,
+        32667041.625
+      ],
+      "median_ns": 32717770.875,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 49463296,
+        "instructions retired": 142271864415,
+        "cycles elapsed": 36529245662,
+        "peak memory footprint": 48415152
+      },
+      "round": 2,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "energy",
+      "threads": 8,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "energy",
+        "8",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940988.7312498,
+      "wall_seconds": 1.7166473865509033,
+      "load_before": [
+        4.81982421875,
+        3.78955078125,
+        3.7529296875
+      ],
+      "load_after": [
+        4.81982421875,
+        3.78955078125,
+        3.7529296875
+      ],
+      "stdout": "SAMPLES_NS 16800151.125000 16889145.875000 17094781.250000 17035015.625000 16813062.500000\nrust,cso,energy,192,1,8,8,5,60,16889145.875000,16800151.125000,17094781.250000,-2.44989866114618415e0,0.00000000000000000e0,0.00000000000000000e0,-2.44989866114618735e2\n",
+      "stderr": "        1.71 real        13.16 user         0.17 sys\n            42450944  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                2826  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n               20500  involuntary context switches\n        200061072253  instructions retired\n         51680598540  cycles elapsed\n            41419208  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 60,
+      "samples_ns": [
+        16800151.125,
+        16889145.875,
+        17094781.25,
+        17035015.625,
+        16813062.5
+      ],
+      "median_ns": 16889145.875,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 42450944,
+        "instructions retired": 200061072253,
+        "cycles elapsed": 51680598540,
+        "peak memory footprint": 41419208
+      },
+      "round": 2,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "gradient",
+      "threads": 1,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "gradient",
+        "1",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788940990.4495769,
+      "wall_seconds": 18.289063930511475,
+      "load_before": [
+        4.81982421875,
+        3.78955078125,
+        3.7529296875
+      ],
+      "load_after": [
+        9.18603515625,
+        4.86767578125,
+        4.140625
+      ],
+      "stdout": "SAMPLES_NS 545631536.375000 418963942.750000 319121567.625000 472791161.500000 336711557.250000\nrust,cso,gradient,192,1,1,8,5,4,418963942.750000,319121567.625000,545631536.375000,-2.44989866114618415e0,2.47150931389399137e-6,2.30578556675740316e1,9.69376164496200587e0\n",
+      "stderr": "       18.28 real        15.13 user         0.10 sys\n            67731456  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                4341  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n               11664  involuntary context switches\n        234336753230  instructions retired\n         57333535390  cycles elapsed\n            66699696  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 4,
+      "samples_ns": [
+        545631536.375,
+        418963942.75,
+        319121567.625,
+        472791161.5,
+        336711557.25
+      ],
+      "median_ns": 418963942.75,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 2.4715093138939914e-06,
+      "sigma_l2_sq": 23.05785566757403,
+      "counters": {
+        "maximum resident set size": 67731456,
+        "instructions retired": 234336753230,
+        "cycles elapsed": 57333535390,
+        "peak memory footprint": 66699696
+      },
+      "round": 2,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 6.460251218146709e-14,
+        "sigma_l2_sq": 2.0376846433428873e-12
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "gradient",
+      "threads": 4,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "gradient",
+        "4",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941008.7409222,
+      "wall_seconds": 4.236976861953735,
+      "load_before": [
+        9.18603515625,
+        4.86767578125,
+        4.140625
+      ],
+      "load_after": [
+        9.0107421875,
+        4.90283203125,
+        4.1572265625
+      ],
+      "stdout": "SAMPLES_NS 79707838.500000 77929187.500000 78108901.000000 77813031.250000 78054031.250000\nrust,cso,gradient,192,1,4,8,5,13,78054031.250000,77813031.250000,79707838.500000,-2.44989866114618415e0,2.47150931389399137e-6,2.30578556675740316e1,1.16765765268860591e1\n",
+      "stderr": "        4.23 real        16.64 user         0.11 sys\n            55787520  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3619  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                9482  involuntary context switches\n        281285962880  instructions retired\n         66023610713  cycles elapsed\n            54755784  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 13,
+      "samples_ns": [
+        79707838.5,
+        77929187.5,
+        78108901.0,
+        77813031.25,
+        78054031.25
+      ],
+      "median_ns": 78054031.25,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 2.4715093138939914e-06,
+      "sigma_l2_sq": 23.05785566757403,
+      "counters": {
+        "maximum resident set size": 55787520,
+        "instructions retired": 281285962880,
+        "cycles elapsed": 66023610713,
+        "peak memory footprint": 54755784
+      },
+      "round": 2,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 6.460251218146709e-14,
+        "sigma_l2_sq": 2.0376846433428873e-12
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "gradient",
+      "threads": 8,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "gradient",
+        "8",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941012.98,
+      "wall_seconds": 2.6868081092834473,
+      "load_before": [
+        9.0107421875,
+        4.90283203125,
+        4.1572265625
+      ],
+      "load_after": [
+        9.0107421875,
+        4.90283203125,
+        4.1572265625
+      ],
+      "stdout": "SAMPLES_NS 40726000.000000 40269135.500000 39849364.500000 40113880.250000 40949448.000000\nrust,cso,gradient,192,1,8,8,5,24,40269135.500000,39849364.500000,40949448.000000,-2.44989866114618415e0,2.47150931389399137e-6,2.30578556675740316e1,1.41000169381265685e1\n",
+      "stderr": "        2.68 real        20.50 user         0.20 sys\n            51150848  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3353  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n               27544  involuntary context switches\n        339130252573  instructions retired\n         80094884475  cycles elapsed\n            50135520  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 24,
+      "samples_ns": [
+        40726000.0,
+        40269135.5,
+        39849364.5,
+        40113880.25,
+        40949448.0
+      ],
+      "median_ns": 40269135.5,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 2.4715093138939914e-06,
+      "sigma_l2_sq": 23.05785566757403,
+      "counters": {
+        "maximum resident set size": 51150848,
+        "instructions retired": 339130252573,
+        "cycles elapsed": 80094884475,
+        "peak memory footprint": 50135520
+      },
+      "round": 2,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 6.460251218146709e-14,
+        "sigma_l2_sq": 2.0376846433428873e-12
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "energy",
+      "threads": 1,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "energy",
+        "1",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941015.6683168,
+      "wall_seconds": 6.512245178222656,
+      "load_before": [
+        9.0107421875,
+        4.90283203125,
+        4.1572265625
+      ],
+      "load_after": [
+        8.609375,
+        4.8876953125,
+        4.15625
+      ],
+      "stdout": "SAMPLES_NS 122933177.000000 120676072.875000 123344223.875000 151145442.625000 140632557.250000\nrust,z,energy,192,1,1,8,5,9,123344223.875000,120676072.875000,151145442.625000,-2.15342755635950928e-1,0.00000000000000000e0,0.00000000000000000e0,-1.05517950261616029e1\n",
+      "stderr": "        6.50 real         6.29 user         0.05 sys\n            54394880  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3527  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                2926  involuntary context switches\n         96757087701  instructions retired\n         25053107468  cycles elapsed\n            53379528  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 9,
+      "samples_ns": [
+        122933177.0,
+        120676072.875,
+        123344223.875,
+        151145442.625,
+        140632557.25
+      ],
+      "median_ns": 123344223.875,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 54394880,
+        "instructions retired": 96757087701,
+        "cycles elapsed": 25053107468,
+        "peak memory footprint": 53379528
+      },
+      "round": 2,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "energy",
+      "threads": 4,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "energy",
+        "4",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941022.18209,
+      "wall_seconds": 4.216542959213257,
+      "load_before": [
+        8.609375,
+        4.8876953125,
+        4.15625
+      ],
+      "load_after": [
+        10.2421875,
+        5.28759765625,
+        4.3017578125
+      ],
+      "stdout": "SAMPLES_NS 54094125.000000 55376916.625000 97283244.750000 73546682.375000 101603854.125000\nrust,z,energy,192,1,4,8,5,16,73546682.375000,54094125.000000,101603854.125000,-2.15342755635950928e-1,0.00000000000000000e0,0.00000000000000000e0,-1.20591943156132650e1\n",
+      "stderr": "        4.21 real         8.29 user         0.10 sys\n            69271552  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                4441  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n               13033  involuntary context switches\n        110551222507  instructions retired\n         30275549710  cycles elapsed\n            68239816  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 16,
+      "samples_ns": [
+        54094125.0,
+        55376916.625,
+        97283244.75,
+        73546682.375,
+        101603854.125
+      ],
+      "median_ns": 73546682.375,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 69271552,
+        "instructions retired": 110551222507,
+        "cycles elapsed": 30275549710,
+        "peak memory footprint": 68239816
+      },
+      "round": 2,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "energy",
+      "threads": 8,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "energy",
+        "8",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941026.402161,
+      "wall_seconds": 1.8030340671539307,
+      "load_before": [
+        10.2421875,
+        5.28759765625,
+        4.3017578125
+      ],
+      "load_after": [
+        10.22265625,
+        5.36572265625,
+        4.3349609375
+      ],
+      "stdout": "SAMPLES_NS 16575713.625000 16542463.500000 16464937.500000 16316099.000000 16364682.250000\nrust,z,energy,192,1,8,8,5,39,16464937.500000,16316099.000000,16575713.625000,-2.15342755635950928e-1,0.00000000000000000e0,0.00000000000000000e0,-1.70120776952401549e1\n",
+      "stderr": "        1.79 real        10.31 user         0.12 sys\n            60538880  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3914  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n               10827  involuntary context switches\n        155325863800  instructions retired\n         40325797597  cycles elapsed\n            59523552  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 39,
+      "samples_ns": [
+        16575713.625,
+        16542463.5,
+        16464937.5,
+        16316099.0,
+        16364682.25
+      ],
+      "median_ns": 16464937.5,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 60538880,
+        "instructions retired": 155325863800,
+        "cycles elapsed": 40325797597,
+        "peak memory footprint": 59523552
+      },
+      "round": 2,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "gradient",
+      "threads": 1,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "gradient",
+        "1",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941028.206999,
+      "wall_seconds": 12.957807779312134,
+      "load_before": [
+        10.22265625,
+        5.36572265625,
+        4.3349609375
+      ],
+      "load_after": [
+        9.10546875,
+        5.287109375,
+        4.31884765625
+      ],
+      "stdout": "SAMPLES_NS 293032635.500000 286678489.625000 285720916.625000 283445088.500000 283416526.000000\nrust,z,gradient,192,1,1,8,5,4,285720916.625000,283416526.000000,293032635.500000,-2.15342755635950928e-1,8.55284153096485014e-10,2.64677193165073418e-2,-5.52035187225464252e0\n",
+      "stderr": "       12.95 real        12.82 user         0.09 sys\n            50741248  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3305  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                3473  involuntary context switches\n        231941313265  instructions retired\n         53817129174  cycles elapsed\n            49709488  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 4,
+      "samples_ns": [
+        293032635.5,
+        286678489.625,
+        285720916.625,
+        283445088.5,
+        283416526.0
+      ],
+      "median_ns": 285720916.625,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 8.55284153096485e-10,
+      "sigma_l2_sq": 0.026467719316507342,
+      "counters": {
+        "maximum resident set size": 50741248,
+        "instructions retired": 231941313265,
+        "cycles elapsed": 53817129174,
+        "peak memory footprint": 49709488
+      },
+      "round": 2,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 2.5236342834842828e-12,
+        "sigma_l2_sq": 5.03503781790412e-11
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "gradient",
+      "threads": 4,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "gradient",
+        "4",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941041.167936,
+      "wall_seconds": 4.168775796890259,
+      "load_before": [
+        9.10546875,
+        5.287109375,
+        4.31884765625
+      ],
+      "load_after": [
+        9.0166015625,
+        5.33203125,
+        4.34033203125
+      ],
+      "stdout": "SAMPLES_NS 75442583.375000 75887130.250000 75328161.375000 75807822.875000 75949562.500000\nrust,z,gradient,192,1,4,8,5,14,75807822.875000,75328161.375000,75949562.500000,-2.15342755635950928e-1,8.55284153096485014e-10,2.64677193165073418e-2,-6.77497729776706148e0\n",
+      "stderr": "        4.16 real        16.46 user         0.06 sys\n            53624832  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3488  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                5037  involuntary context switches\n        283585317511  instructions retired\n         65530671971  cycles elapsed\n            52593096  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 14,
+      "samples_ns": [
+        75442583.375,
+        75887130.25,
+        75328161.375,
+        75807822.875,
+        75949562.5
+      ],
+      "median_ns": 75807822.875,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 8.55284153096485e-10,
+      "sigma_l2_sq": 0.026467719316507342,
+      "counters": {
+        "maximum resident set size": 53624832,
+        "instructions retired": 283585317511,
+        "cycles elapsed": 65530671971,
+        "peak memory footprint": 52593096
+      },
+      "round": 2,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 2.5236342834842828e-12,
+        "sigma_l2_sq": 5.03503781790412e-11
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "gradient",
+      "threads": 8,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "gradient",
+        "8",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941045.338571,
+      "wall_seconds": 2.5934629440307617,
+      "load_before": [
+        9.0166015625,
+        5.33203125,
+        4.34033203125
+      ],
+      "load_after": [
+        9.17529296875,
+        5.42578125,
+        4.37890625
+      ],
+      "stdout": "SAMPLES_NS 38619489.625000 38695198.000000 38592041.625000 38563859.375000 38597948.000000\nrust,z,gradient,192,1,8,8,5,26,38597948.000000,38563859.375000,38695198.000000,-2.15342755635950928e-1,8.55284153096485014e-10,2.64677193165073418e-2,-8.28052780838196334e0\n",
+      "stderr": "        2.59 real        20.28 user         0.11 sys\n            46825472  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3090  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                8927  involuntary context switches\n        345859772569  instructions retired\n         80105081085  cycles elapsed\n            45793736  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 26,
+      "samples_ns": [
+        38619489.625,
+        38695198.0,
+        38592041.625,
+        38563859.375,
+        38597948.0
+      ],
+      "median_ns": 38597948.0,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 8.55284153096485e-10,
+      "sigma_l2_sq": 0.026467719316507342,
+      "counters": {
+        "maximum resident set size": 46825472,
+        "instructions retired": 345859772569,
+        "cycles elapsed": 80105081085,
+        "peak memory footprint": 45793736
+      },
+      "round": 2,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 2.5236342834842828e-12,
+        "sigma_l2_sq": 5.03503781790412e-11
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "gradient",
+      "threads": 8,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "gradient",
+        "8",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941047.933564,
+      "wall_seconds": 2.597301959991455,
+      "load_before": [
+        9.17529296875,
+        5.42578125,
+        4.37890625
+      ],
+      "load_after": [
+        9.17529296875,
+        5.42578125,
+        4.37890625
+      ],
+      "stdout": "SAMPLES_NS 38617213.500000 38634807.250000 38553635.375000 38908255.250000 38994598.875000\nrust,z,gradient,192,1,8,8,5,26,38634807.250000,38553635.375000,38994598.875000,-2.15342755635950928e-1,8.55284153096485014e-10,2.64677193165073418e-2,-8.28052780838196334e0\n",
+      "stderr": "        2.59 real        20.30 user         0.11 sys\n            47972352  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3173  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                9764  involuntary context switches\n        345866623123  instructions retired\n         80102340157  cycles elapsed\n            46940616  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 26,
+      "samples_ns": [
+        38617213.5,
+        38634807.25,
+        38553635.375,
+        38908255.25,
+        38994598.875
+      ],
+      "median_ns": 38634807.25,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 8.55284153096485e-10,
+      "sigma_l2_sq": 0.026467719316507342,
+      "counters": {
+        "maximum resident set size": 47972352,
+        "instructions retired": 345866623123,
+        "cycles elapsed": 80102340157,
+        "peak memory footprint": 46940616
+      },
+      "round": 3,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 2.5236342834842828e-12,
+        "sigma_l2_sq": 5.03503781790412e-11
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "gradient",
+      "threads": 4,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "gradient",
+        "4",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941050.5324879,
+      "wall_seconds": 4.182340145111084,
+      "load_before": [
+        9.17529296875,
+        5.42578125,
+        4.37890625
+      ],
+      "load_after": [
+        9.0009765625,
+        5.45166015625,
+        4.39404296875
+      ],
+      "stdout": "SAMPLES_NS 76438687.500000 75779536.375000 75676369.750000 76288395.875000 75865734.375000\nrust,z,gradient,192,1,4,8,5,14,75865734.375000,75676369.750000,76438687.500000,-2.15342755635950928e-1,8.55284153096485014e-10,2.64677193165073418e-2,-6.77497729776706148e0\n",
+      "stderr": "        4.17 real        16.48 user         0.08 sys\n            53788672  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3497  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                6895  involuntary context switches\n        283622423953  instructions retired\n         65718430758  cycles elapsed\n            52740528  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 14,
+      "samples_ns": [
+        76438687.5,
+        75779536.375,
+        75676369.75,
+        76288395.875,
+        75865734.375
+      ],
+      "median_ns": 75865734.375,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 8.55284153096485e-10,
+      "sigma_l2_sq": 0.026467719316507342,
+      "counters": {
+        "maximum resident set size": 53788672,
+        "instructions retired": 283622423953,
+        "cycles elapsed": 65718430758,
+        "peak memory footprint": 52740528
+      },
+      "round": 3,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 2.5236342834842828e-12,
+        "sigma_l2_sq": 5.03503781790412e-11
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "gradient",
+      "threads": 1,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "gradient",
+        "1",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941054.71645,
+      "wall_seconds": 12.804258108139038,
+      "load_before": [
+        9.0009765625,
+        5.45166015625,
+        4.39404296875
+      ],
+      "load_after": [
+        7.85009765625,
+        5.3212890625,
+        4.35986328125
+      ],
+      "stdout": "SAMPLES_NS 287893697.875000 280845713.500000 279881161.500000 279040734.375000 289817088.500000\nrust,z,gradient,192,1,1,8,5,4,280845713.500000,279040734.375000,289817088.500000,-2.15342755635950928e-1,8.55284153096485014e-10,2.64677193165073418e-2,-5.52035187225464252e0\n",
+      "stderr": "       12.80 real        12.72 user         0.05 sys\n            50987008  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3319  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                1697  involuntary context switches\n        231900045822  instructions retired\n         53489884476  cycles elapsed\n            49955248  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 4,
+      "samples_ns": [
+        287893697.875,
+        280845713.5,
+        279881161.5,
+        279040734.375,
+        289817088.5
+      ],
+      "median_ns": 280845713.5,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 8.55284153096485e-10,
+      "sigma_l2_sq": 0.026467719316507342,
+      "counters": {
+        "maximum resident set size": 50987008,
+        "instructions retired": 231900045822,
+        "cycles elapsed": 53489884476,
+        "peak memory footprint": 49955248
+      },
+      "round": 3,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 2.5236342834842828e-12,
+        "sigma_l2_sq": 5.03503781790412e-11
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "energy",
+      "threads": 8,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "energy",
+        "8",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941067.522492,
+      "wall_seconds": 1.6771361827850342,
+      "load_before": [
+        7.85009765625,
+        5.3212890625,
+        4.35986328125
+      ],
+      "load_after": [
+        8.02197265625,
+        5.39892578125,
+        4.392578125
+      ],
+      "stdout": "SAMPLES_NS 16257578.125000 16440338.500000 16258296.875000 16273869.875000 16452437.500000\nrust,z,energy,192,1,8,8,5,60,16273869.875000,16257578.125000,16452437.500000,-2.15342755635950928e-1,0.00000000000000000e0,0.00000000000000000e0,-2.15342755635951413e1\n",
+      "stderr": "        1.67 real        12.88 user         0.13 sys\n            44154880  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                2927  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n               12864  involuntary context switches\n        196067587922  instructions retired\n         50657683078  cycles elapsed\n            43123144  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 60,
+      "samples_ns": [
+        16257578.125,
+        16440338.5,
+        16258296.875,
+        16273869.875,
+        16452437.5
+      ],
+      "median_ns": 16273869.875,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 44154880,
+        "instructions retired": 196067587922,
+        "cycles elapsed": 50657683078,
+        "peak memory footprint": 43123144
+      },
+      "round": 3,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "energy",
+      "threads": 4,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "energy",
+        "4",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941069.2013178,
+      "wall_seconds": 2.323972225189209,
+      "load_before": [
+        8.02197265625,
+        5.39892578125,
+        4.392578125
+      ],
+      "load_after": [
+        8.02197265625,
+        5.39892578125,
+        4.392578125
+      ],
+      "stdout": "SAMPLES_NS 31544833.250000 31599479.125000 31515500.000000 31436041.625000 32288989.625000\nrust,z,energy,192,1,4,8,5,32,31544833.250000,31436041.625000,32288989.625000,-2.15342755635950928e-1,0.00000000000000000e0,0.00000000000000000e0,-1.55046784057884928e1\n",
+      "stderr": "        2.32 real         9.11 user         0.05 sys\n            49463296  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3233  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                4291  involuntary context switches\n        141366268065  instructions retired\n         36224183376  cycles elapsed\n            48415152  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 32,
+      "samples_ns": [
+        31544833.25,
+        31599479.125,
+        31515500.0,
+        31436041.625,
+        32288989.625
+      ],
+      "median_ns": 31544833.25,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 49463296,
+        "instructions retired": 141366268065,
+        "cycles elapsed": 36224183376,
+        "peak memory footprint": 48415152
+      },
+      "round": 3,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "z",
+      "mode": "energy",
+      "threads": 1,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "z",
+        "energy",
+        "1",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941071.526898,
+      "wall_seconds": 6.030587196350098,
+      "load_before": [
+        8.02197265625,
+        5.39892578125,
+        4.392578125
+      ],
+      "load_after": [
+        7.53955078125,
+        5.34228515625,
+        4.37841796875
+      ],
+      "stdout": "SAMPLES_NS 127353093.750000 120184375.000000 118147645.750000 118765750.000000 118456947.875000\nrust,z,energy,192,1,1,8,5,9,118765750.000000,118147645.750000,127353093.750000,-2.15342755635950928e-1,0.00000000000000000e0,0.00000000000000000e0,-1.05517950261616029e1\n",
+      "stderr": "        6.02 real         5.96 user         0.04 sys\n            44793856  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                2941  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                 886  involuntary context switches\n         96722675556  instructions retired\n         24699635240  cycles elapsed\n            43762096  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 9,
+      "samples_ns": [
+        127353093.75,
+        120184375.0,
+        118147645.75,
+        118765750.0,
+        118456947.875
+      ],
+      "median_ns": 118765750.0,
+      "energy": -0.21534275563595093,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 44793856,
+        "instructions retired": 96722675556,
+        "cycles elapsed": 24699635240,
+        "peak memory footprint": 43762096
+      },
+      "round": 3,
+      "reference_errors": {
+        "energy": 4.8253921374518344e-12,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "gradient",
+      "threads": 8,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "gradient",
+        "8",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941077.559531,
+      "wall_seconds": 2.6416051387786865,
+      "load_before": [
+        7.53955078125,
+        5.34228515625,
+        4.37841796875
+      ],
+      "load_after": [
+        7.576171875,
+        5.38623046875,
+        4.3994140625
+      ],
+      "stdout": "SAMPLES_NS 39394958.375000 39219947.875000 39121338.625000 39191656.250000 39157411.500000\nrust,cso,gradient,192,1,8,8,5,26,39191656.250000,39121338.625000,39394958.375000,-2.44989866114618415e0,2.47150931389399137e-6,2.30578556675740316e1,1.45406424674430248e1\n",
+      "stderr": "        2.63 real        20.64 user         0.11 sys\n            53084160  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3479  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n               10471  involuntary context switches\n        349307087675  instructions retired\n         81475207509  cycles elapsed\n            52052424  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 26,
+      "samples_ns": [
+        39394958.375,
+        39219947.875,
+        39121338.625,
+        39191656.25,
+        39157411.5
+      ],
+      "median_ns": 39191656.25,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 2.4715093138939914e-06,
+      "sigma_l2_sq": 23.05785566757403,
+      "counters": {
+        "maximum resident set size": 53084160,
+        "instructions retired": 349307087675,
+        "cycles elapsed": 81475207509,
+        "peak memory footprint": 52052424
+      },
+      "round": 3,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 6.460251218146709e-14,
+        "sigma_l2_sq": 2.0376846433428873e-12
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "gradient",
+      "threads": 4,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "gradient",
+        "4",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941080.202772,
+      "wall_seconds": 4.196896076202393,
+      "load_before": [
+        7.576171875,
+        5.38623046875,
+        4.3994140625
+      ],
+      "load_after": [
+        7.36962890625,
+        5.37939453125,
+        4.40283203125
+      ],
+      "stdout": "SAMPLES_NS 77440776.000000 78307010.375000 77790010.375000 77147588.500000 77369708.250000\nrust,cso,gradient,192,1,4,8,5,13,77440776.000000,77147588.500000,78307010.375000,-2.44989866114618415e0,2.47150931389399137e-6,2.30578556675740316e1,1.16765765268860591e1\n",
+      "stderr": "        4.19 real        16.47 user         0.08 sys\n            53837824  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3501  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                7115  involuntary context switches\n        281229776625  instructions retired\n         65670865167  cycles elapsed\n            52806088  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 13,
+      "samples_ns": [
+        77440776.0,
+        78307010.375,
+        77790010.375,
+        77147588.5,
+        77369708.25
+      ],
+      "median_ns": 77440776.0,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 2.4715093138939914e-06,
+      "sigma_l2_sq": 23.05785566757403,
+      "counters": {
+        "maximum resident set size": 53837824,
+        "instructions retired": 281229776625,
+        "cycles elapsed": 65670865167,
+        "peak memory footprint": 52806088
+      },
+      "round": 3,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 6.460251218146709e-14,
+        "sigma_l2_sq": 2.0376846433428873e-12
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "gradient",
+      "threads": 1,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "gradient",
+        "1",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941084.40144,
+      "wall_seconds": 12.963411092758179,
+      "load_before": [
+        7.36962890625,
+        5.37939453125,
+        4.40283203125
+      ],
+      "load_after": [
+        6.39013671875,
+        5.23486328125,
+        4.36279296875
+      ],
+      "stdout": "SAMPLES_NS 287421385.375000 286399906.250000 285701708.375000 288095619.750000 287803343.750000\nrust,cso,gradient,192,1,1,8,5,4,287421385.375000,285701708.375000,288095619.750000,-2.44989866114618415e0,2.47150931389399137e-6,2.30578556675740316e1,9.69376164496200587e0\n",
+      "stderr": "       12.96 real        12.88 user         0.05 sys\n            50085888  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3264  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                1065  involuntary context switches\n        234185339795  instructions retired\n         54361937427  cycles elapsed\n            49054128  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 4,
+      "samples_ns": [
+        287421385.375,
+        286399906.25,
+        285701708.375,
+        288095619.75,
+        287803343.75
+      ],
+      "median_ns": 287421385.375,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 2.4715093138939914e-06,
+      "sigma_l2_sq": 23.05785566757403,
+      "counters": {
+        "maximum resident set size": 50085888,
+        "instructions retired": 234185339795,
+        "cycles elapsed": 54361937427,
+        "peak memory footprint": 49054128
+      },
+      "round": 3,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 6.460251218146709e-14,
+        "sigma_l2_sq": 2.0376846433428873e-12
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "energy",
+      "threads": 8,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "energy",
+        "8",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941097.366827,
+      "wall_seconds": 1.6970391273498535,
+      "load_before": [
+        6.39013671875,
+        5.23486328125,
+        4.36279296875
+      ],
+      "load_after": [
+        6.75927734375,
+        5.33056640625,
+        4.4013671875
+      ],
+      "stdout": "SAMPLES_NS 16851458.375000 16775979.125000 16735916.750000 16600724.000000 16617973.875000\nrust,cso,energy,192,1,8,8,5,60,16735916.750000,16600724.000000,16851458.375000,-2.44989866114618415e0,0.00000000000000000e0,0.00000000000000000e0,-2.44989866114618735e2\n",
+      "stderr": "        1.69 real        13.06 user         0.15 sys\n            44941312  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                2970  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n               14820  involuntary context switches\n        200000797631  instructions retired\n         51517853806  cycles elapsed\n            43893168  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 60,
+      "samples_ns": [
+        16851458.375,
+        16775979.125,
+        16735916.75,
+        16600724.0,
+        16617973.875
+      ],
+      "median_ns": 16735916.75,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 44941312,
+        "instructions retired": 200000797631,
+        "cycles elapsed": 51517853806,
+        "peak memory footprint": 43893168
+      },
+      "round": 3,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "energy",
+      "threads": 4,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "energy",
+        "4",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941099.065525,
+      "wall_seconds": 2.3399410247802734,
+      "load_before": [
+        6.75927734375,
+        5.33056640625,
+        4.4013671875
+      ],
+      "load_after": [
+        6.75927734375,
+        5.33056640625,
+        4.4013671875
+      ],
+      "stdout": "SAMPLES_NS 32947166.750000 32128333.375000 32506182.375000 32448177.125000 32332697.875000\nrust,cso,energy,192,1,4,8,5,31,32448177.125000,32128333.375000,32947166.750000,-2.44989866114618415e0,0.00000000000000000e0,0.00000000000000000e0,-1.73942804941379137e2\n",
+      "stderr": "        2.33 real         9.16 user         0.07 sys\n            49414144  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3230  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                6826  involuntary context switches\n        142242121342  instructions retired\n         36415088176  cycles elapsed\n            48366000  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 31,
+      "samples_ns": [
+        32947166.75,
+        32128333.375,
+        32506182.375,
+        32448177.125,
+        32332697.875
+      ],
+      "median_ns": 32448177.125,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 49414144,
+        "instructions retired": 142242121342,
+        "cycles elapsed": 36415088176,
+        "peak memory footprint": 48366000
+      },
+      "round": 3,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    },
+    {
+      "scheme": "cso",
+      "mode": "energy",
+      "threads": 1,
+      "command": [
+        "/Users/boyu/code/ctb.rs/target/release/examples/d3_cpu_damping_benchmark",
+        "/Users/boyu/code/ctb.rs/benchmarks/d3-cso-z-cpu-20260909/inputs/tio2_perturbed192.bench",
+        "cso",
+        "energy",
+        "1",
+        "8",
+        "5",
+        "3"
+      ],
+      "started_at": 1788941101.4071229,
+      "wall_seconds": 6.07616114616394,
+      "load_before": [
+        6.75927734375,
+        5.33056640625,
+        4.4013671875
+      ],
+      "load_after": [
+        6.6982421875,
+        5.34130859375,
+        4.41064453125
+      ],
+      "stdout": "SAMPLES_NS 121397255.250000 121879848.875000 122052322.875000 120893750.000000 120406380.125000\nrust,cso,energy,192,1,1,8,5,9,121397255.250000,120406380.125000,122052322.875000,-2.44989866114618415e0,0.00000000000000000e0,0.00000000000000000e0,-1.20045034396162933e2\n",
+      "stderr": "        6.07 real         6.00 user         0.05 sys\n            47792128  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3124  page reclaims\n                   0  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                1783  involuntary context switches\n         98661900987  instructions retired\n         25076257999  cycles elapsed\n            46760368  peak memory footprint\n",
+      "exit_code": 0,
+      "iterations": 8,
+      "actual_warmups": 9,
+      "samples_ns": [
+        121397255.25,
+        121879848.875,
+        122052322.875,
+        120893750.0,
+        120406380.125
+      ],
+      "median_ns": 121397255.25,
+      "energy": -2.449898661146184,
+      "gradient_l2_sq": 0.0,
+      "sigma_l2_sq": 0.0,
+      "counters": {
+        "maximum resident set size": 47792128,
+        "instructions retired": 98661900987,
+        "cycles elapsed": 25076257999,
+        "peak memory footprint": 46760368
+      },
+      "round": 3,
+      "reference_errors": {
+        "energy": 4.23080445011369e-13,
+        "gradient_l2_sq": 0.0,
+        "sigma_l2_sq": 0.0
+      }
+    }
+  ],
+  "complete": true,
+  "summary": [
+    {
+      "scheme": "cso",
+      "mode": "energy",
+      "threads": 1,
+      "median_ms": 122.6174426875,
+      "min_round_ms": 116.991046875,
+      "max_round_ms": 125.473453125,
+      "speedup": 1.0,
+      "efficiency": 1.0,
+      "peak_footprint_mib": 48.242610931396484,
+      "max_rss_mib": 49.21875
+    },
+    {
+      "scheme": "cso",
+      "mode": "energy",
+      "threads": 4,
+      "median_ms": 32.582974,
+      "min_round_ms": 31.893348875,
+      "max_round_ms": 32.9370625,
+      "speedup": 3.7632366734694016,
+      "efficiency": 0.9408091683673504,
+      "peak_footprint_mib": 46.14884948730469,
+      "max_rss_mib": 47.1484375
+    },
+    {
+      "scheme": "cso",
+      "mode": "energy",
+      "threads": 8,
+      "median_ms": 16.8394010625,
+      "min_round_ms": 16.73591675,
+      "max_round_ms": 17.15964575,
+      "speedup": 7.281579803961035,
+      "efficiency": 0.9101974754951294,
+      "peak_footprint_mib": 40.97697448730469,
+      "max_rss_mib": 41.9765625
+    },
+    {
+      "scheme": "cso",
+      "mode": "gradient",
+      "threads": 1,
+      "median_ms": 294.12451825,
+      "min_round_ms": 283.24028125,
+      "max_round_ms": 418.96394275,
+      "speedup": 1.0,
+      "efficiency": 1.0,
+      "peak_footprint_mib": 48.69574737548828,
+      "max_rss_mib": 49.6640625
+    },
+    {
+      "scheme": "cso",
+      "mode": "gradient",
+      "threads": 4,
+      "median_ms": 77.2901900625,
+      "min_round_ms": 76.769849,
+      "max_round_ms": 78.05403125,
+      "speedup": 3.8054573033415875,
+      "efficiency": 0.9513643258353969,
+      "peak_footprint_mib": 50.50044631958008,
+      "max_rss_mib": 51.4765625
+    },
+    {
+      "scheme": "cso",
+      "mode": "gradient",
+      "threads": 8,
+      "median_ms": 39.730395875,
+      "min_round_ms": 39.167989625,
+      "max_round_ms": 41.13027075,
+      "speedup": 7.403010007133487,
+      "efficiency": 0.9253762508916858,
+      "peak_footprint_mib": 46.12544631958008,
+      "max_rss_mib": 47.1015625
+    },
+    {
+      "scheme": "z",
+      "mode": "energy",
+      "threads": 1,
+      "median_ms": 118.8256875,
+      "min_round_ms": 118.33293225,
+      "max_round_ms": 123.344223875,
+      "speedup": 1.0,
+      "efficiency": 1.0,
+      "peak_footprint_mib": 44.09416198730469,
+      "max_rss_mib": 45.0703125
+    },
+    {
+      "scheme": "z",
+      "mode": "energy",
+      "threads": 4,
+      "median_ms": 31.4989895625,
+      "min_round_ms": 31.43266675,
+      "max_round_ms": 73.546682375,
+      "speedup": 3.772365055210015,
+      "efficiency": 0.9430912638025037,
+      "peak_footprint_mib": 46.164485931396484,
+      "max_rss_mib": 47.15625
+    },
+    {
+      "scheme": "z",
+      "mode": "energy",
+      "threads": 8,
+      "median_ms": 16.2586250625,
+      "min_round_ms": 16.1752865,
+      "max_round_ms": 16.4649375,
+      "speedup": 7.308470860433805,
+      "efficiency": 0.9135588575542256,
+      "peak_footprint_mib": 41.18013381958008,
+      "max_rss_mib": 42.15625
+    },
+    {
+      "scheme": "z",
+      "mode": "gradient",
+      "threads": 1,
+      "median_ms": 282.3921796875,
+      "min_round_ms": 277.0892395,
+      "max_round_ms": 285.720916625,
+      "speedup": 1.0,
+      "efficiency": 1.0,
+      "peak_footprint_mib": 47.156673431396484,
+      "max_rss_mib": 48.1328125
+    },
+    {
+      "scheme": "z",
+      "mode": "gradient",
+      "threads": 4,
+      "median_ms": 75.836778625,
+      "min_round_ms": 75.777609375,
+      "max_round_ms": 75.957927125,
+      "speedup": 3.723683743001287,
+      "efficiency": 0.9309209357503218,
+      "peak_footprint_mib": 50.172298431396484,
+      "max_rss_mib": 51.1640625
+    },
+    {
+      "scheme": "z",
+      "mode": "gradient",
+      "threads": 8,
+      "median_ms": 38.614239625,
+      "min_round_ms": 38.46600525,
+      "max_round_ms": 38.63480725,
+      "speedup": 7.313161735927877,
+      "efficiency": 0.9141452169909846,
+      "peak_footprint_mib": 44.51605987548828,
+      "max_rss_mib": 45.5
+    }
+  ],
+  "source_after": {
+    "Cargo.lock": "a83d50930c0d8e8b2d3c979b4a949695858d9b321e065b3e7874d16825b18a96",
+    "Cargo.toml": "f9dc5a29c0c2a6f409773d02df4b693dc587d1e82345f233a7c9c7e01594dac4",
+    "crates/dftd3/Cargo.toml": "05d1f987d1f045e7e6266b4f7df9e7bd6d5c0c526d1426ae8478186f296853c9",
+    "crates/dftd3/examples/d3_cpu_damping_benchmark.rs": "867209063600e802c844a22b443f0657148489d566583e63aac875a22a30d6d6",
+    "crates/dftd3/examples/d3_gpu_acceptance.rs": "1613855a54c9043f5b8ea8f415902f75944f605136c5f79659f0fe9cec3028e9",
+    "crates/dftd3/examples/d3_periodic_benchmark.rs": "0f2a59bfe8298199b4e32d0d44d8a0a4f0bed0f95429c6a8022b34e6415a8438",
+    "crates/dftd3/src/additional_parameter_data.in": "0635536ef82d637fdaae9e493bd659f661477a860e61e63ae6308b6422bda45a",
+    "crates/dftd3/src/atm.rs": "9f55b536e3218702ac8a179971fb6df1b095de89e2af17be483535e07d46de82",
+    "crates/dftd3/src/cso_parameter_data.in": "b3e77e3d14255af593a96a1d5d46bfe78ec675a36e162cc87931a762f5c493a0",
+    "crates/dftd3/src/damping.rs": "2a714e9e67a822dcade6e2d90654709db7000a605bc55a209a8f27716fafba3d",
+    "crates/dftd3/src/error.rs": "cdb415863338328c7d2ffa298bb2b3d400a57912a6e4540d39ba0e58e489ee92",
+    "crates/dftd3/src/execution.rs": "334f179eeef5da264370fcfd68ae204ba656f2037f5568226978a813d5d27129",
+    "crates/dftd3/src/lib.rs": "91fbe2caf0d4d7ceafd5a9be2a44e1cea621cd645d841445d709152499f916cf",
+    "crates/dftd3/src/model.rs": "d360e219e93963061d03a22e3e1df5c97d989a927f65bef46004380721cd51c2",
+    "crates/dftd3/src/molecular_atm.rs": "8fdaffe87f32d8ba9dbb4db64ffddffc7a7439622ad4955cb3e1bf555c46acaa",
+    "crates/dftd3/src/ncoord.rs": "1314df97395f519495fe5cd6075512b2cee92c7a06fa853a2c3ed2810c2e04a4",
+    "crates/dftd3/src/parameter_data.in": "ef16801e7a40627fbd7d195056e382467f2bcf605c7b41407b42a56c78f5b7bf",
+    "crates/dftd3/src/parameters.rs": "4bbb0c1a7b202646bdfc16e87bbe1ce02005d75b796ab1742b1397a32d714293",
+    "crates/dftd3/src/periodic_atm/kernel.rs": "86c3b0a6ce335115acb973ff0b1fd3b869e80de88855a1d4252b7823102227e9",
+    "crates/dftd3/src/periodic_atm/tests.rs": "6bbebfd77feb8632713f832ee93e6ad888b4e6ae8b2d8a4b14f1bd529a2517a0",
+    "crates/dftd3/src/periodic_atm.rs": "27df296529ac5f0c4b89e1665abfd30f432535a5e6e50fd1804e8159db6ddcff",
+    "crates/dftd3/src/profile.rs": "ecc0cf868f5e478f2be5d9cfc4a43bbfb320e28c1968373b946c7f481543bf2f",
+    "crates/dftd3/src/reference_data.rs": "dd12fd2ae0661e8c4586650f3f9df250d782df30f9149d50640481f873399638",
+    "crates/dftd3/src/tests/acceptance.rs": "68f0dd909bb1a6ae25cb0e79a01161d354407d97fe742743feb8a91dcef7307c",
+    "crates/dftd3/src/tests/oracle.rs": "49d853d4ed404965e02870a47b2107fb3ce97a9534a9671d6744c12b52a270fe",
+    "crates/dftd3/src/tests/parallel.rs": "ce32d053531a5e059c5d8e0e323c1e73aa53fc3630693de7c800db87d65dd982",
+    "crates/dftd3/src/tests/periodic_parallel.rs": "f3c5f32d85d45a550af40a5cb1be75f4b73749620ffd6690280176fb8bbc6aca",
+    "crates/dftd3/src/tests.rs": "bf9539081fd7244da3f4877aac5ce07c6b69f7d759cc9156f764e61ec4b804fc",
+    "crates/dftd3/src/two_body.rs": "8d41f27da7fb6df8cd635d6db1220b9da99f2ad9ce32ebad159fa10200ebfcd9",
+    "crates/dftd3/src/webgpu/d3.wgsl": "1a64554bc3b864d34ce7d6cf3aadf2c6639265ceef390db0fd5486ffcdf6dbb3",
+    "crates/dftd3/src/webgpu/mod.rs": "b989fb995a14c840afec0255bc6f4ba4f21038211749c7dd1ecb3ae3044aa0d9",
+    "crates/dftd3/src/webgpu/periodic/tests/lifecycle.rs": "d33ff11a13587a5790ea6bd17017e45ce739051c9e77354fff39c6c7e6b17b98",
+    "crates/dftd3/src/webgpu/periodic/tests.rs": "fa7fab961e288843d20b2b56adf32f45ec8bc90a7e244d02735755fcee228745",
+    "crates/dftd3/src/webgpu/periodic.rs": "48226e10737a2c6bc526e1cd738db81b378d53557d48f885097f03abbcc0896d",
+    "crates/dftd3/src/webgpu/periodic.wgsl": "0935c70f8ebb160cf261f596266bb485f10057a9216ff1a6fe823396e7ac3e08",
+    "crates/dftd3/src/webgpu/tests.rs": "5889e5b4fe6d2c0eb7c18e82c20c21c5b61efa2cf32e6557715627c93c155236"
+  },
+  "completed_at": 1788941107.4946718,
+  "target_passed": true
+}

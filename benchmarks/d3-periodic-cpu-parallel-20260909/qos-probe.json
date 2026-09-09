@@ -1,0 +1,26 @@
+[
+  {
+    "label": "parent",
+    "errno": 0,
+    "qos": 17,
+    "relative_priority": 0
+  },
+  {
+    "label": "new-worker-inherited",
+    "errno": 0,
+    "qos": 21,
+    "relative_priority": 0
+  },
+  {
+    "label": "new-worker-user-initiated",
+    "errno": 0,
+    "qos": 25,
+    "relative_priority": 0
+  },
+  {
+    "label": "parent-unchanged",
+    "errno": 0,
+    "qos": 17,
+    "relative_priority": 0
+  }
+]

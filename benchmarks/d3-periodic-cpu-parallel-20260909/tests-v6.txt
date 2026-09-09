@@ -1,0 +1,54 @@
+
+running 45 tests
+test atm::tests::multiplicities_match_upstream_logic ... ok
+test model::tests::c6_directional_derivatives_match_finite_difference ... ok
+test model::tests::species_identity_is_one_based_first_occurrence ... ok
+test ncoord::tests::exponential_counter_derivative_matches_finite_difference ... ok
+test parameters::tests::all_catalog_parameters_validate ... ok
+test parameters::tests::catalog_matches_pinned_rational_family_counts ... ok
+test parameters::tests::lookup_handles_source_aliases_and_punctuation ... ok
+test parameters::tests::modified_bj_uses_its_distinct_fitted_values ... ok
+test parameters::tests::non_rational_lookup_uses_source_values ... ok
+test profile::reference_stage_profile ... ignored, opt-in performance diagnostic
+test tests::acceptance::benchmark_fixtures_componentwise_and_finite_difference ... ignored, benchmark-scale componentwise and finite-difference acceptance
+test tests::atomwise_and_pairwise_ledgers_sum_to_total_energy ... ok
+test tests::complete_gradient_matches_finite_difference ... ok
+test tests::cso_matches_tagged_v1_6_0_and_finite_difference ... ok
+test tests::d3_exposes_only_charge_independent_evaluation ... ok
+test tests::energy_and_derivatives_are_independent_of_charge_and_spin_state ... ok
+test tests::energy_is_translation_invariant ... ok
+test tests::every_named_damping_parameterization_executes_finitely ... ok
+test tests::main_group_matches_simple_dftd3_v1_2_1 ... ok
+test tests::named_parameter_constructors_are_public_and_preserve_pbe ... ok
+test tests::oracle::lawrencium_matches_simple_dftd3_v1_2_1 ... ok
+test tests::oracle::periodic_cell_matches_simple_dftd3_v1_2_1 ... ok
+test tests::oracle::periodic_cso_matches_tagged_simple_dftd3_v1_6_0 ... ok
+test tests::oracle::periodic_non_rational_damping_matches_simple_dftd3_v1_2_1 ... ok
+test tests::oracle::tblite_default_cutoffs_match_simple_dftd3_v1_2_1 ... ok
+test tests::parallel::cutoff_is_inclusive_at_exact_pair_distance ... ok
+test tests::parallel::extreme_pair_powers_retain_finite_combined_expression ... ok
+test tests::parallel::invalid_geometry_and_thread_budgets_return_errors ... ok
+test tests::parallel::optimized_atm_handles_disabled_empty_and_cutoff_boundary_cases ... ok
+test tests::parallel::optimized_atm_matches_source_translation_and_thread_counts ... ok
+test tests::parallel::public_parallel_gradient_virial_and_geometry_refresh ... ok
+test tests::parallel::shared_calculator_calls_are_reentrant ... ok
+test tests::parallel::worker_budget_is_exact_and_zero_is_rejected ... ok
+test tests::pbe_bj_and_cutoff_defaults_match_tblite_source ... ok
+test tests::pbe_non_rational_damping_matches_simple_dftd3_and_finite_difference ... ok
+test tests::periodic_parallel::periodic_all_families_componentwise_and_worker_determinism ... ok
+test tests::periodic_parallel::periodic_cso_z_full_finite_difference_with_atm ... ok
+test tests::periodic_parallel::periodic_self_images_disabled_atm_and_geometry_lifecycle ... ok
+test tests::periodic_parallel::periodic_stage_profile ... ignored, release-only periodic stage diagnostic
+test tests::periodic_parallel::periodic_titanium_componentwise_acceptance ... ignored, release-only 192-atom scalar-reference acceptance
+test tests::periodic_z_gradient_and_virial_match_finite_difference ... ok
+test tests::reference_tables_cover_hydrogen_through_lawrencium ... ok
+test tests::z_matches_tagged_v1_6_0_energy_and_finite_difference ... ok
+test two_body::tests::all_pair_radial_derivatives_match_finite_difference ... ok
+test two_body::tests::z_c6_derivative_matches_finite_difference ... ok
+
+test result: ok. 41 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+
+   Compiling dftd3 v0.1.0 (/Users/boyu/code/ctb.rs/crates/dftd3)
+    Finished `release` profile [optimized] target(s) in 2.33s
+     Running unittests src/lib.rs (target/release/build/dftd3/13e6407be4082b9a/out/dftd3-13e6407be4082b9a)

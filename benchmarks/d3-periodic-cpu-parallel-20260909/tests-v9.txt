@@ -1,0 +1,12 @@
+
+   Compiling dftd3 v0.1.0 (/Users/boyu/code/ctb.rs/crates/dftd3)
+error[E0609]: no field `powers` on type `Row`
+  --> crates/dftd3/src/periodic_atm/tests.rs:38:19
+   |
+38 |     assert!(plain.powers.is_empty());
+   |                   ^^^^^^ unknown field
+   |
+   = note: available fields are: `images`, `offsets`, `power_slots`
+
+For more information about this error, try `rustc --explain E0609`.
+error: could not compile `dftd3` (lib test) due to 1 previous error

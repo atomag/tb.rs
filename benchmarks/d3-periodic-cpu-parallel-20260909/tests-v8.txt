@@ -1,0 +1,14 @@
+
+running 5 tests
+test tests::periodic_parallel::periodic_all_families_componentwise_and_worker_determinism ... ok
+test tests::periodic_parallel::periodic_cso_z_full_finite_difference_with_atm ... ok
+test tests::periodic_parallel::periodic_self_images_disabled_atm_and_geometry_lifecycle ... ok
+test tests::periodic_parallel::periodic_stage_profile ... ignored, release-only periodic stage diagnostic
+test tests::periodic_parallel::periodic_titanium_componentwise_acceptance ... ignored, release-only 192-atom scalar-reference acceptance
+
+test result: ok. 3 passed; 0 failed; 2 ignored; 0 measured; 40 filtered out; finished in 0.05s
+
+
+   Compiling dftd3 v0.1.0 (/Users/boyu/code/ctb.rs/crates/dftd3)
+    Finished `release` profile [optimized] target(s) in 2.41s
+     Running unittests src/lib.rs (target/release/build/dftd3/13e6407be4082b9a/out/dftd3-13e6407be4082b9a)

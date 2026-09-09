@@ -1,0 +1,50 @@
+{
+  "target_passed": true,
+  "source_binary_input_unchanged": true,
+  "hashes": {
+    "binary": "da4f9044f03d4556025ade653bf02ecd617cf3835a2f6ad23f8a721815f3d162",
+    "input": "487d16c35eb2dbde515d2e7c8d6e1c00fbbfd4a860f7b0ce6b323b96021c8ecd",
+    "runner": "448a68461b2cdef0a7a45a4985021dd21b54bb91b13ccb2d8434be17d828f20f"
+  },
+  "ratios": [
+    {
+      "scheme": "cso",
+      "mode": "energy",
+      "new_8_ms": 16.4712890625,
+      "efficiency_8": 0.9075497530029762,
+      "serial_improvement": 5.668307519354115,
+      "original_rust_to_new_8": 41.15416871307792,
+      "earlier_fortran8_to_new8": 8.226678524421045
+    },
+    {
+      "scheme": "cso",
+      "mode": "gradient",
+      "new_8_ms": 39.3198594375,
+      "efficiency_8": 0.9059546900704126,
+      "serial_improvement": 3.7191975661759775,
+      "original_rust_to_new_8": 26.955395827004725,
+      "earlier_fortran8_to_new8": 4.39211895644
+    },
+    {
+      "scheme": "z",
+      "mode": "energy",
+      "new_8_ms": 16.1541458125,
+      "efficiency_8": 0.9183371655023248,
+      "serial_improvement": 5.586114436053944,
+      "original_rust_to_new_8": 41.039491979019175,
+      "earlier_fortran8_to_new8": 8.354728350635902
+    },
+    {
+      "scheme": "z",
+      "mode": "gradient",
+      "new_8_ms": 38.7879765625,
+      "efficiency_8": 0.9008570767640827,
+      "serial_improvement": 3.7315539270698657,
+      "original_rust_to_new_8": 26.892774100221537,
+      "earlier_fortran8_to_new8": 4.4178638636610374
+    }
+  ],
+  "rounds": 4,
+  "measured_processes": 48,
+  "git_head": "32ec126a1d93c1fdbd455d6446b4a068ac13fc3f"
+}

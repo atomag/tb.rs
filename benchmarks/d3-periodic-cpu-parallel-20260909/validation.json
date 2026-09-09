@@ -1,0 +1,130 @@
+[
+  {
+    "name": "format",
+    "args": [
+      "rustfmt",
+      "--edition",
+      "2021",
+      "--config",
+      "skip_children=true",
+      "crates/dftd3/src/lib.rs",
+      "crates/dftd3/src/execution.rs",
+      "crates/dftd3/src/atm.rs",
+      "crates/dftd3/src/ncoord.rs",
+      "crates/dftd3/src/two_body.rs",
+      "crates/dftd3/src/periodic_atm.rs",
+      "crates/dftd3/src/periodic_atm/kernel.rs",
+      "crates/dftd3/src/periodic_atm/tests.rs",
+      "crates/dftd3/src/tests.rs",
+      "crates/dftd3/src/tests/periodic_parallel.rs",
+      "crates/dftd3/examples/d3_cpu_damping_benchmark.rs"
+    ],
+    "exit_code": 0
+  },
+  {
+    "name": "cpu-debug",
+    "args": [
+      "cargo",
+      "test",
+      "-p",
+      "dftd3",
+      "--lib",
+      "--",
+      "--test-threads=1"
+    ],
+    "exit_code": 0
+  },
+  {
+    "name": "cpu-gpu-feature",
+    "args": [
+      "cargo",
+      "test",
+      "--release",
+      "-p",
+      "dftd3",
+      "--features",
+      "webgpu",
+      "--lib",
+      "--",
+      "--test-threads=1"
+    ],
+    "exit_code": 0
+  },
+  {
+    "name": "componentwise192",
+    "args": [
+      "cargo",
+      "test",
+      "--release",
+      "-p",
+      "dftd3",
+      "periodic_titanium_componentwise_acceptance",
+      "--lib",
+      "--",
+      "--ignored",
+      "--nocapture"
+    ],
+    "exit_code": 0
+  },
+  {
+    "name": "doctest",
+    "args": [
+      "cargo",
+      "test",
+      "-p",
+      "dftd3",
+      "--doc"
+    ],
+    "exit_code": 0
+  },
+  {
+    "name": "clippy",
+    "args": [
+      "cargo",
+      "clippy",
+      "-p",
+      "dftd3",
+      "--features",
+      "webgpu",
+      "--lib",
+      "--no-deps",
+      "--",
+      "-A",
+      "clippy::needless_range_loop",
+      "-A",
+      "clippy::large_const_arrays",
+      "-A",
+      "clippy::type_complexity",
+      "-D",
+      "warnings"
+    ],
+    "exit_code": 0
+  },
+  {
+    "name": "tb-integration",
+    "args": [
+      "cargo",
+      "test",
+      "-p",
+      "tb",
+      "--test",
+      "d3_owner_integration",
+      "--test",
+      "d3_xtb_integration"
+    ],
+    "exit_code": 0
+  },
+  {
+    "name": "release-build",
+    "args": [
+      "cargo",
+      "build",
+      "--release",
+      "-p",
+      "dftd3",
+      "--example",
+      "d3_cpu_damping_benchmark"
+    ],
+    "exit_code": 0
+  }
+]

@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Molecular D3(BJ)+ATM, simple-dftd3 v1.2.1, 3425201769e7c56e98e3831f9bdb7be71cfaec0d.
-// See src/dftd3/{ncoord,model,damping/rational,damping/atm}.f90.
+// Molecular D3 with BJ/zero/modified-zero/optimized-power/CSO/Z damping + ATM.
+// v1.2.1 families: 3425201769e7c56e98e3831f9bdb7be71cfaec0d.
+// CSO/Z: tagged v1.6.0, 6004cfd62ad2a248ad32167392bd08c674da6161.
 // All geometry-dependent work executes here. Static element tables are uploaded once.
 // Atom-owned gather duplicates triplets three times, avoiding float atomics and O(N^3) storage.
 struct Config {
     dims: vec4<u32>, // N, species, reserved, reserved
     scales: vec4<f32>, // s6, s8, s9, alp+2
-    damping: vec4<f32>, // a1, a2, reserved, reserved
-    cutoffs: vec4<f32>, // CN^2, BJ^2, ATM^2, reserved
+    damping: vec4<f32>, // scheme-specific p1..p4
+    cutoffs: vec4<f32>, // CN^2, two-body^2, ATM^2, reserved
+    flags: vec4<u32>, // damping scheme 0..5, periodic v1.2 convention, reserved, reserved
 }
 struct Atom {
     radial: vec4<f32>, // covalent radius, r4r2
@@ -42,6 +44,98 @@ fn sigmoid(t: f32) -> vec2<f32> {
     let e = exp(-abs(t));
     let q = 1.0 / (1.0 + e);
     return vec2<f32>(select(e * q, q, t >= 0.0), e * q * q);
+}
+
+// Return (energy factor, radial gradient factor, dE_pair/dC6) for one pair.
+// The radial scalar multiplies C6*r_vec. Zero-family powers use log/sigmoid
+// identities; BJ/CSO denominators use a common scale; Z keeps the C6-dependent
+// denominator derivative explicit for the coordination-number chain rule.
+fn pair_damping(i: u32, j: u32, x: f32, ratio: f32, rvdw: f32, c6: f32) -> vec3<f32> {
+    let scheme = cfg.flags.x;
+    let inv2 = 1.0 / x;
+    let inv6r = inv2 * inv2 * inv2;
+    let inv8r = inv6r * inv2;
+    let r = sqrt(x);
+    if (scheme == 0u) {
+        let r0 = cfg.damping.x * sqrt(ratio) + cfg.damping.y;
+        let scale = max(x, r0*r0);
+        let u = x / scale;
+        let d = r0*r0 / scale;
+        let invs = 1.0 / scale;
+        let invs3 = invs * invs * invs;
+        let inv6 = invs3 / (u*u*u + d*d*d);
+        let inv8 = invs3 * invs / (u*u*u*u + d*d*d*d);
+        let ef = cfg.scales.x * inv6 + cfg.scales.y * ratio * inv8;
+        let gf = -6.0 * cfg.scales.x * (x*inv6)*(x*inv6)
+            - 8.0 * cfg.scales.y * ratio * (x*inv8)*(x*inv8)*x;
+        return vec3<f32>(ef, gf, -ef);
+    }
+
+    let alp6 = cfg.scales.w - 2.0;
+    let alp8 = cfg.scales.w;
+    let log6 = 1.791759469228055;
+    if (scheme == 1u) {
+        let f6 = sigmoid(alp6 * log(r / (cfg.damping.x * rvdw)) - log6).x;
+        let f8 = sigmoid(alp8 * log(r / (cfg.damping.y * rvdw)) - log6).x;
+        let ef = cfg.scales.x * f6 * inv6r + cfg.scales.y * ratio * f8 * inv8r;
+        let g6 = (-6.0*f6 + alp6*f6*(1.0-f6)) * inv6r * inv2;
+        let g8 = (-8.0*f8 + alp8*f8*(1.0-f8)) * inv8r * inv2;
+        return vec3<f32>(ef, cfg.scales.x*g6 + cfg.scales.y*ratio*g8, -ef);
+    }
+    if (scheme == 2u) {
+        let beta = cfg.damping.z;
+        let base6 = r / (cfg.damping.x * rvdw) + beta * rvdw;
+        let base8 = r / (cfg.damping.y * rvdw) + beta * rvdw;
+        let f6 = sigmoid(alp6 * log(base6) - log6).x;
+        let f8 = sigmoid(alp8 * log(base8) - log6).x;
+        let ef = cfg.scales.x * f6 * inv6r + cfg.scales.y * ratio * f8 * inv8r;
+        let d6 = x + cfg.damping.x * beta * rvdw * rvdw * r;
+        let d8 = x + cfg.damping.y * beta * rvdw * rvdw * r;
+        let g6 = (-6.0*f6*inv2 + alp6*f6*(1.0-f6)/d6) * inv6r;
+        let g8 = (-8.0*f8*inv2 + alp8*f8*(1.0-f8)/d8) * inv8r;
+        return vec3<f32>(ef, cfg.scales.x*g6 + cfg.scales.y*ratio*g8, -ef);
+    }
+    if (scheme == 3u) {
+        let r0 = cfg.damping.x * sqrt(ratio) + cfg.damping.y;
+        let beta = cfg.damping.z;
+        let f6 = sigmoid((beta + 6.0) * log(r / r0)).x;
+        let f8 = sigmoid((beta + 8.0) * log(r / r0)).x;
+        let ef = cfg.scales.x * f6 * inv6r + cfg.scales.y * ratio * f8 * inv8r;
+        let g6 = (-6.0*f6 + (beta+6.0)*f6*(1.0-f6)) * inv6r * inv2;
+        let g8 = (-8.0*f8 + (beta+8.0)*f8*(1.0-f8)) * inv8r * inv2;
+        return vec3<f32>(ef, cfg.scales.x*g6 + cfg.scales.y*ratio*g8, -ef);
+    }
+    if (scheme == 4u) {
+        let reference_radius = sqrt(ratio);
+        let r0 = cfg.damping.z * reference_radius + cfg.damping.w;
+        let scale_r2 = max(x, r0*r0);
+        let u = x / scale_r2;
+        let d = r0*r0 / scale_r2;
+        let invs = 1.0 / scale_r2;
+        let invs3 = invs * invs * invs;
+        let inv6 = invs3 / (u*u*u + d*d*d);
+        let blend = sigmoid(cfg.damping.y * reference_radius - r).x;
+        let sigma = cfg.scales.x + cfg.damping.x * blend;
+        let dsigma = -cfg.damping.x * blend * (1.0-blend) / r;
+        let dinv6 = -6.0 * (x*inv6) * (x*inv6);
+        let ef = sigma * inv6;
+        return vec3<f32>(ef, dsigma*inv6 + sigma*dinv6, -ef);
+    }
+    let species_sum = f32(atoms[i].info.x + atoms[j].info.x + 2u);
+    let zradius = cfg.damping.x / species_sum;
+    let r6 = x*x*x;
+    let r8 = r6*x;
+    let q6 = zradius*c6;
+    let q8 = zradius*c6*ratio;
+    let scale6 = max(r6, q6);
+    let scale8 = max(r8, q8);
+    let inv6 = (1.0/scale6) / (r6/scale6 + q6/scale6);
+    let inv8 = (1.0/scale8) / (r8/scale8 + q8/scale8);
+    let ef = cfg.scales.x*inv6 + cfg.scales.y*ratio*inv8;
+    let gf = -6.0*cfg.scales.x*x*x*inv6*inv6
+        - 8.0*cfg.scales.y*ratio*r6*inv8*inv8;
+    let dc6 = -(cfg.scales.x*r6*inv6*inv6 + cfg.scales.y*ratio*r8*inv8*inv8);
+    return vec3<f32>(ef, gf, dc6);
 }
 
 @compute @workgroup_size(64)
@@ -162,21 +256,11 @@ fn bj_atm(@builtin(workgroup_id) gid: vec3<u32>, @builtin(local_invocation_index
         let x = ij.c.w;
         if (x <= cfg.cutoffs.y) {
             let ratio = 3.0 * atoms[i].radial.y * atoms[j].radial.y;
-            let r0 = cfg.damping.x * sqrt(ratio) + cfg.damping.y;
-            // Reciprocal scaling keeps high powers bounded in f32.
-            let scale = max(x, r0*r0);
-            let u = x / scale;
-            let d = r0*r0 / scale;
-            let invs = 1.0 / scale;
-            let invs3 = invs * invs * invs;
-            let inv6 = invs3 / (u*u*u + d*d*d);
-            let inv8 = invs3 * invs / (u*u*u*u + d*d*d*d);
-            let ef = cfg.scales.x * inv6 + cfg.scales.y * ratio * inv8;
-            let gf = -6.0 * cfg.scales.x * (x*inv6)*(x*inv6)
-                -8.0 * cfg.scales.y * ratio * (x*inv8)*(x*inv8)*x;
-            bj -= 0.5 * ij.c.x * ef;
-            grad += ij.c.x * gf * vij;
-            dedcn -= ij.c.y * ef;
+            let block = atoms[i].info.x * cfg.dims.y + atoms[j].info.x;
+            let damp = pair_damping(i, j, x, ratio, tables[block], ij.c.x);
+            bj -= 0.5 * ij.c.x * damp.x;
+            grad += ij.c.x * damp.y * vij;
+            dedcn += ij.c.y * damp.z;
         }
         if (cfg.scales.z == 0.0 || x > cfg.cutoffs.z) { continue; }
         for (var k = j + 1u; k < n; k++) {
