@@ -7,7 +7,7 @@
 //! (r0ij*r0ik*r0jk/(rij*rik*rjk))^p = product((r0ab/rab)^p).
 //! No cutoff or physical term is changed. Exceptional floating-point products
 //! use the original combined power expression to avoid premature over/underflow.
-use super::{execution::Execution, model::D3Model, D3Parameters, Result};
+use super::{execution::Execution, model::D3Model, Result};
 use mctc::{env::Real, io::Structure};
 use std::ops::Range;
 
@@ -123,7 +123,8 @@ impl Pairs {
 }
 
 pub(super) fn evaluate<const G: bool>(
-    parameters: D3Parameters,
+    s9: Real,
+    alp: Real,
     mol: &Structure,
     cutoff: Real,
     model: &D3Model,
@@ -131,13 +132,14 @@ pub(super) fn evaluate<const G: bool>(
     derivatives: &[Real],
     execution: &Execution,
 ) -> Result<AtmResult> {
-    if parameters.s9.abs() < Real::EPSILON || mol.natoms < 3 {
+    if s9.abs() < Real::EPSILON || mol.natoms < 3 {
         return Ok(AtmResult::zero::<G>(mol.natoms));
     }
-    let pairs = Pairs::new(mol, model, cutoff, parameters.alp + 2.0);
+    let pairs = Pairs::new(mol, model, cutoff, alp + 2.0);
     let parts = execution.map(pairs.jobs.len(), |job| {
         evaluate_range::<G>(
-            parameters,
+            s9,
+            alp,
             mol,
             model,
             c6,
@@ -157,7 +159,8 @@ pub(super) fn evaluate<const G: bool>(
 }
 
 fn evaluate_range<const G: bool>(
-    parameters: D3Parameters,
+    s9: Real,
+    alp: Real,
     mol: &Structure,
     model: &D3Model,
     c6: &[Real],
@@ -166,7 +169,7 @@ fn evaluate_range<const G: bool>(
     range: Range<usize>,
 ) -> AtmResult {
     let n = mol.natoms;
-    let exponent = parameters.alp + 2.0;
+    let exponent = alp + 2.0;
     let mut out = AtmResult::zero::<G>(n);
     for &(i, j) in &pairs.edges[range] {
         let ri = &pairs.r2[pairs.offsets[i]..pairs.offsets[i + 1]];
@@ -210,7 +213,7 @@ fn evaluate_range<const G: bool>(
                     + 1.0 / d3;
             let c6ik = ci[k];
             let c6jk = cj[k];
-            let c9 = -parameters.s9 * (c6ij * c6ik * c6jk).abs().sqrt();
+            let c9 = -s9 * (c6ij * c6ik * c6jk).abs().sqrt();
             let triple_energy = angular * damping * c9;
             let atom_energy = -triple_energy / 3.0;
             edge_energy += atom_energy;

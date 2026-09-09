@@ -2,14 +2,14 @@
 #![deny(missing_docs)]
 #![cfg_attr(feature = "webgpu", recursion_limit = "256")]
 #![allow(clippy::excessive_precision, clippy::too_many_arguments)]
-//! DFT-D3 dispersion correction with rational Becke–Johnson damping.
+//! DFT-D3 dispersion correction with source-pinned simple-dftd3 damping families.
 //!
-//! The implementation is a pure-Rust implementation of the model, data,
-//! coordination-number interpolation, rational two-body damping, and
-//! Axilrod–Teller–Muto three-body kernels in simple-dftd3 v1.2.1, commit
-//! `3425201769e7c56e98e3831f9bdb7be71cfaec0d`. The calculator integration
-//! follows `ref/tblite/src/tblite/disp/d3.f90`: D3 is entirely non-SCF, uses
-//! exponential coordination numbers, and contributes no electronic potential.
+//! The core model, data, coordination-number interpolation, BJ/zero/modified/optimized-power
+//! two-body damping, and ATM kernels follow simple-dftd3 v1.2.1 commit
+//! `3425201769e7c56e98e3831f9bdb7be71cfaec0d`. CPU CSO and Z damping follow tagged
+//! simple-dftd3 v1.6.0 commit `6004cfd62ad2a248ad32167392bd08c674da6161`.
+//! The calculator integration follows `ref/tblite/src/tblite/disp/d3.f90`: D3 is entirely
+//! non-SCF, uses exponential coordination numbers, and contributes no electronic potential.
 
 //! Coordinates and cutoffs are in Bohr; energies are in Hartree. A model owns
 //! topology-dependent reference data and borrows each geometry during evaluation.
@@ -21,8 +21,23 @@
 //! reductions on reusable native worker pools. Small workloads stay serial.
 //! [`D3Dispersion::with_num_threads`] overrides the constructor's thread budget,
 //! selected from `DFTD3_NUM_THREADS`, `TB_THREADS`, `RAYON_NUM_THREADS` (in that
-//! order), then available parallelism. Periodic image sums and pair-resolved
-//! diagnostics retain the reference traversal. Geometry caches are evaluation-local.
+//! order), then available parallelism. Periodic CN, pair, ATM and CN-chain stages
+//! use the same explicit worker budget. Image lists and bounded pair/image damping
+//! tables are rebuilt on every evaluation; packet boundaries and reductions are
+//! independent of the worker count. Independent geometry/C6 preparation and
+//! pair/ATM stages overlap inside the same bounded pool. Pair-resolved diagnostics retain the scalar
+//! reference traversal. On macOS, dedicated D3 workers use user-initiated QoS at
+//! every budget, including one worker; caller scheduling policy is unchanged.
+//! Periodic scratch storage is proportional to atom count times packet count;
+//! the optional pair/image power cache is capped at 64 MiB and falls back to the
+//! combined damping expression when its domain or size limits are exceeded.
+//!
+//! The built-in parameter catalog exposes all 264 BJ/zero/modified/optimized-power records
+//! from pinned v1.2.1 plus the eight CSO records shipped by tagged v1.6.0. Tagged v1.6.0
+//! exposes the Z kernel without named Z parameter records, so Z uses explicit parameters.
+//! CSO and Z use the v1.6 equations with the source-default zero smooth-cutoff width;
+//! nonzero v1.6 smooth-cutoff widths are currently outside this API. The optional WebGPU
+//! backend supports all seven damping families in f32 within its documented numerical domain.
 //!
 //! ```
 //! use dftd3::D3Dispersion;
@@ -32,7 +47,7 @@
 //!     vec![Element::H, Element::H],
 //!     vec![[0.0, 0.0, 0.0].into(), [1.4, 0.0, 0.0].into()],
 //! )?;
-//! let model = D3Dispersion::pbe_bj(&molecule)?;
+//! let model = D3Dispersion::for_method("PBE0", &molecule)?;
 //! let energy = model.energy(&molecule)?;
 //! assert!(energy.is_finite());
 //! # Ok(()) }
@@ -42,12 +57,25 @@ mod error;
 pub use error::{Error, Result};
 
 mod atm;
+mod damping;
 mod execution;
 mod model;
 mod molecular_atm;
 mod ncoord;
-mod rational;
+mod parameters;
+mod periodic_atm;
 mod reference_data;
+mod two_body;
+
+pub use damping::{
+    D3CsoParameters, D3DampingParameters, D3DampingScheme, D3ModifiedZeroParameters,
+    D3OptimizedPowerParameters, D3ZParameters, D3ZeroParameters,
+};
+pub use parameters::{
+    damping_parameter_sets, damping_parameters, parameter_set, D3DampingParameterSet,
+    D3ParameterSet, D3RationalVariant, D3_ADDITIONAL_PARAMETER_SETS, D3_CSO_PARAMETER_SETS,
+    D3_EXTENDED_SOURCE_REVISION, D3_PARAMETER_SETS, D3_PARAMETER_SOURCE_REVISION,
+};
 
 /// GPU-resident molecular D3(BJ)+ATM evaluation in native f32 WGSL.
 #[cfg(feature = "webgpu")]
@@ -91,6 +119,27 @@ impl D3Parameters {
         alp: 14.0,
     };
 
+    /// Load original Becke-Johnson parameters for a named density functional or method.
+    ///
+    /// The built-in catalog is generated from the pinned simple-dftd3 v1.2.1 parameter
+    /// database. Matching is case-insensitive, punctuation-insensitive, and recognizes
+    /// historical aliases such as `BP86` and `B3LYP5`.
+    pub fn from_method(method: &str) -> Result<Self> {
+        Self::from_method_variant(method, D3RationalVariant::Bj)
+    }
+
+    /// Load a named original or modified rational Becke-Johnson parameterization.
+    pub fn from_method_variant(method: &str, variant: D3RationalVariant) -> Result<Self> {
+        parameters::parameter_set(method, variant)
+            .map(|set| set.parameters)
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "no D3({}) rational damping parameters for method '{method}'",
+                    variant.name()
+                ))
+            })
+    }
+
     /// Construct rational BJ parameters with the source-default ATM base exponent 14.
     pub const fn new(s6: Real, s8: Real, s9: Real, a1: Real, a2: Real) -> Self {
         Self {
@@ -101,6 +150,14 @@ impl D3Parameters {
             a2,
             alp: 14.0,
         }
+    }
+
+    /// Override the Axilrod-Teller-Muto three-body scaling factor.
+    ///
+    /// Set this to zero for a pairwise-only D3(BJ) calculation.
+    pub const fn with_s9(mut self, s9: Real) -> Self {
+        self.s9 = s9;
+        self
     }
 
     /// Override the base ATM damping exponent.
@@ -188,10 +245,10 @@ impl Default for D3Cutoff {
     }
 }
 
-/// Complete D3(BJ) dispersion model for atomic numbers 1 through 103.
+/// Complete D3 dispersion model for atomic numbers 1 through 103.
 #[derive(Debug, Clone)]
 pub struct D3Dispersion {
-    parameters: D3Parameters,
+    damping: D3DampingParameters,
     cutoff: D3Cutoff,
     model: D3Model,
     execution: execution::Execution,
@@ -280,13 +337,18 @@ impl D3TranslationLists {
 }
 
 impl D3Dispersion {
-    /// Construct a D3(BJ) model for the structure topology.
+    /// Construct a rational D3(BJ) model for the structure topology.
     pub fn new(parameters: D3Parameters, structure: &Structure) -> Result<Self> {
+        Self::new_with_damping(D3DampingParameters::Bj(parameters), structure)
+    }
+
+    /// Construct a D3 model with any supported damping family.
+    pub fn new_with_damping(damping: D3DampingParameters, structure: &Structure) -> Result<Self> {
         validate_coordinates(structure)?;
-        let parameters = parameters.validate()?;
+        let damping = damping.validate()?;
         let model = D3Model::new(structure).map_err(Error::InvalidInput)?;
         Ok(Self {
-            parameters,
+            damping,
             cutoff: D3Cutoff::default(),
             model,
             execution: execution::Execution::from_environment()?,
@@ -296,6 +358,37 @@ impl D3Dispersion {
     /// Construct standard PBE-D3(BJ).
     pub fn pbe_bj(structure: &Structure) -> Result<Self> {
         Self::new(D3Parameters::PBE_BJ, structure)
+    }
+
+    /// Construct D3(BJ) for a named density functional or method.
+    pub fn for_method(method: &str, structure: &Structure) -> Result<Self> {
+        Self::new(D3Parameters::from_method(method)?, structure)
+    }
+
+    /// Construct D3 with a named original or modified rational BJ parameterization.
+    pub fn for_method_variant(
+        method: &str,
+        variant: D3RationalVariant,
+        structure: &Structure,
+    ) -> Result<Self> {
+        let damping = match variant {
+            D3RationalVariant::Bj => {
+                D3DampingParameters::Bj(D3Parameters::from_method_variant(method, variant)?)
+            }
+            D3RationalVariant::ModifiedBj => {
+                D3DampingParameters::ModifiedBj(D3Parameters::from_method_variant(method, variant)?)
+            }
+        };
+        Self::new_with_damping(damping, structure)
+    }
+
+    /// Construct a named D3 parameterization with an explicit damping scheme.
+    pub fn for_method_with_damping(
+        method: &str,
+        scheme: D3DampingScheme,
+        structure: &Structure,
+    ) -> Result<Self> {
+        Self::new_with_damping(D3DampingParameters::from_method(method, scheme)?, structure)
     }
 
     /// Construct the default D3 model, currently PBE-D3(BJ).
@@ -324,9 +417,25 @@ impl D3Dispersion {
         self.execution.threads
     }
 
-    /// Return the damping parameters.
+    /// Return the complete damping-family parameters.
+    pub const fn damping_parameters(&self) -> D3DampingParameters {
+        self.damping
+    }
+
+    /// Return rational parameters when this calculator uses BJ or modified-BJ damping.
+    pub const fn rational_parameters(&self) -> Option<D3Parameters> {
+        self.damping.rational()
+    }
+
+    /// Return rational damping parameters for compatibility with existing BJ callers.
+    ///
+    /// # Panics
+    /// Panics when the calculator uses zero, modified-zero, or optimized-power damping.
     pub const fn parameters(&self) -> D3Parameters {
-        self.parameters
+        match self.damping.rational() {
+            Some(parameters) => parameters,
+            None => panic!("D3 calculator does not use rational BJ damping"),
+        }
     }
 
     /// Return the real-space cutoffs.
@@ -341,28 +450,65 @@ impl D3Dispersion {
 
     /// Evaluate atom-resolved D3 energies whose sum is the total energy.
     pub fn energy_atomwise(&self, structure: &Structure) -> Result<Array1<Real>> {
+        if structure.periodic == PeriodicBoundary::None {
+            self.energy_atomwise_impl(structure)
+        } else {
+            self.execution
+                .install(|| self.energy_atomwise_impl(structure))
+        }
+    }
+
+    fn energy_atomwise_impl(&self, structure: &Structure) -> Result<Array1<Real>> {
         let canonical = self.validated_structure(structure)?;
         let translations = D3TranslationLists::new(&canonical, self.cutoff)?;
-        let coordination = ncoord::coordination_numbers(
-            &canonical,
-            translations.coordination(),
-            self.cutoff.coordination,
-            &self.model.covalent_radii,
-        );
-        let c6 = self.model.atomic_c6_values(&coordination);
+        let coefficients = || -> Result<Vec<Real>> {
+            let coordination = ncoord::coordination_numbers_parallel(
+                &canonical,
+                translations.coordination(),
+                self.cutoff.coordination,
+                &self.model.covalent_radii,
+                &self.execution,
+            )?;
+            Ok(self.model.atomic_c6_values(&coordination))
+        };
+        let (c6, prepared) = if canonical.periodic == PeriodicBoundary::None {
+            (coefficients()?, None)
+        } else {
+            let (prepared, c6) = self.execution.join(
+                || {
+                    periodic_atm::prepare(
+                        self.damping.s9(),
+                        self.damping.alp(),
+                        self.damping.atm_cartesian_multiplicity(),
+                        &canonical,
+                        translations.three_body(),
+                        self.cutoff.three_body,
+                        &self.model,
+                        &self.execution,
+                    )
+                },
+                coefficients,
+            )?;
+            (c6?, Some(prepared?))
+        };
         let mut energies = Array1::zeros(canonical.natoms);
-        rational::add_two_body_energy(
-            self.parameters,
-            &canonical,
-            translations.two_body(),
-            self.cutoff.two_body,
-            &self.model,
-            &c6,
-            energies.as_slice_mut().expect("contiguous D3 energy array"),
-        );
+        let mut pair = || {
+            two_body::add_two_body_energy_parallel(
+                self.damping,
+                &canonical,
+                translations.two_body(),
+                self.cutoff.two_body,
+                &self.model,
+                &c6,
+                energies.as_slice_mut().expect("contiguous D3 energy array"),
+                &self.execution,
+            )
+        };
         if canonical.periodic == PeriodicBoundary::None {
+            pair()?;
             let atm = molecular_atm::evaluate::<false>(
-                self.parameters,
+                self.damping.s9(),
+                self.damping.alp(),
                 &canonical,
                 self.cutoff.three_body,
                 &self.model,
@@ -374,15 +520,19 @@ impl D3Dispersion {
                 *energy += term;
             }
         } else {
-            atm::add_three_body_energy(
-                self.parameters,
-                &canonical,
-                translations.three_body(),
-                self.cutoff.three_body,
-                &self.model,
-                &c6,
-                energies.as_slice_mut().expect("contiguous D3 energy array"),
-            );
+            let (atm, pair) = self.execution.join(
+                || {
+                    prepared
+                        .expect("periodic geometry prepared for this evaluation")
+                        .evaluate::<false>(&self.model, &c6, &[], &self.execution)
+                },
+                pair,
+            )?;
+            pair?;
+            let atm = atm?;
+            for (energy, term) in energies.iter_mut().zip(atm.energies) {
+                *energy += term;
+            }
         }
         Ok(energies)
     }
@@ -454,8 +604,8 @@ impl D3Dispersion {
             &self.model.covalent_radii,
         );
         let c6 = self.model.atomic_c6_values(&coordination);
-        let two_body = rational::pairwise_two_body(
-            self.parameters,
+        let two_body = two_body::pairwise_two_body(
+            self.damping,
             &canonical,
             translations.two_body(),
             self.cutoff.two_body,
@@ -463,7 +613,8 @@ impl D3Dispersion {
             &c6,
         );
         let three_body = atm::pairwise_three_body(
-            self.parameters,
+            self.damping.s9(),
+            self.damping.alp(),
             &canonical,
             translations.three_body(),
             self.cutoff.three_body,
@@ -496,35 +647,72 @@ impl D3Dispersion {
     }
 
     fn evaluate_derivatives(&self, structure: &Structure) -> Result<D3Evaluation> {
+        if structure.periodic == PeriodicBoundary::None {
+            self.evaluate_derivatives_impl(structure)
+        } else {
+            self.execution
+                .install(|| self.evaluate_derivatives_impl(structure))
+        }
+    }
+
+    fn evaluate_derivatives_impl(&self, structure: &Structure) -> Result<D3Evaluation> {
         let canonical = self.validated_structure(structure)?;
         let translations = D3TranslationLists::new(&canonical, self.cutoff)?;
-        let coordination = ncoord::coordination_numbers(
-            &canonical,
-            translations.coordination(),
-            self.cutoff.coordination,
-            &self.model.covalent_radii,
-        );
-        let c6 = self.model.atomic_c6_with_derivatives(&coordination);
+        let coefficients = || -> Result<model::AtomicC6> {
+            let coordination = ncoord::coordination_numbers_parallel(
+                &canonical,
+                translations.coordination(),
+                self.cutoff.coordination,
+                &self.model.covalent_radii,
+                &self.execution,
+            )?;
+            Ok(self.model.atomic_c6_with_derivatives(&coordination))
+        };
+        let (c6, prepared) = if canonical.periodic == PeriodicBoundary::None {
+            (coefficients()?, None)
+        } else {
+            let (prepared, c6) = self.execution.join(
+                || {
+                    periodic_atm::prepare(
+                        self.damping.s9(),
+                        self.damping.alp(),
+                        self.damping.atm_cartesian_multiplicity(),
+                        &canonical,
+                        translations.three_body(),
+                        self.cutoff.three_body,
+                        &self.model,
+                        &self.execution,
+                    )
+                },
+                coefficients,
+            )?;
+            (c6?, Some(prepared?))
+        };
 
         let mut energies = Array1::zeros(canonical.natoms);
         let mut energy_derivative_cn = vec![0.0; canonical.natoms];
         let mut gradient = Array2::zeros((canonical.natoms, 3));
         let mut sigma = Array2::zeros((3, 3));
-        rational::add_two_body_derivatives(
-            self.parameters,
-            &canonical,
-            translations.two_body(),
-            self.cutoff.two_body,
-            &self.model,
-            &c6,
-            energies.as_slice_mut().expect("contiguous D3 energy array"),
-            &mut energy_derivative_cn,
-            &mut gradient,
-            &mut sigma,
-        );
+        let mut pair = || {
+            two_body::add_two_body_derivatives_parallel(
+                self.damping,
+                &canonical,
+                translations.two_body(),
+                self.cutoff.two_body,
+                &self.model,
+                &c6,
+                energies.as_slice_mut().expect("contiguous D3 energy array"),
+                &mut energy_derivative_cn,
+                &mut gradient,
+                &mut sigma,
+                &self.execution,
+            )
+        };
         if canonical.periodic == PeriodicBoundary::None {
+            pair()?;
             let atm = molecular_atm::evaluate::<true>(
-                self.parameters,
+                self.damping.s9(),
+                self.damping.alp(),
                 &canonical,
                 self.cutoff.three_body,
                 &self.model,
@@ -547,20 +735,32 @@ impl D3Dispersion {
                 }
             }
         } else {
-            atm::add_three_body_derivatives(
-                self.parameters,
-                &canonical,
-                translations.three_body(),
-                self.cutoff.three_body,
-                &self.model,
-                &c6,
-                energies.as_slice_mut().expect("contiguous D3 energy array"),
-                &mut energy_derivative_cn,
-                &mut gradient,
-                &mut sigma,
-            );
+            let (atm, pair) = self.execution.join(
+                || {
+                    prepared
+                        .expect("periodic geometry prepared for this evaluation")
+                        .evaluate::<true>(&self.model, &c6.values, &c6.derivatives, &self.execution)
+                },
+                pair,
+            )?;
+            pair?;
+            let atm = atm?;
+            for (energy, term) in energies.iter_mut().zip(atm.energies) {
+                *energy += term;
+            }
+            for (derivative, term) in energy_derivative_cn.iter_mut().zip(atm.dedcn) {
+                *derivative += term;
+            }
+            for (value, term) in gradient.iter_mut().zip(atm.gradient.as_flattened()) {
+                *value += term;
+            }
+            for r in 0..3 {
+                for c in 0..3 {
+                    sigma[[r, c]] += atm.sigma[r][c];
+                }
+            }
         }
-        ncoord::add_coordination_number_derivatives(
+        ncoord::add_coordination_number_derivatives_parallel(
             &canonical,
             translations.coordination(),
             self.cutoff.coordination,
@@ -568,7 +768,8 @@ impl D3Dispersion {
             &energy_derivative_cn,
             &mut gradient,
             &mut sigma,
-        );
+            &self.execution,
+        )?;
 
         Ok(D3Evaluation {
             energies,

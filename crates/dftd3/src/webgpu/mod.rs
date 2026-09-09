@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Resident molecular and periodic D3(BJ)+ATM in directly authored f32 WGSL.
+//! Resident molecular and periodic D3 in directly authored f32 WGSL.
 //!
 //! [`GpuD3::encode`] records five device stages into the caller's encoder. All
-//! geometry-dependent CN, interpolation, C6, BJ, ATM and analytical derivatives
+//! geometry-dependent CN, interpolation, C6, pair damping, ATM and analytical derivatives
 //! remain on the device. Host preparation only packs static element data and
 //! converts input coordinates. No CPU D3 evaluation or fallback is performed.
 //!
-//! The result buffer contains vec4<f32> records: [E, E_BJ, E_ATM, error], three
-//! sigma rows, net gradient, then two records per atom [E_i, BJ_i, ATM_i, CN_i]
+//! The result buffer contains vec4<f32> records: [E, E_pair, E_ATM, error], three
+//! sigma rows, net gradient, then two records per atom [E_i, pair_i, ATM_i, CN_i]
 //! and [gradient.xyz, dE/dCN]. Energies/sigma are Hartree; gradients Hartree/Bohr.
 //! The error field must equal zero before a downstream consumer uses results.
 //!
@@ -17,11 +17,13 @@
 //!
 //! Molecular [`GpuD3`] domain: finite nonperiodic molecules, Z=1..103, distinct atoms at
 //! least 0.01 Bohr apart, centered f32 coordinates within +/-4096 Bohr, finite
-//! scales of magnitude <=100, 0<=a1<=10, 0.1<=a2<=100, -2<alp<=100 and cutoffs
-//! <=4096 Bohr. Very high CN causing reference exponents below -700 is an explicit
-//! device error. Unsupported inputs never select the CPU implementation.
+//! scales of magnitude <=100, scheme-specific radius parameters within their documented
+//! f32 domains, base ATM exponent <=100, and cutoffs <=4096 Bohr. Rational presets with
+//! negative `a1` remain outside the validated f32 domain. Z damping accepts positive `a1`
+//! through 1e9 to cover the tagged v1.6 source oracle. Very high CN causing reference
+//! exponents below -700 is an explicit device error. Unsupported inputs never select the CPU implementation.
 
-use crate::{D3Cutoff, D3Parameters, reference_data as data};
+use crate::{reference_data as data, D3Cutoff, D3DampingParameters, D3DampingScheme, D3Parameters};
 use bytemuck::{Pod, Zeroable};
 use mctc::io::{PeriodicBoundary, Structure};
 use std::{fmt, sync::Arc};
@@ -30,7 +32,7 @@ use wgpu::util::DeviceExt;
 /// The directly authored shader, also available for offline Naga validation.
 pub const WGSL: &str = include_str!("d3.wgsl");
 mod periodic;
-pub use periodic::{GpuPeriodicD3, PERIODIC_WGSL, PeriodicGradientConvention};
+pub use periodic::{GpuPeriodicD3, PeriodicGradientConvention, PERIODIC_WGSL};
 
 const ENTRIES: [&str; 5] = [
     "coordination_weights",
@@ -62,6 +64,93 @@ struct Config {
     scales: [f32; 4],
     damping: [f32; 4],
     cutoffs: [f32; 4],
+    flags: [u32; 4],
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PackedDamping {
+    scales: [f32; 4],
+    parameters: [f32; 4],
+    scheme: u32,
+}
+
+pub(super) fn pack_damping(damping: D3DampingParameters) -> GpuResult<PackedDamping> {
+    let damping = damping.validate().map_err(error)?;
+    let (s6, s8, s9, alp, first, second, third, fourth, scheme) = match damping {
+        D3DampingParameters::Bj(p) | D3DampingParameters::ModifiedBj(p) => {
+            if !(0.0..=10.0).contains(&p.a1) || !(0.1..=100.0).contains(&p.a2) {
+                return Err(error(
+                    "rational D3 parameters exceed the documented f32 numerical domain",
+                ));
+            }
+            (p.s6, p.s8, p.s9, p.alp, p.a1, p.a2, 0.0, 0.0, 0u32)
+        }
+        D3DampingParameters::Zero(p) => {
+            if !(0.01..=100.0).contains(&p.rs6) || !(0.01..=100.0).contains(&p.rs8) {
+                return Err(error(
+                    "zero-damping D3 radii exceed the documented f32 numerical domain",
+                ));
+            }
+            (p.s6, p.s8, p.s9, p.alp, p.rs6, p.rs8, 0.0, 0.0, 1u32)
+        }
+        D3DampingParameters::ModifiedZero(p) => {
+            if !(0.01..=100.0).contains(&p.rs6)
+                || !(0.01..=100.0).contains(&p.rs8)
+                || !(0.0..=100.0).contains(&p.bet)
+            {
+                return Err(error(
+                    "modified-zero D3 parameters exceed the documented f32 numerical domain",
+                ));
+            }
+            (p.s6, p.s8, p.s9, p.alp, p.rs6, p.rs8, p.bet, 0.0, 2u32)
+        }
+        D3DampingParameters::OptimizedPower(p) => {
+            if !(0.0..=10.0).contains(&p.a1)
+                || !(0.1..=100.0).contains(&p.a2)
+                || !(0.0..=100.0).contains(&p.bet)
+            {
+                return Err(error(
+                    "optimized-power D3 parameters exceed the documented f32 numerical domain",
+                ));
+            }
+            (p.s6, p.s8, p.s9, p.alp, p.a1, p.a2, p.bet, 0.0, 3u32)
+        }
+        D3DampingParameters::Cso(p) => {
+            if [p.a1, p.a2, p.a3, p.a4]
+                .iter()
+                .any(|value| value.abs() > 100.0)
+            {
+                return Err(error(
+                    "CSO D3 parameters exceed the documented f32 numerical domain",
+                ));
+            }
+            (p.s6, 0.0, p.s9, p.alp, p.a1, p.a2, p.a3, p.a4, 4u32)
+        }
+        D3DampingParameters::Z(p) => {
+            if !(0.0..=1.0e9).contains(&p.a1) {
+                return Err(error(
+                    "Z-damping D3 a1 exceeds the documented f32 numerical domain",
+                ));
+            }
+            (p.s6, p.s8, p.s9, p.alp, p.a1, 0.0, 0.0, 0.0, 5u32)
+        }
+    };
+    if [s6, s8, s9].iter().any(|value| value.abs() > 100.0) || alp > 100.0 {
+        return Err(error(
+            "D3 scales or exponents exceed the documented f32 numerical domain",
+        ));
+    }
+    let (s6, s8) = if s6.abs() < f64::EPSILON && s8.abs() < f64::EPSILON {
+        (0.0, 0.0)
+    } else {
+        (s6, s8)
+    };
+    let s9 = if s9.abs() < f64::EPSILON { 0.0 } else { s9 };
+    Ok(PackedDamping {
+        scales: [s6 as f32, s8 as f32, s9 as f32, (alp + 2.0) as f32],
+        parameters: [first as f32, second as f32, third as f32, fourth as f32],
+        scheme,
+    })
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -217,7 +306,7 @@ pub struct GpuD3 {
 pub struct GpuD3Result {
     /// Total D3 energy in Hartree.
     pub energy: f32,
-    /// Two-body BJ energy in Hartree.
+    /// Two-body damped D3 energy in Hartree.
     pub two_body_energy: f32,
     /// Three-body ATM energy in Hartree.
     pub three_body_energy: f32,
@@ -231,6 +320,53 @@ pub struct GpuD3Result {
     pub coordination_numbers: Vec<f32>,
 }
 impl GpuD3 {
+    /// Construct GPU-resident D3(BJ) for a named density functional or method.
+    pub fn for_method(
+        context: Arc<GpuD3Context>,
+        structure: &Structure,
+        method: &str,
+        cutoff: D3Cutoff,
+    ) -> GpuResult<Self> {
+        Self::new(
+            context,
+            structure,
+            D3Parameters::from_method(method).map_err(error)?,
+            cutoff,
+        )
+    }
+
+    /// Construct GPU-resident D3 with a named rational damping parameterization.
+    pub fn for_method_variant(
+        context: Arc<GpuD3Context>,
+        structure: &Structure,
+        method: &str,
+        variant: crate::D3RationalVariant,
+        cutoff: D3Cutoff,
+    ) -> GpuResult<Self> {
+        Self::new_with_damping(
+            context,
+            structure,
+            D3DampingParameters::from_method(method, variant.into()).map_err(error)?,
+            cutoff,
+        )
+    }
+
+    /// Construct GPU-resident D3 with a named damping scheme.
+    pub fn for_method_with_damping(
+        context: Arc<GpuD3Context>,
+        structure: &Structure,
+        method: &str,
+        scheme: D3DampingScheme,
+        cutoff: D3Cutoff,
+    ) -> GpuResult<Self> {
+        Self::new_with_damping(
+            context,
+            structure,
+            D3DampingParameters::from_method(method, scheme).map_err(error)?,
+            cutoff,
+        )
+    }
+
     /// Pack static reference data and initialize persistent device allocations.
     /// No CPU coordination numbers, coefficients, energies or derivatives are computed.
     pub fn new(
@@ -239,21 +375,28 @@ impl GpuD3 {
         parameters: D3Parameters,
         cutoff: D3Cutoff,
     ) -> GpuResult<Self> {
-        let parameters = parameters.validate().map_err(error)?;
+        Self::new_with_damping(
+            context,
+            structure,
+            D3DampingParameters::Bj(parameters),
+            cutoff,
+        )
+    }
+
+    /// Pack any supported damping family and initialize persistent device allocations.
+    pub fn new_with_damping(
+        context: Arc<GpuD3Context>,
+        structure: &Structure,
+        damping: D3DampingParameters,
+        cutoff: D3Cutoff,
+    ) -> GpuResult<Self> {
+        let packed_damping = pack_damping(damping)?;
         let cutoff = cutoff.validate().map_err(error)?;
-        if [parameters.s6, parameters.s8, parameters.s9]
+        if [cutoff.coordination, cutoff.two_body, cutoff.three_body]
             .iter()
-            .any(|x| x.abs() > 100.0)
-            || !(0.0..=10.0).contains(&parameters.a1)
-            || !(0.1..=100.0).contains(&parameters.a2)
-            || parameters.alp > 100.0
-            || [cutoff.coordination, cutoff.two_body, cutoff.three_body]
-                .iter()
-                .any(|&x| x > 4096.0)
+            .any(|&x| x > 4096.0)
         {
-            return Err(error(
-                "parameters exceed the documented f32 numerical domain",
-            ));
+            return Err(error("cutoffs exceed the documented f32 numerical domain"));
         }
         let packed_positions = pack_positions(structure)?;
         let n = structure.natoms;
@@ -327,32 +470,17 @@ impl GpuD3 {
                 }
             }
         }
-        // Preserve the scalar source's disabled-term thresholds exactly.
-        let (s6, s8) = if parameters.s6.abs() < f64::EPSILON && parameters.s8.abs() < f64::EPSILON {
-            (0.0, 0.0)
-        } else {
-            (parameters.s6, parameters.s8)
-        };
-        let s9 = if parameters.s9.abs() < f64::EPSILON {
-            0.0
-        } else {
-            parameters.s9
-        };
         let config = Config {
             dims: [n as u32, ns as u32, 0, 0],
-            scales: [
-                s6 as f32,
-                s8 as f32,
-                s9 as f32,
-                (parameters.alp + 2.0) as f32,
-            ],
-            damping: [parameters.a1 as f32, parameters.a2 as f32, 0.0, 0.0],
+            scales: packed_damping.scales,
+            damping: packed_damping.parameters,
             cutoffs: [
                 (cutoff.coordination * cutoff.coordination) as f32,
                 (cutoff.two_body * cutoff.two_body) as f32,
                 (cutoff.three_body * cutoff.three_body) as f32,
                 0.0,
             ],
+            flags: [packed_damping.scheme, 0, 0, 0],
         };
         let device = &context.device;
         let init = |label, bytes: &[u8], usage| {

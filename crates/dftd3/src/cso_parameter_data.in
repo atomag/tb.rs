@@ -1,0 +1,11 @@
+// Generated from simple-dftd3 v1.6.0 assets/parameters.toml.
+&[
+    cso_record!("bp", 1.0, 1.0, 1.01, 2.5, 0.0, 6.25, 14.0, Some("10.1021/acs.jctc.5b00400")),
+    cso_record!("blyp", 1.0, 1.0, 1.28, 2.5, 0.0, 6.25, 14.0, Some("10.1021/acs.jctc.5b00400")),
+    cso_record!("pbe", 1.0, 1.0, 0.24, 2.5, 0.0, 6.25, 14.0, Some("10.1021/acs.jctc.5b00400")),
+    cso_record!("b3lyp", 1.0, 1.0, 0.86, 2.5, 0.0, 6.25, 14.0, Some("10.1021/acs.jctc.5b00400")),
+    cso_record!("tpss", 1.0, 1.0, 0.72, 2.5, 0.0, 6.25, 14.0, Some("10.1021/acs.jctc.5b00400")),
+    cso_record!("pbe0", 1.0, 1.0, 0.2, 2.5, 0.0, 6.25, 14.0, Some("10.1021/acs.jctc.5b00400")),
+    cso_record!("pw6b95", 1.0, 1.0, -0.15, 2.5, 0.0, 6.25, 14.0, Some("10.1021/acs.jctc.5b00400")),
+    cso_record!("b2plyp", 0.73, 1.0, 0.24, 2.5, 0.0, 6.25, 14.0, Some("10.1021/acs.jctc.5b00400")),
+]

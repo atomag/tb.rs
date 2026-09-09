@@ -49,8 +49,8 @@ fn reference_stage_profile() {
                 let mut sigma = Array2::zeros((3, 3));
                 let t = Instant::now();
                 if derivatives {
-                    rational::add_two_body_derivatives(
-                        d3.parameters,
+                    two_body::add_two_body_derivatives(
+                        d3.damping,
                         &mol,
                         &ORIGIN_TRANSLATIONS,
                         60.0,
@@ -62,8 +62,8 @@ fn reference_stage_profile() {
                         &mut sigma,
                     );
                 } else {
-                    rational::add_two_body_energy(
-                        d3.parameters,
+                    two_body::add_two_body_energy(
+                        d3.damping,
                         &mol,
                         &ORIGIN_TRANSLATIONS,
                         60.0,
@@ -76,7 +76,9 @@ fn reference_stage_profile() {
                 let t = Instant::now();
                 if derivatives {
                     atm::add_three_body_derivatives(
-                        d3.parameters,
+                        d3.damping.s9(),
+                        d3.damping.alp(),
+                        d3.damping.atm_cartesian_multiplicity(),
                         &mol,
                         &ORIGIN_TRANSLATIONS,
                         40.0,
@@ -89,7 +91,8 @@ fn reference_stage_profile() {
                     );
                 } else {
                     atm::add_three_body_energy(
-                        d3.parameters,
+                        d3.damping.s9(),
+                        d3.damping.alp(),
                         &mol,
                         &ORIGIN_TRANSLATIONS,
                         40.0,

@@ -29,5 +29,9 @@ naga.workspace = true
 name = "d3_gpu_acceptance"
 required-features = ["webgpu"]
 
+[[example]]
+name = "d3_periodic_benchmark"
+required-features = ["webgpu"]
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon = "1.11"

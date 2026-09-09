@@ -17,10 +17,11 @@ const PERIODIC_ENTRIES: [&str; 7] = [
 /// Cartesian-gradient convention for repeated basis indices in ATM image triples.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeriodicGradientConvention {
-    /// Reproduce the existing Rust CPU / simple-dftd3 v1.2.1 Cartesian updates.
+    /// Reproduce simple-dftd3 v1.2.1 Cartesian updates.
     /// That release omits triple multiplicities in Cartesian updates while
     /// retaining them in energy, CN response and sigma. Its periodic gradient
-    /// can therefore differ from energy finite differences. Use for parity.
+    /// can therefore differ from energy finite differences. The v1.2 damping
+    /// families select this by default; CSO/Z default to [`Self::EnergyDerivative`].
     ReferenceV121,
     /// Differentiate the periodic dispersion energy consistently, including
     /// repeated-index image multiplicities. Energy and sigma are unchanged.
@@ -106,7 +107,8 @@ impl PeriodicPipelines {
 /// Maximum image extent is 32 per active axis; the per-atom enumeration budget
 /// is 4,194,304 sites. Neighbor capacity violations and invalid device cells set
 /// the output error flag; downstream consumers must require header.w == 0.
-/// Constructor defaults to the explicitly documented v1.2.1 parity convention.
+/// BJ/zero/modified-zero/optimized-power default to their v1.2.1 convention;
+/// CSO/Z default to the corrected v1.6 energy-derivative convention.
 pub struct GpuPeriodicD3 {
     base: GpuD3,
     pipelines: Arc<PeriodicPipelines>,
@@ -117,6 +119,56 @@ pub struct GpuPeriodicD3 {
     allocated_bytes: u64,
 }
 impl GpuPeriodicD3 {
+    /// Construct periodic GPU-resident D3(BJ) for a named density functional or method.
+    pub async fn for_method(
+        context: Arc<GpuD3Context>,
+        structure: &Structure,
+        method: &str,
+        cutoff: D3Cutoff,
+    ) -> GpuResult<Self> {
+        Self::new(
+            context,
+            structure,
+            D3Parameters::from_method(method).map_err(error)?,
+            cutoff,
+        )
+        .await
+    }
+
+    /// Construct periodic GPU-resident D3 with a named rational parameterization.
+    pub async fn for_method_variant(
+        context: Arc<GpuD3Context>,
+        structure: &Structure,
+        method: &str,
+        variant: crate::D3RationalVariant,
+        cutoff: D3Cutoff,
+    ) -> GpuResult<Self> {
+        Self::new_with_damping(
+            context,
+            structure,
+            D3DampingParameters::from_method(method, variant.into()).map_err(error)?,
+            cutoff,
+        )
+        .await
+    }
+
+    /// Construct periodic GPU-resident D3 with a named damping scheme.
+    pub async fn for_method_with_damping(
+        context: Arc<GpuD3Context>,
+        structure: &Structure,
+        method: &str,
+        scheme: D3DampingScheme,
+        cutoff: D3Cutoff,
+    ) -> GpuResult<Self> {
+        Self::new_with_damping(
+            context,
+            structure,
+            D3DampingParameters::from_method(method, scheme).map_err(error)?,
+            cutoff,
+        )
+        .await
+    }
+
     /// Construct with existing Rust CPU / Fortran v1.2.1 Cartesian conventions.
     pub async fn new(
         context: Arc<GpuD3Context>,
@@ -124,15 +176,32 @@ impl GpuPeriodicD3 {
         parameters: D3Parameters,
         cutoff: D3Cutoff,
     ) -> GpuResult<Self> {
-        Self::new_with_convention(
+        Self::new_with_damping(
             context,
             structure,
-            parameters,
+            D3DampingParameters::Bj(parameters),
             cutoff,
-            PeriodicGradientConvention::ReferenceV121,
         )
         .await
     }
+
+    /// Construct a supported damping family using its source-version Cartesian convention.
+    /// v1.2.1 families preserve the historical updates; CSO/Z use the corrected v1.6
+    /// multiplicity so GPU gradients differentiate the same periodic energy as CPU.
+    pub async fn new_with_damping(
+        context: Arc<GpuD3Context>,
+        structure: &Structure,
+        damping: D3DampingParameters,
+        cutoff: D3Cutoff,
+    ) -> GpuResult<Self> {
+        let convention = if damping.atm_cartesian_multiplicity() {
+            PeriodicGradientConvention::EnergyDerivative
+        } else {
+            PeriodicGradientConvention::ReferenceV121
+        };
+        Self::new_with_damping_and_convention(context, structure, damping, cutoff, convention).await
+    }
+
     /// Choose the reference-compatible or energy-consistent gradient explicitly.
     pub async fn new_with_convention(
         context: Arc<GpuD3Context>,
@@ -141,12 +210,51 @@ impl GpuPeriodicD3 {
         cutoff: D3Cutoff,
         convention: PeriodicGradientConvention,
     ) -> GpuResult<Self> {
-        Self::with_capacity(context, structure, parameters, cutoff, convention, 128).await
+        Self::new_with_damping_and_convention(
+            context,
+            structure,
+            D3DampingParameters::Bj(parameters),
+            cutoff,
+            convention,
+        )
+        .await
     }
+
+    /// Construct any supported damping family with an explicit periodic gradient convention.
+    pub async fn new_with_damping_and_convention(
+        context: Arc<GpuD3Context>,
+        structure: &Structure,
+        damping: D3DampingParameters,
+        cutoff: D3Cutoff,
+        convention: PeriodicGradientConvention,
+    ) -> GpuResult<Self> {
+        Self::with_capacity_damping(context, structure, damping, cutoff, convention, 128).await
+    }
+
+    #[cfg(test)]
     async fn with_capacity(
         context: Arc<GpuD3Context>,
         structure: &Structure,
         parameters: D3Parameters,
+        cutoff: D3Cutoff,
+        convention: PeriodicGradientConvention,
+        per_lane: u32,
+    ) -> GpuResult<Self> {
+        Self::with_capacity_damping(
+            context,
+            structure,
+            D3DampingParameters::Bj(parameters),
+            cutoff,
+            convention,
+            per_lane,
+        )
+        .await
+    }
+
+    async fn with_capacity_damping(
+        context: Arc<GpuD3Context>,
+        structure: &Structure,
+        damping: D3DampingParameters,
         cutoff: D3Cutoff,
         convention: PeriodicGradientConvention,
         per_lane: u32,
@@ -167,10 +275,11 @@ impl GpuPeriodicD3 {
         }) {
             return Err(error("periodic D3 buffer capacity exceeds device limits"));
         }
+        let packed_damping = pack_damping(damping)?;
         let mut molecule = structure.clone();
         molecule.periodic = PeriodicBoundary::None;
         molecule.lattice = None;
-        let base = GpuD3::new(Arc::clone(&context), &molecule, parameters, cutoff)?;
+        let base = GpuD3::new_with_damping(Arc::clone(&context), &molecule, damping, cutoff)?;
         let pipelines = PeriodicPipelines::get(&context).await?;
         let ns = base
             .atomic_numbers
@@ -183,39 +292,21 @@ impl GpuPeriodicD3 {
             PeriodicBoundary::Bulk => 7,
             PeriodicBoundary::None => unreachable!(),
         };
-        let (s6, s8) = if parameters.s6.abs() < f64::EPSILON && parameters.s8.abs() < f64::EPSILON {
-            (0.0, 0.0)
-        } else {
-            (parameters.s6, parameters.s8)
-        };
-        let s9 = if parameters.s9.abs() < f64::EPSILON {
-            0.0
-        } else {
-            parameters.s9
-        };
         let config = Config {
             dims: [n as u32, ns as u32, per_lane, axis_mask],
-            scales: [
-                s6 as f32,
-                s8 as f32,
-                s9 as f32,
-                (parameters.alp + 2.0) as f32,
-            ],
-            damping: [
-                parameters.a1 as f32,
-                parameters.a2 as f32,
-                if convention == PeriodicGradientConvention::ReferenceV121 {
-                    1.0
-                } else {
-                    0.0
-                },
-                0.0,
-            ],
+            scales: packed_damping.scales,
+            damping: packed_damping.parameters,
             cutoffs: [
                 (cutoff.coordination * cutoff.coordination) as f32,
                 (cutoff.two_body * cutoff.two_body) as f32,
                 (cutoff.three_body * cutoff.three_body) as f32,
                 0.0,
+            ],
+            flags: [
+                packed_damping.scheme,
+                u32::from(convention == PeriodicGradientConvention::ReferenceV121),
+                0,
+                0,
             ],
         };
         let uniform = context

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Appended to d3.wgsl. Pinned source: simple-dftd3 v1.2.1 damping/atm.f90.
+// Appended to d3.wgsl. Periodic ATM supports v1.2.1 compatibility and corrected v1.6 derivatives.
 // dims.z = per-lane neighbor capacity; dims.w = periodic axis bitmask.
-// damping.z = 1 for pinned v1.2.1 Cartesian multiplicities, 0 for energy derivatives.
+// flags.y = 1 for pinned v1.2.1 Cartesian updates, 0 for corrected derivatives.
 // images: 3 lattice columns, bounds/status, 3 inverse rows, image count;
 // then N*64 lane counts, then N*(64*capacity) two-vec4 image records.
 @group(0) @binding(8) var<storage, read_write> images: array<vec4<f32>>;
@@ -108,13 +108,10 @@ fn periodic_interactions(@builtin(workgroup_id) gid:vec3<u32>,@builtin(local_inv
             let v=image_vector(i,j,q/n);let x=dot(v,v);
             if(x<1e-4||x>cfg.cutoffs.y) {continue;}
             let ratio=3.0*atoms[i].radial.y*atoms[j].radial.y;
-            let r0=cfg.damping.x*sqrt(ratio)+cfg.damping.y;
-            let scale=max(x,r0*r0);let u=x/scale;let d=r0*r0/scale;let inv_scale=1.0/scale;let is3=inv_scale*inv_scale*inv_scale;
-            let i6=is3/(u*u*u+d*d*d);let i8=is3*inv_scale/(u*u*u*u+d*d*d*d);
-            let ef=cfg.scales.x*i6+cfg.scales.y*ratio*i8;
-            let gf=-6.0*cfg.scales.x*(x*i6)*(x*i6)-8.0*cfg.scales.y*ratio*(x*i8)*(x*i8)*x;
-            let g=ij.c.x*gf*v;
-            bj-=0.5*ij.c.x*ef;grad+=g;dc-=ij.c.y*ef;
+            let block=atoms[i].info.x*cfg.dims.y+atoms[j].info.x;
+            let damp=pair_damping(i,j,x,ratio,tables[block],ij.c.x);
+            let g=ij.c.x*damp.y*v;
+            bj-=0.5*ij.c.x*damp.x;grad+=g;dc+=ij.c.y*damp.z;
             sx-=0.5*g.x*v;sy-=0.5*g.y*v;sz-=0.5*g.z*v;
         }
         let nj=u32(images[8u+64u*i+tile].x);let nk=u32(images[8u+64u*i+lane].x);
@@ -141,7 +138,7 @@ fn periodic_interactions(@builtin(workgroup_id) gid:vec3<u32>,@builtin(local_inv
                 // v1.2.1 applies triple_scale to energy/CN/sigma, and omits it
                 // in Cartesian updates. Compatibility is explicit, never fitted.
                 var force_scale=1.0;
-                if(cfg.damping.z!=0.0) {
+                if(cfg.flags.y!=0u) {
                     if(i==j && j==k) {force_scale=6.0;} else if(i==j||i==k||j==k) {force_scale=2.0;}
                 }
                 atm+=en/3.0;grad-=force_scale*(gij+gik);

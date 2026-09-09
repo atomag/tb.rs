@@ -1,6 +1,28 @@
 use super::*;
-use crate::D3Dispersion;
+use crate::{D3CsoParameters, D3Dispersion, D3ZParameters};
 use mctc::io::Element;
+
+#[test]
+fn cso_and_z_pack_for_gpu_with_explicit_domains() {
+    let cso = pack_damping(D3DampingParameters::Cso(D3CsoParameters::new(
+        1.0, 0.24, 2.5, 0.0, 6.25,
+    )))
+    .unwrap();
+    assert_eq!(cso.scheme, 4);
+    assert_eq!(cso.scales, [1.0, 0.0, 1.0, 16.0]);
+    assert_eq!(cso.parameters, [0.24, 2.5, 0.0, 6.25]);
+
+    let z = pack_damping(D3DampingParameters::Z(D3ZParameters::new(
+        1.0, 1.0, 1.0, 200770.0,
+    )))
+    .unwrap();
+    assert_eq!(z.scheme, 5);
+    assert_eq!(z.scales, [1.0, 1.0, 1.0, 16.0]);
+    assert_eq!(z.parameters, [200770.0, 0.0, 0.0, 0.0]);
+
+    let out_of_domain = D3DampingParameters::Z(D3ZParameters::new(1.0, 1.0, 1.0, 1.0e10));
+    assert!(pack_damping(out_of_domain).is_err());
+}
 
 #[test]
 fn wgsl_graph_validates_without_optional_capabilities() {
@@ -13,7 +35,7 @@ fn wgsl_graph_validates_without_optional_capabilities() {
     .validate(&module)
     .unwrap();
     assert_eq!(module.entry_points.len(), 5);
-    assert_eq!(std::mem::size_of::<Config>(), 64);
+    assert_eq!(std::mem::size_of::<Config>(), 80);
     assert_eq!(std::mem::size_of::<Atom>(), 64);
 }
 
@@ -48,7 +70,17 @@ fn relative(a: impl IntoIterator<Item = f32>, b: impl IntoIterator<Item = f64>) 
 
 #[cfg(not(target_arch = "wasm32"))]
 fn check(gpu: &GpuD3, mol: &Structure, params: D3Parameters, cut: D3Cutoff) -> GpuD3Result {
-    let cpu = D3Dispersion::new(params, mol)
+    check_damping(gpu, mol, D3DampingParameters::Bj(params), cut)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn check_damping(
+    gpu: &GpuD3,
+    mol: &Structure,
+    damping: D3DampingParameters,
+    cut: D3Cutoff,
+) -> GpuD3Result {
+    let cpu = D3Dispersion::new_with_damping(damping, mol)
         .unwrap()
         .with_cutoff(cut)
         .unwrap()
@@ -91,7 +123,7 @@ fn check(gpu: &GpuD3, mol: &Structure, params: D3Parameters, cut: D3Cutoff) -> G
     let cpu_c6 = cpu.c6_coefficients(mol).unwrap();
     assert!(
         relative(
-            records.chunks_exact(8).map(|p| p[0]),
+            records.as_chunks::<8>().0.iter().map(|p| p[0]),
             cpu_c6.iter().copied()
         ) < 1e-3
     );
@@ -146,6 +178,40 @@ fn hardware_small_numerics_and_lifecycle() {
     ] {
         let separate = GpuD3::new(Arc::clone(&context), &mol, params, cut).unwrap();
         check(&separate, &mol, params, cut);
+    }
+}
+
+#[test]
+#[ignore = "requires hardware GPU; explicitly run with --ignored"]
+#[cfg(not(target_arch = "wasm32"))]
+fn hardware_all_pinned_pair_damping_families() {
+    let context = pollster::block_on(GpuD3Context::request()).expect("hardware GPU is required");
+    let mol = molecule();
+    let cut = D3Cutoff::default();
+    let mut dampings = [
+        D3DampingScheme::Zero,
+        D3DampingScheme::ModifiedZero,
+        D3DampingScheme::OptimizedPower,
+    ]
+    .into_iter()
+    .map(|scheme| D3DampingParameters::from_method("PBE", scheme).unwrap())
+    .collect::<Vec<_>>();
+    for method in [
+        "BP", "BLYP", "PBE", "B3LYP", "TPSS", "PBE0", "PW6B95", "B2PLYP",
+    ] {
+        dampings.push(D3DampingParameters::from_method(method, D3DampingScheme::Cso).unwrap());
+    }
+    dampings.push(D3DampingParameters::Z(D3ZParameters::new(
+        1.0, 1.0, 1.0, 200770.0,
+    )));
+    for damping in dampings {
+        let gpu = GpuD3::new_with_damping(Arc::clone(&context), &mol, damping, cut).unwrap();
+        let actual = check_damping(&gpu, &mol, damping, cut);
+        println!(
+            "GPU_DAMPING {} E={:.12e}",
+            damping.scheme().name(),
+            actual.energy
+        );
     }
 }
 

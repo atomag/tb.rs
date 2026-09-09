@@ -116,6 +116,49 @@ fn check_reference(
     }
     result
 }
+#[cfg(not(target_arch = "wasm32"))]
+fn check_damping_cpu(
+    gpu: &GpuPeriodicD3,
+    mol: &Structure,
+    damping: D3DampingParameters,
+    cut: D3Cutoff,
+) -> GpuD3Result {
+    let cpu = D3Dispersion::new_with_damping(damping, mol)
+        .unwrap()
+        .with_cutoff(cut)
+        .unwrap()
+        .with_num_threads(1)
+        .unwrap();
+    let (energy, _, gradient, sigma) = cpu.energy_atomwise_gradient_sigma(mol).unwrap();
+    gpu.submit();
+    let result = gpu.readback().unwrap();
+    let gpu_energy = [f64::from(result.energy)];
+    let energy_metric = metric(&gpu_energy, &[energy]);
+    assert!(energy_metric[0] < 1e-3 && energy_metric[1] < 1e-3);
+    let gpu_gradient: Vec<_> = result
+        .gradient
+        .as_flattened()
+        .iter()
+        .map(|&value| f64::from(value))
+        .collect();
+    let gradient_metric = metric(&gpu_gradient, gradient.as_slice().unwrap());
+    assert!(gradient_metric[0] < 1e-3 && gradient_metric[1] < 1e-3);
+    let gpu_sigma: Vec<_> = result
+        .sigma
+        .as_flattened()
+        .iter()
+        .map(|&value| f64::from(value))
+        .collect();
+    let sigma_metric = metric(&gpu_sigma, sigma.as_slice().unwrap());
+    assert!(sigma_metric[0] < 1e-3 && sigma_metric[1] < 1e-3);
+    println!(
+        "GPU_CPU_DAMPING {} atoms={} energy={energy_metric:?} gradient={gradient_metric:?} sigma={sigma_metric:?}",
+        damping.scheme().name(),
+        mol.natoms
+    );
+    result
+}
+
 #[test]
 fn periodic_wgsl_validates() {
     let src = format!("{WGSL}\n{PERIODIC_WGSL}");
@@ -127,12 +170,93 @@ fn periodic_wgsl_validates() {
     )
     .validate(&module)
     .unwrap();
-    assert!(
-        PERIODIC_ENTRIES
-            .iter()
-            .all(|entry| module.entry_points.iter().any(|e| e.name == *entry))
-    );
+    assert!(PERIODIC_ENTRIES
+        .iter()
+        .all(|entry| module.entry_points.iter().any(|e| e.name == *entry)));
 }
+#[test]
+#[ignore = "explicit hardware periodic damping-family acceptance"]
+#[cfg(not(target_arch = "wasm32"))]
+fn hardware_periodic_all_pinned_pair_damping_families() {
+    let context = pollster::block_on(GpuD3Context::request()).expect("GPU required");
+    let (mol, _, cut, _) = fixture("perturbed6");
+    let mut dampings = [
+        D3DampingScheme::Zero,
+        D3DampingScheme::ModifiedZero,
+        D3DampingScheme::OptimizedPower,
+        D3DampingScheme::Cso,
+    ]
+    .into_iter()
+    .map(|scheme| D3DampingParameters::from_method("PBE", scheme).unwrap())
+    .collect::<Vec<_>>();
+    dampings.push(D3DampingParameters::Z(crate::D3ZParameters::new(
+        1.0, 1.0, 1.0, 200770.0,
+    )));
+    for damping in dampings {
+        let gpu = pollster::block_on(GpuPeriodicD3::new_with_damping(
+            Arc::clone(&context),
+            &mol,
+            damping,
+            cut,
+        ))
+        .unwrap();
+        check_damping_cpu(&gpu, &mol, damping, cut);
+        println!("PERIODIC_GPU_DAMPING {} OK", damping.scheme().name());
+    }
+}
+
+#[test]
+#[ignore = "explicit hardware periodic CSO/Z TiO2-192 acceptance"]
+#[cfg(not(target_arch = "wasm32"))]
+fn hardware_periodic_cso_z_tio2_192() {
+    let context = pollster::block_on(GpuD3Context::request()).expect("GPU required");
+    let (mol, _, cut, _) = fixture("perturbed192");
+    let dampings = [
+        D3DampingParameters::from_method("PBE", D3DampingScheme::Cso).unwrap(),
+        D3DampingParameters::Z(crate::D3ZParameters::new(1.0, 1.0, 1.0, 200770.0)),
+    ];
+    for damping in dampings {
+        let gpu = pollster::block_on(GpuPeriodicD3::new_with_damping(
+            Arc::clone(&context),
+            &mol,
+            damping,
+            cut,
+        ))
+        .unwrap();
+        let result = check_damping_cpu(&gpu, &mol, damping, cut);
+        let reference = match damping.scheme() {
+            D3DampingScheme::Cso => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../benchmarks/d3-periodic-cpu-parallel-20260909/fortran-cso.txt"
+            )),
+            D3DampingScheme::Z => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../benchmarks/d3-periodic-cpu-parallel-20260909/fortran-z.txt"
+            )),
+            _ => unreachable!(),
+        };
+        let reference: Vec<f64> = reference
+            .split_whitespace()
+            .map(|value| value.parse().unwrap())
+            .collect();
+        let actual = flattened(&result);
+        assert_eq!(reference.len(), actual.len());
+        let end = 1 + 3 * mol.natoms;
+        let energy = metric(&actual[..1], &reference[..1]);
+        let gradient = metric(&actual[1..end], &reference[1..end]);
+        let sigma = metric(&actual[end..], &reference[end..]);
+        for values in [energy, gradient, sigma] {
+            assert!(values[0] < 1e-3 && values[1] < 1e-3);
+        }
+        println!(
+            "GPU_FORTRAN_192 {} energy={energy:?} gradient={gradient:?} sigma={sigma:?} E={:.12e} bytes={}",
+            damping.scheme().name(),
+            result.energy,
+            gpu.allocated_bytes()
+        );
+    }
+}
+
 #[test]
 #[ignore = "explicit hardware periodic acceptance against fresh Fortran"]
 #[cfg(not(target_arch = "wasm32"))]

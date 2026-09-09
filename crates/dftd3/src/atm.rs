@@ -9,13 +9,14 @@ use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::Array2;
 
-use super::model::{AtomicC6, D3Model};
-use super::D3Parameters;
+#[cfg(test)]
+use super::model::AtomicC6;
+use super::model::D3Model;
 
 const RS9: Real = 4.0 / 3.0;
 
 #[inline]
-fn triple_scale(atom_i: usize, atom_j: usize, atom_k: usize) -> Real {
+pub(super) fn triple_scale(atom_i: usize, atom_j: usize, atom_k: usize) -> Real {
     if atom_i == atom_j {
         if atom_i == atom_k {
             1.0 / 6.0
@@ -30,7 +31,7 @@ fn triple_scale(atom_i: usize, atom_j: usize, atom_k: usize) -> Real {
 }
 
 #[inline]
-fn geometry_terms(
+pub(super) fn geometry_terms(
     r2_ij: Real,
     r2_ik: Real,
     r2_jk: Real,
@@ -50,8 +51,10 @@ fn geometry_terms(
     (angular, damping, distance_product_fifth, distance_product)
 }
 
+#[cfg(test)]
 pub(super) fn add_three_body_energy(
-    parameters: D3Parameters,
+    s9: Real,
+    alp: Real,
     structure: &Structure,
     translations: &[[Real; 3]],
     cutoff: Real,
@@ -59,13 +62,13 @@ pub(super) fn add_three_body_energy(
     c6: &[Real],
     energies: &mut [Real],
 ) {
-    if parameters.s9.abs() < Real::EPSILON {
+    if s9.abs() < Real::EPSILON {
         return;
     }
 
     let natoms = structure.natoms;
     let cutoff_squared = cutoff * cutoff;
-    let exponent = parameters.alp + 2.0;
+    let exponent = alp + 2.0;
     for atom_i in 0..natoms {
         let position_i = structure.positions[atom_i];
         for atom_j in 0..=atom_i {
@@ -86,7 +89,7 @@ pub(super) fn add_three_body_energy(
                     let position_k = structure.positions[atom_k];
                     let c6_ik = c6[atom_k * natoms + atom_i];
                     let c6_jk = c6[atom_k * natoms + atom_j];
-                    let c9 = -parameters.s9 * (c6_ij * c6_ik * c6_jk).abs().sqrt();
+                    let c9 = -s9 * (c6_ij * c6_ik * c6_jk).abs().sqrt();
                     let r0 = r0_ij
                         * (RS9 * model.vdw_radius(atom_k, atom_i))
                         * (RS9 * model.vdw_radius(atom_k, atom_j));
@@ -125,9 +128,12 @@ pub(super) fn add_three_body_energy(
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn add_three_body_derivatives(
-    parameters: D3Parameters,
+    s9: Real,
+    alp: Real,
+    cartesian_multiplicity: bool,
     structure: &Structure,
     translations: &[[Real; 3]],
     cutoff: Real,
@@ -138,13 +144,13 @@ pub(super) fn add_three_body_derivatives(
     gradient: &mut Array2<Real>,
     sigma: &mut Array2<Real>,
 ) {
-    if parameters.s9.abs() < Real::EPSILON {
+    if s9.abs() < Real::EPSILON {
         return;
     }
 
     let natoms = structure.natoms;
     let cutoff_squared = cutoff * cutoff;
-    let exponent = parameters.alp + 2.0;
+    let exponent = alp + 2.0;
     for atom_i in 0..natoms {
         let position_i = structure.positions[atom_i];
         for atom_j in 0..=atom_i {
@@ -165,11 +171,16 @@ pub(super) fn add_three_body_derivatives(
                     let position_k = structure.positions[atom_k];
                     let c6_ik = c6.values[atom_k * natoms + atom_i];
                     let c6_jk = c6.values[atom_k * natoms + atom_j];
-                    let c9 = -parameters.s9 * (c6_ij * c6_ik * c6_jk).abs().sqrt();
+                    let c9 = -s9 * (c6_ij * c6_ik * c6_jk).abs().sqrt();
                     let r0 = r0_ij
                         * (RS9 * model.vdw_radius(atom_k, atom_i))
                         * (RS9 * model.vdw_radius(atom_k, atom_j));
                     let multiplicity = triple_scale(atom_i, atom_j, atom_k);
+                    let gradient_multiplicity = if cartesian_multiplicity {
+                        multiplicity
+                    } else {
+                        1.0
+                    };
                     for translation_k in translations {
                         let vector_ik = [
                             position_k.x + translation_k[0] - position_i.x,
@@ -222,12 +233,12 @@ pub(super) fn add_three_body_derivatives(
                         energies[atom_k] += atom_energy;
 
                         for cartesian in 0..3 {
-                            gradient[[atom_i, cartesian]] -=
-                                gradient_ij[cartesian] + gradient_ik[cartesian];
-                            gradient[[atom_j, cartesian]] +=
-                                gradient_ij[cartesian] - gradient_jk[cartesian];
-                            gradient[[atom_k, cartesian]] +=
-                                gradient_ik[cartesian] + gradient_jk[cartesian];
+                            gradient[[atom_i, cartesian]] -= gradient_multiplicity
+                                * (gradient_ij[cartesian] + gradient_ik[cartesian]);
+                            gradient[[atom_j, cartesian]] += gradient_multiplicity
+                                * (gradient_ij[cartesian] - gradient_jk[cartesian]);
+                            gradient[[atom_k, cartesian]] += gradient_multiplicity
+                                * (gradient_ik[cartesian] + gradient_jk[cartesian]);
                         }
                         for row in 0..3 {
                             for column in 0..3 {
@@ -258,7 +269,8 @@ pub(super) fn add_three_body_derivatives(
 }
 
 pub(super) fn pairwise_three_body(
-    parameters: D3Parameters,
+    s9: Real,
+    alp: Real,
     structure: &Structure,
     translations: &[[Real; 3]],
     cutoff: Real,
@@ -267,12 +279,12 @@ pub(super) fn pairwise_three_body(
 ) -> Array2<Real> {
     let natoms = structure.natoms;
     let mut pairwise = Array2::zeros((natoms, natoms));
-    if parameters.s9.abs() < Real::EPSILON {
+    if s9.abs() < Real::EPSILON {
         return pairwise;
     }
 
     let cutoff_squared = cutoff * cutoff;
-    let exponent = parameters.alp + 2.0;
+    let exponent = alp + 2.0;
     for atom_i in 0..natoms {
         let position_i = structure.positions[atom_i];
         for atom_j in 0..=atom_i {
@@ -293,7 +305,7 @@ pub(super) fn pairwise_three_body(
                     let position_k = structure.positions[atom_k];
                     let c6_ik = c6[atom_k * natoms + atom_i];
                     let c6_jk = c6[atom_k * natoms + atom_j];
-                    let c9 = -parameters.s9 * (c6_ij * c6_ik * c6_jk).abs().sqrt();
+                    let c9 = -s9 * (c6_ij * c6_ik * c6_jk).abs().sqrt();
                     let r0 = r0_ij
                         * (RS9 * model.vdw_radius(atom_k, atom_i))
                         * (RS9 * model.vdw_radius(atom_k, atom_j));
@@ -339,6 +351,7 @@ fn squared_norm(vector: [Real; 3]) -> Real {
     vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]
 }
 
+#[cfg(test)]
 #[inline]
 fn scaled_vector(vector: [Real; 3], scale: Real) -> [Real; 3] {
     [scale * vector[0], scale * vector[1], scale * vector[2]]
