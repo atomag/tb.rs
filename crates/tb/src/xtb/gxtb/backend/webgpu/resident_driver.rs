@@ -45,7 +45,11 @@ use mctc::env::Real;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use ndarray::{Array1, Array2};
 
-pub(super) const RESIDENT_SCF_MAX_NAO: usize = 1024;
+pub(super) const RESIDENT_SCF_MAX_NAO: usize = 1088;
+
+#[cfg(all(test, feature = "webgpu", not(target_arch = "wasm32")))]
+#[path = "pbc_resident_tests.rs"]
+mod pbc_resident_tests;
 
 /// Complete ownership boundary for the device-resident g-xTB SCF executor.
 ///
@@ -213,6 +217,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         spin_polarization: gxtb_spin,
         dispersion: prepared_dispersion,
         dispersion_cache,
+        resident_d4,
         pre_scf_components,
         model,
         model_cache,
@@ -385,6 +390,8 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         })?;
         let one_electron = if let Some(buffers) = prepared.device_one_electron.as_ref() {
             buffers.clone()
+        } else if structure.periodic == PeriodicBoundary::Bulk {
+            context.upload_gxtb_periodic_one_electron(prepared)?
         } else {
             context.gxtb_prepared_one_electron_buffers_f32(
                 structure, &prepared.state, &prepared.h0_basis, &prepared.acp_basis,
@@ -396,14 +403,16 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
     }
 
     let repulsion_charge_parameters = resident_repulsion_charge_parameters(model)?;
-    let d4_prepared = if let Some(dispersion) = prepared_dispersion.as_ref() {
+    if resident_d4.is_none() {
+        let dispersion = prepared_dispersion.as_ref().ok_or_else(|| {
+            Error::InvalidInput("resident final energy requires native D4S-rev".into())
+        })?;
         let cache = dcache.as_deref_mut().ok_or_else(|| {
             Error::InvalidInput("resident D4S-rev requires a mutable geometry cache".to_string())
         })?;
-        Some(dispersion.prepare_d4srev_resident_f32(structure, cache)?)
-    } else {
-        None
-    };
+        *resident_d4 = Some(dispersion.prepare_d4srev_resident_f32(structure, cache)?);
+    }
+    let d4_prepared = resident_d4.as_ref().expect("prepared geometry-static resident D4");
     let half_electrons = 0.5 * target_electrons as f32;
 
     let resident = context.run_gxtb_resident_scf_f32(GxtbResidentScfExecutionInputF32 {
@@ -414,7 +423,15 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         initial_populations: &initial_populations,
         build_xmat,
         electron_counts: [half_electrons, half_electrons],
-        max_jacobi_sweeps: crate::scf::f32_native::resident_block_jacobi_sweep_budget(n),
+        // The finite 2/6-sweep micro-budgets do not cover periodic band
+        // degeneracies after host-state publication and lattice replacement.
+        // Periodic small matrices use the existing general 16-sweep budget;
+        // device norm convergence and every physical tolerance are unchanged.
+        max_jacobi_sweeps: if structure.periodic == PeriodicBoundary::Bulk && n <= 528 {
+            16
+        } else {
+            crate::scf::f32_native::resident_block_jacobi_sweep_budget(n)
+        },
         jacobi_tolerance: 1.0e-6,
         mulliken: crate::scf::f32_native::GxtbMullikenReferenceF32 {
             ao_to_shell: &ao_to_shell,
@@ -439,9 +456,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             Error::InvalidInput("resident repulsion requires the prepared geometry".into())
         })?,
         repulsion_charge_parameters: &repulsion_charge_parameters,
-        d4: d4_prepared.as_ref().ok_or_else(|| {
-            Error::InvalidInput("resident final energy requires native D4S-rev".into())
-        })?,
+        d4: d4_prepared,
     })?;
 
     if materialize_host_state {
@@ -896,9 +911,9 @@ impl ResidentScfEligibilityInput {
 }
 
 pub(super) fn validate_resident_scf_eligibility(input: ResidentScfEligibilityInput) -> Result<()> {
-    if input.periodic != PeriodicBoundary::None {
+    if !matches!(input.periodic, PeriodicBoundary::None | PeriodicBoundary::Bulk) {
         return Err(Error::InvalidInput(
-            "resident g-xTB WebGPU SCF currently requires a finite structure".to_string(),
+            "resident g-xTB WebGPU SCF supports finite or bulk Gamma-point structures".to_string(),
         ));
     }
     if input.nao == 0 || input.nao > RESIDENT_SCF_MAX_NAO {
@@ -1202,7 +1217,7 @@ mod tests {
     #[test]
     fn resident_request_rejects_each_unsupported_boundary() {
         let mutations: [fn(&mut ResidentScfEligibilityInput); 16] = [
-            |x| x.periodic = PeriodicBoundary::Bulk,
+            |x| x.periodic = PeriodicBoundary::Slab,
             |x| x.nao = RESIDENT_SCF_MAX_NAO + 1,
             |x| x.total_electrons += 1,
             |x| x.requested_unpaired = 2,

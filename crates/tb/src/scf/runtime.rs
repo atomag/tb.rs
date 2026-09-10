@@ -86,6 +86,9 @@ pub(crate) struct GxtbSinglepointScfRuntime {
     pub(crate) spin_polarization: GxtbPolarization,
     pub(crate) dispersion: Option<D4Dispersion>,
     pub(crate) dispersion_cache: Option<ContainerCache>,
+    /// Static factors belong to this geometry; `prepare` rebuilds this owner.
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    pub(crate) resident_d4: Option<crate::disp::d4::GxtbD4SRevResidentF32>,
     pub(crate) pre_scf_components: Option<Arc<PreparedSystem>>,
     pub(crate) model: Model,
     pub(crate) model_cache: RuntimeCache,
@@ -523,6 +526,8 @@ impl PreparedSinglepointScfState {
                             )?,
                             dispersion: Some(D4Dispersion::from_gxtb(structure)),
                             dispersion_cache: None,
+                            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+                            resident_d4: None,
                             pre_scf_components,
                             model,
                             model_cache,

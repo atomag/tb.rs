@@ -142,8 +142,13 @@ pub(super) fn prepare_singlepoint_runtime(
     let mut stage_started = collect_timing.then(Instant::now);
     let gxtb_one_electron_policy = gxtb_execution
         .one_electron
-        .resolve_for_nao(calc.basis.nao());
-    let gxtb_scf_policy = gxtb_execution.scf.resolve_for_nao(calc.basis.nao());
+        .resolve_for_geometry(calc.basis.nao(), mol.periodic);
+    let gxtb_scf_policy = gxtb_execution.scf.resolve_for_geometry(calc.basis.nao(), mol.periodic);
+    if compute_derivatives && mol.periodic != PeriodicBoundary::None && gxtb_scf_policy.uses_resident_scf() {
+        return Err(Error::InvalidInput(
+            "periodic resident nuclear gradients and stress are not yet supported".into(),
+        ));
+    }
     let key = PreparationKey {
         derivatives: compute_derivatives,
         integral_cutoff,

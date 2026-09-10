@@ -484,6 +484,14 @@ const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
         workgroup_size: [64, 1, 1],
     },
     WgslKernelSource {
+        source_name: "gxtb_scf_periodic_atom_potential_main.wgsl",
+        canonical_source_name: "gxtb_scf_periodic_atom_potential_main.wgsl",
+        entry_point: "gxtb_scf_periodic_atom_potential_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/gxtb_scf_periodic_atom_potential_main.wgsl")),
+        workgroup_size: [64, 1, 1],
+    },
+    WgslKernelSource {
         source_name: "gxtb_scf_atom_potential_resident_main.wgsl",
         canonical_source_name: "gxtb_scf_atom_potential_resident_main.wgsl",
         entry_point: "gxtb_scf_atom_potential_resident_main",

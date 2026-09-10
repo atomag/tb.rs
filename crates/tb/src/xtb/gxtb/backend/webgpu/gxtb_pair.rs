@@ -491,10 +491,13 @@ impl WebGpuContext {
         let input = prepared.state.repulsion_input();
         let nat = model.atomic_numbers().len();
         if nat == 0 || nat > 1024 || input.positions.dim() != (nat, 3)
-            || input.translations.nrows() != 1
-            || input.translations.iter().any(|&value| value != 0.0)
+            || input.translations.ncols() != 3 || input.translations.nrows() == 0
+            || input.positions.iter().chain(input.translations.iter()).any(|value| !value.is_finite())
         {
-            return Err(Error::InvalidInput("resident repulsion requires a finite geometry with 1..=1024 atoms".into()));
+            return Err(Error::InvalidInput("resident repulsion requires valid geometry with 1..=1024 atoms".into()));
+        }
+        if input.translations.nrows() != 1 || input.translations.iter().any(|&value| value != 0.0) {
+            return self.upload_gxtb_periodic_repulsion(model, prepared);
         }
         let matrix = self.create_output::<f32>("resident repulsion geometry kernel", nat * nat)?;
         if nat == 1 { return Ok(matrix); }

@@ -127,7 +127,8 @@ fn precision_spectral_policy_and_standalone_metric_ownership() {
     assert!(!ScfSpectralResident::precision_aware_dimension(528));
     assert!(ScfSpectralResident::precision_aware_dimension(529));
     assert!(ScfSpectralResident::precision_aware_dimension(1024));
-    assert!(!ScfSpectralResident::precision_aware_dimension(1025));
+    assert!(ScfSpectralResident::precision_aware_dimension(1088));
+    assert!(!ScfSpectralResident::precision_aware_dimension(1089));
     let context=WebGpuContext::request_blocking().expect("native WebGPU required");
     let n=17; let mut f=vec![0.0_f32;n*n]; let mut identity=vec![0.0_f32;n*n];
     for i in 0..n { f[i*n+i]=-1.0+0.1*i as f32; identity[i*n+i]=1.0; }
@@ -377,7 +378,7 @@ fn terminal_secant_scaling_has_bounded_positive_curvature_and_reset() {
     let directions=context.create_output::<f32>("secant directions",n*n).unwrap();
     let partials=context.create_output::<[f32;4]>("secant reduction",n.div_ceil(16).pow(2)).unwrap();
     let state=context.create_mutable_readback_storage("secant scalar",&[[1.0_f32,0.0,0.0,0.0]]).unwrap();
-    for (valid,ratio,expected) in [(false,0.8,1.0),(true,0.8,4.0),(true,-0.5,2.0/3.0),(true,2.0,1.0),(true,-10.0,0.25)] {
+    for (valid,ratio,expected) in [(false,0.8,1.0),(true,0.8,4.0),(true,-0.5,2.0/3.0),(true,2.0,1.0),(true,-10.0,1.0/11.0),(true,-63.0,1.0/64.0)] {
         let mut previous=vec![if valid {0.0}else{f32::NAN};n*n];
         previous[12]=(-2.0*k/ratio) as f32;previous[12*n]=(2.0*k/ratio) as f32;
         context.write_buffer(&directions,0,bytemuck::cast_slice(&previous));
@@ -403,6 +404,9 @@ fn terminal_secant_scaling_has_bounded_positive_curvature_and_reset() {
 fn terminal_secant_resolves_stiff_density_response_in_three_updates() {
     use ndarray::{s,Array2,ArrayView2};
     let context=WebGpuContext::request_blocking().expect("native GPU required");
+    // Terminal corrections start near stationarity, inside the tangent trust
+    // radius. Cover the original contractive model and a stiff positive mode.
+    for (response, angle) in [(-0.4, 0.001_f64), (5.0, 1.0e-5_f64)] {
     let n=17;let occupied=6;
     let identity=Array2::<f64>::eye(n);
     let diagonal=Array2::from_diag(&ndarray::Array1::from_iter((0..n).map(|i|-1.0+0.15*i as f64)));
@@ -415,14 +419,15 @@ fn terminal_secant_resolves_stiff_density_response_in_three_updates() {
     let partials=context.create_output::<[f32;4]>("response scratch",n.div_ceil(16).pow(2)).unwrap();
     let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     graph.encode(&context,&mut encoder).unwrap();context.queue.submit([encoder.finish()]);
-    let angle=0.001_f64;let mut c=identity.clone();
+    let mut c=identity.clone();
     c[[0,0]]=angle.cos();c[[12,12]]=angle.cos();c[[0,12]]=-angle.sin();c[[12,0]]=angle.sin();
     context.write_buffer(graph.coefficients(0).unwrap(),0,bytemuck::cast_slice(c.mapv(|v|v as f32).as_slice().unwrap()));
     let occ=c.slice(s![..,..occupied]);let mut p=2.0*occ.dot(&occ.t());
-    let coupling=-0.4*(diagonal[[12,12]]-diagonal[[0,0]]);
+    let coupling=response*(diagonal[[12,12]]-diagonal[[0,0]]);
     for _ in 0..3 {
-        // A known quadratic energy: only this off-diagonal density response
-        // is active. Its linearized fixed-point contraction factor is 0.8.
+        // These quadratic models have known linear response. The stiff
+        // positive-curvature case needs an inverse step of 1/11; a 1/4
+        // floor destabilizes it despite a well-conditioned AO metric.
         let mut raw=diagonal.clone();raw[[0,12]]=coupling*p[[0,12]];raw[[12,0]]=raw[[0,12]];
         context.write_buffer(&fock,0,bytemuck::cast_slice(raw.mapv(|v|v as f32).as_slice().unwrap()));
         let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -443,6 +448,7 @@ fn terminal_secant_resolves_stiff_density_response_in_three_updates() {
     assert!(residual<2e-5,"stiff-response residual {residual:e}");
     assert!(p[[0,12]].abs()<1e-4);
     assert!((c.t().dot(&c)-identity).iter().all(|v|v.abs()<5e-7));
+    }
 }
 
 #[cfg(all(test,not(target_arch="wasm32")))]
@@ -1446,7 +1452,7 @@ impl WebGpuContext {
         )
     }
 
-    /// Execute the n<=1024 spectral SCF graph using session-resident static and
+    /// Execute the bounded spectral SCF graph using session-resident static and
     /// channel work buffers. This first resident boundary excludes the optional
     /// Mulliken tail; that tail is integrated after the spectral state is pinned.
     #[cfg(not(target_arch = "wasm32"))]

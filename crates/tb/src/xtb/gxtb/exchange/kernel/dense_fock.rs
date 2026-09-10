@@ -1107,12 +1107,13 @@ impl GxtbKfockDenseFock {
         structure: &Structure,
         basis: &BasisSet,
     ) -> Result<GxtbKfockDirectPreparedF32> {
-        if structure.periodic != PeriodicBoundary::None
+        if !matches!(structure.periodic, PeriodicBoundary::None | PeriodicBoundary::Bulk)
             || self.onecenter_shell_tensor_source
                 != GxtbKfockOnecenterShellTensorSource::Eq155ChargeScaledLiveShellCharges
         {
-            return Err(Error::InvalidInput("resident KFOCK requires the finite released live shell-charge owner".into()));
+            return Err(Error::InvalidInput("resident KFOCK requires the released live shell-charge owner and finite or bulk geometry".into()));
         }
+        let periodic = structure.periodic == PeriodicBoundary::Bulk;
         let n = basis.nao;
         let nsh = basis.nsh;
         let nat = structure.natoms;
@@ -1172,9 +1173,13 @@ impl GxtbKfockDenseFock {
             for source in 0..nsh {
                 let source_atom = basis.sh2at[source];
                 let local_source = source - basis.ish_at[source_atom];
-                let base = parameter_table.density[[target, source]];
-                let base_sp =
-                    base - 4.0 * scales.atom_bond_order_damping_matrix[[atom, source_atom]];
+                // Match the maintained periodic cluster1/local cluster2/3
+                // producers: finite interatomic density/BO terms are absent.
+                // Onsite lambda, rotational terms and live derivatives remain.
+                let base = if periodic { 0.0 } else { parameter_table.density[[target, source]] };
+                let base_sp = if periodic { 0.0 } else {
+                    base - 4.0 * scales.atom_bond_order_damping_matrix[[atom, source_atom]]
+                };
                 let prefactor = if atom == source_atom {
                     GXTB_MFX_FOCK_EXCHANGE_FRACTION * lambda0[[local_target, local_source, atom]]
                 } else { 0.0 };

@@ -266,7 +266,13 @@ impl GxtbResidentDensityFockGraph {
             }
             None => None,
         };
-        let atom_dispatch = resident_dispatch(
+        let atom_dispatch = if let Some(kernel) = potential.periodic_aes.as_ref() {
+            resident_dispatch(context, "resident periodic Ewald atom potential",
+                "gxtb_scf_periodic_atom_potential_main",
+                &[(0, &potential.aes_params), (2, &mulliken.atom_output), (4, kernel),
+                  (5, &cpu_atom), (6, &potential.aes_scalar_output), (7, &fock.atom_buffer)],
+                [div_ceil(to_u32(potential.atom_count, "periodic AES atom count")?, 64), 1, 1])?
+        } else { resident_dispatch(
             context,
             "resident direct g-xTB atom potential",
             "gxtb_scf_atom_potential_resident_main",
@@ -288,7 +294,7 @@ impl GxtbResidentDensityFockGraph {
                 1,
                 1,
             ],
-        )?;
+        )? };
         let shell_dispatch = resident_dispatch(
             context,
             "resident direct g-xTB shell potential",

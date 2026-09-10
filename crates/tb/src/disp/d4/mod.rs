@@ -233,6 +233,8 @@ pub(crate) struct GxtbD4SRevResidentF32 {
     /// `[cutoff_squared, s9, a1, a2]` and `[beta, rs, alp/3, screened]`.
     pub(crate) atm_damping: [f32; 4],
     pub(crate) atm_screening: [f32; 4],
+    /// Geometry-only periodic ATM from the maintained complete image sum.
+    pub(crate) periodic_atm: Option<Vec<Real>>,
 }
 
 #[derive(Debug, Clone)]
@@ -2073,7 +2075,11 @@ impl D4Dispersion {
         if self.damping.s9.abs() < f64::EPSILON {
             atm_damping[1] = 0.0;
         }
+        let periodic_atm = if structure.periodic != mctc::io::PeriodicBoundary::None {
+            Some(self.compute_non_scf_energies(structure, d4_cache)?.to_vec())
+        } else { None };
         Ok(GxtbD4SRevResidentF32 {
+            periodic_atm,
             kernel_matrix,
             charge_parameters,
             atm_c6: atm_c6.iter().map(|&value| value as f32).collect(),

@@ -366,6 +366,43 @@ impl GxtbAnisotropicElectrostatics {
         hasher.finish()
     }
 
+    /// Pack the existing periodic Ewald operator in target/source order.
+    /// Each pair stores sd[3], dd[3][3], sq[6] in the Fortran quadrupole order.
+    /// Source: the same matrices and weights used by
+    /// `accumulate_periodic_ewald_potential_into`; self terms are retained.
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    pub(crate) fn resident_periodic_kernel_f32(&self, structure: &Structure) -> Result<Vec<f32>> {
+        if structure.periodic != PeriodicBoundary::Bulk {
+            return Err(Error::InvalidInput("resident periodic AES requires bulk PBC".into()));
+        }
+        let nat = structure.natoms;
+        let extent = nat.checked_mul(nat).and_then(|n| n.checked_mul(18))
+            .ok_or_else(|| Error::InvalidInput("periodic AES matrix extent overflow".into()))?;
+        let packed = self.with_periodic_matrices(structure, |matrices| {
+            let mut packed = vec![0.0_f32; extent];
+            for target in 0..nat { for source in 0..nat {
+                let pair = &mut packed[(target * nat + source) * 18..][..18];
+                for axis in 0..3 {
+                    pair[axis] = (self.fock_weights.charge_dipole
+                        * matrices.amat_sd[[axis, target, source]]) as f32;
+                    for source_axis in 0..3 {
+                        pair[3 + axis * 3 + source_axis] = (self.fock_weights.dipole_dipole
+                            * matrices.amat_dd[[axis, target, source_axis, source]]) as f32;
+                    }
+                }
+                for component in 0..6 {
+                    pair[12 + component] = (self.fock_weights.charge_quadrupole
+                        * matrices.amat_sq[[component, target, source]]) as f32;
+                }
+            }}
+            packed
+        })?;
+        if packed.iter().any(|value| !value.is_finite()) {
+            return Err(Error::InvalidInput("periodic Ewald operator exceeds finite f32 range".into()));
+        }
+        Ok(packed)
+    }
+
     fn with_periodic_matrices<T>(
         &self,
         structure: &Structure,
