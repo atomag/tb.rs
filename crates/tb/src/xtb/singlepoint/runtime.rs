@@ -4,6 +4,7 @@
 struct FinalDerivativeOutput {
     gradient: Array2<Real>,
     sigma: Array2<Real>,
+    #[cfg(feature = "gxtb-audit")]
     periodic_trace: Vec<GxtbPeriodicDerivativeBoundary>,
 }
 

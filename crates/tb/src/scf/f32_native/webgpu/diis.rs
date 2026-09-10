@@ -2,122 +2,6 @@ use super::*;
 use crate::scf::fock_diis::{FockDiisSettings, GxtbScfPolicy};
 use bytemuck::{Pod, Zeroable};
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[test]
-fn predictor_checkpoint_preserves_live_diis_history() {
-    let context = WebGpuContext::request_blocking().expect("native GPU required");
-    let n = 67;
-    let graph = ResidentFockDiisGraph::new(&context, n,
-        FockDiisSettings::from_policy(&GxtbScfPolicy::recovered_default())).unwrap();
-    for cycle in 0..5 {
-        let raw: Vec<f32> = (0..n).map(|i| ((i + 3 * cycle) as f32 * 0.11).sin()).collect();
-        context.write_buffer(graph.current_fock(), 0, bytemuck::cast_slice(&raw));
-        let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        graph.encode(&context, &mut encoder);
-        context.queue.submit([encoder.finish()]);
-    }
-    let words = graph._error_history.size() as usize / 4;
-    let read_history = || context.readback_many(&[(&graph._error_history, words * 4)],
-        "live history checkpoint test", |s| pod_vec_from_bytes::<u32>(s[0], words, "history")).unwrap();
-    let original = read_history();
-    assert!(original.iter().any(|&v| v != 0), "real DIIS history must be populated");
-    let values: Vec<f32> = (0..n).map(|i| i as f32 + 42.0).collect();
-    let density = context.create_mutable_readback_storage("checkpoint source", &values).unwrap();
-    let control = context.create_mutable_readback_storage("checkpoint control", &[[0_u32; 16]]).unwrap();
-    for flags in [[1,7,0,0], [0,7,0,0], [0,7,1,3], [1,0,0,0]] {
-        let mut state = [0_u32;16]; state[..4].copy_from_slice(&flags);
-        context.write_buffer(&control,0,bytemuck::cast_slice(&state));
-        let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        graph.encode_restart_density_snapshot(&context,&mut encoder,&density,&control).unwrap();
-        context.queue.submit([encoder.finish()]);
-        assert_eq!(read_history(),original,"speculative checkpoint corrupted live history for {flags:?}");
-    }
-    let mut state = [0_u32;16]; state[..4].copy_from_slice(&[0,7,1,0]);
-    context.write_buffer(&control,0,bytemuck::cast_slice(&state));
-    let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    graph.encode_restart_density_snapshot(&context,&mut encoder,&density,&control).unwrap();
-    context.queue.submit([encoder.finish()]);
-    let copied = read_history();
-    assert_eq!(&copied[..n], values.iter().map(|v|v.to_bits()).collect::<Vec<_>>());
-    assert_eq!(&copied[n..], &original[n..], "checkpoint overwrote another history plane");
-}
-
-const DIIS_GRAM_WGSL: &str = r#"
-struct Params {
-    vector_len: u32,
-    history_len: u32,
-    reserved0: u32,
-    reserved1: u32,
-};
-
-@group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var<storage, read> errors: array<f32>;
-@group(0) @binding(2) var<storage, read_write> gram: array<f32>;
-var<workgroup> partial: array<f32, 256>;
-
-@compute @workgroup_size(256)
-fn diis_gram_main(
-    @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(local_invocation_id) local: vec3<u32>,
-) {
-    let pair = group.x;
-    let i = pair / params.history_len;
-    let j = pair - i * params.history_len;
-    if (i >= params.history_len || j >= params.history_len) {
-        return;
-    }
-    var sum = 0.0;
-    var correction = 0.0;
-    var k = local.x;
-    let i_offset = i * params.vector_len;
-    let j_offset = j * params.vector_len;
-    loop {
-        if (k >= params.vector_len) {
-            break;
-        }
-        let product = errors[i_offset + k] * errors[j_offset + k];
-        let adjusted = product - correction;
-        let updated = sum + adjusted;
-        correction = (updated - sum) - adjusted;
-        sum = updated;
-        k = k + 256u;
-    }
-    partial[local.x] = sum - correction;
-    workgroupBarrier();
-    var stride = 128u;
-    loop {
-        if (stride == 0u) {
-            break;
-        }
-        if (local.x < stride) {
-            partial[local.x] = partial[local.x] + partial[local.x + stride];
-        }
-        workgroupBarrier();
-        stride = stride / 2u;
-    }
-    if (local.x == 0u) {
-        gram[pair] = partial[0];
-    }
-}
-"#;
-
-const DIIS_GRAM_KERNEL: WgslKernelSource = WgslKernelSource {
-    source_name: "diis_gram.wgsl",
-    canonical_source_name: "diis_gram.wgsl",
-    entry_point: "diis_gram_main",
-    source: DIIS_GRAM_WGSL,
-    workgroup_size: [256, 1, 1],
-};
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct DiisGramParamsGpu {
-    vector_len: u32,
-    history_len: u32,
-    reserved0: u32,
-    reserved1: u32,
-}
-
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct ResidentFockDiisParamsGpu {
@@ -239,7 +123,6 @@ impl ResidentFockDiisGraph {
             &vec![0.0_f32; history_extent],
         )?;
         // History length starts at zero, so this storage need not be initialized.
-        // COPY_SRC lets the first plane double as the post-SCF geometry predictor.
         let error_history = context.create_output::<f32>(
             "resident full-Fock DIIS error history", error_history_extent,
         )?;
@@ -342,26 +225,6 @@ impl ResidentFockDiisGraph {
         &self.latest_error
     }
 
-    /// Terminal-only storage for the pre-correction density predictor. DIIS is
-    /// finished before this is written; a new geometry consumes the first N²
-    /// values before the history is reachable again.
-    pub(super) fn restart_density_scratch(&self) -> &wgpu::Buffer {
-        &self._error_history
-    }
-
-    pub(super) fn encode_restart_density_snapshot(
-        &self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder,
-        density: &wgpu::Buffer, control: &wgpu::Buffer,
-    ) -> Result<()> {
-        if density.size() != (self.vector_len * size_of::<f32>()) as u64 {
-            return Err(Error::InvalidInput("predictor density extent differs from DIIS history".into()));
-        }
-        context.encode_dispatch(encoder, find_kernel("resident_predictor_snapshot_main")?,
-            &[(0, control), (1, density), (2, &self._error_history)],
-            [div_ceil(self.vector_len as u32, 256), 1, 1]);
-        Ok(())
-    }
-
     pub(super) fn coefficients(&self) -> &wgpu::Buffer {
         &self.coefficients
     }
@@ -411,92 +274,6 @@ impl ResidentFockDiisGraph {
 }
 
 impl WebGpuContext {
-    /// Drop calculation-local orbital-update history before a new SCF run or geometry.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn clear_resident_orbital_state(&self) {
-        *self
-            .resident_fock_diis
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        *self
-            .occupied_subspace_resident
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    }
-
-    /// Apply one released-schedule full-Fock DIIS step while retaining the
-    /// history and previous mixed Fock in calculation-local device buffers.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn resident_fock_diis_step_f32(
-        &self,
-        raw_fock: &[f32],
-    ) -> Result<ResidentFockDiisStepF32> {
-        if raw_fock.is_empty() || !raw_fock.iter().all(|value| value.is_finite()) {
-            return Err(Error::InvalidInput(
-                "resident full-Fock DIIS step requires a finite nonempty Fock vector".to_string(),
-            ));
-        }
-        let settings = FockDiisSettings::from_policy(&GxtbScfPolicy::recovered_default());
-        let mut graph_guard = self
-            .resident_fock_diis
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let rebuild = graph_guard
-            .as_ref()
-            .map(|graph| {
-                graph.vector_len != raw_fock.len()
-                    || graph.max_vectors != settings.max_vectors.max(1)
-            })
-            .unwrap_or(true);
-        if rebuild {
-            *graph_guard = Some(ResidentFockDiisGraph::new(self, raw_fock.len(), settings)?);
-        }
-        let graph = graph_guard
-            .as_ref()
-            .expect("resident full-Fock DIIS graph initialized above");
-        self.write_buffer(graph.current_fock(), 0, bytemuck::cast_slice(raw_fock));
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("resident full-Fock DIIS cycle"),
-            });
-        graph.encode(self, &mut encoder);
-        let current_bytes = graph.vector_len * size_of::<f32>();
-        let state_bytes = size_of::<ResidentFockDiisStateGpu>();
-        let coefficient_bytes = graph.max_vectors * size_of::<f32>();
-        self.begin_readback_many_static(
-            encoder,
-            &[
-                (&graph.current_fock, current_bytes),
-                (&graph.state, state_bytes),
-                (&graph.coefficients, coefficient_bytes),
-            ],
-            "resident full-Fock DIIS cycle",
-        )?
-        .wait_decode(|slices| {
-            let state = pod_slice_from_bytes::<ResidentFockDiisStateGpu>(
-                slices[1],
-                1,
-                "resident DIIS state",
-            )?[0];
-            Ok(ResidentFockDiisStepF32 {
-                mixed_fock: pod_vec_from_bytes::<f32>(
-                    slices[0],
-                    graph.vector_len,
-                    "resident DIIS mixed Fock",
-                )?,
-                cycle: state.cycle as usize,
-                history_len: state.history_len as usize,
-                error_rmsd: state.error_rmsd,
-                coefficients: pod_vec_from_bytes::<f32>(
-                    slices[2],
-                    graph.max_vectors,
-                    "resident DIIS coefficients",
-                )?,
-                solve_succeeded: state.flags == 0,
-            })
-        })
-    }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn resident_fock_diis_sequence_f32(
@@ -573,54 +350,4 @@ impl WebGpuContext {
         Ok(output)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn diis_gram_f32(&self, errors: &[&[f32]]) -> Result<Vec<f32>> {
-        if errors.is_empty() || errors.len() > 7 {
-            return Err(Error::InvalidInput(
-                "WebGPU DIIS Gram requires one through seven history vectors".to_string(),
-            ));
-        }
-        let vector_len = errors[0].len();
-        if vector_len == 0
-            || errors
-                .iter()
-                .any(|error| error.len() != vector_len || !error.iter().all(|x| x.is_finite()))
-        {
-            return Err(Error::InvalidInput(
-                "WebGPU DIIS Gram requires equal-length finite nonempty errors".to_string(),
-            ));
-        }
-        let history_len = errors.len();
-        let mut packed = Vec::with_capacity(history_len * vector_len);
-        for error in errors {
-            packed.extend_from_slice(error);
-        }
-        let params = DiisGramParamsGpu {
-            vector_len: to_u32(vector_len, "DIIS error length")?,
-            history_len: to_u32(history_len, "DIIS history length")?,
-            reserved0: 0,
-            reserved1: 0,
-        };
-        let params_buffer = self.create_uniform("DIIS Gram params", &params);
-        let errors_buffer = self.create_storage("DIIS Gram errors", &packed)?;
-        let output_len = history_len * history_len;
-        let output = self.create_output::<f32>("DIIS Gram output", output_len)?;
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("DIIS Gram reduction"),
-            });
-        self.encode_dispatch(
-            &mut encoder,
-            DIIS_GRAM_KERNEL,
-            &[(0, &params_buffer), (1, &errors_buffer), (2, &output)],
-            [to_u32(output_len, "DIIS Gram pair count")?, 1, 1],
-        );
-        self.begin_readback_many(
-            encoder,
-            &[(&output, output_len * size_of::<f32>())],
-            "DIIS Gram output",
-        )?
-        .wait_decode(|slices| pod_vec_from_bytes::<f32>(slices[0], output_len, "DIIS Gram output"))
-    }
 }

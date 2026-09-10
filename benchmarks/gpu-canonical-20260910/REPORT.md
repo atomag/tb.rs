@@ -75,7 +75,7 @@ The historical GPU baseline is `terminal-final2`, binary SHA-256 `c187bc5dbc5b3a
 
 ## Cleanup and evidence
 
-Unused production shader `spectral_terminal_row_bound.wgsl`, stale `ROW_STATUS.txt`, and the hard-coded failed row-release verifier are archived under `history/`; the old verifier has a `.txt` suffix and is outside maintained entry points. Failed experiments and execution incidents are preserved for attribution.
+The rejected row-bound shader, stale status file, and hard-coded failed row-release verifier were removed from the live tree after their conclusions were incorporated here and in the compressed evidence. Detailed superseded implementations remain available from Git history rather than as maintained artifacts.
 
 `campaign.py` now requires all expected rows before reporting complete success, verifies nonempty observation coverage, convergence, finite numbers, binary/fixture provenance, and the exact command and controls of prefix audits. `verify_release.py` independently checks all completed numerical gates, test counts, medians, reversed signatures, prefix identities, resource counts and source hashes. A partial campaign cannot satisfy release acceptance.
 

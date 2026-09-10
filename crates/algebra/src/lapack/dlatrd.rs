@@ -603,8 +603,7 @@ fn dsymv_upper_submatrix_view(
         let mut sum = data[base + row] * xi;
         if row + 1 < n {
             let a_tail = &data[(base + row + 1)..(base + n)];
-            sum += dot_slice(a_tail, &x[(row + 1)..n]);
-            axpy_slice(alpha * xi, a_tail, &mut y[(row + 1)..n]);
+            sum += dot_axpy_slice(alpha * xi, a_tail, &x[(row + 1)..n], &mut y[(row + 1)..n]);
         }
         y[row] += alpha * sum;
     }
@@ -650,8 +649,7 @@ fn dsymv_lower_submatrix_view(
         let mut sum = data[base + row] * xi;
         if row > 0 {
             let a_prefix = &data[base..(base + row)];
-            sum += dot_slice(a_prefix, &x[..row]);
-            axpy_slice(alpha * xi, a_prefix, &mut y[..row]);
+            sum += dot_axpy_slice(alpha * xi, a_prefix, &x[..row], &mut y[..row]);
         }
         y[row] += alpha * sum;
     }
@@ -886,6 +884,35 @@ fn accumulate_lower_diagonal_tile(
     }
 }
 
+/// Accumulate a row dot product and its symmetric transpose update in one pass.
+/// Four independent lanes shorten the reduction dependency chain and expose
+/// fixed-size arrays to vectorization. The scalar remainder keeps all tails.
+/// The caller has validated equal extents; no allocation or unsafe indexing.
+#[inline]
+fn dot_axpy_slice(alpha: Real, a: &[Real], x: &[Real], y: &mut [Real]) -> Real {
+    debug_assert_eq!(a.len(), x.len());
+    debug_assert_eq!(a.len(), y.len());
+    if alpha == ZERO {
+        return dot_slice(a, x);
+    }
+    let (a4, ar) = a.as_chunks::<4>();
+    let (x4, xr) = x.as_chunks::<4>();
+    let (y4, yr) = y.as_chunks_mut::<4>();
+    let mut sums = [ZERO; 4];
+    for ((a, x), y) in a4.iter().zip(x4).zip(y4) {
+        for lane in 0..4 {
+            sums[lane] += a[lane] * x[lane];
+            y[lane] += alpha * a[lane];
+        }
+    }
+    let mut sum = (sums[0] + sums[1]) + (sums[2] + sums[3]);
+    for ((&a, &x), y) in ar.iter().zip(xr).zip(yr) {
+        sum += a * x;
+        *y += alpha * a;
+    }
+    sum
+}
+
 fn dot_slice(x: &[Real], y: &[Real]) -> Real {
     debug_assert_eq!(x.len(), y.len());
     x.iter()
@@ -932,6 +959,44 @@ fn write_col(dst: &mut Array2<Real>, col: usize, start: usize, values: &[Real]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reference_symv(upper: bool, n: usize, alpha: Real, a: &Array2<Real>, offset: usize,
+        x: &[Real], beta: Real, y: &mut [Real]) {
+        if beta == ZERO { y.fill(ZERO); } else { for v in y.iter_mut() { *v *= beta; } }
+        if alpha == ZERO { return; }
+        let data = a.as_slice().unwrap();
+        let stride = a.ncols();
+        for row in 0..n {
+            let base = (offset + row) * stride + offset;
+            let range = if upper {row+1..n} else {0..row};
+            let mut sum = data[base+row] * x[row];
+            sum += dot_slice(&data[base+range.start..base+range.end], &x[range.clone()]);
+            axpy_slice(alpha*x[row], &data[base+range.start..base+range.end], &mut y[range]);
+            y[row] += alpha*sum;
+        }
+    }
+
+    #[test]
+    fn fused_symv_matches_unfused_with_offsets_tails_and_poisoned_triangle() {
+        for n in [0_usize,1,2,3,4,7,31,33,65,127,257] {
+            let offset=3;let extent=n+offset+2;
+            let x: Vec<Real>=(0..n).map(|i|((i*19%41) as Real-20.0)/37.0).collect();
+            for upper in [false,true] {
+                let a=Array2::from_shape_fn((extent,extent),|(r,c)| {
+                    if (upper && r>c) || (!upper && r<c) {Real::NAN}
+                    else {((r*17+c*13)%31) as Real/27.0-0.5}
+                });
+                for alpha in [ZERO,0.625,-0.5] {for beta in [ZERO,ONE,-0.375] {
+                    let mut expected=vec![0.123;n];let mut actual=expected.clone();
+                    reference_symv(upper,n,alpha,&a,offset,&x,beta,&mut expected);
+                    if upper {dsymv_upper_submatrix_view(n,alpha,&a,offset,&x,beta,&mut actual).unwrap();}
+                    else {dsymv_lower_submatrix_view(n,alpha,&a,offset,&x,beta,&mut actual).unwrap();}
+                    assert!(actual.iter().zip(&expected).all(|(a,b)|a.is_finite() && (a-b).abs()<5e-13),
+                        "fused SYMV differs n={n} upper={upper} alpha={alpha} beta={beta}");
+                }}
+            }
+        }
+    }
 
     #[test]
     fn tiled_symv_matches_serial() {

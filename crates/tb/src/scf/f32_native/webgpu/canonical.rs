@@ -128,13 +128,25 @@ mod tests {
                     graph.encode_terminal_stationarity(&context, &mut encoder, &fb, &partials,
                         &mut ResidentDispatchCursor::direct()).unwrap();
                 }
+                let projected_before = context.create_output::<f32>("projection before quality", n*n).unwrap();
+                encoder.copy_buffer_to_buffer(&channel.projected, 0, &projected_before, 0, (n*n*4) as u64);
                 graph.encode_terminal_quality_from_stationarity(&context, &mut encoder, &partials,
                     &mut ResidentDispatchCursor::direct()).unwrap();
                 let words = 4*n.div_ceil(16).pow(2);
-                let (quality, saved) = context.begin_readback_many(encoder,
-                    &[(&partials, words*4), (&channel.sorted_vectors, n*n*4)], "live terminal history").unwrap()
+                let (quality, saved, before, after) = context.begin_readback_many(encoder,
+                    &[(&partials, words*4), (&channel.sorted_vectors, n*n*4),
+                      (&projected_before, n*n*4), (&channel.projected, n*n*4)], "live terminal history").unwrap()
                     .wait_decode(|s| Ok((pod_vec_from_bytes::<f32>(s[0], words, "bound and quality")?,
-                        pod_vec_from_bytes::<f32>(s[1], n*n, "history")?))).unwrap();
+                        pod_vec_from_bytes::<f32>(s[1], n*n, "history")?,
+                        pod_vec_from_bytes::<f32>(s[2], n*n, "projection before")?,
+                        pod_vec_from_bytes::<f32>(s[3], n*n, "projection after")?))).unwrap();
+                assert!(before.iter().zip(&after).all(|(a,b)| a.to_bits()==b.to_bits()),
+                    "quality validation overwrote the live projected Fock");
+                if !compact {
+                    let expected_h = cd.t().dot(&f.mapv(f64::from).dot(&cd));
+                    assert!(after.iter().zip(expected_h.iter()).all(|(&a,&b)|
+                        (f64::from(a)-b).abs() < 2e-7*(1.0+b.abs())), "preserved projection disagrees with f64");
+                }
                 let bound = quality[0];
                 let count = quality.chunks_exact(4).map(|v| f64::from(v[2]) + f64::from(v[3])).sum::<f64>();
                 assert!((count - 2.0*occupied as f64).abs() < 5e-5, "reused metric product corrupted population");

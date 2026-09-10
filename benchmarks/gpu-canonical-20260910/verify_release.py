@@ -40,10 +40,14 @@ def main():
     parser.add_argument('--campaign', default='final-campaign')
     args = parser.parse_args()
     evidence = {}
+    packed_path = HERE / 'final-evidence.json.gz'
+    packed = json.loads(gzip.decompress(packed_path.read_bytes()))
 
     def record(path):
-        data = load(path)
-        evidence[str(path.relative_to(ROOT))] = data
+        key = str(path.relative_to(ROOT))
+        data = load(path) if path.is_file() else packed.get(key)
+        require(data is not None, 'missing evidence: ' + key)
+        evidence[key] = data
         return data
 
     build = record(RAW / (args.build + '.json'))

@@ -851,6 +851,7 @@ fn compute_final_derivatives(
     Ok(FinalDerivativeOutput {
         gradient,
         sigma,
+        #[cfg(feature = "gxtb-audit")]
         periodic_trace: gxtb_periodic_writer_ledger.into_boundaries(),
     })
 }

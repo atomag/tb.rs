@@ -4,7 +4,7 @@ use super::gxtb_potential::GxtbPotentialResident;
 use super::gxtb_resident_d4::{GxtbResidentD4Graph, GxtbResidentD4InputF32};
 use super::gxtb_resident_repulsion::{GxtbResidentRepulsionGraph, GxtbResidentRepulsionInputF32};
 use super::gxtb_scf::{AtomPotentialGpu, GxtbScfFockResident};
-use super::resident_subspace::{resident_dispatch, ResidentDispatch};
+use super::resident_dispatch::{resident_dispatch, ResidentDispatch};
 use super::*;
 use crate::error::{Error, Result};
 use bytemuck::{Pod, Zeroable};

@@ -1,5 +1,0 @@
-row-bound-unit0.json: 0
-row-bound-integration0.json: [('terminal_certificate_obeys_failure_exhaustion_and_generation_reset', 0), ('canonical_gpu_blocks', 0), ('caffeine_terminal_state_is_device_owned_and_scheduling_is_bounded', 0)]
-row-build0-execution.json: 0
-row-physical0-execution.json: 2
-row-maintained0.json: missing

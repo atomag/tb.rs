@@ -80,6 +80,7 @@ impl XtbCommon {
         self.dispersion.model_name()
     }
 
+    #[cfg(test)]
     pub(crate) fn set_max_iterations(&mut self, max_iterations: usize) {
         self.max_iter = max_iterations;
     }

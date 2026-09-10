@@ -37,7 +37,7 @@ with these performance limitations recorded.
 Current report, algorithm and evidence:
 `benchmarks/gpu-canonical-20260910/REPORT.md`, `DESIGN.md`,
 `verify_release.py` and versioned `final-evidence.json.gz`.
-Superseded experiments and the retired hard-coded verifier are under `history/`.
+Superseded implementation experiments are no longer kept in the live tree; their accepted conclusions remain in the report/evidence and their source remains available through Git history.
 The benchmark harness now rejects incomplete campaign coverage and inconsistent
 binary, fixture, control or trajectory evidence.
 
@@ -82,13 +82,7 @@ five doctests and 123 sTDA tests pass, with three sTDA ignores. Full all-target 
 all-feature checking passes after the two consumer repairs. The optional OpenBLAS
 link/run remains unvalidated; its failed DSYEVD link attempt is preserved.
 
-Current report and design: `benchmarks/gpu-terminal-20260910/REPORT.md` and
-`DESIGN.md`. Machine-readable results: `final-audit.json`,
-`final2-physical0-summary.json`, `final2-matrix0-summary.json`,
-`final2-small0-summary.json`, `final2-geometry6-summary.json`,
-`maintained-final2.json`, and `final2-consumers-verified.json` in that directory.
-The remaining priorities are canonical physical-Fock publication, exact timed-
-trajectory f64 auditing, longer-geometry correction cost, and sequence-stable RSS.
+This superseded checkpoint is retained here only as a historical summary. Its standalone benchmark directory has been retired after the later canonical and overhead evidence bundles incorporated the relevant conclusions. The remaining priorities listed at that time were subsequently addressed by the newer checkpoints above.
 
 All closure statements below are historical and apply to their named revisions.
 
@@ -509,6 +503,48 @@ Source archive: `target/gpu-native-memory-final.zip`, SHA256
 `3e8d1f42bdc44261082c95632aadbadbd186e8993d5f3a589eee1d0daa62154b`.
 The 18734-file archive/current-source integrity audit passes. Only five production
 files differ from the starting dirty snapshot; `changes.patch` isolates this work.
-No commit made. Report and all records: `benchmarks/gpu-native-memory/REPORT.md`
-and its directory. `final-audit.json` explicitly records integrity/behavioral/fresh
-CPU acceptance true and `strict_full_physical_gate_passed: false`.
+This historical memory checkpoint is retained only as a summary; its raw benchmark directory is not a maintained evidence surface. The later canonical/overhead bundles supersede it and retain the baseline records needed for comparison. Its strict full-physical gate was still false at this point in history.
+
+## Canonical/overhead cleanup and final freeze — 2026-09-10
+
+Final production cleanup removed the unconsumed `resident_subspace.rs` implementation,
+the standalone resident predictor and terminal publish shaders, the obsolete metric
+reference shader, the superseded `gpu-terminal` campaign, and canonical `history/`.
+Live source/manifest searches found no production consumers for the retired entries.
+`ResidentDispatch` remains as the dedicated production helper, and resident DIIS history
+has a single production owner with geometry-predictor reuse removed.
+
+Standard `webgpu` and `webgpu,gxtb-audit` production checks finish with zero warnings.
+The final maintained gate lists 1,285 tests: 1,281 pass and four existing audits remain
+ignored. The serialized partition completes in 50.997 s under its 55 s cap, with a
+7.657 s slowest test under the 8 s hard limit; the CPU partition passes 1,116/1,116
+in 7.758 s. One immediately preceding full run hit the hard time gate at 8.342 s;
+the isolated test then completed in 7.589 s and the unchanged complete rerun passed.
+No timeout or test threshold was adjusted.
+
+The cleaned source tree was frozen with build-time source hashing unchanged. Final
+binary `target/gpu-native-memory-overhead-freeze-clean` has SHA256
+`44fc353c5f5b45edc1e05d4abb7373f18ffd5164217d8f5cb31268eef7e56d9a`;
+its source archive has SHA256
+`bdefa37768b5ce25f9f616695f4a636091011023d25d90c1ccc654e9141e4b2c`.
+
+A fresh serialized reversed A/B matrix against the immutable canonical baseline covers
+GPU and CPU, 792/1024 AO, and runtime-fresh/device-restart/geometry-update. All 12
+clean-freeze timing rows improve. GPU changes are -4.95/-6.62/-15.21% at 792 and
+-6.70/-8.11/-12.13% at 1024. CPU changes are -10.65/-8.02/-4.10% at 792 and
+-11.63/-6.30/-6.03% at 1024. Every variant reproduces its own AB/BA energy-cycle
+signature, warm resident measurements allocate no buffers/pipelines/devices, and the
+maximum baseline/candidate energy difference is 1.601e-6 Eh against the unchanged
+5e-5 Eh large-system gate. Summary hashes are
+`412ebe8381b892c4056e0a21ea324f07a51743938cb66cbd6938d4fd55d3e6cc` (GPU) and
+`b2ea93f17afd6240d2b97d1e29dd15e5fa5241910b651a818a76c6f4e00cb7e7` (CPU).
+The committed compressed evidence surface `overhead-evidence.json.gz` includes both
+summaries, the clean-freeze build and maintained records, and all final raw reversed
+A/B records; its SHA256 is
+`47bb5ec224ca9b8e06bf892adcfc1b3fe19fd307393aeb7b5bffbce54a18ffb5`.
+
+The earlier 40 independent physical observations and 24 exact-prefix trajectory audits
+retain provenance to the pre-cleanup `overhead-final` binary. The final clean-freeze
+matrix supplies the post-cleanup binary/fixture/energy/performance provenance. Cleanup
+did not alter numerical formulas, convergence thresholds, Jacobi budgets, or the
+resident policy prohibiting silent CPU fallback.
