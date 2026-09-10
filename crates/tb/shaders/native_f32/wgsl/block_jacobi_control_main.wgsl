@@ -8,6 +8,7 @@ struct State { flags: vec4<u32>, norms: vec4<f32> };
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> partials: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read_write> state: State;
+@group(0) @binding(3) var<storage, read_write> work: array<u32>;
 var<workgroup> values: array<vec4<f32>, 128>;
 @compute @workgroup_size(128, 1, 1)
 fn block_jacobi_control_main(@builtin(local_invocation_id) local: vec3<u32>) {
@@ -33,6 +34,11 @@ fn block_jacobi_control_main(@builtin(local_invocation_id) local: vec3<u32>) {
         } else if state.flags.z >= params.max_sweeps {
             state.flags.x = 2u;
             state.flags.y = 0u;
+        }
+        // Control uses the parent dispatch record; it never reads its own
+        // writable argument buffer as INDIRECT in the same dispatch.
+        if state.flags.y == 0u {
+            for(var i=0u;i<9u;i+=1u) { work[i]=0u; }
         }
     }
 }

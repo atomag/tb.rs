@@ -148,7 +148,17 @@ pub(crate) struct GxtbPotentialBundleF32 {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn append_static_block(target: &mut Vec<f32>, values: &[f32], label: &str) -> Result<u32> {
+fn append_static_block(
+    target: &mut Vec<f32>,
+    values: &[f32],
+    label: &str,
+    alignment_bytes: usize,
+) -> Result<u32> {
+    let alignment = alignment_bytes.div_ceil(size_of::<f32>()).max(1);
+    let remainder = target.len() % alignment;
+    if remainder != 0 {
+        target.resize(target.len() + alignment - remainder, 0.0);
+    }
     let offset = to_u32(target.len(), label)?;
     target.extend_from_slice(values);
     Ok(offset)
@@ -158,7 +168,7 @@ fn append_static_block(target: &mut Vec<f32>, values: &[f32], label: &str) -> Re
 fn resident_pass(
     context: &WebGpuContext,
     entry_point: &str,
-    bindings: &[(u32, &wgpu::Buffer)],
+    bindings: &[(u32, &wgpu::Buffer, u64)],
     workgroups: [u32; 3],
 ) -> Result<PotentialPass> {
     let kernel = find_kernel(entry_point)?;
@@ -166,9 +176,13 @@ fn resident_pass(
     let layout = pipeline.get_bind_group_layout(0);
     let entries = bindings
         .iter()
-        .map(|&(binding, buffer)| wgpu::BindGroupEntry {
+        .map(|&(binding, buffer, offset)| wgpu::BindGroupEntry {
             binding,
-            resource: buffer.as_entire_binding(),
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer,
+                offset,
+                size: None,
+            }),
         })
         .collect::<Vec<_>>();
     let bind_group = context
@@ -360,21 +374,25 @@ impl WebGpuContext {
             switch_parameters.damping_strength,
             switch_parameters.discontinuity_weight,
         ];
+        let static_alignment = self.device.limits().min_storage_buffer_offset_alignment as usize;
         let mut fused_shell_static = Vec::new();
         let onsite_offset = append_static_block(
             &mut fused_shell_static,
             onsite_chemical_potential,
             "fused onsite offset",
+            static_alignment,
         )?;
         let offsite_offset = append_static_block(
             &mut fused_shell_static,
             fixed_offsite_potential,
             "fused offsite offset",
+            static_alignment,
         )?;
         let second_offset = append_static_block(
             &mut fused_shell_static,
             second_order_kernel,
             "fused second-order offset",
+            static_alignment,
         )?;
         let (third_gamma_offset, third_tau_offset) = if let (Some(gamma), Some(tau)) =
             (third_order_gamma, third_order_tau)
@@ -384,8 +402,14 @@ impl WebGpuContext {
                     &mut fused_shell_static,
                     gamma,
                     "fused third-order Gamma offset",
+                    static_alignment,
                 )?,
-                append_static_block(&mut fused_shell_static, tau, "fused third-order tau offset")?,
+                append_static_block(
+                    &mut fused_shell_static,
+                    tau,
+                    "fused third-order tau offset",
+                    static_alignment,
+                )?,
             )
         } else {
             (0, 0)
@@ -394,9 +418,15 @@ impl WebGpuContext {
             &mut fused_shell_static,
             fourth_order_derivative,
             "fused fourth-order offset",
+            static_alignment,
         )?;
         let spin_offset = if let Some(matrix) = spin_matrix {
-            append_static_block(&mut fused_shell_static, matrix, "fused spin-matrix offset")?
+            append_static_block(
+                &mut fused_shell_static,
+                matrix,
+                "fused spin-matrix offset",
+                static_alignment,
+            )?
         } else {
             0
         };
@@ -420,26 +450,6 @@ impl WebGpuContext {
         )?;
         let shell_map_buffer =
             self.create_storage("g-xTB resident potential shell-to-atom", shell_to_atom)?;
-        let onsite_buffer = self.create_storage(
-            "g-xTB resident potential onsite chemical potential",
-            onsite_chemical_potential,
-        )?;
-        let offsite_buffer = self.create_storage(
-            "g-xTB resident potential fixed offsite potential",
-            fixed_offsite_potential,
-        )?;
-        let second_order_buffer =
-            self.create_storage("g-xTB resident potential TB2 kernel", second_order_kernel)?;
-        let third_gamma_buffer = third_order_gamma
-            .map(|values| self.create_storage("g-xTB resident potential TB3 Gamma", values))
-            .transpose()?;
-        let third_tau_buffer = third_order_tau
-            .map(|values| self.create_storage("g-xTB resident potential TB3 tau", values))
-            .transpose()?;
-        let fourth_buffer = self.create_storage(
-            "g-xTB resident potential TB4 derivative",
-            fourth_order_derivative,
-        )?;
         let theory_params_buffer = has_spin
             .then(|| self.create_uniform("g-xTB resident potential spin params", &theory_params));
         let magnetization = has_spin
@@ -449,9 +459,6 @@ impl WebGpuContext {
                     &vec![0.0_f32; shell_count],
                 )
             })
-            .transpose()?;
-        let spin_matrix_buffer = spin_matrix
-            .map(|values| self.create_storage("g-xTB resident potential spin matrix", values))
             .transpose()?;
         let aes_params_buffer =
             self.create_uniform("g-xTB resident potential AES params", &aes_params);
@@ -463,9 +470,11 @@ impl WebGpuContext {
             "g-xTB resident potential AES atoms",
             &vec![PotentialAesAtomGpu::zeroed(); atom_count],
         )?;
-        let reference_buffer = self.create_storage(
+        let reference_buffer = self.create_geometry_static_storage_with(
             "g-xTB resident potential AES reference distances",
-            reference_distances,
+            bytemuck::cast_slice(reference_distances),
+            reference_distances.len(),
+            || Ok(reference_distances.to_vec()),
         )?;
         let fused_shell_static_buffer = self.create_storage(
             "g-xTB resident potential fused shell static data",
@@ -503,19 +512,20 @@ impl WebGpuContext {
             atom_count,
         )?;
 
+        let static_offset_bytes = |offset: u32| u64::from(offset) * size_of::<f32>() as u64;
         let mut passes = Vec::with_capacity(6);
         passes.push(resident_pass(
             self,
             "gxtb_first_order_energy_potential_main",
             &[
-                (0, &charge_params_buffer),
-                (1, &shell_charge),
-                (2, &atomic_charge),
-                (3, &shell_map_buffer),
-                (4, &onsite_buffer),
-                (5, &offsite_buffer),
-                (6, &tb1_shell_output),
-                (7, &tb1_atom_output),
+                (0, &charge_params_buffer, 0),
+                (1, &shell_charge, 0),
+                (2, &atomic_charge, 0),
+                (3, &shell_map_buffer, 0),
+                (4, &fused_shell_static_buffer, static_offset_bytes(onsite_offset)),
+                (5, &fused_shell_static_buffer, static_offset_bytes(offsite_offset)),
+                (6, &tb1_shell_output, 0),
+                (7, &tb1_atom_output, 0),
             ],
             [
                 div_ceil(charge_params.shell_count.max(charge_params.atom_count), 64),
@@ -527,27 +537,31 @@ impl WebGpuContext {
             self,
             "gxtb_second_order_energy_potential_main",
             &[
-                (0, &charge_params_buffer),
-                (1, &shell_charge),
-                (8, &second_order_buffer),
-                (9, &tb2_output),
+                (0, &charge_params_buffer, 0),
+                (1, &shell_charge, 0),
+                (8, &fused_shell_static_buffer, static_offset_bytes(second_offset)),
+                (9, &tb2_output, 0),
             ],
             [div_ceil(charge_params.shell_count, 64), 1, 1],
         )?);
-        if let (Some(gamma), Some(tau), Some(output)) = (
-            third_gamma_buffer.as_ref(),
-            third_tau_buffer.as_ref(),
-            tb3_output.as_ref(),
-        ) {
+        if let Some(output) = tb3_output.as_ref() {
             passes.push(resident_pass(
                 self,
                 "gxtb_third_order_energy_potential_main",
                 &[
-                    (0, &charge_params_buffer),
-                    (1, &shell_charge),
-                    (10, gamma),
-                    (11, tau),
-                    (12, output),
+                    (0, &charge_params_buffer, 0),
+                    (1, &shell_charge, 0),
+                    (
+                        10,
+                        &fused_shell_static_buffer,
+                        static_offset_bytes(third_gamma_offset),
+                    ),
+                    (
+                        11,
+                        &fused_shell_static_buffer,
+                        static_offset_bytes(third_tau_offset),
+                    ),
+                    (12, output, 0),
                 ],
                 [div_ceil(charge_params.shell_count, 64), 1, 1],
             )?);
@@ -556,28 +570,27 @@ impl WebGpuContext {
             self,
             "gxtb_fourth_order_shell_energy_potential_main",
             &[
-                (0, &charge_params_buffer),
-                (1, &shell_charge),
-                (13, &fourth_buffer),
-                (14, &tb4_output),
+                (0, &charge_params_buffer, 0),
+                (1, &shell_charge, 0),
+                (13, &fused_shell_static_buffer, static_offset_bytes(fourth_offset)),
+                (14, &tb4_output, 0),
             ],
             [div_ceil(charge_params.shell_count, 64), 1, 1],
         )?);
-        if let (Some(params), Some(magnet), Some(matrix), Some(output)) = (
+        if let (Some(params), Some(magnet), Some(output)) = (
             theory_params_buffer.as_ref(),
             magnetization.as_ref(),
-            spin_matrix_buffer.as_ref(),
             spin_output.as_ref(),
         ) {
             passes.push(resident_pass(
                 self,
                 "gxtb_spin_energy_potential_main",
                 &[
-                    (0, params),
-                    (1, magnet),
-                    (2, &shell_map_buffer),
-                    (3, matrix),
-                    (4, output),
+                    (0, params, 0),
+                    (1, magnet, 0),
+                    (2, &shell_map_buffer, 0),
+                    (3, &fused_shell_static_buffer, static_offset_bytes(spin_offset)),
+                    (4, output, 0),
                 ],
                 [div_ceil(theory_params.shell_count, 64), 1, 1],
             )?);
@@ -586,35 +599,20 @@ impl WebGpuContext {
             self,
             "gxtb_aes_atom_potential_main",
             &[
-                (0, &aes_params_buffer),
-                (1, &positions_buffer),
-                (2, &aes_atoms),
-                (3, &reference_buffer),
-                (4, &aes_scalar_output),
-                (5, &aes_dipole_output),
-                (6, &aes_quadrupole0_output),
-                (7, &aes_quadrupole1_output),
+                (0, &aes_params_buffer, 0),
+                (1, &positions_buffer, 0),
+                (2, &aes_atoms, 0),
+                (3, &reference_buffer, 0),
+                (4, &aes_scalar_output, 0),
+                (5, &aes_dipole_output, 0),
+                (6, &aes_quadrupole0_output, 0),
+                (7, &aes_quadrupole1_output, 0),
             ],
             [div_ceil(aes_params.atom_count, 64), 1, 1],
         )?);
 
-        let mut static_buffers = vec![
-            charge_params_buffer,
-            onsite_buffer,
-            offsite_buffer,
-            second_order_buffer,
-            fourth_buffer,
-        ];
-        if let Some(buffer) = third_gamma_buffer {
-            static_buffers.push(buffer);
-        }
-        if let Some(buffer) = third_tau_buffer {
-            static_buffers.push(buffer);
-        }
+        let mut static_buffers = vec![charge_params_buffer];
         if let Some(buffer) = theory_params_buffer {
-            static_buffers.push(buffer);
-        }
-        if let Some(buffer) = spin_matrix_buffer {
             static_buffers.push(buffer);
         }
         *self

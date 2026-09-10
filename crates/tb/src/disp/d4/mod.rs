@@ -62,72 +62,28 @@ pub const GFN2_D4_DAMPING: RationalDampingParameters = RationalDampingParameters
     alp: 16.0,
 };
 
-/// Equation-level g-xTB DFT-revD4 rational damping parameters.
-pub const GXTB_PAPER_D4_DAMPING: RationalDampingParameters = RationalDampingParameters {
-    s6: 1.0,
-    s8: 8.530_249_686_8,
-    s9: 1.826_410_691,
-    a1: 0.539_521_924_2,
-    a2: 0.0,
-    alp: 16.0,
-};
-
-/// Released x86-64 g-xTB D4S-rev screened-damping C6 scale.
-pub const GXTB_BINARY_D4_S6: Real = 1.0;
-/// Released x86-64 g-xTB D4S-rev screened-damping C8 scale.
-pub const GXTB_BINARY_D4_S8: Real = 0.0;
-/// Released x86-64 g-xTB screened-damping linear radius coefficient.
-pub const GXTB_BINARY_D4_A1: Real = 0.0;
-/// Released x86-64 g-xTB screened-damping radius shift.
-pub const GXTB_BINARY_D4_A2: Real = 8.530_249_686_8;
-/// Released x86-64 g-xTB D4S-rev three-body scale.
-pub const GXTB_BINARY_D4_S9: Real = 1.826_410_691;
-/// Released x86-64 g-xTB screened-damping error-function steepness.
-pub const GXTB_BINARY_D4_SCREENING_BETA: Real = 0.539_521_924_2;
-/// Released x86-64 g-xTB screened-damping reference-radius scale.
-pub const GXTB_BINARY_D4_SCREENING_RS: Real = 0.654;
-/// Released x64 g-xTB dispersion object damping exponent.
-pub const GXTB_BINARY_D4_ALP: Real = 16.0;
-/// Released x64 g-xTB dispersion object coordination-number cutoff.
-pub const GXTB_BINARY_D4_CUTOFF_CN: Real = 30.0;
-/// Released x86-64 g-xTB dispersion object two-body cutoff.
-pub const GXTB_BINARY_D4_CUTOFF_DISP2: Real = 50.0;
-/// Released x86-64 g-xTB dispersion object three-body cutoff.
-pub const GXTB_BINARY_D4_CUTOFF_DISP3: Real = 25.0;
-
-/// Equation-level D4S-rev pair-term activation scale.
-pub const GXTB_PAPER_D4_PAIR_SCALE: Real = 1.0;
-/// Equation-level D4S-rev ATM-term activation scale.
-pub const GXTB_PAPER_D4_ATM_SCALE: Real = 1.0;
-
-/// Runtime-visible g-xTB D4S-rev equation term and scale.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GxtbD4SRevRuntimeTerm {
-    pub name: &'static str,
-    pub equation: &'static str,
-    pub scale: Real,
-    pub reason: &'static str,
-}
-
-const GXTB_D4SREV_RUNTIME_TERMS: [GxtbD4SRevRuntimeTerm; 2] = [
-    GxtbD4SRevRuntimeTerm {
-        name: "d4srev_eq161_two_body",
-        equation: "g-xTB SI Eq. 161",
-        scale: GXTB_PAPER_D4_PAIR_SCALE,
-        reason: "The equation-level D4S-rev constructor keeps the two-body Eq. 161 contribution active; released-executable parity uses the explicit released g-xTB constructor.",
-    },
-    GxtbD4SRevRuntimeTerm {
-        name: "d4srev_eq161_atm",
-        equation: "g-xTB SI Eq. 161",
-        scale: GXTB_PAPER_D4_ATM_SCALE,
-        reason: "The equation-level D4S-rev constructor keeps the ATM Eq. 161 contribution active; released-executable parity uses the explicit released g-xTB constructor.",
-    },
-];
-
-/// D4S-rev equation terms active in the equation-level constructor.
-pub const fn gxtb_d4srev_runtime_terms() -> &'static [GxtbD4SRevRuntimeTerm] {
-    &GXTB_D4SREV_RUNTIME_TERMS
-}
+/// Current-release g-xTB D4S-rev screened-damping C6 scale.
+pub const GXTB_D4_S6: Real = 1.0;
+/// Current-release g-xTB D4S-rev screened-damping C8 scale.
+pub const GXTB_D4_S8: Real = 0.0;
+/// Current-release g-xTB screened-damping linear radius coefficient.
+pub const GXTB_D4_A1: Real = 0.0;
+/// Current-release g-xTB screened-damping radius shift.
+pub const GXTB_D4_A2: Real = 8.530_249_686_8;
+/// Current-release g-xTB D4S-rev three-body scale.
+pub const GXTB_D4_S9: Real = 1.826_410_691;
+/// Current-release g-xTB screened-damping error-function steepness.
+pub const GXTB_D4_SCREENING_BETA: Real = 0.539_521_924_2;
+/// Current-release g-xTB screened-damping reference-radius scale.
+pub const GXTB_D4_SCREENING_RS: Real = 0.654;
+/// Current-release g-xTB dispersion damping exponent.
+pub const GXTB_D4_ALP: Real = 16.0;
+/// Current-release g-xTB dispersion coordination-number cutoff.
+pub const GXTB_D4_CUTOFF_CN: Real = 30.0;
+/// Current-release g-xTB dispersion two-body cutoff.
+pub const GXTB_D4_CUTOFF_DISP2: Real = 50.0;
+/// Current-release g-xTB dispersion three-body cutoff.
+pub const GXTB_D4_CUTOFF_DISP3: Real = 25.0;
 
 /// Label for self-consistent DFT-D4 dispersion
 const LABEL: &str = "self-consistent DFT-D4 dispersion";
@@ -925,47 +881,63 @@ impl D4Dispersion {
         Self::standard(structure, GFN2_D4_DAMPING, D4QMod::Gfn2)
     }
 
-    /// Construct the production g-xTB D4S-rev model.
+    /// Construct the sole production g-xTB D4S-rev model.
     ///
-    /// Its scalar parameters and screened damping match the released executable. The periodic
-    /// ATM Cartesian derivative uses the same unordered-triple multiplicity as the equation-level
-    /// energy, coordination-number adjoint, and lattice derivative.
+    /// The current-release scalar parameters are combined with the variational periodic ATM
+    /// derivative, so energy, coordination-number response, Cartesian gradient and lattice
+    /// derivative share one physical contract.
     pub fn from_gxtb(structure: &Structure) -> Self {
-        let mut dispersion = Self::from_released_gxtb(structure);
-        dispersion.atm_gradient_multiplicity = AtmGradientMultiplicity::PaperVariational;
-        dispersion
-    }
-
-    /// Construct the D4S-rev model observed in the released x86-64 g-xTB executable.
-    pub fn from_released_gxtb(structure: &Structure) -> Self {
-        let damping = RationalDampingParameters {
-            s6: GXTB_BINARY_D4_S6,
-            s8: GXTB_BINARY_D4_S8,
-            s9: GXTB_BINARY_D4_S9,
-            a1: GXTB_BINARY_D4_A1,
-            a2: GXTB_BINARY_D4_A2,
-            alp: GXTB_BINARY_D4_ALP,
-        };
-        let screened_pair = ScreenedDampingParameters {
-            s6: GXTB_BINARY_D4_S6,
-            s8: GXTB_BINARY_D4_S8,
-            s9: GXTB_BINARY_D4_S9,
-            a1: GXTB_BINARY_D4_A1,
-            a2: GXTB_BINARY_D4_A2,
-            beta: GXTB_BINARY_D4_SCREENING_BETA,
-            rs: GXTB_BINARY_D4_SCREENING_RS,
-            alp: GXTB_BINARY_D4_ALP,
-        };
         Self::from_parts(
             D4DispersionModel::D4SRev(RevD4Model::new(structure)),
-            damping,
-            Some(screened_pair),
+            Self::gxtb_current_damping(),
+            Some(Self::gxtb_current_screened_pair()),
+            AtmGradientMultiplicity::PaperVariational,
+            Self::gxtb_current_cutoff(),
+        )
+    }
+
+    fn gxtb_current_damping() -> RationalDampingParameters {
+        RationalDampingParameters {
+            s6: GXTB_D4_S6,
+            s8: GXTB_D4_S8,
+            s9: GXTB_D4_S9,
+            a1: GXTB_D4_A1,
+            a2: GXTB_D4_A2,
+            alp: GXTB_D4_ALP,
+        }
+    }
+
+    fn gxtb_current_screened_pair() -> ScreenedDampingParameters {
+        ScreenedDampingParameters {
+            s6: GXTB_D4_S6,
+            s8: GXTB_D4_S8,
+            s9: GXTB_D4_S9,
+            a1: GXTB_D4_A1,
+            a2: GXTB_D4_A2,
+            beta: GXTB_D4_SCREENING_BETA,
+            rs: GXTB_D4_SCREENING_RS,
+            alp: GXTB_D4_ALP,
+        }
+    }
+
+    fn gxtb_current_cutoff() -> RealspaceCutoff {
+        RealspaceCutoff {
+            cn: GXTB_D4_CUTOFF_CN,
+            disp2: GXTB_D4_CUTOFF_DISP2,
+            disp3: GXTB_D4_CUTOFF_DISP3,
+        }
+    }
+
+    /// Historical executable behavior retained only for explicitly enabled audit comparisons.
+    #[cfg(any(test, feature = "gxtb-audit"))]
+    #[doc(hidden)]
+    pub fn from_inactive_released_binary_audit(structure: &Structure) -> Self {
+        Self::from_parts(
+            D4DispersionModel::D4SRev(RevD4Model::new(structure)),
+            Self::gxtb_current_damping(),
+            Some(Self::gxtb_current_screened_pair()),
             AtmGradientMultiplicity::ReleasedDftd4Source,
-            RealspaceCutoff {
-                cn: GXTB_BINARY_D4_CUTOFF_CN,
-                disp2: GXTB_BINARY_D4_CUTOFF_DISP2,
-                disp3: GXTB_BINARY_D4_CUTOFF_DISP3,
-            },
+            Self::gxtb_current_cutoff(),
         )
     }
 

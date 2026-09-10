@@ -612,7 +612,7 @@ fn prepare_gxtb_trace_state(
         .expect("prepare g-xTB SCF runtime");
     prepared
         .set_gxtb_self_consistent_dispersion(
-            Some(D4Dispersion::from_released_gxtb(structure)),
+            Some(D4Dispersion::from_gxtb(structure)),
             structure,
         )
         .expect("prepare trace-only g-xTB D4 cache");

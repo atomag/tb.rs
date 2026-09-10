@@ -582,7 +582,7 @@ fn o10_4a_all_cycle_frozen_classical_fock_decomposes_into_repulsion_and_d4_atom_
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
             .unwrap_or_else(|error| panic!("{owner} pre-SCF components: {error}"));
-        let dispersion = D4Dispersion::from_released_gxtb(&structure);
+        let dispersion = D4Dispersion::from_gxtb(&structure);
         let basis = &prepared.acp_basis;
         assert_eq!(basis.nao, nao, "{owner} O9/rebuilt AO count");
         assert_eq!(basis.ao2at.len(), nao, "{owner} ao2at extent");
@@ -698,6 +698,7 @@ fn o10_4a_all_cycle_frozen_classical_fock_decomposes_into_repulsion_and_d4_atom_
 }
 
 #[test]
+#[cfg(feature = "binary-audit-tests")]
 fn o10_4b_released_d4srev_constructor_matches_six_case_fixed_density_boundaries() {
     let root = fixture_root();
     for owner in OWNER_CASES {
@@ -742,7 +743,7 @@ fn o10_4b_released_d4srev_constructor_matches_six_case_fixed_density_boundaries(
         );
         expected_potential.truncate(structure.natoms);
 
-        let dispersion = D4Dispersion::from_released_gxtb(&structure);
+        let dispersion = D4Dispersion::from_inactive_released_binary_audit(&structure);
         let mut cache = ContainerCache::new();
         let state = dispersion
             .d4srev_source_state_from_charge(&structure, &mut cache, &q)
@@ -777,6 +778,7 @@ fn o10_4b_released_d4srev_constructor_matches_six_case_fixed_density_boundaries(
 }
 
 #[test]
+#[cfg(feature = "binary-audit-tests")]
 fn o10_5a_released_d4srev_non_self_consistent_energy_matches_six_case_x86_boundary() {
     // Printed by the released x86 constructor before SCF, then causally bound
     // to dftd4_model_type::get_dispersion3_derivs and the screened three-body
@@ -811,7 +813,7 @@ fn o10_5a_released_d4srev_non_self_consistent_energy_matches_six_case_x86_bounda
         q_values.truncate(structure.natoms);
         let q = Array1::from_vec(q_values);
 
-        let dispersion = D4Dispersion::from_released_gxtb(&structure);
+        let dispersion = D4Dispersion::from_inactive_released_binary_audit(&structure);
         let mut cache = ContainerCache::new();
         let state = dispersion
             .d4srev_source_state_from_charge(&structure, &mut cache, &q)

@@ -61,8 +61,8 @@ pub use session::StateReuse;
 // Compatibility type names at the broader xTB namespace. The canonical names
 // live under `xtb::gxtb` and its physical submodules.
 pub use gxtb::charge::{
-    GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb, GxtbSecondOrderShellTb, GxtbShellTbEnergy,
-    GxtbShellTbRuntime, GxtbThirdOrderGatingMode, GxtbThirdOrderShellTb,
+    GxtbFirstOrderShellTb, GxtbFourthOrderShellTb, GxtbSecondOrderShellTb, GxtbShellTbEnergy,
+    GxtbShellTbRuntime, GxtbThirdOrderShellTb,
 };
 #[doc(hidden)]
 pub use gxtb::exchange::{

@@ -1,0 +1,143 @@
+--- a/src/metal/device.rs
++++ b/src/metal/device.rs
+@@ -7,7 +7,8 @@
+     rc::{autoreleasepool, Retained},
+     runtime::ProtocolObject,
+ };
+-use objc2_foundation::{ns_string, NSError, NSRange, NSString, NSUInteger};
++use objc2_foundation::{ns_string, NSArray, NSError, NSRange, NSString, NSUInteger, NSURL};
++use objc2_metal::{MTLBinaryArchive, MTLBinaryArchiveDescriptor};
+ use objc2_metal::{
+     MTLAccelerationStructure, MTLAccelerationStructureInstanceOptions, MTLBuffer,
+     MTLCaptureManager, MTLCaptureScope, MTLCompileOptions, MTLComputePipelineDescriptor,
+@@ -167,6 +168,38 @@
+         primitive_class: MTLPrimitiveTopologyClass,
+         naga_stage: naga::ShaderStage,
+     ) -> Result<CompiledShader, crate::PipelineError> {
++        let d3_load_clock = std::time::Instant::now();
++        // Experiment-only D3 offline loader. All other entry points use the original path.
++        let d3_entry = matches!(stage.entry_point, "coordination_weights" | "c6_pairs" | "bj_atm" | "cn_gradient" | "reduce_result" | "periodic_cell" | "periodic_neighbors_weights" | "periodic_interactions" | "periodic_atom_reduce" | "periodic_cn_gradient" | "periodic_result");
++        let d3_key = format!("{}-{}", stage.entry_point, layout.per_stage_map[naga_stage].sizes_buffer.unwrap_or(0));
++        if d3_entry {
++            if let Ok(dir) = std::env::var("D3_OFFLINE_METAL") {
++                let fail = |e: &dyn core::fmt::Display| crate::PipelineError::Linkage(wgt::ShaderStages::COMPUTE, format!("D3 offline {d3_key}: {e}"));
++                let root = std::path::Path::new(&dir);
++                let meta = std::fs::read_to_string(root.join(format!("{d3_key}.meta"))).map_err(|e| fail(&e))?;
++                let lines: Vec<_> = meta.lines().collect();
++                if lines.len() != 5 { return Err(fail(&"invalid metadata")); }
++                let nums = |line: &str| -> Result<Vec<u32>, crate::PipelineError> { line.split_whitespace().map(|s| s.parse::<u32>().map_err(|e| fail(&e))).collect() };
++                let size = nums(lines[1])?;
++                if size.len()!=3 || size.contains(&0) { return Err(fail(&"invalid workgroup size")); }
++                let wg_size=MTLSize { width:size[0] as _, height:size[1] as _, depth:size[2] as _ };
++                let immutable_buffer_mask=lines[2].parse::<usize>().map_err(|e| fail(&e))?;
++                let wg_memory_sizes=nums(lines[3])?;
++                let mut sized_bindings=Vec::new();
++                for s in lines[4].split_whitespace() {
++                    let v:Vec<u32>=s.split(',').map(|s|s.parse::<u32>().map_err(|e| fail(&e))).collect::<Result<_,_>>()?;
++                    if v.len()!=3 { return Err(fail(&"invalid binding metadata")); }
++                    sized_bindings.push((naga::ResourceBinding { group:v[0],binding:v[1] },v[2]));
++                }
++                let bytes=std::fs::read(root.join(format!("{d3_key}.metallib"))).map_err(|e| fail(&e))?;
++                // Same byte-backed loader as wgpu's existing MetalLib passthrough.
++                let library=super::library_from_metallib::new_library_from_metallib_bytes(&self.shared.device,&bytes).map_err(|e|fail(&e))?;
++                let function=library.newFunctionWithName(&NSString::from_str(lines[0])).ok_or_else(||fail(&"entry point missing"))?;
++                std::eprintln!("D3_OFFLINE_LOAD {d3_key}");
++                std::eprintln!("D3_SHADER_MS {} {:.6}",d3_key,d3_load_clock.elapsed().as_secs_f64()*1000.0);
++                return Ok(CompiledShader {library,function,wg_size,wg_memory_sizes,sized_bindings,immutable_buffer_mask});
++            }
++        }
+         match stage.module.source {
+             ShaderModuleSource::Naga(ref naga_shader) => {
+                 let stage_bit = map_naga_stage(naga_stage);
+@@ -370,6 +403,18 @@
+                     }
+                 }
+ 
++                if d3_entry {
++                    if let Ok(dir)=std::env::var("D3_EXPORT_METAL") {
++                        let root=std::path::Path::new(&dir);
++                        let sizes=wg_memory_sizes.iter().map(|x|format!("{x}")).collect::<Vec<_>>().join(" ");
++                        let bindings=sized_bindings.iter().map(|(b,i)|format!("{},{},{}",b.group,b.binding,i)).collect::<Vec<_>>().join(" ");
++                        let meta=format!("{}\n{} {} {}\n{}\n{}\n{}\n",translated_ep_name,wg_size.width,wg_size.height,wg_size.depth,immutable_buffer_mask,sizes,bindings);
++                        std::fs::write(root.join(format!("{d3_key}.metal")),source.as_bytes()).expect("export MSL");
++                        std::fs::write(root.join(format!("{d3_key}.meta")),meta).expect("export metadata");
++                        std::eprintln!("D3_EXPORT {d3_key} MSL {:?}", self.shared.private_caps.msl_version);
++                    }
++                }
++                if d3_entry {std::eprintln!("D3_SHADER_MS {} {:.6}",d3_key,d3_load_clock.elapsed().as_secs_f64()*1000.0);}
+                 Ok(CompiledShader {
+                     library,
+                     function,
+@@ -1855,12 +1900,30 @@
+                 descriptor.setLabel(Some(&NSString::from_str(name)));
+             }
+ 
++            let d3_pso_clock=std::time::Instant::now();
++            let is_d3=matches!(desc.stage.entry_point,"coordination_weights"|"c6_pairs"|"bj_atm"|"cn_gradient"|"reduce_result"|"periodic_cell"|"periodic_neighbors_weights"|"periodic_interactions"|"periodic_atom_reduce"|"periodic_cn_gradient"|"periodic_result");
++            let archive_key=format!("{}-{}",desc.stage.entry_point,desc.layout.per_stage_map[naga::ShaderStage::Compute].sizes_buffer.unwrap_or(0));
++            let load_dir=if is_d3 {std::env::var("D3_LOAD_ARCHIVE").ok()} else {None};
++            let build_dir=if is_d3 {std::env::var("D3_BUILD_ARCHIVE").ok()} else {None};
++            if let Some(dir)=load_dir.as_ref().or(build_dir.as_ref()) {
++                let path=std::path::Path::new(dir).join(format!("{archive_key}.metalar"));
++                let url=NSURL::fileURLWithPath(&NSString::from_str(path.to_str().expect("archive path")));
++                let ad=MTLBinaryArchiveDescriptor::new();
++                if load_dir.is_some(){ad.setUrl(Some(&url));}
++                let archive=self.shared.device.newBinaryArchiveWithDescriptor_error(&ad).map_err(|e|crate::PipelineError::Linkage(wgt::ShaderStages::COMPUTE,format!("archive open {e}")))?;
++                if build_dir.is_some() {
++                    archive.addComputePipelineFunctionsWithDescriptor_error(&descriptor).map_err(|e|crate::PipelineError::Linkage(wgt::ShaderStages::COMPUTE,format!("archive populate {e}")))?;
++                    archive.serializeToURL_error(&url).map_err(|e|crate::PipelineError::Linkage(wgt::ShaderStages::COMPUTE,format!("archive serialize {e}")))?;
++                }
++                descriptor.setBinaryArchives(Some(&NSArray::from_slice(&[archive.as_ref()])));
++            }
++            let pipeline_options=if load_dir.is_some(){MTLPipelineOption::FailOnBinaryArchiveMiss}else{MTLPipelineOption::empty()};
+             let raw = self
+                 .shared
+                 .device
+                 .newComputePipelineStateWithDescriptor_options_reflection_error(
+                     &descriptor,
+-                    MTLPipelineOption::empty(),
++                    pipeline_options,
+                     None,
+                 );
+ 
+@@ -1872,6 +1935,7 @@
+                     )
+                 })?;
+ 
++            if is_d3 {std::eprintln!("D3_PSO_MS {} {:.6} archive={}",archive_key,d3_pso_clock.elapsed().as_secs_f64()*1000.0,load_dir.is_some());}
+             self.counters.compute_pipelines.add(1);
+ 
+             Ok(super::ComputePipeline { raw, cs_info })
+--- a/src/metal/mod.rs
++++ b/src/metal/mod.rs
+@@ -675,6 +675,22 @@
+ unsafe impl Send for SurfaceTexture {}
+ unsafe impl Sync for SurfaceTexture {}
+ 
++// Isolated benchmark: retain this submission's native command buffers until timing is collected.
++struct D3TimingBuffers(Vec<Retained<ProtocolObject<dyn MTLCommandBuffer>>>);
++// Like this module's CommandBuffer: Metal command-buffer handles may be shared between threads.
++unsafe impl Send for D3TimingBuffers {}
++static D3_TIMING_BUFFERS: Mutex<D3TimingBuffers> = Mutex::new(D3TimingBuffers(Vec::new()));
++/// Wait for all native buffers from the latest serial submission and measure their GPU span.
++pub fn d3_batch_gpu_metrics() -> (f64, f64, usize) {
++    let guard=D3_TIMING_BUFFERS.lock();
++    let mut first=f64::INFINITY;let mut last=0.0_f64;let mut sum=0.0_f64;
++    for cb in &guard.0 {
++        cb.waitUntilCompleted();
++        let a=cb.GPUStartTime();let b=cb.GPUEndTime();
++        if a>0.0 && b>=a {first=first.min(a);last=last.max(b);sum+=b-a;}
++    }
++    ((last-first)*1000.0,sum*1000.0,guard.0.len())
++}
+ impl crate::Queue for Queue {
+     type A = Api;
+ 
+@@ -781,6 +797,7 @@
+                 }
+             };
+ 
++            D3_TIMING_BUFFERS.lock().0 = command_buffers.iter().map(|c|c.raw.clone()).collect();
+             for cmd_buffer in command_buffers {
+                 cmd_buffer.raw.commit();
+                 // One command buffer per `end_encoding` call moves from the

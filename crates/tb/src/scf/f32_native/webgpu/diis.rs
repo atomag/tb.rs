@@ -198,9 +198,10 @@ impl ResidentFockDiisGraph {
             "resident full-Fock DIIS raw history",
             &vec![0.0_f32; history_extent],
         )?;
-        let error_history = context.create_mutable_storage(
-            "resident full-Fock DIIS error history",
-            &vec![0.0_f32; error_history_extent],
+        // History length starts at zero, so this storage need not be initialized.
+        // COPY_SRC lets the first plane double as the post-SCF geometry predictor.
+        let error_history = context.create_output::<f32>(
+            "resident full-Fock DIIS error history", error_history_extent,
         )?;
         let coefficients = context.create_mutable_readback_storage(
             "resident full-Fock DIIS coefficients",
@@ -299,6 +300,13 @@ impl ResidentFockDiisGraph {
 
     pub(super) fn latest_error(&self) -> &wgpu::Buffer {
         &self.latest_error
+    }
+
+    /// Terminal-only storage for the pre-correction density predictor. DIIS is
+    /// finished before this is written; a new geometry consumes the first N²
+    /// values before the history is reachable again.
+    pub(super) fn restart_density_scratch(&self) -> &wgpu::Buffer {
+        &self._error_history
     }
 
     pub(super) fn coefficients(&self) -> &wgpu::Buffer {

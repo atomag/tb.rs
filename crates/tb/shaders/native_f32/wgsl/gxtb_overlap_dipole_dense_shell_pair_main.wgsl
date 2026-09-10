@@ -26,7 +26,7 @@ const F_TRAFO: array<f32, 70> = array<f32, 70>(
 struct OverlapDipoleParams {
     shell_count: u32,
     pair_count: u32,
-    primitive_count: u32,
+    intcut: f32,
     nao: u32,
 };
 
@@ -40,21 +40,13 @@ struct GaussianPrimitive {
     exponent_coefficient: vec4<f32>,
 };
 
-struct OverlapDipolePair {
-    // row shell, column shell, reserved, reserved
-    shell_indices_reserved: vec4<u32>,
-    // global row AO start, global column AO start, reserved, reserved
-    dense_target: vec4<u32>,
-    // displacement xyz = R_col - R_row, integral screening exponent
-    displacement_intcut: vec4<f32>,
-};
-
 @group(0) @binding(0) var<uniform> params: OverlapDipoleParams;
 @group(0) @binding(1) var<storage, read> shells: array<GaussianShell>;
 @group(0) @binding(2) var<storage, read> primitives: array<GaussianPrimitive>;
-@group(0) @binding(3) var<storage, read> pairs: array<OverlapDipolePair>;
-@group(0) @binding(4) var<storage, read_write> dense_overlap: array<f32>;
-@group(0) @binding(5) var<storage, read_write> dense_dipole: array<vec4<f32>>;
+// Per-shell starts; each ordered pair is implicit in its workgroup index.
+@group(0) @binding(3) var<storage, read> ao_starts: array<u32>;
+@group(0) @binding(4) var<storage, read> positions: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read_write> dense_overlap: array<f32>;
 
 struct AoIntegral {
     overlap_and_pad: vec4<f32>,
@@ -62,7 +54,7 @@ struct AoIntegral {
     quadrupole0: vec4<f32>,
     quadrupole1: vec4<f32>,
 };
-@group(0) @binding(6) var<storage, read_write> dense_integrals: array<AoIntegral>;
+@group(0) @binding(7) var<storage, read_write> dense_integrals: array<AoIntegral>;
 
 var<workgroup> cartesian: array<vec4<f32>, 100>;
 var<workgroup> cartesian_q0: array<vec4<f32>, 100>;
@@ -189,9 +181,10 @@ fn gxtb_overlap_dipole_dense_shell_pair_main(
     if pair_index >= params.pair_count {
         return;
     }
-    let pair = pairs[pair_index];
-    let row_shell = shells[pair.shell_indices_reserved.x].offset_count_angular_reserved;
-    let col_shell = shells[pair.shell_indices_reserved.y].offset_count_angular_reserved;
+    let row_index = pair_index / params.shell_count;
+    let col_index = pair_index % params.shell_count;
+    let row_shell = shells[row_index].offset_count_angular_reserved;
+    let col_shell = shells[col_index].offset_count_angular_reserved;
     let cart_rows = cartesian_count(row_shell.z);
     let cart_cols = cartesian_count(col_shell.z);
     let cart_count = cart_rows * cart_cols;
@@ -211,7 +204,7 @@ fn gxtb_overlap_dipole_dense_shell_pair_main(
         let cart_col = element - cart_row * cart_cols;
         let lj = cartesian_exponents(row_shell.z, cart_row);
         let li = cartesian_exponents(col_shell.z, cart_col);
-        let displacement = pair.displacement_intcut.xyz;
+        let displacement = positions[col_shell.w].xyz - positions[row_shell.w].xyz;
         let r2 = dot(displacement, displacement);
         var sum = vec4<f32>(0.0);
         var q0 = vec4<f32>(0.0);
@@ -226,7 +219,7 @@ fn gxtb_overlap_dipole_dense_shell_pair_main(
                 let exponent_sum = primitive_i.x + primitive_j.x;
                 let inverse_sum = 1.0 / exponent_sum;
                 let estimate = primitive_i.x * primitive_j.x * r2 * inverse_sum;
-                if estimate <= pair.displacement_intcut.w {
+                if estimate <= params.intcut {
                     let root_inverse = sqrt(inverse_sum);
                     let prefactor = exp(-estimate) * SQRT_PI3
                         * root_inverse * root_inverse * root_inverse;
@@ -290,12 +283,11 @@ fn gxtb_overlap_dipole_dense_shell_pair_main(
             }
             cart_row += 1u;
         }
-        let target_row = pair.dense_target.x + row;
-        let target_col = pair.dense_target.y + col;
+        let target_row = ao_starts[row_index] + row;
+        let target_col = ao_starts[col_index] + col;
         if target_row < params.nao && target_col < params.nao {
             let target_index = target_row * params.nao + target_col;
             dense_overlap[target_index] = sum.x;
-            dense_dipole[target_index] = vec4<f32>(sum.yzw, 0.0);
             // Match integral::multipole::apply_traceless_cartesian_projection.
             let half_trace = 0.5 * (q0.x + q0.w + q1.y);
             dense_integrals[target_index].overlap_and_pad = vec4<f32>(sum.x, 0.0, 0.0, 0.0);

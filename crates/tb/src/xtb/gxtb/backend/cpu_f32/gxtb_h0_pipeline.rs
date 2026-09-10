@@ -46,8 +46,8 @@ pub(crate) struct GxtbQvszpH0BlockLayoutF32 {
 #[derive(Debug, Clone)]
 pub(crate) struct GxtbQvszpH0PlanF32 {
     pub block_layouts: Vec<GxtbQvszpH0BlockLayoutF32>,
-    pub multipole_pairs: Vec<GxtbMultipolePairF32>,
     pub eht_pairs: Vec<GxtbEhtPairF32>,
+    pub pair_count: usize,
     pub total_values: usize,
     pub total_multipole_values: usize,
 }
@@ -66,12 +66,13 @@ fn cumulative_dimension(shell_count: usize) -> Result<usize> {
     })
 }
 
-pub(crate) fn validate_gxtb_qvszp_h0_inputs_f32(
+fn build_gxtb_qvszp_h0_plan_f32(
     atoms: &[GxtbQvszpAtomF32],
     qvszp_shells: &[GxtbQvszpShellInputF32],
     eht_shells: &[GxtbEhtShellF32],
     atom_pairs: &[GxtbQvszpH0AtomPairF32],
-) -> Result<GxtbQvszpH0PlanF32> {
+    collect_pair_records: bool,
+) -> Result<(GxtbQvszpH0PlanF32, Vec<GxtbMultipolePairF32>)> {
     validate_gxtb_qvszp_shell_inputs_f32(atoms, qvszp_shells)?;
     if eht_shells.len() != qvszp_shells.len() {
         return Err(Error::InvalidInput(format!(
@@ -99,6 +100,7 @@ pub(crate) fn validate_gxtb_qvszp_h0_inputs_f32(
 
     let mut block_layouts = Vec::with_capacity(atom_pairs.len());
     let mut multipole_pairs = Vec::new();
+    let mut multipole_pair_count = 0usize;
     let mut eht_pairs = Vec::new();
     let mut total_values = 0usize;
     let mut total_multipole_values = 0usize;
@@ -155,22 +157,29 @@ pub(crate) fn validate_gxtb_qvszp_h0_inputs_f32(
             )));
         }
         let distance = distance_squared.sqrt();
-        let factor_offset = eht_pairs.len();
-        let multipole_pair_offset = multipole_pairs.len();
+        let factor_offset = multipole_pair_count;
+        let multipole_pair_offset = multipole_pair_count;
         for (local_row, &row_shell) in row_shells.iter().enumerate() {
             for (local_col, &col_shell) in col_shells.iter().enumerate() {
-                multipole_pairs.push(GxtbMultipolePairF32 {
-                    row_shell: row_shell as u32,
-                    col_shell: col_shell as u32,
-                    displacement: block.displacement,
-                    intcut: block.intcut,
-                });
-                eht_pairs.push(GxtbEhtPairF32 {
-                    shell_a: col_shell as u32,
-                    shell_b: row_shell as u32,
-                    distance,
-                    hscale: block.hscale[local_row * col_shells.len() + local_col],
-                });
+                multipole_pair_count = multipole_pair_count.checked_add(1).ok_or_else(|| {
+                    Error::InvalidInput(
+                        "native-f32 resident g-xTB H0 multipole-pair count overflows usize".to_string(),
+                    )
+                })?;
+                if collect_pair_records {
+                    multipole_pairs.push(GxtbMultipolePairF32 {
+                        row_shell: row_shell as u32,
+                        col_shell: col_shell as u32,
+                        displacement: block.displacement,
+                        intcut: block.intcut,
+                    });
+                    eht_pairs.push(GxtbEhtPairF32 {
+                        shell_a: col_shell as u32,
+                        shell_b: row_shell as u32,
+                        distance,
+                        hscale: block.hscale[local_row * col_shells.len() + local_col],
+                    });
+                }
                 total_multipole_values = total_multipole_values
                     .checked_add(
                         gxtb_spherical_count_f32(qvszp_shells[row_shell].angular)
@@ -200,16 +209,29 @@ pub(crate) fn validate_gxtb_qvszp_h0_inputs_f32(
         })?;
     }
 
-    if !eht_pairs.is_empty() {
+    if collect_pair_records && !eht_pairs.is_empty() {
         validate_gxtb_eht_shell_pair_inputs_f32(eht_shells, &eht_pairs)?;
     }
-    Ok(GxtbQvszpH0PlanF32 {
-        block_layouts,
+    Ok((
+        GxtbQvszpH0PlanF32 {
+            block_layouts,
+            eht_pairs,
+            pair_count: multipole_pair_count,
+            total_values,
+            total_multipole_values,
+        },
         multipole_pairs,
-        eht_pairs,
-        total_values,
-        total_multipole_values,
-    })
+    ))
+}
+
+pub(crate) fn validate_gxtb_qvszp_h0_inputs_f32(
+    atoms: &[GxtbQvszpAtomF32],
+    qvszp_shells: &[GxtbQvszpShellInputF32],
+    eht_shells: &[GxtbEhtShellF32],
+    atom_pairs: &[GxtbQvszpH0AtomPairF32],
+) -> Result<GxtbQvszpH0PlanF32> {
+    build_gxtb_qvszp_h0_plan_f32(atoms, qvszp_shells, eht_shells, atom_pairs, false)
+        .map(|(plan, _)| plan)
 }
 
 /// Compose q-vSZP basis preparation through final offsite H0 AO blocks in native f32.
@@ -219,7 +241,8 @@ pub(crate) fn gxtb_qvszp_h0_atom_pairs_f32(
     eht_shells: &[GxtbEhtShellF32],
     atom_pairs: &[GxtbQvszpH0AtomPairF32],
 ) -> Result<Vec<GxtbQvszpH0AtomPairOutputF32>> {
-    let plan = validate_gxtb_qvszp_h0_inputs_f32(atoms, qvszp_shells, eht_shells, atom_pairs)?;
+    let (plan, multipole_pairs) =
+        build_gxtb_qvszp_h0_plan_f32(atoms, qvszp_shells, eht_shells, atom_pairs, true)?;
     if atom_pairs.is_empty() {
         return Ok(Vec::new());
     }
@@ -232,7 +255,9 @@ pub(crate) fn gxtb_qvszp_h0_atom_pairs_f32(
             coefficients: shell.coefficients.clone(),
         })
         .collect::<Vec<_>>();
-    let multipole_blocks = gxtb_multipole_shell_pairs_f32(&gaussian_shells, &plan.multipole_pairs)?;
+    debug_assert_eq!(multipole_pairs.len(), plan.pair_count);
+    debug_assert_eq!(plan.eht_pairs.len(), plan.pair_count);
+    let multipole_blocks = gxtb_multipole_shell_pairs_f32(&gaussian_shells, &multipole_pairs)?;
 
     let mut raw_overlap_blocks = Vec::with_capacity(atom_pairs.len());
     for (block, layout) in atom_pairs.iter().zip(&plan.block_layouts) {

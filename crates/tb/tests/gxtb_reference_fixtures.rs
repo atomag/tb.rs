@@ -14,15 +14,15 @@ use tb::container::ContainerCache;
 use tb::context::Context;
 use tb::coulomb::shell::shell_coulomb_cache;
 use tb::disp::d4::{
-    D4Dispersion, D4QMod, RationalDampingParameters, GXTB_BINARY_D4_A1, GXTB_BINARY_D4_A2,
-    GXTB_BINARY_D4_S6, GXTB_BINARY_D4_S8, GXTB_BINARY_D4_S9,
+    D4Dispersion, D4QMod, RationalDampingParameters, GXTB_D4_A1, GXTB_D4_A2, GXTB_D4_S6,
+    GXTB_D4_S8, GXTB_D4_S9,
 };
 use tb::xtb::Gxtb;
 
 use tb::electronic::ElectronicState;
 use tb::multicharge::eeqbc2025::{Eeqbc2025Parameters, Eeqbc2025SolveInput};
 use tb::scf::{build_integral_bundle_for_structure, potential::ScfPotentialScratch};
-use tb::xtb::gxtb::charge::{GxtbSecondOrderShellTb, GxtbShellTbRuntime, GxtbTb1DiscontinuityMode};
+use tb::xtb::gxtb::charge::{GxtbSecondOrderShellTb, GxtbShellTbRuntime};
 use tb::xtb::gxtb::environment::ChargeEquilibrationInput;
 use tb::xtb::gxtb::repulsion::Input as RepulsionInput;
 use tb::xtb::gxtb::spin::GxtbSpinPolarization;
@@ -676,19 +676,18 @@ fn gxtb_prescf_h0_basis_for_structure_and_charge(
     (structure, model, state, basis)
 }
 
-fn binary_fixture_shell_tb_runtime(
+fn current_release_fixture_shell_tb_runtime(
     structure: &Structure,
     basis: &BasisSet,
     state: &tb::xtb::gxtb::environment::AtomicEnvironment,
 ) -> GxtbShellTbRuntime {
-    GxtbShellTbRuntime::from_gxtb_tables_with_translations_and_tb1_discontinuity_mode(
+    GxtbShellTbRuntime::from_gxtb_tables_with_translations(
         structure,
         basis,
         state.coordination_numbers().internal(),
         state.translations(),
-        GxtbTb1DiscontinuityMode::BinaryHalf,
     )
-    .expect("build binary fixture shell-TB runtime")
+    .expect("build current-release fixture shell-TB runtime")
 }
 
 #[test]
@@ -995,7 +994,7 @@ fn gxtb_public_water_total_parity_regresses_scf_d4_reactivation() {
 }
 
 #[test]
-fn gxtb_water_d4srev_reconstructs_released_accepted_density_scalar() {
+fn gxtb_water_d4srev_reconstructs_current_release_accepted_density_scalar() {
     let structure = gxtb_water_structure_bohr();
     let root = gxtb_fixture_root("water");
     let fixture = load_fixture(&root.join("fixture.json"));
@@ -1023,24 +1022,6 @@ fn gxtb_water_d4srev_reconstructs_released_accepted_density_scalar() {
         .expect("evaluate recovered g-xTB DFT-revD4 ATM energy");
     let total = pair + atm;
 
-    let alias = D4Dispersion::from_released_gxtb(&structure);
-    let mut alias_cache = ContainerCache::new();
-    alias
-        .update(&structure, &mut alias_cache)
-        .expect("update standalone binary-wired g-xTB D4 cache");
-    let alias_total = alias
-        .scf_energy(&structure, &mut alias_cache, &wfn)
-        .expect("evaluate standalone binary-wired pair energy")
-        + alias
-            .non_scf_energy(&structure, &mut alias_cache)
-            .expect("evaluate standalone binary-wired ATM energy");
-
-    assert_close(
-        total,
-        alias_total,
-        1.0e-15,
-        "public g-xTB D4 constructor must be the recovered standalone DFT-revD4 object",
-    );
     assert_close(
         pair,
         expected_pair,
@@ -1100,11 +1081,11 @@ fn gxtb_released_d4srev_screened_path_separates_from_legacy_gfn2_references() {
         let legacy_gfn2_refs = D4Dispersion::standard(
             &structure,
             RationalDampingParameters {
-                s6: GXTB_BINARY_D4_S6,
-                s8: GXTB_BINARY_D4_S8,
-                s9: GXTB_BINARY_D4_S9,
-                a1: GXTB_BINARY_D4_A1,
-                a2: GXTB_BINARY_D4_A2,
+                s6: GXTB_D4_S6,
+                s8: GXTB_D4_S8,
+                s9: GXTB_D4_S9,
+                a1: GXTB_D4_A1,
+                a2: GXTB_D4_A2,
                 alp: 16.0,
             },
             D4QMod::Gfn2,
@@ -2670,7 +2651,7 @@ fn gxtb_water_first_order_shell_tb_potential_matches_binary_delta_fixture() {
     assert_eq!(basis.nsh, fixture.shell_charges.len());
     assert_eq!(structure.natoms, fixture.atomic_charges.len());
 
-    let runtime = binary_fixture_shell_tb_runtime(&structure, &basis, &state);
+    let runtime = current_release_fixture_shell_tb_runtime(&structure, &basis, &state);
     let mut wfn = ElectronicState::new(&basis, &structure).expect("build wavefunction");
     wfn.qsh[0] = Array1::from(fixture.shell_charges.clone());
     wfn.qat[0] = Array1::from(fixture.atomic_charges.clone());
@@ -2724,7 +2705,7 @@ fn gxtb_water_charge_type_shell_tb_potential_matches_binary_delta_fixture() {
     assert_eq!(basis.nsh, fixture.shell_charges.len());
     assert_eq!(structure.natoms, fixture.atomic_charges.len());
 
-    let runtime = binary_fixture_shell_tb_runtime(&structure, &basis, &state);
+    let runtime = current_release_fixture_shell_tb_runtime(&structure, &basis, &state);
     let second_order = GxtbSecondOrderShellTb::from_gxtb_tables(
         &structure,
         &basis,
@@ -2784,7 +2765,7 @@ fn gxtb_methane_first_order_shell_tb_potential_matches_binary_delta_fixture() {
     assert_eq!(basis.nsh, fixture.shell_charges.len());
     assert_eq!(structure.natoms, fixture.atomic_charges.len());
 
-    let runtime = binary_fixture_shell_tb_runtime(&structure, &basis, &state);
+    let runtime = current_release_fixture_shell_tb_runtime(&structure, &basis, &state);
     let mut wfn = ElectronicState::new(&basis, &structure).expect("build wavefunction");
     wfn.qsh[0] = Array1::from(fixture.shell_charges.clone());
     wfn.qat[0] = Array1::from(fixture.atomic_charges.clone());

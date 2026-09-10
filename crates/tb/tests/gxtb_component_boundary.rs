@@ -1584,13 +1584,13 @@ fn released_tb3_shell_only_is_element_generic_for_so2_and_sf6_shell_layouts() {
         qsh.mapv_inplace(|v| v - mean);
 
         let energy = tb3
-            .energy_released_finite(&basis, qsh.view())
-            .expect("released energy");
+            .shell_resolved_energy(&basis, qsh.view())
+            .expect("current-release energy");
         let mut vsh = Array1::zeros(basis.nsh);
-        tb3.accumulate_potential_released_finite_into(&basis, qsh.view(), vsh.view_mut())
-            .expect("released potential");
+        tb3.accumulate_shell_resolved_potential_into(&basis, qsh.view(), vsh.view_mut())
+            .expect("current-release potential");
 
-        // Algebraic oracle for directed released cubic.
+        // Algebraic oracle for the directed current-release cubic.
         let mut expected_energy = 0.0;
         let mut expected_v = Array1::zeros(basis.nsh);
         for ish in 0..basis.nsh {
@@ -2585,8 +2585,8 @@ fn water_tb3_constructor_and_potential_match_accepted_density_binary_call1() {
         0.007521602390533705,
     ];
     let mut actual_vsh = Array1::zeros(basis.nsh);
-    tb3.accumulate_potential_released_finite_into(basis, qsh.view(), actual_vsh.view_mut())
-        .expect("evaluate released TB3 potential");
+    tb3.accumulate_shell_resolved_potential_into(basis, qsh.view(), actual_vsh.view_mut())
+        .expect("evaluate current-release TB3 potential");
     for ish in 0..basis.nsh {
         assert_close(
             actual_vsh[ish],

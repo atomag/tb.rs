@@ -42,11 +42,11 @@ struct GaussianPrimitive {
 };
 
 struct OverlapPair {
-    // row shell, column shell, reserved, reserved
+    // row shell, column shell, atom-pair block index, reserved
     shell_indices_reserved: vec4<u32>,
     // overlap block base, row stride, local row AO offset, local column AO offset
     overlap_target: vec4<u32>,
-    // displacement xyz, integral screening exponent
+    // reserved xyz, integral screening exponent
     displacement_intcut: vec4<f32>,
 };
 
@@ -55,6 +55,7 @@ struct OverlapPair {
 @group(0) @binding(2) var<storage, read> primitives: array<GaussianPrimitive>;
 @group(0) @binding(3) var<storage, read> pairs: array<OverlapPair>;
 @group(0) @binding(4) var<storage, read_write> overlap_values: array<f32>;
+@group(0) @binding(5) var<storage, read> block_geometry: array<vec4<f32>>;
 
 var<workgroup> cartesian_overlap: array<f32, 100>;
 
@@ -194,7 +195,7 @@ fn gxtb_overlap_shell_pair_main(
         let cart_col = element - cart_row * cart_cols;
         let lj = cartesian_exponents(row_shell.z, cart_row);
         let li = cartesian_exponents(col_shell.z, cart_col);
-        let displacement = pair.displacement_intcut.xyz;
+        let displacement = block_geometry[pair.shell_indices_reserved.z].xyz;
         let r2 = dot(displacement, displacement);
         var value = 0.0;
 

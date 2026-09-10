@@ -1,0 +1,559 @@
+--- /dev/null
++++ b/crates/tb/shaders/native_f32/wgsl/gxtb_kfock_source_matmul_main.wgsl
+@@ -0,0 +1,72 @@
++// Fuses square_matmul_tiled_main with gxtb_kfock_source_combine_main.
++// Preserve the ordered f32 FMA chain and its rounded result before the epilogue.
++struct MatrixParams {
++    n: u32, m: u32, inner: u32, cols: u32,
++    diagonal_floor: f32, reserved0: f32, reserved1: f32, reserved2: f32,
++};
++@group(0) @binding(0) var<uniform> params: MatrixParams;
++@group(0) @binding(1) var<storage, read> left: array<f32>;
++@group(0) @binding(2) var<storage, read> right: array<f32>;
++@group(0) @binding(3) var<storage, read> cluster1: array<f32>;
++@group(0) @binding(4) var<storage, read> onsite: array<vec4<f32>>;
++@group(0) @binding(7) var<storage, read_write> output: array<f32>;
++var<workgroup> left_tile: array<f32, 256>;
++var<workgroup> right_tile: array<f32, 256>;
++
++fn epilogue(value: f32, row: u32, col: u32) -> f32 {
++    let index = row * params.n + col;
++    // Opaque uniform zero forbids folding the final dot-product FMA into
++    // the epilogue across the original storage-rounding boundary.
++    let rounded = bitcast<f32>(bitcast<u32>(value) ^ bitcast<u32>(params.reserved0));
++    return cluster1[index] + 0.5 * rounded + 0.25 * onsite[col].x * left[index];
++}
++
++@compute @workgroup_size(8, 8, 1)
++fn gxtb_kfock_source_matmul_main(
++    @builtin(workgroup_id) group_id: vec3<u32>,
++    @builtin(local_invocation_id) local_id: vec3<u32>,
++) {
++    let local_index = local_id.y * 8u + local_id.x;
++    let row0 = group_id.y * 16u + local_id.y * 2u;
++    let row1 = row0 + 1u;
++    let col0 = group_id.x * 16u + local_id.x * 2u;
++    let col1 = col0 + 1u;
++    let tile_count = (params.n + 15u) / 16u;
++    var value00 = 0.0;
++    var value01 = 0.0;
++    var value10 = 0.0;
++    var value11 = 0.0;
++    for (var tile = 0u; tile < tile_count; tile = tile + 1u) {
++        for (var load_slot = 0u; load_slot < 4u; load_slot = load_slot + 1u) {
++            let tile_index = local_index + load_slot * 64u;
++            let tile_row = tile_index / 16u;
++            let tile_col = tile_index - tile_row * 16u;
++            let left_row = group_id.y * 16u + tile_row;
++            let left_col = tile * 16u + tile_col;
++            let right_row = tile * 16u + tile_row;
++            let right_col = group_id.x * 16u + tile_col;
++            if (left_row < params.n && left_col < params.n) {
++                left_tile[tile_index] = left[left_row * params.n + left_col];
++            } else { left_tile[tile_index] = 0.0; }
++            if (right_row < params.n && right_col < params.n) {
++                right_tile[tile_index] = right[right_row * params.n + right_col];
++            } else { right_tile[tile_index] = 0.0; }
++        }
++        workgroupBarrier();
++        for (var k = 0u; k < 16u; k = k + 1u) {
++            let left0 = left_tile[local_id.y * 32u + k];
++            let left1 = left_tile[local_id.y * 32u + 16u + k];
++            let right0 = right_tile[k * 16u + local_id.x * 2u];
++            let right1 = right_tile[k * 16u + local_id.x * 2u + 1u];
++            value00 = fma(left0, right0, value00);
++            value01 = fma(left0, right1, value01);
++            value10 = fma(left1, right0, value10);
++            value11 = fma(left1, right1, value11);
++        }
++        workgroupBarrier();
++    }
++    if (row0 < params.n && col0 < params.n) { output[row0*params.n+col0] = epilogue(value00,row0,col0); }
++    if (row0 < params.n && col1 < params.n) { output[row0*params.n+col1] = epilogue(value01,row0,col1); }
++    if (row1 < params.n && col0 < params.n) { output[row1*params.n+col0] = epilogue(value10,row1,col0); }
++    if (row1 < params.n && col1 < params.n) { output[row1*params.n+col1] = epilogue(value11,row1,col1); }
++}
+--- a/crates/tb/src/scf/f32_native/mod.rs
++++ b/crates/tb/src/scf/f32_native/mod.rs
+@@ -634,6 +634,13 @@
+         workgroup_size: [64, 1, 1],
+     },
+     WgslKernelSource {
++        source_name: "gxtb_kfock_source_matmul_main.wgsl",
++        canonical_source_name: "gxtb_kfock_source_matmul_main.wgsl",
++        entry_point: "gxtb_kfock_source_matmul_main",
++        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/gxtb_kfock_source_matmul_main.wgsl")),
++        workgroup_size: [8, 8, 1],
++    },
++    WgslKernelSource {
+         source_name: "square_matmul_tiled_main.wgsl",
+         canonical_source_name: "square_matmul_tiled_main.wgsl",
+         entry_point: "square_matmul_tiled_main",
+--- a/crates/tb/src/scf/f32_native/tests.rs
++++ b/crates/tb/src/scf/f32_native/tests.rs
+@@ -360,7 +360,7 @@
+     let kernels = wgsl_kernels().collect::<Vec<_>>();
+     let mut identities = BTreeSet::new();
+     let mut parsed_sources = BTreeSet::new();
+-    assert_eq!(kernels.len(), 113);
++    assert_eq!(kernels.len(), 114);
+     for kernel in &kernels {
+         assert!(
+             identities.insert((kernel.source_name, kernel.entry_point)),
+@@ -436,7 +436,7 @@
+             }
+         }
+     }
+-    assert_eq!(parsed_sources.len(), 109);
++    assert_eq!(parsed_sources.len(), 110);
+ }
+ 
+ #[test]
+--- a/crates/tb/src/scf/f32_native/webgpu/eigensolver.rs
++++ b/crates/tb/src/scf/f32_native/webgpu/eigensolver.rs
+@@ -20,14 +20,22 @@
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ impl MetricRepairGraph {
+-    fn new(context: &WebGpuContext, overlap: &wgpu::Buffer, n: usize) -> Result<Self> {
++    fn new(context: &WebGpuContext, overlap: &wgpu::Buffer, n: usize,
++        residual: Option<&wgpu::Buffer>) -> Result<Self> {
+         let square = n.checked_mul(n).ok_or_else(|| Error::InvalidInput("metric extent overflow".into()))?;
+         if n == 0 || n > MAX_BLOCK_JACOBI_N || overlap.size() != (square*size_of::<f32>()) as u64 {
+             return Err(Error::InvalidInput("invalid spectral metric extent".into()));
+         }
++        if residual.is_some_and(|buffer| buffer.size() != (square*size_of::<f32>()) as u64 || buffer == overlap) {
++            return Err(Error::InvalidInput("invalid spectral residual scratch".into()));
++        }
++        let error = match residual {
++            Some(buffer) => buffer.clone(),
++            None => context.create_output::<f32>("spectral metric residual", square)?,
++        };
+         Ok(Self { overlap: overlap.clone(),
+             product: context.create_output::<[f32;2]>("spectral compensated S C", square)?,
+-            error: context.create_output::<f32>("spectral metric residual", square)?, n })
++            error, n })
+     }
+ 
+     fn project(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>,
+@@ -76,7 +84,7 @@
+         let out=context.create_output::<f32>("metric oracle corrected",n*n).unwrap();
+         let params=context.create_uniform("metric oracle params",&MatrixParamsGpu {
+             n:n as u32,m:n as u32,inner:0,cols:0,diagonal_floor:0.0,reserved0:0.0,reserved1:0.0,reserved2:0.0 });
+-        let graph=MetricRepairGraph::new(&context,&overlap,n).unwrap();
++        let graph=MetricRepairGraph::new(&context,&overlap,n,None).unwrap();
+         let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+         { let mut pass=encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+           graph.encode(&context,&mut pass,&mut ResidentDispatchCursor::direct(),&params,&input,&out).unwrap(); }
+@@ -178,6 +186,13 @@
+             }
+         }
+         let graph = graph.as_ref().unwrap();
++        assert_eq!(graph.channels[0].temp, graph.channels[0].sorted_vectors);
++        assert_eq!(graph.metric_repair.as_ref().unwrap().error, graph.channels[0].projected);
++        // These values must be fully overwritten before use, even during warm
++        // recurrence and same-size metric replacement. Never poison persistent C/P.
++        for buffer in [&graph.channels[0].temp, &graph.channels[0].projected] {
++            context.write_buffer(buffer, 0, bytemuck::cast_slice(&vec![f32::NAN; n*n]));
++        }
+         let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+         {
+             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+@@ -207,6 +222,68 @@
+     eprintln!("PRECISION_WARM metric={worst_metric:e} residual={worst_residual:e}");
+     assert!(worst_metric < 5.0e-7);
+     assert!(worst_residual < 2.0e-5);
++}
++
++#[cfg(all(test, not(target_arch = "wasm32")))]
++#[test]
++fn spectral_scratch_isolation_preserves_both_spin_projectors() {
++    use ndarray::{s, Array2, ArrayView2};
++    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
++    let n = 17;
++    let counts = [3_usize, 2];
++    let y = Array2::from_diag(&ndarray::Array1::from_iter((0..n).map(|i| 1.0+0.01*i as f64)));
++    let x = Array2::from_diag(&ndarray::Array1::from_iter((0..n).map(|i| 1.0/(1.0+0.01*i as f64))));
++    let overlap = y.dot(&y).mapv(|v| v as f32);
++    let sb = context.create_storage("two-spin overlap", overlap.as_slice().unwrap()).unwrap();
++    let xb = context.create_storage("two-spin X", x.mapv(|v|v as f32).as_slice().unwrap()).unwrap();
++    let focks: Vec<_> = (0..2).map(|_| context.create_output::<f32>("two-spin F", n*n).unwrap()).collect();
++    let refs: Vec<_> = focks.iter().collect();
++    let mut graph = ScfSpectralResident::new_with_device_buffers(&context, &refs, &xb,
++        [3.0,2.0],2,n,12,1.0e-6).unwrap();
++    graph.enable_metric_repair(&context,&sb).unwrap();
++    assert_ne!(graph.channels[0].temp, graph.channels[1].temp);
++    assert_ne!(graph.channels[0].coefficients, graph.channels[1].coefficients);
++    assert_ne!(graph.channels[0].density, graph.channels[1].density);
++    assert_eq!(graph.metric_repair.as_ref().unwrap().error, graph.channels[0].projected);
++    for cycle in 0..4 {
++        let mut expected = Vec::new();
++        let mut input_focks = Vec::new();
++        for spin in 0..2 {
++            let mut q = Array2::<f64>::eye(n);
++            let angle = 0.2+0.11*spin as f64+0.03*cycle as f64;
++            q[[0,0]]=angle.cos(); q[[8,8]]=angle.cos();
++            q[[0,8]]=-angle.sin(); q[[8,0]]=angle.sin();
++            let d = Array2::from_diag(&ndarray::Array1::from_iter((0..n).map(|i| -1.0+0.15*i as f64)));
++            let f = y.dot(&q.dot(&d).dot(&q.t())).dot(&y).mapv(|v|v as f32);
++            context.write_buffer(&focks[spin],0,bytemuck::cast_slice(f.as_slice().unwrap()));
++            input_focks.push(f);
++            let c=x.dot(&q); let occupied=c.slice(s![..,..counts[spin]]);
++            expected.push(occupied.dot(&occupied.t()));
++            for scratch in [&graph.channels[spin].temp,&graph.channels[spin].projected] {
++                context.write_buffer(scratch,0,bytemuck::cast_slice(&vec![f32::NAN;n*n]));
++            }
++        }
++        let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
++        { let mut pass=encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
++          graph.encode_in_pass_with_cursor_from_basis(&context,&mut pass,&mut ResidentDispatchCursor::direct(),cycle>0).unwrap(); }
++        let result=context.begin_readback_many(encoder,&[
++            (graph.density(0).unwrap(),n*n*4),(graph.density(1).unwrap(),n*n*4),
++            (graph.coefficients(0).unwrap(),n*n*4),(graph.coefficients(1).unwrap(),n*n*4),
++            (graph.eigenvalues(0).unwrap(),n*4),(graph.eigenvalues(1).unwrap(),n*4)],"two-spin audit").unwrap()
++            .wait_decode(|s| (0..6).map(|i|pod_vec_from_bytes::<f32>(s[i],if i<4 {n*n}else{n},"two-spin field")).collect::<Result<Vec<_>>>()).unwrap();
++        for spin in 0..2 {
++            let p=&result[spin];
++            let c=ArrayView2::from_shape((n,n),&result[spin+2]).unwrap().mapv(f64::from);
++            let sc=overlap.mapv(f64::from).dot(&c);
++            let metric=c.t().dot(&sc)-Array2::<f64>::eye(n);
++            let fc=input_focks[spin].mapv(f64::from).dot(&c);
++            assert!(metric.iter().all(|v|v.abs()<5e-7));
++            for i in 0..n { for j in 0..n {
++                assert!((f64::from(p[i*n+j])-expected[spin][[i,j]]).abs()<2e-5);
++                assert!((fc[[i,j]]-f64::from(result[spin+4][j])*sc[[i,j]]).abs()<2e-5);
++            }}
++        }
++    }
+ }
+ 
+ #[repr(C)]
+@@ -449,8 +526,9 @@
+                     basis: context.create_output::<f32>(
+                         &format!("resident spectral warm basis {spin}"), square,
+                     )?,
+-                    temp: context
+-                        .create_output::<f32>(&format!("resident spectral F X {spin}"), square)?,
++                    // F*X is consumed before Jacobi starts; sorted eigenvectors
++                    // are produced only after it ends. Neither value persists.
++                    temp: sorted_vectors.clone(),
+                     projected,
+                     jacobi,
+                     sorted_vectors,
+@@ -502,11 +580,17 @@
+ 
+     pub(super) fn enable_metric_repair(&mut self, context: &WebGpuContext, overlap: &wgpu::Buffer) -> Result<()> {
+         if let Some(repair) = &mut self.metric_repair {
+-            if overlap.size() != (self.n*self.n*size_of::<f32>()) as u64 {
++            if overlap.size() != (self.n*self.n*size_of::<f32>()) as u64 || overlap == &repair.error {
+                 return Err(Error::InvalidInput("changed spectral metric extent".into()));
+             }
+             repair.overlap = overlap.clone();
+-        } else { self.metric_repair = Some(MetricRepairGraph::new(context,overlap,self.n)?); }
++        } else {
++            // Projection/Jacobi A is dead after sorting and backtransformation.
++            // Metric repair begins afterwards, so reuse its plane. Spin channels
++            // execute serially and may share this residual scratch, not their C/P.
++            self.metric_repair = Some(MetricRepairGraph::new(context, overlap, self.n,
++                Some(&self.channels[0].projected))?);
++        }
+         Ok(())
+     }
+ 
+--- a/crates/tb/src/xtb/gxtb/backend/webgpu/gxtb_kfock.rs
++++ b/crates/tb/src/xtb/gxtb/backend/webgpu/gxtb_kfock.rs
+@@ -3,6 +3,104 @@
+ #[cfg(all(test, feature = "webgpu", not(target_arch = "wasm32")))]
+ mod tests {
+     use super::*;
++
++    #[test]
++    fn resident_kfock_aliases_preserve_repeated_outputs_and_energy() {
++        let context = WebGpuContext::request_blocking().expect("native WebGPU required");
++        for n in [1_usize, 17, 66, 132, 257, 528] {
++            let square = n * n;
++            let atoms = n.div_ceil(3);
++            let shells: Vec<u32> = (0..n as u32).collect();
++            let meta: Vec<_> = (0..n).map(|i| GxtbKfockShellMetaF32 {
++                owner_local: [(i / 3) as u32, (i % 3) as u32],
++                ao_range: [i as u32, 1], angular_pad: [0; 2], reserved: [0; 2],
++            }).collect();
++            let overlap: Vec<f32> = (0..square).map(|i| if i / n == i % n { 1.0 }
++                else { (((i/n).min(i%n)*13+(i/n).max(i%n)*7)%17) as f32/512.0 }).collect();
++            let base: Vec<f32> = (0..square).map(|i| if i/n > i%n { f32::NAN }
++                else { (i%23) as f32/32.0-0.25 }).collect();
++            let base_buffer = context.create_storage("alias base", &base).unwrap();
++            let graph = GxtbKfockResident::new(&context, &base_buffer, &overlap, &meta, &shells, atoms, 3, n).unwrap();
++            let planes = [&graph._density_overlap, &graph._overlap_density_overlap,
++                &graph._product_source, &graph._cluster1, &graph._cluster2,
++                &graph._overlap_product_source, &graph._source_accumulator,
++                &graph._source_overlap, &graph._raw_fock, &graph.combined_fock];
++            let mut unique = Vec::new();
++            for plane in planes { if !unique.contains(&plane) { unique.push(plane); } }
++            assert_eq!(unique.len(), 5, "ten logical planes must use five physical planes");
++            assert_eq!(graph.passes.len(), if n > 256 { 11 } else { 12 });
++            assert_eq!(graph.energy_pass, graph.passes.len() - 2);
++            for phase in 0..3 {
++                // Every generation differs; poison scratch to expose incomplete writes.
++                for plane in &unique { context.write_buffer(plane, 0, bytemuck::cast_slice(&vec![f32::NAN; square])); }
++                let density: Vec<f32> = (0..square).map(|i| ((i*19+phase*11)%37) as f32/128.0-0.125).collect();
++                let invariant: Vec<f32> = (0..square).map(|i| ((i+3)%19) as f32/256.0).collect();
++                let scales: Vec<[f32; 2]> = (0..square).map(|i| [(i%7) as f32/128.0, (i%11) as f32/256.0]).collect();
++                let onsite: Vec<f32> = (0..square).map(|i| (i%13) as f32/512.0).collect();
++                let derivative: Vec<f32> = (0..9*n).map(|i| ((i*7+phase)%23) as f32/256.0-0.03125).collect();
++                let rotational: Vec<f32> = (0..3*n).map(|i| (i%11) as f32/512.0).collect();
++                let reference = context.gxtb_kfock_direct_f32(GxtbKfockDirectInputF32 {
++                    density: &density, overlap: &overlap, invariant_scale: &invariant,
++                    cluster1_scales: &scales, onsite_lambda: &onsite, shell_meta: &meta,
++                    charge_derivative: &derivative, rotational_derivative: &rotational,
++                    atom_count: atoms, max_local_shells: 3, nspin: 1, n,
++                }).unwrap();
++                for (buffer, values) in [(&graph.density, density.as_slice()),
++                    (&graph.invariant_scale, invariant.as_slice()), (&graph.onsite_lambda, onsite.as_slice()),
++                    (&graph.charge_derivative, derivative.as_slice()), (&graph.rotational_derivative, rotational.as_slice())] {
++                    context.write_buffer(buffer, 0, bytemuck::cast_slice(values));
++                }
++                context.write_buffer(&graph.cluster1_scales, 0, bytemuck::cast_slice(&scales));
++                let ref_raw = context.create_storage("unaliased raw", &reference.fock).unwrap();
++                let ref_scalar = context.create_storage("unaliased scalar", &reference.scalar_response).unwrap();
++                let ref_complete = context.create_output::<f32>("unaliased complete", square).unwrap();
++                let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
++                context.encode_dispatch(&mut encoder, find_kernel("gxtb_scf_kfock_combine_main").unwrap(),
++                    &[(0,&graph._params),(1,&base_buffer),(2,&ref_raw),(3,&graph._overlap),
++                      (4,&graph._ao_to_shell),(5,&ref_scalar),(6,&ref_complete)], [div_ceil(square as u32,64),1,1]);
++                {
++                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
++                    graph.encode_passes(&context, &mut pass);
++                }
++                let actual = context.begin_readback_many(encoder, &[
++                    (&graph._raw_fock, square*4), (&graph.scalar_response, n*4),
++                    (&graph.energy, 8), (&graph.combined_fock, square*4), (&ref_complete, square*4)], "alias results").unwrap()
++                    .wait_decode(|s| Ok((pod_vec_from_bytes::<f32>(s[0],square,"raw")?,
++                        pod_vec_from_bytes::<f32>(s[1],n,"scalar")?, pod_vec_from_bytes::<f32>(s[2],2,"energy")?,
++                        pod_vec_from_bytes::<f32>(s[3],square,"complete")?,
++                        pod_vec_from_bytes::<f32>(s[4],square,"unaliased complete")?))).unwrap();
++                assert_eq!(actual.3, actual.4, "complete epilogue must remain bit-identical");
++                assert_eq!(actual.0, reference.fock, "raw n={n} phase={phase}");
++                assert_eq!(actual.1, reference.scalar_response, "scalar n={n} phase={phase}");
++                let expected: f64 = density.iter().zip(&reference.fock).map(|(&p,&k)| 0.5*f64::from(p)*f64::from(k)).sum();
++                let magnitude: f64 = density.iter().zip(&reference.fock).map(|(&p,&k)| (0.5*f64::from(p)*f64::from(k)).abs()).sum();
++                assert!((f64::from(actual.2[0])+f64::from(actual.2[1])-expected).abs() <= 2e-12*magnitude.max(1.0));
++                for row in 0..n { for col in 0..n {
++                    let i = row.min(col)*n+row.max(col);
++                    // CPU and Metal may contract the epilogue differently. The
++                    // exact oracle above isolates aliasing; this f64 oracle bounds arithmetic.
++                    let lowering = 0.5*f64::from(overlap[i])*(f64::from(reference.scalar_response[row.min(col)])+f64::from(reference.scalar_response[row.max(col)]));
++                    let expected = f64::from(base[i])+f64::from(reference.fock[i])-lowering;
++                    let scale = f64::from(base[i]).abs()+f64::from(reference.fock[i]).abs()+lowering.abs();
++                    assert!((f64::from(actual.3[row*n+col])-expected).abs() <= 4.0*f64::from(f32::EPSILON)*scale.max(1.0));
++                    assert_eq!(actual.3[row*n+col].to_bits(), actual.3[col*n+row].to_bits());
++                }}
++                for plane in &unique { context.write_buffer(plane, 0, bytemuck::cast_slice(&vec![f32::NAN; square])); }
++                context.write_buffer(&graph.energy, 0, bytemuck::cast_slice(&[f32::NAN; 2]));
++                let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
++                {
++                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
++                    graph.encode_bootstrap_fock_passes(&context, &mut pass);
++                }
++                let (boot, energy) = context.begin_readback_many(encoder,
++                    &[(&graph.combined_fock, square*4), (&graph.energy, 8)], "alias bootstrap").unwrap()
++                    .wait_decode(|s| Ok((pod_vec_from_bytes::<f32>(s[0],square,"bootstrap Fock")?,
++                        pod_vec_from_bytes::<f32>(s[1],2,"untouched energy")?))).unwrap();
++                assert_eq!(boot, actual.3, "bootstrap must execute every Fock dependency");
++                assert!(energy.iter().all(|e| e.is_nan()), "bootstrap must skip only energy");
++            }
++        }
++    }
+ 
+     #[test]
+     fn energy_pair_preserves_low_part_and_matches_f64_contraction() {
+@@ -496,9 +594,7 @@
+     workgroups: [u32; 3],
+ }
+ 
+-#[cfg(not(target_arch = "wasm32"))]
+-const RESIDENT_KFOCK_ENERGY_PASS: usize = 10;
+-
++// The energy pass index is recorded when the size-specialized graph is built.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(super) struct GxtbKfockResident {
+     pub(super) n: usize,
+@@ -533,6 +629,7 @@
+     pub(super) energy: wgpu::Buffer,
+     pub(super) combined_fock: wgpu::Buffer,
+     passes: Vec<KfockResidentPass>,
++    energy_pass: usize,
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+@@ -899,17 +996,20 @@
+             context.create_output::<[f32; 4]>("resident KFOCK source vectors", n)?;
+         let onsite_vectors =
+             context.create_output::<[f32; 4]>("resident KFOCK onsite vectors", n)?;
+-        let overlap_product_source =
+-            context.create_output::<f32>("resident KFOCK S*source", square)?;
+-        let source_accumulator =
+-            context.create_output::<f32>("resident KFOCK source accumulator", square)?;
+-        let source_overlap =
+-            context.create_output::<f32>("resident KFOCK source*overlap", square)?;
+-        let raw_fock = context.create_output::<f32>("resident KFOCK raw cache", square)?;
++        // Five physical planes implement ten logical values. Scalar response
++        // must consume P*S and S*P*S before the late exchange products begin.
++        // Each reuse is between dispatches, never a GEMM input/output alias:
++        // A: P*S -> S*source; B: S*P*S -> accumulator -> complete Fock;
++        // C: product source -> source*S; D: cluster 1 -> raw Fock;
++        // E: cluster 2 survives through finalization.
++        let overlap_product_source = density_overlap.clone();
++        let source_accumulator = overlap_density_overlap.clone();
++        let source_overlap = product_source.clone();
++        let raw_fock = cluster1.clone();
+         let scalar_response =
+             context.create_output::<f32>("resident KFOCK scalar response", shell_count)?;
+         let energy = context.create_output::<f32>("resident KFOCK energy", 2)?;
+-        let combined_fock = context.create_output::<f32>("resident KFOCK complete Fock", square)?;
++        let combined_fock = overlap_density_overlap.clone();
+ 
+         let matrix_groups = [div_ceil(params.n, 16), div_ceil(params.n, 16), 1];
+         let square_matmul_entry = square_matmul_entry_for_dimension(params.n as usize);
+@@ -978,65 +1078,8 @@
+             ],
+             ao_groups,
+         )?);
+-        passes.push(resident_kfock_pass(
+-            context,
+-            "gxtb_kfock_onsite_vectors_direct_main",
+-            &[
+-                (0, &params_buffer),
+-                (1, &onsite_lambda),
+-                (2, &source_vectors),
+-                (3, &onsite_vectors),
+-            ],
+-            ao_groups,
+-        )?);
+-        passes.push(resident_kfock_pass(
+-            context,
+-            square_matmul_entry,
+-            &[
+-                (0, &matrix_params_buffer),
+-                (1, &overlap),
+-                (2, &product_source),
+-                (7, &overlap_product_source),
+-            ],
+-            matrix_groups,
+-        )?);
+-        passes.push(resident_kfock_pass(
+-            context,
+-            "gxtb_kfock_source_combine_main",
+-            &[
+-                (0, &params_buffer),
+-                (1, &cluster1),
+-                (2, &overlap_product_source),
+-                (3, &overlap),
+-                (4, &onsite_vectors),
+-                (5, &source_accumulator),
+-            ],
+-            square_groups,
+-        )?);
+-        passes.push(resident_kfock_pass(
+-            context,
+-            square_matmul_entry,
+-            &[
+-                (0, &matrix_params_buffer),
+-                (1, &source_accumulator),
+-                (2, &overlap),
+-                (7, &source_overlap),
+-            ],
+-            matrix_groups,
+-        )?);
+-        passes.push(resident_kfock_pass(
+-            context,
+-            "gxtb_kfock_finalize_main",
+-            &[
+-                (0, &params_buffer),
+-                (1, &cluster2),
+-                (2, &source_overlap),
+-                (3, &overlap),
+-                (4, &onsite_vectors),
+-                (5, &raw_fock),
+-            ],
+-            square_groups,
+-        )?);
++        // The scalar derivative depends only on the early products, not on
++        // finalized exchange. Evaluating it here releases both product planes.
+         passes.push(resident_kfock_pass(
+             context,
+             "gxtb_kfock_scalar_response_local_main",
+@@ -1053,6 +1096,56 @@
+             ],
+             shell_groups,
+         )?);
++        passes.push(resident_kfock_pass(
++            context,
++            "gxtb_kfock_onsite_vectors_direct_main",
++            &[
++                (0, &params_buffer),
++                (1, &onsite_lambda),
++                (2, &source_vectors),
++                (3, &onsite_vectors),
++            ],
++            ao_groups,
++        )?);
++        if n > 256 {
++            // Keep the same 16x16 FMA tile; consume its result in registers.
++            // This eliminates one full-square store/load and one dispatch.
++            passes.push(resident_kfock_pass(context, "gxtb_kfock_source_matmul_main",
++                &[(0, &matrix_params_buffer), (1, &overlap), (2, &product_source),
++                  (3, &cluster1), (4, &onsite_vectors), (7, &source_accumulator)], matrix_groups)?);
++        } else {
++            passes.push(resident_kfock_pass(context, square_matmul_entry,
++                &[(0, &matrix_params_buffer), (1, &overlap), (2, &product_source),
++                  (7, &overlap_product_source)], matrix_groups)?);
++            passes.push(resident_kfock_pass(context, "gxtb_kfock_source_combine_main",
++                &[(0, &params_buffer), (1, &cluster1), (2, &overlap_product_source),
++                  (3, &overlap), (4, &onsite_vectors), (5, &source_accumulator)], square_groups)?);
++        }
++        passes.push(resident_kfock_pass(
++            context,
++            square_matmul_entry,
++            &[
++                (0, &matrix_params_buffer),
++                (1, &source_accumulator),
++                (2, &overlap),
++                (7, &source_overlap),
++            ],
++            matrix_groups,
++        )?);
++        passes.push(resident_kfock_pass(
++            context,
++            "gxtb_kfock_finalize_main",
++            &[
++                (0, &params_buffer),
++                (1, &cluster2),
++                (2, &source_overlap),
++                (3, &overlap),
++                (4, &onsite_vectors),
++                (5, &raw_fock),
++            ],
++            square_groups,
++        )?);
++        let energy_pass = passes.len();
+         passes.push(resident_kfock_pass(
+             context,
+             "gxtb_kfock_energy_pair_main",
+@@ -1112,6 +1205,7 @@
+             energy,
+             combined_fock,
+             passes,
++            energy_pass,
+         })
+     }
+ 
+@@ -1256,7 +1350,7 @@
+         pass: &mut wgpu::ComputePass<'_>,
+     ) {
+         for (index, resident_pass) in self.passes.iter().enumerate() {
+-            if index == RESIDENT_KFOCK_ENERGY_PASS {
++            if index == self.energy_pass {
+                 continue;
+             }
+             pass.set_pipeline(&resident_pass.pipeline);

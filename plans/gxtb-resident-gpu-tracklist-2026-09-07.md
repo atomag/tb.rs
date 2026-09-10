@@ -1,6 +1,57 @@
 # Resident g-xTB GPU: executable tracklist — 2026-09-07
 
-## Current result — native performance closure complete
+## Current checkpoint — 2026-09-10: stationarity verified, broader closure qualified
+
+The current measured candidate is `target/gpu-native-memory-terminal-final2`,
+SHA-256 `c187bc5dbc5b3ae79a261614435acb6cad79d551723299aef6d95fcedb83b3ea`.
+Its source archive is `target/gpu-native-memory-terminal-final2.zip`, SHA-256
+`2464f92a30208fa37eb7b8aa7a9ef8a1a963f4de1be502eeaccabc5c47c43f1c`.
+All 18,742 archived files, binary/archive hashes, and retained acceptance records
+were checked. The benchmarked runtime remains unchanged. Two exact post-freeze
+consumer repairs are separately pinned: one integration-test f64 annotation and
+one recovery-only historical D4 constructor callsite. No commit was made in this
+continuation; observed HEAD is `916296d3a552ab42557b2cfe90b07406563c0b79`.
+
+The compact two-dispatch occupied-virtual certificate and bounded GPU terminal
+correction pass 40 independent f64 diagnostic observations across fresh, runtime
+restart, device restart, and geometry replacement at 792/1024 AO. Maximum host
+stationarity is 1.88553e-5; maximum device/f64 discrepancy is 4.32108e-8. The
+internal correction trigger explicitly changes from 1.8e-5 to 1.9e-5; the
+independent host stationarity bound remains 2e-5. Ordinary SCF energy/density
+thresholds and solver sweep budgets are retained.
+
+The original full-column canonical residual gate remains OPEN: seven diagnostic
+observations exceed 2e-5, with a maximum of 5.60016e-5. Density stationarity and
+canonical-orbital accuracy are separate contracts. Diagnostic parity forces
+host-state materialization, so those independently audited trajectories are
+separate from the energy-only timing trajectories.
+
+Final timing coverage is 78 serialized processes / 342 observations, including
+66/528 controls and a six-update, three-variant reversed comparison. CPU energy,
+reverse-order identity, and residency checks pass. All 96 audited final2 warm
+persistent observations allocate zero new GPU buffers/pipelines/devices.
+At 1024 AO, runtime restart is 14.20% faster and device restart is 30.27% faster;
+fresh-state execution is 3.65% slower. Five-mode peak RSS decreases in all ten
+large cases. The longer six-update 792-AO sequence remains 14.74–15.01% slower
+and reaches 364.83 MiB versus 359.20 MiB baseline. Thus uniform speed and uniform
+RSS closure remain OPEN. The six-update 1024-AO sequence is 1.29–1.65% slower.
+
+The maintained library gate passes 1,278 tests with five existing ignored audits;
+five doctests and 123 sTDA tests pass, with three sTDA ignores. Full all-target /
+all-feature checking passes after the two consumer repairs. The optional OpenBLAS
+link/run remains unvalidated; its failed DSYEVD link attempt is preserved.
+
+Current report and design: `benchmarks/gpu-terminal-20260910/REPORT.md` and
+`DESIGN.md`. Machine-readable results: `final-audit.json`,
+`final2-physical0-summary.json`, `final2-matrix0-summary.json`,
+`final2-small0-summary.json`, `final2-geometry6-summary.json`,
+`maintained-final2.json`, and `final2-consumers-verified.json` in that directory.
+The remaining priorities are canonical physical-Fock publication, exact timed-
+trajectory f64 auditing, longer-geometry correction cost, and sequence-stable RSS.
+
+All closure statements below are historical and apply to their named revisions.
+
+## Historical result — 2026-09-08 native performance closure
 
 Final release-LTO candidate
 `f93b4161c1799a14bbe57c12388422115fb3afa21254772b9249d21620723b52`
@@ -327,3 +378,96 @@ This subsection preserves an intermediate checkpoint; the current result at the 
   Energy and all 14-cycle results are identical. This intermediate pair precedes
   lazy state; the small timing difference and increased RSS require broader/reversed
   measurements. No process-memory improvement is claimed from this pair.
+
+## Precision-aware GPU checkpoint — 2026-09-09
+
+Implementation and fixed numerical gates pass for the measured large-system domain.
+The main working tree now uses compensated Rayleigh projection, overlap-metric
+refinement before density/frame rollover, same-generation explicit restart-frame
+reuse, and nested device-controlled Jacobi work suppression. Native GPU arithmetic
+remains f32; cancellation-sensitive contractions retain twofold components. Original
+SCF thresholds and solver sweep budgets are preserved. No fitted energy correction,
+external eigensolver or AO-limit expansion was introduced.
+
+The 529..=1024-AO precision route is enabled after 792/1024 molecular validation.
+The established route remains active through 528 AOs: an experimental promotion at
+528 failed its stricter 20-microhartree energy gate. That limitation remains open.
+Synthetic clustered spectra, repeated warm frames, metric replacement, standalone
+cache ownership, nested parent-stop, nonfinite/exhaustion/reset and geometry-generation
+invalidation are independently tested. All-column molecular terminal checks pass at
+792/1024, including evolving device restarts.
+
+Final binary: `target/gpu-precision-main-final-v1`, SHA256
+`c58c70aff35835b9e4235f21b709459095be1ed246d651f62142c3d087fc260b`.
+Final source: `target/gpu-precision-main-final-v1-source.zip`, SHA256
+`9054f5c4478546a7aa2935b2cdd061782e77e04d12924d115806165dd45a1b99`.
+All 1398 archive entries and current source hashes are verified. No commit made.
+
+The final serial reversed matrix has 50 processes and 220 observations across five
+lifecycles at both large sizes, with independent CPU energies. Fresh GPU timing falls
+2402.964 -> 1711.663 ms at 792 and 5514.742 -> 3791.600 ms at 1024; cycles fall
+20 -> 17 and 29 -> 23, matching the respective CPU counts. Frozen 1024 restart
+improves 48.18%; evolving restart improves 45.14% at 792 and 4.95% at 1024.
+All 60 audited warm non-session GPU observations allocate no new buffers/pipelines.
+Additional reversed 66/528 controls preserve energies and cycles. The maintained
+library gate passes 1271 tests with five explicit ignored audits, plus five doctests
+and three affected sTDA consumer tests, under unchanged regression caps.
+
+Performance acceptance remains qualified: frozen 792 restart regresses 4.62% and
+792 geometry replacement regresses 6.70%; peak RSS is not uniformly reduced. Short
+restart cycles still vary. Fresh absolute CPU energy differences increase within the
+unchanged 50-microhartree gate (792: 25.928 -> 30.500; 1024: 12.436 -> 25.430).
+A guaranteed two-cycle restart, promotion through 528, broad chemistry coverage and
+cross-vendor validation remain open. Prior synthetic-six-sweep extrapolation and
+blanket dispatch-count attribution are superseded by actual molecular measurements.
+
+Report: `benchmarks/gpu-precision-20260909/REPORT.md`; design: `DESIGN.md` in that
+directory. Final records: `main-matrix1-summary.json`, `main-v1-full-state-summary.json`,
+`main-fast-regression-v6.json`, `small-main-v1-summary.json`, and `final-audit.json`.
+The audit covers archive/binary/input hashes, reverse-order output identity, physical
+and full-state gates, and residency. Rejected/intermediate variants remain evidence.
+
+## GPU-native KFOCK/scratch checkpoint — 2026-09-10
+
+The preceding precision checkpoint was the starting working tree, preserved and
+revalidated. New changes shorten KFOCK scalar-response lifetimes and map ten
+logical square temporaries to five physical buffers; fuse the large-matrix source
+GEMM epilogue while preserving its f32 rounding boundary; and reuse spectral F*X /
+sorted-vector and projected-matrix / metric-residual storage. Bootstrap energy
+pass indexing is dynamic. No same-dispatch GEMM input/output alias is introduced.
+The large route saves seven f32 square planes (28 MiB at 1024, 16.7498 MiB at 792)
+and one KFOCK dispatch plus one square store/load pair per exchange evaluation.
+This is explicit allocation/logical traffic reduction, not a DRAM-counter result.
+
+The 56-process reversed-order matrix contains 216 observations with exact baseline /
+candidate energy and cycle-sequence identity. All 72 audited warm non-session final
+observations allocate no new GPU buffers/pipelines/devices. Prepared fresh medians
+are 1715.119 -> 1710.234 ms at 792 and 3791.655 -> 3785.749 ms at 1024. All large
+lifecycle timing changes are below 1%; no material new end-to-end speedup is claimed.
+Peak RSS is not uniformly reduced: 1024 fresh is 515.688 -> 515.281 MiB, while the
+maximum geometry process increases 521.406 -> 543.344 MiB. RSS remains unclosed.
+
+The maintained gate passes 1273 tests with five existing ignored audits, plus five
+doctests and three sTDA consumers. New tests exercise repeated poisoned KFOCK
+storage, exact unaliased GPU parity, independent f64 contractions, bootstrap
+energy skipping, and two-spin spectral workspace isolation. Fresh CPU energy
+checks pass unchanged 20/50-microhartree gates; large GPU cycles match CPU at
+17/23. Small controls still require extra cycles and are not a solved precision case.
+
+The expanded all-column audit adds displaced geometry to prior fresh/device-restart
+checks. Four of 14 candidate observations fail the unchanged raw-Fock residual gate
+(2e-5): maxima 5.010e-5 at 792 and 5.125e-5 at 1024. Mixed-Fock residual, metric,
+projector, energy, and other gates pass. Frozen baseline geometry diagnostics are
+exactly identical. This is not a new memory regression, but invalidates an
+unqualified all-lifecycle physical-acceptance claim. Terminal consistency between
+F_mixed and rebuilt F[P] remains open; no tolerance was loosened to hide it.
+
+Final binary: `target/gpu-native-memory-final`, SHA256
+`94fbd98e508e32dea2c4498130b8e1eb46feae5ba2097f1377f4eeeac93eff5e`.
+Source archive: `target/gpu-native-memory-final.zip`, SHA256
+`3e8d1f42bdc44261082c95632aadbadbd186e8993d5f3a589eee1d0daa62154b`.
+The 18734-file archive/current-source integrity audit passes. Only five production
+files differ from the starting dirty snapshot; `changes.patch` isolates this work.
+No commit made. Report and all records: `benchmarks/gpu-native-memory/REPORT.md`
+and its directory. `final-audit.json` explicitly records integrity/behavioral/fresh
+CPU acceptance true and `strict_full_physical_gate_passed: false`.

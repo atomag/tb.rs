@@ -25,7 +25,8 @@ struct GxtbEhtShellGpu {
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct GxtbEhtPairGpu {
     shell_indices: [u32; 2],
-    distance_hscale: [f32; 2],
+    block_index: u32,
+    hscale: f32,
 }
 
 #[repr(C)]
@@ -63,10 +64,18 @@ impl WebGpuContext {
             .collect::<Vec<_>>();
         let packed_pairs = pairs
             .iter()
-            .map(|pair| GxtbEhtPairGpu {
-                shell_indices: [pair.shell_a, pair.shell_b],
-                distance_hscale: [pair.distance, pair.hscale],
+            .enumerate()
+            .map(|(pair_index, pair)| {
+                Ok(GxtbEhtPairGpu {
+                    shell_indices: [pair.shell_a, pair.shell_b],
+                    block_index: to_u32(pair_index, "g-xTB EHT pair geometry index")?,
+                    hscale: pair.hscale,
+                })
             })
+            .collect::<Result<Vec<_>>>()?;
+        let pair_geometry = pairs
+            .iter()
+            .map(|pair| [0.0_f32, 0.0, 0.0, pair.distance])
             .collect::<Vec<_>>();
         let params = GxtbEhtParamsGpu {
             pair_count: to_u32(pairs.len(), "g-xTB EHT pair count")?,
@@ -77,6 +86,7 @@ impl WebGpuContext {
         let params_buffer = self.create_uniform("g-xTB EHT params", &params);
         let shells_buffer = self.create_storage("g-xTB EHT shells", &packed_shells)?;
         let pairs_buffer = self.create_storage("g-xTB EHT pairs", &packed_pairs)?;
+        let geometry_buffer = self.create_storage("g-xTB EHT pair geometry", &pair_geometry)?;
         let output_buffer =
             self.create_output::<GxtbEhtPairOutputGpu>("g-xTB EHT pair output", pairs.len())?;
         self.dispatch(
@@ -86,6 +96,7 @@ impl WebGpuContext {
                 (1, &shells_buffer),
                 (2, &pairs_buffer),
                 (3, &output_buffer),
+                (4, &geometry_buffer),
             ],
             [div_ceil(params.pair_count, 64), 1, 1],
         );

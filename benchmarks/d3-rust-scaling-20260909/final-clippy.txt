@@ -1,0 +1,135 @@
+    Checking mctc v0.1.0 (/Users/boyu/code/ctb.rs/crates/mctc)
+error: this `impl` can be derived
+  --> crates/mctc/src/io/read.rs:40:1
+   |
+40 | / impl Default for CoordinateUnit {
+41 | |     fn default() -> Self {
+42 | |         Self::Angstrom
+43 | |     }
+44 | | }
+   | |_^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/main/index.html#derivable_impls
+   = note: `-D clippy::derivable-impls` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::derivable_impls)]`
+help: replace the manual implementation with a derive attribute and mark the default variant
+   |
+16 + #[derive(Default)]
+17 | pub enum CoordinateUnit {
+18 |     /// Input coordinates are in Bohr.
+19 |     Bohr,
+20 |     /// Input coordinates are in Angstrom.
+21 ~     #[default]
+22 ~     Angstrom,
+   |
+
+error: called `Iterator::last` on a `DoubleEndedIterator`; this will needlessly iterate the entire iterator
+   --> crates/mctc/src/io/read.rs:662:43
+    |
+662 |         let element = if let Some(rest) = raw_symbol.split('.').last() {
+    |                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/main/index.html#double_ended_iterator_last
+    = note: `-D clippy::double-ended-iterator-last` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::double_ended_iterator_last)]`
+help: try
+    |
+662 -         let element = if let Some(rest) = raw_symbol.split('.').last() {
+662 +         let element = if let Some(rest) = raw_symbol.split('.').next_back() {
+    |
+
+error: this `repeat().take()` can be written more concisely
+   --> crates/mctc/src/io/read.rs:900:39
+    |
+900 |                 total_elements.extend(std::iter::repeat(*sym).take(count));
+    |                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `repeat_n()` instead: `std::iter::repeat_n(*sym, count)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/main/index.html#manual_repeat_n
+    = note: `-D clippy::manual-repeat-n` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::manual_repeat_n)]`
+
+error: the variable `element_idx` is used as a loop counter
+   --> crates/mctc/src/io/read.rs:913:5
+    |
+913 |     for atom_idx in 0..natoms {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using: `for (element_idx, atom_idx) in (0..natoms).enumerate()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/main/index.html#explicit_counter_loop
+    = note: `-D clippy::explicit-counter-loop` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::explicit_counter_loop)]`
+
+error: the variable `line_idx` is used as a loop counter
+    --> crates/mctc/src/io/read.rs:1007:5
+     |
+1007 |     for atom_idx in 0..natoms {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using: `for (line_idx, atom_idx) in (start_idx..).zip((0..natoms))`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/main/index.html#explicit_counter_loop
+
+error: this `impl` can be derived
+  --> crates/mctc/src/io/structure.rs:20:1
+   |
+20 | / impl Default for PeriodicBoundary {
+21 | |     fn default() -> Self {
+22 | |         Self::None
+23 | |     }
+24 | | }
+   | |_^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/main/index.html#derivable_impls
+help: replace the manual implementation with a derive attribute and mark the default variant
+   |
+ 9 + #[derive(Default)]
+10 | pub enum PeriodicBoundary {
+11 |     /// No periodicity (molecule)
+12 ~     #[default]
+13 ~     None,
+   |
+
+error: this `impl` can be derived
+  --> crates/mctc/src/lattice.rs:46:1
+   |
+46 | / impl Default for CutoffType {
+47 | |     fn default() -> Self {
+48 | |         Self::Shifted
+49 | |     }
+50 | | }
+   | |_^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/main/index.html#derivable_impls
+help: replace the manual implementation with a derive attribute and mark the default variant
+   |
+37 + #[derive(Default)]
+38 | pub enum CutoffType {
+39 |     /// Shifted cutoff
+40 ~     #[default]
+41 ~     Shifted,
+   |
+
+error: unneeded late initialization
+   --> crates/mctc/src/lattice.rs:521:5
+    |
+521 |     let out;
+    |     ^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/main/index.html#needless_late_init
+    = note: `-D clippy::needless-late-init` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::needless_late_init)]`
+help: move the declaration `out` here and remove the assignments from the branches
+    |
+521 ~     
+522 |
+...
+532 |
+533 ~     let out = if r#in < (0.0 - P_PBC_EPS) {
+534 ~         r#in + (-r#in).ceil()
+535 |     } else if r#in > (1.0 + P_PBC_EPS) {
+536 ~         r#in - r#in.floor()
+537 |     } else if (r#in - 1.0).abs() < P_PBC_EPS {
+538 ~         r#in - 1.0
+539 |     } else {
+540 ~         r#in
+541 ~     };
+    |
+
+error: could not compile `mctc` (lib) due to 8 previous errors

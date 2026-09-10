@@ -3898,9 +3898,11 @@ fn charge_component_energy_and_fock(
             .unwrap();
             runtime
                 .fourth_order()
-                .accumulate_potential_into(qat.view(), potential.vat.column_mut(0))
+                .accumulate_shell_resolved_potential_into(
+                    &fixture.basis, qsh.view(), potential.vsh.column_mut(0),
+                )
                 .unwrap();
-            runtime.fourth_order().energy(qat.view()).unwrap()
+            runtime.fourth_order().shell_resolved_energy(&fixture.basis, qsh.view()).unwrap()
         }
         ChargeFockComponent::AesBinaryActive | ChargeFockComponent::AesPaperAll => {
             let weights = match component {
@@ -4250,7 +4252,7 @@ fn fe3o4_fixed_density_component_focks_reassemble_selected_runtime_fock() {
     let mut tb4_potential = ScfPotentialScratch::new(&fixture.structure, &fixture.basis, 1);
     runtime
         .fourth_order()
-        .accumulate_binary_shell_resolved_potential_into(
+        .accumulate_shell_resolved_potential_into(
             &fixture.basis,
             qsh.view(),
             tb4_potential.vsh.column_mut(0),
@@ -5120,14 +5122,12 @@ fn fe3o4_direct_binary_charge_component_matches_recovered_binary_semantics() {
     let bin_vsh =
         read_direct_binary_vector(&dump_dir.join("charge_vsh_delta.bin"), fixture.basis.nsh);
 
-    let first_order =
-        crate::xtb::gxtb::charge::GxtbFirstOrderShellTb::from_gxtb_tables_with_discontinuity_mode(
-            &fixture.structure,
-            &fixture.basis,
-            &fixture.coordination_numbers,
-            crate::xtb::gxtb::charge::GxtbTb1DiscontinuityMode::BinaryHalf,
-        )
-        .unwrap();
+    let first_order = crate::xtb::gxtb::charge::GxtbFirstOrderShellTb::from_gxtb_tables(
+        &fixture.structure,
+        &fixture.basis,
+        &fixture.coordination_numbers,
+    )
+    .unwrap();
     let second_order = crate::xtb::GxtbSecondOrderShellTb::from_gxtb_tables(
         &fixture.structure,
         &fixture.basis,
@@ -5196,10 +5196,10 @@ fn fe3o4_direct_binary_fourthorder_component_matches_recovered_shell_semantics()
     let bin_vsh = read_direct_binary_vector(&dump_dir.join("tb4_vsh_delta.bin"), fixture.basis.nsh);
 
     let fourth =
-        crate::xtb::GxtbFourthOrderAtomTb::from_gxtb_tables(&fixture.structure, &fixture.basis)
+        crate::xtb::GxtbFourthOrderShellTb::from_gxtb_tables(&fixture.structure, &fixture.basis)
             .unwrap();
     let recovered_vsh = fourth
-        .binary_shell_resolved_potential(&fixture.basis, bin_qsh.view())
+        .shell_resolved_potential(&fixture.basis, bin_qsh.view())
         .unwrap();
 
     let (v_frob, v_max, v_imax) = vector_residual_stats(recovered_vsh.view(), bin_vsh.view());
@@ -5261,9 +5261,6 @@ fn fe3o4_direct_binary_thirdorder_pbc_gate_matches_zero_component() {
             norm2.sqrt()
         );
     }
-
-    let mode = crate::xtb::GxtbThirdOrderShellTb::binary_gating_for_structure(&fixture.structure);
-    assert_eq!(mode, crate::xtb::GxtbThirdOrderGatingMode::BinaryPbcZero);
 }
 
 #[test]

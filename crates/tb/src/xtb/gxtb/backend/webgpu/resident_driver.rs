@@ -197,6 +197,8 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
     let materialize_host_state = !runtime.defer_resident_state
         || build_xmat || collect_info || crate::diagnostics::flag("TB_DEBUG_RESIDENT_PARITY");
     let restart_device_state = runtime.resident_restart;
+    let restart_spectral_basis = restart_device_state || settings.restart_wfn.is_some()
+        || matches!(&initial_guess, InitialGuess::Restart { .. });
 
     let basis_layout = basis.layout();
     debug_assert!(basis_layout.is_consistent());
@@ -410,6 +412,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         initial_density: &initial_density,
         materialize_host_state,
         restart_device_state,
+        restart_spectral_basis,
         initial_populations: &initial_populations,
         build_xmat,
         electron_counts: [half_electrons, half_electrons],
@@ -424,7 +427,8 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         shell_meta: &shell_meta,
         atom_count: nat,
         max_local_shells: kfock_prepared.max_local_shells,
-        kfock_pair_static: &kfock_prepared.resident_pair_static,
+        kfock_pair_base_sp: &kfock_prepared.resident_pair_base_sp,
+        kfock_pair_prefactor: &kfock_prepared.resident_pair_prefactor,
         kfock_ao_shell: &kfock_prepared.resident_ao_shell,
         kfock_ao_coefficients: &kfock_prepared.resident_ao_coefficients,
         kfock_charge_derivative: &kfock_prepared.charge_derivative,
@@ -731,6 +735,48 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             symmetric_reference_fock[[col, row]] = value;
         }}
         let fc_full = symmetric_reference_fock.dot(&wfn.coeff[0]);
+        // Diagnose stationarity separately from eigenvalue and orbital gauge drift.
+        // Occupied/virtual coupling changes P; rotations within either block do not.
+        let raw_mo = wfn.coeff[0].t().dot(&fc_full);
+        let nocc = target_electrons / 2;
+        let mut ov_max = 0.0_f64;
+        let mut within_max = 0.0_f64;
+        let mut eigenvalue_drift = 0.0_f64;
+        let mut rayleigh_residual = 0.0_f64;
+        for col in 0..n {
+            let rayleigh = raw_mo[[col, col]] / metric_full[[col, col]];
+            eigenvalue_drift = eigenvalue_drift.max((rayleigh - wfn.emo[0][col]).abs());
+            for row in 0..n {
+                rayleigh_residual = rayleigh_residual.max((fc_full[[row, col]] - rayleigh * sc_full[[row, col]]).abs());
+                if row != col {
+                    if (row < nocc) != (col < nocc) { ov_max = ov_max.max(raw_mo[[row, col]].abs()); }
+                    else { within_max = within_max.max(raw_mo[[row, col]].abs()); }
+                }
+            }
+        }
+        eprintln!("RESIDENT_STATIONARITY n={n} ov_max={ov_max:e} within_max={within_max:e} eigenvalue_drift={eigenvalue_drift:e} rayleigh_residual={rayleigh_residual:e}");
+        if crate::diagnostics::flag("TB_DEBUG_RESIDENT_CANONICAL_ORACLE") {
+            let identity: Vec<f32> = (0..n*n).map(|i| if i/n == i%n {1.0} else {0.0}).collect();
+            let block: Vec<f32> = (0..n*n).map(|i| if (i/n < nocc) == (i%n < nocc) {
+                raw_mo[[i/n,i%n]] as f32
+            } else { 0.0 }).collect();
+            let independent = context.fork_session();
+            let result = independent.generalized_scf_spectral_step_resident_f32(
+                &[&block], &identity, [nocc as f32;2], 1, n, 16, 1.0e-7)?;
+            let u = ndarray::ArrayView2::from_shape((n,n), &result.coefficients[0])
+                .map_err(|e| Error::InvalidInput(e.to_string()))?.mapv(f64::from);
+            let c = wfn.coeff[0].dot(&u);
+            let fc = symmetric_reference_fock.dot(&c);
+            let sc = overlap.dot(&c);
+            let mut residual = 0.0_f64;
+            for i in 0..n { for j in 0..n {
+                residual = residual.max((fc[[i,j]]-f64::from(result.eigenvalues[0][j])*sc[[i,j]]).abs());
+            }}
+            let occ = c.slice(ndarray::s![..,..nocc]);
+            let p = 2.0*occ.dot(&occ.t());
+            let dp = p.iter().zip(wfn.density[0].iter()).map(|(a,b)|(a-b).abs()).fold(0.0_f64,f64::max);
+            eprintln!("RESIDENT_BLOCK_CANONICAL n={n} residual={residual:e} density_max={dp:e}");
+        }
         let mixed_full = ndarray::ArrayView2::from_shape((n, n), &resident.mixed_fock)
             .map_err(|error| Error::InvalidInput(format!("resident parity Fock shape: {error}")))?
             .mapv(f64::from).dot(&wfn.coeff[0]);
@@ -1026,8 +1072,8 @@ mod tests {
         assert_eq!(warm.convergence.iterations, first.convergence.iterations);
         // Scalar checkpoints bound queued commands independently of the maximum
         // iteration budget. Terminal matrices remain device-owned.
-        let checkpoints = warm.convergence.iterations.div_ceil(4)
-            .min((options.max_iterations - 1) / 4) as u64;
+        let checkpoints = warm.convergence.iterations.div_ceil(8)
+            .min((options.max_iterations - 1) / 8) as u64;
         assert_eq!(telemetry.submissions, checkpoints + 1);
         assert_eq!(telemetry.hard_waits, checkpoints + 1);
         assert_eq!(telemetry.readback_calls, checkpoints + 1);
@@ -1092,7 +1138,7 @@ mod tests {
         assert!(restart_io.upload_bytes < plane_bytes);
         assert!(restart_io.readback_bytes < plane_bytes);
         assert_eq!(restart_io.buffer_allocations, 0);
-        assert_eq!(restart_io.readback_calls, restart.convergence.iterations.div_ceil(4) as u64 + 1);
+        assert_eq!(restart_io.readback_calls, restart.convergence.iterations.div_ceil(8) as u64);
 
         let changed_budget = ScfOptions { max_iterations: options.max_iterations - 1, ..options };
         let changed = resident.energy(&changed_budget).unwrap();
@@ -1108,8 +1154,8 @@ mod tests {
             let io = resident.gpu_telemetry().unwrap().delta_since(before);
             assert!(result.convergence.converged);
             assert!((result.total - first.total).abs() < 2.0e-5);
-            let joins = 1 + result.convergence.iterations.div_ceil(4)
-                .min((max_iterations - 1) / 4) as u64;
+            let joins = result.convergence.iterations.div_ceil(8)
+                .min((max_iterations - 1) / 8).max(1) as u64;
             assert_eq!(io.submissions, joins);
             assert_eq!(io.hard_waits, joins);
             assert_eq!(io.readback_calls, joins);
@@ -1129,9 +1175,16 @@ mod tests {
             moved.positions[0].x += displacement;
             resident.replace_structure(moved.clone(), crate::xtb::StateReuse::Preserve).unwrap();
             let geometry_io = resident.gpu_telemetry().unwrap().delta_since(before_geometry);
-            assert_eq!(geometry_io.readback_calls, 1);
-            assert_eq!(geometry_io.readback_bytes, 2 * plane_bytes);
+            assert_eq!(geometry_io.buffer_allocations, 0);
+            assert_eq!(geometry_io.buffer_bytes, 0);
+            assert_eq!(geometry_io.staging_allocations, 0);
+            assert_eq!(geometry_io.readback_calls, 0);
+            assert_eq!(geometry_io.readback_bytes, 0);
+            let before_energy = resident.gpu_telemetry().unwrap();
             let actual = resident.energy(&changed_budget).unwrap();
+            let energy_io = resident.gpu_telemetry().unwrap().delta_since(before_energy);
+            assert_eq!(energy_io.readback_calls, 1);
+            assert!(energy_io.readback_bytes < plane_bytes);
             let mut independent = Gxtb::default().prepare(moved).unwrap();
             let expected = independent.energy(&changed_budget).unwrap();
             assert!(actual.convergence.converged && expected.convergence.converged);

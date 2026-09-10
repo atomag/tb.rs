@@ -81,11 +81,148 @@ include!(concat!(env!("OUT_DIR"), "/native_f32_shader_manifest.rs"));
 
 const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
     WgslKernelSource {
+        source_name: "spectral_terminal_ov_certificate.wgsl", canonical_source_name: "spectral_terminal_ov_certificate.wgsl",
+        entry_point: "spectral_terminal_fc_virtual_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_terminal_ov_certificate.wgsl")),
+        workgroup_size: [16,16,1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_terminal_ov_certificate.wgsl", canonical_source_name: "spectral_terminal_ov_certificate.wgsl",
+        entry_point: "spectral_terminal_ov_max_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_terminal_ov_certificate.wgsl")),
+        workgroup_size: [16,16,1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_terminal_stationarity.wgsl", canonical_source_name: "spectral_terminal_stationarity.wgsl",
+        entry_point: "spectral_terminal_stationarity_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_terminal_stationarity.wgsl")),
+        workgroup_size: [16,16,1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_terminal_secant.wgsl", canonical_source_name: "spectral_terminal_secant.wgsl",
+        entry_point: "spectral_terminal_secant_tangent_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_terminal_secant.wgsl")),
+        workgroup_size: [256,1,1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_terminal_secant.wgsl", canonical_source_name: "spectral_terminal_secant.wgsl",
+        entry_point: "spectral_terminal_secant_reduce_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_terminal_secant.wgsl")),
+        workgroup_size: [256,1,1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_terminal_secant.wgsl", canonical_source_name: "spectral_terminal_secant.wgsl",
+        entry_point: "spectral_terminal_secant_scale_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_terminal_secant.wgsl")),
+        workgroup_size: [64,1,1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_terminal_invariants.wgsl", canonical_source_name: "spectral_terminal_invariants.wgsl",
+        entry_point: "spectral_terminal_invariants_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_terminal_invariants.wgsl")),
+        workgroup_size: [16,16,1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_terminal_publish.wgsl", canonical_source_name: "spectral_terminal_publish.wgsl",
+        entry_point: "spectral_terminal_sort_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_terminal_publish.wgsl")),
+        workgroup_size: [64,1,1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_terminal_publish.wgsl", canonical_source_name: "spectral_terminal_publish.wgsl",
+        entry_point: "spectral_terminal_publish_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_terminal_publish.wgsl")),
+        workgroup_size: [64,1,1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_terminal_certificate.wgsl", canonical_source_name: "spectral_terminal_certificate.wgsl",
+        entry_point: "spectral_terminal_residual_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_terminal_certificate.wgsl")),
+        workgroup_size: [16,16,1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_terminal_control.wgsl", canonical_source_name: "spectral_terminal_control.wgsl",
+        entry_point: "spectral_terminal_start_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_terminal_control.wgsl")),
+        workgroup_size: [256,1,1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_terminal_control.wgsl", canonical_source_name: "spectral_terminal_control.wgsl",
+        entry_point: "spectral_terminal_check_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_terminal_control.wgsl")),
+        workgroup_size: [256,1,1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_terminal_control.wgsl", canonical_source_name: "spectral_terminal_control.wgsl",
+        entry_point: "spectral_terminal_accept_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_terminal_control.wgsl")),
+        workgroup_size: [1,1,1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_terminal_refine.wgsl", canonical_source_name: "spectral_terminal_refine.wgsl",
+        entry_point: "spectral_terminal_tangent_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_terminal_refine.wgsl")),
+        workgroup_size: [64,1,1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_terminal_refine.wgsl", canonical_source_name: "spectral_terminal_refine.wgsl",
+        entry_point: "spectral_terminal_diagonal_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_terminal_refine.wgsl")),
+        workgroup_size: [64,1,1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_terminal_refine.wgsl", canonical_source_name: "spectral_terminal_refine.wgsl",
+        entry_point: "spectral_terminal_begin_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_terminal_refine.wgsl")),
+        workgroup_size: [1,1,1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_terminal_refine.wgsl", canonical_source_name: "spectral_terminal_refine.wgsl",
+        entry_point: "spectral_terminal_finish_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_terminal_refine.wgsl")),
+        workgroup_size: [1,1,1],
+    },
+    WgslKernelSource {
         source_name: "density_compensated_main.wgsl",
         canonical_source_name: "density_compensated_main.wgsl",
         entry_point: "density_compensated_main",
         source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/density_compensated_main.wgsl")),
         workgroup_size: [8, 8, 1],
+    },
+    WgslKernelSource {
+        source_name: "density_compensated_rollover_main.wgsl",
+        canonical_source_name: "density_compensated_rollover_main.wgsl",
+        entry_point: "density_compensated_rollover_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/density_compensated_rollover_main.wgsl")),
+        workgroup_size: [8, 8, 1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_metric_repair.wgsl",
+        canonical_source_name: "spectral_metric_repair.wgsl",
+        entry_point: "spectral_rayleigh_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_metric_repair.wgsl")),
+        workgroup_size: [16, 16, 1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_metric_repair.wgsl",
+        canonical_source_name: "spectral_metric_repair.wgsl",
+        entry_point: "spectral_metric_product_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_metric_repair.wgsl")),
+        workgroup_size: [16, 16, 1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_metric_repair.wgsl",
+        canonical_source_name: "spectral_metric_repair.wgsl",
+        entry_point: "spectral_metric_error_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_metric_repair.wgsl")),
+        workgroup_size: [16, 16, 1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_metric_repair.wgsl",
+        canonical_source_name: "spectral_metric_repair.wgsl",
+        entry_point: "spectral_metric_correct_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/spectral_metric_repair.wgsl")),
+        workgroup_size: [16, 16, 1],
     },
     WgslKernelSource {
         source_name: "block_jacobi_init_main.wgsl",
@@ -489,6 +626,16 @@ const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
         workgroup_size: [64, 1, 1],
     },
     WgslKernelSource {
+        source_name: "gxtb_overlap_shell_pair_positions_main.wgsl",
+        canonical_source_name: "gxtb_overlap_shell_pair_positions_main.wgsl",
+        entry_point: "gxtb_overlap_shell_pair_positions_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/gxtb_overlap_shell_pair_positions_main.wgsl"
+        )),
+        workgroup_size: [64, 1, 1],
+    },
+    WgslKernelSource {
         source_name: "gxtb_qvszp_shell_prepare_main.wgsl",
         canonical_source_name: "gxtb_qvszp_shell_prepare_main.wgsl",
         entry_point: "gxtb_qvszp_shell_prepare_main",
@@ -587,6 +734,13 @@ const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
             "/shaders/native_f32/wgsl/gxtb_one_electron_sum_main.wgsl"
         )),
         workgroup_size: [64, 1, 1],
+    },
+    WgslKernelSource {
+        source_name: "gxtb_kfock_source_matmul_main.wgsl",
+        canonical_source_name: "gxtb_kfock_source_matmul_main.wgsl",
+        entry_point: "gxtb_kfock_source_matmul_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/gxtb_kfock_source_matmul_main.wgsl")),
+        workgroup_size: [8, 8, 1],
     },
     WgslKernelSource {
         source_name: "square_matmul_tiled_main.wgsl",

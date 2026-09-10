@@ -12,25 +12,25 @@ const ERF_A5: f32 = 1.061405429;
 struct H1FieldParams {
     atom_count: u32,
     term_count: u32,
+    pair_count: u32,
     reserved0: u32,
-    reserved1: u32,
     steepness: f32,
+    reserved1: f32,
     reserved2: f32,
     reserved3: f32,
-    reserved4: f32,
 };
 
-struct H1FieldTerm {
-    // displacement xyz, pair scale
-    displacement_scale: vec4<f32>,
-    // reference distance, destination sign, reserved, reserved
-    reference_sign: vec4<f32>,
+struct H1FieldPair {
+    atoms: vec2<u32>,
+    scale_reference: vec2<f32>,
 };
 
 @group(0) @binding(0) var<uniform> params: H1FieldParams;
 @group(0) @binding(1) var<storage, read> offsets: array<u32>;
-@group(0) @binding(2) var<storage, read> terms: array<H1FieldTerm>;
-@group(0) @binding(3) var<storage, read_write> field: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> term_pairs: array<u32>;
+@group(0) @binding(3) var<storage, read> pairs: array<H1FieldPair>;
+@group(0) @binding(4) var<storage, read> pair_geometry: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read_write> field: array<vec4<f32>>;
 
 fn portable_erf(value: f32) -> f32 {
     let magnitude = abs(value);
@@ -58,13 +58,14 @@ fn gxtb_h1_binary_field_main(@builtin(global_invocation_id) invocation: vec3<u32
     var term_index = offsets[atom];
     let end = offsets[atom + 1u];
     while term_index < end {
-        let term = terms[term_index];
-        let displacement = term.displacement_scale.xyz;
+        let pair_index = term_pairs[term_index];
+        let pair = pairs[pair_index];
+        let displacement = pair_geometry[pair_index].xyz;
         let distance = sqrt(dot(displacement, displacement));
-        let argument = -params.steepness * (distance - term.reference_sign.x);
+        let argument = -params.steepness * (distance - pair.scale_reference.y);
         let count = 0.5 * (1.0 + portable_erf(argument));
-        let signed_prefactor =
-            term.reference_sign.y * term.displacement_scale.w * count;
+        let sign = select(1.0, -1.0, pair.atoms.x == atom);
+        let signed_prefactor = sign * pair.scale_reference.x * count;
         value = fma(vec3<f32>(signed_prefactor), displacement, value);
         term_index += 1u;
     }

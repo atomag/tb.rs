@@ -1,8 +1,10 @@
 //! g-xTB physical model namespace.
 //!
-//! Production concepts are organized by their role in the published energy
-//! expression. Reverse-engineering contracts and replay surfaces live under
-//! the `audit` namespace and require the explicit `gxtb-audit` feature outside unit tests.
+//! Production concepts are organized by their role in the maintained current-release
+//! g-xTB energy expression. There is one active production physics contract; callers do
+//! not select paper-vs-executable variants. Paper-equation comparisons and executable
+//! replay surfaces are inactive validation evidence under `audit` and require the explicit
+//! `gxtb-audit` feature outside unit tests.
 
 mod calculation;
 pub mod charge;

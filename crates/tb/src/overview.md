@@ -44,8 +44,13 @@ assert_eq!(gradient.gradient.dim(), (2, 3));
 ```
 
 [`properties`] contains optional response requests and results. [`Context`] and
-[`TraceSink`] provide execution context and diagnostics. The `gxtb-audit` feature
-enables released-binary observations and explicit replay snapshots.
+[`TraceSink`] provide execution context and diagnostics.
+
+`Gxtb` exposes one active production physics contract: the maintained current-release
+g-xTB model with energy, potential and derivative paths kept variationally consistent.
+Paper-equation comparisons and executable-replay captures are validation evidence only;
+they are not model-selection options and never alter a production `Gxtb` calculation.
+The opt-in `gxtb-audit` feature exists solely for first-party recovery and provenance tools.
 
 ## State ownership
 

@@ -2,7 +2,8 @@ use super::{
     gxtb_acp_from_qvszp_f32, gxtb_one_electron_hamiltonian_f32,
     gxtb_qvszp_effective_charge_source_f32, gxtb_qvszp_h0_atom_pairs_f32, GxtbAcpProjectorF32,
     GxtbAcpQvszpOutputF32, GxtbAcpWeightInputF32, GxtbEhtShellF32, GxtbH1FieldInputF32,
-    GxtbH1FieldTermF32, GxtbOneElectronInputF32, GxtbQvszpAtomF32, GxtbQvszpH0AtomPairF32,
+    GxtbH1FieldPairF32, GxtbH1FieldTermF32, GxtbOneElectronInputF32, GxtbQvszpAtomF32,
+    GxtbQvszpH0AtomPairF32,
     GxtbQvszpH0AtomPairOutputF32, GxtbQvszpPrimitiveF32, GxtbQvszpShellInputF32,
 };
 use crate::basis::BasisSet;
@@ -52,6 +53,9 @@ pub(crate) struct GxtbPreparedOneElectronPlanF32 {
     pub acp_shell_ao_counts: Vec<usize>,
     pub ao_atoms: Vec<u32>,
     pub h1_field: GxtbH1FieldInputF32,
+    pub h1_field_pair_indices: Vec<u32>,
+    pub h1_field_pairs: Vec<GxtbH1FieldPairF32>,
+    pub h1_field_pair_displacements: Vec<[f32; 4]>,
     pub component_planes_available: bool,
     pub projectors: Vec<GxtbAcpProjectorF32>,
     pub acp_intcut: f32,
@@ -296,8 +300,18 @@ fn ao_atom_map(basis: &BasisSet, natoms: usize) -> Result<Vec<u32>> {
     Ok(owners)
 }
 
-fn finite_h1_field_input(structure: &Structure) -> Result<GxtbH1FieldInputF32> {
+fn finite_h1_field_input(
+    structure: &Structure,
+) -> Result<(
+    GxtbH1FieldInputF32,
+    Vec<u32>,
+    Vec<GxtbH1FieldPairF32>,
+    Vec<[f32; 4]>,
+)> {
     let mut per_atom = vec![Vec::new(); structure.natoms];
+    let mut per_atom_pair_indices = vec![Vec::new(); structure.natoms];
+    let mut pairs = Vec::new();
+    let mut pair_displacements = Vec::new();
     let cutoff2 = GXTB_H0_BINARY_ANISOTROPY_CUTOFF * GXTB_H0_BINARY_ANISOTROPY_CUTOFF;
     for iat in 0..structure.natoms {
         for jat in 0..iat {
@@ -322,38 +336,56 @@ fn finite_h1_field_input(structure: &Structure) -> Result<GxtbH1FieldInputF32> {
                 displacement[1] as f32,
                 displacement[2] as f32,
             ];
+            let pair_index = u32::try_from(pair_displacements.len()).map_err(|_| {
+                Error::InvalidInput("prepared native-f32 H1 pair count exceeds u32".to_string())
+            })?;
+            pairs.push(GxtbH1FieldPairF32 {
+                atoms: [iat as u32, jat as u32],
+                scale_reference: [pair_scale, reference_distance],
+            });
+            pair_displacements.push([displacement[0], displacement[1], displacement[2], 0.0]);
             per_atom[iat].push(GxtbH1FieldTermF32 {
                 displacement,
                 pair_scale,
                 reference_distance,
                 sign: -1.0,
             });
+            per_atom_pair_indices[iat].push(pair_index);
             per_atom[jat].push(GxtbH1FieldTermF32 {
                 displacement,
                 pair_scale,
                 reference_distance,
                 sign: 1.0,
             });
+            per_atom_pair_indices[jat].push(pair_index);
         }
     }
 
     let mut offsets = Vec::with_capacity(structure.natoms + 1);
     let mut terms = Vec::new();
+    let mut pair_indices = Vec::new();
     offsets.push(0);
-    for atom_terms in per_atom {
+    for (atom_terms, atom_pair_indices) in per_atom.into_iter().zip(per_atom_pair_indices) {
+        debug_assert_eq!(atom_terms.len(), atom_pair_indices.len());
         terms.extend(atom_terms);
+        pair_indices.extend(atom_pair_indices);
         offsets.push(u32::try_from(terms.len()).map_err(|_| {
             Error::InvalidInput("prepared native-f32 H1 field term count exceeds u32".to_string())
         })?);
     }
-    Ok(GxtbH1FieldInputF32 {
-        atom_count: u32::try_from(structure.natoms).map_err(|_| {
-            Error::InvalidInput("prepared native-f32 H1 atom count exceeds u32".to_string())
-        })?,
-        offsets,
-        terms,
-        steepness: GXTB_H0_BINARY_ANISOTROPY_STEEPNESS as f32,
-    })
+    Ok((
+        GxtbH1FieldInputF32 {
+            atom_count: u32::try_from(structure.natoms).map_err(|_| {
+                Error::InvalidInput("prepared native-f32 H1 atom count exceeds u32".to_string())
+            })?,
+            offsets,
+            terms,
+            steepness: GXTB_H0_BINARY_ANISOTROPY_STEEPNESS as f32,
+        },
+        pair_indices,
+        pairs,
+        pair_displacements,
+    ))
 }
 
 fn atom_ao_start(basis: &BasisSet, atom: usize) -> Result<usize> {
@@ -653,7 +685,8 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
         )));
     }
     let ao_atoms = ao_atom_map(acp_basis, structure.natoms)?;
-    let h1_field = finite_h1_field_input(structure)?;
+    let (h1_field, h1_field_pair_indices, h1_field_pairs, h1_field_pair_displacements) =
+        finite_h1_field_input(structure)?;
 
     Ok(GxtbPreparedOneElectronPlanF32 {
         nao,
@@ -670,6 +703,9 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
         acp_shell_ao_counts,
         ao_atoms,
         h1_field,
+        h1_field_pair_indices,
+        h1_field_pairs,
+        h1_field_pair_displacements,
         component_planes_available,
         projectors,
         acp_intcut: acp_basis.intcut as f32,

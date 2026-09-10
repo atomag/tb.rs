@@ -15,7 +15,8 @@ struct EhtShell {
 
 struct EhtPair {
     shell_indices: vec2<u32>,
-    distance_hscale: vec2<f32>,
+    block_index: u32,
+    hscale: f32,
 };
 
 struct EhtPairOutput {
@@ -27,6 +28,7 @@ struct EhtPairOutput {
 @group(0) @binding(1) var<storage, read> shells: array<EhtShell>;
 @group(0) @binding(2) var<storage, read> pairs: array<EhtPair>;
 @group(0) @binding(3) var<storage, read_write> pair_output: array<EhtPairOutput>;
+@group(0) @binding(4) var<storage, read> block_geometry: array<vec4<f32>>;
 
 fn shell_polynomial(
     shell: EhtShell,
@@ -62,8 +64,8 @@ fn gxtb_eht_shell_pair_main(@builtin(global_invocation_id) global_id: vec3<u32>)
     let pair = pairs[pair_index];
     let shell_a = shells[pair.shell_indices.x];
     let shell_b = shells[pair.shell_indices.y];
-    let distance = pair.distance_hscale.x;
-    let hscale = pair.distance_hscale.y;
+    let distance = block_geometry[pair.block_index].w;
+    let hscale = pair.hscale;
     let radius_sum = max(shell_a.level_cn.w + shell_b.level_cn.w, 1.0e-12);
     let polynomial_a = shell_polynomial(shell_a, distance, radius_sum);
     let polynomial_b = shell_polynomial(shell_b, distance, radius_sum);

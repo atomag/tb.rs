@@ -2495,7 +2495,7 @@ fn compute_xtbrestart_component_values(
         dynamic_repulsion_prescf_eeqbc: prepared_components.repulsion_energy.expect("host-prepared repulsion"),
     };
 
-    let d4_dispersion = D4Dispersion::from_released_gxtb(structure);
+    let d4_dispersion = D4Dispersion::from_inactive_released_binary_audit(structure);
     let mut d4_cache = ContainerCache::new();
     d4_dispersion.update(structure, &mut d4_cache)?;
     values.dynamic_dispersion_pair =

@@ -280,10 +280,19 @@ impl GxtbRepulsionResident {
         let params_buffer = context.create_uniform("g-xTB repulsion params", &params);
         let positions_buffer =
             context.create_storage("g-xTB repulsion positions", &packed_positions)?;
-        let pairs_buffer = context.create_storage("g-xTB repulsion pairs", pairs)?;
+        let pairs_buffer = context.create_geometry_static_storage_with(
+            "g-xTB repulsion pairs",
+            bytemuck::cast_slice(pairs),
+            pairs.len(),
+            || Ok(pairs.to_vec()),
+        )?;
         let atoms_buffer = context.create_storage("g-xTB repulsion atoms", &packed_atoms)?;
-        let pair_parameters_buffer =
-            context.create_storage("g-xTB repulsion pair parameters", &packed_pairs)?;
+        let pair_parameters_buffer = context.create_geometry_static_storage_with(
+            "g-xTB repulsion pair parameters",
+            bytemuck::cast_slice(&packed_pairs),
+            packed_pairs.len(),
+            || Ok(packed_pairs.clone()),
+        )?;
         let pair_output = context
             .create_output::<RepulsionPairOutputGpu>("g-xTB repulsion pair output", pairs.len())?;
         let atom_output =

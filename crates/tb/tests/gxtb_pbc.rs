@@ -470,6 +470,7 @@ fn o12_r0_triclinic_derivative_capsule_is_complete_and_non_vacuous() {
 }
 
 #[test]
+#[cfg(feature = "binary-audit-tests")]
 fn o12_3c_d4_atm_explicit_and_cn_writers_match_released_x86() {
     let root = fixture_root().join("nacl_triclinic_probe");
     let capsule = read_json(&root.join("derivative_capsule.json"));
@@ -519,7 +520,7 @@ fn o12_3c_d4_atm_explicit_and_cn_writers_match_released_x86() {
         "D4 post-lattice-CN sigma",
     );
 
-    let d4 = D4Dispersion::from_released_gxtb(&structure);
+    let d4 = D4Dispersion::from_inactive_released_binary_audit(&structure);
     let components = d4
         .d4srev_fixed_charge_derivative_components(&structure, &Array1::zeros(structure.natoms))
         .expect("evaluate named D4S-rev derivative owners");
@@ -2942,6 +2943,7 @@ fn o12_6d_ce2o3_heavy_open_shell_energy_force_stress_matches_release() {
 }
 
 #[test]
+#[cfg(feature = "binary-audit-tests")]
 fn o12_6d_ce2o3_d4_atm_explicit_and_cn_writers_match_released_x86() {
     let root = fixture_root().join("ce2o3_a_type");
     let capsule = read_json(&root.join("derivative_capsule.json"));
@@ -2988,7 +2990,7 @@ fn o12_6d_ce2o3_d4_atm_explicit_and_cn_writers_match_released_x86() {
         "Ce2O3 D4 post-lattice-CN sigma",
     );
 
-    let d4 = D4Dispersion::from_released_gxtb(&structure);
+    let d4 = D4Dispersion::from_inactive_released_binary_audit(&structure);
     let components = d4
         .d4srev_fixed_charge_derivative_components(&structure, &Array1::zeros(structure.natoms))
         .expect("evaluate Ce2O3 named D4S-rev derivative owners");
@@ -5106,7 +5108,7 @@ fn o12_3_nacl_cycle1_shell_tb_writers_match_released_x86() {
         .unwrap();
     let ungated_tb3 = runtime
         .third_order()
-        .energy_released_finite(&prepared.acp_basis, wfn.qsh[0].view())
+        .shell_resolved_energy(&prepared.acp_basis, wfn.qsh[0].view())
         .unwrap();
     assert!(
         ungated_tb3.abs() > 1.0e-8,

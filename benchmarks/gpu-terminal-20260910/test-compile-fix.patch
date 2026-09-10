@@ -1,0 +1,11 @@
+--- a/crates/tb/tests/gxtb_one_electron.rs
++++ b/crates/tb/tests/gxtb_one_electron.rs
+@@ -678,7 +678,7 @@
+                 expected_vsh.view_mut(),
+             )
+             .unwrap_or_else(|err| panic!("{name}: evaluate current-release TB1 owner: {err}"));
+-        let mut paper_vat = Array1::zeros(structure.natoms);
++        let mut paper_vat = Array1::<f64>::zeros(structure.natoms);
+         for iat in 0..structure.natoms {
+             let derivative = tb::xtb::gxtb::charge::gxtb_tb1_inactive_paper_discontinuity_derivative(
+                 qat[iat],

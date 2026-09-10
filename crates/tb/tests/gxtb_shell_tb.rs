@@ -13,7 +13,7 @@ use tb::xtb::gxtb::charge::{
     gxtb_atom_shell_overlap_potential_to_fock, gxtb_tb1_discontinuity_derivative,
     gxtb_tb1_discontinuity_switch, gxtb_tb1_onsite_chemical_potential,
     gxtb_tb1_reference_shell_charge, gxtb_tb2_base_shell_hardness, gxtb_tb2_shell_hardness,
-    GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb, GxtbSecondOrderShellTb, GxtbShellTbRuntime,
+    GxtbFirstOrderShellTb, GxtbFourthOrderShellTb, GxtbSecondOrderShellTb, GxtbShellTbRuntime,
     GxtbThirdOrderShellTb, GXTB_TB1_CHARGE_OFFSET, GXTB_TB1_CN_SQRT_EPS, GXTB_TB1_CN_SQRT_SHIFT,
     GXTB_TB1_DAMPING_STRENGTH, GXTB_TB1_ERF_SCALE, GXTB_TB2_AVERAGE_MODE, GXTB_TB2_CN_SQRT_EPS,
     GXTB_TB2_CN_SQRT_SHIFT, GXTB_TB2_GEXP, GXTB_TB2_SCREENING_KX, GXTB_TB3_CONSTRUCTOR_RANGE,
@@ -940,7 +940,8 @@ fn gxtb_tb3_periodic_tau_zero_image_replays_finite_and_images_add_source_terms()
 }
 
 #[test]
-fn gxtb_tb3_energy_and_potential_follow_si_eqs_129_137_138() {
+#[cfg(feature = "gxtb-audit")]
+fn gxtb_tb3_inactive_paper_equations_remain_available_for_audit() {
     let structure = hydrogen_dimer_structure(1.7);
     let basis = hydrogen_dimer_qvszp_shell_shape_basis(&structure);
     let coordination_numbers = [0.0, 0.0];
@@ -966,8 +967,8 @@ fn gxtb_tb3_energy_and_potential_follow_si_eqs_129_137_138() {
         })
         .sum::<Real>();
     let actual_energy = tb3
-        .energy_paper_si(&basis, atomic_charges.view(), shell_charges.view())
-        .expect("evaluate paper SI TB3 energy");
+        .inactive_paper_si_energy(&basis, atomic_charges.view(), shell_charges.view())
+        .expect("evaluate inactive paper SI TB3 energy");
     assert_close(
         actual_energy,
         expected_energy,
@@ -977,7 +978,7 @@ fn gxtb_tb3_energy_and_potential_follow_si_eqs_129_137_138() {
 
     let mut vat = Array1::zeros(structure.natoms);
     let mut vsh = Array1::zeros(basis.nsh);
-    tb3.accumulate_potential_paper_si_into(
+    tb3.accumulate_inactive_paper_si_potential_into(
         &basis,
         atomic_charges.view(),
         shell_charges.view(),
@@ -1031,8 +1032,8 @@ fn gxtb_tb3_energy_and_potential_follow_si_eqs_129_137_138() {
 }
 
 #[test]
-fn gxtb_tb3_released_finite_shell_only_cubic_matches_binary_primitive() {
-    // Released finite cubic (binary thirdorder_get_{energy,potential}):
+fn gxtb_tb3_current_release_shell_only_cubic_is_variational() {
+    // Current-release shell cubic:
     //   E = 1/3 Σ_ij Γ_i τ_ij q_i² q_j
     //   V_i = (2/3) q_i Γ_i Σ_j τ_ij q_j + (1/3) Σ_j τ_ji Γ_j q_j²
     //   V_A = 0
@@ -1056,18 +1057,18 @@ fn gxtb_tb3_released_finite_shell_only_cubic_matches_binary_primitive() {
         })
         .sum::<Real>();
     let actual_energy = tb3
-        .energy_released_finite(&basis, shell_charges.view())
-        .expect("evaluate released TB3 energy");
+        .shell_resolved_energy(&basis, shell_charges.view())
+        .expect("evaluate current-release TB3 energy");
     assert_close(
         actual_energy,
         expected_energy,
         1.0e-14,
-        "released TB3 shell-only energy",
+        "current-release TB3 shell-only energy",
     );
 
     let mut vsh = Array1::zeros(basis.nsh);
-    tb3.accumulate_potential_released_finite_into(&basis, shell_charges.view(), vsh.view_mut())
-        .expect("accumulate released TB3 shell potential");
+    tb3.accumulate_shell_resolved_potential_into(&basis, shell_charges.view(), vsh.view_mut())
+        .expect("accumulate current-release TB3 shell potential");
 
     for ish in 0..basis.nsh {
         let tau_q: Real = (0..basis.nsh)
@@ -1086,11 +1087,11 @@ fn gxtb_tb3_released_finite_shell_only_cubic_matches_binary_primitive() {
             vsh[ish],
             expected,
             1.0e-14,
-            "released TB3 shell potential at shell index",
+            "current-release TB3 shell potential at shell index",
         );
     }
 
-    // Default production energy selector uses released mode.
+    // Production uses the same current-release shell-cubic functional.
     let production = tb3
         .energy(&basis, array![0.17, -0.23].view(), shell_charges.view())
         .expect("production TB3 energy");
@@ -1098,22 +1099,23 @@ fn gxtb_tb3_released_finite_shell_only_cubic_matches_binary_primitive() {
         production,
         expected_energy,
         1.0e-14,
-        "default TB3 energy ownership is released shell-only",
+        "default TB3 energy ownership is current-release shell-only",
     );
 }
 
 #[test]
-fn gxtb_tb4_energy_and_atom_potential_follow_si_eqs_140_143() {
+#[cfg(feature = "gxtb-audit")]
+fn gxtb_tb4_inactive_paper_atom_form_remains_available_for_audit() {
     let structure = hydrogen_dimer_structure(1.7);
     let basis = hydrogen_dimer_qvszp_shell_shape_basis(&structure);
     let atomic_charges: Array1<Real> = array![0.17, -0.23];
-    let tb4 = GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis)
-        .expect("build g-xTB fourth-order atom TB model");
+    let tb4 = GxtbFourthOrderShellTb::from_gxtb_tables(&structure, &basis)
+        .expect("build g-xTB fourth-order shell TB model");
 
     let expected_hydrogen_parameter =
         GXTB_TB4_GLOBAL_SECOND_DERIVATIVE * gxtb_xtb_param_data::TB4_KSHELL_GLOBAL[0];
     assert_close(
-        tb4.atom_hubbard_derivatives()[0],
+        tb4.inactive_paper_atom_hubbard_derivatives()[0],
         expected_hydrogen_parameter,
         1.0e-15,
         "H TB4 atom Hubbard second derivative from binary get_hubbard_second_derivs_",
@@ -1122,11 +1124,11 @@ fn gxtb_tb4_energy_and_atom_potential_follow_si_eqs_140_143() {
     let expected_energy = atomic_charges
         .iter()
         .enumerate()
-        .map(|(iat, &charge)| charge.powi(4) * tb4.atom_hubbard_derivatives()[iat] / 24.0)
+        .map(|(iat, &charge)| charge.powi(4) * tb4.inactive_paper_atom_hubbard_derivatives()[iat] / 24.0)
         .sum::<Real>();
     let actual_energy = tb4
-        .energy(atomic_charges.view())
-        .expect("evaluate TB4 energy");
+        .inactive_paper_atom_energy(atomic_charges.view())
+        .expect("evaluate inactive paper TB4 energy");
     assert_close(
         actual_energy,
         expected_energy,
@@ -1135,12 +1137,14 @@ fn gxtb_tb4_energy_and_atom_potential_follow_si_eqs_140_143() {
     );
 
     let mut vat = Array1::zeros(structure.natoms);
-    tb4.accumulate_potential_into(atomic_charges.view(), vat.view_mut())
-        .expect("accumulate TB4 atom potential");
+    tb4.accumulate_inactive_paper_atom_potential_into(atomic_charges.view(), vat.view_mut())
+        .expect("accumulate inactive paper TB4 atom potential");
     for iat in 0..structure.natoms {
         assert_close(
             vat[iat],
-            atomic_charges[iat].powi(3) * tb4.atom_hubbard_derivatives()[iat] / 6.0,
+            atomic_charges[iat].powi(3)
+                * tb4.inactive_paper_atom_hubbard_derivatives()[iat]
+                / 6.0,
             1.0e-14,
             "TB4 atom potential from SI Eq. 143",
         );
@@ -1148,13 +1152,13 @@ fn gxtb_tb4_energy_and_atom_potential_follow_si_eqs_140_143() {
 }
 
 #[test]
-fn gxtb_tb4_binary_shell_resolved_path_uses_pg_tb4_kshell_scales() {
+fn gxtb_tb4_current_release_shell_resolved_path_uses_kshell_scales() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let shell_charges: Array1<Real> = array![0.09, 0.12, -0.11, -0.10];
     let atomic_charges = atom_charges_from_shell_charges(&basis, &shell_charges);
-    let tb4 = GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis)
-        .expect("build g-xTB fourth-order object");
+    let tb4 = GxtbFourthOrderShellTb::from_gxtb_tables(&structure, &basis)
+        .expect("build g-xTB fourth-order shell object");
 
     let expected_energy = (0..basis.nsh)
         .map(|ish| {
@@ -1166,22 +1170,22 @@ fn gxtb_tb4_binary_shell_resolved_path_uses_pg_tb4_kshell_scales() {
         })
         .sum::<Real>();
     let actual_energy = tb4
-        .binary_shell_resolved_energy(&basis, shell_charges.view())
-        .expect("evaluate binary shell-resolved TB4 energy");
+        .shell_resolved_energy(&basis, shell_charges.view())
+        .expect("evaluate current-release shell-resolved TB4 energy");
     assert_close(
         actual_energy,
         expected_energy,
         1.0e-14,
-        "binary shell-resolved TB4 energy",
+        "current-release shell-resolved TB4 energy",
     );
 
     let mut vsh = Array1::zeros(basis.nsh);
-    tb4.accumulate_binary_shell_resolved_potential_into(
+    tb4.accumulate_shell_resolved_potential_into(
         &basis,
         shell_charges.view(),
         vsh.view_mut(),
     )
-    .expect("accumulate binary shell-resolved TB4 potential");
+    .expect("accumulate current-release shell-resolved TB4 potential");
     for ish in 0..basis.nsh {
         let iat = basis.sh2at[ish];
         let local_shell = ish - basis.ish_at[iat];
@@ -1191,17 +1195,9 @@ fn gxtb_tb4_binary_shell_resolved_path_uses_pg_tb4_kshell_scales() {
             vsh[ish],
             shell_charges[ish].powi(3) * derivative / 6.0,
             1.0e-14,
-            "binary shell-resolved TB4 shell potential",
+            "current-release shell-resolved TB4 shell potential",
         );
     }
-
-    let paper_atom_energy = tb4
-        .energy(atomic_charges.view())
-        .expect("evaluate source-theory atom TB4 energy");
-    assert!(
-        (paper_atom_energy - actual_energy).abs() > 1.0e-8,
-        "binary shell-resolved TB4 must remain distinct from the paper atom-resolved fixture"
-    );
 }
 
 #[test]
@@ -1216,7 +1212,7 @@ fn gxtb_tb2_tb3_tb4_potentials_are_charge_derivatives_under_shell_to_atom_handof
     let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
         .expect("build TB3 object");
     let tb4 =
-        GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis).expect("build TB4 object");
+        GxtbFourthOrderShellTb::from_gxtb_tables(&structure, &basis).expect("build TB4 object");
 
     let shell_charges: Array1<Real> = array![0.09, 0.12, -0.11, -0.10];
     let atomic_charges = atom_charges_from_shell_charges(&basis, &shell_charges);
@@ -1238,12 +1234,12 @@ fn gxtb_tb2_tb3_tb4_potentials_are_charge_derivatives_under_shell_to_atom_handof
     .expect("accumulate TB3 atom/shell potentials");
     prepared_shell_potential += &tb3_shell;
 
-    tb4.accumulate_binary_shell_resolved_potential_into(
+    tb4.accumulate_shell_resolved_potential_into(
         &basis,
         shell_charges.view(),
         prepared_shell_potential.view_mut(),
     )
-    .expect("accumulate binary TB4 shell potential");
+    .expect("accumulate current-release TB4 shell potential");
 
     let mut energy_at = |qsh: &Array1<Real>| -> Real {
         let qat = atom_charges_from_shell_charges(&basis, qsh);
@@ -1252,8 +1248,8 @@ fn gxtb_tb2_tb3_tb4_potentials_are_charge_derivatives_under_shell_to_atom_handof
                 .energy(&basis, qat.view(), qsh.view())
                 .expect("evaluate TB3 energy")
             + tb4
-                .binary_shell_resolved_energy(&basis, qsh.view())
-                .expect("evaluate binary TB4 energy")
+                .shell_resolved_energy(&basis, qsh.view())
+                .expect("evaluate current-release TB4 energy")
     };
 
     let step = 1.0e-6;
@@ -1268,7 +1264,7 @@ fn gxtb_tb2_tb3_tb4_potentials_are_charge_derivatives_under_shell_to_atom_handof
             analytic,
             numeric,
             2.0e-8,
-            "TB2+TB3+binary-TB4 shell-to-atom handoff derivative",
+            "TB2+TB3+current-release-TB4 shell-to-atom handoff derivative",
         );
     }
 }

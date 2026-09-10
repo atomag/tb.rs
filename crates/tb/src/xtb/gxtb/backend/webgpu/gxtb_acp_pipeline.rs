@@ -101,6 +101,7 @@ pub(super) struct GxtbAcpResidentBufferF32 {
     pub(super) total_primitive_count: u32,
     pub(super) shells: wgpu::Buffer,
     pub(super) prepared_primitives: wgpu::Buffer,
+    pub(super) positions: wgpu::Buffer,
     pub(super) hamiltonian: wgpu::Buffer,
 }
 
@@ -188,42 +189,77 @@ impl WebGpuContext {
             ];
         }
 
-        let mut overlap_pairs = Vec::with_capacity(plan.overlap_pairs.len());
-        let mut pair_index = 0usize;
-        for (projector_index, projector) in projectors.iter().enumerate() {
-            let aux_offset = plan.aux_offsets[projector_index];
-            for (ao_shell_index, _) in qvszp_shells.iter().enumerate() {
-                let pair = plan.overlap_pairs[pair_index];
-                overlap_pairs.push(OverlapPairGpu {
-                    shell_indices_reserved: [pair.row_shell, pair.col_shell, 0, 0],
-                    overlap_target: [
-                        0,
-                        to_u32(plan.naux, "resident ACP overlap row stride")?,
-                        to_u32(
-                            plan.ao_offsets[ao_shell_index],
-                            "resident ACP AO shell offset",
-                        )?,
-                        to_u32(aux_offset, "resident ACP auxiliary shell offset")?,
-                    ],
-                    displacement_intcut: [
-                        pair.displacement[0],
-                        pair.displacement[1],
-                        pair.displacement[2],
-                        pair.intcut,
-                    ],
-                });
-                pair_index += 1;
-            }
-            debug_assert_eq!(
-                plan.aux_offsets[projector_index]
-                    + super::super::gxtb_spherical_count_f32(projector.angular),
-                if projector_index + 1 < projectors.len() {
-                    plan.aux_offsets[projector_index + 1]
-                } else {
-                    plan.naux
-                }
-            );
+        let pair_count = projectors
+            .len()
+            .checked_mul(qvszp_shells.len())
+            .ok_or_else(|| {
+                Error::InvalidInput("resident ACP shell-pair extent overflows usize".to_string())
+            })?;
+        let naux = to_u32(plan.naux, "resident ACP overlap row stride")?;
+        let mut pair_key = Vec::with_capacity(qvszp_shells.len() + projectors.len() + 1);
+        pair_key.push([
+            to_u32(qvszp_shells.len(), "resident ACP AO shell count")?,
+            to_u32(projectors.len(), "resident ACP projector count")?,
+            naux,
+            intcut.to_bits(),
+        ]);
+        for (shell_index, shell) in qvszp_shells.iter().enumerate() {
+            pair_key.push([
+                0,
+                shell.atom,
+                shell.angular,
+                to_u32(plan.ao_offsets[shell_index], "resident ACP AO shell offset")?,
+            ]);
         }
+        for (projector_index, projector) in projectors.iter().enumerate() {
+            pair_key.push([
+                1,
+                projector.atom,
+                projector.angular,
+                to_u32(plan.aux_offsets[projector_index], "resident ACP auxiliary shell offset")?,
+            ]);
+        }
+        let auxiliary_shell_base = qvszp_shells.len();
+        let overlap_pairs_buffer = self.create_geometry_static_storage_with(
+            "resident ACP overlap pairs",
+            bytemuck::cast_slice(&pair_key),
+            pair_count,
+            || {
+                let mut overlap_pairs = Vec::with_capacity(pair_count);
+                for (projector_index, _) in projectors.iter().enumerate() {
+                    let aux_offset = plan.aux_offsets[projector_index];
+                    for (ao_shell_index, _) in qvszp_shells.iter().enumerate() {
+                        overlap_pairs.push(OverlapPairGpu {
+                            shell_indices_reserved: [
+                                to_u32(ao_shell_index, "resident ACP AO shell index")?,
+                                to_u32(
+                                    auxiliary_shell_base + projector_index,
+                                    "resident ACP auxiliary shell index",
+                                )?,
+                                0,
+                                0,
+                            ],
+                            overlap_target: [
+                                0,
+                                naux,
+                                to_u32(
+                                    plan.ao_offsets[ao_shell_index],
+                                    "resident ACP AO shell offset",
+                                )?,
+                                to_u32(aux_offset, "resident ACP auxiliary shell offset")?,
+                            ],
+                            displacement_intcut: [0.0, 0.0, 0.0, intcut],
+                        });
+                    }
+                }
+                Ok(overlap_pairs)
+            },
+        )?;
+        let position_records = positions
+            .iter()
+            .map(|position| [position[0], position[1], position[2], 0.0])
+            .collect::<Vec<_>>();
+        let positions_buffer = self.create_storage("resident ACP positions", &position_records)?;
 
         let weight_inputs = plan
             .expanded_weight_inputs
@@ -249,7 +285,7 @@ impl WebGpuContext {
         };
         let overlap_params = OverlapParamsGpu {
             shell_count: to_u32(total_shell_count, "resident ACP total shell count")?,
-            pair_count: to_u32(plan.overlap_pairs.len(), "resident ACP overlap pair count")?,
+            pair_count: to_u32(pair_count, "resident ACP overlap pair count")?,
             primitive_count: to_u32(total_primitive_count, "resident ACP total primitive count")?,
             value_count: to_u32(plan.nao * plan.naux, "resident ACP overlap value count")?,
         };
@@ -282,8 +318,6 @@ impl WebGpuContext {
 
         let overlap_params_buffer =
             self.create_uniform("resident ACP overlap params", &overlap_params);
-        let overlap_pairs_buffer =
-            self.create_storage("resident ACP overlap pairs", &overlap_pairs)?;
         let overlap_output =
             self.create_output::<f32>("resident ACP AO-projector overlap", plan.nao * plan.naux)?;
 
@@ -312,13 +346,14 @@ impl WebGpuContext {
             [div_ceil(qvszp_params.shell_count, 64), 1, 1],
         );
         self.dispatch(
-            find_kernel("gxtb_overlap_shell_pair_main")?,
+            find_kernel("gxtb_overlap_shell_pair_positions_main")?,
             &[
                 (0, &overlap_params_buffer),
                 (1, &shells_buffer),
                 (2, &prepared_primitives_buffer),
                 (3, &overlap_pairs_buffer),
-                (4, &overlap_output),
+                (4, &positions_buffer),
+                (5, &overlap_output),
             ],
             linear_workgroups_2d(overlap_params.pair_count),
         );
@@ -354,6 +389,7 @@ impl WebGpuContext {
             total_primitive_count: overlap_params.primitive_count,
             shells: shells_buffer,
             prepared_primitives: prepared_primitives_buffer,
+            positions: positions_buffer,
             hamiltonian: hamiltonian_output,
         })
     }

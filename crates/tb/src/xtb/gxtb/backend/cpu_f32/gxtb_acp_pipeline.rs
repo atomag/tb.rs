@@ -46,7 +46,6 @@ pub(crate) struct GxtbAcpQvszpHamiltonianF32 {
 pub(crate) struct GxtbAcpQvszpPlanF32 {
     pub ao_offsets: Vec<usize>,
     pub aux_offsets: Vec<usize>,
-    pub overlap_pairs: Vec<GxtbMultipolePairF32>,
     pub expanded_weight_inputs: Vec<GxtbAcpWeightInputF32>,
     pub ao_primitive_count: usize,
     pub nao: usize,
@@ -124,43 +123,20 @@ pub(crate) fn validate_gxtb_acp_qvszp_inputs_f32(
         expanded_weight_inputs.extend(std::iter::repeat_n(projector.weight, count));
     }
 
-    let mut overlap_pairs = Vec::with_capacity(
-        projectors
-            .len()
-            .checked_mul(qvszp_shells.len())
-            .ok_or_else(|| {
-                Error::InvalidInput(
-                    "native-f32 resident ACP shell-pair extent overflows usize".to_string(),
-                )
-            })?,
-    );
-    let auxiliary_shell_base = qvszp_shells.len();
-    for (projector_index, projector) in projectors.iter().enumerate() {
-        let auxiliary_position = positions[projector.atom as usize];
-        for (ao_shell_index, ao_shell) in qvszp_shells.iter().enumerate() {
-            let ao_position = positions[ao_shell.atom as usize];
-            overlap_pairs.push(GxtbMultipolePairF32 {
-                // Swapping the maintained `[auxiliary, AO]` call gives the
-                // production `[AO, auxiliary]` orientation directly.
-                row_shell: ao_shell_index as u32,
-                col_shell: (auxiliary_shell_base + projector_index) as u32,
-                displacement: [
-                    auxiliary_position[0] - ao_position[0],
-                    auxiliary_position[1] - ao_position[1],
-                    auxiliary_position[2] - ao_position[2],
-                ],
-                intcut,
-            });
-        }
-    }
-
+    projectors
+        .len()
+        .checked_mul(qvszp_shells.len())
+        .ok_or_else(|| {
+            Error::InvalidInput(
+                "native-f32 resident ACP shell-pair extent overflows usize".to_string(),
+            )
+        })?;
     nao.checked_mul(naux).ok_or_else(|| {
         Error::InvalidInput("native-f32 resident ACP overlap extent overflows usize".to_string())
     })?;
     Ok(GxtbAcpQvszpPlanF32 {
         ao_offsets,
         aux_offsets,
-        overlap_pairs,
         expanded_weight_inputs,
         ao_primitive_count,
         nao,
@@ -198,7 +174,31 @@ pub(crate) fn gxtb_acp_from_qvszp_f32(
         });
     }
 
-    let overlap_blocks = gxtb_multipole_shell_pairs_f32(&gaussian_shells, &plan.overlap_pairs)?;
+    let pair_count = projectors
+        .len()
+        .checked_mul(qvszp_shells.len())
+        .ok_or_else(|| {
+            Error::InvalidInput("native-f32 resident ACP shell-pair extent overflows usize".to_string())
+        })?;
+    let mut overlap_pairs = Vec::with_capacity(pair_count);
+    let auxiliary_shell_base = qvszp_shells.len();
+    for (projector_index, projector) in projectors.iter().enumerate() {
+        let auxiliary_position = positions[projector.atom as usize];
+        for (ao_shell_index, ao_shell) in qvszp_shells.iter().enumerate() {
+            let ao_position = positions[ao_shell.atom as usize];
+            overlap_pairs.push(GxtbMultipolePairF32 {
+                row_shell: ao_shell_index as u32,
+                col_shell: (auxiliary_shell_base + projector_index) as u32,
+                displacement: [
+                    auxiliary_position[0] - ao_position[0],
+                    auxiliary_position[1] - ao_position[1],
+                    auxiliary_position[2] - ao_position[2],
+                ],
+                intcut,
+            });
+        }
+    }
+    let overlap_blocks = gxtb_multipole_shell_pairs_f32(&gaussian_shells, &overlap_pairs)?;
     let mut overlap = vec![0.0_f32; plan.nao * plan.naux];
     let mut pair_index = 0usize;
     for (projector_index, projector) in projectors.iter().enumerate() {

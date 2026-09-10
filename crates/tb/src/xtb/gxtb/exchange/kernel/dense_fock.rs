@@ -42,7 +42,8 @@ pub(crate) struct GxtbKfockDirectPreparedF32 {
     pub(crate) invariant_scale: Vec<f32>,
     pub(crate) cluster1_scales: Vec<[f32; 2]>,
     pub(crate) onsite_lambda: Vec<f32>,
-    pub(crate) resident_pair_static: Vec<[f32; 4]>,
+    pub(crate) resident_pair_base_sp: Vec<[f32; 2]>,
+    pub(crate) resident_pair_prefactor: Vec<f32>,
     pub(crate) resident_ao_shell: Vec<u32>,
     pub(crate) resident_ao_coefficients: Vec<[f32; 2]>,
     pub(crate) shell_owner_local: Vec<[u32; 2]>,
@@ -1139,7 +1140,8 @@ impl GxtbKfockDenseFock {
         let rotational_len = max_local.checked_mul(nsh)
             .ok_or_else(|| Error::InvalidInput("resident KFOCK rotational extent overflows usize".into()))?;
         let mut output = GxtbKfockDirectPreparedF32 {
-            resident_pair_static: vec![[0.0; 4]; shell_square],
+            resident_pair_base_sp: vec![[0.0; 2]; shell_square],
+            resident_pair_prefactor: vec![0.0; shell_square],
             resident_ao_shell: vec![0; n],
             resident_ao_coefficients: vec![[0.0; 2]; n],
             shell_owner_local: Vec::with_capacity(nsh),
@@ -1171,11 +1173,14 @@ impl GxtbKfockDenseFock {
                 let source_atom = basis.sh2at[source];
                 let local_source = source - basis.ish_at[source_atom];
                 let base = parameter_table.density[[target, source]];
-                let base_sp = base - 4.0 * scales.atom_bond_order_damping_matrix[[atom, source_atom]];
+                let base_sp =
+                    base - 4.0 * scales.atom_bond_order_damping_matrix[[atom, source_atom]];
                 let prefactor = if atom == source_atom {
                     GXTB_MFX_FOCK_EXCHANGE_FRACTION * lambda0[[local_target, local_source, atom]]
                 } else { 0.0 };
-                output.resident_pair_static[target * nsh + source] = [base as f32, base_sp as f32, prefactor as f32, 0.0];
+                output.resident_pair_base_sp[target * nsh + source] =
+                    [base as f32, base_sp as f32];
+                output.resident_pair_prefactor[target * nsh + source] = prefactor as f32;
                 if atom == source_atom {
                     // Released get_gons cache+0x218: preserve both f64 increments
                     // before narrowing the coincident target/source derivative.
@@ -1245,22 +1250,26 @@ impl GxtbKfockDenseFock {
         let shell_square = shell_count.checked_mul(shell_count).ok_or_else(|| {
             Error::InvalidInput("resident KFOCK shell-square overflows usize".into())
         })?;
-        output.resident_pair_static.resize(shell_square, [0.0; 4]);
+        output.resident_pair_base_sp.resize(shell_square, [0.0; 2]);
+        output.resident_pair_prefactor.resize(shell_square, 0.0);
         for row_shell in 0..shell_count {
             let row_atom = basis.sh2at[row_shell];
             let local_row = row_shell - basis.ish_at[row_atom];
-            let row = &mut output.resident_pair_static[row_shell * shell_count..(row_shell + 1) * shell_count];
-            for (col_shell, fixed) in row.iter_mut().enumerate() {
+            let row_start = row_shell * shell_count;
+            for col_shell in 0..shell_count {
                 let col_atom = basis.sh2at[col_shell];
                 let local_col = col_shell - basis.ish_at[col_atom];
                 let base = parameter_table.density[[row_shell, col_shell]];
-                let base_sp = base - 4.0 * cluster1_scales.atom_bond_order_damping_matrix[[row_atom, col_atom]];
+                let base_sp = base
+                    - 4.0 * cluster1_scales.atom_bond_order_damping_matrix[[row_atom, col_atom]];
                 let lambda_prefactor = if row_atom == col_atom {
                     GXTB_MFX_FOCK_EXCHANGE_FRACTION * lambda0[[local_row, local_col, row_atom]]
                 } else {
                     0.0
                 };
-                *fixed = [base as f32, base_sp as f32, lambda_prefactor as f32, 0.0];
+                let pair_index = row_start + col_shell;
+                output.resident_pair_base_sp[pair_index] = [base as f32, base_sp as f32];
+                output.resident_pair_prefactor[pair_index] = lambda_prefactor as f32;
             }
         }
         output.resident_ao_shell.resize(n, 0);
@@ -2343,7 +2352,8 @@ mod resident_metadata_tests {
             assert!(actual.invariant_scale.is_empty());
             assert!(actual.cluster1_scales.is_empty());
             assert!(actual.onsite_lambda.is_empty());
-            assert_eq!(actual.resident_pair_static.len(), basis.nsh * basis.nsh);
+            assert_eq!(actual.resident_pair_base_sp.len(), basis.nsh * basis.nsh);
+            assert_eq!(actual.resident_pair_prefactor.len(), basis.nsh * basis.nsh);
             assert!(actual.charge_derivative.iter().any(|v| v.abs() > 1.0e-6));
             assert!(actual.rotational_derivative.iter().any(|v| v.abs() > 1.0e-6));
             let mut first_lambda = Vec::new();
@@ -2352,7 +2362,8 @@ mod resident_metadata_tests {
                 owner.install_live_shell_charge_source(&structure, basis, charges.view()).unwrap();
                 let mut expected = GxtbKfockDirectPreparedF32::default();
                 owner.pack_direct_webgpu_coefficients_f32(&structure, basis, &mut expected).unwrap();
-                assert_eq!(actual.resident_pair_static, expected.resident_pair_static);
+                assert_eq!(actual.resident_pair_base_sp, expected.resident_pair_base_sp);
+                assert_eq!(actual.resident_pair_prefactor, expected.resident_pair_prefactor);
                 assert_eq!(actual.resident_ao_shell, expected.resident_ao_shell);
                 assert_eq!(actual.resident_ao_coefficients, expected.resident_ao_coefficients);
                 assert_eq!(actual.shell_owner_local, expected.shell_owner_local);

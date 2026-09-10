@@ -668,7 +668,7 @@ fn build_d4_state_fixture(
     let d4 = match request.dispersion {
         FixtureDispersion::Default => match request.method {
             FixtureMethod::Gfn2 => D4Dispersion::from_gfn2(structure),
-            FixtureMethod::Gxtb => D4Dispersion::from_released_gxtb(structure),
+            FixtureMethod::Gxtb => D4Dispersion::from_gxtb(structure),
         },
         FixtureDispersion::D4 => D4Dispersion::from_gfn2(structure),
         FixtureDispersion::D4S => D4Dispersion::smooth(

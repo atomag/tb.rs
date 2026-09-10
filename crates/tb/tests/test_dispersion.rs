@@ -6,10 +6,9 @@ use nalgebra::Point3;
 use ndarray::Array1;
 use tb::container::ContainerCache;
 use tb::disp::d4::{
-    gxtb_d4srev_runtime_terms, D4Dispersion, D4DispersionModel, D4QMod, RationalDampingParameters,
-    GXTB_BINARY_D4_A1, GXTB_BINARY_D4_A2, GXTB_BINARY_D4_ALP, GXTB_BINARY_D4_CUTOFF_CN,
-    GXTB_BINARY_D4_CUTOFF_DISP2, GXTB_BINARY_D4_CUTOFF_DISP3, GXTB_BINARY_D4_S6, GXTB_BINARY_D4_S8,
-    GXTB_BINARY_D4_S9, GXTB_PAPER_D4_ATM_SCALE, GXTB_PAPER_D4_DAMPING, GXTB_PAPER_D4_PAIR_SCALE,
+    D4Dispersion, D4DispersionModel, D4QMod, RationalDampingParameters, GXTB_D4_A1,
+    GXTB_D4_A2, GXTB_D4_ALP, GXTB_D4_CUTOFF_CN, GXTB_D4_CUTOFF_DISP2,
+    GXTB_D4_CUTOFF_DISP3, GXTB_D4_S6, GXTB_D4_S8, GXTB_D4_S9,
 };
 use tb::electronic::ElectronicState;
 
@@ -111,62 +110,28 @@ fn revised_smooth_constructor_preserves_explicit_damping_and_cutoffs() {
 }
 
 #[test]
-fn equation_level_gxtb_constructor_uses_published_damping() {
+fn current_gxtb_constructor_uses_single_release_parameter_set() {
     let mol = new_structure(&["H", "O"], &[[0.0, 0.0, 0.0], [1.8, 0.0, 0.0]]);
-    let d4srev = D4Dispersion::revised_smooth(&mol, GXTB_PAPER_D4_DAMPING);
-
-    assert_eq!(d4srev.damping(), GXTB_PAPER_D4_DAMPING);
-    assert_eq!(d4srev.cutoff().cn, 30.0);
-    assert_eq!(d4srev.cutoff().disp2, 50.0);
-    assert_eq!(d4srev.cutoff().disp3, 25.0);
-    match d4srev.model() {
-        D4DispersionModel::D4SRev(model) => {
-            assert_eq!(model.ncoup, mol.natoms);
-            assert_eq!(model.unique_vec, vec![1, 8]);
-            assert_eq!(model.ref_count, vec![2, 4]);
-        }
-        other => panic!("expected g-xTB D4S-rev model, got {other:?}"),
-    }
-}
-
-#[test]
-fn released_gxtb_constructor_uses_observed_model_and_parameters() {
-    let mol = new_structure(&["H", "O"], &[[0.0, 0.0, 0.0], [1.8, 0.0, 0.0]]);
-    let d4 = D4Dispersion::from_released_gxtb(&mol);
+    let d4 = D4Dispersion::from_gxtb(&mol);
     let damping = d4.damping();
     let cutoff = d4.cutoff();
 
-    assert_eq!(damping.s6, GXTB_BINARY_D4_S6);
-    assert_eq!(damping.s8, GXTB_BINARY_D4_S8);
-    assert_eq!(damping.s9, GXTB_BINARY_D4_S9);
-    assert_eq!(damping.a1, GXTB_BINARY_D4_A1);
-    assert_eq!(damping.a2, GXTB_BINARY_D4_A2);
-    assert_eq!(damping.alp, GXTB_BINARY_D4_ALP);
-    assert_eq!(cutoff.cn, GXTB_BINARY_D4_CUTOFF_CN);
-    assert_eq!(cutoff.disp2, GXTB_BINARY_D4_CUTOFF_DISP2);
-    assert_eq!(cutoff.disp3, GXTB_BINARY_D4_CUTOFF_DISP3);
+    assert_eq!(damping.s6, GXTB_D4_S6);
+    assert_eq!(damping.s8, GXTB_D4_S8);
+    assert_eq!(damping.s9, GXTB_D4_S9);
+    assert_eq!(damping.a1, GXTB_D4_A1);
+    assert_eq!(damping.a2, GXTB_D4_A2);
+    assert_eq!(damping.alp, GXTB_D4_ALP);
+    assert_eq!(cutoff.cn, GXTB_D4_CUTOFF_CN);
+    assert_eq!(cutoff.disp2, GXTB_D4_CUTOFF_DISP2);
+    assert_eq!(cutoff.disp3, GXTB_D4_CUTOFF_DISP3);
     match d4.model() {
         D4DispersionModel::D4SRev(model) => {
             assert_eq!(model.ref_count.len(), mol.natoms);
             assert_eq!(model.ncoup, mol.natoms);
         }
-        other => panic!("expected released g-xTB D4S-rev model, got {other:?}"),
+        other => panic!("expected current g-xTB D4S-rev model, got {other:?}"),
     }
-}
-
-#[test]
-fn equation_level_runtime_terms_are_all_active() {
-    let runtime_terms = gxtb_d4srev_runtime_terms();
-
-    assert_eq!(runtime_terms.len(), 2);
-    assert_eq!(runtime_terms[0].name, "d4srev_eq161_two_body");
-    assert_eq!(runtime_terms[0].equation, "g-xTB SI Eq. 161");
-    assert_eq!(runtime_terms[0].scale, GXTB_PAPER_D4_PAIR_SCALE);
-    assert!(runtime_terms[0].reason.contains("equation-level"));
-    assert_eq!(runtime_terms[1].name, "d4srev_eq161_atm");
-    assert_eq!(runtime_terms[1].equation, "g-xTB SI Eq. 161");
-    assert_eq!(runtime_terms[1].scale, GXTB_PAPER_D4_ATM_SCALE);
-    assert!(runtime_terms[1].reason.contains("equation-level"));
 }
 
 fn mindless01() -> Structure {

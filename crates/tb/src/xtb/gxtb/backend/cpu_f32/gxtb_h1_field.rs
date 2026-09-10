@@ -15,6 +15,14 @@ pub(crate) struct GxtbH1FieldTermF32 {
     pub sign: f32,
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "webgpu", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub(crate) struct GxtbH1FieldPairF32 {
+    pub atoms: [u32; 2],
+    pub scale_reference: [f32; 2],
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GxtbH1FieldInputF32 {
     pub atom_count: u32,

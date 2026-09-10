@@ -1,4 +1,4 @@
-use super::super::charge::{Expansion, GxtbThirdOrderGatingMode};
+use super::super::charge::Expansion;
 use super::super::exchange::{GxtbKfockDirectPreparedF32, GxtbMfxOfxDenseFock};
 use super::super::multipole::Electrostatics;
 use super::super::spin::Polarization;
@@ -83,8 +83,7 @@ pub(crate) fn ensure_potential_resident(
     input: ScfMethodInput<'_>,
 ) -> Result<bool> {
     ensure_finite_structure(input)?;
-    let third_active =
-        shell_tb.third_order().binary_gating_mode() == GxtbThirdOrderGatingMode::PaperActive;
+    let third_active = true;
     let spin_active = input.wavefunction.nspin > 1 && input.wavefunction.qsh.len() > 1;
     let nat = input.structure.natoms;
     let signature = 0_u64;
@@ -125,7 +124,7 @@ pub(crate) fn ensure_potential_resident(
     let fourth_derivative = f32_vec(
         shell_tb
             .fourth_order()
-            .binary_shell_hubbard_derivatives(input.basis)?
+            .shell_hubbard_derivatives(input.basis)?
             .iter()
             .copied(),
     );
@@ -642,7 +641,8 @@ fn prepare_generation_kfock_scratch(
             &scratch.shell_meta,
             &scratch.ao_to_shell,
             GxtbKfockResidentCoefficientInputF32 {
-                pair_static: &scratch.prepared.resident_pair_static,
+                pair_base_sp: &scratch.prepared.resident_pair_base_sp,
+                pair_prefactor: &scratch.prepared.resident_pair_prefactor,
                 ao_shell: &scratch.prepared.resident_ao_shell,
                 ao_coefficients: &scratch.prepared.resident_ao_coefficients,
                 charge_derivative: &scratch.prepared.charge_derivative,

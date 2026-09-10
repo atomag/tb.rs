@@ -17,8 +17,8 @@ use tb::multicharge::Eeqbc2025Parameters;
 use tb::scf::build_integral_bundle_for_structure;
 use tb::xtb::acp::{acp_scaled_projector_coefficient, AcpModel, AcpParameters};
 use tb::xtb::gxtb::charge::{
-    gxtb_atom_shell_overlap_potential_to_fock, GxtbFirstOrderShellTb, GxtbFourthOrderAtomTb,
-    GxtbSecondOrderShellTb, GxtbTb1DiscontinuityMode, GxtbThirdOrderShellTb,
+    gxtb_atom_shell_overlap_potential_to_fock, GxtbFirstOrderShellTb, GxtbFourthOrderShellTb,
+    GxtbSecondOrderShellTb, GxtbThirdOrderShellTb,
 };
 use tb::xtb::gxtb::environment::ChargeEquilibrationInput;
 use tb::xtb::gxtb::Model;
@@ -634,7 +634,8 @@ fn gxtb_owner_panel_h0_return_and_acp_match_binary_owners() {
 }
 
 #[test]
-fn gxtb_tb1_atom_derivative_is_exact_half_across_h_o_s_f_owner_panel() {
+#[cfg(feature = "binary-audit-tests")]
+fn gxtb_tb1_current_release_derivative_matches_capture_and_differs_from_inactive_paper_form() {
     let fixture_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb");
     let mut observed_ratios = Vec::new();
 
@@ -658,58 +659,52 @@ fn gxtb_tb1_atom_derivative_is_exact_half_across_h_o_s_f_owner_panel() {
         assert_eq!(tb1.vat_delta.len(), structure.natoms * fixture.nspin);
         assert_eq!(tb1.vsh_delta.len(), basis.nsh * fixture.nspin);
 
-        let binary_model = GxtbFirstOrderShellTb::from_gxtb_tables_with_discontinuity_mode(
+        let current_model = GxtbFirstOrderShellTb::from_gxtb_tables(
             &structure,
             &basis,
             state.coordination_numbers().internal(),
-            GxtbTb1DiscontinuityMode::BinaryHalf,
         )
-        .unwrap_or_else(|err| panic!("{name}: build TB1 owner: {err}"));
+        .unwrap_or_else(|err| panic!("{name}: build current-release TB1 owner: {err}"));
         let qat = Array1::from(cycle.qat[..structure.natoms].to_vec());
         let qsh = Array1::from(cycle.qsh[..basis.nsh].to_vec());
-        let mut binary_vat = Array1::zeros(structure.natoms);
+        let mut current_vat = Array1::zeros(structure.natoms);
         let mut expected_vsh = Array1::zeros(basis.nsh);
-        binary_model
+        current_model
             .accumulate_onsite_potential_into(
                 &basis,
                 qat.view(),
                 qsh.view(),
-                binary_vat.view_mut(),
+                current_vat.view_mut(),
                 expected_vsh.view_mut(),
             )
-            .unwrap_or_else(|err| panic!("{name}: evaluate TB1 owner: {err}"));
-        let paper_model = GxtbFirstOrderShellTb::from_gxtb_tables_with_discontinuity_mode(
-            &structure,
-            &basis,
-            state.coordination_numbers().internal(),
-            GxtbTb1DiscontinuityMode::PaperFull,
-        )
-        .unwrap_or_else(|err| panic!("{name}: build paper TB1 diagnostic: {err}"));
-        let mut paper_vat = Array1::zeros(structure.natoms);
-        let mut paper_vsh = Array1::zeros(basis.nsh);
-        paper_model
-            .accumulate_onsite_potential_into(
-                &basis,
-                qat.view(),
-                qsh.view(),
-                paper_vat.view_mut(),
-                paper_vsh.view_mut(),
-            )
-            .unwrap_or_else(|err| panic!("{name}: evaluate paper TB1 diagnostic: {err}"));
+            .unwrap_or_else(|err| panic!("{name}: evaluate current-release TB1 owner: {err}"));
+        let mut paper_vat = Array1::<f64>::zeros(structure.natoms);
+        for iat in 0..structure.natoms {
+            let derivative = tb::xtb::gxtb::charge::gxtb_tb1_inactive_paper_discontinuity_derivative(
+                qat[iat],
+            );
+            let start = basis.ish_at[iat];
+            for local_shell in 0..basis.nsh_at[iat] {
+                let ish = start + local_shell;
+                paper_vat[iat] += current_model.onsite_chemical_potential()[ish]
+                    * qsh[ish]
+                    * derivative;
+            }
+        }
 
         for ish in 0..basis.nsh {
             let error = (tb1.vsh_delta[ish] - expected_vsh[ish]).abs();
             assert!(
                 error <= 1.0e-12,
-                "{name}: TB1 shell {ish} mismatch {error:.16e}: binary={:.16e}, Rust={:.16e}",
+                "{name}: TB1 shell {ish} mismatch {error:.16e}: captured={:.16e}, current={:.16e}",
                 tb1.vsh_delta[ish],
                 expected_vsh[ish]
             );
         }
         for iat in 0..structure.natoms {
             assert!(
-                (tb1.vat_delta[iat] - binary_vat[iat]).abs() <= 1.0e-12,
-                "{name}: atom {iat} released TB1 must equal BinaryHalf exactly"
+                (tb1.vat_delta[iat] - current_vat[iat]).abs() <= 1.0e-12,
+                "{name}: atom {iat} captured TB1 must equal the current-release gate exactly"
             );
             if paper_vat[iat].abs() <= 1.0e-12 {
                 assert!(tb1.vat_delta[iat].abs() <= 1.0e-12);
@@ -740,7 +735,7 @@ fn gxtb_tb1_atom_derivative_is_exact_half_across_h_o_s_f_owner_panel() {
             &structure,
             &basis,
             integrals.overlap.view(),
-            binary_vat.view(),
+            current_vat.view(),
             expected_vsh.view(),
         )
         .unwrap_or_else(|err| panic!("{name}: lower Rust TB1 source: {err}"));
@@ -787,13 +782,12 @@ fn gxtb_finite_tb2_paper_screened_route_uniquely_matches_owner_panel() {
             .expect("released TB2 writer");
         let (structure, state, basis) = owner_panel_tb1_state_and_basis(name, 0.0);
         let qsh = Array1::from(cycle.qsh[..basis.nsh].to_vec());
-        let first_order = GxtbFirstOrderShellTb::from_gxtb_tables_with_discontinuity_mode(
+        let first_order = GxtbFirstOrderShellTb::from_gxtb_tables(
             &structure,
             &basis,
             state.coordination_numbers().internal(),
-            GxtbTb1DiscontinuityMode::BinaryHalf,
         )
-        .unwrap_or_else(|err| panic!("{name}: build released TB1 fixture: {err}"));
+        .unwrap_or_else(|err| panic!("{name}: build current-release TB1 fixture: {err}"));
         let paper_model = GxtbSecondOrderShellTb::from_gxtb_tables(
             &structure,
             &basis,
@@ -881,7 +875,7 @@ fn gxtb_finite_tb2_paper_screened_route_uniquely_matches_owner_panel() {
 }
 
 #[test]
-fn gxtb_released_finite_tb3_matches_owner_panel_source_and_ao_lowering() {
+fn gxtb_current_release_tb3_matches_owner_panel_source_and_ao_lowering() {
     let fixture_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb");
     for name in ["water", "so2", "sf6"] {
         let fixture: GxtbScalarWriterChainFixture =
@@ -905,8 +899,8 @@ fn gxtb_released_finite_tb3_matches_owner_panel_source_and_ao_lowering() {
         .unwrap_or_else(|err| panic!("{name}: build released finite TB3: {err}"));
         let mut actual_vsh = Array1::zeros(basis.nsh);
         model
-            .accumulate_potential_released_finite_into(&basis, qsh.view(), actual_vsh.view_mut())
-            .unwrap_or_else(|err| panic!("{name}: evaluate released finite TB3: {err}"));
+            .accumulate_shell_resolved_potential_into(&basis, qsh.view(), actual_vsh.view_mut())
+            .unwrap_or_else(|err| panic!("{name}: evaluate current-release TB3: {err}"));
         let expected = &tb3.vsh_delta[..basis.nsh];
         let source_error = actual_vsh
             .iter()
@@ -954,7 +948,8 @@ fn gxtb_released_finite_tb3_matches_owner_panel_source_and_ao_lowering() {
 }
 
 #[test]
-fn gxtb_tb4_binary_shell_route_uniquely_matches_owner_panel() {
+#[cfg(feature = "binary-audit-tests")]
+fn gxtb_tb4_current_release_shell_route_matches_capture_and_differs_from_inactive_paper_form() {
     let fixture_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb");
     for name in ["water", "so2", "sf6"] {
         let fixture: GxtbScalarWriterChainFixture =
@@ -971,20 +966,20 @@ fn gxtb_tb4_binary_shell_route_uniquely_matches_owner_panel() {
         let (structure, _state, basis) = owner_panel_tb1_state_and_basis(name, 0.0);
         let qat = Array1::from(cycle.qat[..structure.natoms].to_vec());
         let qsh = Array1::from(cycle.qsh[..basis.nsh].to_vec());
-        let model = GxtbFourthOrderAtomTb::from_gxtb_tables(&structure, &basis)
+        let model = GxtbFourthOrderShellTb::from_gxtb_tables(&structure, &basis)
             .unwrap_or_else(|err| panic!("{name}: build TB4 candidates: {err}"));
-        let binary_vsh = model
-            .binary_shell_resolved_potential(&basis, qsh.view())
-            .unwrap_or_else(|err| panic!("{name}: binary-shell TB4 source: {err}"));
+        let current_vsh = model
+            .shell_resolved_potential(&basis, qsh.view())
+            .unwrap_or_else(|err| panic!("{name}: current-release TB4 shell source: {err}"));
         let expected_vsh = &tb4.vsh_delta[..basis.nsh];
-        let binary_error = binary_vsh
+        let current_error = current_vsh
             .iter()
             .zip(expected_vsh)
             .map(|(actual, expected)| (actual - expected).abs())
             .fold(0.0_f64, f64::max);
         assert!(
-            binary_error <= 1.0e-12,
-            "{name}: binary-shell TB4 mismatch {binary_error:.16e}"
+            current_error <= 1.0e-12,
+            "{name}: current-release TB4 shell mismatch {current_error:.16e}"
         );
         assert!(tb4.vat_delta[..structure.natoms]
             .iter()
@@ -992,15 +987,15 @@ fn gxtb_tb4_binary_shell_route_uniquely_matches_owner_panel() {
 
         let mut paper_vat = Array1::zeros(structure.natoms);
         model
-            .accumulate_potential_into(qat.view(), paper_vat.view_mut())
-            .unwrap_or_else(|err| panic!("{name}: paper-atom TB4 source: {err}"));
+            .accumulate_inactive_paper_atom_potential_into(qat.view(), paper_vat.view_mut())
+            .unwrap_or_else(|err| panic!("{name}: inactive paper-atom TB4 source: {err}"));
         let paper_error = paper_vat
             .iter()
             .map(|value| value.abs())
             .fold(0.0_f64, f64::max);
         assert!(
             paper_error > 1.0e-8,
-            "{name}: TB4 route selection is not unique; paper atom max={paper_error:.16e}"
+            "{name}: inactive paper atom form unexpectedly vanishes; max={paper_error:.16e}"
         );
 
         let integrals = build_integral_bundle_for_structure(&basis, &structure)
@@ -1020,7 +1015,7 @@ fn gxtb_tb4_binary_shell_route_uniquely_matches_owner_panel() {
             &basis,
             integrals.overlap.view(),
             zero_atom.view(),
-            binary_vsh.view(),
+            current_vsh.view(),
         )
         .unwrap_or_else(|err| panic!("{name}: lower Rust TB4 source: {err}"));
         let ao_error = actual_fock

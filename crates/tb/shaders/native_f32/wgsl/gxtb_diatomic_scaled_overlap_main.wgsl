@@ -18,16 +18,15 @@ struct DiatomicBlock {
     offset_dimensions: vec4<u32>,
     // row shell count, column shell count, reserved, reserved
     shell_counts: vec4<u32>,
-    // displacement xyz and sigma scale
-    displacement_sigma: vec4<f32>,
-    // pi scale, delta scale, reserved, reserved
-    pi_delta: vec4<f32>,
+    // sigma, pi, delta scales, reserved
+    scales_reserved: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> params: DiatomicParams;
 @group(0) @binding(1) var<storage, read> blocks: array<DiatomicBlock>;
-@group(0) @binding(2) var<storage, read> input_values: array<f32>;
-@group(0) @binding(3) var<storage, read_write> output_values: array<f32>;
+@group(0) @binding(2) var<storage, read> block_geometry: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> input_values: array<f32>;
+@group(0) @binding(4) var<storage, read_write> output_values: array<f32>;
 
 var<workgroup> transform: array<f32, 256>;
 var<workgroup> stage0: array<f32, 256>;
@@ -222,7 +221,7 @@ fn gxtb_diatomic_scaled_overlap_main(
         build_released_gxtb_transform(
             max(block.shell_counts.x, block.shell_counts.y),
             maximum_dimension,
-            block.displacement_sigma.xyz,
+            block_geometry[block_index].xyz,
         );
     }
     workgroupBarrier();
@@ -260,11 +259,7 @@ fn gxtb_diatomic_scaled_overlap_main(
             );
             depth += 1u;
         }
-        let scales = vec3<f32>(
-            block.displacement_sigma.w,
-            block.pi_delta.x,
-            block.pi_delta.y,
-        );
+        let scales = block.scales_reserved.xyz;
         stage1[element] = sum * diatomic_element_scale(
             row,
             col,

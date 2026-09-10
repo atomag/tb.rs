@@ -20,8 +20,7 @@ struct GxtbDiatomicParamsGpu {
 struct GxtbDiatomicBlockGpu {
     offset_dimensions: [u32; 4],
     shell_counts: [u32; 4],
-    displacement_sigma: [f32; 4],
-    pi_delta: [f32; 4],
+    scales_reserved: [f32; 4],
 }
 
 impl WebGpuContext {
@@ -37,6 +36,7 @@ impl WebGpuContext {
         }
 
         let mut packed_blocks = Vec::with_capacity(blocks.len());
+        let mut packed_geometry = Vec::with_capacity(blocks.len());
         let mut packed_values = Vec::with_capacity(total_values);
         for (block_index, block) in blocks.iter().enumerate() {
             let rows = gxtb_diatomic_dimension_f32(block.row_shell_count)?;
@@ -52,14 +52,14 @@ impl WebGpuContext {
                     to_u32(maximum_dimension, "g-xTB diatomic maximum dimension")?,
                 ],
                 shell_counts: [block.row_shell_count, block.col_shell_count, 0, 0],
-                displacement_sigma: [
-                    block.displacement[0],
-                    block.displacement[1],
-                    block.displacement[2],
-                    block.scales[0],
-                ],
-                pi_delta: [block.scales[1], block.scales[2], 0.0, 0.0],
+                scales_reserved: [block.scales[0], block.scales[1], block.scales[2], 0.0],
             });
+            packed_geometry.push([
+                block.displacement[0],
+                block.displacement[1],
+                block.displacement[2],
+                0.0,
+            ]);
             packed_values.extend_from_slice(&block.overlap);
             if packed_values.len() > total_values {
                 return Err(Error::InvalidInput(format!(
@@ -76,6 +76,8 @@ impl WebGpuContext {
         };
         let params_buffer = self.create_uniform("g-xTB diatomic params", &params);
         let blocks_buffer = self.create_storage("g-xTB diatomic blocks", &packed_blocks)?;
+        let geometry_buffer =
+            self.create_storage("g-xTB diatomic geometry", &packed_geometry)?;
         let values_buffer = self.create_storage("g-xTB diatomic overlap input", &packed_values)?;
         let output_buffer =
             self.create_output::<f32>("g-xTB diatomic overlap output", total_values)?;
@@ -84,8 +86,9 @@ impl WebGpuContext {
             &[
                 (0, &params_buffer),
                 (1, &blocks_buffer),
-                (2, &values_buffer),
-                (3, &output_buffer),
+                (2, &geometry_buffer),
+                (3, &values_buffer),
+                (4, &output_buffer),
             ],
             linear_workgroups_2d(params.block_count),
         );
