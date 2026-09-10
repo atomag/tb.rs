@@ -378,10 +378,12 @@ struct PreparedGeometryBufferPool {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn geometry_reusable_label(label: &str) -> bool {
+    // Algebra graphs survive a geometry rewind. Their Jacobi metadata must
+    // remain private when a canonical subproblem is constructed afterwards;
+    // occurrence-indexed reuse would overwrite the retained solver's uniforms.
     label.starts_with("resident ")
         || label.starts_with("g-xTB ")
         || label.starts_with("Löwdin ")
-        || label.starts_with("block-Jacobi ")
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1553,10 +1555,20 @@ impl WebGpuContext {
             .prepared_geometry_buffers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if pool.pending {
+        let committed = pool.pending;
+        if committed {
             pool.active = 1 - pool.active;
             pool.pending = false;
             pool.previous_signature = None;
+        }
+        drop(pool);
+        if committed {
+            // A prepared Arc address can be recycled after the old runtime is
+            // dropped. Transactional geometry replacement is itself sufficient
+            // evidence of invalidation, independently of pointer identity.
+            *self.gxtb_geometry_signature.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            self.reset_gxtb_scf_resident();
         }
     }
 
@@ -2348,6 +2360,9 @@ mod gxtb_pair;
 mod gxtb_potential;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_prepared.rs"]
 mod gxtb_prepared;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../../xtb/gxtb/backend/webgpu/gxtb_periodic.rs"]
+mod gxtb_periodic;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 pub(crate) use gxtb_prepared::GxtbOneElectronResident;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_qvszp.rs"]

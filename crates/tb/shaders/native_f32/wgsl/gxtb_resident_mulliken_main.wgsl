@@ -70,69 +70,98 @@ fn fortran_quadrupole(q0: vec4<f32>, q1: vec2<f32>) -> array<vec4<f32>, 2> {
     );
 }
 
-@compute @workgroup_size(64, 1, 1)
-fn gxtb_resident_mulliken_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let owner = gid.x;
-    if owner < params.shell_count {
-        var population0 = vec2<f32>(0.0);
-        var population1 = vec2<f32>(0.0);
-        for (var mu = 0u; mu < params.n; mu = mu + 1u) {
-            if ao_owners[mu].x != owner { continue; }
-            for (var nu = 0u; nu < params.n; nu = nu + 1u) {
-                let overlap = integrals[nu * params.n + mu].overlap_and_pad.x;
-                population0 = add_product(population0, density0[mu * params.n + nu], overlap);
-                if params.nspin == 2u {
-                    population1 = add_product(population1, density1[mu * params.n + nu], overlap);
-                }
-            }
-        }
-        let charge = add_ds(vec2<f32>(reference_shell[owner], 0.0), -add_ds(population0, population1));
-        let magnet = add_ds(-population0, population1);
-        shell_state[owner] = vec4<f32>(charge.x + charge.y,
-            select(0.0, magnet.x + magnet.y, params.nspin == 2u), 0.0, 0.0);
-    }
+// One workgroup owns each shell/atom. Ten charge/multipole channels and
+// two logical-spin twofold accumulators fit in 10 KiB of shared storage.
+var<workgroup> work: array<vec4<f32>, 640>;
+fn merge_spin(a:vec4<f32>, b:vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(add_ds(a.xy,b.xy),add_ds(a.zw,b.zw));
+}
+fn spin_product(sum:vec4<f32>, p0:f32, p1:f32, value:f32) -> vec4<f32> {
+    var second=sum.zw;
+    if params.nspin==2u { second=add_product(second,p1,value); }
+    return vec4<f32>(add_product(sum.xy,p0,value),second);
+}
+fn moment(channel:u32) -> vec2<f32> {
+    let value=work[channel*64u];
+    let total=add_ds(value.xy,value.zw);
+    let difference=add_ds(-value.xy,value.zw);
+    return vec2<f32>(-(total.x+total.y),select(0.0,difference.x+difference.y,params.nspin==2u));
+}
 
-    if owner < params.atom_count {
-        var population0 = vec2<f32>(0.0);
-        var population1 = vec2<f32>(0.0);
-        var dipole0 = vec3<f32>(0.0);
-        var dipole1 = vec3<f32>(0.0);
-        var quadrupole00 = vec4<f32>(0.0);
-        var quadrupole01 = vec2<f32>(0.0);
-        var quadrupole10 = vec4<f32>(0.0);
-        var quadrupole11 = vec2<f32>(0.0);
-        for (var mu = 0u; mu < params.n; mu = mu + 1u) {
-            if ao_owners[mu].y != owner { continue; }
-            for (var nu = 0u; nu < params.n; nu = nu + 1u) {
-                let integral = integrals[nu * params.n + mu];
-                let p0 = density0[mu * params.n + nu];
-                population0 = add_product(population0, p0, integral.overlap_and_pad.x);
-                dipole0 = dipole0 - p0 * integral.dipole.xyz;
-                quadrupole00 = quadrupole00 - p0 * integral.quadrupole0;
-                quadrupole01 = quadrupole01 - p0 * integral.quadrupole1.xy;
-                if params.nspin == 2u {
-                    let p1 = density1[mu * params.n + nu];
-                    population1 = add_product(population1, p1, integral.overlap_and_pad.x);
-                    dipole1 = dipole1 - p1 * integral.dipole.xyz;
-                    quadrupole10 = quadrupole10 - p1 * integral.quadrupole0;
-                    quadrupole11 = quadrupole11 - p1 * integral.quadrupole1.xy;
-                }
+@compute @workgroup_size(64, 1, 1)
+fn gxtb_resident_mulliken_main(@builtin(workgroup_id) group:vec3<u32>,
+    @builtin(local_invocation_index) lane:u32) {
+    let owner=group.x;
+    if owner<params.shell_count {
+        var population=vec4<f32>(0.0);
+        for (var mu=0u;mu<params.n;mu+=1u) {
+            if ao_owners[mu].x!=owner {continue;}
+            for (var nu=lane;nu<params.n;nu+=64u) {
+                let index=mu*params.n+nu;
+                let value=integrals[nu*params.n+mu].overlap_and_pad.x;
+                population=spin_product(population,density0[index],density1[index],value);
             }
         }
-        let theta0 = fortran_quadrupole(quadrupole00, quadrupole01);
-        let theta1 = fortran_quadrupole(quadrupole10, quadrupole11);
-        let charge = add_ds(vec2<f32>(reference_atom[owner], 0.0), -add_ds(population0, population1));
-        let magnet = add_ds(-population0, population1);
-        atom_state[owner].charge_magnet = vec4<f32>(charge.x + charge.y,
-            select(0.0, magnet.x + magnet.y, params.nspin == 2u), 0.0, 0.0);
-        atom_state[owner].dipole_charge = vec4<f32>(dipole0 + dipole1, 0.0);
-        atom_state[owner].dipole_magnet = vec4<f32>(
-            select(vec3<f32>(0.0), dipole0 - dipole1, params.nspin == 2u), 0.0);
-        atom_state[owner].quadrupole_charge0 = theta0[0] + theta1[0];
-        atom_state[owner].quadrupole_charge1 = theta0[1] + theta1[1];
-        atom_state[owner].quadrupole_magnet0 = select(
-            vec4<f32>(0.0), theta0[0] - theta1[0], params.nspin == 2u);
-        atom_state[owner].quadrupole_magnet1 = select(
-            vec4<f32>(0.0), theta0[1] - theta1[1], params.nspin == 2u);
+        work[lane]=population;
+        workgroupBarrier();
+        for (var stride=32u;stride>0u;stride/=2u) {
+            if lane<stride {work[lane]=merge_spin(work[lane],work[lane+stride]);}
+            workgroupBarrier();
+        }
+        if lane==0u {
+            let value=work[0];
+            let charge=add_ds(vec2<f32>(reference_shell[owner],0.0),-add_ds(value.xy,value.zw));
+            let magnet=add_ds(-value.xy,value.zw);
+            shell_state[owner]=vec4<f32>(charge.x+charge.y,
+                select(0.0,magnet.x+magnet.y,params.nspin==2u),0.0,0.0);
+        }
+    }
+    workgroupBarrier();
+    if owner>=params.atom_count {return;}
+    var sums:array<vec4<f32>,10>;
+    for (var mu=0u;mu<params.n;mu+=1u) {
+        if ao_owners[mu].y!=owner {continue;}
+        for (var nu=lane;nu<params.n;nu+=64u) {
+            let integral=integrals[nu*params.n+mu];
+            let p0=density0[mu*params.n+nu];
+            let p1=density1[mu*params.n+nu];
+            let values=array<f32,10>(integral.overlap_and_pad.x,
+                integral.dipole.x,integral.dipole.y,integral.dipole.z,
+                integral.quadrupole0.x,integral.quadrupole0.y,integral.quadrupole0.z,integral.quadrupole0.w,
+                integral.quadrupole1.x,integral.quadrupole1.y);
+            for (var c=0u;c<10u;c+=1u) {sums[c]=spin_product(sums[c],p0,p1,values[c]);}
+        }
+    }
+    for (var c=0u;c<10u;c+=1u) {work[c*64u+lane]=sums[c];}
+    workgroupBarrier();
+    for (var stride=32u;stride>0u;stride/=2u) {
+        if lane<stride {
+            for (var c=0u;c<10u;c+=1u) {
+                let index=c*64u+lane;
+                work[index]=merge_spin(work[index],work[index+stride]);
+            }
+        }
+        workgroupBarrier();
+    }
+    if lane==0u {
+        let value=work[0];
+        let charge=add_ds(vec2<f32>(reference_atom[owner],0.0),-add_ds(value.xy,value.zw));
+        let magnet=add_ds(-value.xy,value.zw);
+        var out:AtomMullikenState;
+        out.charge_magnet=vec4<f32>(charge.x+charge.y,
+            select(0.0,magnet.x+magnet.y,params.nspin==2u),0.0,0.0);
+        var qc0=vec4<f32>(0.0);var qc1=vec2<f32>(0.0);
+        var qm0=vec4<f32>(0.0);var qm1=vec2<f32>(0.0);
+        for (var c=1u;c<10u;c+=1u) {
+            let m=moment(c);
+            if c<4u {out.dipole_charge[c-1u]=m.x;out.dipole_magnet[c-1u]=m.y;}
+            else if c<8u {qc0[c-4u]=m.x;qm0[c-4u]=m.y;}
+            else {qc1[c-8u]=m.x;qm1[c-8u]=m.y;}
+        }
+        let theta=fortran_quadrupole(qc0,qc1);
+        let spin_theta=fortran_quadrupole(qm0,qm1);
+        out.quadrupole_charge0=theta[0];out.quadrupole_charge1=theta[1];
+        out.quadrupole_magnet0=spin_theta[0];out.quadrupole_magnet1=spin_theta[1];
+        atom_state[owner]=out;
     }
 }

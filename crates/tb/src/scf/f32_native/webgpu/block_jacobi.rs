@@ -1,7 +1,8 @@
 use super::*;
 use bytemuck::{Pod, Zeroable};
 
-pub(super) const MAX_BLOCK_JACOBI_N: usize = 1024;
+// Global extent; local rotation tiles remain 32x32 (1024 scalars).
+pub(super) const MAX_BLOCK_JACOBI_N: usize = 1088;
 
 /// Decomposition budget; the device residual test determines the actual count.
 /// Repeated-fragment and displaced-geometry spectra need headroom beyond isolated gates.
@@ -125,7 +126,8 @@ impl BlockJacobiGraph {
             ring[1..].rotate_right(1);
         }
         let pairs = context.create_storage("block-Jacobi pivot schedule", &pairs)?;
-        let rotations = context.create_output::<f32>("block-Jacobi local rotations", pairs_per_round * 1024)?;
+        // Append one device activity flag per pivot; zero denotes exact identity.
+        let rotations = context.create_output::<f32>("block-Jacobi local rotations", pairs_per_round * 1025)?;
         let state = context.create_output::<BlockJacobiState>("block-Jacobi status", 1)?;
         let partials = context.create_output::<[f32; 4]>("block-Jacobi norm partials", (n * n).div_ceil(128))?;
         let params = BlockJacobiParams {
@@ -236,6 +238,64 @@ mod tests {
     use ndarray::{s, ArrayView2};
 
     #[test]
+    fn block_jacobi_identity_sides_match_independent_matrix_products() {
+        let context = WebGpuContext::request_blocking().expect("native GPU required");
+        for (n, tolerance) in [(63_usize, 1e-6_f32), (64, 1e-6), (63, 1e-7), (64, 1e-7)] {
+            for active in [[false, false], [true, false], [false, true], [true, true]] {
+                let a = ndarray::Array2::from_shape_fn((n,n), |(i,j)| {
+                    0.0125_f32 * ((i+j)%17) as f32 + if i==j {1.0} else {0.0}
+                });
+                let v = ndarray::Array2::from_shape_fn((n,n), |(i,j)| {
+                    0.02_f32 * ((i*7+j*11)%19) as f32
+                });
+                let mut rotations = vec![0.0_f32; 2*1024+2];
+                let mut q = ndarray::Array2::<f64>::eye(n);
+                for pair in 0..2 {
+                    for i in 0..32 { rotations[pair*1024+i*32+i]=1.0; }
+                    if active[pair] {
+                        let (s,c) = (0.23_f32+0.14*pair as f32).sin_cos();
+                        let (i,j) = (2_usize,19_usize);
+                        for (r,k,x) in [(i,i,c),(i,j,-s),(j,i,s),(j,j,c)] {
+                            rotations[pair*1024+r*32+k]=x;
+                            q[[pair*32+r,pair*32+k]]=f64::from(x);
+                        }
+                        rotations[2048+pair]=1.0;
+                    }
+                }
+                let expected = q.t().dot(&a.mapv(f64::from).dot(&q));
+                let expected_v = v.mapv(f64::from).dot(&q);
+                let params = context.create_uniform("identity-side test params", &BlockJacobiParams {
+                    n:n as u32,blocks:4,pairs:2,round:0,tolerance,
+                    local_sweeps:1,max_sweeps:1,reserved:0,
+                });
+                let matrix = context.create_mutable_readback_storage("identity-side test matrix",a.as_slice().unwrap()).unwrap();
+                let vectors = context.create_mutable_readback_storage("identity-side test vectors",v.as_slice().unwrap()).unwrap();
+                let schedule = context.create_storage("identity-side test pairs",&[[0_u32,1],[2,3]]).unwrap();
+                let rotations = context.create_storage("identity-side test rotations",&rotations).unwrap();
+                let state = context.create_storage("identity-side test state",&[BlockJacobiState {
+                    flags:[0,1,0,0],norms:[0.0;4],
+                }]).unwrap();
+                context.dispatch(find_kernel("block_jacobi_right_main").unwrap(),
+                    &[(0,&params),(1,&matrix),(2,&vectors),(3,&schedule),(4,&rotations),(5,&state)], [2,2,1]);
+                let actual: Vec<f32> = context.readback(&matrix,n*n,"identity-side A").unwrap();
+                let actual_v: Vec<f32> = context.readback(&vectors,n*n,"identity-side V").unwrap();
+                for (actual,expected) in [(&actual,&expected),(&actual_v,&expected_v)] {
+                    for (a,b) in actual.iter().zip(expected.iter()) {
+                        assert!(a.is_finite() && (f64::from(*a)-*b).abs()<2e-6,
+                            "n={n} active={active:?} GPU={a:e} independent={b:e}");
+                    }
+                }
+                if active.iter().any(|x| *x) {
+                    assert!(expected.iter().zip(a.iter()).any(|(x,y)| (x-f64::from(*y)).abs()>1e-3));
+                } else {
+                    assert_eq!(actual,a.as_slice().unwrap());
+                    assert_eq!(actual_v,v.as_slice().unwrap());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn block_jacobi_device_gate_resets_errors_and_obeys_parent_stop() {
         let context=WebGpuContext::request_blocking().expect("native WebGPU required");
         let n=33;
@@ -278,6 +338,72 @@ mod tests {
     }
 
     #[test]
+    fn retained_jacobi_survives_geometry_rewind_and_canonical_workspace() {
+        let context = WebGpuContext::request_blocking().expect("native GPU required");
+        let n = 34;
+        let mut source = vec![0.0_f32; n*n];
+        for i in 0..n { source[i*n+i] = -2.0 + 0.125*i as f32; }
+        let matrix = context.create_mutable_readback_storage("retained test matrix", &source).unwrap();
+        let vectors = context.create_output::<f32>("retained test vectors", n*n).unwrap();
+        let sorted = context.create_output::<f32>("retained test sorted", n*n).unwrap();
+        let levels = context.create_output::<f32>("retained test levels", n).unwrap();
+        let graph = BlockJacobiGraph::new(&context, &matrix, &vectors, &sorted, &levels,
+            n, 6, 1.0e-6).unwrap();
+        // The spectral graph is retained across geometry replacement. A later
+        // canonical subproblem must own its metadata independently of this graph.
+        context.begin_gxtb_geometry_update();
+        let child = BlockJacobiGraph::new(&context, &matrix, &vectors, &sorted, &levels,
+            14, 16, 1.0e-7).unwrap();
+        assert_ne!(graph.state, child.state, "retained full solver shares canonical status");
+        assert_ne!(graph.work, child.work, "retained full solver shares canonical indirect arguments");
+        context.commit_gxtb_geometry_update();
+        let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        graph.encode_with_cursor(&context, &mut encoder, &mut ResidentDispatchCursor::direct());
+        let (actual, c) = context.begin_readback_many(encoder,
+            &[(&levels,n*4),(&sorted,n*n*4)], "retained solver lifetime").unwrap()
+            .wait_decode(|s| Ok((pod_vec_from_bytes::<f32>(s[0],n,"levels")?,
+                pod_vec_from_bytes::<f32>(s[1],n*n,"vectors")?))).unwrap();
+        for i in 0..n {
+            assert_eq!(actual[i], source[i*n+i], "unmodified full solver dimension");
+            for j in 0..n { assert_eq!(c[i*n+j], if i==j {1.0} else {0.0}); }
+        }
+    }
+
+    #[test]
+    fn diagonal_pivots_are_identity_and_active_tiles_remain_orthogonal() {
+        let context = WebGpuContext::request_blocking().expect("native GPU required");
+        let n = 64;
+        let mut source = vec![0.0_f32; n*n];
+        for i in 0..n { source[i*n+i] = 0.1*i as f32; }
+        source[32*n+33] = 0.125; source[33*n+32] = 0.125;
+        let matrix = context.create_storage("pivot activity matrix", &source).unwrap();
+        let params = context.create_uniform("pivot activity parameters", &BlockJacobiParams {
+            n: n as u32, blocks: 4, pairs: 2, round: 0, tolerance: 1e-6,
+            local_sweeps: 8, max_sweeps: 1, reserved: 0,
+        });
+        let pairs = context.create_storage("pivot activity pairs", &[[0_u32,1],[2,3]]).unwrap();
+        let rotations = context.create_mutable_readback_storage("poisoned pivot rotations", &vec![f32::NAN;2*1025]).unwrap();
+        let state = context.create_storage("active pivot state", &[BlockJacobiState {
+            flags:[0,1,0,0], norms:[0.0;4],
+        }]).unwrap();
+        context.dispatch(find_kernel("block_jacobi_rotation_main").unwrap(),
+            &[(0,&params),(1,&matrix),(2,&pairs),(3,&rotations),(4,&state)],[2,1,1]);
+        let values: Vec<f32> = context.readback(&rotations, 2050, "pivot activity").unwrap();
+        assert_eq!(&values[2048..], &[0.0,1.0]);
+        for i in 0..32 { for j in 0..32 {
+            assert_eq!(values[i*32+j], if i==j {1.0} else {0.0});
+        }}
+        let u = ArrayView2::from_shape((32,32), &values[1024..2048]).unwrap().mapv(f64::from);
+        let a = ndarray::Array2::from_shape_fn((32,32), |(i,j)| f64::from(source[(i+32)*n+j+32]));
+        let h = u.t().dot(&a.dot(&u));
+        let metric = u.t().dot(&u)-ndarray::Array2::<f64>::eye(32);
+        assert!(metric.iter().all(|x|x.is_finite() && x.abs()<2e-6));
+        for i in 0..32 { for j in 0..32 {
+            if i!=j { assert!(h[[i,j]].abs()<2e-6, "active pivot residual"); }
+        }}
+    }
+
+    #[test]
     fn production_sweep_budget_covers_repeated_fragment_spectra() {
         assert_eq!(resident_block_jacobi_sweep_budget(1), 2);
         assert_eq!(resident_block_jacobi_sweep_budget(32), 2);
@@ -287,6 +413,7 @@ mod tests {
         assert_eq!(resident_block_jacobi_sweep_budget(528), 16);
         assert_eq!(resident_block_jacobi_sweep_budget(529), 12);
         assert_eq!(resident_block_jacobi_sweep_budget(1024), 12);
+        assert_eq!(resident_block_jacobi_sweep_budget(1088), 12);
     }
 
     #[test]

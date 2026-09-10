@@ -1,0 +1,19 @@
+{
+  "passed": true,
+  "maintained_passed": 1288,
+  "maintained_ignored": 7,
+  "maintained_failed": 0,
+  "listed_tests": 1295,
+  "build_s": 0.19017804192844778,
+  "serial_s": 48.18811316706706,
+  "slowest_s": 6.942601958,
+  "cpu_s": 7.518110292032361,
+  "periodic_release_passed": 3,
+  "doctests_passed": 5,
+  "production_warning_counts": {
+    "production": 0,
+    "audit-production": 0
+  },
+  "evidence_file": "benchmarks/gpu-pbc-20260911/verification.json.gz",
+  "evidence_sha256": "afb2b4f473eb287e7f09b145c095766121f9d21d9520b99b3b13eb53a4306907"
+}

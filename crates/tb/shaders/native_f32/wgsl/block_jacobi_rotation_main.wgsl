@@ -40,7 +40,32 @@ fn block_jacobi_rotation_main(@builtin(workgroup_id) group: vec3<u32>, @builtin(
         a[index] = value;
         u[index] = select(0.0, 1.0, row == col);
     }
+    // Reuse the existing local residual tolerance before entering the costly
+    // rotation rounds. Warm SCF frames contain many already-diagonal pivots.
+    var initial_off = 0.0;
+    var initial_diagonal = 0.0;
     workgroupBarrier();
+    for (var index = lane; index < 1024u; index += 128u) {
+        if index / 32u == index % 32u { initial_diagonal = max(initial_diagonal, abs(a[index])); }
+        else { initial_off = max(initial_off, abs(a[index])); }
+    }
+    norms[lane] = vec2<f32>(initial_off, initial_diagonal);
+    workgroupBarrier();
+    for (var stride = 64u; stride > 0u; stride /= 2u) {
+        if lane < stride { norms[lane] = max(norms[lane], norms[lane + stride]); }
+        workgroupBarrier();
+    }
+    if lane == 0u {
+        done = select(0u, 1u, norms[0].x <= 0.125 * params.tolerance * (1.0 + norms[0].y));
+        rotations[params.pairs * 1024u + group.x] = select(1.0, 0.0, done != 0u);
+    }
+    workgroupBarrier();
+    if done != 0u {
+        for (var index = lane; index < 1024u; index += 128u) {
+            rotations[group.x * 1024u + index] = u[index];
+        }
+        return;
+    }
     for (var sweep = 0u; sweep < params.local_sweeps; sweep += 1u) {
         for (var round = 0u; round < 31u; round += 1u) {
             if lane < 16u {

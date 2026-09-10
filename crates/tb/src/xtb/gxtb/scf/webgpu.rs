@@ -82,7 +82,8 @@ pub(crate) fn ensure_potential_resident(
     spin: &Polarization,
     input: ScfMethodInput<'_>,
 ) -> Result<bool> {
-    ensure_finite_structure(input)?;
+    let periodic = input.structure.periodic == mctc::io::PeriodicBoundary::Bulk;
+    if !periodic { ensure_finite_structure(input)?; }
     let third_active = true;
     let spin_active = input.wavefunction.nspin > 1 && input.wavefunction.qsh.len() > 1;
     let nat = input.structure.natoms;
@@ -182,6 +183,10 @@ pub(crate) fn ensure_potential_resident(
             quadrupole_quadrupole: w.quadrupole_quadrupole as f32,
         },
     )?;
+    if periodic {
+        let kernel = aes.resident_periodic_kernel_f32(input.structure)?;
+        context.install_gxtb_periodic_aes(&kernel, nat)?;
+    }
     Ok(spin_active)
 }
 
@@ -194,6 +199,9 @@ pub(crate) fn prepare_fused_dynamic_inputs_into(
     multipole_input: &mut MultipoleInputScratch,
     output: &mut GxtbFusedDynamicInputs,
 ) -> Result<()> {
+    // Only the resident recurrence consumes the periodic Ewald dispatch.
+    // Legacy/fused pipelines retain their explicit finite-only boundary.
+    ensure_finite_structure(input)?;
     let spin_active = ensure_potential_resident(context, aes, shell_tb, spin, input)?;
     let qsh = input
         .wavefunction

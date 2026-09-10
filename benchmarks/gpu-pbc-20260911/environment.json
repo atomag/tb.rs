@@ -1,0 +1,18 @@
+{
+  "captured_utc": "2026-09-10T18:38:24.881314+00:00",
+  "hardware": {
+    "machine_name": "Mac Studio",
+    "chip_type": "Apple M4 Max",
+    "number_processors": "proc 16:0:12:4",
+    "physical_memory": "128 GB"
+  },
+  "gpus": [
+    {
+      "sppci_model": "Apple M4 Max",
+      "sppci_cores": "40"
+    }
+  ],
+  "platform": "macOS-27.0-arm64-arm-64bit-Mach-O",
+  "rustc": "rustc 1.100.0-nightly (908501772 2026-08-30)",
+  "cargo": "cargo 1.100.0-nightly (e8cb624d5 2026-08-22)"
+}

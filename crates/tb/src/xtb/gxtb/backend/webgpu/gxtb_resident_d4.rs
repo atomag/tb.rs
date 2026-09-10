@@ -46,16 +46,23 @@ impl GxtbResidentClassicalGraph {
             || d4.atm_atoms.iter().any(|atom| atom[3] <= 0.0)
             || d4.atm_damping[0] <= 0.0
             || increments.iter().any(|x| !x.is_finite() || !(*x as f32).is_finite())
+            || d4.periodic_atm.as_ref().is_some_and(|values| values.len() != n
+                || values.iter().any(|x| !x.is_finite() || !(*x as f32).is_finite()))
         {
             return Err(Error::InvalidInput("resident classical inputs are inconsistent or non-finite".into()));
         }
-        let increments: Vec<[f32; 2]> = increments.iter().map(|&value| {
+        // The periodic ATM image sum is geometry-only. Combine it with the
+        // static energy plane before narrowing; dynamic D4 remains device-owned.
+        let increments: Vec<[f32; 2]> = increments.iter().enumerate().map(|(atom, &value)| {
+            let value = value + d4.periodic_atm.as_ref().map_or(0.0, |values| values[atom]);
             let hi = value as f32;
             [hi, (value - f64::from(hi)) as f32]
         }).collect();
+        let mut damping = d4.atm_damping;
+        if d4.periodic_atm.is_some() { damping[1] = 0.0; }
         let params = context.create_uniform("resident classical params", &GxtbResidentClassicalParamsGpu {
             counts: [n as u32, 0, 0, 0],
-            damping: d4.atm_damping,
+            damping,
             screening: d4.atm_screening,
         });
         let atoms = context.create_storage("resident ATM atoms", &d4.atm_atoms)?;
@@ -388,6 +395,7 @@ mod tests {
             let triangle = n == 257;
             let input = GxtbD4SRevResidentF32 {
                 kernel_matrix: Vec::new(), charge_parameters: Vec::new(),
+                periodic_atm: None,
                 atm_c6: vec![8.0; n * n], atm_atoms: atoms,
                 atm_damping: [100.0, if triangle { 2.0 } else { 0.0 }, 0.0, 2.0],
                 atm_screening: [0.0, 0.0, 16.0 / 3.0, 0.0],
@@ -473,6 +481,7 @@ mod tests {
                 [1.0, 3.0_f32.sqrt(), 0.0, 1.0]];
             let input = GxtbD4SRevResidentF32 {
                 kernel_matrix: Vec::new(), charge_parameters: Vec::new(),
+                periodic_atm: None,
                 atm_c6: vec![8.0; n * n], atm_atoms: atoms[..n].to_vec(),
                 atm_damping: [100.0, 2.0, 0.0, 2.0],
                 atm_screening: [0.0, 0.0, 16.0 / 3.0, 0.0],

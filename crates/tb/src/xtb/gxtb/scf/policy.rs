@@ -19,7 +19,11 @@ pub enum ScfGxtbOneElectronPolicy {
     /// Retain the maintained double-precision CPU reference preparation.
     #[default]
     CpuF64,
-    /// Require the finite native-f32 WebGPU route and fail on unsupported use.
+    /// Require the finite native-f32 WebGPU one-electron route.
+    /// When paired with [`ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired`],
+    /// bulk Gamma-point geometry uses the resident policy's explicit f64
+    /// image-complete bootstrap followed by a single upload. It performs
+    /// no CPU SCF fallback. Other unsupported uses remain errors.
     WebGpuF32Required,
     /// Prefer finite native-f32 WebGPU and explicitly permit CPU f64 fallback.
     WebGpuF32WithCpuFallback,
@@ -29,6 +33,14 @@ pub enum ScfGxtbOneElectronPolicy {
 }
 
 impl ScfGxtbOneElectronPolicy {
+    /// Resolve capability before size. The measured finite generation pipeline
+    /// has no periodic bootstrap; explicit resident PBC is selected separately.
+    pub const fn resolve_for_geometry(self, nao: usize, periodic: mctc::io::PeriodicBoundary) -> Self {
+        if matches!(self, Self::MeasuredCrossover) && !matches!(periodic, mctc::io::PeriodicBoundary::None) {
+            Self::CpuF64
+        } else { self.resolve_for_nao(nao) }
+    }
+
     /// Resolve a dimension-dependent policy before any backend resource is acquired.
     pub const fn resolve_for_nao(self, nao: usize) -> Self {
         match self {
@@ -59,7 +71,9 @@ pub enum ScfGxtbScfPolicy {
     WebGpuF32FusedHybridOverlapRequired,
     /// Prefetch the next generation's fused base Fock while constructing the matching CPU KFOCK cache.
     WebGpuF32GenerationPipelineRequired,
-    /// Require the finite, restricted, calculation-resident WebGPU SCF executor.
+    /// Require the restricted, calculation-resident WebGPU SCF executor.
+    /// Bulk PBC uses an explicit f64 image/Ewald geometry bootstrap and keeps
+    /// all density-dependent Gamma-point SCF operations resident on the GPU.
     ///
     /// The calculation owns a persistent resident session whose geometry-static
     /// Fock state and shared device buffers are prepared once and reused across
@@ -71,6 +85,15 @@ pub enum ScfGxtbScfPolicy {
 }
 
 impl ScfGxtbScfPolicy {
+    /// The historical size threshold describes the finite generation pipeline.
+    /// Periodic calculations require explicit resident selection until measured
+    /// periodic crossover data are adopted as a separate policy.
+    pub const fn resolve_for_geometry(self, nao: usize, periodic: mctc::io::PeriodicBoundary) -> Self {
+        if matches!(self, Self::MeasuredCrossover) && !matches!(periodic, mctc::io::PeriodicBoundary::None) {
+            Self::CpuF64
+        } else { self.resolve_for_nao(nao) }
+    }
+
     /// Resolve a dimension-dependent policy before any backend resource is acquired.
     pub const fn resolve_for_nao(self, nao: usize) -> Self {
         match self {

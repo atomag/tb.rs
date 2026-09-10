@@ -304,7 +304,7 @@ impl WebGpuContext {
             shell_count: input.reference_shell.len(),
             atom_count: input.reference_atom.len(),
             dispatch: [
-                div_ceil(params_value.shell_count.max(params_value.atom_count), 64),
+                params_value.shell_count.max(params_value.atom_count),
                 1,
                 1,
             ],
@@ -402,6 +402,54 @@ mod tests {
     use crate::xtb::h0::CoreHamiltonian;
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
+
+    #[test]
+    fn resident_mulliken_parallel_tails_and_noncontiguous_owners_match_f64() {
+        let context = WebGpuContext::request_blocking().expect("native GPU required");
+        for n in [65, 97] {
+            let square = n*n;
+            let density: Vec<f32> = (0..square).map(|i| ((i*17+3)%23) as f32*0.007-0.08).collect();
+            let beta: Vec<f32> = density.iter().map(|x| 0.37*x).collect();
+            let overlap: Vec<f32> = (0..square).map(|i| ((i*11+7)%29) as f32*0.009-0.1).collect();
+            let dipole: Vec<f32> = (0..3*square).map(|i| ((i*13+5)%31) as f32*0.003-0.04).collect();
+            let quad: Vec<f32> = (0..6*square).map(|i| ((i*19+2)%37) as f32*0.002-0.03).collect();
+            let shells: Vec<u32> = (0..n).map(|i| (i%7) as u32).collect();
+            let atoms: Vec<u32> = (0..n).map(|i| ((i/3)%5) as u32).collect();
+            for spin in [1,2] {
+                let actual = context.gxtb_mulliken_state_f32(&density,
+                    (spin==2).then_some(beta.as_slice()), &overlap, &dipole, &quad,
+                    &shells, &atoms, &[8.0;8], &[10.0;6], n).unwrap();
+                let mut shell = [[0.0_f64;2];8];
+                let mut atom = [[[0.0_f64;10];2];6];
+                for mu in 0..n { for nu in 0..n {
+                    let integral = nu*n+mu;
+                    for s in 0..spin {
+                        let p = f64::from(if s==0 {density[mu*n+nu]} else {beta[mu*n+nu]});
+                        shell[shells[mu] as usize][s] += p*f64::from(overlap[integral]);
+                        atom[atoms[mu] as usize][s][0] += p*f64::from(overlap[integral]);
+                        for c in 0..3 { atom[atoms[mu] as usize][s][1+c] -= p*f64::from(dipole[c*square+integral]); }
+                        for c in 0..6 { atom[atoms[mu] as usize][s][4+c] -= p*f64::from(quad[c*square+integral]); }
+                    }
+                }}
+                let close = |a:f32,b:f64| assert!((f64::from(a)-b).abs()<2e-6,"n={n} spin={spin}: {a:e}/{b:e}");
+                for a in 0..8 {
+                    close(actual.shell[a][0],8.0-shell[a][0]-shell[a][1]);
+                    close(actual.shell[a][1],if spin==2 {-shell[a][0]+shell[a][1]} else {0.0});
+                }
+                for a in 0..6 {
+                    close(actual.atom[a][0],10.0-atom[a][0][0]-atom[a][1][0]);
+                    close(actual.atom[a][1],if spin==2 {-atom[a][0][0]+atom[a][1][0]} else {0.0});
+                    for c in 0..9 {
+                        let index = if c<3 {1+c} else {4+[0,1,3,2,4,5][c-3]};
+                        let sum=atom[a][0][index]+atom[a][1][index];
+                        let difference=if spin==2 {atom[a][0][index]-atom[a][1][index]} else {0.0};
+                        if c<3 { close(actual.dipole[a][0][c],sum);close(actual.dipole[a][1][c],difference); }
+                        else { close(actual.quadrupole[a][0][c-3],sum);close(actual.quadrupole[a][1][c-3],difference); }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn resident_mulliken_preserves_small_charge_contributions() {

@@ -58,7 +58,10 @@ fn spectral_terminal_secant_reduce_main(@builtin(local_invocation_index) lane:u3
         let numerator=rounded(sums[0].x+sums[0].y);let denominator=rounded(sums[0].z+sums[0].w);
         var alpha=1.0;
         if numerator>0.0 && denominator>1e-24 && numerator<3.402823466e38 && denominator<3.402823466e38 {
-            alpha=clamp(numerator/denominator,0.25,4.0);
+            // Positive curvature can exceed four times the bare orbital gap
+            // in periodic charge-response modes. Keep the measured inverse
+            // curvature; a 1/4 lower bound would force an unstable step.
+            alpha=clamp(numerator/denominator,0.0009765625,4.0);
         }
         state=vec4<f32>(alpha,1.0,numerator,denominator);
     }
