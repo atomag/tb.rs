@@ -458,23 +458,34 @@ fn terminal_stationarity_ignores_equal_occupation_gauge_and_detects_ov_coupling(
     let full=context.create_output::<f32>("full stationarity maxima",4*tiles).unwrap();
     let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     graph.encode(&context,&mut encoder).unwrap();context.queue.submit([encoder.finish()]);
-    for ov in [0.0_f32,1.25e-5,2.5e-5] {
+    for (ov,angle) in [0.0_f32,1.25e-5,2.5e-5].into_iter()
+        .flat_map(|v|[0.0_f32,0.37].into_iter().map(move|a|(v,a))) {
+        let mut frame=identity.clone();
+        for (i,j) in [(0,1),(12,13)] {
+            frame[[i,i]]=angle.cos();frame[[j,j]]=angle.cos();
+            frame[[i,j]]=-angle.sin();frame[[j,i]]=angle.sin();
+        }
+        context.write_buffer(graph.coefficients(0).unwrap(),0,bytemuck::cast_slice(frame.as_slice().unwrap()));
         let mut raw=diagonal.clone();
         raw[[0,1]]=5e-4;raw[[1,0]]=5e-4; // large occupied-occupied gauge coupling
         raw[[0,12]]=ov;raw[[12,0]]=ov;
+        raw[[1,13]]=2.0*ov;raw[[13,1]]=2.0*ov;
         context.write_buffer(&fock,0,bytemuck::cast_slice(raw.as_slice().unwrap()));
         let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         graph.encode_terminal_ov_stationarity(&context,&mut encoder,&fock,&compact,&mut ResidentDispatchCursor::direct()).unwrap();
+        let compact_maxima=context.begin_readback_many(encoder,&[(&compact,16*tiles)],"compact stationarity oracle").unwrap()
+            .wait_decode(|b|pod_vec_from_bytes::<f32>(b[0],4*tiles,"compact stationarity")).unwrap();
+        let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         graph.encode_terminal_stationarity(&context,&mut encoder,&fock,&full,&mut ResidentDispatchCursor::direct()).unwrap();
-        let (compact_maxima,full_maxima)=context.begin_readback_many(encoder,&[(&compact,16*tiles),(&full,16*tiles)],"stationarity oracle").unwrap()
-            .wait_decode(|b|Ok((pod_vec_from_bytes::<f32>(b[0],4*tiles,"compact stationarity")?,
-                pod_vec_from_bytes::<f32>(b[1],4*tiles,"full stationarity")?))).unwrap();
-        let compact_measured=compact_maxima.chunks_exact(4).map(|v|v[0]).fold(0.0_f32,f32::max);
-        let full_measured=full_maxima.chunks_exact(4).map(|v|v[0]).fold(0.0_f32,f32::max);
-        assert!((compact_measured-ov).abs()<2e-7,"ov={ov:e} compact={compact_measured:e}");
+        let full_maxima=context.begin_readback_many(encoder,&[(&full,16*tiles)],"full stationarity oracle").unwrap()
+            .wait_decode(|b|pod_vec_from_bytes::<f32>(b[0],4*tiles,"full stationarity")).unwrap();
+        let compact_measured=compact_maxima.chunks_exact(4).map(|v|v[0]).sum::<f32>().sqrt();
+        let full_measured=full_maxima.chunks_exact(4).map(|v|v[0]).sum::<f32>().sqrt();
+        let expected=2.0*ov;
+        assert!((compact_measured-expected).abs()<2e-7,
+            "rotation-invariant norm ov={ov:e} angle={angle} compact={compact_measured:e} expected={expected:e}");
         assert!((compact_measured-full_measured).abs()<2e-7,
             "ov={ov:e} compact={compact_measured:e} full={full_measured:e}");
-        assert!(compact_measured<1.8e-5 || ov>1.8e-5,"stationarity gate classification");
     }
 }
 
@@ -584,6 +595,10 @@ fn round_robin_schedule(n: usize) -> Result<(usize, usize, Vec<[u32; 2]>, Vec<[u
     Ok((rounds, pairs_per_round, pairs, mapping))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "canonical.rs"]
+mod canonical;
+
 pub(super) struct ScfSpectralChannelResident {
     fock: wgpu::Buffer,
     basis: wgpu::Buffer,
@@ -591,6 +606,7 @@ pub(super) struct ScfSpectralChannelResident {
     projected: wgpu::Buffer,
     #[cfg(not(target_arch = "wasm32"))]
     jacobi: BlockJacobiGraph,
+    jacobi_vectors: wgpu::Buffer,
     sorted_vectors: wgpu::Buffer,
     eigenvalues: wgpu::Buffer,
     coefficients: wgpu::Buffer,
@@ -613,6 +629,7 @@ pub(super) struct ScfSpectralResident {
     logical1_occupation: wgpu::Buffer,
     channels: Vec<ScfSpectralChannelResident>,
     metric_repair: Option<MetricRepairGraph>,
+    canonical: Option<canonical::CanonicalizationGraph>,
     pub(super) terminal_scratch: Option<super::gxtb_resident_scf::TerminalRefinementGraph>,
 }
 
@@ -724,6 +741,7 @@ impl ScfSpectralResident {
                     temp: sorted_vectors.clone(),
                     projected,
                     jacobi,
+                    jacobi_vectors: vectors,
                     sorted_vectors,
                     eigenvalues,
                     coefficients: context.create_output::<f32>(
@@ -760,6 +778,7 @@ impl ScfSpectralResident {
                 .create_output::<f32>("resident spectral logical occupation 1", n)?,
             channels,
             metric_repair: None,
+            canonical: None,
             terminal_scratch: None,
         })
     }
@@ -771,6 +790,21 @@ impl ScfSpectralResident {
     }
 
     pub(super) fn precision_reconditioned(&self) -> bool { self.metric_repair.is_some() }
+
+    /// Only explicit orbital materialization needs a canonical gauge. Keep the
+    /// energy-only recurrence and its persistent density/basis untouched.
+    pub(super) fn prepare_canonicalization(&mut self, context: &WebGpuContext) -> Result<()> {
+        if self.canonical.is_none() {
+            self.canonical = Some(canonical::CanonicalizationGraph::new(context, self)?);
+        }
+        Ok(())
+    }
+
+    pub(super) fn encode_canonicalization(&self, context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder, fock: &wgpu::Buffer, control: &wgpu::Buffer) -> Result<()> {
+        self.canonical.as_ref().ok_or_else(|| Error::InvalidInput("canonical workspace missing".into()))?
+            .encode(context, encoder, self, fock, control)
+    }
 
     /// Local Newton correction, not another DIIS/Jacobi macrocycle. The caller
     /// must rebuild F[P] afterwards and certify the physical terminal residual.
@@ -843,9 +877,9 @@ impl ScfSpectralResident {
     }
 
     /// Initial physical certificate without constructing the full projected Fock.
-    /// F*C_virt and C_occ^T*(F*C_virt) are accumulated in twofold f32; only an
-    /// occupied-by-virtual tile maximum is materialized.  The existing N² metric
-    /// product is reused as compact N*Nvirt scratch.
+    /// F*C_virt and H_ov are accumulated in twofold f32. Recompute S*C from
+    /// the current corrected coefficients. The product workspace is ephemeral;
+    /// sorted_vectors retains live secant history through every certificate.
     pub(super) fn encode_terminal_ov_stationarity(&self, context: &WebGpuContext,
         encoder: &mut wgpu::CommandEncoder, fock: &wgpu::Buffer, partials: &wgpu::Buffer,
         cursor: &mut ResidentDispatchCursor<'_>) -> Result<()> {
@@ -862,39 +896,51 @@ impl ScfSpectralResident {
             &[(0,&self.matrix_params),(1,&channel.coefficients),(2,fock),(3,&repair.product)],
             [div_ceil(nvirt,16),div_ceil(n,16),1], cursor);
         context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("spectral_terminal_ov_max_main")?,
-            &[(0,&self.matrix_params),(1,&channel.coefficients),(3,&repair.product),(4,partials)],
+            &[(0,&self.matrix_params),(1,&channel.coefficients),(3,&repair.product),(4,partials),(5,&channel.projected)],
             [div_ceil(nvirt,16),div_ceil(occupied,16),1], cursor);
+        self.encode_terminal_ao_bound(context,&mut pass,partials,cursor)?;
         Ok(())
     }
 
     /// Certify the density-changing part of the physical stationarity equation.
-    /// The compensated projection forms H=C^T F[P] C; only the occupied-virtual
-    /// blocks enter the terminal gate, because equal-occupation rotations leave P invariant.
+    /// Rebuild the full compensated Fock projection and certify each
+    /// occupation block without touching the live secant direction.
     pub(super) fn encode_terminal_stationarity(&self, context: &WebGpuContext,
         encoder: &mut wgpu::CommandEncoder, fock: &wgpu::Buffer, partials: &wgpu::Buffer,
         cursor: &mut ResidentDispatchCursor<'_>) -> Result<()> {
         let repair = self.metric_repair.as_ref().ok_or_else(|| Error::InvalidInput("terminal metric missing".into()))?;
         let channel = &self.channels[0];
-        let groups = [div_ceil(self.n as u32,16),div_ceil(self.n as u32,16),1];
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
         repair.project(context, &mut pass, cursor, &self.matrix_params,
             &channel.coefficients, fock, &channel.projected)?;
-        context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("spectral_terminal_stationarity_main")?,
-            &[(0,&self.matrix_params),(1,&channel.projected),(2,partials)], groups, cursor);
+        self.encode_terminal_ao_bound(context,&mut pass,partials,cursor)?;
         Ok(())
     }
 
-    /// After a physical correction, certify normalization and particle count.
-    /// This reuses the metric-repair product/error workspaces and allocates no N² storage.
-    pub(super) fn encode_terminal_quality(&self, context: &WebGpuContext,
+    fn encode_terminal_ao_bound(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>,
+        partials: &wgpu::Buffer, cursor: &mut ResidentDispatchCursor<'_>) -> Result<()> {
+        let channel=&self.channels[0];let repair=self.metric_repair.as_ref().expect("terminal metric validated");
+        let groups=[div_ceil(self.n as u32,16),div_ceil(self.n as u32,16),1];
+        context.encode_dispatch_in_pass_with_cursor(pass,find_kernel("spectral_metric_product_main")?,
+            &[(0,&self.matrix_params),(1,&channel.coefficients),(2,&repair.overlap),(3,&repair.product)],groups,cursor);
+        context.encode_dispatch_in_pass_with_cursor(pass,find_kernel("spectral_ao_stationarity_product_main")?,
+            &[(0,&self.matrix_params),(1,&repair.product),(2,&channel.projected),(3,&channel.jacobi_vectors)],groups,cursor);
+        context.encode_dispatch_in_pass_with_cursor(pass,find_kernel("spectral_ao_stationarity_reduce_main")?,
+            &[(0,&self.matrix_params),(3,&channel.jacobi_vectors),(4,partials)],[1,1,1],cursor);
+        Ok(())
+    }
+
+    /// Certify normalization and particle count immediately after stationarity.
+    /// The preceding certificate leaves the current twofold S*C in product.
+    /// Its row reduction and the intervening diagonal publication preserve it.
+    /// Coefficients and product must remain unchanged until this call.
+    pub(super) fn encode_terminal_quality_from_stationarity(&self, context: &WebGpuContext,
         encoder: &mut wgpu::CommandEncoder, partials: &wgpu::Buffer,
         cursor: &mut ResidentDispatchCursor<'_>) -> Result<()> {
         let repair = self.metric_repair.as_ref().ok_or_else(|| Error::InvalidInput("terminal metric missing".into()))?;
         let channel = &self.channels[0];
         let groups = [div_ceil(self.n as u32,16),div_ceil(self.n as u32,16),1];
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-        context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("spectral_metric_product_main")?,
-            &[(0,&self.matrix_params),(1,&channel.coefficients),(2,&repair.overlap),(3,&repair.product)], groups, cursor);
         context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("spectral_metric_error_main")?,
             &[(0,&self.matrix_params),(1,&channel.coefficients),(3,&repair.product),(4,&repair.error)], groups, cursor);
         context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("spectral_terminal_invariants_main")?,

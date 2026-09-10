@@ -463,7 +463,7 @@ impl GxtbCalculation {
                 let context = self.work.gxtb_preparation_context().ok_or_else(|| {
                     Error::InvalidInput("pending electronic state has no device owner".into())
                 })?;
-                context.read_gxtb_resident_orbitals(|density, coefficients| {
+                context.read_gxtb_resident_orbitals(|density, coefficients, canonical_levels| {
                     let bytes = state.density[0].len() * std::mem::size_of::<f32>();
                     if density.len() != bytes || coefficients.len() != bytes {
                         return Err(Error::InvalidInput("resident orbital readback extent changed".into()));
@@ -471,6 +471,15 @@ impl GxtbCalculation {
                     for data in [density, coefficients] {
                         if !data.chunks_exact(4).all(|value| bytemuck::pod_read_unaligned::<f32>(value).is_finite()) {
                             return Err(Error::Numerical("resident orbital readback is non-finite".into()));
+                        }
+                    }
+                    if let Some(levels) = canonical_levels {
+                        if levels.len() != state.emo[0].len() * std::mem::size_of::<f32>()
+                            || !levels.chunks_exact(4).all(|v|bytemuck::pod_read_unaligned::<f32>(v).is_finite()) {
+                            return Err(Error::Numerical("canonical orbital energies have invalid extent or values".into()));
+                        }
+                        for (target,value) in state.emo[0].iter_mut().zip(levels.chunks_exact(4)) {
+                            *target=Real::from(bytemuck::pod_read_unaligned::<f32>(value));
                         }
                     }
                     for (matrix, data) in [(&mut state.density[0], density), (&mut state.coeff[0], coefficients)] {

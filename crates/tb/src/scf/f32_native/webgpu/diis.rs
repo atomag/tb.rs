@@ -2,6 +2,46 @@ use super::*;
 use crate::scf::fock_diis::{FockDiisSettings, GxtbScfPolicy};
 use bytemuck::{Pod, Zeroable};
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn predictor_checkpoint_preserves_live_diis_history() {
+    let context = WebGpuContext::request_blocking().expect("native GPU required");
+    let n = 67;
+    let graph = ResidentFockDiisGraph::new(&context, n,
+        FockDiisSettings::from_policy(&GxtbScfPolicy::recovered_default())).unwrap();
+    for cycle in 0..5 {
+        let raw: Vec<f32> = (0..n).map(|i| ((i + 3 * cycle) as f32 * 0.11).sin()).collect();
+        context.write_buffer(graph.current_fock(), 0, bytemuck::cast_slice(&raw));
+        let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        graph.encode(&context, &mut encoder);
+        context.queue.submit([encoder.finish()]);
+    }
+    let words = graph._error_history.size() as usize / 4;
+    let read_history = || context.readback_many(&[(&graph._error_history, words * 4)],
+        "live history checkpoint test", |s| pod_vec_from_bytes::<u32>(s[0], words, "history")).unwrap();
+    let original = read_history();
+    assert!(original.iter().any(|&v| v != 0), "real DIIS history must be populated");
+    let values: Vec<f32> = (0..n).map(|i| i as f32 + 42.0).collect();
+    let density = context.create_mutable_readback_storage("checkpoint source", &values).unwrap();
+    let control = context.create_mutable_readback_storage("checkpoint control", &[[0_u32; 16]]).unwrap();
+    for flags in [[1,7,0,0], [0,7,0,0], [0,7,1,3], [1,0,0,0]] {
+        let mut state = [0_u32;16]; state[..4].copy_from_slice(&flags);
+        context.write_buffer(&control,0,bytemuck::cast_slice(&state));
+        let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        graph.encode_restart_density_snapshot(&context,&mut encoder,&density,&control).unwrap();
+        context.queue.submit([encoder.finish()]);
+        assert_eq!(read_history(),original,"speculative checkpoint corrupted live history for {flags:?}");
+    }
+    let mut state = [0_u32;16]; state[..4].copy_from_slice(&[0,7,1,0]);
+    context.write_buffer(&control,0,bytemuck::cast_slice(&state));
+    let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    graph.encode_restart_density_snapshot(&context,&mut encoder,&density,&control).unwrap();
+    context.queue.submit([encoder.finish()]);
+    let copied = read_history();
+    assert_eq!(&copied[..n], values.iter().map(|v|v.to_bits()).collect::<Vec<_>>());
+    assert_eq!(&copied[n..], &original[n..], "checkpoint overwrote another history plane");
+}
+
 const DIIS_GRAM_WGSL: &str = r#"
 struct Params {
     vector_len: u32,
@@ -307,6 +347,19 @@ impl ResidentFockDiisGraph {
     /// values before the history is reachable again.
     pub(super) fn restart_density_scratch(&self) -> &wgpu::Buffer {
         &self._error_history
+    }
+
+    pub(super) fn encode_restart_density_snapshot(
+        &self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder,
+        density: &wgpu::Buffer, control: &wgpu::Buffer,
+    ) -> Result<()> {
+        if density.size() != (self.vector_len * size_of::<f32>()) as u64 {
+            return Err(Error::InvalidInput("predictor density extent differs from DIIS history".into()));
+        }
+        context.encode_dispatch(encoder, find_kernel("resident_predictor_snapshot_main")?,
+            &[(0, control), (1, density), (2, &self._error_history)],
+            [div_ceil(self.vector_len as u32, 256), 1, 1]);
+        Ok(())
     }
 
     pub(super) fn coefficients(&self) -> &wgpu::Buffer {
