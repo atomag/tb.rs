@@ -645,40 +645,44 @@ pub(crate) fn canonicalize_inactive_orbitals(
     let mut energies = Vec::with_capacity(nspin);
     for spin in 0..nspin {
         let coeff = &coefficients[spin];
-        let projected = project_fock_to_mo(focks[spin].view(), coeff.view())?;
-        if projected.nrows() != occupations[spin].len() {
+        let fock = &focks[spin];
+        validate_square("inactive canonicalization Fock", fock.view())?;
+        if coeff.nrows() != fock.nrows() || coeff.ncols() != occupations[spin].len()
+            || !coeff.iter().chain(fock.iter()).chain(occupations[spin].iter()).all(|v| v.is_finite())
+        {
             return Err(Error::InvalidInput(format!(
-                "inactive canonicalization occupation channel {spin} length {} does not match projected Fock dimension {:?}",
-                occupations[spin].len(),
-                projected.dim()
+                "inactive canonicalization channel {spin} has inconsistent dimensions or nonfinite input"
             )));
         }
 
-        let mut update = Array2::<f64>::eye(coeff.ncols());
+        // Equal-occupation rotations commute with the occupation matrix and
+        // preserve C f C^T. Only diagonal occupation blocks are needed. Solve
+        // H_bb U_b = U_b e_b directly; an identity generalized metric and a
+        // second projection of the rotated frame would duplicate cubic work.
+        let mut rotated = Array2::<f64>::zeros(coeff.dim());
+        let mut levels = Array1::<f64>::zeros(coeff.ncols());
         for range in equal_occupation_ranges(&occupations[spin], DEFAULT_OCCUPATION_THRESHOLD) {
-            if range.end - range.start < 2 {
-                continue;
-            }
-            let size = range.end - range.start;
-            let mut block = Array2::<f64>::zeros((size, size));
+            let columns = coeff.slice(s![.., range.clone()]);
+            let product = fock.dot(&columns);
+            let mut block = columns.t().dot(&product);
+            let size = range.len();
             for row in 0..size {
-                for col in 0..size {
-                    block[[row, col]] = projected[[range.start + row, range.start + col]];
+                for col in row + 1..size {
+                    let value = 0.5 * block[[row, col]] + 0.5 * block[[col, row]];
+                    block[[row, col]] = value;
+                    block[[col, row]] = value;
                 }
             }
-            let identity = Array2::<f64>::eye(size);
-            let (_block_energies, block_vectors) =
-                lapack::solve_generalized_eigenvalue(&block, &identity)?;
-            for row in 0..size {
-                for col in 0..size {
-                    update[[range.start + row, range.start + col]] = block_vectors[[row, col]];
-                }
+            if size == 1 {
+                levels[range.start] = block[[0, 0]];
+                rotated.slice_mut(s![.., range]).assign(&columns);
+            } else {
+                let (block_levels, vectors) = lapack::eigenvalues_eigenvectors(&block)?;
+                levels.slice_mut(s![range.clone()]).assign(&block_levels);
+                rotated.slice_mut(s![.., range]).assign(&columns.dot(&vectors));
             }
         }
-
-        let rotated = coeff.dot(&update);
-        let rotated_projected = project_fock_to_mo(focks[spin].view(), rotated.view())?;
-        energies.push(rotated_projected.diag().to_owned());
+        energies.push(levels);
         canonical.push(rotated);
     }
 
@@ -898,6 +902,42 @@ mod tests {
         assert!(projected[[0, 1]].abs() < 1.0e-12);
         assert!(projected[[1, 0]].abs() < 1.0e-12);
         assert!((energies[0][2] - 2.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn inactive_canonicalization_preserves_metric_density_and_fractional_blocks() {
+        let n = 17;
+        let metric_scale = Array1::from_iter((0..n).map(|i| 1.0 + 0.03 * i as f64));
+        let y = Array2::from_diag(&metric_scale);
+        let c = Array2::from_diag(&metric_scale.mapv(|v| 1.0 / v));
+        let s = y.dot(&y);
+        let occupations = Array1::from_iter((0..n).map(|i| match i {
+            0..=5 => 2.0, 6 => 1.5, 7..=10 => 1.0, _ => 0.0,
+        }));
+        let mut h = Array2::from_diag(&Array1::from_iter((0..n).map(|i| -2.0 + 0.2 * (i / 3) as f64)));
+        for i in 0..n { for j in i+1..n {
+            let coupling = if occupations[i] == occupations[j] { 0.013 * ((i+j)%5) as f64 } else { 0.0001 };
+            h[[i,j]] = coupling; h[[j,i]] = coupling;
+        }}
+        let f = y.dot(&h).dot(&y);
+        let p = c.dot(&Array2::from_diag(&occupations)).dot(&c.t());
+        let (out, levels) = canonicalize_inactive_orbitals(&[f.clone(), f.clone()],
+            &[c.clone(), c], &[occupations.clone(), occupations.clone()], 2).unwrap();
+        for spin in 0..2 {
+            let d = out[spin].dot(&Array2::from_diag(&occupations)).dot(&out[spin].t());
+            assert!((&d-&p).iter().all(|v|v.abs()<2e-12), "canonicalization must preserve density");
+            let metric = out[spin].t().dot(&s).dot(&out[spin]);
+            assert!((&metric-Array2::<f64>::eye(n)).iter().all(|v|v.abs()<2e-12));
+            let projected = out[spin].t().dot(&f).dot(&out[spin]);
+            for i in 0..n {
+                assert!((projected[[i,i]]-levels[spin][i]).abs()<2e-12);
+                for j in i+1..n { if occupations[i] == occupations[j] {
+                    assert!(projected[[i,j]].abs()<2e-12);
+                }}
+            }
+        }
+        assert!(canonicalize_inactive_orbitals(&[f], &out[..1],
+            &[Array1::from_elem(n,f64::NAN)],1).is_err());
     }
 
     #[test]

@@ -22,7 +22,7 @@ fn ts(a:f32,b:f32)->vec2<f32>{
 }
 fn combine(a:vec4<f32>,b:vec4<f32>)->vec4<f32>{
     let s=ts(a.z,b.z);let sum=ts(s.x,rounded(rounded(s.y+a.w)+b.w));
-    return vec4<f32>(max(a.x,b.x),max(a.y,b.y),sum);
+    return vec4<f32>(min(3.402823466e38,rounded(a.x+b.x)),max(a.y,b.y),sum);
 }
 fn finite(v:f32)->bool {return (bitcast<u32>(v)&0x7f800000u)!=0x7f800000u;}
 fn write_work(enabled:bool,lane:u32) {
@@ -60,7 +60,8 @@ fn spectral_terminal_check_main(@builtin(local_invocation_index) lane:u32) {
         if lane<stride{values[lane]=combine(values[lane],values[lane+stride]);}workgroupBarrier();
     }
     if lane==0u {
-        let residual=values[0].x;
+        let residual=select(sqrt(max(values[0].x,0.0)),3.402823466e38,
+            !finite(values[0].x) || values[0].x<0.0 || values[0].x>=3.402823466e38);
         run_shared=0u;
         if params.thresholds.w==0.0 {
             certificate.residuals.x=residual;

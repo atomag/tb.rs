@@ -1,6 +1,47 @@
 # Resident g-xTB GPU: executable tracklist — 2026-09-07
 
-## Current checkpoint — 2026-09-10: stationarity verified, broader closure qualified
+## Current verified repair — 2026-09-10: canonical accuracy and history ownership
+
+Final binary: `target/gpu-native-memory-canonical-final`, SHA-256
+`19166bffaa05cad4b4a39d63421cc6840e3bef93ea95c179ea6a3ae60abfdc9a`.
+The source archive hash is
+`d488f406842e6657598b0311df3a0598bcb3f7b76e82108f21e00a8ed6c9832a`.
+All 1,289 archived runtime/configuration files match the integration source.
+
+The original full-column physical-Fock residual gate is CLOSED for all 40
+792/1024-AO physical observations and 24 separate exact-trajectory prefix audits.
+Maximum residuals are 1.377457154e-5 and 1.116439938e-5 respectively, below the
+unchanged 2e-5 limit. The repair guards live DIIS history, preserves the previous
+secant step, refreshes S*C after coefficient changes, and canonicalizes equal-
+occupation blocks with CPU/GPU Rayleigh-Ritz. An immediately reused current S*C
+product removes one duplicate cubic multiplication per terminal correction.
+
+The maintained gate passes 1,283 tests, zero failures and five existing ignores.
+Five TB doctests, 123 sTDA tests and all-target/all-feature Cargo checks pass.
+All 52 audited candidate warm persistent observations allocate zero new GPU
+buffers, pipelines or devices. The full benchmark includes 128 GPU and 32 CPU
+timing observations in reversed process orders. Accuracy and timing verdicts
+are distinct: `correctness_accepted=true`, `universal_speedup=false`.
+
+Fresh GPU medians are 1.812 s / 3.955 s at 792/1024 AOs, versus single-thread
+CPU 3.899 s / 11.416 s. Device restart medians are 188.419 ms / 281.473 ms.
+Geometry medians are 571.877 ms / 915.005 ms, which remain 17.31% / 16.20%
+slower than the historical GPU baseline with the weaker canonical contract.
+Complete six-update sequence overhead is 20.76–21.00% / 14.39–14.66%.
+Uniform speed and RSS improvement remain OPEN; 792 geometry peak RSS increases
+from 339.47 to 368.94 MiB, while 1024 decreases from 554.64 to 548.08 MiB.
+Optional external OpenBLAS linking and cross-vendor GPU coverage remain outside
+this native acceptance. The integration decision accepts the correctness fix
+with these performance limitations recorded.
+
+Current report, algorithm and evidence:
+`benchmarks/gpu-canonical-20260910/REPORT.md`, `DESIGN.md`,
+`verify_release.py` and versioned `final-evidence.json.gz`.
+Superseded experiments and the retired hard-coded verifier are under `history/`.
+The benchmark harness now rejects incomplete campaign coverage and inconsistent
+binary, fixture, control or trajectory evidence.
+
+## Historical checkpoint — superseded: stationarity verified, broader closure qualified
 
 The current measured candidate is `target/gpu-native-memory-terminal-final2`,
 SHA-256 `c187bc5dbc5b3ae79a261614435acb6cad79d551723299aef6d95fcedb83b3ea`.

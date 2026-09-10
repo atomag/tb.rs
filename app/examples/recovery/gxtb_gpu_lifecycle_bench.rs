@@ -292,6 +292,7 @@ fn run_persistent_restart(
                 .map(|after| after.delta_since(before)),
         );
     }
+    audit_final_canonical_state(&calculation, &options)?;
     Ok(())
 }
 
@@ -337,6 +338,59 @@ fn run_geometry_updates(
                 .map(|after| after.delta_since(before)),
         );
     }
+    audit_final_canonical_state(&calculation, &options)?;
+    Ok(())
+}
+
+/// Opt-in verification runs only after the complete energy-only trajectory.
+/// A separate CPU preparation rebuilds F[P] and S in f64. The preceding
+/// observations can be matched exactly against a run with this flag absent.
+fn audit_final_canonical_state(calculation: &tb::xtb::GxtbCalculation, options: &ScfOptions) -> Result<()> {
+    if std::env::var_os("TB_DEBUG_CANONICAL_FINAL_STATE").is_none() { return Ok(()); }
+    let before=calculation.gpu_telemetry().unwrap_or_default();
+    let started=Instant::now();
+    let state=calculation.state()?.context("canonical audit requires an accepted state")?;
+    let materialize_ms=started.elapsed().as_secs_f64()*1e3;
+    let after=calculation.gpu_telemetry().unwrap_or_default();
+    let repeat_before=calculation.gpu_telemetry().unwrap_or_default();
+    let again=calculation.state()?.context("cached canonical state disappeared")?;
+    let repeat_after=calculation.gpu_telemetry().unwrap_or_default();
+    anyhow::ensure!(std::ptr::eq(state,again),"state materialization must be cached");
+    anyhow::ensure!(state.nspin==1,"canonical trajectory audit is restricted");
+    let reference=method(PipelinePolicy::Cpu).prepare(calculation.structure().clone())?;
+    let matrices=reference.fixed_density_full_ledger_from_density(state.density[0].view(),options)?.matrices;
+    let focks=matrices.hamiltonian.context("CPU fixed-density Fock missing")?;
+    let c=&state.coeff[0];let p=&state.density[0];let n=c.ncols();
+    // Certify orthogonality against the actual solver input S. The independently
+    // generated f64 integral overlap is a separate cross-input diagnostic.
+    let overlap=calculation.overlap()?;
+    let sc=overlap.dot(c);
+    let reference_metric=c.t().dot(&matrices.overlap.dot(c))-ndarray::Array2::<f64>::eye(n);
+    let fc=focks[0].dot(c);
+    let metric=c.t().dot(&sc)-ndarray::Array2::<f64>::eye(n);
+    let residual=&fc-&(&sc*&state.emo[0]);
+    anyhow::ensure!((state.nel[0]-state.nel[0].round()).abs()<1e-8,"audit requires integer occupation");
+    let occupied=state.nel[0].round() as usize;
+    let co=c.slice(ndarray::s![..,..occupied]);
+    let projector=2.0*co.dot(&co.t())-p;
+    let max_abs=|a:&ndarray::Array2<f64>|a.iter().map(|x|x.abs()).fold(0.0_f64,f64::max);
+    let raw_residual=max_abs(&residual);let metric_error=max_abs(&metric);let projector_error=max_abs(&projector);
+    let electrons=p.iter().zip(overlap.t().iter()).map(|(&p,&s)|p*s).sum::<f64>();
+    let electron_error=(electrons-state.nel.iter().sum::<f64>()).abs();
+    let finite=c.iter().chain(p.iter()).chain(state.emo[0].iter()).chain(residual.iter())
+        .chain(metric.iter()).chain(projector.iter()).all(|v|v.is_finite());
+    let sorted=state.emo[0].windows(2).into_iter().all(|w|w[0]<=w[1]);
+    let transfer=after.delta_since(before);let repeated=repeat_after.delta_since(repeat_before);
+    let passed=finite && sorted && raw_residual<=2e-5 && metric_error<=2e-6
+        && projector_error<=2e-6 && electron_error<=5e-5 && repeated.readback_bytes==0;
+    println!("{}",json!({"record":"canonical_final_audit","n":n,"passed":passed,
+        "raw_residual":raw_residual,"metric_error":metric_error,"projector_error":projector_error,
+        "electron_error":electron_error,"finite":finite,"sorted":sorted,"materialize_ms":materialize_ms,
+        "alpha_electrons":state.nel[0],"occupied_columns":occupied,
+        "independent_integral_metric_error":max_abs(&reference_metric),
+        "materialize_buffer_bytes":transfer.buffer_bytes,"materialize_readback_bytes":transfer.readback_bytes,
+        "repeated_readback_bytes":repeated.readback_bytes}));
+    anyhow::ensure!(passed,"exact-trajectory canonical publication failed independent f64 verification");
     Ok(())
 }
 

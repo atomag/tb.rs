@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Verify the frozen canonical-row0 repair; preserve every failed result."""
+import gzip
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import statistics
+import subprocess
+import sys
+import time
+import traceback
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+RAW = ROOT / 'benchmarks/gpu-native-memory'
+STATUS = HERE / 'row-release-status.json'
+
+
+def load(path):
+    return json.loads(path.read_text())
+
+
+def digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def require(value, message):
+    if not value:
+        raise RuntimeError(message)
+
+
+def run(name, command, timeout):
+    path = HERE / (name + '.json')
+    require(not path.exists(), 'An existing verification record must be inspected: ' + str(path))
+    started = time.monotonic()
+    try:
+        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
+        record = dict(command=command, exit_code=result.returncode, timed_out=False,
+                      elapsed_s=time.monotonic()-started, stdout=result.stdout, stderr=result.stderr)
+    except subprocess.TimeoutExpired as error:
+        def text(value):
+            return value.decode(errors='replace') if isinstance(value, bytes) else (value or '')
+        record = dict(command=command, exit_code=None, timed_out=True,
+                      elapsed_s=time.monotonic()-started, stdout=text(error.stdout), stderr=text(error.stderr))
+    path.write_text(json.dumps(record, indent=2) + '\n')
+    require(record['exit_code'] == 0 and not record['timed_out'], 'Verification failed: ' + name)
+    print(name + ': passed', flush=True)
+    return record
+
+
+def collect_residuals(value, output):
+    if isinstance(value, dict):
+        for key, entry in value.items():
+            if key == 'residual_full' and isinstance(entry, (float, int)):
+                output.append(float(entry))
+            elif isinstance(entry, str):
+                output.extend(float(x) for x in re.findall(r'\bresidual_full=([-+0-9.eE]+)', entry))
+            else:
+                collect_residuals(entry, output)
+    elif isinstance(value, list):
+        for entry in value:
+            collect_residuals(entry, output)
+
+
+def main():
+    require(not STATUS.exists(), 'Inspect the existing release status before a new verification')
+    build = load(RAW / 'canonical-row0.json')
+    require(build['execution_pass'] is True and build['source_unchanged'] is True, 'Invalid release build')
+    require(digest(ROOT / build['binary']) == build['binary_sha256'], 'Changed release binary')
+    require(digest(ROOT / build['source_archive']) == build['source_archive_sha256'], 'Changed source archive')
+    checked = 0
+    with zipfile.ZipFile(ROOT / build['source_archive']) as archive:
+        for item in archive.infolist():
+            name = item.filename
+            if item.is_dir():
+                continue
+            if name.startswith(('crates/tb/src/', 'crates/tb/shaders/')) or name in ('Cargo.toml', 'Cargo.lock', 'crates/tb/Cargo.toml'):
+                require((ROOT / name).read_bytes() == archive.read(name), 'Runtime source changed after freeze: ' + name)
+                checked += 1
+    require(checked > 100, 'Source verification coverage is empty')
+    require(load(HERE / 'row-physical0-execution.json')['exit_code'] == 0, 'Strict physical execution failed')
+    residuals = []
+    for path in HERE.glob('canonical-row0-physical*.json'):
+        collect_residuals(load(path), residuals)
+    require(len(residuals) >= 14, 'Missing large-molecule full-column physical coverage')
+    require(all(math.isfinite(x) and 0 <= x <= 2e-5 for x in residuals), 'Original canonical residual gate failed')
+    require(max(residuals) > 1e-8, 'Vacuous physical residual observations')
+    integration = load(HERE / 'row-bound-integration0.json')
+    require(len(integration['runs']) == 3, 'Incomplete targeted integration tests')
+    for case in integration['runs']:
+        require(case['exit_code'] == 0 and re.search(r'test result: ok\. [1-9][0-9]* passed;', case['stdout']), 'Failed or empty integration selection')
+    require(load(HERE / 'row-bound-unit0.json')['exit_code'] == 0, 'Row-bound oracle failed')
+    regression = load(HERE / 'row-maintained0.json')
+    require(regression['passed'] is True, 'Maintained regression failed')
+    consumers = []
+    for label, command, timeout in [
+        ('row-doc-tests', ['cargo', 'test', '--offline', '-p', 'tb', '--doc', '--features', 'webgpu'], 30),
+        ('row-stda-tests', ['cargo', 'test', '--offline', '-p', 'stda', '--all-features', '--', '--test-threads=1'], 100),
+        ('row-all-target-check', ['cargo', 'check', '--offline', '-p', 'tb', '-p', 'stda', '-p', 'tb-cli', '--all-features', '--all-targets'], 60),
+    ]:
+        consumers.append(run(label, command, timeout))
+    baseline = load(RAW / 'terminal-final2.json')
+    require(digest(ROOT / baseline['binary']) == baseline['binary_sha256'], 'Changed comparison baseline')
+    measurements = []
+    rows = []
+    def measure(size, mode, variant, order, policy='resident'):
+        label = f'row-release-{size}-{mode}-{order}-{variant}-{policy}'
+        path = RAW / (label + '.json')
+        require(not path.exists(), 'Do not overwrite prior measurement: ' + label)
+        executable = baseline['binary'] if variant == 'baseline' else build['binary']
+        repeats = 6 if mode == 'geometry-update' else 3
+        command = [sys.executable, 'benchmarks/gpu-native-memory.py', 'measure', label,
+                   '--binary', executable, '--size', str(size), '--mode', mode,
+                   '--repeats', str(repeats), '--policy', policy]
+        run(label + '-execution', command, 180)
+        result = load(path)
+        require(result['execution_pass'] is True, 'Failed measurement: ' + label)
+        expected = baseline['binary_sha256'] if variant == 'baseline' else build['binary_sha256']
+        require(result['binary_sha256'] == expected and result['binary_unchanged'], 'Wrong measurement binary')
+        require(result['fixture_sha256'] == digest(ROOT / result['fixture']), 'Changed fixture')
+        require(len(result['observations']) == (7 if mode == 'geometry-update' else 4 if mode == 'device-restart' else 3), 'Unexpected measurement coverage')
+        for observation in result['observations']:
+            require(observation['converged'] is True and observation['iterations'] > 0, 'Unconverged measurement')
+            require(math.isfinite(observation['wall_ms']) and observation['wall_ms'] > 0 and math.isfinite(observation['energy_hartree']), 'Invalid measurement')
+        result['evidence'] = str(path.relative_to(ROOT))
+        result['evidence_sha256'] = digest(path)
+        measurements.append(result)
+        return result
+    for size in (792, 1024):
+        cpu = {mode: measure(size, mode, 'candidate', 'cpu', 'cpu') for mode in ('runtime-fresh', 'geometry-update')}
+        for mode in ('runtime-fresh', 'device-restart', 'geometry-update'):
+            cases = {}
+            for order, variants in [('ab', ('baseline', 'candidate')), ('ba', ('candidate', 'baseline'))]:
+                for variant in variants:
+                    cases[(order, variant)] = measure(size, mode, variant, order)
+            row = dict(size=size, mode=mode, variants={})
+            for variant in ('baseline', 'candidate'):
+                records = [cases[(order, variant)] for order in ('ab', 'ba')]
+                signatures = [[(o['iterations'], o['energy_hartree']) for o in r['observations']] for r in records]
+                require(signatures[0] == signatures[1], 'Reverse-order reproducibility failed')
+                errors = []
+                for record in records:
+                    for index, observation in enumerate(record['observations']):
+                        reference = cpu['geometry-update']['observations'][index] if mode == 'geometry-update' else cpu['runtime-fresh']['observations'][0]
+                        errors.append(abs(observation['energy_hartree'] - reference['energy_hartree']))
+                    if variant == 'candidate':
+                        require(all(all(o['gpu'][key] == 0 for key in ('buffer_allocations', 'pipeline_compilations', 'device_requests')) for o in record['observations'][1:]), 'Warm residency regression')
+                require(max(errors) <= 5e-5, 'Independent CPU energy gate failed')
+                warm = [o for record in records for o in record['observations'][1:]]
+                row['variants'][variant] = dict(warm_median_ms=statistics.median(o['wall_ms'] for o in warm),
+                    max_rss_bytes=max(r['max_rss_bytes'] for r in records), max_cpu_error=max(errors),
+                    cycles=signatures[0], sequence_ms=[sum(o['wall_ms'] for o in r['observations'][1:]) for r in records],
+                    evidence=[r['evidence'] for r in records])
+            rows.append(row)
+            (HERE / 'row-performance-summary.json').write_text(json.dumps(dict(rows=rows), indent=2) + '\n')
+    status = dict(verified=True, binary=build['binary'], binary_sha256=build['binary_sha256'],
+        source_archive_sha256=build['source_archive_sha256'], runtime_files_checked=checked,
+        strict_raw_samples=len(residuals), max_raw_residual=max(residuals), canonical_limit=2e-5,
+        maintained_tests=regression['listed_tests'], consumers_passed=True, measurements=len(measurements),
+        numerical_and_residency_passed=True, benchmark_rows=rows,
+        qualification='Performance and peak RSS are reported separately from numerical acceptance. Optional OpenBLAS linking is outside the native test configuration.')
+    report = ['# Occupation-block canonicalization and guarded DIIS checkpoints', '',
+        'The frozen release passes the original all-column molecular residual limit of 2e-5, the independent CPU-energy gates, and the bounded maintained regression suite.', '',
+        f'Maximum independently evaluated raw canonical residual: {max(residuals):.9e}. Checked runtime source entries: {checked}.', '',
+        'The speculative checkpoint now copies density into DIIS history only after successful device convergence. A new run invalidates its saved predictor flag before reusing history.', '',
+        'CPU canonicalization projects and diagonalizes each equal-occupation block independently using the native symmetric eigensolver. This removes the full rotation matrix, identity-metric generalized subproblems, and redundant full-frame energy projection.', '',
+        'GPU publication applies occupation-block Rayleigh-Ritz rotations with compensated f32 contractions, reusing the existing square workspaces. The saved density and spectral predictor remain unchanged by publication; orbital coefficients and eigenvalues are updated together.', '',
+        'For H_bb = C_b^T F C_b, define R_b = F C_b - S C_b H_bb. An orthogonal block rotation U gives R_b U. Each AO row norm ||R_b[mu,:]||_2 is invariant to that rotation and bounds each canonical residual component in exact arithmetic. This local bound avoids summing numerical noise across the full orbital space. A direct device residual check and an independent f64 residual audit retain the original acceptance limit.', '',
+        '| AO | Mode | Baseline ms | Candidate ms | Change | Baseline peak MiB | Candidate peak MiB |',
+        '|---:|---|---:|---:|---:|---:|---:|']
+    for row in rows:
+        old, new = (row['variants'][v] for v in ('baseline', 'candidate'))
+        report.append(f"| {row['size']} | {row['mode']} | {old['warm_median_ms']:.3f} | {new['warm_median_ms']:.3f} | {100*(new['warm_median_ms']/old['warm_median_ms']-1):+.2f}% | {old['max_rss_bytes']/1048576:.2f} | {new['max_rss_bytes']/1048576:.2f} |")
+        if row['mode'] == 'geometry-update':
+            report.append('')
+            report.append('Six-update sequence changes in the two process orders: ' + ', '.join(f'{100*(n/o-1):+.2f}%' for n,o in zip(new['sequence_ms'],old['sequence_ms'])) + '.')
+            report.append('')
+    report.extend(['', 'The comparison baseline previously failed the canonical-orbital gate. Its timings are a historical reference; numerical acceptance applies to the repaired candidate.', '',
+        'Full records are preserved in row-performance-summary.json and the compressed evidence bundle. Validation covers the tested restricted integer-occupation GPU domain; cross-vendor and broader chemical coverage require additional experiments.', '',
+        'Binary SHA-256: `' + build['binary_sha256'] + '`.'])
+    (HERE / 'ROW_RELEASE_REPORT.md').write_text('\n'.join(report) + '\n')
+    STATUS.write_text(json.dumps(status, indent=2) + '\n')
+    evidence = {str(p.relative_to(ROOT)):load(p) for p in HERE.glob('*.json')}
+    for result in measurements:
+        evidence[result['evidence']] = load(ROOT / result['evidence'])
+    packed = gzip.compress(json.dumps(evidence, allow_nan=False).encode(), mtime=0)
+    require(len(packed) < 15*1024*1024, 'Review the evidence size before committing')
+    (HERE / 'row-release-evidence.json.gz').write_bytes(packed)
+    print(json.dumps({key:value for key,value in status.items() if key != 'benchmark_rows'}), flush=True)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as error:
+        (HERE / 'row-release-failure.json').write_text(json.dumps(dict(verified=False,error=str(error),traceback=traceback.format_exc()),indent=2)+'\n')
+        raise

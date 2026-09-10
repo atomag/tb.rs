@@ -4,7 +4,10 @@
 // density under infinitesimal orbital rotations.  The initial terminal check
 // therefore avoids constructing the full H=C^T F C matrix:
 //   1. form F*C_virt in twofold f32;
-//   2. contract C_occ^T*(F*C_virt) and reduce |H_ov| by tile.
+//   2. contract C_occ^T*(F*C_virt) and retain H_ov in projected scratch.
+// The per-tile squared sums written here are temporary: the following
+// spectral_ao_stationarity stages replace them with the squared maximum AO-row
+// norm of S*C*H_off, which is the rotation-invariant controller certificate.
 //
 // The product uses the same TwoSum/TwoProductFMA arithmetic as the full
 // precision-aware Rayleigh projection.  The caller supplies an N^2 vec2<f32>
@@ -18,6 +21,7 @@ struct Params {
 @group(0) @binding(2) var<storage,read> fock:array<f32>;
 @group(0) @binding(3) var<storage,read_write> fc_virtual:array<vec2<f32>>;
 @group(0) @binding(4) var<storage,read_write> partials:array<f32>;
+@group(0) @binding(5) var<storage,read_write> projected:array<f32>;
 
 var<workgroup> left_scalar:array<f32,256>;
 var<workgroup> right_scalar:array<f32,256>;
@@ -85,12 +89,14 @@ fn spectral_terminal_ov_max_main(
     }
     var value=0.0;
     if o<params.occupied && v<nvirt {
-        value=abs(rounded(sum.x+sum.y));
+        let coupling=rounded(sum.x+sum.y);
+        projected[o*n+params.occupied+v]=coupling;
+        value=coupling*coupling;
         if !finite(value) {value=3.402823466e38;}
     }
     maxima[lane]=value;workgroupBarrier();
     for(var stride=128u;stride>0u;stride/=2u) {
-        if lane<stride {maxima[lane]=max(maxima[lane],maxima[lane+stride]);}
+        if lane<stride {maxima[lane]=min(3.402823466e38,maxima[lane]+maxima[lane+stride]);}
         workgroupBarrier();
     }
     if lane==0u {
