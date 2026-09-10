@@ -549,8 +549,6 @@ pub(crate) struct WebGpuContext {
     #[cfg(not(target_arch = "wasm32"))]
     spectral_resident: Mutex<Option<eigensolver::ScfSpectralResident>>,
     #[cfg(not(target_arch = "wasm32"))]
-    occupied_subspace_resident: Mutex<Option<resident_subspace::OccupiedSubspaceResident>>,
-    #[cfg(not(target_arch = "wasm32"))]
     resident_fock_diis: Mutex<Option<diis::ResidentFockDiisGraph>>,
     #[cfg(not(target_arch = "wasm32"))]
     gxtb_scf_fock: Mutex<Option<gxtb_scf::GxtbScfFockResident>>,
@@ -644,8 +642,6 @@ impl WebGpuContext {
             projector_resident: Mutex::new(None),
             #[cfg(not(target_arch = "wasm32"))]
             spectral_resident: Mutex::new(None),
-            #[cfg(not(target_arch = "wasm32"))]
-            occupied_subspace_resident: Mutex::new(None),
             #[cfg(not(target_arch = "wasm32"))]
             resident_fock_diis: Mutex::new(None),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1594,7 +1590,7 @@ impl WebGpuContext {
             *self
                 .gxtb_restart_density
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(graph.restart_density_source().clone());
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(graph.density().clone());
             graph.retain_algebra(self);
         }
         *self
@@ -1615,10 +1611,6 @@ impl WebGpuContext {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         *self
             .projector_resident
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        *self
-            .occupied_subspace_resident
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
@@ -2315,6 +2307,7 @@ mod block_jacobi;
 pub(crate) use block_jacobi::resident_block_jacobi_sweep_budget;
 mod diis;
 mod eigensolver;
+#[cfg(test)]
 mod electronic;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_acp.rs"]
 mod gxtb_acp;
@@ -2375,9 +2368,11 @@ pub(crate) mod gxtb_scf;
 pub(crate) use gxtb_scf::GxtbScfFockTicket;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_theory.rs"]
 mod gxtb_theory;
+#[cfg(test)]
 mod linalg;
+#[cfg(test)]
 mod optimizer;
-mod resident_subspace;
+mod resident_dispatch;
 #[cfg(not(target_arch = "wasm32"))]
 mod stage_timing;
 

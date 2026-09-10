@@ -49,22 +49,6 @@ pub(crate) struct GxtbResidentDensityFockOutputF32 {
     pub(crate) mulliken: super::GxtbMullikenStateF32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ResidentSubspaceStepF32 {
-    /// Updated metric-orthonormal occupied subspace, row-major `n x m`.
-    pub q: Vec<f32>,
-    /// Density assembled from the updated subspace and supplied occupations.
-    pub density: Vec<f32>,
-    /// Residual of the input subspace before the correction step.
-    pub residual: Vec<f32>,
-    /// Symmetric projected Fock matrix of the input subspace.
-    pub projected_fock: Vec<f32>,
-    /// Diagonal of the projected Fock matrix used by the block preconditioner.
-    pub projected_eigenvalues: Vec<f32>,
-    /// Optional shell/atom state projected directly from the resident density.
-    pub mulliken: Option<super::GxtbMullikenStateF32>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct OrthogonalityErrorF32 {
     pub max_abs: f32,

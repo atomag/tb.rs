@@ -7,6 +7,10 @@ use bytemuck::{Pod, Zeroable};
 
 const MAX_JACOBI_N: usize = 256;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "tests/metric_ablation.rs"]
+mod metric_ablation;
+
 /// Local polar refinement of an approximate S-orthonormal orbital basis.
 /// For E=C^T S C-I, C'=C(I-E/2) gives E'=-3E^2/4+E^3/4 in exact arithmetic.
 /// The twofold product and residual avoid cancellation at the identity.
@@ -306,6 +310,9 @@ fn terminal_newton_repairs_clustered_projectors_without_extra_jacobi() {
         let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         graph.encode(&context, &mut encoder).unwrap();
         context.queue.submit([encoder.finish()]);
+        let tiles = n.div_ceil(16).pow(2);
+        let partials = context.create_output::<f32>("certificate oracle",4*tiles).unwrap();
+        let secant = context.create_mutable_readback_storage("Newton secant state",&[[1.0_f32,0.0,0.0,0.0]]).unwrap();
         for generation in 1..=3 {
             let angle = 0.001*generation as f64;
             let mut q = Array2::<f64>::eye(n);
@@ -313,22 +320,21 @@ fn terminal_newton_repairs_clustered_projectors_without_extra_jacobi() {
             q[[0,12]] = -angle.sin(); q[[12,0]] = angle.sin();
             let raw = y.dot(&q.dot(&diagonal).dot(&q.t())).dot(&y).mapv(|v| v as f32);
             context.write_buffer(&fock, 0, bytemuck::cast_slice(raw.as_slice().unwrap()));
+            context.write_buffer(&secant,0,bytemuck::cast_slice(&[[1.0_f32,0.0,0.0,0.0]]));
             let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-            graph.encode_terminal_newton(&context, &mut encoder, &fock).unwrap();
+            graph.encode_terminal_secant_with_cursor(&context, &mut encoder, Some(&fock), &secant,
+                &partials, &mut ResidentDispatchCursor::direct()).unwrap();
             graph.encode_terminal_rayleigh(&context, &mut encoder, &fock).unwrap();
-            let tiles = n.div_ceil(16).pow(2);
-            let partials = context.create_output::<f32>("certificate oracle",4*tiles).unwrap();
             graph.encode_terminal_residual(&context,&mut encoder,&fock,&partials,&mut ResidentDispatchCursor::direct()).unwrap();
-            let mut control_words = [0_u32;16];control_words[2]=1;
-            let ctrl = context.create_storage("publish test control",&control_words).unwrap();
-            let cert = context.create_storage("publish test certificate",&[1_u32,1,0,0,0,0,0,0]).unwrap();
-            graph.encode_terminal_publish(&context,&mut encoder,&ctrl,&cert).unwrap();
             let data = context.begin_readback_many(encoder, &[(graph.coefficients(0).unwrap(), n*n*4),
-                (graph.density(0).unwrap(), n*n*4), (graph.eigenvalues(0).unwrap(), n*4),(&partials,tiles*16)], "Newton oracle").unwrap()
+                (graph.density(0).unwrap(), n*n*4), (graph.eigenvalues(0).unwrap(), n*4),(&partials,tiles*16),
+                (&graph.channels[0].basis,n*n*4)], "Newton oracle").unwrap()
                 .wait_decode(|b| Ok((pod_vec_from_bytes::<f32>(b[0],n*n,"C")?,
                     pod_vec_from_bytes::<f32>(b[1],n*n,"P")?, pod_vec_from_bytes::<f32>(b[2],n,"epsilon")?,
-                    pod_vec_from_bytes::<f32>(b[3],4*tiles,"residual and invariant maxima")?))).unwrap();
-            assert!(data.2.windows(2).all(|e| e[0]<=e[1]),"terminal levels must remain sorted");
+                    pod_vec_from_bytes::<f32>(b[3],4*tiles,"residual and invariant maxima")?,
+                    pod_vec_from_bytes::<f32>(b[4],n*n,"warm basis")?))).unwrap();
+            assert!(data.0.iter().zip(&data.4).all(|(a,b)| a.to_bits()==b.to_bits()),
+                "terminal density rollover must preserve the corrected frame for warm restart");
             let c = ArrayView2::from_shape((n,n), &data.0).unwrap().mapv(f64::from);
             let sc = overlap.mapv(f64::from).dot(&c);
             let error = c.t().dot(&sc)-Array2::<f64>::eye(n);
@@ -420,7 +426,7 @@ fn terminal_secant_resolves_stiff_density_response_in_three_updates() {
         let mut raw=diagonal.clone();raw[[0,12]]=coupling*p[[0,12]];raw[[12,0]]=raw[[0,12]];
         context.write_buffer(&fock,0,bytemuck::cast_slice(raw.mapv(|v|v as f32).as_slice().unwrap()));
         let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        graph.encode_terminal_secant_with_cursor(&context,&mut encoder,&fock,&secant,&partials,&mut ResidentDispatchCursor::direct()).unwrap();
+        graph.encode_terminal_secant_with_cursor(&context,&mut encoder,Some(&fock),&secant,&partials,&mut ResidentDispatchCursor::direct()).unwrap();
         let density=context.begin_readback_many(encoder,&[(graph.density(0).unwrap(),n*n*4)],"response density").unwrap()
             .wait_decode(|b|pod_vec_from_bytes::<f32>(b[0],n*n,"P")).unwrap();
         p=ArrayView2::from_shape((n,n),&density).unwrap().mapv(f64::from);
@@ -806,49 +812,29 @@ impl ScfSpectralResident {
             .encode(context, encoder, self, fock, control)
     }
 
-    /// Local Newton correction, not another DIIS/Jacobi macrocycle. The caller
-    /// must rebuild F[P] afterwards and certify the physical terminal residual.
-    pub(super) fn encode_terminal_newton(&self, context: &WebGpuContext,
-        encoder: &mut wgpu::CommandEncoder, raw_fock: &wgpu::Buffer) -> Result<()> {
-        self.encode_terminal_newton_with_cursor(context, encoder, raw_fock, &mut ResidentDispatchCursor::direct())
-    }
-
-    pub(super) fn encode_terminal_newton_with_cursor(&self, context: &WebGpuContext,
-        encoder: &mut wgpu::CommandEncoder, raw_fock: &wgpu::Buffer,
-        cursor: &mut ResidentDispatchCursor<'_>) -> Result<()> {
-        self.encode_terminal_newton_impl(context,encoder,raw_fock,None,cursor)
-    }
-
+    /// Near-stationary secant/Newton correction, not another SCF macrocycle.
+    /// None reuses the preceding full stationarity projection; its Fock and
+    /// coefficients must be unchanged and the quality check preserves it.
     pub(super) fn encode_terminal_secant_with_cursor(&self,context:&WebGpuContext,
-        encoder:&mut wgpu::CommandEncoder,raw_fock:&wgpu::Buffer,
+        encoder:&mut wgpu::CommandEncoder,raw_fock:Option<&wgpu::Buffer>,
         secant:&wgpu::Buffer,partials:&wgpu::Buffer,cursor:&mut ResidentDispatchCursor<'_>)->Result<()> {
-        self.encode_terminal_newton_impl(context,encoder,raw_fock,Some((secant,partials)),cursor)
-    }
-
-    fn encode_terminal_newton_impl(&self,context:&WebGpuContext,encoder:&mut wgpu::CommandEncoder,
-        raw_fock:&wgpu::Buffer,secant:Option<(&wgpu::Buffer,&wgpu::Buffer)>,
-        cursor:&mut ResidentDispatchCursor<'_>)->Result<()> {
         let repair = self.metric_repair.as_ref().ok_or_else(|| Error::InvalidInput("terminal metric missing".into()))?;
         if self.nspin != 1 { return Err(Error::InvalidInput("terminal Newton correction requires one restricted channel".into())); }
         let channel = &self.channels[0];
         let n = self.n as u32;
         let groups = [div_ceil(n,16),div_ceil(n,16),1];
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-        repair.project(context, &mut pass, cursor, &self.matrix_params,
-            &channel.coefficients, raw_fock, &channel.projected)?;
-        if let Some((state,partials))=secant {
-            context.encode_dispatch_in_pass_with_cursor(&mut pass,find_kernel("spectral_terminal_secant_tangent_main")?,
-                &[(0,&self.matrix_params),(1,&channel.projected),(2,&channel.sorted_vectors),(3,partials),(4,state)],
-                [div_ceil(n*n,256),1,1],cursor);
-            context.encode_dispatch_in_pass_with_cursor(&mut pass,find_kernel("spectral_terminal_secant_reduce_main")?,
-                &[(0,&self.matrix_params),(3,partials),(4,state)],[1,1,1],cursor);
-            context.encode_dispatch_in_pass_with_cursor(&mut pass,find_kernel("spectral_terminal_secant_scale_main")?,
-                &[(0,&self.matrix_params),(2,&channel.sorted_vectors),(4,state)],[div_ceil(n*n,64),1,1],cursor);
-        } else {
-            context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("spectral_terminal_tangent_main")?,
-                &[(0,&self.matrix_params),(1,&channel.projected),(2,&channel.sorted_vectors)],
-                [div_ceil(n*n,64),1,1], cursor);
+        if let Some(raw_fock) = raw_fock {
+            repair.project(context, &mut pass, cursor, &self.matrix_params,
+                &channel.coefficients, raw_fock, &channel.projected)?;
         }
+        context.encode_dispatch_in_pass_with_cursor(&mut pass,find_kernel("spectral_terminal_secant_tangent_main")?,
+            &[(0,&self.matrix_params),(1,&channel.projected),(2,&channel.sorted_vectors),(3,partials),(4,secant)],
+            [div_ceil(n*n,256),1,1],cursor);
+        context.encode_dispatch_in_pass_with_cursor(&mut pass,find_kernel("spectral_terminal_secant_reduce_main")?,
+            &[(0,&self.matrix_params),(3,partials),(4,secant)],[1,1,1],cursor);
+        context.encode_dispatch_in_pass_with_cursor(&mut pass,find_kernel("spectral_terminal_secant_scale_main")?,
+            &[(0,&self.matrix_params),(2,&channel.sorted_vectors),(4,secant)],[div_ceil(n*n,64),1,1],cursor);
         context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("spectral_metric_correct_main")?,
             &[(0,&self.matrix_params),(1,&channel.coefficients),(4,&channel.sorted_vectors),(5,&channel.basis)], groups, cursor);
         repair.encode(context, &mut pass, cursor, &self.matrix_params, &channel.basis, &channel.coefficients)?;
@@ -858,11 +844,13 @@ impl ScfSpectralResident {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn encode_terminal_rayleigh(&self, context: &WebGpuContext,
         encoder: &mut wgpu::CommandEncoder, raw_fock: &wgpu::Buffer) -> Result<()> {
         self.encode_terminal_rayleigh_with_cursor(context, encoder, raw_fock, &mut ResidentDispatchCursor::direct())
     }
 
+    #[cfg(test)]
     pub(super) fn encode_terminal_rayleigh_with_cursor(&self, context: &WebGpuContext,
         encoder: &mut wgpu::CommandEncoder, raw_fock: &wgpu::Buffer,
         cursor: &mut ResidentDispatchCursor<'_>) -> Result<()> {
@@ -934,6 +922,8 @@ impl ScfSpectralResident {
     /// The preceding certificate leaves the current twofold S*C in product.
     /// Its row reduction and the intervening diagonal publication preserve it.
     /// Coefficients and product must remain unchanged until this call.
+    /// Row partials are dead now: their Jacobi-vector plane holds the metric
+    /// defect, preserving projected Fock and the live secant tangent separately.
     pub(super) fn encode_terminal_quality_from_stationarity(&self, context: &WebGpuContext,
         encoder: &mut wgpu::CommandEncoder, partials: &wgpu::Buffer,
         cursor: &mut ResidentDispatchCursor<'_>) -> Result<()> {
@@ -942,9 +932,9 @@ impl ScfSpectralResident {
         let groups = [div_ceil(self.n as u32,16),div_ceil(self.n as u32,16),1];
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
         context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("spectral_metric_error_main")?,
-            &[(0,&self.matrix_params),(1,&channel.coefficients),(3,&repair.product),(4,&repair.error)], groups, cursor);
+            &[(0,&self.matrix_params),(1,&channel.coefficients),(3,&repair.product),(4,&channel.jacobi_vectors)], groups, cursor);
         context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("spectral_terminal_invariants_main")?,
-            &[(0,&self.matrix_params),(1,&repair.error),(2,&channel.density),(3,&repair.overlap),(4,partials)], groups, cursor);
+            &[(0,&self.matrix_params),(1,&channel.jacobi_vectors),(2,&channel.density),(3,&repair.overlap),(4,partials)], groups, cursor);
         Ok(())
     }
 
@@ -977,18 +967,6 @@ impl ScfSpectralResident {
             &[(0,&self.matrix_params),(1,&channel.coefficients),(3,&repair.product),(4,&repair.error)], groups,cursor);
         context.encode_dispatch_in_pass_with_cursor(&mut pass,find_kernel("spectral_terminal_invariants_main")?,
             &[(0,&self.matrix_params),(1,&repair.error),(2,&channel.density),(3,&repair.overlap),(4,partials)], groups,cursor);
-        Ok(())
-    }
-
-    pub(super) fn encode_terminal_publish(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder,
-        control: &wgpu::Buffer, certificate: &wgpu::Buffer) -> Result<()> {
-        let channel = &self.channels[0];
-        let mut entries = vec![(0,&self.matrix_params),(1,&channel.coefficients),(2,&channel.eigenvalues),
-            (3,&channel.sorted_vectors),(4,&channel.projected),(5,control),(6,certificate)];
-        context.encode_dispatch(encoder,find_kernel("spectral_terminal_sort_main")?,&entries,[self.n as u32,1,1]);
-        entries.push((7,&channel.basis));
-        context.encode_dispatch(encoder,find_kernel("spectral_terminal_publish_main")?,&entries,
-            [div_ceil((self.n*self.n) as u32,64),1,1]);
         Ok(())
     }
 

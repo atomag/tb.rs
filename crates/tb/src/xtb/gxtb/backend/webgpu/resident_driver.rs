@@ -62,7 +62,6 @@ pub(super) struct ResidentScfRunInput<'a> {
     pub(super) spin_polarization: Option<&'a SpinPolarization>,
     pub(super) settings: &'a mut ScfSettings,
     pub(super) coordination_numbers: Option<&'a [Real]>,
-    pub(super) shell_selfenergy: Option<&'a [Real]>,
     pub(super) geometry: Option<ScfProblem<'a>>,
     pub(super) runtime: &'a mut GxtbSinglepointScfRuntime,
     pub(super) interactions: Option<&'a InteractionList>,
@@ -158,7 +157,6 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         spin_polarization,
         settings,
         coordination_numbers,
-        shell_selfenergy: _,
         geometry,
         runtime,
         interactions,
@@ -755,28 +753,6 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             }
         }
         eprintln!("RESIDENT_STATIONARITY n={n} ov_max={ov_max:e} within_max={within_max:e} eigenvalue_drift={eigenvalue_drift:e} rayleigh_residual={rayleigh_residual:e}");
-        if crate::diagnostics::flag("TB_DEBUG_RESIDENT_CANONICAL_ORACLE") {
-            let identity: Vec<f32> = (0..n*n).map(|i| if i/n == i%n {1.0} else {0.0}).collect();
-            let block: Vec<f32> = (0..n*n).map(|i| if (i/n < nocc) == (i%n < nocc) {
-                raw_mo[[i/n,i%n]] as f32
-            } else { 0.0 }).collect();
-            let independent = context.fork_session();
-            let result = independent.generalized_scf_spectral_step_resident_f32(
-                &[&block], &identity, [nocc as f32;2], 1, n, 16, 1.0e-7)?;
-            let u = ndarray::ArrayView2::from_shape((n,n), &result.coefficients[0])
-                .map_err(|e| Error::InvalidInput(e.to_string()))?.mapv(f64::from);
-            let c = wfn.coeff[0].dot(&u);
-            let fc = symmetric_reference_fock.dot(&c);
-            let sc = overlap.dot(&c);
-            let mut residual = 0.0_f64;
-            for i in 0..n { for j in 0..n {
-                residual = residual.max((fc[[i,j]]-f64::from(result.eigenvalues[0][j])*sc[[i,j]]).abs());
-            }}
-            let occ = c.slice(ndarray::s![..,..nocc]);
-            let p = 2.0*occ.dot(&occ.t());
-            let dp = p.iter().zip(wfn.density[0].iter()).map(|(a,b)|(a-b).abs()).fold(0.0_f64,f64::max);
-            eprintln!("RESIDENT_BLOCK_CANONICAL n={n} residual={residual:e} density_max={dp:e}");
-        }
         let mixed_full = ndarray::ArrayView2::from_shape((n, n), &resident.mixed_fock)
             .map_err(|error| Error::InvalidInput(format!("resident parity Fock shape: {error}")))?
             .mapv(f64::from).dot(&wfn.coeff[0]);

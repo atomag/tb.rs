@@ -623,7 +623,6 @@ pub(super) struct GxtbResidentCanonicalMacrocycle {
     has_d4: bool,
     classical: Option<GxtbResidentClassicalGraph>,
     terminal: Option<TerminalRefinementGraph>,
-    restart_predictor_valid: bool,
     canonical_orbitals_valid: bool,
 }
 
@@ -879,7 +878,6 @@ impl GxtbResidentCanonicalMacrocycle {
             has_d4: d4.is_some(),
             classical: None,
             terminal,
-            restart_predictor_valid: false,
             canonical_orbitals_valid: false,
         })
     }
@@ -891,17 +889,6 @@ impl GxtbResidentCanonicalMacrocycle {
         *context.resident_fock_diis.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(self.diis);
         self.spectral.terminal_scratch=self.terminal.take();
         *context.spectral_resident.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(self.spectral);
-    }
-
-    /// Preserve the converged SCF density as a predictor before terminal physical
-    /// correction. DIIS history is dead here, so this uses existing storage.
-    fn encode_restart_predictor_snapshot(&self, context: &WebGpuContext,
-        encoder: &mut wgpu::CommandEncoder) -> Result<()> {
-        self.diis.encode_restart_density_snapshot(context, encoder, self.density(), self.control.control())
-    }
-
-    pub(super) fn restart_density_source(&self) -> &wgpu::Buffer {
-        if self.restart_predictor_valid {self.diis.restart_density_scratch()} else {self.density()}
     }
 
     fn matches_request(&self, input: &GxtbResidentScfExecutionInputF32<'_>) -> bool {
@@ -1218,9 +1205,15 @@ impl GxtbResidentCanonicalMacrocycle {
         self.spectral.encode_terminal_ov_stationarity(context,encoder,self.diis.current_fock(),&terminal.partials,
             &mut ResidentDispatchCursor::indirect(&terminal.work))?;
         terminal.dispatch(context,encoder,&self.control,"spectral_terminal_check_main",0)?;
-        for _ in 0..TerminalRefinementGraph::MAX_STEPS {
-            let mut cursor = ResidentDispatchCursor::indirect_at(&terminal.work,5*DISPATCH_INDIRECT_ARGUMENT_BYTES);
-            self.spectral.encode_terminal_secant_with_cursor(context,encoder,self.diis.current_fock(),
+        for step in 0..TerminalRefinementGraph::MAX_STEPS {
+            // The first compact certificate contains only H_ov. Later checks
+            // leave the full projected Fock live through quality validation,
+            // so skip its two unchanged GEMMs and their indirect command slots.
+            let skipped = if step == 0 { 5 } else { 7 };
+            let mut cursor = ResidentDispatchCursor::indirect_at(&terminal.work,
+                skipped as u64 * DISPATCH_INDIRECT_ARGUMENT_BYTES);
+            self.spectral.encode_terminal_secant_with_cursor(context,encoder,
+                (step == 0).then_some(self.diis.current_fock()),
                 &terminal.secant,&terminal.partials,&mut cursor)?;
             {
                 let guard = context.gxtb_scf_fock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1238,38 +1231,16 @@ impl GxtbResidentCanonicalMacrocycle {
             self.spectral.encode_terminal_stationarity(context,encoder,self.diis.current_fock(),&terminal.partials,&mut cursor)?;
             self.spectral.encode_terminal_projected_diagonal(context,encoder,&mut cursor)?;
             self.spectral.encode_terminal_quality_from_stationarity(context,encoder,&terminal.partials,&mut cursor)?;
-            debug_assert_eq!(cursor.count()+5,terminal.dispatches);
+            debug_assert_eq!(cursor.count()+skipped,terminal.dispatches);
             terminal.dispatch(context,encoder,&self.control,"spectral_terminal_check_main",1)?;
         }
         terminal.dispatch(context,encoder,&self.control,"spectral_terminal_accept_main",1)?;
-        self.spectral.encode_terminal_publish(context,encoder,self.control.control(),&terminal.state)?;
+        // Density rollover already copied the corrected coefficient frame into
+        // the warm basis. Equal-occupation ordering is gauge only; explicit
+        // state materialization performs its own block Rayleigh-Ritz ordering.
         Ok(())
     }
 
-    #[cfg(feature = "runtime-diagnostics")]
-    fn encode_terminal_newton_experiment(&self, context: &WebGpuContext,
-        encoder: &mut wgpu::CommandEncoder, steps: usize) -> Result<()> {
-        context.encode_dispatch(encoder, find_kernel("spectral_terminal_begin_main")?,
-            &[(4,self.control.control())], [1,1,1]);
-        for _ in 0..steps {
-            self.spectral.encode_terminal_newton(context, encoder, self.diis.current_fock())?;
-            {
-                let guard = context.gxtb_scf_fock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                let fock = guard.as_ref().ok_or_else(|| Error::InvalidInput("terminal Fock resources missing".into()))?;
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-                let mut cursor = ResidentDispatchCursor::direct();
-                self.density_fock.encode_in_pass_with_cursor(context, fock, &mut pass, &mut cursor)?;
-                self.kfock_coefficients.encode_in_pass_with_cursor(context, &mut pass, &mut cursor);
-                self.kfock.encode_passes_with_cursor(context, &mut pass, &mut cursor);
-            }
-            encoder.copy_buffer_to_buffer(self.kfock.complete_fock(),0,self.diis.current_fock(),0,(self.square*4) as u64);
-        }
-        self.spectral.encode_terminal_rayleigh(context, encoder, self.diis.current_fock())?;
-        self.control.encode_reductions(context, encoder);
-        context.encode_dispatch(encoder, find_kernel("spectral_terminal_finish_main")?,
-            &[(4,self.control.control()),(5,self.control.total_energy())], [1,1,1]);
-        Ok(())
-    }
 
     pub(super) fn next_raw_fock(&self) -> &wgpu::Buffer {
         self.diis.current_fock()
@@ -1513,8 +1484,7 @@ impl WebGpuContext {
         shell_count: usize,
         atom_count: usize,
     ) -> Result<GxtbResidentScfExecutionOutputF32> {
-        if graph.terminal.is_some() && !crate::diagnostics::flag("TB_DEBUG_RESIDENT_TERMINAL_DISABLE") {
-            graph.encode_restart_predictor_snapshot(self, &mut encoder)?;
+        if graph.terminal.is_some() {
             graph.encode_certified_terminal(self,&mut encoder)?;
         }
         graph.density_fock.encode_final_atom_scalar(self, &mut encoder);
@@ -1730,8 +1700,6 @@ impl WebGpuContext {
         )?);
         }
         let graph = retained.as_mut().expect("resident SCF graph prepared above");
-        // A new generation makes history live again; failed runs cannot publish it.
-        graph.restart_predictor_valid = false;
         graph.canonical_orbitals_valid = false;
         if !reuse {
             graph.classical = Some(GxtbResidentClassicalGraph::new(
@@ -1761,14 +1729,8 @@ impl WebGpuContext {
         let parity_diagnostic = std::env::var_os("TB_DEBUG_RESIDENT_PARITY").is_some();
         #[cfg(not(feature = "runtime-diagnostics"))]
         let parity_diagnostic = false;
-        #[cfg(feature = "runtime-diagnostics")]
-        let terminal_experiment = std::env::var("TB_DEBUG_RESIDENT_TERMINAL_NEWTON").ok()
-            .and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(4);
-        #[cfg(not(feature = "runtime-diagnostics"))]
-        let terminal_experiment = 0;
-        let certified_terminal = graph.terminal.is_some() && terminal_experiment == 0
-            && !crate::diagnostics::flag("TB_DEBUG_RESIDENT_TERMINAL_DISABLE");
-        let fused_terminal_checkpoint = terminal_experiment == 0 && input.restart_device_state
+        let certified_terminal = graph.terminal.is_some();
+        let fused_terminal_checkpoint = input.restart_device_state
             && !trace_cycles
             && !input.build_xmat
             && !input.materialize_host_state
@@ -1932,22 +1894,16 @@ impl WebGpuContext {
                     "resident g-xTB SCF returned an invalid terminal control state".to_string(),
                 ));
             }
-            graph.restart_predictor_valid = certified_terminal && output.converged && output.error_code == 0;
             return Ok(output);
         }
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("resident g-xTB terminal materialization"),
         });
         if certified_terminal {
-            graph.encode_restart_predictor_snapshot(self, &mut encoder)?;
             graph.encode_certified_terminal(self,&mut encoder)?;
         }
         if certified_terminal && input.materialize_host_state {
             graph.encode_canonical_orbitals(self, &mut encoder)?;
-        }
-        #[cfg(feature = "runtime-diagnostics")]
-        if !certified_terminal && terminal_experiment > 0 && graph.spectral.precision_reconditioned() {
-            graph.encode_terminal_newton_experiment(self, &mut encoder, terminal_experiment)?;
         }
         graph.density_fock.encode_final_atom_scalar(self, &mut encoder);
         let classical = graph.classical.as_ref().expect("resident classical graph prepared above");
@@ -2170,7 +2126,6 @@ impl WebGpuContext {
                 output.error_code, output.cycles
             )));
         }
-        graph.restart_predictor_valid = certified_terminal && output.converged;
         graph.canonical_orbitals_valid = certified_terminal && input.materialize_host_state && output.converged;
         if output.cycles == 0
             || !output.device_energy.is_finite()

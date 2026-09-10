@@ -1377,16 +1377,6 @@ impl GxtbKfockDenseFock {
         Ok(())
     }
 
-    #[cfg(feature = "webgpu")]
-    pub(crate) fn prepare_direct_webgpu_coefficients_f32(
-        &mut self,
-        input: DenseFockInput<'_>,
-    ) -> Result<GxtbKfockDirectPreparedF32> {
-        let mut output = GxtbKfockDirectPreparedF32::default();
-        self.prepare_direct_webgpu_coefficients_f32_into(input, &mut output)?;
-        Ok(output)
-    }
-
     pub(crate) fn validate_input(
         &self,
         input: DenseFockInput<'_>,

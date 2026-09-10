@@ -2588,7 +2588,6 @@ pub(crate) fn run_prepared_coulomb_scf(
                     spin_polarization,
                     settings,
                     coordination_numbers: view.cn,
-                    shell_selfenergy: view.shell_selfenergy,
                     geometry: view.geometry,
                     runtime,
                     interactions,

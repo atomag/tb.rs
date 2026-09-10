@@ -422,6 +422,7 @@ pub struct GxtbPeriodicDerivativeReplayInput {
     pub exchange_shell_potential_handoff: Array1<Real>,
 }
 
+#[cfg(feature = "gxtb-audit")]
 fn validate_gxtb_periodic_derivative_replay_input(
     mol: &Structure,
     calc: &impl PreparedXtbSystem,
@@ -562,6 +563,7 @@ fn validate_gxtb_periodic_derivative_replay_input(
 
 /// Replay the one production periodic g-xTB derivative executor from an
 /// explicit accepted wavefunction and finalized potential.
+#[cfg(feature = "gxtb-audit")]
 pub(crate) fn xtb_gxtb_replay_periodic_derivative_ledger(
     mol: &Structure,
     calc: &impl PreparedXtbSystem,
@@ -650,6 +652,7 @@ impl GxtbPeriodicDerivativeWriterLedger {
         Ok(())
     }
 
+    #[cfg(feature = "gxtb-audit")]
     fn into_boundaries(self) -> Vec<GxtbPeriodicDerivativeBoundary> {
         self.boundaries.unwrap_or_default()
     }
