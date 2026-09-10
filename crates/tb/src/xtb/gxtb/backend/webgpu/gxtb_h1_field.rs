@@ -1,6 +1,8 @@
-use super::super::{validate_gxtb_h1_field_input_f32, GxtbH1FieldInputF32};
+use super::super::{
+    validate_gxtb_h1_field_input_f32, GxtbH1FieldInputF32, GxtbH1FieldPairF32,
+};
 use super::*;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use bytemuck::{Pod, Zeroable};
 
 #[repr(C)]
@@ -8,22 +10,42 @@ use bytemuck::{Pod, Zeroable};
 struct GxtbH1FieldParamsGpu {
     atom_count: u32,
     term_count: u32,
+    pair_count: u32,
     reserved0: u32,
-    reserved1: u32,
     steepness: f32,
+    reserved1: f32,
     reserved2: f32,
     reserved3: f32,
-    reserved4: f32,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct GxtbH1FieldTermGpu {
-    displacement_scale: [f32; 4],
-    reference_sign: [f32; 4],
 }
 
 impl WebGpuContext {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn dispatch_gxtb_h1_binary_field(
+        &self,
+        params: GxtbH1FieldParamsGpu,
+        offsets: &wgpu::Buffer,
+        term_pairs: &wgpu::Buffer,
+        pairs: &wgpu::Buffer,
+        pair_geometry: &wgpu::Buffer,
+    ) -> Result<wgpu::Buffer> {
+        let params_buffer = self.create_uniform("g-xTB static H1 field params", &params);
+        let output_buffer = self
+            .create_output::<[f32; 4]>("g-xTB static H1 field output", params.atom_count as usize)?;
+        self.dispatch(
+            find_kernel("gxtb_h1_binary_field_main")?,
+            &[
+                (0, &params_buffer),
+                (1, offsets),
+                (2, term_pairs),
+                (3, pairs),
+                (4, pair_geometry),
+                (5, &output_buffer),
+            ],
+            [div_ceil(params.atom_count, 64), 1, 1],
+        );
+        Ok(output_buffer)
+    }
+
     /// Evaluate the released static-H1 atom field and retain its vec4 buffer.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn gxtb_h1_binary_field_buffer_f32(
@@ -37,46 +59,144 @@ impl WebGpuContext {
                 &vec![[0.0_f32; 4]; input.atom_count as usize],
             );
         }
-        let terms = input
-            .terms
-            .iter()
-            .map(|term| GxtbH1FieldTermGpu {
-                displacement_scale: [
+
+        let mut term_pairs = Vec::with_capacity(input.terms.len());
+        let mut pairs = Vec::with_capacity(input.terms.len());
+        let mut pair_geometry = Vec::with_capacity(input.terms.len());
+        for atom in 0..input.atom_count as usize {
+            let start = input.offsets[atom] as usize;
+            let end = input.offsets[atom + 1] as usize;
+            for term in &input.terms[start..end] {
+                let pair_index = to_u32(pairs.len(), "g-xTB static H1 direct pair index")?;
+                term_pairs.push(pair_index);
+                pairs.push(GxtbH1FieldPairF32 {
+                    atoms: [
+                        if term.sign < 0.0 { atom as u32 } else { u32::MAX },
+                        u32::MAX,
+                    ],
+                    scale_reference: [term.pair_scale, term.reference_distance],
+                });
+                pair_geometry.push([
                     term.displacement[0],
                     term.displacement[1],
                     term.displacement[2],
-                    term.pair_scale,
-                ],
-                reference_sign: [term.reference_distance, term.sign, 0.0, 0.0],
-            })
-            .collect::<Vec<_>>();
+                    0.0,
+                ]);
+            }
+        }
         let params = GxtbH1FieldParamsGpu {
             atom_count: input.atom_count,
             term_count: to_u32(input.terms.len(), "g-xTB static H1 field term count")?,
+            pair_count: to_u32(pairs.len(), "g-xTB static H1 direct pair count")?,
             reserved0: 0,
-            reserved1: 0,
             steepness: input.steepness,
+            reserved1: 0.0,
             reserved2: 0.0,
             reserved3: 0.0,
-            reserved4: 0.0,
         };
-        let params_buffer = self.create_uniform("g-xTB static H1 field params", &params);
         let offsets_buffer =
             self.create_storage("g-xTB static H1 field offsets", &input.offsets)?;
-        let terms_buffer = self.create_storage("g-xTB static H1 field terms", &terms)?;
-        let output_buffer = self
-            .create_output::<[f32; 4]>("g-xTB static H1 field output", input.atom_count as usize)?;
-        self.dispatch(
-            find_kernel("gxtb_h1_binary_field_main")?,
-            &[
-                (0, &params_buffer),
-                (1, &offsets_buffer),
-                (2, &terms_buffer),
-                (3, &output_buffer),
-            ],
-            [div_ceil(params.atom_count, 64), 1, 1],
-        );
-        Ok(output_buffer)
+        let term_pairs_buffer =
+            self.create_storage("g-xTB static H1 field term pairs", &term_pairs)?;
+        let pairs_buffer = self.create_storage("g-xTB static H1 field pairs", &pairs)?;
+        let pair_geometry_buffer =
+            self.create_storage("g-xTB static H1 field pair geometry", &pair_geometry)?;
+        self.dispatch_gxtb_h1_binary_field(
+            params,
+            &offsets_buffer,
+            &term_pairs_buffer,
+            &pairs_buffer,
+            &pair_geometry_buffer,
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn gxtb_h1_binary_field_indexed_buffer_f32(
+        &self,
+        input: &GxtbH1FieldInputF32,
+        pair_indices: &[u32],
+        pairs: &[GxtbH1FieldPairF32],
+        pair_displacements: &[[f32; 4]],
+    ) -> Result<wgpu::Buffer> {
+        let atom_count = input.atom_count as usize;
+        if input.atom_count == 0
+            || input.offsets.len() != atom_count + 1
+            || input.offsets.first().copied() != Some(0)
+            || input.offsets.last().copied().map(|value| value as usize) != Some(pair_indices.len())
+            || input.offsets.windows(2).any(|window| window[0] > window[1])
+            || pairs.len() != pair_displacements.len()
+            || !input.steepness.is_finite()
+            || input.steepness <= 0.0
+        {
+            return Err(Error::InvalidInput(
+                "prepared WebGPU H1 indexed adjacency is inconsistent".to_string(),
+            ));
+        }
+        if pair_indices.is_empty() {
+            return self.create_storage(
+                "g-xTB static H1 zero field",
+                &vec![[0.0_f32; 4]; atom_count],
+            );
+        }
+        if pair_indices.iter().any(|&pair| pair as usize >= pairs.len())
+            || pairs.iter().any(|pair| {
+                pair.atoms[0] as usize >= atom_count
+                    || pair.atoms[1] as usize >= atom_count
+                    || pair.atoms[0] == pair.atoms[1]
+                    || !pair.scale_reference.iter().all(|value| value.is_finite())
+                    || pair.scale_reference[1] <= 0.0
+            })
+            || pair_displacements.iter().any(|displacement| {
+                !displacement[..3].iter().all(|value| value.is_finite())
+                    || displacement[..3]
+                        .iter()
+                        .map(|value| value * value)
+                        .sum::<f32>()
+                        <= f32::MIN_POSITIVE
+            })
+        {
+            return Err(Error::InvalidInput(
+                "prepared WebGPU H1 indexed pair data is invalid".to_string(),
+            ));
+        }
+
+        let params = GxtbH1FieldParamsGpu {
+            atom_count: input.atom_count,
+            term_count: to_u32(pair_indices.len(), "prepared WebGPU H1 term count")?,
+            pair_count: to_u32(pairs.len(), "prepared WebGPU H1 pair count")?,
+            reserved0: 0,
+            steepness: input.steepness,
+            reserved1: 0.0,
+            reserved2: 0.0,
+            reserved3: 0.0,
+        };
+        let offsets_buffer = self.create_geometry_static_storage_with(
+            "g-xTB static H1 indexed offsets",
+            bytemuck::cast_slice(&input.offsets),
+            input.offsets.len(),
+            || Ok(input.offsets.clone()),
+        )?;
+        let term_pairs_buffer = self.create_geometry_static_storage_with(
+            "g-xTB static H1 indexed term pairs",
+            bytemuck::cast_slice(pair_indices),
+            pair_indices.len(),
+            || Ok(pair_indices.to_vec()),
+        )?;
+        let pairs_buffer = self.create_geometry_static_storage_with(
+            "g-xTB static H1 indexed pairs",
+            bytemuck::cast_slice(pairs),
+            pairs.len(),
+            || Ok(pairs.to_vec()),
+        )?;
+        let pair_geometry_buffer =
+            self.create_storage("g-xTB static H1 indexed pair geometry", pair_displacements)?;
+        self.dispatch_gxtb_h1_binary_field(
+            params,
+            &offsets_buffer,
+            &term_pairs_buffer,
+            &pairs_buffer,
+            &pair_geometry_buffer,
+        )
     }
 
     /// Evaluate the separately named released static-H1 atom field on WebGPU.

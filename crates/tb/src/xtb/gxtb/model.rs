@@ -4021,14 +4021,14 @@ impl Model {
         let mut e4_shell_potential = Array1::<Real>::zeros(basis.nsh);
         runtime
             .fourth_order()
-            .accumulate_binary_shell_resolved_potential_into(
+            .accumulate_shell_resolved_potential_into(
                 basis,
                 qsh.view(),
                 e4_shell_potential.view_mut(),
             )?;
         let e4_energy = runtime
             .fourth_order()
-            .binary_shell_resolved_energy(basis, qsh.view())?;
+            .shell_resolved_energy(basis, qsh.view())?;
         let e4 = gxtb_scalar_component(
             structure,
             basis,
@@ -4282,7 +4282,7 @@ impl Model {
         potential.vqp.assign(&aes_potential.vqp);
 
         if include_dispersion_potential {
-            let d4 = D4Dispersion::from_released_gxtb(structure);
+            let d4 = D4Dispersion::from_inactive_released_binary_audit(structure);
             let mut d4_cache = ContainerCache::new();
             d4.update(structure, &mut d4_cache)?;
             let mut d4_atom_potential = Array1::<Real>::zeros(structure.natoms);

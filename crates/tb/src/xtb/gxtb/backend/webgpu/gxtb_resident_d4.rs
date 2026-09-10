@@ -423,7 +423,7 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../bench_data/caffeine.xyz");
         let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
-        let dispersion = D4Dispersion::from_released_gxtb(&structure);
+        let dispersion = D4Dispersion::from_gxtb(&structure);
         let mut cache = ContainerCache::new();
         let input = dispersion.prepare_d4srev_resident_f32(&structure, &mut cache).unwrap();
         let expected_atm = dispersion.non_scf_energy(&structure, &mut cache).unwrap();

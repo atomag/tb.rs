@@ -1193,7 +1193,7 @@ fn gxtb_d4srev_periodic_atm_gradient_matches_energy_central_difference() {
 
     let mut cache = ContainerCache::new();
     let (_, analytic, _) = d4.non_scf_full(&structure, &mut cache).unwrap();
-    let released = D4Dispersion::from_released_gxtb(&structure);
+    let released = D4Dispersion::from_inactive_released_binary_audit(&structure);
     let mut released_cache = ContainerCache::new();
     let (_, released_gradient, _) = released
         .non_scf_full(&structure, &mut released_cache)

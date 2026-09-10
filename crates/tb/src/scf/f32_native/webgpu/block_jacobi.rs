@@ -10,7 +10,7 @@ pub(crate) const fn resident_block_jacobi_sweep_budget(n: usize) -> usize {
         0..=32 => 2,
         33..=96 => 6,
         97..=528 => 16,
-        _ => 20,
+        _ => 12,
     }
 }
 
@@ -86,6 +86,7 @@ pub(super) struct BlockJacobiGraph {
     reduction: [JacobiPass; 2],
     finish: JacobiPass,
     pub(super) state: wgpu::Buffer,
+    work: wgpu::Buffer,
     max_sweeps: usize,
 }
 
@@ -139,9 +140,15 @@ impl BlockJacobiGraph {
             max_sweeps: to_u32(max_sweeps, "block-Jacobi sweep budget")?,
             reserved: 0,
         };
+        let work = context.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("block-Jacobi device work arguments"), size: 36,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let base = context.create_uniform("block-Jacobi parameters", &params);
         let initial = JacobiPass::new(context, "block_jacobi_init_main",
-            &[(0, &base), (1, matrix), (2, vectors), (3, &state)],
+            &[(0, &base), (1, matrix), (2, vectors), (3, &state), (4, &work)],
             [div_ceil((n*n) as u32, 128), 1, 1])?;
         let mut rounds = Vec::with_capacity(participants - 1);
         for round in 0..participants - 1 {
@@ -163,12 +170,12 @@ impl BlockJacobiGraph {
                 &[(0, &base), (1, matrix), (2, &partials), (3, &state)],
                 [div_ceil((n*n) as u32, 128), 1, 1])?,
             JacobiPass::new(context, "block_jacobi_control_main",
-                &[(0, &base), (1, &partials), (2, &state)], [1, 1, 1])?,
+                &[(0, &base), (1, &partials), (2, &state), (3, &work)], [1, 1, 1])?,
         ];
         let finish = JacobiPass::new(context, "block_jacobi_sort_main",
             &[(0, &base), (1, matrix), (2, vectors), (3, sorted_vectors), (4, eigenvalues), (5, &state)],
             [n as u32, 1, 1])?;
-        Ok(Self { initial, rounds, reduction, finish, state, max_sweeps })
+        Ok(Self { initial, rounds, reduction, finish, state, work, max_sweeps })
     }
 
     pub(super) fn append_dispatches(&self, target: &mut Vec<ResidentDispatchIndirectArgs>) {
@@ -204,9 +211,20 @@ impl BlockJacobiGraph {
         self.initial.encode(context, pass, cursor);
         for _ in 0..self.max_sweeps {
             for round in &self.rounds {
-                for stage in round { stage.encode(context, pass, cursor); }
+                for (index, stage) in round.iter().enumerate() {
+                    pass.set_pipeline(&stage.pipeline);
+                    pass.set_bind_group(0, &stage.bind_group, &[]);
+                    cursor.dispatch_subproblem(pass, &self.work,
+                        index as u64 * DISPATCH_INDIRECT_ARGUMENT_BYTES);
+                    context.telemetry.record_dispatch();
+                }
             }
-            for stage in &self.reduction { stage.encode(context, pass, cursor); }
+            let stage = &self.reduction[0];
+            pass.set_pipeline(&stage.pipeline);
+            pass.set_bind_group(0, &stage.bind_group, &[]);
+            cursor.dispatch_subproblem(pass, &self.work, 2 * DISPATCH_INDIRECT_ARGUMENT_BYTES);
+            context.telemetry.record_dispatch();
+            self.reduction[1].encode(context, pass, cursor);
         }
         self.finish.encode(context, pass, cursor);
     }
@@ -218,6 +236,48 @@ mod tests {
     use ndarray::{s, ArrayView2};
 
     #[test]
+    fn block_jacobi_device_gate_resets_errors_and_obeys_parent_stop() {
+        let context=WebGpuContext::request_blocking().expect("native WebGPU required");
+        let n=33;
+        let mut source=vec![0.0_f32;n*n];
+        let matrix=context.create_mutable_readback_storage("gate matrix",&source).unwrap();
+        let vectors=context.create_output::<f32>("gate vectors",n*n).unwrap();
+        let sorted=context.create_output::<f32>("gate sorted",n*n).unwrap();
+        let eigenvalues=context.create_output::<f32>("gate eigenvalues",n).unwrap();
+        let graph=BlockJacobiGraph::new(&context,&matrix,&vectors,&sorted,&eigenvalues,n,1,1.0e-8).unwrap();
+        let mut schedule=Vec::new();graph.append_dispatches(&mut schedule);
+        let parent=context.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label:Some("stopped parent schedule"), contents:bytemuck::cast_slice(&vec![0_u32;schedule.len()*3]),
+            usage:wgpu::BufferUsages::INDIRECT });
+        for phase in 0..5 {
+            for i in 0..n { for j in 0..n {
+                source[i*n+j]=if phase==4 {42.0} else if i==j {i as f32} else if phase==0 {
+                    ((i+j+3)%7) as f32*0.013
+                } else {0.0};
+            }}
+            if phase==2 {source[0]=f32::NAN;}
+            context.write_buffer(&matrix,0,bytemuck::cast_slice(&source));
+            let scope=context.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            let mut cursor=if phase==4 {ResidentDispatchCursor::indirect(&parent)} else {ResidentDispatchCursor::direct()};
+            graph.encode_with_cursor(&context,&mut encoder,&mut cursor);
+            assert_eq!(cursor.count(),schedule.len());
+            let (state,work,actual)=context.begin_readback_many(encoder,
+                &[(&graph.state,size_of::<BlockJacobiState>()),(&graph.work,36),(&matrix,n*n*4)],"gate lifecycle").unwrap()
+                .wait_decode(|s|Ok((pod_slice_from_bytes::<BlockJacobiState>(s[0],1,"gate state")?[0],
+                    pod_vec_from_bytes::<u32>(s[1],9,"gate work")?,pod_vec_from_bytes::<f32>(s[2],n*n,"gate matrix")?))).unwrap();
+            assert!(pollster::block_on(scope.pop()).is_none(),"gate buffer usage validation");
+            assert!(work.iter().all(|&x|x==0),"phase={phase} terminal work {work:?}");
+            match phase {
+                0=>assert_eq!(state.flags[0],2,"non-vacuous exhaustion"),
+                2=>assert_eq!(state.flags[0],1,"nonfinite propagation"),
+                _=>assert_eq!(state.flags,[0,0,1,1],"phase={phase} reset state"),
+            }
+            if phase==4 {assert_eq!(actual,source,"stopped parent must suppress all nested matrix writes");}
+        }
+    }
+
+    #[test]
     fn production_sweep_budget_covers_repeated_fragment_spectra() {
         assert_eq!(resident_block_jacobi_sweep_budget(1), 2);
         assert_eq!(resident_block_jacobi_sweep_budget(32), 2);
@@ -225,8 +285,8 @@ mod tests {
         assert_eq!(resident_block_jacobi_sweep_budget(96), 6);
         assert_eq!(resident_block_jacobi_sweep_budget(97), 16);
         assert_eq!(resident_block_jacobi_sweep_budget(528), 16);
-        assert_eq!(resident_block_jacobi_sweep_budget(529), 20);
-        assert_eq!(resident_block_jacobi_sweep_budget(1024), 20);
+        assert_eq!(resident_block_jacobi_sweep_budget(529), 12);
+        assert_eq!(resident_block_jacobi_sweep_budget(1024), 12);
     }
 
     #[test]

@@ -78,8 +78,7 @@ struct DiatomicParamsGpu {
 struct DiatomicBlockGpu {
     offset_dimensions: [u32; 4],
     shell_counts: [u32; 4],
-    displacement_sigma: [f32; 4],
-    pi_delta: [f32; 4],
+    scales_reserved: [f32; 4],
 }
 
 #[repr(C)]
@@ -102,7 +101,8 @@ struct EhtShellGpu {
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct EhtPairGpu {
     shell_indices: [u32; 2],
-    distance_hscale: [f32; 2],
+    block_index: u32,
+    hscale: f32,
 }
 
 #[repr(C)]
@@ -181,64 +181,137 @@ impl WebGpuContext {
             }));
         }
 
-        let mut overlap_pairs = Vec::with_capacity(plan.multipole_pairs.len());
-        for (block, layout) in atom_pairs.iter().zip(&plan.block_layouts) {
-            let mut pair_index = layout.multipole_pair_offset;
-            for &row_shell in &layout.row_shells {
-                let row_angular = qvszp_shells[row_shell].angular as usize;
-                let row_offset = row_angular * row_angular;
-                for &col_shell in &layout.col_shells {
-                    let col_angular = qvszp_shells[col_shell].angular as usize;
-                    let col_offset = col_angular * col_angular;
-                    let pair = plan.multipole_pairs[pair_index];
-                    overlap_pairs.push(OverlapPairGpu {
-                        shell_indices_reserved: [pair.row_shell, pair.col_shell, 0, 0],
-                        overlap_target: [
-                            to_u32(layout.value_offset, "resident H0 overlap block offset")?,
-                            to_u32(layout.col_dimension, "resident H0 overlap row stride")?,
-                            to_u32(row_offset, "resident H0 overlap row AO offset")?,
-                            to_u32(col_offset, "resident H0 overlap column AO offset")?,
-                        ],
-                        displacement_intcut: [
-                            block.displacement[0],
-                            block.displacement[1],
-                            block.displacement[2],
-                            block.intcut,
-                        ],
-                    });
-                    pair_index += 1;
-                }
-            }
+        let pair_count = plan.pair_count;
+        let mut pair_key = Vec::with_capacity(qvszp_shells.len() + atom_pairs.len() + 1);
+        pair_key.push([
+            to_u32(qvszp_shells.len(), "resident H0 shell count")?,
+            to_u32(atom_pairs.len(), "resident H0 atom-pair count")?,
+            to_u32(pair_count, "resident H0 overlap pair count")?,
+            to_u32(plan.total_values, "resident H0 overlap value count")?,
+        ]);
+        for shell in qvszp_shells {
+            pair_key.push([shell.atom, shell.angular, 0, 0]);
         }
-
-        let diatomic_blocks = atom_pairs
-            .iter()
-            .zip(&plan.block_layouts)
-            .map(|(block, layout)| {
-                let maximum_shell_count = layout.row_shells.len().max(layout.col_shells.len());
-                DiatomicBlockGpu {
-                    offset_dimensions: [
-                        layout.value_offset as u32,
-                        layout.row_dimension as u32,
-                        layout.col_dimension as u32,
-                        (maximum_shell_count * maximum_shell_count) as u32,
-                    ],
-                    shell_counts: [
-                        layout.row_shells.len() as u32,
-                        layout.col_shells.len() as u32,
-                        0,
-                        0,
-                    ],
-                    displacement_sigma: [
-                        block.displacement[0],
-                        block.displacement[1],
-                        block.displacement[2],
-                        block.diatomic_scales[0],
-                    ],
-                    pi_delta: [block.diatomic_scales[1], block.diatomic_scales[2], 0.0, 0.0],
+        for block in atom_pairs {
+            pair_key.push([block.row_atom, block.col_atom, block.intcut.to_bits(), 0]);
+        }
+        let overlap_pairs_buffer = self.create_geometry_static_storage_with(
+            "resident H0 overlap pairs",
+            bytemuck::cast_slice(&pair_key),
+            pair_count,
+            || {
+                let mut overlap_pairs = Vec::with_capacity(pair_count);
+                for (block_index, (block, layout)) in
+                    atom_pairs.iter().zip(&plan.block_layouts).enumerate()
+                {
+                    for &row_shell in &layout.row_shells {
+                        let row_angular = qvszp_shells[row_shell].angular as usize;
+                        let row_offset = row_angular * row_angular;
+                        for &col_shell in &layout.col_shells {
+                            let col_angular = qvszp_shells[col_shell].angular as usize;
+                            let col_offset = col_angular * col_angular;
+                            overlap_pairs.push(OverlapPairGpu {
+                                shell_indices_reserved: [
+                                    to_u32(row_shell, "resident H0 row shell")?,
+                                    to_u32(col_shell, "resident H0 column shell")?,
+                                    to_u32(block_index, "resident H0 atom-pair index")?,
+                                    0,
+                                ],
+                                overlap_target: [
+                                    to_u32(layout.value_offset, "resident H0 overlap block offset")?,
+                                    to_u32(layout.col_dimension, "resident H0 overlap row stride")?,
+                                    to_u32(row_offset, "resident H0 overlap row AO offset")?,
+                                    to_u32(col_offset, "resident H0 overlap column AO offset")?,
+                                ],
+                                displacement_intcut: [0.0, 0.0, 0.0, block.intcut],
+                            });
+                        }
+                    }
                 }
+                Ok(overlap_pairs)
+            },
+        )?;
+
+        let mut h0_static_key = Vec::<u32>::with_capacity(
+            4 + qvszp_shells.len() * 2 + atom_pairs.len() * 9 + pair_count,
+        );
+        h0_static_key.extend_from_slice(&[
+            to_u32(qvszp_shells.len(), "resident H0 static shell count")?,
+            to_u32(atom_pairs.len(), "resident H0 static block count")?,
+            to_u32(pair_count, "resident H0 static pair count")?,
+            to_u32(plan.total_values, "resident H0 static value count")?,
+        ]);
+        for shell in qvszp_shells {
+            h0_static_key.extend_from_slice(&[shell.atom, shell.angular]);
+        }
+        for (block, layout) in atom_pairs.iter().zip(&plan.block_layouts) {
+            h0_static_key.extend_from_slice(&[
+                block.row_atom,
+                block.col_atom,
+                to_u32(layout.value_offset, "resident H0 static value offset")?,
+                to_u32(layout.factor_offset, "resident H0 static factor offset")?,
+                to_u32(layout.row_dimension, "resident H0 static row dimension")?,
+                to_u32(layout.col_dimension, "resident H0 static column dimension")?,
+                block.diatomic_scales[0].to_bits(),
+                block.diatomic_scales[1].to_bits(),
+                block.diatomic_scales[2].to_bits(),
+            ]);
+            h0_static_key.extend(block.hscale.iter().map(|value| value.to_bits()));
+        }
+        let diatomic_blocks_buffer = self.create_geometry_static_storage_with(
+            "resident H0 diatomic static blocks",
+            bytemuck::cast_slice(&h0_static_key),
+            atom_pairs.len(),
+            || {
+                Ok(atom_pairs
+                    .iter()
+                    .zip(&plan.block_layouts)
+                    .map(|(block, layout)| {
+                        let maximum_shell_count =
+                            layout.row_shells.len().max(layout.col_shells.len());
+                        DiatomicBlockGpu {
+                            offset_dimensions: [
+                                layout.value_offset as u32,
+                                layout.row_dimension as u32,
+                                layout.col_dimension as u32,
+                                (maximum_shell_count * maximum_shell_count) as u32,
+                            ],
+                            shell_counts: [
+                                layout.row_shells.len() as u32,
+                                layout.col_shells.len() as u32,
+                                0,
+                                0,
+                            ],
+                            scales_reserved: [
+                                block.diatomic_scales[0],
+                                block.diatomic_scales[1],
+                                block.diatomic_scales[2],
+                                0.0,
+                            ],
+                        }
+                    })
+                    .collect::<Vec<_>>())
+            },
+        )?;
+        let diatomic_geometry = atom_pairs
+            .iter()
+            .map(|block| {
+                let distance = block
+                    .displacement
+                    .iter()
+                    .map(|value| value * value)
+                    .sum::<f32>()
+                    .sqrt();
+                [
+                    block.displacement[0],
+                    block.displacement[1],
+                    block.displacement[2],
+                    distance,
+                ]
             })
             .collect::<Vec<_>>();
+        let diatomic_geometry_buffer =
+            self.create_storage("resident H0 diatomic geometry", &diatomic_geometry)?;
 
         let eht_shell_records = eht_shells
             .iter()
@@ -257,32 +330,47 @@ impl WebGpuContext {
                 ],
             })
             .collect::<Vec<_>>();
-        let eht_pair_records = plan
-            .eht_pairs
-            .iter()
-            .map(|pair| EhtPairGpu {
-                shell_indices: [pair.shell_a, pair.shell_b],
-                distance_hscale: [pair.distance, pair.hscale],
-            })
-            .collect::<Vec<_>>();
-        let eht_ao_blocks = plan
-            .block_layouts
-            .iter()
-            .map(|layout| EhtAoBlockGpu {
-                offsets_dimensions: [
-                    layout.value_offset as u32,
-                    layout.factor_offset as u32,
-                    layout.row_dimension as u32,
-                    layout.col_dimension as u32,
-                ],
-                shell_counts: [
-                    layout.row_shells.len() as u32,
-                    layout.col_shells.len() as u32,
-                    0,
-                    0,
-                ],
-            })
-            .collect::<Vec<_>>();
+        let eht_pairs_buffer = self.create_geometry_static_storage_with(
+            "resident H0 EHT pairs",
+            bytemuck::cast_slice(&h0_static_key),
+            pair_count,
+            || {
+                let mut pairs = Vec::with_capacity(pair_count);
+                for (block_index, (block, layout)) in
+                    atom_pairs.iter().zip(&plan.block_layouts).enumerate()
+                {
+                    let mut local_pair = 0usize;
+                    for &row_shell in &layout.row_shells {
+                        for &col_shell in &layout.col_shells {
+                            pairs.push(EhtPairGpu {
+                                shell_indices: [
+                                    to_u32(col_shell, "resident H0 EHT shell A")?,
+                                    to_u32(row_shell, "resident H0 EHT shell B")?,
+                                ],
+                                block_index: to_u32(block_index, "resident H0 EHT block index")?,
+                                hscale: block.hscale[local_pair],
+                            });
+                            local_pair += 1;
+                        }
+                    }
+                    debug_assert_eq!(local_pair, block.hscale.len());
+                }
+                Ok(pairs)
+            },
+        )?;
+        let mut eht_ao_key = Vec::with_capacity(plan.block_layouts.len());
+        for layout in &plan.block_layouts {
+            eht_ao_key.push([
+                to_u32(layout.value_offset, "resident H0 EHT AO value offset")?,
+                to_u32(layout.factor_offset, "resident H0 EHT AO factor offset")?,
+                to_u32(layout.row_dimension, "resident H0 EHT AO row dimension")?,
+                to_u32(layout.col_dimension, "resident H0 EHT AO column dimension")?,
+                to_u32(layout.row_shells.len(), "resident H0 EHT AO row shell count")?,
+                to_u32(layout.col_shells.len(), "resident H0 EHT AO column shell count")?,
+                0,
+                0,
+            ]);
+        }
 
         let qvszp_params = QvszpParamsGpu {
             atom_count: to_u32(atoms.len(), "resident H0 q-vSZP atom count")?,
@@ -292,7 +380,7 @@ impl WebGpuContext {
         };
         let overlap_params = OverlapParamsGpu {
             shell_count: qvszp_params.shell_count,
-            pair_count: to_u32(plan.multipole_pairs.len(), "resident H0 overlap pair count")?,
+            pair_count: to_u32(pair_count, "resident H0 overlap pair count")?,
             primitive_count: qvszp_params.primitive_count,
             value_count: to_u32(plan.total_values, "resident H0 overlap value count")?,
         };
@@ -303,7 +391,7 @@ impl WebGpuContext {
             reserved1: 0,
         };
         let eht_params = EhtParamsGpu {
-            pair_count: to_u32(plan.eht_pairs.len(), "resident H0 EHT pair count")?,
+            pair_count: to_u32(pair_count, "resident H0 EHT pair count")?,
             shell_count: to_u32(eht_shells.len(), "resident H0 EHT shell count")?,
             reserved0: 0,
             reserved1: 0,
@@ -332,30 +420,48 @@ impl WebGpuContext {
 
         let overlap_params_buffer =
             self.create_uniform("resident H0 overlap params", &overlap_params);
-        let overlap_pairs_buffer =
-            self.create_storage("resident H0 overlap pairs", &overlap_pairs)?;
         let raw_overlap_output =
             self.create_output::<f32>("resident H0 raw overlap", plan.total_values)?;
 
         let diatomic_params_buffer =
             self.create_uniform("resident H0 diatomic params", &diatomic_params);
-        let diatomic_blocks_buffer =
-            self.create_storage("resident H0 diatomic blocks", &diatomic_blocks)?;
         let scaled_overlap_output =
             self.create_output::<f32>("resident H0 scaled overlap", plan.total_values)?;
 
         let eht_params_buffer = self.create_uniform("resident H0 EHT params", &eht_params);
         let eht_shells_buffer =
             self.create_storage("resident H0 EHT shells", &eht_shell_records)?;
-        let eht_pairs_buffer = self.create_storage("resident H0 EHT pairs", &eht_pair_records)?;
         let eht_pair_output = self.create_output::<EhtPairOutputGpu>(
             "resident H0 EHT pair output",
-            plan.eht_pairs.len(),
+            pair_count,
         )?;
 
         let eht_ao_params_buffer = self.create_uniform("resident H0 EHT AO params", &eht_ao_params);
-        let eht_ao_blocks_buffer =
-            self.create_storage("resident H0 EHT AO blocks", &eht_ao_blocks)?;
+        let eht_ao_blocks_buffer = self.create_geometry_static_storage_with(
+            "resident H0 EHT AO blocks",
+            bytemuck::cast_slice(&eht_ao_key),
+            plan.block_layouts.len(),
+            || {
+                Ok(plan
+                    .block_layouts
+                    .iter()
+                    .map(|layout| EhtAoBlockGpu {
+                        offsets_dimensions: [
+                            layout.value_offset as u32,
+                            layout.factor_offset as u32,
+                            layout.row_dimension as u32,
+                            layout.col_dimension as u32,
+                        ],
+                        shell_counts: [
+                            layout.row_shells.len() as u32,
+                            layout.col_shells.len() as u32,
+                            0,
+                            0,
+                        ],
+                    })
+                    .collect::<Vec<_>>())
+            },
+        )?;
         let hamiltonian_output =
             self.create_output::<f32>("resident H0 Hamiltonian", plan.total_values)?;
 
@@ -379,6 +485,7 @@ impl WebGpuContext {
                 (2, &qvszp_primitive_output),
                 (3, &overlap_pairs_buffer),
                 (4, &raw_overlap_output),
+                (5, &diatomic_geometry_buffer),
             ],
             linear_workgroups_2d(overlap_params.pair_count),
         );
@@ -389,6 +496,7 @@ impl WebGpuContext {
                 (1, &eht_shells_buffer),
                 (2, &eht_pairs_buffer),
                 (3, &eht_pair_output),
+                (4, &diatomic_geometry_buffer),
             ],
             [div_ceil(eht_params.pair_count, 64), 1, 1],
         );
@@ -397,8 +505,9 @@ impl WebGpuContext {
             &[
                 (0, &diatomic_params_buffer),
                 (1, &diatomic_blocks_buffer),
-                (2, &raw_overlap_output),
-                (3, &scaled_overlap_output),
+                (2, &diatomic_geometry_buffer),
+                (3, &raw_overlap_output),
+                (4, &scaled_overlap_output),
             ],
             linear_workgroups_2d(diatomic_params.block_count),
         );

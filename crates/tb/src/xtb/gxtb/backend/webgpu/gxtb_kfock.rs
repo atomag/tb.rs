@@ -5,6 +5,104 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resident_kfock_aliases_preserve_repeated_outputs_and_energy() {
+        let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+        for n in [1_usize, 17, 66, 132, 257, 528] {
+            let square = n * n;
+            let atoms = n.div_ceil(3);
+            let shells: Vec<u32> = (0..n as u32).collect();
+            let meta: Vec<_> = (0..n).map(|i| GxtbKfockShellMetaF32 {
+                owner_local: [(i / 3) as u32, (i % 3) as u32],
+                ao_range: [i as u32, 1], angular_pad: [0; 2], reserved: [0; 2],
+            }).collect();
+            let overlap: Vec<f32> = (0..square).map(|i| if i / n == i % n { 1.0 }
+                else { (((i/n).min(i%n)*13+(i/n).max(i%n)*7)%17) as f32/512.0 }).collect();
+            let base: Vec<f32> = (0..square).map(|i| if i/n > i%n { f32::NAN }
+                else { (i%23) as f32/32.0-0.25 }).collect();
+            let base_buffer = context.create_storage("alias base", &base).unwrap();
+            let graph = GxtbKfockResident::new(&context, &base_buffer, &overlap, &meta, &shells, atoms, 3, n).unwrap();
+            let planes = [&graph._density_overlap, &graph._overlap_density_overlap,
+                &graph._product_source, &graph._cluster1, &graph._cluster2,
+                &graph._overlap_product_source, &graph._source_accumulator,
+                &graph._source_overlap, &graph._raw_fock, &graph.combined_fock];
+            let mut unique = Vec::new();
+            for plane in planes { if !unique.contains(&plane) { unique.push(plane); } }
+            assert_eq!(unique.len(), 5, "ten logical planes must use five physical planes");
+            assert_eq!(graph.passes.len(), if n > 256 { 11 } else { 12 });
+            assert_eq!(graph.energy_pass, graph.passes.len() - 2);
+            for phase in 0..3 {
+                // Every generation differs; poison scratch to expose incomplete writes.
+                for plane in &unique { context.write_buffer(plane, 0, bytemuck::cast_slice(&vec![f32::NAN; square])); }
+                let density: Vec<f32> = (0..square).map(|i| ((i*19+phase*11)%37) as f32/128.0-0.125).collect();
+                let invariant: Vec<f32> = (0..square).map(|i| ((i+3)%19) as f32/256.0).collect();
+                let scales: Vec<[f32; 2]> = (0..square).map(|i| [(i%7) as f32/128.0, (i%11) as f32/256.0]).collect();
+                let onsite: Vec<f32> = (0..square).map(|i| (i%13) as f32/512.0).collect();
+                let derivative: Vec<f32> = (0..9*n).map(|i| ((i*7+phase)%23) as f32/256.0-0.03125).collect();
+                let rotational: Vec<f32> = (0..3*n).map(|i| (i%11) as f32/512.0).collect();
+                let reference = context.gxtb_kfock_direct_f32(GxtbKfockDirectInputF32 {
+                    density: &density, overlap: &overlap, invariant_scale: &invariant,
+                    cluster1_scales: &scales, onsite_lambda: &onsite, shell_meta: &meta,
+                    charge_derivative: &derivative, rotational_derivative: &rotational,
+                    atom_count: atoms, max_local_shells: 3, nspin: 1, n,
+                }).unwrap();
+                for (buffer, values) in [(&graph.density, density.as_slice()),
+                    (&graph.invariant_scale, invariant.as_slice()), (&graph.onsite_lambda, onsite.as_slice()),
+                    (&graph.charge_derivative, derivative.as_slice()), (&graph.rotational_derivative, rotational.as_slice())] {
+                    context.write_buffer(buffer, 0, bytemuck::cast_slice(values));
+                }
+                context.write_buffer(&graph.cluster1_scales, 0, bytemuck::cast_slice(&scales));
+                let ref_raw = context.create_storage("unaliased raw", &reference.fock).unwrap();
+                let ref_scalar = context.create_storage("unaliased scalar", &reference.scalar_response).unwrap();
+                let ref_complete = context.create_output::<f32>("unaliased complete", square).unwrap();
+                let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                context.encode_dispatch(&mut encoder, find_kernel("gxtb_scf_kfock_combine_main").unwrap(),
+                    &[(0,&graph._params),(1,&base_buffer),(2,&ref_raw),(3,&graph._overlap),
+                      (4,&graph._ao_to_shell),(5,&ref_scalar),(6,&ref_complete)], [div_ceil(square as u32,64),1,1]);
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+                    graph.encode_passes(&context, &mut pass);
+                }
+                let actual = context.begin_readback_many(encoder, &[
+                    (&graph._raw_fock, square*4), (&graph.scalar_response, n*4),
+                    (&graph.energy, 8), (&graph.combined_fock, square*4), (&ref_complete, square*4)], "alias results").unwrap()
+                    .wait_decode(|s| Ok((pod_vec_from_bytes::<f32>(s[0],square,"raw")?,
+                        pod_vec_from_bytes::<f32>(s[1],n,"scalar")?, pod_vec_from_bytes::<f32>(s[2],2,"energy")?,
+                        pod_vec_from_bytes::<f32>(s[3],square,"complete")?,
+                        pod_vec_from_bytes::<f32>(s[4],square,"unaliased complete")?))).unwrap();
+                assert_eq!(actual.3, actual.4, "complete epilogue must remain bit-identical");
+                assert_eq!(actual.0, reference.fock, "raw n={n} phase={phase}");
+                assert_eq!(actual.1, reference.scalar_response, "scalar n={n} phase={phase}");
+                let expected: f64 = density.iter().zip(&reference.fock).map(|(&p,&k)| 0.5*f64::from(p)*f64::from(k)).sum();
+                let magnitude: f64 = density.iter().zip(&reference.fock).map(|(&p,&k)| (0.5*f64::from(p)*f64::from(k)).abs()).sum();
+                assert!((f64::from(actual.2[0])+f64::from(actual.2[1])-expected).abs() <= 2e-12*magnitude.max(1.0));
+                for row in 0..n { for col in 0..n {
+                    let i = row.min(col)*n+row.max(col);
+                    // CPU and Metal may contract the epilogue differently. The
+                    // exact oracle above isolates aliasing; this f64 oracle bounds arithmetic.
+                    let lowering = 0.5*f64::from(overlap[i])*(f64::from(reference.scalar_response[row.min(col)])+f64::from(reference.scalar_response[row.max(col)]));
+                    let expected = f64::from(base[i])+f64::from(reference.fock[i])-lowering;
+                    let scale = f64::from(base[i]).abs()+f64::from(reference.fock[i]).abs()+lowering.abs();
+                    assert!((f64::from(actual.3[row*n+col])-expected).abs() <= 4.0*f64::from(f32::EPSILON)*scale.max(1.0));
+                    assert_eq!(actual.3[row*n+col].to_bits(), actual.3[col*n+row].to_bits());
+                }}
+                for plane in &unique { context.write_buffer(plane, 0, bytemuck::cast_slice(&vec![f32::NAN; square])); }
+                context.write_buffer(&graph.energy, 0, bytemuck::cast_slice(&[f32::NAN; 2]));
+                let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+                    graph.encode_bootstrap_fock_passes(&context, &mut pass);
+                }
+                let (boot, energy) = context.begin_readback_many(encoder,
+                    &[(&graph.combined_fock, square*4), (&graph.energy, 8)], "alias bootstrap").unwrap()
+                    .wait_decode(|s| Ok((pod_vec_from_bytes::<f32>(s[0],square,"bootstrap Fock")?,
+                        pod_vec_from_bytes::<f32>(s[1],2,"untouched energy")?))).unwrap();
+                assert_eq!(boot, actual.3, "bootstrap must execute every Fock dependency");
+                assert!(energy.iter().all(|e| e.is_nan()), "bootstrap must skip only energy");
+            }
+        }
+    }
+
+    #[test]
     fn energy_pair_preserves_low_part_and_matches_f64_contraction() {
         let context = WebGpuContext::request_blocking().expect("native WebGPU adapter");
         for n in [1, 16, 66, 132, 264, 528] {
@@ -447,7 +545,8 @@ pub(crate) struct GxtbKfockDynamicInputF32<'a> {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GxtbKfockResidentCoefficientInputF32<'a> {
-    pub(crate) pair_static: &'a [[f32; 4]],
+    pub(crate) pair_base_sp: &'a [[f32; 2]],
+    pub(crate) pair_prefactor: &'a [f32],
     pub(crate) ao_shell: &'a [u32],
     pub(crate) ao_coefficients: &'a [[f32; 2]],
     pub(crate) charge_derivative: &'a [f32],
@@ -466,8 +565,8 @@ pub(crate) struct GxtbKfockResidentCoefficientOutputF32 {
 struct KfockCoefficientParamsGpu {
     n: u32,
     shell_count: u32,
+    reserved0: u32,
     reserved1: u32,
-    reserved2: u32,
 }
 
 #[repr(C)]
@@ -487,13 +586,15 @@ struct KfockResidentPass {
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) struct GxtbKfockCoefficientResident {
     _params: wgpu::Buffer,
-    _pair_static: wgpu::Buffer,
+    _pair_base_sp: wgpu::Buffer,
+    _pair_prefactor: wgpu::Buffer,
     _ao_static: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
     bind_group: wgpu::BindGroup,
     workgroups: [u32; 3],
 }
 
+// The energy pass index is recorded when the size-specialized graph is built.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) struct GxtbKfockResident {
     pub(super) n: usize,
@@ -528,6 +629,7 @@ pub(super) struct GxtbKfockResident {
     pub(super) energy: wgpu::Buffer,
     pub(super) combined_fock: wgpu::Buffer,
     passes: Vec<KfockResidentPass>,
+    energy_pass: usize,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -591,7 +693,8 @@ impl GxtbKfockCoefficientResident {
         })?;
         if n == 0
             || shell_count == 0
-            || input.pair_static.len() != shell_square
+            || input.pair_base_sp.len() != shell_square
+            || input.pair_prefactor.len() != shell_square
             || input.ao_shell.len() != n
             || input.ao_coefficients.len() != n
             || input
@@ -599,9 +702,10 @@ impl GxtbKfockCoefficientResident {
                 .iter()
                 .any(|&shell| shell as usize >= shell_count)
             || !input
-                .pair_static
+                .pair_base_sp
                 .iter()
                 .flatten()
+                .chain(input.pair_prefactor)
                 .chain(input.ao_coefficients.iter().flatten())
                 .all(|value| value.is_finite())
         {
@@ -612,8 +716,8 @@ impl GxtbKfockCoefficientResident {
         let params = KfockCoefficientParamsGpu {
             n: to_u32(n, "resident KFOCK coefficient AO dimension")?,
             shell_count: to_u32(shell_count, "resident KFOCK coefficient shell dimension")?,
+            reserved0: 0,
             reserved1: 0,
-            reserved2: 0,
         };
         let ao_static = input
             .ao_shell
@@ -625,8 +729,14 @@ impl GxtbKfockCoefficientResident {
             })
             .collect::<Vec<_>>();
         let params_buffer = context.create_uniform("resident KFOCK coefficient params", &params);
-        let pair_static =
-            context.create_storage("resident KFOCK coefficient pair static", input.pair_static)?;
+        let pair_base_sp =
+            context.create_storage("resident KFOCK coefficient pair base/SP", input.pair_base_sp)?;
+        let pair_prefactor = context.create_geometry_static_storage_with(
+            "resident KFOCK coefficient pair prefactor",
+            bytemuck::cast_slice(input.pair_prefactor),
+            input.pair_prefactor.len(),
+            || Ok(input.pair_prefactor.to_vec()),
+        )?;
         let ao_static =
             context.create_storage("resident KFOCK coefficient AO static", &ao_static)?;
         let pipeline = context.pipeline(find_kernel("gxtb_kfock_coefficients_resident_main")?);
@@ -637,16 +747,18 @@ impl GxtbKfockCoefficientResident {
             &[
                 (0, &params_buffer),
                 (1, shell_state),
-                (2, &pair_static),
-                (3, &ao_static),
-                (4, invariant_scale),
-                (5, cluster1_scales),
-                (6, onsite_lambda),
+                (2, &pair_base_sp),
+                (3, &pair_prefactor),
+                (4, &ao_static),
+                (5, invariant_scale),
+                (6, cluster1_scales),
+                (7, onsite_lambda),
             ],
         );
         Ok(Self {
             _params: params_buffer,
-            _pair_static: pair_static,
+            _pair_base_sp: pair_base_sp,
+            _pair_prefactor: pair_prefactor,
             _ao_static: ao_static,
             pipeline,
             bind_group,
@@ -838,14 +950,14 @@ impl GxtbKfockResident {
             context.create_uniform("resident KFOCK matrix params", &matrix_params);
         let density = density.clone();
         let overlap = overlap.clone();
-        let invariant_scale = context
-            .create_storage_mutable("resident KFOCK invariant scale", &vec![0.0_f32; square])?;
-        let cluster1_scales = context.create_storage_mutable(
-            "resident KFOCK cluster-1 scales",
-            &vec![[0.0_f32; 2]; square],
-        )?;
-        let onsite_lambda = context
-            .create_storage_mutable("resident KFOCK onsite Lambda", &vec![0.0_f32; square])?;
+        // The resident coefficient kernel covers every AO-square entry before
+        // the first KFOCK consumer, so these outputs need no host zero fill.
+        let invariant_scale =
+            context.create_output::<f32>("resident KFOCK invariant scale", square)?;
+        let cluster1_scales =
+            context.create_output::<[f32; 2]>("resident KFOCK cluster-1 scales", square)?;
+        let onsite_lambda =
+            context.create_output::<f32>("resident KFOCK onsite Lambda", square)?;
         let shell_meta =
             context.create_storage("resident KFOCK shell metadata", shell_meta_values)?;
         // Preserve global shell order within each atom, including interleaved owners.
@@ -884,17 +996,20 @@ impl GxtbKfockResident {
             context.create_output::<[f32; 4]>("resident KFOCK source vectors", n)?;
         let onsite_vectors =
             context.create_output::<[f32; 4]>("resident KFOCK onsite vectors", n)?;
-        let overlap_product_source =
-            context.create_output::<f32>("resident KFOCK S*source", square)?;
-        let source_accumulator =
-            context.create_output::<f32>("resident KFOCK source accumulator", square)?;
-        let source_overlap =
-            context.create_output::<f32>("resident KFOCK source*overlap", square)?;
-        let raw_fock = context.create_output::<f32>("resident KFOCK raw cache", square)?;
+        // Five physical planes implement ten logical values. Scalar response
+        // must consume P*S and S*P*S before the late exchange products begin.
+        // Each reuse is between dispatches, never a GEMM input/output alias:
+        // A: P*S -> S*source; B: S*P*S -> accumulator -> complete Fock;
+        // C: product source -> source*S; D: cluster 1 -> raw Fock;
+        // E: cluster 2 survives through finalization.
+        let overlap_product_source = density_overlap.clone();
+        let source_accumulator = overlap_density_overlap.clone();
+        let source_overlap = product_source.clone();
+        let raw_fock = cluster1.clone();
         let scalar_response =
             context.create_output::<f32>("resident KFOCK scalar response", shell_count)?;
         let energy = context.create_output::<f32>("resident KFOCK energy", 2)?;
-        let combined_fock = context.create_output::<f32>("resident KFOCK complete Fock", square)?;
+        let combined_fock = overlap_density_overlap.clone();
 
         let matrix_groups = [div_ceil(params.n, 16), div_ceil(params.n, 16), 1];
         let square_matmul_entry = square_matmul_entry_for_dimension(params.n as usize);
@@ -963,6 +1078,24 @@ impl GxtbKfockResident {
             ],
             ao_groups,
         )?);
+        // The scalar derivative depends only on the early products, not on
+        // finalized exchange. Evaluating it here releases both product planes.
+        passes.push(resident_kfock_pass(
+            context,
+            "gxtb_kfock_scalar_response_local_main",
+            &[
+                (0, &scalar_params_buffer),
+                (1, &density),
+                (2, &density_overlap),
+                (3, &overlap_density_overlap),
+                (4, &charge_derivative),
+                (5, &rotational_derivative),
+                (6, &shell_meta),
+                (7, &scalar_response),
+                (8, &atom_shells),
+            ],
+            shell_groups,
+        )?);
         passes.push(resident_kfock_pass(
             context,
             "gxtb_kfock_onsite_vectors_direct_main",
@@ -974,30 +1107,20 @@ impl GxtbKfockResident {
             ],
             ao_groups,
         )?);
-        passes.push(resident_kfock_pass(
-            context,
-            square_matmul_entry,
-            &[
-                (0, &matrix_params_buffer),
-                (1, &overlap),
-                (2, &product_source),
-                (7, &overlap_product_source),
-            ],
-            matrix_groups,
-        )?);
-        passes.push(resident_kfock_pass(
-            context,
-            "gxtb_kfock_source_combine_main",
-            &[
-                (0, &params_buffer),
-                (1, &cluster1),
-                (2, &overlap_product_source),
-                (3, &overlap),
-                (4, &onsite_vectors),
-                (5, &source_accumulator),
-            ],
-            square_groups,
-        )?);
+        if n > 256 {
+            // Keep the same 16x16 FMA tile; consume its result in registers.
+            // This eliminates one full-square store/load and one dispatch.
+            passes.push(resident_kfock_pass(context, "gxtb_kfock_source_matmul_main",
+                &[(0, &matrix_params_buffer), (1, &overlap), (2, &product_source),
+                  (3, &cluster1), (4, &onsite_vectors), (7, &source_accumulator)], matrix_groups)?);
+        } else {
+            passes.push(resident_kfock_pass(context, square_matmul_entry,
+                &[(0, &matrix_params_buffer), (1, &overlap), (2, &product_source),
+                  (7, &overlap_product_source)], matrix_groups)?);
+            passes.push(resident_kfock_pass(context, "gxtb_kfock_source_combine_main",
+                &[(0, &params_buffer), (1, &cluster1), (2, &overlap_product_source),
+                  (3, &overlap), (4, &onsite_vectors), (5, &source_accumulator)], square_groups)?);
+        }
         passes.push(resident_kfock_pass(
             context,
             square_matmul_entry,
@@ -1022,22 +1145,7 @@ impl GxtbKfockResident {
             ],
             square_groups,
         )?);
-        passes.push(resident_kfock_pass(
-            context,
-            "gxtb_kfock_scalar_response_local_main",
-            &[
-                (0, &scalar_params_buffer),
-                (1, &density),
-                (2, &density_overlap),
-                (3, &overlap_density_overlap),
-                (4, &charge_derivative),
-                (5, &rotational_derivative),
-                (6, &shell_meta),
-                (7, &scalar_response),
-                (8, &atom_shells),
-            ],
-            shell_groups,
-        )?);
+        let energy_pass = passes.len();
         passes.push(resident_kfock_pass(
             context,
             "gxtb_kfock_energy_pair_main",
@@ -1097,6 +1205,7 @@ impl GxtbKfockResident {
             energy,
             combined_fock,
             passes,
+            energy_pass,
         })
     }
 
@@ -1231,6 +1340,26 @@ impl GxtbKfockResident {
             pass.set_pipeline(&resident_pass.pipeline);
             pass.set_bind_group(0, &resident_pass.bind_group, &[]);
             cursor.dispatch(pass, resident_pass.workgroups);
+            context.telemetry.record_dispatch();
+        }
+    }
+
+    pub(super) fn encode_bootstrap_fock_passes(
+        &self,
+        context: &WebGpuContext,
+        pass: &mut wgpu::ComputePass<'_>,
+    ) {
+        for (index, resident_pass) in self.passes.iter().enumerate() {
+            if index == self.energy_pass {
+                continue;
+            }
+            pass.set_pipeline(&resident_pass.pipeline);
+            pass.set_bind_group(0, &resident_pass.bind_group, &[]);
+            pass.dispatch_workgroups(
+                resident_pass.workgroups[0],
+                resident_pass.workgroups[1],
+                resident_pass.workgroups[2],
+            );
             context.telemetry.record_dispatch();
         }
     }

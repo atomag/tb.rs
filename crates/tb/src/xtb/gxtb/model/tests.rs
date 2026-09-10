@@ -15,9 +15,7 @@ use crate::repulsion::gxtb::{
 };
 use crate::scf::potential::ScfPotentialScratch;
 use crate::xtb::acp::GxtbPbcAcpContraction;
-use crate::xtb::gxtb::charge::{
-    FirstOrder, FourthOrder, GxtbTb1DiscontinuityMode, SecondOrder, ThirdOrder,
-};
+use crate::xtb::gxtb::charge::{FirstOrder, FourthOrder, SecondOrder, ThirdOrder};
 use crate::xtb::gxtb_xtb_param_data;
 use crate::xtb::h0::CoreHamiltonian;
 use crate::xtb::qvszp::{
@@ -744,13 +742,8 @@ fn model_adds_shell_tb_potentials_from_pre_scf_internal_cn_and_wavefunction_char
         )
         .expect("add g-xTB shell TB potential");
 
-    let tb1 = FirstOrder::from_gxtb_tables_with_discontinuity_mode(
-        &structure,
-        &basis,
-        &internal_cn,
-        GxtbTb1DiscontinuityMode::BinaryHalf,
-    )
-    .expect("reference first-order shell TB");
+    let tb1 = FirstOrder::from_gxtb_tables(&structure, &basis, &internal_cn)
+        .expect("reference first-order shell TB");
     let tb2 = SecondOrder::from_gxtb_tables(&structure, &basis, &internal_cn)
         .expect("reference second-order shell TB");
     let tb3 = ThirdOrder::from_gxtb_tables(&structure, &basis, &internal_cn)
@@ -779,11 +772,11 @@ fn model_adds_shell_tb_potentials_from_pre_scf_internal_cn_and_wavefunction_char
         .accumulate_potential_into(&wfn.qsh[0], expected_vsh.view_mut())
         .expect("second-order shell potential");
     let mut tb3_shell = ndarray::Array1::zeros(basis.nsh);
-    // Released finite TB3 suppresses SI Eq. 138 atom writeback.
-    tb3.accumulate_potential_released_finite_into(&basis, wfn.qsh[0].view(), tb3_shell.view_mut())
-        .expect("third-order released shell potential");
+    // Current-release TB3 is shell-only and has no atom writeback.
+    tb3.accumulate_shell_resolved_potential_into(&basis, wfn.qsh[0].view(), tb3_shell.view_mut())
+        .expect("third-order current-release shell potential");
     expected_vsh += &tb3_shell;
-    tb4.accumulate_binary_shell_resolved_potential_into(
+    tb4.accumulate_shell_resolved_potential_into(
         &basis,
         wfn.qsh[0].view(),
         expected_vsh.view_mut(),
@@ -843,13 +836,8 @@ fn model_evaluates_shell_tb_energy_from_pre_scf_internal_cn_and_wavefunction_cha
         .shell_tb_energy_from_pre_scf_state(&structure, &basis, &state, &wfn, &mut runtime)
         .expect("evaluate g-xTB shell TB energy");
 
-    let tb1 = FirstOrder::from_gxtb_tables_with_discontinuity_mode(
-        &structure,
-        &basis,
-        &internal_cn,
-        GxtbTb1DiscontinuityMode::BinaryHalf,
-    )
-    .expect("reference first-order shell TB");
+    let tb1 = FirstOrder::from_gxtb_tables(&structure, &basis, &internal_cn)
+        .expect("reference first-order shell TB");
     let tb2 = SecondOrder::from_gxtb_tables(&structure, &basis, &internal_cn)
         .expect("reference second-order shell TB");
     let tb3 = ThirdOrder::from_gxtb_tables(&structure, &basis, &internal_cn)
@@ -871,7 +859,7 @@ fn model_evaluates_shell_tb_energy_from_pre_scf_internal_cn_and_wavefunction_cha
         .energy(&basis, wfn.qat[0].view(), wfn.qsh[0].view())
         .unwrap();
     let expected_fourth_order = tb4
-        .binary_shell_resolved_energy(&basis, wfn.qsh[0].view())
+        .shell_resolved_energy(&basis, wfn.qsh[0].view())
         .unwrap();
 
     assert!(

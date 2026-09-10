@@ -39,16 +39,8 @@ struct PreparedOneElectronParamsGpu {
 struct OverlapDipoleParamsGpu {
     shell_count: u32,
     pair_count: u32,
-    primitive_count: u32,
+    intcut: f32,
     nao: u32,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct OverlapDipolePairGpu {
-    shell_indices_reserved: [u32; 4],
-    dense_target: [u32; 4],
-    displacement_intcut: [f32; 4],
 }
 
 #[repr(C)]
@@ -191,81 +183,57 @@ impl WebGpuContext {
         let pair_count = shell_count.checked_mul(shell_count).ok_or_else(|| {
             Error::InvalidInput("resident prepared H1 shell-pair count overflows usize".to_string())
         })?;
-        let mut pairs = Vec::with_capacity(pair_count);
-        for row_shell in 0..shell_count {
-            let row = &plan.acp_shells[row_shell];
-            let row_count = plan.acp_shell_ao_counts[row_shell];
-            if row_count != gxtb_spherical_count_f32(row.angular) {
+        let nao = to_u32(plan.nao, "resident prepared H1 AO count")?;
+        let mut pair_key = Vec::with_capacity(shell_count + 1);
+        pair_key.push([
+            to_u32(shell_count, "resident H1 shell count")?,
+            nao,
+            plan.acp_intcut.to_bits(),
+            0,
+        ]);
+        for (shell_index, shell) in plan.acp_shells.iter().enumerate() {
+            let count = plan.acp_shell_ao_counts[shell_index];
+            if count != gxtb_spherical_count_f32(shell.angular) {
                 return Err(Error::InvalidInput(format!(
-                    "resident prepared H1 row shell {row_shell} has angular {} but {} AOs",
-                    row.angular, row_count
+                    "resident prepared H1 shell {shell_index} has angular {} but {} AOs",
+                    shell.angular, count
                 )));
             }
-            let row_atom = row.atom as usize;
-            let row_position = *plan.positions.get(row_atom).ok_or_else(|| {
-                Error::InvalidInput(format!(
-                    "resident prepared H1 row shell {row_shell} atom {row_atom} is out of range"
-                ))
-            })?;
-            for col_shell in 0..shell_count {
-                let col = &plan.acp_shells[col_shell];
-                let col_count = plan.acp_shell_ao_counts[col_shell];
-                if col_count != gxtb_spherical_count_f32(col.angular) {
-                    return Err(Error::InvalidInput(format!(
-                        "resident prepared H1 column shell {col_shell} has angular {} but {} AOs",
-                        col.angular, col_count
-                    )));
-                }
-                let col_atom = col.atom as usize;
-                let col_position = *plan.positions.get(col_atom).ok_or_else(|| {
-                    Error::InvalidInput(format!(
-                        "resident prepared H1 column shell {col_shell} atom {col_atom} is out of range"
-                    ))
-                })?;
-                pairs.push(OverlapDipolePairGpu {
-                    shell_indices_reserved: [
-                        to_u32(row_shell, "resident H1 row shell")?,
-                        to_u32(col_shell, "resident H1 column shell")?,
-                        0,
-                        0,
-                    ],
-                    dense_target: [
-                        to_u32(
-                            plan.acp_shell_ao_offsets[row_shell],
-                            "resident H1 row AO offset",
-                        )?,
-                        to_u32(
-                            plan.acp_shell_ao_offsets[col_shell],
-                            "resident H1 column AO offset",
-                        )?,
-                        0,
-                        0,
-                    ],
-                    displacement_intcut: [
-                        col_position[0] - row_position[0],
-                        col_position[1] - row_position[1],
-                        col_position[2] - row_position[2],
-                        plan.acp_intcut,
-                    ],
-                });
+            if shell.atom as usize >= plan.positions.len() {
+                return Err(Error::InvalidInput(format!(
+                    "resident prepared H1 shell {shell_index} atom {} is out of range",
+                    shell.atom
+                )));
             }
+            pair_key.push([
+                shell.atom,
+                shell.angular,
+                to_u32(plan.acp_shell_ao_offsets[shell_index], "resident H1 AO offset")?,
+                to_u32(count, "resident H1 AO count")?,
+            ]);
         }
-
-        let nao = to_u32(plan.nao, "resident prepared H1 AO count")?;
+        let positions_buffer = &acp.positions;
+        // Ordered pair (i,j) is recovered from the workgroup index. Store only
+        // O(nshell) AO starts instead of O(nshell^2) duplicated pair records.
+        let pairs_buffer = self.create_geometry_static_storage_with(
+            "resident prepared H1 shell AO starts",
+            bytemuck::cast_slice(&pair_key),
+            shell_count,
+            || plan.acp_shell_ao_offsets.iter()
+                .map(|&offset| to_u32(offset, "resident H1 AO start")).collect(),
+        )?;
         let matrix_len = plan.nao.checked_mul(plan.nao).ok_or_else(|| {
             Error::InvalidInput("resident prepared H1 dense extent overflows usize".to_string())
         })?;
         let multipole_params = OverlapDipoleParamsGpu {
-            shell_count: acp.total_shell_count,
-            pair_count: to_u32(pairs.len(), "resident prepared H1 shell-pair count")?,
-            primitive_count: acp.total_primitive_count,
+            shell_count: to_u32(shell_count, "resident H1 normal shell count")?,
+            pair_count: to_u32(pair_count, "resident prepared H1 shell-pair count")?,
+            intcut: plan.acp_intcut,
             nao,
         };
         let multipole_params_buffer =
             self.create_uniform("resident prepared H1 multipole params", &multipole_params);
-        let pairs_buffer = self.create_storage("resident prepared H1 shell pairs", &pairs)?;
         let overlap = self.create_output::<f32>("resident prepared H1 overlap", matrix_len)?;
-        let dipole = self.create_output::<[f32; 4]>("resident prepared H1 dipole", matrix_len)?;
         let integrals = self.create_output::<[f32; 16]>("resident prepared SCF integrals", matrix_len)?;
         self.dispatch(
             find_kernel("gxtb_overlap_dipole_dense_shell_pair_main")?,
@@ -274,20 +242,19 @@ impl WebGpuContext {
                 (1, &acp.shells),
                 (2, &acp.prepared_primitives),
                 (3, &pairs_buffer),
-                (4, &overlap),
-                (5, &dipole),
-                (6, &integrals),
+                (4, positions_buffer),
+                (5, &overlap),
+                (7, &integrals),
             ],
             linear_workgroups_2d(multipole_params.pair_count),
         );
 
-        let field = self.gxtb_h1_binary_field_buffer_f32(&plan.h1_field)?;
-        let positions = plan
-            .positions
-            .iter()
-            .map(|position| [position[0], position[1], position[2], 0.0])
-            .collect::<Vec<_>>();
-        let positions_buffer = self.create_storage("resident prepared H1 positions", &positions)?;
+        let field = self.gxtb_h1_binary_field_indexed_buffer_f32(
+            &plan.h1_field,
+            &plan.h1_field_pair_indices,
+            &plan.h1_field_pairs,
+            &plan.h1_field_pair_displacements,
+        )?;
         let ao_atoms_buffer =
             self.create_storage("resident prepared H1 AO owners", &plan.ao_atoms)?;
         let h1_params = PreparedH1ParamsGpu {
@@ -304,10 +271,10 @@ impl WebGpuContext {
             &[
                 (0, &h1_params_buffer),
                 (1, &ao_atoms_buffer),
-                (2, &positions_buffer),
+                (2, positions_buffer),
                 (3, &field),
                 (4, &overlap),
-                (5, &dipole),
+                (5, &integrals),
                 (6, &directed),
             ],
             [div_ceil(nao, 8), div_ceil(nao, 8), 1],
@@ -445,37 +412,66 @@ impl WebGpuContext {
                     plan.h0_pair_ao_offsets.len()
                 )));
             }
-            let scatter_blocks = h0_plan
-                .block_layouts
-                .iter()
-                .zip(&plan.h0_pair_ao_offsets)
-                .map(|(layout, offsets)| {
-                    Ok(H0ScatterBlockGpu {
-                        source_destination: [
-                            to_u32(layout.value_offset, "resident H0 packed offset")?,
-                            to_u32(offsets[0], "resident H0 global row AO offset")?,
-                            to_u32(offsets[1], "resident H0 global column AO offset")?,
-                            to_u32(layout.row_dimension, "resident H0 row dimension")?,
-                        ],
-                        dimensions: [
-                            to_u32(layout.col_dimension, "resident H0 column dimension")?,
-                            0,
-                            0,
-                            0,
-                        ],
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let block_count = h0_plan.block_layouts.len();
+            let mut scatter_key = Vec::with_capacity(block_count + 1);
+            scatter_key.push([
+                nao,
+                to_u32(block_count, "resident H0 scatter block count")?,
+                to_u32(h0_plan.total_values, "resident H0 packed value count")?,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ]);
+            for (layout, offsets) in h0_plan.block_layouts.iter().zip(&plan.h0_pair_ao_offsets) {
+                scatter_key.push([
+                    to_u32(layout.value_offset, "resident H0 packed offset")?,
+                    to_u32(offsets[0], "resident H0 global row AO offset")?,
+                    to_u32(offsets[1], "resident H0 global column AO offset")?,
+                    to_u32(layout.row_dimension, "resident H0 row dimension")?,
+                    to_u32(layout.col_dimension, "resident H0 column dimension")?,
+                    0,
+                    0,
+                    0,
+                ]);
+            }
             let scatter_params = H0ScatterParamsGpu {
                 nao,
-                block_count: to_u32(scatter_blocks.len(), "resident H0 scatter block count")?,
+                block_count: to_u32(block_count, "resident H0 scatter block count")?,
                 packed_value_count: to_u32(h0_plan.total_values, "resident H0 packed value count")?,
                 reserved0: 0,
             };
             let scatter_params_buffer =
                 self.create_uniform("resident H0 scatter params", &scatter_params);
-            let scatter_blocks_buffer =
-                self.create_storage("resident H0 scatter blocks", &scatter_blocks)?;
+            let scatter_blocks_buffer = self.create_geometry_static_storage_with(
+                "resident H0 scatter blocks",
+                bytemuck::cast_slice(&scatter_key),
+                block_count,
+                || {
+                    h0_plan
+                        .block_layouts
+                        .iter()
+                        .zip(&plan.h0_pair_ao_offsets)
+                        .map(|(layout, offsets)| {
+                            Ok(H0ScatterBlockGpu {
+                                source_destination: [
+                                    to_u32(layout.value_offset, "resident H0 packed offset")?,
+                                    to_u32(offsets[0], "resident H0 global row AO offset")?,
+                                    to_u32(offsets[1], "resident H0 global column AO offset")?,
+                                    to_u32(layout.row_dimension, "resident H0 row dimension")?,
+                                ],
+                                dimensions: [
+                                    to_u32(layout.col_dimension, "resident H0 column dimension")?,
+                                    0,
+                                    0,
+                                    0,
+                                ],
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()
+                },
+            )?;
             self.dispatch(
                 find_kernel("gxtb_h0_packed_scatter_main")?,
                 &[

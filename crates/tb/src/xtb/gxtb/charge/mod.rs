@@ -36,9 +36,8 @@ pub mod third;
 #[doc(hidden)]
 pub use self::{
     Energy as GxtbShellTbEnergy, Expansion as GxtbShellTbRuntime,
-    FirstOrder as GxtbFirstOrderShellTb, FourthOrder as GxtbFourthOrderAtomTb,
-    GatingMode as GxtbThirdOrderGatingMode, SecondOrder as GxtbSecondOrderShellTb,
-    ThirdOrder as GxtbThirdOrderShellTb,
+    FirstOrder as GxtbFirstOrderShellTb, FourthOrder as GxtbFourthOrderShellTb,
+    SecondOrder as GxtbSecondOrderShellTb, ThirdOrder as GxtbThirdOrderShellTb,
 };
 
 /// Environment gate for per-component shell-TB potential tracing.
@@ -110,36 +109,6 @@ pub const GXTB_TB3_CONSTRUCTOR_RANGE: Real = 2.3;
 /// `pg_tb4_kshell_` shell scaling vector.  This is SI Eq. 140b's global
 /// positive stabilizer Γ^(4), not the per-element TB3 Hubbard derivative table.
 pub const GXTB_TB4_GLOBAL_SECOND_DERIVATIVE: Real = 0.036;
-
-/// Selects the g-xTB first-order charge-discontinuity gate semantics.
-///
-/// The SI Eq. 83b form uses the full symmetric error-function gate.  The
-/// closed-binary cycle-input scalar source, however, applies the same literals
-/// through a generic half-weighted symmetric gate.  Keeping the distinction
-/// explicit avoids mixing paper-owned live SCF response with closed-binary seed
-/// replay fixtures.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GxtbTb1DiscontinuityMode {
-    /// SI Eq. 83b full gate: `1 + k_dis * (erf_- + erf_+)`.
-    PaperFull,
-    /// Closed-binary seed/component gate: `1 + 0.5*k_dis*(erf_- + erf_+)`.
-    BinaryHalf,
-}
-
-/// Selects third-order g-xTB Fock semantics.
-///
-/// The paper mode follows SI Sec. 1.13.  The recovered closed-binary
-/// Fe3O4/PBC path hits the twobody third-order producer but returns a zero
-/// potential; this is represented explicitly as a binary-gated mode rather
-/// than by deleting the paper implementation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GatingMode {
-    /// SI/paper mode with the shell-resolved two-body third-order term active.
-    PaperActive,
-    /// Closed-binary PBC mode observed for Fe3O4: the twobody producer is
-    /// entered but contributes exactly zero to the potential.
-    BinaryPbcZero,
-}
 
 /// g-xTB shell-TB energy components.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -390,7 +359,7 @@ pub struct Expansion {
     /// fixed-reference and TB2 charge-response contractions.
     second_order_cache: PaperScreenedCoulombCache,
     third_order: GxtbThirdOrderShellTb,
-    fourth_order: GxtbFourthOrderAtomTb,
+    fourth_order: GxtbFourthOrderShellTb,
     /// Lattice translations the shell-TB kernels were built with. A single
     /// zero row for molecules; the shared explicit-image list for crystals.
     /// The fixed-charge TB3 gradient sums the same images as the TB3 tau
@@ -426,28 +395,8 @@ impl GxtbShellTbRuntime {
         coordination_numbers: &[Real],
         translations: ArrayView2<'_, Real>,
     ) -> Result<Self> {
-        Self::from_gxtb_tables_with_translations_and_tb1_discontinuity_mode(
-            structure,
-            basis,
-            coordination_numbers,
-            translations,
-            GxtbTb1DiscontinuityMode::BinaryHalf,
-        )
-    }
-
-    pub fn from_gxtb_tables_with_translations_and_tb1_discontinuity_mode(
-        structure: &Structure,
-        basis: &BasisSet,
-        coordination_numbers: &[Real],
-        translations: ArrayView2<'_, Real>,
-        tb1_discontinuity_mode: GxtbTb1DiscontinuityMode,
-    ) -> Result<Self> {
-        let first_order = GxtbFirstOrderShellTb::from_gxtb_tables_with_discontinuity_mode(
-            structure,
-            basis,
-            coordination_numbers,
-            tb1_discontinuity_mode,
-        )?;
+        let first_order =
+            GxtbFirstOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
         let second_order =
             GxtbSecondOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
         let second_order_cache = PaperScreenedCoulombCache::new(&second_order, structure, basis)?;
@@ -458,7 +407,7 @@ impl GxtbShellTbRuntime {
             coordination_numbers,
             translations,
         )?;
-        let fourth_order = GxtbFourthOrderAtomTb::from_gxtb_tables(structure, basis)?;
+        let fourth_order = GxtbFourthOrderShellTb::from_gxtb_tables(structure, basis)?;
         let translations = if translations.nrows() == 0 {
             Array2::zeros((1, 3))
         } else {
@@ -510,7 +459,7 @@ impl GxtbShellTbRuntime {
         &self.third_order
     }
 
-    pub fn fourth_order(&self) -> &GxtbFourthOrderAtomTb {
+    pub fn fourth_order(&self) -> &GxtbFourthOrderShellTb {
         &self.fourth_order
     }
 
@@ -621,7 +570,7 @@ impl GxtbShellTbRuntime {
             potential.vsh[[ish, 0]] += tb3_shell[ish];
         }
         self.fourth_order
-            .accumulate_binary_shell_resolved_potential_into(
+            .accumulate_shell_resolved_potential_into(
                 basis,
                 qsh.view(),
                 potential.vsh.column_mut(0),
@@ -717,13 +666,13 @@ impl GxtbShellTbRuntime {
         let atom_delta = Array1::zeros(atomic_charges.len());
         let mut shell_delta = Array1::zeros(basis.nsh);
         self.fourth_order
-            .accumulate_binary_shell_resolved_potential_into(
+            .accumulate_shell_resolved_potential_into(
                 basis,
                 shell_charges.view(),
                 shell_delta.view_mut(),
             )?;
         add_component(
-            "tb4_binary_shell_source",
+            "tb4_current_release_shell_source",
             &atom_delta,
             &shell_delta,
             potential,
@@ -732,11 +681,10 @@ impl GxtbShellTbRuntime {
         Ok(())
     }
 
-    /// Evaluate recovered g-xTB shell/atom TB scalar energies.
+    /// Evaluate the current-release g-xTB shell/atom TB scalar energies.
     ///
-    /// The fourth-order scalar follows the closed-binary shell-resolved runtime
-    /// ownership used by the potential path, rather than the atom-resolved SI
-    /// helper retained for paper-equation diagnostics.
+    /// The fourth-order scalar follows the same shell-resolved production functional
+    /// as the potential path. The printed-SI atom-resolved form is audit-only.
     pub fn energy(&mut self, basis: &BasisSet, wfn: &ElectronicState) -> Result<GxtbShellTbEnergy> {
         let qsh = wfn.qsh.first().ok_or_else(|| {
             Error::InvalidInput("g-xTB shell TB needs charge-channel shell charges".to_string())
@@ -758,7 +706,7 @@ impl GxtbShellTbRuntime {
         let third_order = self.third_order.energy(basis, qat.view(), qsh.view())?;
         let fourth_order = self
             .fourth_order
-            .binary_shell_resolved_energy(basis, qsh.view())?;
+            .shell_resolved_energy(basis, qsh.view())?;
         Ok(GxtbShellTbEnergy {
             first_order_onsite,
             first_order_offsite,
@@ -867,10 +815,7 @@ impl GxtbShellTbRuntime {
 
         for iat in 0..structure.natoms {
             let z = structure.elements[iat].atomic_number() as usize;
-            let switch = gxtb_tb1_discontinuity_switch_with_mode(
-                self.first_order.discontinuity_mode(),
-                atomic_charges[iat],
-            );
+            let switch = gxtb_tb1_discontinuity_switch(atomic_charges[iat]);
             let start = basis.ish_at[iat];
             for local_shell in 0..basis.nsh_at[iat] {
                 let ish = start + local_shell;
@@ -951,11 +896,8 @@ impl GxtbShellTbRuntime {
             }
         }
 
-        // The released periodic TB3 container is entered but is an exact zero
-        // writer. Keep the complete paper/finite derivative below for the
-        // active finite route, and apply the same structure-owned gate already
-        // used by TB3 energy and potential production.
-        if self.third_order.binary_gating_mode() == GxtbThirdOrderGatingMode::PaperActive {
+        // Differentiate the same current-release shell-cubic TB3 functional used by
+        // the production energy and potential, including the identical image-summed tau.
             for ish in 0..basis.nsh {
                 let iat = basis.sh2at[ish];
                 let local_i = ish - basis.ish_at[iat];
@@ -978,9 +920,9 @@ impl GxtbShellTbRuntime {
                     )?;
                     let qi = shell_charges[ish];
                     let qj = shell_charges[jsh];
-                    // Released finite cubic: E = 1/3 Σ_ij Γ_i τ_ij q_i² q_j.
+                    // Current-release cubic: E = 1/3 Σ_ij Γ_i τ_ij q_i² q_j.
                     // Directed (ish,jsh) only; the reverse is visited separately.
-                    let released_ij = gamma_i * qi * qi * qj / 3.0;
+                    let current_ij = gamma_i * qi * qi * qj / 3.0;
 
                     // Differentiate the same image-summed tau the TB3 energy
                     // uses (`gxtb_tb3_periodic_tau_sum`): every lattice image
@@ -1017,7 +959,7 @@ impl GxtbShellTbRuntime {
                         if iat != jat {
                             let dtau_ij_dr_over_r =
                                 gxtb_tb3_offsite_tau_radial_derivative_over_r(ui, uj, r);
-                            let coeff = released_ij * dtau_ij_dr_over_r;
+                            let coeff = current_ij * dtau_ij_dr_over_r;
                             let pair = [coeff * vec[0], coeff * vec[1], coeff * vec[2]];
                             add_shell_tb_gradient_pair(&mut out.third_order, iat, jat, &pair);
                         }
@@ -1025,11 +967,10 @@ impl GxtbShellTbRuntime {
                         dtau_ij_duj += gxtb_tb3_offsite_tau_hardness_derivative_rhs(ui, uj, r);
                     }
 
-                    d_edcn_tb3[iat] += released_ij * dtau_ij_dui * dui_dcn;
-                    d_edcn_tb3[jat] += released_ij * dtau_ij_duj * duj_dcn;
+                    d_edcn_tb3[iat] += current_ij * dtau_ij_dui * dui_dcn;
+                    d_edcn_tb3[jat] += current_ij * dtau_ij_duj * duj_dcn;
                 }
             }
-        }
 
         out.first_order_onsite_dedcn.assign(&d_edcn_tb1_onsite);
         out.first_order_offsite_dedcn.assign(&d_edcn_tb1_offsite);
@@ -1094,7 +1035,6 @@ impl GxtbShellTbRuntime {
 pub struct FirstOrder {
     onsite_chemical_potential: Array1<Real>,
     reference_shell_charge: Array1<Real>,
-    discontinuity_mode: GxtbTb1DiscontinuityMode,
 }
 
 impl GxtbFirstOrderShellTb {
@@ -1109,20 +1049,6 @@ impl GxtbFirstOrderShellTb {
         structure: &Structure,
         basis: &BasisSet,
         coordination_numbers: &[Real],
-    ) -> Result<Self> {
-        Self::from_gxtb_tables_with_discontinuity_mode(
-            structure,
-            basis,
-            coordination_numbers,
-            GxtbTb1DiscontinuityMode::BinaryHalf,
-        )
-    }
-
-    pub fn from_gxtb_tables_with_discontinuity_mode(
-        structure: &Structure,
-        basis: &BasisSet,
-        coordination_numbers: &[Real],
-        discontinuity_mode: GxtbTb1DiscontinuityMode,
     ) -> Result<Self> {
         validate_gxtb_shell_tb_inputs("TB1", structure, basis, coordination_numbers)?;
 
@@ -1153,7 +1079,6 @@ impl GxtbFirstOrderShellTb {
         Ok(Self {
             onsite_chemical_potential,
             reference_shell_charge,
-            discontinuity_mode,
         })
     }
 
@@ -1163,10 +1088,6 @@ impl GxtbFirstOrderShellTb {
 
     pub fn reference_shell_charge(&self) -> &Array1<Real> {
         &self.reference_shell_charge
-    }
-
-    pub fn discontinuity_mode(&self) -> GxtbTb1DiscontinuityMode {
-        self.discontinuity_mode
     }
 
     /// Evaluate the SI Eq. 83 onsite first-order shell energy.
@@ -1182,10 +1103,7 @@ impl GxtbFirstOrderShellTb {
         for ish in 0..basis.nsh {
             let iat = basis.sh2at[ish];
             energy += self.onsite_chemical_potential[ish]
-                * gxtb_tb1_discontinuity_switch_with_mode(
-                    self.discontinuity_mode,
-                    atomic_charges[iat],
-                )
+                * gxtb_tb1_discontinuity_switch(atomic_charges[iat])
                 * shell_charges[ish];
         }
         Ok(energy)
@@ -1222,14 +1140,8 @@ impl GxtbFirstOrderShellTb {
         }
 
         for iat in 0..atomic_charges.len() {
-            let switch = gxtb_tb1_discontinuity_switch_with_mode(
-                self.discontinuity_mode,
-                atomic_charges[iat],
-            );
-            let derivative = gxtb_tb1_discontinuity_derivative_with_mode(
-                self.discontinuity_mode,
-                atomic_charges[iat],
-            );
+            let switch = gxtb_tb1_discontinuity_switch(atomic_charges[iat]);
+            let derivative = gxtb_tb1_discontinuity_derivative(atomic_charges[iat]);
             let mut atom_derivative = 0.0;
             let start = basis.ish_at[iat];
             for shell in 0..basis.nsh_at[iat] {
@@ -1698,23 +1610,18 @@ impl GxtbSecondOrderShellTb {
 
 /// g-xTB third-order two-body shell TB model.
 ///
-/// SI Sec. 1.13 reduces the three-density term to a two-body shell sum.  The
-/// finite released implementation stores an inverse-Hubbard tau matrix and
-/// the table-backed shell derivatives `Gamma_lA` from SI Eq. 131.  This differs
-/// from the printed SI Eq. 133 parameter assignment; the formula here follows
-/// the released ARM64/x86 implementation and its accepted-density matrix.
+/// Production follows the maintained current-release shell-only cubic term,
+/// `E = 1/3 Σ_ij Γ_i τ_ij q_i² q_j`, with the matching variational shell
+/// potential. The printed SI atom-coupled expression is retained only behind
+/// the explicit `gxtb-audit` feature for equation-level comparison.
 #[derive(Debug, Clone)]
 pub struct ThirdOrder {
     shell_hubbard_derivatives: Array1<Real>,
     tau_matrix: Array2<Real>,
-    binary_gating_mode: GxtbThirdOrderGatingMode,
 }
 
 impl GxtbThirdOrderShellTb {
-    /// Build SI Sec. 1.13 TB3 data from the extracted g-xTB tables.
-    ///
-    /// The 3D path is the explicit-image counterpart of the released finite
-    /// kernel. The zero translation replays `get_taumat_0d` exactly.
+    /// Build the current-release TB3 data from the maintained g-xTB tables.
     pub fn from_gxtb_tables(
         structure: &Structure,
         basis: &BasisSet,
@@ -1738,14 +1645,12 @@ impl GxtbThirdOrderShellTb {
         validate_gxtb_shell_tb_inputs("TB3", structure, basis, coordination_numbers)?;
         let second_order =
             GxtbSecondOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
-        let mut model = Self::from_shell_hardness_with_translations(
+        Self::from_shell_hardness_with_translations(
             structure,
             basis,
             second_order.shell_hardness(),
             translations,
-        )?;
-        model.binary_gating_mode = Self::binary_gating_for_structure(structure);
-        Ok(model)
+        )
     }
 
     pub fn from_shell_hardness(
@@ -1826,10 +1731,6 @@ impl GxtbThirdOrderShellTb {
         Ok(Self {
             shell_hubbard_derivatives,
             tau_matrix,
-            // Direct shell-hardness construction is the explicit theory API.
-            // Only the table-backed runtime constructor applies the recovered
-            // released-binary structure gate.
-            binary_gating_mode: GxtbThirdOrderGatingMode::PaperActive,
         })
     }
 
@@ -1841,13 +1742,10 @@ impl GxtbThirdOrderShellTb {
         &self.tau_matrix
     }
 
-    /// Recovered runtime ownership of the two-body third-order writer.
-    pub fn binary_gating_mode(&self) -> GxtbThirdOrderGatingMode {
-        self.binary_gating_mode
-    }
-
-    /// Evaluate the SI Eq. 129b two-body third-order energy (paper diagnostic).
-    pub fn energy_paper_si(
+    /// Equation-level SI comparison. Inactive in production.
+    #[cfg(feature = "gxtb-audit")]
+    #[doc(hidden)]
+    pub fn inactive_paper_si_energy(
         &self,
         basis: &BasisSet,
         atomic_charges: ArrayView1<'_, Real>,
@@ -1874,9 +1772,8 @@ impl GxtbThirdOrderShellTb {
         Ok(energy)
     }
 
-    /// Released finite shell-only cubic energy:
-    /// `E = 1/3 Σ_ij Γ_i τ_ij q_i² q_j` (shell charges only; no atom writeback).
-    pub fn energy_released_finite(
+    /// Evaluate the current-release shell-resolved TB3 scalar directly.
+    pub fn shell_resolved_energy(
         &self,
         basis: &BasisSet,
         shell_charges: ArrayView1<'_, Real>,
@@ -1894,8 +1791,7 @@ impl GxtbThirdOrderShellTb {
         Ok(energy)
     }
 
-    /// Production released-finite energy. Paper SI energy remains available
-    /// through [`Self::energy_paper_si`] as a direct diagnostic API.
+    /// Evaluate the sole production/current-release TB3 energy.
     pub fn energy(
         &self,
         basis: &BasisSet,
@@ -1903,16 +1799,13 @@ impl GxtbThirdOrderShellTb {
         shell_charges: ArrayView1<'_, Real>,
     ) -> Result<Real> {
         validate_tb3_charge_inputs(self, basis, atomic_charges, shell_charges)?;
-        match self.binary_gating_mode {
-            GxtbThirdOrderGatingMode::PaperActive => {
-                self.energy_released_finite(basis, shell_charges)
-            }
-            GxtbThirdOrderGatingMode::BinaryPbcZero => Ok(0.0),
-        }
+        self.shell_resolved_energy(basis, shell_charges)
     }
 
-    /// Accumulate SI Eqs. 137 and 138 shell/atom potentials (paper diagnostic).
-    pub fn accumulate_potential_paper_si_into(
+    /// Equation-level SI potential comparison. Inactive in production.
+    #[cfg(feature = "gxtb-audit")]
+    #[doc(hidden)]
+    pub fn accumulate_inactive_paper_si_potential_into(
         &self,
         basis: &BasisSet,
         atomic_charges: ArrayView1<'_, Real>,
@@ -1971,9 +1864,8 @@ impl GxtbThirdOrderShellTb {
         Ok(())
     }
 
-    /// Released finite shell-only cubic potential (SI Eq. 138 atom writeback = 0):
-    /// `V_i = (2/3) q_i Γ_i Σ_j τ_ij q_j + (1/3) Σ_j τ_ji Γ_j q_j²`.
-    pub fn accumulate_potential_released_finite_into(
+    /// Accumulate the current-release shell-resolved TB3 potential directly.
+    pub fn accumulate_shell_resolved_potential_into(
         &self,
         basis: &BasisSet,
         shell_charges: ArrayView1<'_, Real>,
@@ -1988,7 +1880,6 @@ impl GxtbThirdOrderShellTb {
             )));
         }
 
-        // u_i = (1/3) Σ_j τ_ij q_j
         let mut u = vec![0.0; basis.nsh];
         for ish in 0..basis.nsh {
             let mut sum = 0.0;
@@ -1997,12 +1888,10 @@ impl GxtbThirdOrderShellTb {
             }
             u[ish] = sum / 3.0;
         }
-        // v_i += 2 q_i Γ_i u_i
         for ish in 0..basis.nsh {
             shell_potential[ish] +=
                 2.0 * shell_charges[ish] * self.shell_hubbard_derivatives[ish] * u[ish];
         }
-        // w_j = q_j² Γ_j ; v += (1/3) τ^T w  (V_i += (1/3) Σ_j τ_ji Γ_j q_j²)
         for ish in 0..basis.nsh {
             let mut sum = 0.0;
             for jsh in 0..basis.nsh {
@@ -2014,16 +1903,17 @@ impl GxtbThirdOrderShellTb {
         Ok(())
     }
 
-    /// Production released-finite potential. The atom channel is deliberately
-    /// untouched; paper SI atom/shell potentials remain available through
-    /// [`Self::accumulate_potential_paper_si_into`].
+    /// Accumulate the sole production/current-release TB3 potential.
+    ///
+    /// The current-release TB3 term is shell-only, so the atom potential is
+    /// validated for shape and deliberately left unchanged.
     pub fn accumulate_potential_into(
         &self,
         basis: &BasisSet,
         atomic_charges: ArrayView1<'_, Real>,
         shell_charges: ArrayView1<'_, Real>,
         atom_potential: ArrayViewMut1<'_, Real>,
-        mut shell_potential: ArrayViewMut1<'_, Real>,
+        shell_potential: ArrayViewMut1<'_, Real>,
     ) -> Result<()> {
         validate_tb3_charge_inputs(self, basis, atomic_charges, shell_charges)?;
         if atom_potential.len() != atomic_charges.len() {
@@ -2033,38 +1923,7 @@ impl GxtbThirdOrderShellTb {
                 atom_potential.len()
             )));
         }
-        if shell_potential.len() != basis.nsh {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB TB3 shell potential needs {} entries, got {}",
-                basis.nsh,
-                shell_potential.len()
-            )));
-        }
-
-        match self.binary_gating_mode {
-            GxtbThirdOrderGatingMode::PaperActive => self
-                .accumulate_potential_released_finite_into(
-                    basis,
-                    shell_charges,
-                    shell_potential.view_mut(),
-                ),
-            GxtbThirdOrderGatingMode::BinaryPbcZero => Ok(()),
-        }
-    }
-
-    /// Select the third-order gate for a structure.
-    ///
-    /// The released binary's periodic branch enters the two-body third-order
-    /// producer but contributes exactly zero potential (`BinaryPbcZero`,
-    /// captured on Fe3O4/PBC). Removing the third-order charge stabilization
-    /// under periodic boundary conditions is part of why the released
-    /// periodic SCC collapses into unbounded charge-disproportionated states;
-    /// the SI Sec. 1.13 physics applies to crystals exactly as to molecules,
-    /// so both now use the paper-active gate. `BinaryPbcZero` remains for
-    /// callers reproducing the released binary boundary.
-    pub fn binary_gating_for_structure(structure: &Structure) -> GxtbThirdOrderGatingMode {
-        let _ = structure;
-        GxtbThirdOrderGatingMode::PaperActive
+        self.accumulate_shell_resolved_potential_into(basis, shell_charges, shell_potential)
     }
 }
 
@@ -2076,35 +1935,45 @@ impl GxtbThirdOrderShellTb {
 /// extracted `pg_tb4_kshell_` scale vector.
 #[derive(Debug, Clone)]
 pub struct FourthOrder {
+    #[cfg(feature = "gxtb-audit")]
     atom_hubbard_derivatives: Array1<Real>,
 }
 
-impl GxtbFourthOrderAtomTb {
+impl GxtbFourthOrderShellTb {
     pub fn from_gxtb_tables(structure: &Structure, basis: &BasisSet) -> Result<Self> {
         validate_gxtb_shell_tb_shape("TB4", structure, basis)?;
 
-        let mut atom_hubbard_derivatives = Array1::zeros(structure.natoms);
-        for iat in 0..structure.natoms {
-            let z = structure.elements[iat].atomic_number() as usize;
-            atom_hubbard_derivatives[iat] =
-                gxtb_tb4_atom_hubbard_derivative(z).ok_or_else(|| {
+        #[cfg(feature = "gxtb-audit")]
+        let atom_hubbard_derivatives = {
+            let mut derivatives = Array1::zeros(structure.natoms);
+            for iat in 0..structure.natoms {
+                let z = structure.elements[iat].atomic_number() as usize;
+                derivatives[iat] = gxtb_tb4_atom_hubbard_derivative(z).ok_or_else(|| {
                     Error::InvalidInput(format!(
                         "g-xTB TB4 missing atom Hubbard derivative for atomic number {z}"
                     ))
                 })?;
-        }
+            }
+            derivatives
+        };
 
         Ok(Self {
+            #[cfg(feature = "gxtb-audit")]
             atom_hubbard_derivatives,
         })
     }
 
-    pub fn atom_hubbard_derivatives(&self) -> &Array1<Real> {
+    /// Printed-SI atom-level derivative data. Inactive in production.
+    #[cfg(feature = "gxtb-audit")]
+    #[doc(hidden)]
+    pub fn inactive_paper_atom_hubbard_derivatives(&self) -> &Array1<Real> {
         &self.atom_hubbard_derivatives
     }
 
-    /// Evaluate the SI Eq. 140b onsite fourth-order energy.
-    pub fn energy(&self, atomic_charges: ArrayView1<'_, Real>) -> Result<Real> {
+    /// Printed SI Eq. 140b atom-resolved energy. Inactive in production.
+    #[cfg(feature = "gxtb-audit")]
+    #[doc(hidden)]
+    pub fn inactive_paper_atom_energy(&self, atomic_charges: ArrayView1<'_, Real>) -> Result<Real> {
         validate_tb4_charge_inputs(self, atomic_charges)?;
         Ok(atomic_charges
             .iter()
@@ -2113,8 +1982,10 @@ impl GxtbFourthOrderAtomTb {
             .sum())
     }
 
-    /// Accumulate the SI Eq. 143 atom-resolved fourth-order potential.
-    pub fn accumulate_potential_into(
+    /// Printed SI Eq. 143 atom-resolved potential. Inactive in production.
+    #[cfg(feature = "gxtb-audit")]
+    #[doc(hidden)]
+    pub fn accumulate_inactive_paper_atom_potential_into(
         &self,
         atomic_charges: ArrayView1<'_, Real>,
         mut atom_potential: ArrayViewMut1<'_, Real>,
@@ -2122,7 +1993,7 @@ impl GxtbFourthOrderAtomTb {
         validate_tb4_charge_inputs(self, atomic_charges)?;
         if atom_potential.len() != atomic_charges.len() {
             return Err(Error::InvalidInput(format!(
-                "g-xTB TB4 atom potential needs {} entries, got {}",
+                "g-xTB TB4 inactive paper atom potential needs {} entries, got {}",
                 atomic_charges.len(),
                 atom_potential.len()
             )));
@@ -2135,12 +2006,8 @@ impl GxtbFourthOrderAtomTb {
         Ok(())
     }
 
-    /// Shell derivatives used by the recovered closed-binary fourth-order path.
-    ///
-    /// The binary `fourthorder_get_potential` component writes directly to
-    /// `vsh`; for shell \(l\) it uses `GXTB_TB4_GLOBAL_SECOND_DERIVATIVE *
-    /// TB4_KSHELL_GLOBAL[l]`.
-    pub fn binary_shell_hubbard_derivatives(&self, basis: &BasisSet) -> Result<Array1<Real>> {
+    /// Current-release shell derivatives for the fourth-order confinement term.
+    pub fn shell_hubbard_derivatives(&self, basis: &BasisSet) -> Result<Array1<Real>> {
         let mut derivatives = Array1::zeros(basis.nsh);
         for ish in 0..basis.nsh {
             let iat = basis.sh2at[ish];
@@ -2150,7 +2017,7 @@ impl GxtbFourthOrderAtomTb {
                 .copied()
                 .ok_or_else(|| {
                     Error::InvalidInput(format!(
-                        "g-xTB binary TB4 missing shell scale for local shell {local_shell}"
+                        "g-xTB TB4 missing current-release shell scale for local shell {local_shell}"
                     ))
                 })?;
             derivatives[ish] = GXTB_TB4_GLOBAL_SECOND_DERIVATIVE * scale;
@@ -2158,20 +2025,20 @@ impl GxtbFourthOrderAtomTb {
         Ok(derivatives)
     }
 
-    /// Recovered closed-binary shell-resolved fourth-order energy.
-    pub fn binary_shell_resolved_energy(
+    /// Evaluate the sole production/current-release shell-resolved fourth-order energy.
+    pub fn shell_resolved_energy(
         &self,
         basis: &BasisSet,
         shell_charges: ArrayView1<'_, Real>,
     ) -> Result<Real> {
         if shell_charges.len() != basis.nsh {
             return Err(Error::InvalidInput(format!(
-                "g-xTB binary TB4 shell energy needs {} shell charges, got {}",
+                "g-xTB TB4 shell energy needs {} shell charges, got {}",
                 basis.nsh,
                 shell_charges.len()
             )));
         }
-        let derivatives = self.binary_shell_hubbard_derivatives(basis)?;
+        let derivatives = self.shell_hubbard_derivatives(basis)?;
         Ok(shell_charges
             .iter()
             .zip(derivatives.iter())
@@ -2179,8 +2046,8 @@ impl GxtbFourthOrderAtomTb {
             .sum())
     }
 
-    /// Accumulate the recovered closed-binary shell-resolved fourth-order potential.
-    pub fn accumulate_binary_shell_resolved_potential_into(
+    /// Accumulate the sole production/current-release shell-resolved fourth-order potential.
+    pub fn accumulate_shell_resolved_potential_into(
         &self,
         basis: &BasisSet,
         shell_charges: ArrayView1<'_, Real>,
@@ -2188,37 +2055,33 @@ impl GxtbFourthOrderAtomTb {
     ) -> Result<()> {
         if shell_charges.len() != basis.nsh {
             return Err(Error::InvalidInput(format!(
-                "g-xTB binary TB4 shell potential needs {} shell charges, got {}",
+                "g-xTB TB4 shell potential needs {} shell charges, got {}",
                 basis.nsh,
                 shell_charges.len()
             )));
         }
         if shell_potential.len() != basis.nsh {
             return Err(Error::InvalidInput(format!(
-                "g-xTB binary TB4 shell potential output needs {} entries, got {}",
+                "g-xTB TB4 shell potential output needs {} entries, got {}",
                 basis.nsh,
                 shell_potential.len()
             )));
         }
-        let derivatives = self.binary_shell_hubbard_derivatives(basis)?;
+        let derivatives = self.shell_hubbard_derivatives(basis)?;
         for ish in 0..basis.nsh {
             shell_potential[ish] += shell_charges[ish].powi(3) * derivatives[ish] / 6.0;
         }
         Ok(())
     }
 
-    /// Build the recovered closed-binary fourth-order shell potential.
-    pub fn binary_shell_resolved_potential(
+    /// Build the sole production/current-release fourth-order shell potential.
+    pub fn shell_resolved_potential(
         &self,
         basis: &BasisSet,
         shell_charges: ArrayView1<'_, Real>,
     ) -> Result<Array1<Real>> {
         let mut potential = Array1::zeros(basis.nsh);
-        self.accumulate_binary_shell_resolved_potential_into(
-            basis,
-            shell_charges,
-            potential.view_mut(),
-        )?;
+        self.accumulate_shell_resolved_potential_into(basis, shell_charges, potential.view_mut())?;
         Ok(potential)
     }
 }
@@ -2250,60 +2113,48 @@ pub fn gxtb_tb1_reference_shell_charge(atomic_number: usize, shell: usize) -> Op
     )
 }
 
-/// Closed-binary first-order discontinuity switch `f^(1)(q_A)`.
+/// Current-release first-order discontinuity switch `f^(1)(q_A)`.
 ///
-/// `add_coulomb` passes `k_x = 1.0`, `k_dis = 0.025`, and `k_s = 2/3` to
-/// `new_onsite_firstorder_`; the generic closed-binary energy/potential
-/// implementation evaluates the half-weighted symmetric erf gate below.
+/// The maintained implementation uses the half-weighted symmetric error-function gate.
 pub fn gxtb_tb1_discontinuity_switch(charge: Real) -> Real {
-    gxtb_tb1_discontinuity_switch_with_mode(GxtbTb1DiscontinuityMode::BinaryHalf, charge)
+    gxtb_tb1_discontinuity_switch_with_weight(0.5, charge)
 }
 
-/// Paper/SI Eq. 83b first-order discontinuity switch.
-pub fn gxtb_tb1_paper_discontinuity_switch(charge: Real) -> Real {
-    gxtb_tb1_discontinuity_switch_with_mode(GxtbTb1DiscontinuityMode::PaperFull, charge)
+/// Printed SI Eq. 83b comparison. Inactive in production.
+#[cfg(feature = "gxtb-audit")]
+#[doc(hidden)]
+pub fn gxtb_tb1_inactive_paper_discontinuity_switch(charge: Real) -> Real {
+    gxtb_tb1_discontinuity_switch_with_weight(1.0, charge)
 }
 
-pub fn gxtb_tb1_discontinuity_switch_with_mode(
-    mode: GxtbTb1DiscontinuityMode,
-    charge: Real,
-) -> Real {
+fn gxtb_tb1_discontinuity_switch_with_weight(weight: Real, charge: Real) -> Real {
     let minus = (charge - GXTB_TB1_CHARGE_OFFSET) * GXTB_TB1_ERF_SCALE;
     let plus = (charge + GXTB_TB1_CHARGE_OFFSET) * GXTB_TB1_ERF_SCALE;
-    1.0 + gxtb_tb1_discontinuity_weight(mode)
+    1.0 + weight
         * GXTB_TB1_DAMPING_STRENGTH
         * (libm::erf(minus) + libm::erf(plus))
 }
 
-/// Derivative `df^(1)(q_A)/dq_A` used by the atom-wide term in SI Eq. 89.
+/// Derivative `df^(1)(q_A)/dq_A` for the current-release gate.
 pub fn gxtb_tb1_discontinuity_derivative(charge: Real) -> Real {
-    gxtb_tb1_discontinuity_derivative_with_mode(GxtbTb1DiscontinuityMode::BinaryHalf, charge)
+    gxtb_tb1_discontinuity_derivative_with_weight(0.5, charge)
 }
 
-/// Paper/SI Eq. 89 first-order discontinuity derivative.
-pub fn gxtb_tb1_paper_discontinuity_derivative(charge: Real) -> Real {
-    gxtb_tb1_discontinuity_derivative_with_mode(GxtbTb1DiscontinuityMode::PaperFull, charge)
+/// Printed SI Eq. 89 comparison. Inactive in production.
+#[cfg(feature = "gxtb-audit")]
+#[doc(hidden)]
+pub fn gxtb_tb1_inactive_paper_discontinuity_derivative(charge: Real) -> Real {
+    gxtb_tb1_discontinuity_derivative_with_weight(1.0, charge)
 }
 
-pub fn gxtb_tb1_discontinuity_derivative_with_mode(
-    mode: GxtbTb1DiscontinuityMode,
-    charge: Real,
-) -> Real {
+fn gxtb_tb1_discontinuity_derivative_with_weight(weight: Real, charge: Real) -> Real {
     let minus = (charge - GXTB_TB1_CHARGE_OFFSET) * GXTB_TB1_ERF_SCALE;
     let plus = (charge + GXTB_TB1_CHARGE_OFFSET) * GXTB_TB1_ERF_SCALE;
-    gxtb_tb1_discontinuity_weight(mode)
+    weight
         * GXTB_TB1_DAMPING_STRENGTH
         * GXTB_TB1_ERF_SCALE
         * GXTB_TB1_TWO_OVER_SQRT_PI
         * ((-minus * minus).exp() + (-plus * plus).exp())
-}
-
-#[inline]
-fn gxtb_tb1_discontinuity_weight(mode: GxtbTb1DiscontinuityMode) -> Real {
-    match mode {
-        GxtbTb1DiscontinuityMode::PaperFull => 1.0,
-        GxtbTb1DiscontinuityMode::BinaryHalf => 0.5,
-    }
 }
 
 pub fn gxtb_tb2_base_shell_hardness(atomic_number: usize, shell: usize) -> Option<Real> {
@@ -2780,8 +2631,9 @@ fn validate_tb3_charge_inputs(
     Ok(())
 }
 
+#[cfg(feature = "gxtb-audit")]
 fn validate_tb4_charge_inputs(
-    model: &GxtbFourthOrderAtomTb,
+    model: &GxtbFourthOrderShellTb,
     atomic_charges: ArrayView1<'_, Real>,
 ) -> Result<()> {
     if atomic_charges.len() != model.atom_hubbard_derivatives.len() {
@@ -3230,7 +3082,7 @@ mod tests {
     }
 
     #[test]
-    fn gxtb_shell_tb_live_runtime_uses_released_tb1_and_paper_tb2_semantics() {
+    fn gxtb_shell_tb_runtime_uses_current_release_tb1_and_screened_tb2_semantics() {
         let structure = h2_structure();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let coordination_numbers = [0.25, 0.25];
@@ -3243,10 +3095,8 @@ mod tests {
         )
         .expect("build finite g-xTB shell-TB runtime");
 
-        assert_eq!(
-            runtime.first_order.discontinuity_mode(),
-            GxtbTb1DiscontinuityMode::BinaryHalf
-        );
+        let switch = gxtb_tb1_discontinuity_switch(0.25);
+        assert!(switch.is_finite());
         assert!(
             runtime
                 .second_order

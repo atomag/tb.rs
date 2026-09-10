@@ -84,6 +84,17 @@ impl<'a> ResidentDispatchCursor<'a> {
         self.count += 1;
     }
 
+    // Nested solver work is restored only by its parent-gated init dispatch.
+    // Every terminal solver state clears it, so a stopped parent cannot revive it.
+    pub(super) fn dispatch_subproblem(&mut self, pass: &mut wgpu::ComputePass<'_>,
+        buffer: &wgpu::Buffer, offset: u64) {
+        pass.dispatch_workgroups_indirect(buffer, offset);
+        if let ResidentDispatchMode::Indirect { next_offset, .. } = &mut self.mode {
+            *next_offset += DISPATCH_INDIRECT_ARGUMENT_BYTES;
+        }
+        self.count += 1;
+    }
+
     pub(super) fn count(&self) -> usize {
         self.count
     }
@@ -294,6 +305,95 @@ impl ReadbackPool {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct GeometryBufferEntry {
+    size: u64,
+    usage: u32,
+    buffers: Vec<wgpu::Buffer>,
+    small_contents: Vec<Option<Box<[u8]>>>,
+    cursor: usize,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct GeometryBufferPool {
+    entries: HashMap<String, Vec<GeometryBufferEntry>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl GeometryBufferPool {
+    fn entry_mut(&mut self, label: &str, size: u64, usage: u32) -> &mut GeometryBufferEntry {
+        if !self.entries.contains_key(label) {
+            self.entries.insert(label.to_owned(), Vec::new());
+        }
+        let entries = self.entries.get_mut(label).expect("geometry label inserted above");
+        if let Some(index) = entries
+            .iter()
+            .position(|entry| entry.size == size && entry.usage == usage)
+        {
+            return &mut entries[index];
+        }
+        entries.push(GeometryBufferEntry {
+            size,
+            usage,
+            buffers: Vec::new(),
+            small_contents: Vec::new(),
+            cursor: 0,
+        });
+        entries.last_mut().expect("geometry variant inserted above")
+    }
+
+    fn rewind(&mut self) {
+        for entries in self.entries.values_mut() {
+            for entry in entries {
+                entry.cursor = 0;
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct GeometryStaticBufferEntry {
+    key: Box<[u8]>,
+    size: u64,
+    buffer: wgpu::Buffer,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct PreparedGeometryBufferEntry {
+    size: u64,
+    usage: u32,
+    buffers: [wgpu::Buffer; 2],
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct PreparedGeometryBufferPool {
+    active: usize,
+    pending: bool,
+    previous_signature: Option<u64>,
+    entries: HashMap<String, PreparedGeometryBufferEntry>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn geometry_reusable_label(label: &str) -> bool {
+    label.starts_with("resident ")
+        || label.starts_with("g-xTB ")
+        || label.starts_with("Löwdin ")
+        || label.starts_with("block-Jacobi ")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn prepared_geometry_output_label(label: &str) -> bool {
+    matches!(
+        label,
+        "resident prepared H1 overlap"
+            | "resident prepared SCF integrals"
+            | "resident prepared one-electron Hamiltonian"
+    )
+}
+
 /// An owned readback whose GPU copy and map have already been submitted.
 ///
 /// The ticket is deliberately raw: callers choose the typed decoder at the join
@@ -439,6 +539,12 @@ pub(crate) struct WebGpuContext {
     // Immutable parameters survive geometry invalidation. Keys include every
     // byte and the length; equal payloads are safe across uniform layouts.
     uniforms: Mutex<HashMap<Box<[u8]>, wgpu::Buffer>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    geometry_buffers: Mutex<GeometryBufferPool>,
+    #[cfg(not(target_arch = "wasm32"))]
+    geometry_static_buffers: Mutex<HashMap<String, GeometryStaticBufferEntry>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    prepared_geometry_buffers: Mutex<PreparedGeometryBufferPool>,
     projector_resident: Mutex<Option<ProjectorResident>>,
     #[cfg(not(target_arch = "wasm32"))]
     spectral_resident: Mutex<Option<eigensolver::ScfSpectralResident>>,
@@ -458,6 +564,10 @@ pub(crate) struct WebGpuContext {
     gxtb_geometry_signature: Mutex<Option<u64>>,
     #[cfg(not(target_arch = "wasm32"))]
     gxtb_resident_scf: Mutex<Option<gxtb_resident_scf::GxtbResidentCanonicalMacrocycle>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    gxtb_restart_density: Mutex<Option<wgpu::Buffer>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    gxtb_last_resident_cycles: Mutex<Option<usize>>,
     telemetry: Arc<WebGpuTelemetry>,
     #[cfg(not(target_arch = "wasm32"))]
     readback_pool: Arc<Mutex<ReadbackPool>>,
@@ -525,6 +635,12 @@ impl WebGpuContext {
         Self {
             shared,
             uniforms: Mutex::new(HashMap::new()),
+            #[cfg(not(target_arch = "wasm32"))]
+            geometry_buffers: Mutex::new(GeometryBufferPool::default()),
+            #[cfg(not(target_arch = "wasm32"))]
+            geometry_static_buffers: Mutex::new(HashMap::new()),
+            #[cfg(not(target_arch = "wasm32"))]
+            prepared_geometry_buffers: Mutex::new(PreparedGeometryBufferPool::default()),
             projector_resident: Mutex::new(None),
             #[cfg(not(target_arch = "wasm32"))]
             spectral_resident: Mutex::new(None),
@@ -544,6 +660,10 @@ impl WebGpuContext {
             gxtb_geometry_signature: Mutex::new(None),
             #[cfg(not(target_arch = "wasm32"))]
             gxtb_resident_scf: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            gxtb_restart_density: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            gxtb_last_resident_cycles: Mutex::new(None),
             telemetry: Arc::new(WebGpuTelemetry::new(
                 cfg!(test) || crate::diagnostics::flag("TB_DEBUG_WEBGPU_TELEMETRY"),
                 device_requests,
@@ -670,13 +790,13 @@ impl WebGpuContext {
         pipeline
     }
 
-    fn create_buffer(&self, descriptor: &wgpu::BufferDescriptor<'_>) -> wgpu::Buffer {
+    fn allocate_buffer(&self, descriptor: &wgpu::BufferDescriptor<'_>) -> wgpu::Buffer {
         let buffer = self.device.create_buffer(descriptor);
         self.telemetry.record_buffer_allocation(buffer.size());
         buffer
     }
 
-    fn create_buffer_init(
+    fn allocate_buffer_init(
         &self,
         descriptor: &wgpu::util::BufferInitDescriptor<'_>,
     ) -> wgpu::Buffer {
@@ -687,10 +807,88 @@ impl WebGpuContext {
         buffer
     }
 
+    fn create_buffer(&self, descriptor: &wgpu::BufferDescriptor<'_>) -> wgpu::Buffer {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(label) = descriptor.label.filter(|label| {
+            geometry_reusable_label(label)
+                && !prepared_geometry_output_label(label)
+                && !descriptor
+                    .usage
+                    .intersects(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE)
+        }) {
+            let mut pool = self
+                .geometry_buffers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = pool.entry_mut(label, descriptor.size, descriptor.usage.bits());
+            let index = entry.cursor;
+            entry.cursor += 1;
+            if let Some(buffer) = entry.buffers.get(index) {
+                return buffer.clone();
+            }
+            let buffer = self.allocate_buffer(descriptor);
+            entry.buffers.push(buffer.clone());
+            entry.small_contents.push(None);
+            return buffer;
+        }
+        self.allocate_buffer(descriptor)
+    }
+
+    fn create_buffer_init(
+        &self,
+        descriptor: &wgpu::util::BufferInitDescriptor<'_>,
+    ) -> wgpu::Buffer {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(label) = descriptor.label.filter(|label| geometry_reusable_label(label)) {
+            const MAX_EXACT_SHADOW_BYTES: usize = 64 * 1024;
+            let usage = descriptor.usage | wgpu::BufferUsages::COPY_DST;
+            let mut pool = self
+                .geometry_buffers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = pool.entry_mut(label, descriptor.contents.len() as u64, usage.bits());
+            let index = entry.cursor;
+            entry.cursor += 1;
+            if let Some(buffer) = entry.buffers.get(index).cloned() {
+                let unchanged = entry
+                    .small_contents
+                    .get(index)
+                    .and_then(Option::as_deref)
+                    .is_some_and(|previous| previous == descriptor.contents);
+                if !unchanged && descriptor.contents.len() <= MAX_EXACT_SHADOW_BYTES {
+                    if let Some(previous) = entry.small_contents[index].as_deref_mut() {
+                        previous.copy_from_slice(descriptor.contents);
+                    } else {
+                        entry.small_contents[index] = Some(descriptor.contents.into());
+                    }
+                }
+                drop(pool);
+                if !unchanged {
+                    self.write_buffer(&buffer, 0, descriptor.contents);
+                }
+                return buffer;
+            }
+            let reusable = wgpu::util::BufferInitDescriptor {
+                label: descriptor.label,
+                contents: descriptor.contents,
+                usage,
+            };
+            let buffer = self.allocate_buffer_init(&reusable);
+            entry.buffers.push(buffer.clone());
+            entry.small_contents.push(
+                (descriptor.contents.len() <= MAX_EXACT_SHADOW_BYTES)
+                    .then(|| descriptor.contents.into()),
+            );
+            return buffer;
+        }
+        self.allocate_buffer_init(descriptor)
+    }
+
     fn create_uniform<T: Pod>(&self, label: &str, value: &T) -> wgpu::Buffer {
-        // Resource bounds, not an AO-size or numerical-policy crossover:
-        // at most 64 retained buffers with <= 256 payload bytes each.
-        const MAX_ENTRIES: usize = 64;
+        // Geometry-owned uniforms are mutable across a same-topology update and
+        // are occurrence-indexed by the geometry pool. Other small immutable
+        // payloads remain content-addressed.
+        const MAX_ENTRIES: usize = 256;
         const MAX_PAYLOAD: usize = 256;
         let contents = bytemuck::bytes_of(value);
         let descriptor = wgpu::util::BufferInitDescriptor {
@@ -698,6 +896,10 @@ impl WebGpuContext {
             contents,
             usage: wgpu::BufferUsages::UNIFORM,
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        if geometry_reusable_label(label) {
+            return self.create_buffer_init(&descriptor);
+        }
         if contents.len() > MAX_PAYLOAD {
             return self.create_buffer_init(&descriptor);
         }
@@ -716,6 +918,54 @@ impl WebGpuContext {
         }
         uniforms.insert(contents.into(), buffer.clone());
         buffer
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn create_geometry_static_storage_with<T: Pod>(
+        &self,
+        label: &str,
+        key: &[u8],
+        len: usize,
+        build: impl FnOnce() -> Result<Vec<T>>,
+    ) -> Result<wgpu::Buffer> {
+        let bytes = len.checked_mul(size_of::<T>()).ok_or_else(|| {
+            Error::InvalidInput(format!("WebGPU static storage buffer {label} size overflows usize"))
+        })?;
+        if bytes == 0 {
+            return Err(Error::InvalidInput(format!(
+                "WebGPU static storage buffer {label} cannot be empty"
+            )));
+        }
+        let mut cache = self
+            .geometry_static_buffers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = cache.get(label) {
+            if entry.size == bytes as u64 && entry.key.as_ref() == key {
+                return Ok(entry.buffer.clone());
+            }
+        }
+        let values = build()?;
+        if values.len() != len {
+            return Err(Error::InvalidInput(format!(
+                "WebGPU static storage buffer {label} built {} values, expected {len}",
+                values.len()
+            )));
+        }
+        let buffer = self.allocate_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytemuck::cast_slice(&values),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        cache.insert(
+            label.to_owned(),
+            GeometryStaticBufferEntry {
+                key: key.into(),
+                size: bytes as u64,
+                buffer: buffer.clone(),
+            },
+        );
+        Ok(buffer)
     }
 
     fn create_storage<T: Pod>(&self, label: &str, values: &[T]) -> Result<wgpu::Buffer> {
@@ -785,12 +1035,49 @@ impl WebGpuContext {
                 "WebGPU output buffer {label} cannot be empty"
             )));
         }
+        let usage = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_SRC
+            | wgpu::BufferUsages::COPY_DST;
+        #[cfg(not(target_arch = "wasm32"))]
+        if prepared_geometry_output_label(label) {
+            let mut pool = self
+                .prepared_geometry_buffers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let selected = if pool.pending { 1 - pool.active } else { pool.active };
+            let usage_bits = usage.bits();
+            let needs_rebuild = pool.entries.get(label).is_none_or(|entry| {
+                entry.size != bytes as u64 || entry.usage != usage_bits
+            });
+            if needs_rebuild {
+                let descriptor = wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: bytes as u64,
+                    usage,
+                    mapped_at_creation: false,
+                };
+                let first = self.allocate_buffer(&descriptor);
+                let second = self.allocate_buffer(&descriptor);
+                pool.entries.insert(
+                    label.to_string(),
+                    PreparedGeometryBufferEntry {
+                        size: bytes as u64,
+                        usage: usage_bits,
+                        buffers: [first, second],
+                    },
+                );
+            }
+            return Ok(pool
+                .entries
+                .get(label)
+                .expect("prepared geometry buffer inserted above")
+                .buffers[selected]
+                .clone());
+        }
         Ok(self.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size: bytes as u64,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
+            usage,
             mapped_at_creation: false,
         }))
     }
@@ -943,6 +1230,37 @@ impl WebGpuContext {
             });
         self.encode_dispatch(&mut encoder, kernel, bindings, workgroups);
         self.submit(encoder.finish())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn ensure_readback_staging_capacity(&self, total_bytes: usize, label: &str) {
+        let mut pool = self
+            .readback_pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pool.reclaim_completed();
+        if pool
+            .free
+            .iter()
+            .chain(&pool.pending)
+            .any(|staging| staging.capacity >= total_bytes)
+        {
+            return;
+        }
+        self.telemetry.record_staging_allocation();
+        let staging = ReadbackStaging {
+            buffer: self.allocate_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: total_bytes as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            capacity: total_bytes,
+            signal: Arc::new(ReadbackSignal::new()),
+        };
+        if pool.free.len() < 8 {
+            pool.free.push(staging);
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1187,6 +1505,65 @@ impl WebGpuContext {
         })
     }
 
+    /// Start a same-topology geometry replacement. Temporary buffers rewind to
+    /// their first occurrence and prepared outputs target the inactive slot.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn begin_gxtb_geometry_update(&self) {
+        self.geometry_buffers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .rewind();
+        let signature = *self
+            .gxtb_geometry_signature
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut pool = self
+            .prepared_geometry_buffers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pool.previous_signature = signature;
+        pool.pending = true;
+    }
+
+    /// Restore the previous geometry identity after a fallible replacement step.
+    /// Resident graphs are already invalidated by a changed signature and will be
+    /// rebuilt from the active prepared-output slot on the next operation.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn abort_gxtb_geometry_update(&self) {
+        self.geometry_buffers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .rewind();
+        let previous = {
+            let mut pool = self
+                .prepared_geometry_buffers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pool.pending = false;
+            pool.previous_signature.take()
+        };
+        *self
+            .gxtb_geometry_signature
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = previous;
+        self.reset_gxtb_scf_resident();
+    }
+
+    /// Commit the prepared-output slot only after every fallible replacement
+    /// check has succeeded. A failed preparation leaves the active slot intact.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn commit_gxtb_geometry_update(&self) {
+        let mut pool = self
+            .prepared_geometry_buffers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pool.pending {
+            pool.active = 1 - pool.active;
+            pool.pending = false;
+            pool.previous_signature = None;
+        }
+    }
+
     /// Retain resident SCF resources for one authoritative prepared graph.
     /// A changed graph identity invalidates every geometry-dependent device buffer.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1214,6 +1591,10 @@ impl WebGpuContext {
         let previous = self.gxtb_resident_scf.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner).take();
         if let Some(graph) = previous {
+            *self
+                .gxtb_restart_density
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(graph.restart_density_source().clone());
             graph.retain_algebra(self);
         }
         *self
@@ -2122,9 +2503,9 @@ mod shared_lifetime_tests {
             context.lifetime_telemetry().unwrap().delta_since(before),
             delta
         );
-        for index in 0..128_u32 {
+        for index in 0..256_u32 {
             context.create_uniform("bounded variants", &[index, 7, 11, 13]);
-            assert!(context.uniforms.lock().unwrap().len() <= 64);
+            assert!(context.uniforms.lock().unwrap().len() <= 256);
         }
         assert_ne!(
             first,

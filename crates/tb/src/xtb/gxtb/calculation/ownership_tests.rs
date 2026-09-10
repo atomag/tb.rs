@@ -194,7 +194,24 @@ fn gpu_telemetry_tracks_one_session_across_state_and_geometry_changes() {
     let geometry = session.gpu_telemetry().unwrap().delta_since(second);
     assert_eq!(geometry.device_requests, 0);
     assert_eq!(geometry.pipeline_compilations, 0);
-    assert!(geometry.buffer_allocations > 0 && geometry.initialization_bytes > 0);
+    assert_eq!(geometry.buffer_allocations, 0);
+    assert_eq!(geometry.buffer_bytes, 0);
+
+    let accepted = session.structure().clone();
+    let before_failure = session.gpu_telemetry().unwrap();
+    let mut invalid = accepted.clone();
+    invalid.positions[0].x = f64::NAN;
+    assert!(session
+        .replace_structure(invalid, StateReuse::Preserve)
+        .is_err());
+    assert_eq!(session.structure(), &accepted);
+    assert!(session.energy(&options).unwrap().convergence.converged);
+    let recovered = session
+        .gpu_telemetry()
+        .unwrap()
+        .delta_since(before_failure);
+    assert_eq!(recovered.buffer_allocations, 0);
+    assert_eq!(recovered.buffer_bytes, 0);
 }
 
 #[test]

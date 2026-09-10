@@ -360,7 +360,7 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
     let kernels = wgsl_kernels().collect::<Vec<_>>();
     let mut identities = BTreeSet::new();
     let mut parsed_sources = BTreeSet::new();
-    assert_eq!(kernels.len(), 107);
+    assert_eq!(kernels.len(), 131);
     for kernel in &kernels {
         assert!(
             identities.insert((kernel.source_name, kernel.entry_point)),
@@ -436,7 +436,7 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
             }
         }
     }
-    assert_eq!(parsed_sources.len(), 106);
+    assert_eq!(parsed_sources.len(), 118);
 }
 
 #[test]
@@ -2192,6 +2192,8 @@ fn webgpu_resident_kfock_coefficients_match_released_charge_scaling() {
         [0.5, 0.3, 0.0, 0.0],
         [0.9, 0.7, -0.2, 0.0],
     ];
+    let pair_base_sp = [[1.0_f32, 0.8], [0.5, 0.3], [0.5, 0.3], [0.9, 0.7]];
+    let pair_prefactor = [0.4_f32, 0.0, 0.0, -0.2];
     let ao_shell = [0_u32, 1_u32, 1_u32, 1_u32];
     let ao_coefficients = [
         [0.5_f32, 0.0], [-0.25, 1.0 / 6.0],
@@ -2203,7 +2205,8 @@ fn webgpu_resident_kfock_coefficients_match_released_charge_scaling() {
         .gxtb_kfock_resident_coefficients_f32(
             &shell_state,
             GxtbKfockResidentCoefficientInputF32 {
-                pair_static: &pair_static,
+                pair_base_sp: &pair_base_sp,
+                pair_prefactor: &pair_prefactor,
                 ao_shell: &ao_shell,
                 ao_coefficients: &ao_coefficients,
                 charge_derivative: &[],

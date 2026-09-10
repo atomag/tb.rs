@@ -25,9 +25,11 @@ pub enum GxtbDispersion {
 
 /// g-xTB model configuration with no geometry-dependent matrix storage.
 ///
-/// Defaults select revD4, gradient-capable preparation and the CPU reference
-/// backend. Clone this small configuration to prepare independent sessions;
-/// prepared integrals and electronic state belong exclusively to those sessions.
+/// The production physics is the maintained current-release g-xTB contract. There is no
+/// paper/binary theory selector: audit/replay variants are intentionally outside this API.
+/// Defaults select revD4, gradient-capable preparation and the CPU reference backend.
+/// Clone this small configuration to prepare independent sessions; prepared integrals and
+/// electronic state belong exclusively to those sessions.
 #[derive(Debug, Clone)]
 pub struct Gxtb {
     dispersion: GxtbDispersion,

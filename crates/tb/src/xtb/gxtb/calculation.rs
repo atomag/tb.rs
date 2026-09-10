@@ -373,23 +373,48 @@ impl GxtbCalculation {
     /// after successful replacement. Device resources can be reused for the next run.
     pub fn replace_structure(&mut self, structure: Structure, reuse: StateReuse) -> Result<()> {
         validate_replacement_topology(&self.system.structure, &structure, reuse)?;
-        self.state()?;
-        let mut next_system = self.method.prepare_system(
-            structure,
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-            self.work.gxtb_preparation_context(),
-        )?;
-        validate_replacement_state(
-            self.state.get(),
-            &next_system,
-            &next_system.structure,
-            reuse,
-        )?;
-        let mut interaction_cache = crate::container::ContainerCache::new();
-        self.system
-            .interactions
-            .update(&next_system.structure, &mut interaction_cache)?;
-        // All fallible preparation completed. Move the installed interaction owners.
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        if let Some(context) = self.work.gxtb_preparation_context() {
+            context.begin_gxtb_geometry_update();
+        }
+        let replacement = (|| -> Result<_> {
+            let next_system = self.method.prepare_system(
+                structure,
+                #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+                self.work.gxtb_preparation_context(),
+            )?;
+            let pending = self
+                .pending_state
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            validate_replacement_state(
+                self.state.get().or(pending.as_ref()),
+                &next_system,
+                &next_system.structure,
+                reuse,
+            )?;
+            let mut interaction_cache = crate::container::ContainerCache::new();
+            self.system
+                .interactions
+                .update(&next_system.structure, &mut interaction_cache)?;
+            Ok((next_system, interaction_cache))
+        })();
+        let (mut next_system, interaction_cache) = match replacement {
+            Ok(replacement) => replacement,
+            Err(error) => {
+                #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+                if let Some(context) = self.work.gxtb_preparation_context() {
+                    context.abort_gxtb_geometry_update();
+                }
+                return Err(error);
+            }
+        };
+        // All fallible preparation completed. Commit the inactive prepared-output
+        // slot before moving the new system into the calculation.
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        if let Some(context) = self.work.gxtb_preparation_context() {
+            context.commit_gxtb_geometry_update();
+        }
         std::mem::swap(&mut self.system.interactions, &mut next_system.interactions);
         self.system = next_system;
         self.work.replace_geometry(interaction_cache);

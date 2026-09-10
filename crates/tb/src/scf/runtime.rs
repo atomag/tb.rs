@@ -521,7 +521,7 @@ impl PreparedSinglepointScfState {
                             spin_polarization: GxtbPolarization::from_gxtb_tables(
                                 structure, basis,
                             )?,
-                            dispersion: Some(D4Dispersion::from_released_gxtb(structure)),
+                            dispersion: Some(D4Dispersion::from_gxtb(structure)),
                             dispersion_cache: None,
                             pre_scf_components,
                             model,
