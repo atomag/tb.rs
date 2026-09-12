@@ -236,6 +236,7 @@ impl WebGpuContext {
         fixed_offsite_potential: &[f32],
         switch_parameters: GxtbFirstOrderSwitchF32,
         second_order_kernel: &[f32],
+        periodic_tb_static: Option<(&wgpu::Buffer, u64, u64, u64)>,
         third_order_gamma: Option<&[f32]>,
         third_order_tau: Option<&[f32]>,
         fourth_order_derivative: &[f32],
@@ -256,9 +257,9 @@ impl WebGpuContext {
         let atom_square = atom_count.checked_mul(atom_count).ok_or_else(|| {
             Error::InvalidInput("WebGPU resident potential atom extent overflows".to_string())
         })?;
-        let has_third = match (third_order_gamma, third_order_tau) {
-            (None, None) => false,
-            (Some(gamma), Some(tau)) => {
+        let has_third = match (third_order_gamma, third_order_tau, periodic_tb_static) {
+            (None, None, _) => false,
+            (Some(gamma), Some(tau), None) => {
                 if gamma.len() != shell_count || tau.len() != shell_square {
                     return Err(Error::InvalidInput(
                         "WebGPU resident potential TB3 extents are inconsistent".to_string(),
@@ -266,19 +267,35 @@ impl WebGpuContext {
                 }
                 true
             }
+            (Some(gamma), None, Some(_)) => {
+                if gamma.len() != shell_count {
+                    return Err(Error::InvalidInput(
+                        "WebGPU resident potential TB3 Gamma extent is inconsistent".to_string(),
+                    ));
+                }
+                true
+            }
             _ => {
                 return Err(Error::InvalidInput(
-                    "WebGPU resident potential TB3 Gamma and tau must be supplied together"
+                    "WebGPU resident potential TB3 needs Gamma and exactly one tau source"
                         .to_string(),
                 ));
             }
         };
         let has_spin = spin_matrix.is_some();
+        let device_tb_static = periodic_tb_static.is_some();
+        if device_tb_static
+            && (!fixed_offsite_potential.is_empty() || !second_order_kernel.is_empty())
+        {
+            return Err(Error::InvalidInput(
+                "device periodic TB static input requires empty host TB1/TB2 payloads".to_string(),
+            ));
+        }
         if shell_count == 0
             || atom_count == 0
             || onsite_chemical_potential.len() != shell_count
-            || fixed_offsite_potential.len() != shell_count
-            || second_order_kernel.len() != shell_square
+            || (!device_tb_static && fixed_offsite_potential.len() != shell_count)
+            || (!device_tb_static && second_order_kernel.len() != shell_square)
             || fourth_order_derivative.len() != shell_count
             || dipole_response.len() != atom_count
             || reference_distances.len() != atom_square
@@ -383,37 +400,45 @@ impl WebGpuContext {
             "fused onsite offset",
             static_alignment,
         )?;
-        let offsite_offset = append_static_block(
-            &mut fused_shell_static,
-            fixed_offsite_potential,
-            "fused offsite offset",
-            static_alignment,
-        )?;
-        let second_offset = append_static_block(
-            &mut fused_shell_static,
-            second_order_kernel,
-            "fused second-order offset",
-            static_alignment,
-        )?;
-        let (third_gamma_offset, third_tau_offset) = if let (Some(gamma), Some(tau)) =
-            (third_order_gamma, third_order_tau)
-        {
-            (
-                append_static_block(
-                    &mut fused_shell_static,
-                    gamma,
-                    "fused third-order Gamma offset",
-                    static_alignment,
-                )?,
-                append_static_block(
-                    &mut fused_shell_static,
-                    tau,
-                    "fused third-order tau offset",
-                    static_alignment,
-                )?,
-            )
+        let offsite_offset = if device_tb_static {
+            0
         } else {
-            (0, 0)
+            append_static_block(
+                &mut fused_shell_static,
+                fixed_offsite_potential,
+                "fused offsite offset",
+                static_alignment,
+            )?
+        };
+        let second_offset = if device_tb_static {
+            0
+        } else {
+            append_static_block(
+                &mut fused_shell_static,
+                second_order_kernel,
+                "fused second-order offset",
+                static_alignment,
+            )?
+        };
+        let third_gamma_offset = if let Some(gamma) = third_order_gamma {
+            append_static_block(
+                &mut fused_shell_static,
+                gamma,
+                "fused third-order Gamma offset",
+                static_alignment,
+            )?
+        } else {
+            0
+        };
+        let third_tau_offset = if let Some(tau) = third_order_tau {
+            append_static_block(
+                &mut fused_shell_static,
+                tau,
+                "fused third-order tau offset",
+                static_alignment,
+            )?
+        } else {
+            0
         };
         let fourth_offset = append_static_block(
             &mut fused_shell_static,
@@ -431,13 +456,13 @@ impl WebGpuContext {
         } else {
             0
         };
-        let fused_shell_offsets0 = [
+        let mut fused_shell_offsets0 = [
             onsite_offset,
             offsite_offset,
             second_offset,
             third_gamma_offset,
         ];
-        let fused_shell_offsets1 = [third_tau_offset, fourth_offset, spin_offset, 0];
+        let mut fused_shell_offsets1 = [third_tau_offset, fourth_offset, spin_offset, 0];
 
         let charge_params_buffer =
             self.create_uniform("g-xTB resident potential charge params", &charge_params);
@@ -477,10 +502,82 @@ impl WebGpuContext {
             reference_distances.len(),
             || Ok(reference_distances.to_vec()),
         )?;
-        let fused_shell_static_buffer = self.create_storage(
-            "g-xTB resident potential fused shell static data",
-            &fused_shell_static,
-        )?;
+        let fused_shell_static_buffer = if let Some((source, offsite, second, tau)) =
+            periodic_tb_static
+        {
+            // Fused Fock and energy kernels share one packed static binding.
+            // Append device TB planes there, retaining only compact parameters
+            // on the host. No dense zero staging or matrix readback is needed.
+            let alignment = static_alignment as u64;
+            let scalar_bytes = size_of::<f32>() as u64;
+            let shell_bytes = (shell_count as u64)
+                .checked_mul(scalar_bytes)
+                .ok_or_else(|| {
+                    Error::InvalidInput("periodic TB shell byte extent overflows".into())
+                })?;
+            let matrix_bytes =
+                (shell_square as u64)
+                    .checked_mul(scalar_bytes)
+                    .ok_or_else(|| {
+                        Error::InvalidInput("periodic TB matrix byte extent overflows".into())
+                    })?;
+            let mut source_bytes = 0_u64;
+            for (offset, bytes) in [
+                (offsite, shell_bytes),
+                (second, matrix_bytes),
+                (tau, matrix_bytes),
+            ] {
+                let end = offset.checked_add(bytes).ok_or_else(|| {
+                    Error::InvalidInput("periodic TB static range overflows".into())
+                })?;
+                if offset % alignment != 0 || end > source.size() {
+                    return Err(Error::InvalidInput(
+                        "periodic TB static range violates alignment or source extent".into(),
+                    ));
+                }
+                source_bytes = source_bytes.max(end);
+            }
+            let float_alignment = static_alignment.div_ceil(size_of::<f32>()).max(1);
+            let padding =
+                (float_alignment - fused_shell_static.len() % float_alignment) % float_alignment;
+            fused_shell_static.resize(fused_shell_static.len() + padding, 0.0);
+            let prefix = fused_shell_static.len();
+            let rebase = |offset: u64| -> Result<u32> {
+                let index = (prefix as u64)
+                    .checked_add(offset / scalar_bytes)
+                    .ok_or_else(|| {
+                        Error::InvalidInput("periodic TB fused offset overflows".into())
+                    })?;
+                u32::try_from(index)
+                    .map_err(|_| Error::InvalidInput("periodic TB fused offset exceeds u32".into()))
+            };
+            fused_shell_offsets0[1] = rebase(offsite)?;
+            fused_shell_offsets0[2] = rebase(second)?;
+            fused_shell_offsets1[0] = rebase(tau)?;
+            let count = rebase(source_bytes)? as usize;
+            let output = self
+                .create_output::<f32>("g-xTB resident potential fused shell static data", count)?;
+            self.write_buffer(&output, 0, bytemuck::cast_slice(&fused_shell_static));
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("periodic TB static owner assembly"),
+                });
+            encoder.copy_buffer_to_buffer(
+                source,
+                0,
+                &output,
+                prefix as u64 * scalar_bytes,
+                source_bytes,
+            );
+            self.submit(encoder.finish());
+            output
+        } else {
+            self.create_storage(
+                "g-xTB resident potential fused shell static data",
+                &fused_shell_static,
+            )?
+        };
 
         let tb1_shell_output = self
             .create_output::<[f32; 2]>("g-xTB resident potential TB1 shell output", shell_count)?;
@@ -514,6 +611,12 @@ impl WebGpuContext {
         )?;
 
         let static_offset_bytes = |offset: u32| u64::from(offset) * size_of::<f32>() as u64;
+        let tb_static_buffer = &fused_shell_static_buffer;
+        let tb1_offset_bytes = static_offset_bytes(fused_shell_offsets0[1]);
+        let tb2_offset_bytes = static_offset_bytes(fused_shell_offsets0[2]);
+        let tb3_offset_bytes = static_offset_bytes(fused_shell_offsets1[0]);
+        let third_tau_buffer = tb_static_buffer;
+        let third_tau_offset_bytes = tb3_offset_bytes;
         let mut passes = Vec::with_capacity(6);
         passes.push(resident_pass(
             self,
@@ -523,8 +626,12 @@ impl WebGpuContext {
                 (1, &shell_charge, 0),
                 (2, &atomic_charge, 0),
                 (3, &shell_map_buffer, 0),
-                (4, &fused_shell_static_buffer, static_offset_bytes(onsite_offset)),
-                (5, &fused_shell_static_buffer, static_offset_bytes(offsite_offset)),
+                (
+                    4,
+                    &fused_shell_static_buffer,
+                    static_offset_bytes(onsite_offset),
+                ),
+                (5, tb_static_buffer, tb1_offset_bytes),
                 (6, &tb1_shell_output, 0),
                 (7, &tb1_atom_output, 0),
             ],
@@ -540,7 +647,7 @@ impl WebGpuContext {
             &[
                 (0, &charge_params_buffer, 0),
                 (1, &shell_charge, 0),
-                (8, &fused_shell_static_buffer, static_offset_bytes(second_offset)),
+                (8, tb_static_buffer, tb2_offset_bytes),
                 (9, &tb2_output, 0),
             ],
             [div_ceil(charge_params.shell_count, 64), 1, 1],
@@ -557,11 +664,7 @@ impl WebGpuContext {
                         &fused_shell_static_buffer,
                         static_offset_bytes(third_gamma_offset),
                     ),
-                    (
-                        11,
-                        &fused_shell_static_buffer,
-                        static_offset_bytes(third_tau_offset),
-                    ),
+                    (11, third_tau_buffer, third_tau_offset_bytes),
                     (12, output, 0),
                 ],
                 [div_ceil(charge_params.shell_count, 64), 1, 1],
@@ -573,7 +676,11 @@ impl WebGpuContext {
             &[
                 (0, &charge_params_buffer, 0),
                 (1, &shell_charge, 0),
-                (13, &fused_shell_static_buffer, static_offset_bytes(fourth_offset)),
+                (
+                    13,
+                    &fused_shell_static_buffer,
+                    static_offset_bytes(fourth_offset),
+                ),
                 (14, &tb4_output, 0),
             ],
             [div_ceil(charge_params.shell_count, 64), 1, 1],
@@ -590,7 +697,11 @@ impl WebGpuContext {
                     (0, params, 0),
                     (1, magnet, 0),
                     (2, &shell_map_buffer, 0),
-                    (3, &fused_shell_static_buffer, static_offset_bytes(spin_offset)),
+                    (
+                        3,
+                        &fused_shell_static_buffer,
+                        static_offset_bytes(spin_offset),
+                    ),
                     (4, output, 0),
                 ],
                 [div_ceil(theory_params.shell_count, 64), 1, 1],

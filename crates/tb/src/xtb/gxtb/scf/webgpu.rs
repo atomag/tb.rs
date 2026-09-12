@@ -83,7 +83,9 @@ pub(crate) fn ensure_potential_resident(
     input: ScfMethodInput<'_>,
 ) -> Result<bool> {
     let periodic = input.structure.periodic == mctc::io::PeriodicBoundary::Bulk;
-    if !periodic { ensure_finite_structure(input)?; }
+    if !periodic {
+        ensure_finite_structure(input)?;
+    }
     let third_active = true;
     let spin_active = input.wavefunction.nspin > 1 && input.wavefunction.qsh.len() > 1;
     let nat = input.structure.natoms;
@@ -99,18 +101,54 @@ pub(crate) fn ensure_potential_resident(
     }
 
     let shell_to_atom = u32_vec(input.basis.sh2at.iter().copied(), "shell-to-atom")?;
-    let offsite = shell_tb
-        .retained_first_order_offsite_potential(input.basis)?
-        .iter()
-        .map(|&value| value as f32)
-        .collect::<Vec<_>>();
     let onsite = shell_tb
         .first_order()
         .onsite_chemical_potential()
         .iter()
         .map(|&value| value as f32)
         .collect::<Vec<_>>();
-    let second_kernel = f32_vec(shell_tb.second_order_cache().amat().iter().copied());
+    let periodic_shell_hardness = periodic.then(|| {
+        let hardness_table = shell_tb.second_order().shell_hardness();
+        (0..input.basis.nsh)
+            .map(|shell| {
+                let atom = input.basis.sh2at[shell];
+                let local = shell - input.basis.ish_at[atom];
+                hardness_table[[local, atom]] as f32
+            })
+            .collect::<Vec<_>>()
+    });
+    let (offsite, second_kernel, periodic_tb_static) = if periodic {
+        let shell_hardness = periodic_shell_hardness
+            .as_deref()
+            .expect("periodic shell hardness was prepared");
+        let reference_shell_charge = shell_tb
+            .first_order()
+            .reference_shell_charge()
+            .iter()
+            .map(|&value| value as f32)
+            .collect::<Vec<_>>();
+        let charge = &shell_tb.second_order().effective_coulomb().charge;
+        let generated = context.gxtb_periodic_tb_static_f32(
+            input.structure,
+            input.basis,
+            shell_hardness,
+            &reference_shell_charge,
+            charge.rcut as f32,
+            charge.hubbard_screening.unwrap_or(0.0) as f32,
+            shell_tb.translations(),
+        )?;
+        (Vec::new(), Vec::new(), Some(generated))
+    } else {
+        (
+            shell_tb
+                .retained_first_order_offsite_potential(input.basis)?
+                .iter()
+                .map(|&value| value as f32)
+                .collect::<Vec<_>>(),
+            f32_vec(shell_tb.second_order_cache().amat().iter().copied()),
+            None,
+        )
+    };
     let third_gamma = third_active.then(|| {
         f32_vec(
             shell_tb
@@ -120,8 +158,11 @@ pub(crate) fn ensure_potential_resident(
                 .copied(),
         )
     });
-    let third_tau =
-        third_active.then(|| f32_vec(shell_tb.third_order().tau_matrix().iter().copied()));
+    let third_tau = if third_active && !periodic {
+        Some(f32_vec(shell_tb.third_order().tau_matrix().iter().copied()))
+    } else {
+        None
+    };
     let fourth_derivative = f32_vec(
         shell_tb
             .fourth_order()
@@ -157,6 +198,17 @@ pub(crate) fn ensure_potential_resident(
     let reference_distances = f32_vec(aes.reference_distances().iter().copied());
     let d = aes.damping_parameters();
     let w = aes.fock_term_weights();
+    let damping_f32 = GxtbAesDampingF32 {
+        amplitudes: [d.k3 as f32, d.k5 as f32, d.k7 as f32, d.k9 as f32],
+        slopes: [d.k3s as f32, d.k5s as f32, d.k7s as f32, d.k9s as f32],
+    };
+    let weights_f32 = GxtbAesWeightsF32 {
+        charge_dipole: w.charge_dipole as f32,
+        dipole_dipole: w.dipole_dipole as f32,
+        charge_quadrupole: w.charge_quadrupole as f32,
+        dipole_quadrupole: w.dipole_quadrupole as f32,
+        quadrupole_quadrupole: w.quadrupole_quadrupole as f32,
+    };
     context.prepare_gxtb_potential_resident_f32(
         signature,
         &shell_to_atom,
@@ -164,6 +216,11 @@ pub(crate) fn ensure_potential_resident(
         &offsite,
         GxtbFirstOrderSwitchF32::default(),
         &second_kernel,
+        periodic_tb_static
+            .as_ref()
+            .map(|(buffer, offsite_offset, second_offset, tau_offset)| {
+                (buffer, *offsite_offset, *second_offset, *tau_offset)
+            }),
         third_gamma.as_deref(),
         third_tau.as_deref(),
         &fourth_derivative,
@@ -171,21 +228,17 @@ pub(crate) fn ensure_potential_resident(
         &positions,
         &dipole_response,
         &reference_distances,
-        GxtbAesDampingF32 {
-            amplitudes: [d.k3 as f32, d.k5 as f32, d.k7 as f32, d.k9 as f32],
-            slopes: [d.k3s as f32, d.k5s as f32, d.k7s as f32, d.k9s as f32],
-        },
-        GxtbAesWeightsF32 {
-            charge_dipole: w.charge_dipole as f32,
-            dipole_dipole: w.dipole_dipole as f32,
-            charge_quadrupole: w.charge_quadrupole as f32,
-            dipole_quadrupole: w.dipole_quadrupole as f32,
-            quadrupole_quadrupole: w.quadrupole_quadrupole as f32,
-        },
+        damping_f32,
+        weights_f32,
     )?;
     if periodic {
-        let kernel = aes.resident_periodic_kernel_f32(input.structure)?;
-        context.install_gxtb_periodic_aes(&kernel, nat)?;
+        context.prepare_gxtb_periodic_aes_f32(
+            input.structure,
+            &reference_distances,
+            &dipole_response,
+            damping_f32,
+            weights_f32,
+        )?;
     }
     Ok(spin_active)
 }

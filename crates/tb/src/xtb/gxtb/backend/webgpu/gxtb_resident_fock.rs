@@ -1,4 +1,7 @@
-use super::super::{GxtbMullikenInputF32, GxtbMullikenReferenceF32, GxtbResidentDensityFockOutputF32, GxtbScfFockOutputF32};
+use super::super::{
+    GxtbMullikenInputF32, GxtbMullikenReferenceF32, GxtbResidentDensityFockOutputF32,
+    GxtbScfFockOutputF32,
+};
 use super::gxtb_mulliken::{decode_mulliken_state, GxtbMullikenGraph};
 use super::gxtb_potential::GxtbPotentialResident;
 use super::gxtb_resident_d4::{GxtbResidentD4Graph, GxtbResidentD4InputF32};
@@ -25,8 +28,7 @@ fn mulliken_signature(input: GxtbMullikenReferenceF32<'_>) -> u64 {
         *state = state.wrapping_mul(0xbf58_476d_1ce4_e5b9);
     }
     let mut state = 0x1319_8a2e_0370_7344_u64;
-    for &value in input.reference_shell.iter().chain(input.reference_atom)
-    {
+    for &value in input.reference_shell.iter().chain(input.reference_atom) {
         mix(&mut state, u64::from(value.to_bits()));
     }
     for &value in input.ao_to_shell.iter().chain(input.ao_to_atom) {
@@ -183,7 +185,10 @@ impl GxtbResidentDensityFockGraph {
         }
         let density_buffer = density.clone();
         let mulliken = context.prepare_gxtb_mulliken_graph_from_buffer(
-            mulliken_input, 1, fock.n, fock._integral_buffer.clone(),
+            mulliken_input,
+            1,
+            fock.n,
+            fock._integral_buffer.clone(),
         )?;
         let shell_params_value = ResidentShellParamsGpu {
             counts: [
@@ -267,34 +272,49 @@ impl GxtbResidentDensityFockGraph {
             None => None,
         };
         let atom_dispatch = if let Some(kernel) = potential.periodic_aes.as_ref() {
-            resident_dispatch(context, "resident periodic Ewald atom potential",
+            resident_dispatch(
+                context,
+                "resident periodic Ewald atom potential",
                 "gxtb_scf_periodic_atom_potential_main",
-                &[(0, &potential.aes_params), (2, &mulliken.atom_output), (4, kernel),
-                  (5, &cpu_atom), (6, &potential.aes_scalar_output), (7, &fock.atom_buffer)],
-                [div_ceil(to_u32(potential.atom_count, "periodic AES atom count")?, 64), 1, 1])?
-        } else { resident_dispatch(
-            context,
-            "resident direct g-xTB atom potential",
-            "gxtb_scf_atom_potential_resident_main",
-            &[
-                (0, &potential.aes_params),
-                (1, &potential.positions),
-                (2, &mulliken.atom_output),
-                (3, &potential.dipole_response),
-                (4, &potential.reference_distances),
-                (5, &cpu_atom),
-                (6, &potential.aes_scalar_output),
-                (7, &fock.atom_buffer),
-            ],
-            [
-                div_ceil(
-                    to_u32(potential.atom_count, "resident direct atom count")?,
-                    64,
-                ),
-                1,
-                1,
-            ],
-        )? };
+                &[
+                    (0, &potential.aes_params),
+                    (2, &mulliken.atom_output),
+                    (4, kernel),
+                    (5, &cpu_atom),
+                    (6, &potential.aes_scalar_output),
+                    (7, &fock.atom_buffer),
+                ],
+                [
+                    div_ceil(to_u32(potential.atom_count, "periodic AES atom count")?, 64),
+                    1,
+                    1,
+                ],
+            )?
+        } else {
+            resident_dispatch(
+                context,
+                "resident direct g-xTB atom potential",
+                "gxtb_scf_atom_potential_resident_main",
+                &[
+                    (0, &potential.aes_params),
+                    (1, &potential.positions),
+                    (2, &mulliken.atom_output),
+                    (3, &potential.dipole_response),
+                    (4, &potential.reference_distances),
+                    (5, &cpu_atom),
+                    (6, &potential.aes_scalar_output),
+                    (7, &fock.atom_buffer),
+                ],
+                [
+                    div_ceil(
+                        to_u32(potential.atom_count, "resident direct atom count")?,
+                        64,
+                    ),
+                    1,
+                    1,
+                ],
+            )?
+        };
         let shell_dispatch = resident_dispatch(
             context,
             "resident direct g-xTB shell potential",
@@ -319,9 +339,8 @@ impl GxtbResidentDensityFockGraph {
                 1,
             ],
         )?;
-        let final_atom_scalar = context.create_output::<f32>(
-            "resident final atom scalar potential", potential.atom_count,
-        )?;
+        let final_atom_scalar = context
+            .create_output::<f32>("resident final atom scalar potential", potential.atom_count)?;
         let final_atom_scalar_dispatch = resident_dispatch(
             context,
             "resident final atom scalar potential",
@@ -336,7 +355,11 @@ impl GxtbResidentDensityFockGraph {
                 (6, &repulsion_atom),
                 (7, &final_atom_scalar),
             ],
-            [div_ceil(to_u32(potential.atom_count, "final atom count")?, 64), 1, 1],
+            [
+                div_ceil(to_u32(potential.atom_count, "final atom count")?, 64),
+                1,
+                1,
+            ],
         )?;
         Ok(Self {
             potential_signature: potential.signature,
@@ -367,7 +390,11 @@ impl GxtbResidentDensityFockGraph {
         &self.final_atom_scalar
     }
 
-    pub(super) fn encode_final_atom_scalar(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
+    pub(super) fn encode_final_atom_scalar(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
         let dispatch = &self.final_atom_scalar_dispatch;
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("resident final atom scalar potential"),

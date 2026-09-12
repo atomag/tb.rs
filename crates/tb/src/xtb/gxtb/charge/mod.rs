@@ -355,9 +355,11 @@ impl PaperScreenedCoulombCache {
 pub struct Expansion {
     first_order: GxtbFirstOrderShellTb,
     second_order: GxtbSecondOrderShellTb,
-    /// One shared SI Eq. 101 kernel cache serves the sequential TB1
-    /// fixed-reference and TB2 charge-response contractions.
-    second_order_cache: PaperScreenedCoulombCache,
+    /// One shared SI Eq. 101 kernel cache serves sequential CPU TB1/TB2 paths.
+    /// Resident periodic WebGPU preparation defers this dense CPU producer until
+    /// a CPU energy/potential/derivative owner actually requests it.
+    second_order_cache: Option<PaperScreenedCoulombCache>,
+    second_order_structure: Structure,
     third_order: GxtbThirdOrderShellTb,
     fourth_order: GxtbFourthOrderShellTb,
     /// Lattice translations the shell-TB kernels were built with. A single
@@ -395,18 +397,66 @@ impl GxtbShellTbRuntime {
         coordination_numbers: &[Real],
         translations: ArrayView2<'_, Real>,
     ) -> Result<Self> {
-        let first_order =
-            GxtbFirstOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
-        let second_order =
-            GxtbSecondOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
-        let second_order_cache = PaperScreenedCoulombCache::new(&second_order, structure, basis)?;
-
-        let third_order = GxtbThirdOrderShellTb::from_gxtb_tables_with_translations(
+        Self::from_gxtb_tables_with_translations_impl(
             structure,
             basis,
             coordination_numbers,
             translations,
-        )?;
+            false,
+        )
+    }
+
+    pub(crate) fn from_gxtb_tables_with_translations_deferred_periodic_static(
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        translations: ArrayView2<'_, Real>,
+    ) -> Result<Self> {
+        Self::from_gxtb_tables_with_translations_impl(
+            structure,
+            basis,
+            coordination_numbers,
+            translations,
+            true,
+        )
+    }
+
+    fn from_gxtb_tables_with_translations_impl(
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        translations: ArrayView2<'_, Real>,
+        defer_second_order_cache: bool,
+    ) -> Result<Self> {
+        let first_order =
+            GxtbFirstOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
+        let second_order =
+            GxtbSecondOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
+        let second_order_cache = if defer_second_order_cache {
+            None
+        } else {
+            Some(PaperScreenedCoulombCache::new(
+                &second_order,
+                structure,
+                basis,
+            )?)
+        };
+
+        let third_order = if defer_second_order_cache {
+            GxtbThirdOrderShellTb::from_shell_hardness_with_translations_deferred_tau(
+                structure,
+                basis,
+                second_order.shell_hardness(),
+                translations,
+            )?
+        } else {
+            GxtbThirdOrderShellTb::from_shell_hardness_with_translations(
+                structure,
+                basis,
+                second_order.shell_hardness(),
+                translations,
+            )?
+        };
         let fourth_order = GxtbFourthOrderShellTb::from_gxtb_tables(structure, basis)?;
         let translations = if translations.nrows() == 0 {
             Array2::zeros((1, 3))
@@ -417,6 +467,7 @@ impl GxtbShellTbRuntime {
             first_order,
             second_order,
             second_order_cache,
+            second_order_structure: structure.clone(),
             third_order,
             fourth_order,
             translations,
@@ -434,16 +485,27 @@ impl GxtbShellTbRuntime {
 
     #[cfg(test)]
     pub(crate) fn first_order_offsite_cache(&self) -> &ShellCoulombCache {
-        &self.second_order_cache.inner
+        &self
+            .second_order_cache
+            .as_ref()
+            .expect("Eq.101 cache is materialized in CPU/test runtimes")
+            .inner
     }
 
     #[cfg(test)]
     fn retained_eq101_kernel_cache_count(&self) -> usize {
-        1
+        usize::from(self.second_order_cache.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn second_order_cache_is_materialized(&self) -> bool {
+        self.second_order_cache.is_some()
     }
 
     pub fn second_order_cache(&self) -> &PaperScreenedCoulombCache {
-        &self.second_order_cache
+        self.second_order_cache
+            .as_ref()
+            .expect("g-xTB Eq.101 CPU cache has not been materialized")
     }
 
     pub fn second_order_cache_mut(&mut self) -> &mut PaperScreenedCoulombCache {
@@ -452,11 +514,40 @@ impl GxtbShellTbRuntime {
         // offsite potential. Drop the derived value rather than let it go
         // stale.
         self.first_order_offsite_potential = None;
-        &mut self.second_order_cache
+        self.second_order_cache
+            .as_mut()
+            .expect("g-xTB Eq.101 CPU cache has not been materialized")
+    }
+
+    fn ensure_second_order_cache(&mut self, basis: &BasisSet) -> Result<()> {
+        if self.second_order_cache.is_none() {
+            self.second_order_cache = Some(PaperScreenedCoulombCache::new(
+                &self.second_order,
+                &self.second_order_structure,
+                basis,
+            )?);
+        }
+        Ok(())
+    }
+
+    fn ensure_third_order_tau(&mut self, basis: &BasisSet) -> Result<()> {
+        if !self.third_order.tau_matrix_is_materialized_for_basis(basis) {
+            self.third_order.materialize_tau_matrix(
+                &self.second_order_structure,
+                basis,
+                self.second_order.shell_hardness(),
+                self.translations.view(),
+            )?;
+        }
+        Ok(())
     }
 
     pub fn third_order(&self) -> &GxtbThirdOrderShellTb {
         &self.third_order
+    }
+
+    pub(crate) fn translations(&self) -> ArrayView2<'_, Real> {
+        self.translations.view()
     }
 
     pub fn fourth_order(&self) -> &GxtbFourthOrderShellTb {
@@ -470,6 +561,7 @@ impl GxtbShellTbRuntime {
     /// every iteration; the potential and energy owners previously rebuilt the
     /// same `O(nsh^2)` contraction independently.
     fn ensure_first_order_offsite_potential(&mut self, basis: &BasisSet) -> Result<()> {
+        self.ensure_second_order_cache(basis)?;
         let stale = self
             .first_order_offsite_potential
             .as_ref()
@@ -507,8 +599,13 @@ impl GxtbShellTbRuntime {
         // using the explicit-image helper here shifts the cycle-15 electronic
         // energy by 5.18611297e-4 Eh while leaving the already-correct Fock
         // writer unchanged.
-        self.first_order
-            .offsite_potential_from_kernel(basis, self.second_order_cache.amat())
+        self.first_order.offsite_potential_from_kernel(
+            basis,
+            self.second_order_cache
+                .as_ref()
+                .expect("Eq.101 cache was ensured before TB1 offsite contraction")
+                .amat(),
+        )
     }
 
     /// Add g-xTB shell/atom TB terms to raw SCF potentials.
@@ -553,7 +650,10 @@ impl GxtbShellTbRuntime {
         }
 
         self.second_order_cache
+            .as_mut()
+            .expect("Eq.101 cache was ensured before TB2 potential contraction")
             .accumulate_potential_into(qsh, potential.vsh.column_mut(0))?;
+        self.ensure_third_order_tau(basis)?;
         let mut tb3_atom = Array1::zeros(qat.len());
         let mut tb3_shell = Array1::zeros(basis.nsh);
         self.third_order.accumulate_potential_into(
@@ -569,12 +669,11 @@ impl GxtbShellTbRuntime {
         for ish in 0..tb3_shell.len() {
             potential.vsh[[ish, 0]] += tb3_shell[ish];
         }
-        self.fourth_order
-            .accumulate_shell_resolved_potential_into(
-                basis,
-                qsh.view(),
-                potential.vsh.column_mut(0),
-            )?;
+        self.fourth_order.accumulate_shell_resolved_potential_into(
+            basis,
+            qsh.view(),
+            potential.vsh.column_mut(0),
+        )?;
         Ok(())
     }
 
@@ -586,6 +685,7 @@ impl GxtbShellTbRuntime {
         shell_charges: &Array1<Real>,
         potential: &mut ScfPotentialScratch,
     ) -> Result<()> {
+        self.ensure_second_order_cache(basis)?;
         let add_component = |label: &str,
                              atom_delta: &Array1<Real>,
                              shell_delta: &Array1<Real>,
@@ -631,9 +731,13 @@ impl GxtbShellTbRuntime {
         );
 
         let atom_delta = Array1::zeros(atomic_charges.len());
-        let shell_delta = self
-            .first_order
-            .offsite_potential_from_kernel(basis, self.second_order_cache.amat())?;
+        let shell_delta = self.first_order.offsite_potential_from_kernel(
+            basis,
+            self.second_order_cache
+                .as_ref()
+                .expect("Eq.101 cache was ensured before traced TB1 contraction")
+                .amat(),
+        )?;
         add_component(
             "tb1_offsite_fixed_reference",
             &atom_delta,
@@ -644,9 +748,12 @@ impl GxtbShellTbRuntime {
         let atom_delta = Array1::zeros(atomic_charges.len());
         let mut shell_delta = Array1::zeros(basis.nsh);
         self.second_order_cache
+            .as_mut()
+            .expect("Eq.101 cache was ensured before traced TB2 contraction")
             .accumulate_potential_into(shell_charges, shell_delta.view_mut())?;
         add_component("tb2_charge_response", &atom_delta, &shell_delta, potential);
 
+        self.ensure_third_order_tau(basis)?;
         let mut atom_delta = Array1::zeros(atomic_charges.len());
         let mut shell_delta = Array1::zeros(basis.nsh);
         self.third_order.accumulate_potential_into(
@@ -665,12 +772,11 @@ impl GxtbShellTbRuntime {
 
         let atom_delta = Array1::zeros(atomic_charges.len());
         let mut shell_delta = Array1::zeros(basis.nsh);
-        self.fourth_order
-            .accumulate_shell_resolved_potential_into(
-                basis,
-                shell_charges.view(),
-                shell_delta.view_mut(),
-            )?;
+        self.fourth_order.accumulate_shell_resolved_potential_into(
+            basis,
+            shell_charges.view(),
+            shell_delta.view_mut(),
+        )?;
         add_component(
             "tb4_current_release_shell_source",
             &atom_delta,
@@ -702,11 +808,14 @@ impl GxtbShellTbRuntime {
             qsh.view(),
             self.cached_first_order_offsite_potential().view(),
         )?;
-        let second_order = self.second_order_cache.energy(qsh)?;
+        let second_order = self
+            .second_order_cache
+            .as_mut()
+            .expect("Eq.101 cache was ensured before TB2 energy")
+            .energy(qsh)?;
+        self.ensure_third_order_tau(basis)?;
         let third_order = self.third_order.energy(basis, qat.view(), qsh.view())?;
-        let fourth_order = self
-            .fourth_order
-            .shell_resolved_energy(basis, qsh.view())?;
+        let fourth_order = self.fourth_order.shell_resolved_energy(basis, qsh.view())?;
         Ok(GxtbShellTbEnergy {
             first_order_onsite,
             first_order_offsite,
@@ -787,6 +896,7 @@ impl GxtbShellTbRuntime {
             )));
         }
 
+        self.ensure_second_order_cache(basis)?;
         let mut out = GxtbShellTbFixedChargeGradient::new(structure.natoms);
         let mut d_edcn_tb1_onsite = Array1::zeros(structure.natoms);
         let mut d_edcn_tb1_offsite = Array1::zeros(structure.natoms);
@@ -797,21 +907,29 @@ impl GxtbShellTbRuntime {
         // differentiate exactly the matrix used by energy and potential
         // construction, including its periodic Ewald partition.
         let fixed_shell_charges = shell_charges.to_owned();
-        let (tb2_gradient, tb2_sigma) = self.second_order_cache.fixed_charge_gradient_sigma(
-            &self.second_order,
-            structure,
-            basis,
-            &fixed_shell_charges,
-        )?;
+        let (tb2_gradient, tb2_sigma) = self
+            .second_order_cache
+            .as_mut()
+            .expect("Eq.101 cache was ensured before TB2 gradient")
+            .fixed_charge_gradient_sigma(
+                &self.second_order,
+                structure,
+                basis,
+                &fixed_shell_charges,
+            )?;
         out.second_order.assign(&tb2_gradient);
         out.second_order_sigma.assign(&tb2_sigma);
-        let d_edcn_tb2 = self.second_order_cache.coordination_number_adjoint(
-            &self.second_order,
-            structure,
-            basis,
-            coordination_numbers,
-            &fixed_shell_charges,
-        )?;
+        let d_edcn_tb2 = self
+            .second_order_cache
+            .as_mut()
+            .expect("Eq.101 cache was ensured before TB2 CN adjoint")
+            .coordination_number_adjoint(
+                &self.second_order,
+                structure,
+                basis,
+                coordination_numbers,
+                &fixed_shell_charges,
+            )?;
 
         for iat in 0..structure.natoms {
             let z = structure.elements[iat].atomic_number() as usize;
@@ -840,6 +958,8 @@ impl GxtbShellTbRuntime {
         let reference = self.first_order.reference_shell_charge().clone();
         let (tb1_offsite_gradient, tb1_offsite_sigma) = self
             .second_order_cache
+            .as_mut()
+            .expect("Eq.101 cache was ensured before TB1 offsite gradient")
             .inner
             .bilinear_fixed_charge_gradient_sigma(
                 self.second_order.effective_coulomb(),
@@ -856,11 +976,12 @@ impl GxtbShellTbRuntime {
         // CN-dependent shell Hubbard parameters.  The lower-triangle
         // coefficient is q_i r_j + q_j r_i; atom-diagonal blocks are excluded
         // exactly as in the scalar energy.
-        let dkernel_dgamma = self.second_order_cache.inner.gamma_derivative_matrix(
-            self.second_order.effective_coulomb(),
-            structure,
-            basis,
-        )?;
+        let dkernel_dgamma = self
+            .second_order_cache
+            .as_mut()
+            .expect("Eq.101 cache was ensured before TB1 CN adjoint")
+            .inner
+            .gamma_derivative_matrix(self.second_order.effective_coulomb(), structure, basis)?;
         for ish in 0..basis.nsh {
             let iat = basis.sh2at[ish];
             let local_i = ish - basis.ish_at[iat];
@@ -898,79 +1019,79 @@ impl GxtbShellTbRuntime {
 
         // Differentiate the same current-release shell-cubic TB3 functional used by
         // the production energy and potential, including the identical image-summed tau.
-            for ish in 0..basis.nsh {
-                let iat = basis.sh2at[ish];
-                let local_i = ish - basis.ish_at[iat];
-                let ui = self.second_order.shell_hardness[[local_i, iat]];
-                let dui_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
-                    structure.elements[iat].atomic_number() as usize,
-                    local_i,
-                    coordination_numbers[iat],
+        for ish in 0..basis.nsh {
+            let iat = basis.sh2at[ish];
+            let local_i = ish - basis.ish_at[iat];
+            let ui = self.second_order.shell_hardness[[local_i, iat]];
+            let dui_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
+                structure.elements[iat].atomic_number() as usize,
+                local_i,
+                coordination_numbers[iat],
+            )?;
+            let gamma_i = self.third_order.shell_hubbard_derivatives[ish];
+
+            for jsh in 0..basis.nsh {
+                let jat = basis.sh2at[jsh];
+                let local_j = jsh - basis.ish_at[jat];
+                let uj = self.second_order.shell_hardness[[local_j, jat]];
+                let duj_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
+                    structure.elements[jat].atomic_number() as usize,
+                    local_j,
+                    coordination_numbers[jat],
                 )?;
-                let gamma_i = self.third_order.shell_hubbard_derivatives[ish];
+                let qi = shell_charges[ish];
+                let qj = shell_charges[jsh];
+                // Current-release cubic: E = 1/3 Σ_ij Γ_i τ_ij q_i² q_j.
+                // Directed (ish,jsh) only; the reverse is visited separately.
+                let current_ij = gamma_i * qi * qi * qj / 3.0;
 
-                for jsh in 0..basis.nsh {
-                    let jat = basis.sh2at[jsh];
-                    let local_j = jsh - basis.ish_at[jat];
-                    let uj = self.second_order.shell_hardness[[local_j, jat]];
-                    let duj_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
-                        structure.elements[jat].atomic_number() as usize,
-                        local_j,
-                        coordination_numbers[jat],
-                    )?;
-                    let qi = shell_charges[ish];
-                    let qj = shell_charges[jsh];
-                    // Current-release cubic: E = 1/3 Σ_ij Γ_i τ_ij q_i² q_j.
-                    // Directed (ish,jsh) only; the reverse is visited separately.
-                    let current_ij = gamma_i * qi * qi * qj / 3.0;
-
-                    // Differentiate the same image-summed tau the TB3 energy
-                    // uses (`gxtb_tb3_periodic_tau_sum`): every lattice image
-                    // contributes its radial pair force and its hardness/CN
-                    // response. Same-atom images (iat == jat, T != 0) carry no
-                    // position derivative because their distance |T| is
-                    // position independent; the zero-distance slot keeps the
-                    // released onsite tau derivative. For molecules the
-                    // translation list is the single zero row, reproducing the
-                    // finite path exactly.
-                    let mut dtau_ij_dui = 0.0;
-                    let mut dtau_ij_duj = 0.0;
-                    for itrans in 0..self.translations.nrows() {
-                        let vec = [
-                            structure.positions[iat].x
-                                - structure.positions[jat].x
-                                - self.translations[[itrans, 0]],
-                            structure.positions[iat].y
-                                - structure.positions[jat].y
-                                - self.translations[[itrans, 1]],
-                            structure.positions[iat].z
-                                - structure.positions[jat].z
-                                - self.translations[[itrans, 2]],
-                        ];
-                        let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
-                        if r2 <= 1.0e-24 {
-                            if iat == jat {
-                                dtau_ij_dui += gxtb_tb3_onsite_tau_derivative_lhs(ui, uj);
-                                dtau_ij_duj += gxtb_tb3_onsite_tau_derivative_rhs(ui, uj);
-                            }
-                            continue;
+                // Differentiate the same image-summed tau the TB3 energy
+                // uses (`gxtb_tb3_periodic_tau_sum`): every lattice image
+                // contributes its radial pair force and its hardness/CN
+                // response. Same-atom images (iat == jat, T != 0) carry no
+                // position derivative because their distance |T| is
+                // position independent; the zero-distance slot keeps the
+                // released onsite tau derivative. For molecules the
+                // translation list is the single zero row, reproducing the
+                // finite path exactly.
+                let mut dtau_ij_dui = 0.0;
+                let mut dtau_ij_duj = 0.0;
+                for itrans in 0..self.translations.nrows() {
+                    let vec = [
+                        structure.positions[iat].x
+                            - structure.positions[jat].x
+                            - self.translations[[itrans, 0]],
+                        structure.positions[iat].y
+                            - structure.positions[jat].y
+                            - self.translations[[itrans, 1]],
+                        structure.positions[iat].z
+                            - structure.positions[jat].z
+                            - self.translations[[itrans, 2]],
+                    ];
+                    let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+                    if r2 <= 1.0e-24 {
+                        if iat == jat {
+                            dtau_ij_dui += gxtb_tb3_onsite_tau_derivative_lhs(ui, uj);
+                            dtau_ij_duj += gxtb_tb3_onsite_tau_derivative_rhs(ui, uj);
                         }
-                        let r = r2.sqrt();
-                        if iat != jat {
-                            let dtau_ij_dr_over_r =
-                                gxtb_tb3_offsite_tau_radial_derivative_over_r(ui, uj, r);
-                            let coeff = current_ij * dtau_ij_dr_over_r;
-                            let pair = [coeff * vec[0], coeff * vec[1], coeff * vec[2]];
-                            add_shell_tb_gradient_pair(&mut out.third_order, iat, jat, &pair);
-                        }
-                        dtau_ij_dui += gxtb_tb3_offsite_tau_hardness_derivative_lhs(ui, uj, r);
-                        dtau_ij_duj += gxtb_tb3_offsite_tau_hardness_derivative_rhs(ui, uj, r);
+                        continue;
                     }
-
-                    d_edcn_tb3[iat] += current_ij * dtau_ij_dui * dui_dcn;
-                    d_edcn_tb3[jat] += current_ij * dtau_ij_duj * duj_dcn;
+                    let r = r2.sqrt();
+                    if iat != jat {
+                        let dtau_ij_dr_over_r =
+                            gxtb_tb3_offsite_tau_radial_derivative_over_r(ui, uj, r);
+                        let coeff = current_ij * dtau_ij_dr_over_r;
+                        let pair = [coeff * vec[0], coeff * vec[1], coeff * vec[2]];
+                        add_shell_tb_gradient_pair(&mut out.third_order, iat, jat, &pair);
+                    }
+                    dtau_ij_dui += gxtb_tb3_offsite_tau_hardness_derivative_lhs(ui, uj, r);
+                    dtau_ij_duj += gxtb_tb3_offsite_tau_hardness_derivative_rhs(ui, uj, r);
                 }
+
+                d_edcn_tb3[iat] += current_ij * dtau_ij_dui * dui_dcn;
+                d_edcn_tb3[jat] += current_ij * dtau_ij_duj * duj_dcn;
             }
+        }
 
         out.first_order_onsite_dedcn.assign(&d_edcn_tb1_onsite);
         out.first_order_offsite_dedcn.assign(&d_edcn_tb1_offsite);
@@ -1673,65 +1794,71 @@ impl GxtbThirdOrderShellTb {
         shell_hardness: &Array2<Real>,
         translations: ArrayView2<'_, Real>,
     ) -> Result<Self> {
-        validate_gxtb_shell_tb_shape("TB3", structure, basis)?;
-        validate_tb3_translations(translations)?;
-        if shell_hardness.nrows() < gxtb_xtb_param_data::MAX_SHELL
-            || shell_hardness.ncols() < structure.natoms
-        {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB TB3 shell hardness table needs at least ({}, {}) entries, got {:?}",
-                gxtb_xtb_param_data::MAX_SHELL,
-                structure.natoms,
-                shell_hardness.dim()
-            )));
-        }
+        Self::from_shell_hardness_with_translations_impl(
+            structure,
+            basis,
+            shell_hardness,
+            translations,
+            false,
+        )
+    }
 
-        let mut shell_hubbard_derivatives = Array1::zeros(basis.nsh);
-        for iat in 0..structure.natoms {
-            let z = structure.elements[iat].atomic_number() as usize;
-            let z0 = gxtb_element_index(z).ok_or_else(|| {
-                Error::InvalidInput(format!(
-                    "g-xTB TB3 has no parameter table for atomic number {z}"
-                ))
-            })?;
-            let start = basis.ish_at[iat];
-            for shell in 0..basis.nsh_at[iat] {
-                let ish = start + shell;
-                shell_hubbard_derivatives[ish] = gxtb_xtb_param_data::TB3_HUBBARD_DERIVS[z0]
-                    * gxtb_xtb_param_data::TB3_KSHELL_GLOBAL[shell];
-            }
-        }
+    pub(crate) fn from_shell_hardness_with_translations_deferred_tau(
+        structure: &Structure,
+        basis: &BasisSet,
+        shell_hardness: &Array2<Real>,
+        translations: ArrayView2<'_, Real>,
+    ) -> Result<Self> {
+        Self::from_shell_hardness_with_translations_impl(
+            structure,
+            basis,
+            shell_hardness,
+            translations,
+            true,
+        )
+    }
 
-        let mut tau_matrix = Array2::zeros((basis.nsh, basis.nsh));
-        for ish in 0..basis.nsh {
-            let iat = basis.sh2at[ish];
-            let ilocal = ish - basis.ish_at[iat];
-            let ui = shell_hardness[[ilocal, iat]];
-            if ui <= 0.0 || !ui.is_finite() {
-                return Err(Error::InvalidInput(format!(
-                    "g-xTB TB3 shell hardness for shell {ish} must be finite and positive, got {ui}"
-                )));
-            }
-
-            for jsh in 0..basis.nsh {
-                let jat = basis.sh2at[jsh];
-                let jlocal = jsh - basis.ish_at[jat];
-                let uj = shell_hardness[[jlocal, jat]];
-                if uj <= 0.0 || !uj.is_finite() {
-                    return Err(Error::InvalidInput(format!(
-                        "g-xTB TB3 shell hardness for shell {jsh} must be finite and positive, got {uj}"
-                    )));
-                }
-
-                tau_matrix[[ish, jsh]] =
-                    gxtb_tb3_periodic_tau_sum(structure, iat, jat, ui, uj, translations);
-            }
-        }
-
+    fn from_shell_hardness_with_translations_impl(
+        structure: &Structure,
+        basis: &BasisSet,
+        shell_hardness: &Array2<Real>,
+        translations: ArrayView2<'_, Real>,
+        defer_tau: bool,
+    ) -> Result<Self> {
+        validate_gxtb_tb3_static_inputs(structure, basis, shell_hardness, translations)?;
+        let shell_hubbard_derivatives = build_gxtb_tb3_shell_hubbard_derivatives(structure, basis)?;
+        let tau_matrix = if defer_tau {
+            Array2::zeros((0, 0))
+        } else {
+            build_gxtb_tb3_tau_matrix(structure, basis, shell_hardness, translations)?
+        };
         Ok(Self {
             shell_hubbard_derivatives,
             tau_matrix,
         })
+    }
+
+    fn tau_matrix_is_materialized_for_basis(&self, basis: &BasisSet) -> bool {
+        self.tau_matrix.dim() == (basis.nsh, basis.nsh)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tau_matrix_is_materialized(&self, basis: &BasisSet) -> bool {
+        self.tau_matrix_is_materialized_for_basis(basis)
+    }
+
+    fn materialize_tau_matrix(
+        &mut self,
+        structure: &Structure,
+        basis: &BasisSet,
+        shell_hardness: &Array2<Real>,
+        translations: ArrayView2<'_, Real>,
+    ) -> Result<()> {
+        if !self.tau_matrix_is_materialized_for_basis(basis) {
+            self.tau_matrix =
+                build_gxtb_tb3_tau_matrix(structure, basis, shell_hardness, translations)?;
+        }
+        Ok(())
     }
 
     pub fn shell_hubbard_derivatives(&self) -> &Array1<Real> {
@@ -2130,9 +2257,7 @@ pub fn gxtb_tb1_inactive_paper_discontinuity_switch(charge: Real) -> Real {
 fn gxtb_tb1_discontinuity_switch_with_weight(weight: Real, charge: Real) -> Real {
     let minus = (charge - GXTB_TB1_CHARGE_OFFSET) * GXTB_TB1_ERF_SCALE;
     let plus = (charge + GXTB_TB1_CHARGE_OFFSET) * GXTB_TB1_ERF_SCALE;
-    1.0 + weight
-        * GXTB_TB1_DAMPING_STRENGTH
-        * (libm::erf(minus) + libm::erf(plus))
+    1.0 + weight * GXTB_TB1_DAMPING_STRENGTH * (libm::erf(minus) + libm::erf(plus))
 }
 
 /// Derivative `df^(1)(q_A)/dq_A` for the current-release gate.
@@ -2505,6 +2630,82 @@ fn validate_gxtb_shell_tb_shape(
     }
 
     Ok(())
+}
+
+fn build_gxtb_tb3_shell_hubbard_derivatives(
+    structure: &Structure,
+    basis: &BasisSet,
+) -> Result<Array1<Real>> {
+    let mut shell_hubbard_derivatives = Array1::zeros(basis.nsh);
+    for iat in 0..structure.natoms {
+        let z = structure.elements[iat].atomic_number() as usize;
+        let z0 = gxtb_element_index(z).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "g-xTB TB3 has no parameter table for atomic number {z}"
+            ))
+        })?;
+        let start = basis.ish_at[iat];
+        for shell in 0..basis.nsh_at[iat] {
+            let ish = start + shell;
+            shell_hubbard_derivatives[ish] = gxtb_xtb_param_data::TB3_HUBBARD_DERIVS[z0]
+                * gxtb_xtb_param_data::TB3_KSHELL_GLOBAL[shell];
+        }
+    }
+    Ok(shell_hubbard_derivatives)
+}
+
+fn validate_gxtb_tb3_static_inputs(
+    structure: &Structure,
+    basis: &BasisSet,
+    shell_hardness: &Array2<Real>,
+    translations: ArrayView2<'_, Real>,
+) -> Result<()> {
+    validate_gxtb_shell_tb_shape("TB3", structure, basis)?;
+    validate_tb3_translations(translations)?;
+    if shell_hardness.nrows() < gxtb_xtb_param_data::MAX_SHELL
+        || shell_hardness.ncols() < structure.natoms
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB TB3 shell hardness table needs at least ({}, {}) entries, got {:?}",
+            gxtb_xtb_param_data::MAX_SHELL,
+            structure.natoms,
+            shell_hardness.dim()
+        )));
+    }
+    for ish in 0..basis.nsh {
+        let iat = basis.sh2at[ish];
+        let ilocal = ish - basis.ish_at[iat];
+        let hardness = shell_hardness[[ilocal, iat]];
+        if hardness <= 0.0 || !hardness.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB TB3 shell hardness for shell {ish} must be finite and positive, got {hardness}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn build_gxtb_tb3_tau_matrix(
+    structure: &Structure,
+    basis: &BasisSet,
+    shell_hardness: &Array2<Real>,
+    translations: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
+    validate_gxtb_tb3_static_inputs(structure, basis, shell_hardness, translations)?;
+    let mut tau_matrix = Array2::zeros((basis.nsh, basis.nsh));
+    for ish in 0..basis.nsh {
+        let iat = basis.sh2at[ish];
+        let ilocal = ish - basis.ish_at[iat];
+        let ui = shell_hardness[[ilocal, iat]];
+        for jsh in 0..basis.nsh {
+            let jat = basis.sh2at[jsh];
+            let jlocal = jsh - basis.ish_at[jat];
+            let uj = shell_hardness[[jlocal, jat]];
+            tau_matrix[[ish, jsh]] =
+                gxtb_tb3_periodic_tau_sum(structure, iat, jat, ui, uj, translations);
+        }
+    }
+    Ok(tau_matrix)
 }
 
 fn validate_tb3_translations(translations: ArrayView2<'_, Real>) -> Result<()> {
@@ -2925,6 +3126,42 @@ mod tests {
             .charge
             .hubbard_screening
             .is_some());
+    }
+
+    #[test]
+    fn gxtb_periodic_dense_static_cpu_producers_materialize_only_at_cpu_owner() {
+        let structure = periodic_h2_structure();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let translations = Array2::zeros((1, 3));
+        let mut runtime =
+            GxtbShellTbRuntime::from_gxtb_tables_with_translations_deferred_periodic_static(
+                &structure,
+                &basis,
+                &[0.25, 0.30],
+                translations.view(),
+            )
+            .expect("deferred periodic runtime");
+        assert!(
+            !runtime.second_order_cache_is_materialized(),
+            "resident-style construction must skip the dense CPU Eq.101 producer"
+        );
+        assert!(
+            !runtime.third_order().tau_matrix_is_materialized(&basis),
+            "resident-style construction must skip the dense CPU TB3 tau producer"
+        );
+        runtime
+            .retained_first_order_offsite_potential(&basis)
+            .expect("CPU TB1 owner materializes the deferred Eq.101 cache");
+        assert!(runtime.second_order_cache_is_materialized());
+        assert!(
+            !runtime.third_order().tau_matrix_is_materialized(&basis),
+            "materializing TB2 must leave deferred TB3 tau untouched"
+        );
+        runtime
+            .ensure_third_order_tau(&basis)
+            .expect("CPU TB3 owner materializes the deferred tau matrix");
+        assert!(runtime.third_order().tau_matrix_is_materialized(&basis));
+        assert!(runtime.second_order_cache_is_materialized());
     }
 
     #[test]

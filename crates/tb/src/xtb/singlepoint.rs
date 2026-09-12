@@ -5639,12 +5639,16 @@ mod runtime_guard_tests {
                 qsh,
             )
             .unwrap();
-            let fixed_field_integral = gxtb_h0_anisotropy_fixed_field_integral_response(
-                &structure,
-                components,
-                &wfn.density,
-            )
-            .unwrap();
+            // The W-only assertion consumes the overlap handoff, while this
+            // separate density response is used only by the density-only case.
+            let fixed_field_integral = density_only.then(|| {
+                gxtb_h0_anisotropy_fixed_field_integral_response(
+                    &structure,
+                    components,
+                    &wfn.density,
+                )
+                .unwrap()
+            });
             (
                 components.h0_basis.clone(),
                 exchange.overlap_handoff_adjoint,
@@ -5719,6 +5723,9 @@ mod runtime_guard_tests {
                     &mut workspace,
                 )
                 .unwrap();
+            let fixed_field_integral = fixed_field_integral
+                .as_ref()
+                .expect("density-only response was prepared");
             gradient += &fixed_field_integral.gradient;
             sigma += &fixed_field_integral.sigma;
         } else {

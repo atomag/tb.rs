@@ -25,10 +25,16 @@ pub(super) fn resident_dispatch(
             resource: buffer.as_entire_binding(),
         })
         .collect::<Vec<_>>();
-    let bind_group = context.device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some(label),
-        layout: &layout,
-        entries: &entries,
-    });
-    Ok(ResidentDispatch { pipeline, bind_group, workgroups })
+    let bind_group = context
+        .device
+        .create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &layout,
+            entries: &entries,
+        });
+    Ok(ResidentDispatch {
+        pipeline,
+        bind_group,
+        workgroups,
+    })
 }

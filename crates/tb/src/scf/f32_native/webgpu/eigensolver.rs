@@ -1,7 +1,7 @@
 use super::super::{GeneralizedEigenOutputF32, GxtbMullikenInputF32, ScfSpectralOutputF32};
-use super::*;
 #[cfg(not(target_arch = "wasm32"))]
 use super::block_jacobi::{BlockJacobiGraph, MAX_BLOCK_JACOBI_N};
+use super::*;
 use crate::error::{Error, Result};
 use bytemuck::{Pod, Zeroable};
 
@@ -24,45 +24,112 @@ struct MetricRepairGraph {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl MetricRepairGraph {
-    fn new(context: &WebGpuContext, overlap: &wgpu::Buffer, n: usize,
-        residual: Option<&wgpu::Buffer>) -> Result<Self> {
-        let square = n.checked_mul(n).ok_or_else(|| Error::InvalidInput("metric extent overflow".into()))?;
-        if n == 0 || n > MAX_BLOCK_JACOBI_N || overlap.size() != (square*size_of::<f32>()) as u64 {
+    fn new(
+        context: &WebGpuContext,
+        overlap: &wgpu::Buffer,
+        n: usize,
+        residual: Option<&wgpu::Buffer>,
+    ) -> Result<Self> {
+        let square = n
+            .checked_mul(n)
+            .ok_or_else(|| Error::InvalidInput("metric extent overflow".into()))?;
+        if n == 0 || n > MAX_BLOCK_JACOBI_N || overlap.size() != (square * size_of::<f32>()) as u64
+        {
             return Err(Error::InvalidInput("invalid spectral metric extent".into()));
         }
-        if residual.is_some_and(|buffer| buffer.size() != (square*size_of::<f32>()) as u64 || buffer == overlap) {
-            return Err(Error::InvalidInput("invalid spectral residual scratch".into()));
+        if residual.is_some_and(|buffer| {
+            buffer.size() != (square * size_of::<f32>()) as u64 || buffer == overlap
+        }) {
+            return Err(Error::InvalidInput(
+                "invalid spectral residual scratch".into(),
+            ));
         }
         let error = match residual {
             Some(buffer) => buffer.clone(),
             None => context.create_output::<f32>("spectral metric residual", square)?,
         };
-        Ok(Self { overlap: overlap.clone(),
-            product: context.create_output::<[f32;2]>("spectral compensated S C", square)?,
-            error, n })
+        Ok(Self {
+            overlap: overlap.clone(),
+            product: context.create_output::<[f32; 2]>("spectral compensated S C", square)?,
+            error,
+            n,
+        })
     }
 
-    fn project(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>,
-        cursor: &mut ResidentDispatchCursor<'_>, params: &wgpu::Buffer,
-        basis: &wgpu::Buffer, fock: &wgpu::Buffer, output: &wgpu::Buffer) -> Result<()> {
-        let groups=[div_ceil(self.n as u32,16),div_ceil(self.n as u32,16),1];
-        context.encode_dispatch_in_pass_with_cursor(pass,find_kernel("spectral_metric_product_main")?,
-            &[(0,params),(1,basis),(2,fock),(3,&self.product)],groups,cursor);
-        context.encode_dispatch_in_pass_with_cursor(pass,find_kernel("spectral_rayleigh_main")?,
-            &[(0,params),(1,basis),(3,&self.product),(5,output)],groups,cursor);
+    fn project(
+        &self,
+        context: &WebGpuContext,
+        pass: &mut wgpu::ComputePass<'_>,
+        cursor: &mut ResidentDispatchCursor<'_>,
+        params: &wgpu::Buffer,
+        basis: &wgpu::Buffer,
+        fock: &wgpu::Buffer,
+        output: &wgpu::Buffer,
+    ) -> Result<()> {
+        let groups = [div_ceil(self.n as u32, 16), div_ceil(self.n as u32, 16), 1];
+        context.encode_dispatch_in_pass_with_cursor(
+            pass,
+            find_kernel("spectral_metric_product_main")?,
+            &[(0, params), (1, basis), (2, fock), (3, &self.product)],
+            groups,
+            cursor,
+        );
+        context.encode_dispatch_in_pass_with_cursor(
+            pass,
+            find_kernel("spectral_rayleigh_main")?,
+            &[(0, params), (1, basis), (3, &self.product), (5, output)],
+            groups,
+            cursor,
+        );
         Ok(())
     }
 
-    fn encode(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>,
-        cursor: &mut ResidentDispatchCursor<'_>, params: &wgpu::Buffer,
-        coefficients: &wgpu::Buffer, output: &wgpu::Buffer) -> Result<()> {
-        let groups = [div_ceil(self.n as u32,16),div_ceil(self.n as u32,16),1];
-        context.encode_dispatch_in_pass_with_cursor(pass, find_kernel("spectral_metric_product_main")?,
-            &[(0,params),(1,coefficients),(2,&self.overlap),(3,&self.product)],groups,cursor);
-        context.encode_dispatch_in_pass_with_cursor(pass, find_kernel("spectral_metric_error_main")?,
-            &[(0,params),(1,coefficients),(3,&self.product),(4,&self.error)],groups,cursor);
-        context.encode_dispatch_in_pass_with_cursor(pass, find_kernel("spectral_metric_correct_main")?,
-            &[(0,params),(1,coefficients),(4,&self.error),(5,output)],groups,cursor);
+    fn encode(
+        &self,
+        context: &WebGpuContext,
+        pass: &mut wgpu::ComputePass<'_>,
+        cursor: &mut ResidentDispatchCursor<'_>,
+        params: &wgpu::Buffer,
+        coefficients: &wgpu::Buffer,
+        output: &wgpu::Buffer,
+    ) -> Result<()> {
+        let groups = [div_ceil(self.n as u32, 16), div_ceil(self.n as u32, 16), 1];
+        context.encode_dispatch_in_pass_with_cursor(
+            pass,
+            find_kernel("spectral_metric_product_main")?,
+            &[
+                (0, params),
+                (1, coefficients),
+                (2, &self.overlap),
+                (3, &self.product),
+            ],
+            groups,
+            cursor,
+        );
+        context.encode_dispatch_in_pass_with_cursor(
+            pass,
+            find_kernel("spectral_metric_error_main")?,
+            &[
+                (0, params),
+                (1, coefficients),
+                (3, &self.product),
+                (4, &self.error),
+            ],
+            groups,
+            cursor,
+        );
+        context.encode_dispatch_in_pass_with_cursor(
+            pass,
+            find_kernel("spectral_metric_correct_main")?,
+            &[
+                (0, params),
+                (1, coefficients),
+                (4, &self.error),
+                (5, output),
+            ],
+            groups,
+            cursor,
+        );
         Ok(())
     }
 }
@@ -72,51 +139,145 @@ impl MetricRepairGraph {
 fn compensated_metric_repair_matches_f64_and_removes_drift() {
     use ndarray::{Array2, ArrayView2};
     let context = WebGpuContext::request_blocking().expect("native WebGPU required");
-    for n in [1_usize,7,16,17,33,132] {
-        let mut v: Vec<f64> = (0..n).map(|i| ((i*7+3)%19) as f64-9.0).collect();
-        let norm=v.iter().map(|x| x*x).sum::<f64>().sqrt();
-        for x in &mut v { *x/=norm; }
-        let s=Array2::from_shape_fn((n,n), |(i,j)| ((if i==j {1.0} else {0.0})+0.5*v[i]*v[j]) as f32);
-        let mut c=Array2::from_shape_fn((n,n), |(i,j)| ((if i==j {1.0} else {0.0})
-            +(1.0/1.5_f64.sqrt()-1.0)*v[i]*v[j]) as f32);
-        for i in 0..n { c[[i,i]] *= 1.0002; if i+1<n { c[[i,i+1]] += 0.0001; } }
-        let sd=s.mapv(f64::from); let cd=c.mapv(f64::from);
-        let product=sd.dot(&cd);let error=cd.t().dot(&product)-Array2::<f64>::eye(n);
-        let expected=&cd-&cd.dot(&error).mapv(|x|0.5*x);
-        let overlap=context.create_storage("metric oracle S",s.as_slice().unwrap()).unwrap();
-        let input=context.create_storage("metric oracle C",c.as_slice().unwrap()).unwrap();
-        let out=context.create_output::<f32>("metric oracle corrected",n*n).unwrap();
-        let params=context.create_uniform("metric oracle params",&MatrixParamsGpu {
-            n:n as u32,m:n as u32,inner:0,cols:0,diagonal_floor:0.0,reserved0:0.0,reserved1:0.0,reserved2:0.0 });
-        let graph=MetricRepairGraph::new(&context,&overlap,n,None).unwrap();
-        let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        { let mut pass=encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-          graph.encode(&context,&mut pass,&mut ResidentDispatchCursor::direct(),&params,&input,&out).unwrap(); }
-        let (actual, sc, e)=context.begin_readback_many(encoder,
-            &[(&out,n*n*4),(&graph.product,n*n*8),(&graph.error,n*n*4)],"metric oracle outputs").unwrap()
-            .wait_decode(|s| Ok((pod_vec_from_bytes::<f32>(s[0],n*n,"metric C")?,
-                pod_vec_from_bytes::<[f32;2]>(s[1],n*n,"metric SC")?,
-                pod_vec_from_bytes::<f32>(s[2],n*n,"metric E")?))).unwrap();
-        if n > 1 { assert!(sc.iter().any(|x|x[1]!=0.0),"product low components lost"); }
-        for (i,((&a,&want),(&got,&p))) in actual.iter().zip(&expected).zip(e.iter().zip(&product)).enumerate() {
-            assert!((f64::from(a)-want).abs()<1.0e-7,"n={n} C[{i}]");
-            assert!((f64::from(got)-error.as_slice().unwrap()[i]).abs()<5.0e-11,"n={n} E[{i}]");
-            assert!((f64::from(sc[i][0])+f64::from(sc[i][1])-p).abs()<3.0e-12,"n={n} SC[{i}]");
+    for n in [1_usize, 7, 16, 17, 33, 132] {
+        let mut v: Vec<f64> = (0..n).map(|i| ((i * 7 + 3) % 19) as f64 - 9.0).collect();
+        let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+        for x in &mut v {
+            *x /= norm;
         }
-        let a=ArrayView2::from_shape((n,n),&actual).unwrap().mapv(f64::from);
-        let after=a.t().dot(&sd.dot(&a))-Array2::<f64>::eye(n);
-        let before=error.iter().map(|x|x.abs()).fold(0.0_f64,f64::max);
-        let residual=after.iter().map(|x|x.abs()).fold(0.0_f64,f64::max);
+        let s = Array2::from_shape_fn((n, n), |(i, j)| {
+            ((if i == j { 1.0 } else { 0.0 }) + 0.5 * v[i] * v[j]) as f32
+        });
+        let mut c = Array2::from_shape_fn((n, n), |(i, j)| {
+            ((if i == j { 1.0 } else { 0.0 }) + (1.0 / 1.5_f64.sqrt() - 1.0) * v[i] * v[j]) as f32
+        });
+        for i in 0..n {
+            c[[i, i]] *= 1.0002;
+            if i + 1 < n {
+                c[[i, i + 1]] += 0.0001;
+            }
+        }
+        let sd = s.mapv(f64::from);
+        let cd = c.mapv(f64::from);
+        let product = sd.dot(&cd);
+        let error = cd.t().dot(&product) - Array2::<f64>::eye(n);
+        let expected = &cd - &cd.dot(&error).mapv(|x| 0.5 * x);
+        let overlap = context
+            .create_storage("metric oracle S", s.as_slice().unwrap())
+            .unwrap();
+        let input = context
+            .create_storage("metric oracle C", c.as_slice().unwrap())
+            .unwrap();
+        let out = context
+            .create_output::<f32>("metric oracle corrected", n * n)
+            .unwrap();
+        let params = context.create_uniform(
+            "metric oracle params",
+            &MatrixParamsGpu {
+                n: n as u32,
+                m: n as u32,
+                inner: 0,
+                cols: 0,
+                diagonal_floor: 0.0,
+                reserved0: 0.0,
+                reserved1: 0.0,
+                reserved2: 0.0,
+            },
+        );
+        let graph = MetricRepairGraph::new(&context, &overlap, n, None).unwrap();
+        let mut encoder = context
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            graph
+                .encode(
+                    &context,
+                    &mut pass,
+                    &mut ResidentDispatchCursor::direct(),
+                    &params,
+                    &input,
+                    &out,
+                )
+                .unwrap();
+        }
+        let (actual, sc, e) = context
+            .begin_readback_many(
+                encoder,
+                &[
+                    (&out, n * n * 4),
+                    (&graph.product, n * n * 8),
+                    (&graph.error, n * n * 4),
+                ],
+                "metric oracle outputs",
+            )
+            .unwrap()
+            .wait_decode(|s| {
+                Ok((
+                    pod_vec_from_bytes::<f32>(s[0], n * n, "metric C")?,
+                    pod_vec_from_bytes::<[f32; 2]>(s[1], n * n, "metric SC")?,
+                    pod_vec_from_bytes::<f32>(s[2], n * n, "metric E")?,
+                ))
+            })
+            .unwrap();
+        if n > 1 {
+            assert!(
+                sc.iter().any(|x| x[1] != 0.0),
+                "product low components lost"
+            );
+        }
+        for (i, ((&a, &want), (&got, &p))) in actual
+            .iter()
+            .zip(&expected)
+            .zip(e.iter().zip(&product))
+            .enumerate()
+        {
+            assert!((f64::from(a) - want).abs() < 1.0e-7, "n={n} C[{i}]");
+            assert!(
+                (f64::from(got) - error.as_slice().unwrap()[i]).abs() < 5.0e-11,
+                "n={n} E[{i}]"
+            );
+            assert!(
+                (f64::from(sc[i][0]) + f64::from(sc[i][1]) - p).abs() < 3.0e-12,
+                "n={n} SC[{i}]"
+            );
+        }
+        let a = ArrayView2::from_shape((n, n), &actual)
+            .unwrap()
+            .mapv(f64::from);
+        let after = a.t().dot(&sd.dot(&a)) - Array2::<f64>::eye(n);
+        let before = error.iter().map(|x| x.abs()).fold(0.0_f64, f64::max);
+        let residual = after.iter().map(|x| x.abs()).fold(0.0_f64, f64::max);
         eprintln!("METRIC_REPAIR n={n} before={before:e} after={residual:e}");
-        assert!(before>2.0e-4 && residual<3.0e-7 && residual<0.001*before);
-        let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        { let mut pass=encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-          graph.project(&context,&mut pass,&mut ResidentDispatchCursor::direct(),&params,&input,&overlap,&out).unwrap(); }
-        let actual=context.begin_readback_many(encoder,&[(&out,n*n*4)],"Rayleigh oracle").unwrap()
-            .wait_decode(|s|pod_vec_from_bytes::<f32>(s[0],n*n,"Rayleigh")).unwrap();
-        let reference=cd.t().dot(&product);
-        for (i,(&a,&b)) in actual.iter().zip(&reference).enumerate() {
-            assert!((f64::from(a)-b).abs()<1.2e-7,"n={n}, Rayleigh entry={i}");
+        assert!(before > 2.0e-4 && residual < 3.0e-7 && residual < 0.001 * before);
+        let mut encoder = context
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            graph
+                .project(
+                    &context,
+                    &mut pass,
+                    &mut ResidentDispatchCursor::direct(),
+                    &params,
+                    &input,
+                    &overlap,
+                    &out,
+                )
+                .unwrap();
+        }
+        let actual = context
+            .begin_readback_many(encoder, &[(&out, n * n * 4)], "Rayleigh oracle")
+            .unwrap()
+            .wait_decode(|s| pod_vec_from_bytes::<f32>(s[0], n * n, "Rayleigh"))
+            .unwrap();
+        let reference = cd.t().dot(&product);
+        for (i, (&a, &b)) in actual.iter().zip(&reference).enumerate() {
+            assert!(
+                (f64::from(a) - b).abs() < 1.2e-7,
+                "n={n}, Rayleigh entry={i}"
+            );
         }
     }
 }
@@ -129,23 +290,52 @@ fn precision_spectral_policy_and_standalone_metric_ownership() {
     assert!(ScfSpectralResident::precision_aware_dimension(1024));
     assert!(ScfSpectralResident::precision_aware_dimension(1088));
     assert!(!ScfSpectralResident::precision_aware_dimension(1089));
-    let context=WebGpuContext::request_blocking().expect("native WebGPU required");
-    let n=17; let mut f=vec![0.0_f32;n*n]; let mut identity=vec![0.0_f32;n*n];
-    for i in 0..n { f[i*n+i]=-1.0+0.1*i as f32; identity[i*n+i]=1.0; }
-    let fock=context.create_mutable_storage("ownership F",&f).unwrap();
-    let overlap=context.create_storage("ownership S",&identity).unwrap();
-    let mut graph=ScfSpectralResident::new_with_fock_buffers(&context,&[&fock],&identity,
-        [3.0;2],1,n,8,1.0e-6).unwrap();
-    graph.enable_metric_repair(&context,&overlap).unwrap();
-    *context.spectral_resident.lock().unwrap_or_else(std::sync::PoisonError::into_inner)=Some(graph);
-    let x:Vec<f32>=identity.iter().map(|v|0.5*v).collect();
-    let output=context.generalized_scf_spectral_step_resident_f32(&[&f],&x,[3.0;2],1,n,8,1.0e-6).unwrap();
-    for i in 0..n { for j in 0..n {
-        let expected=if i==j && i<3 {0.5} else {0.0};
-        assert!((output.densities[0][i*n+j]-expected).abs()<1.0e-6,"({i},{j})");
-    }}
-    assert!(!context.spectral_resident.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref().unwrap().precision_reconditioned());
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    let n = 17;
+    let mut f = vec![0.0_f32; n * n];
+    let mut identity = vec![0.0_f32; n * n];
+    for i in 0..n {
+        f[i * n + i] = -1.0 + 0.1 * i as f32;
+        identity[i * n + i] = 1.0;
+    }
+    let fock = context.create_mutable_storage("ownership F", &f).unwrap();
+    let overlap = context.create_storage("ownership S", &identity).unwrap();
+    let mut graph = ScfSpectralResident::new_with_fock_buffers(
+        &context,
+        &[&fock],
+        &identity,
+        [3.0; 2],
+        1,
+        n,
+        8,
+        1.0e-6,
+    )
+    .unwrap();
+    graph.enable_metric_repair(&context, &overlap).unwrap();
+    *context
+        .spectral_resident
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(graph);
+    let x: Vec<f32> = identity.iter().map(|v| 0.5 * v).collect();
+    let output = context
+        .generalized_scf_spectral_step_resident_f32(&[&f], &x, [3.0; 2], 1, n, 8, 1.0e-6)
+        .unwrap();
+    for i in 0..n {
+        for j in 0..n {
+            let expected = if i == j && i < 3 { 0.5 } else { 0.0 };
+            assert!(
+                (output.densities[0][i * n + j] - expected).abs() < 1.0e-6,
+                "({i},{j})"
+            );
+        }
+    }
+    assert!(!context
+        .spectral_resident
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .unwrap()
+        .precision_reconditioned());
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -158,71 +348,143 @@ fn precision_spectral_clustered_warm_recurrence_refreshes_metric() {
     let identity = Array2::<f64>::eye(n);
     let mut v: Vec<f64> = (0..n).map(|i| ((i * 7 + 3) % 19) as f64 - 9.0).collect();
     let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
-    for x in &mut v { *x /= norm; }
+    for x in &mut v {
+        *x /= norm;
+    }
     let vv = Array2::from_shape_fn((n, n), |(i, j)| v[i] * v[j]);
     let mut graph: Option<ScfSpectralResident> = None;
-    let fock_buffer = context.create_mutable_storage("warm oracle F", &vec![0.0_f32; n*n]).unwrap();
+    let fock_buffer = context
+        .create_mutable_storage("warm oracle F", &vec![0.0_f32; n * n])
+        .unwrap();
     let mut worst_metric = 0.0_f64;
     let mut worst_residual = 0.0_f64;
     for cycle in 0..24 {
         let alpha = if cycle < 12 { 0.125 } else { 0.25 };
-        let y = &identity + &vv.mapv(|x| alpha*x);
-        let x = &identity + &vv.mapv(|x| (1.0/(1.0+alpha)-1.0)*x);
+        let y = &identity + &vv.mapv(|x| alpha * x);
+        let x = &identity + &vv.mapv(|x| (1.0 / (1.0 + alpha) - 1.0) * x);
         let overlap = y.dot(&y).mapv(|x| x as f32);
-        let mut w: Vec<f64> = (0..n).map(|i| ((i * 11 + cycle * 3 + 5) % 31) as f64 - 15.0).collect();
+        let mut w: Vec<f64> = (0..n)
+            .map(|i| ((i * 11 + cycle * 3 + 5) % 31) as f64 - 15.0)
+            .collect();
         let norm = w.iter().map(|x| x * x).sum::<f64>().sqrt();
-        for x in &mut w { *x /= norm; }
-        let q = &identity - &Array2::from_shape_fn((n,n), |(i,j)| 2.0*w[i]*w[j]);
+        for x in &mut w {
+            *x /= norm;
+        }
+        let q = &identity - &Array2::from_shape_fn((n, n), |(i, j)| 2.0 * w[i] * w[j]);
         // Exact threefold clusters remain within the same occupation block.
-        let d = Array2::from_diag(&ndarray::Array1::from_iter((0..n).map(|i| -1.0+0.15*(i/3) as f64)));
+        let d = Array2::from_diag(&ndarray::Array1::from_iter(
+            (0..n).map(|i| -1.0 + 0.15 * (i / 3) as f64),
+        ));
         let fock = y.dot(&q.dot(&d).dot(&q.t())).dot(&y).mapv(|x| x as f32);
-        context.write_buffer(&fock_buffer, 0, bytemuck::cast_slice(fock.as_slice().unwrap()));
+        context.write_buffer(
+            &fock_buffer,
+            0,
+            bytemuck::cast_slice(fock.as_slice().unwrap()),
+        );
         if cycle == 0 || cycle == 12 {
-            let x = context.create_storage("warm oracle X", x.mapv(|x|x as f32).as_slice().unwrap()).unwrap();
-            let overlap_buffer = context.create_storage("warm oracle S", overlap.as_slice().unwrap()).unwrap();
+            let x = context
+                .create_storage("warm oracle X", x.mapv(|x| x as f32).as_slice().unwrap())
+                .unwrap();
+            let overlap_buffer = context
+                .create_storage("warm oracle S", overlap.as_slice().unwrap())
+                .unwrap();
             if let Some(graph) = &mut graph {
-                assert!(graph.rebind_device_buffers(&[&fock_buffer], &x, [occupied as f32;2],1,n,12,1.0e-6));
-                graph.enable_metric_repair(&context, &overlap_buffer).unwrap();
+                assert!(graph.rebind_device_buffers(
+                    &[&fock_buffer],
+                    &x,
+                    [occupied as f32; 2],
+                    1,
+                    n,
+                    12,
+                    1.0e-6
+                ));
+                graph
+                    .enable_metric_repair(&context, &overlap_buffer)
+                    .unwrap();
             } else {
-                let mut new = ScfSpectralResident::new_with_device_buffers(&context,&[&fock_buffer],&x,
-                    [occupied as f32;2],1,n,12,1.0e-6).unwrap();
-                new.enable_metric_repair(&context,&overlap_buffer).unwrap();
+                let mut new = ScfSpectralResident::new_with_device_buffers(
+                    &context,
+                    &[&fock_buffer],
+                    &x,
+                    [occupied as f32; 2],
+                    1,
+                    n,
+                    12,
+                    1.0e-6,
+                )
+                .unwrap();
+                new.enable_metric_repair(&context, &overlap_buffer).unwrap();
                 graph = Some(new);
             }
         }
         let graph = graph.as_ref().unwrap();
         assert_eq!(graph.channels[0].temp, graph.channels[0].sorted_vectors);
-        assert_eq!(graph.metric_repair.as_ref().unwrap().error, graph.channels[0].projected);
+        assert_eq!(
+            graph.metric_repair.as_ref().unwrap().error,
+            graph.channels[0].projected
+        );
         // These values must be fully overwritten before use, even during warm
         // recurrence and same-size metric replacement. Never poison persistent C/P.
         for buffer in [&graph.channels[0].temp, &graph.channels[0].projected] {
-            context.write_buffer(buffer, 0, bytemuck::cast_slice(&vec![f32::NAN; n*n]));
+            context.write_buffer(buffer, 0, bytemuck::cast_slice(&vec![f32::NAN; n * n]));
         }
-        let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = context
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-            graph.encode_in_pass_with_cursor_from_basis(&context,&mut pass,&mut ResidentDispatchCursor::direct(),
-                cycle != 0 && cycle != 12).unwrap();
+            graph
+                .encode_in_pass_with_cursor_from_basis(
+                    &context,
+                    &mut pass,
+                    &mut ResidentDispatchCursor::direct(),
+                    cycle != 0 && cycle != 12,
+                )
+                .unwrap();
         }
-        let (c,e,p,state) = context.begin_readback_many(encoder,
-            &[(graph.coefficients(0).unwrap(),n*n*4),(graph.eigenvalues(0).unwrap(),n*4),
-              (graph.density(0).unwrap(),n*n*4),(graph.decomposition_state(0).unwrap(),32)],"warm oracle state").unwrap()
-            .wait_decode(|s| Ok((pod_vec_from_bytes::<f32>(s[0],n*n,"C")?,pod_vec_from_bytes::<f32>(s[1],n,"epsilon")?,
-                pod_vec_from_bytes::<f32>(s[2],n*n,"P")?,pod_slice_from_bytes::<super::block_jacobi::BlockJacobiState>(s[3],1,"status")?[0]))).unwrap();
-        assert_eq!(state.flags[0],0,"cycle={cycle}");
-        assert!(c.iter().chain(&e).chain(&p).all(|x|x.is_finite()));
-        let c = ArrayView2::from_shape((n,n),&c).unwrap().mapv(f64::from);
+        let (c, e, p, state) = context
+            .begin_readback_many(
+                encoder,
+                &[
+                    (graph.coefficients(0).unwrap(), n * n * 4),
+                    (graph.eigenvalues(0).unwrap(), n * 4),
+                    (graph.density(0).unwrap(), n * n * 4),
+                    (graph.decomposition_state(0).unwrap(), 32),
+                ],
+                "warm oracle state",
+            )
+            .unwrap()
+            .wait_decode(|s| {
+                Ok((
+                    pod_vec_from_bytes::<f32>(s[0], n * n, "C")?,
+                    pod_vec_from_bytes::<f32>(s[1], n, "epsilon")?,
+                    pod_vec_from_bytes::<f32>(s[2], n * n, "P")?,
+                    pod_slice_from_bytes::<super::block_jacobi::BlockJacobiState>(
+                        s[3], 1, "status",
+                    )?[0],
+                ))
+            })
+            .unwrap();
+        assert_eq!(state.flags[0], 0, "cycle={cycle}");
+        assert!(c.iter().chain(&e).chain(&p).all(|x| x.is_finite()));
+        let c = ArrayView2::from_shape((n, n), &c).unwrap().mapv(f64::from);
         let sc = overlap.mapv(f64::from).dot(&c);
         let fc = fock.mapv(f64::from).dot(&c);
-        let metric = c.t().dot(&sc)-&identity;
+        let metric = c.t().dot(&sc) - &identity;
         let exact_c = x.dot(&q);
-        let occ = exact_c.slice(s![..,..occupied]);
-        let expected_p = 2.0*occ.dot(&occ.t());
-        for i in 0..n { for j in 0..n {
-            worst_metric = worst_metric.max(metric[[i,j]].abs());
-            worst_residual = worst_residual.max((fc[[i,j]]-f64::from(e[j])*sc[[i,j]]).abs());
-            assert!((f64::from(p[i*n+j])-expected_p[[i,j]]).abs()<2.0e-5,"cycle={cycle}, projector ({i},{j})");
-        }}
+        let occ = exact_c.slice(s![.., ..occupied]);
+        let expected_p = 2.0 * occ.dot(&occ.t());
+        for i in 0..n {
+            for j in 0..n {
+                worst_metric = worst_metric.max(metric[[i, j]].abs());
+                worst_residual =
+                    worst_residual.max((fc[[i, j]] - f64::from(e[j]) * sc[[i, j]]).abs());
+                assert!(
+                    (f64::from(p[i * n + j]) - expected_p[[i, j]]).abs() < 2.0e-5,
+                    "cycle={cycle}, projector ({i},{j})"
+                );
+            }
+        }
     }
     eprintln!("PRECISION_WARM metric={worst_metric:e} residual={worst_residual:e}");
     assert!(worst_metric < 5.0e-7);
@@ -236,57 +498,125 @@ fn spectral_scratch_isolation_preserves_both_spin_projectors() {
     let context = WebGpuContext::request_blocking().expect("native WebGPU required");
     let n = 17;
     let counts = [3_usize, 2];
-    let y = Array2::from_diag(&ndarray::Array1::from_iter((0..n).map(|i| 1.0+0.01*i as f64)));
-    let x = Array2::from_diag(&ndarray::Array1::from_iter((0..n).map(|i| 1.0/(1.0+0.01*i as f64))));
+    let y = Array2::from_diag(&ndarray::Array1::from_iter(
+        (0..n).map(|i| 1.0 + 0.01 * i as f64),
+    ));
+    let x = Array2::from_diag(&ndarray::Array1::from_iter(
+        (0..n).map(|i| 1.0 / (1.0 + 0.01 * i as f64)),
+    ));
     let overlap = y.dot(&y).mapv(|v| v as f32);
-    let sb = context.create_storage("two-spin overlap", overlap.as_slice().unwrap()).unwrap();
-    let xb = context.create_storage("two-spin X", x.mapv(|v|v as f32).as_slice().unwrap()).unwrap();
-    let focks: Vec<_> = (0..2).map(|_| context.create_output::<f32>("two-spin F", n*n).unwrap()).collect();
+    let sb = context
+        .create_storage("two-spin overlap", overlap.as_slice().unwrap())
+        .unwrap();
+    let xb = context
+        .create_storage("two-spin X", x.mapv(|v| v as f32).as_slice().unwrap())
+        .unwrap();
+    let focks: Vec<_> = (0..2)
+        .map(|_| context.create_output::<f32>("two-spin F", n * n).unwrap())
+        .collect();
     let refs: Vec<_> = focks.iter().collect();
-    let mut graph = ScfSpectralResident::new_with_device_buffers(&context, &refs, &xb,
-        [3.0,2.0],2,n,12,1.0e-6).unwrap();
-    graph.enable_metric_repair(&context,&sb).unwrap();
+    let mut graph = ScfSpectralResident::new_with_device_buffers(
+        &context,
+        &refs,
+        &xb,
+        [3.0, 2.0],
+        2,
+        n,
+        12,
+        1.0e-6,
+    )
+    .unwrap();
+    graph.enable_metric_repair(&context, &sb).unwrap();
     assert_ne!(graph.channels[0].temp, graph.channels[1].temp);
-    assert_ne!(graph.channels[0].coefficients, graph.channels[1].coefficients);
+    assert_ne!(
+        graph.channels[0].coefficients,
+        graph.channels[1].coefficients
+    );
     assert_ne!(graph.channels[0].density, graph.channels[1].density);
-    assert_eq!(graph.metric_repair.as_ref().unwrap().error, graph.channels[0].projected);
+    assert_eq!(
+        graph.metric_repair.as_ref().unwrap().error,
+        graph.channels[0].projected
+    );
     for cycle in 0..4 {
         let mut expected = Vec::new();
         let mut input_focks = Vec::new();
         for spin in 0..2 {
             let mut q = Array2::<f64>::eye(n);
-            let angle = 0.2+0.11*spin as f64+0.03*cycle as f64;
-            q[[0,0]]=angle.cos(); q[[8,8]]=angle.cos();
-            q[[0,8]]=-angle.sin(); q[[8,0]]=angle.sin();
-            let d = Array2::from_diag(&ndarray::Array1::from_iter((0..n).map(|i| -1.0+0.15*i as f64)));
-            let f = y.dot(&q.dot(&d).dot(&q.t())).dot(&y).mapv(|v|v as f32);
-            context.write_buffer(&focks[spin],0,bytemuck::cast_slice(f.as_slice().unwrap()));
+            let angle = 0.2 + 0.11 * spin as f64 + 0.03 * cycle as f64;
+            q[[0, 0]] = angle.cos();
+            q[[8, 8]] = angle.cos();
+            q[[0, 8]] = -angle.sin();
+            q[[8, 0]] = angle.sin();
+            let d = Array2::from_diag(&ndarray::Array1::from_iter(
+                (0..n).map(|i| -1.0 + 0.15 * i as f64),
+            ));
+            let f = y.dot(&q.dot(&d).dot(&q.t())).dot(&y).mapv(|v| v as f32);
+            context.write_buffer(&focks[spin], 0, bytemuck::cast_slice(f.as_slice().unwrap()));
             input_focks.push(f);
-            let c=x.dot(&q); let occupied=c.slice(s![..,..counts[spin]]);
+            let c = x.dot(&q);
+            let occupied = c.slice(s![.., ..counts[spin]]);
             expected.push(occupied.dot(&occupied.t()));
-            for scratch in [&graph.channels[spin].temp,&graph.channels[spin].projected] {
-                context.write_buffer(scratch,0,bytemuck::cast_slice(&vec![f32::NAN;n*n]));
+            for scratch in [&graph.channels[spin].temp, &graph.channels[spin].projected] {
+                context.write_buffer(scratch, 0, bytemuck::cast_slice(&vec![f32::NAN; n * n]));
             }
         }
-        let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        { let mut pass=encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-          graph.encode_in_pass_with_cursor_from_basis(&context,&mut pass,&mut ResidentDispatchCursor::direct(),cycle>0).unwrap(); }
-        let result=context.begin_readback_many(encoder,&[
-            (graph.density(0).unwrap(),n*n*4),(graph.density(1).unwrap(),n*n*4),
-            (graph.coefficients(0).unwrap(),n*n*4),(graph.coefficients(1).unwrap(),n*n*4),
-            (graph.eigenvalues(0).unwrap(),n*4),(graph.eigenvalues(1).unwrap(),n*4)],"two-spin audit").unwrap()
-            .wait_decode(|s| (0..6).map(|i|pod_vec_from_bytes::<f32>(s[i],if i<4 {n*n}else{n},"two-spin field")).collect::<Result<Vec<_>>>()).unwrap();
+        let mut encoder = context
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            graph
+                .encode_in_pass_with_cursor_from_basis(
+                    &context,
+                    &mut pass,
+                    &mut ResidentDispatchCursor::direct(),
+                    cycle > 0,
+                )
+                .unwrap();
+        }
+        let result = context
+            .begin_readback_many(
+                encoder,
+                &[
+                    (graph.density(0).unwrap(), n * n * 4),
+                    (graph.density(1).unwrap(), n * n * 4),
+                    (graph.coefficients(0).unwrap(), n * n * 4),
+                    (graph.coefficients(1).unwrap(), n * n * 4),
+                    (graph.eigenvalues(0).unwrap(), n * 4),
+                    (graph.eigenvalues(1).unwrap(), n * 4),
+                ],
+                "two-spin audit",
+            )
+            .unwrap()
+            .wait_decode(|s| {
+                (0..6)
+                    .map(|i| {
+                        pod_vec_from_bytes::<f32>(
+                            s[i],
+                            if i < 4 { n * n } else { n },
+                            "two-spin field",
+                        )
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .unwrap();
         for spin in 0..2 {
-            let p=&result[spin];
-            let c=ArrayView2::from_shape((n,n),&result[spin+2]).unwrap().mapv(f64::from);
-            let sc=overlap.mapv(f64::from).dot(&c);
-            let metric=c.t().dot(&sc)-Array2::<f64>::eye(n);
-            let fc=input_focks[spin].mapv(f64::from).dot(&c);
-            assert!(metric.iter().all(|v|v.abs()<5e-7));
-            for i in 0..n { for j in 0..n {
-                assert!((f64::from(p[i*n+j])-expected[spin][[i,j]]).abs()<2e-5);
-                assert!((fc[[i,j]]-f64::from(result[spin+4][j])*sc[[i,j]]).abs()<2e-5);
-            }}
+            let p = &result[spin];
+            let c = ArrayView2::from_shape((n, n), &result[spin + 2])
+                .unwrap()
+                .mapv(f64::from);
+            let sc = overlap.mapv(f64::from).dot(&c);
+            let metric = c.t().dot(&sc) - Array2::<f64>::eye(n);
+            let fc = input_focks[spin].mapv(f64::from).dot(&c);
+            assert!(metric.iter().all(|v| v.abs() < 5e-7));
+            for i in 0..n {
+                for j in 0..n {
+                    assert!((f64::from(p[i * n + j]) - expected[spin][[i, j]]).abs() < 2e-5);
+                    assert!(
+                        (fc[[i, j]] - f64::from(result[spin + 4][j]) * sc[[i, j]]).abs() < 2e-5
+                    );
+                }
+            }
         }
     }
 }
@@ -298,206 +628,540 @@ fn terminal_newton_repairs_clustered_projectors_without_extra_jacobi() {
     let context = WebGpuContext::request_blocking().expect("native GPU required");
     for n in [17_usize, 33, 66] {
         let occupied = 6;
-        let y = Array2::from_diag(&ndarray::Array1::from_iter((0..n).map(|i| 1.0+0.005*i as f64)));
-        let x = Array2::from_diag(&ndarray::Array1::from_iter((0..n).map(|i| 1.0/(1.0+0.005*i as f64))));
+        let y = Array2::from_diag(&ndarray::Array1::from_iter(
+            (0..n).map(|i| 1.0 + 0.005 * i as f64),
+        ));
+        let x = Array2::from_diag(&ndarray::Array1::from_iter(
+            (0..n).map(|i| 1.0 / (1.0 + 0.005 * i as f64)),
+        ));
         let overlap = y.dot(&y).mapv(|v| v as f32);
-        let diagonal = Array2::from_diag(&ndarray::Array1::from_iter((0..n).map(|i| -1.0+0.2*(i/3) as f64)));
+        let diagonal = Array2::from_diag(&ndarray::Array1::from_iter(
+            (0..n).map(|i| -1.0 + 0.2 * (i / 3) as f64),
+        ));
         let initial = y.dot(&diagonal).dot(&y).mapv(|v| v as f32);
-        let fock = context.create_mutable_storage("Newton raw F", initial.as_slice().unwrap()).unwrap();
-        let metric = context.create_storage("Newton S", overlap.as_slice().unwrap()).unwrap();
-        let mut graph = ScfSpectralResident::new_with_fock_buffers(&context, &[&fock],
-            x.mapv(|v| v as f32).as_slice().unwrap(), [occupied as f32; 2], 1, n, 12, 1e-6).unwrap();
+        let fock = context
+            .create_mutable_storage("Newton raw F", initial.as_slice().unwrap())
+            .unwrap();
+        let metric = context
+            .create_storage("Newton S", overlap.as_slice().unwrap())
+            .unwrap();
+        let mut graph = ScfSpectralResident::new_with_fock_buffers(
+            &context,
+            &[&fock],
+            x.mapv(|v| v as f32).as_slice().unwrap(),
+            [occupied as f32; 2],
+            1,
+            n,
+            12,
+            1e-6,
+        )
+        .unwrap();
         graph.enable_metric_repair(&context, &metric).unwrap();
-        let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = context
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         graph.encode(&context, &mut encoder).unwrap();
         context.queue.submit([encoder.finish()]);
         let tiles = n.div_ceil(16).pow(2);
-        let partials = context.create_output::<f32>("certificate oracle",4*tiles).unwrap();
-        let secant = context.create_mutable_readback_storage("Newton secant state",&[[1.0_f32,0.0,0.0,0.0]]).unwrap();
+        let partials = context
+            .create_output::<f32>("certificate oracle", 4 * tiles)
+            .unwrap();
+        let secant = context
+            .create_mutable_readback_storage("Newton secant state", &[[1.0_f32, 0.0, 0.0, 0.0]])
+            .unwrap();
         for generation in 1..=3 {
-            let angle = 0.001*generation as f64;
+            let angle = 0.001 * generation as f64;
             let mut q = Array2::<f64>::eye(n);
-            q[[0,0]] = angle.cos(); q[[12,12]] = angle.cos();
-            q[[0,12]] = -angle.sin(); q[[12,0]] = angle.sin();
-            let raw = y.dot(&q.dot(&diagonal).dot(&q.t())).dot(&y).mapv(|v| v as f32);
+            q[[0, 0]] = angle.cos();
+            q[[12, 12]] = angle.cos();
+            q[[0, 12]] = -angle.sin();
+            q[[12, 0]] = angle.sin();
+            let raw = y
+                .dot(&q.dot(&diagonal).dot(&q.t()))
+                .dot(&y)
+                .mapv(|v| v as f32);
             context.write_buffer(&fock, 0, bytemuck::cast_slice(raw.as_slice().unwrap()));
-            context.write_buffer(&secant,0,bytemuck::cast_slice(&[[1.0_f32,0.0,0.0,0.0]]));
-            let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-            graph.encode_terminal_secant_with_cursor(&context, &mut encoder, Some(&fock), &secant,
-                &partials, &mut ResidentDispatchCursor::direct()).unwrap();
-            graph.encode_terminal_rayleigh(&context, &mut encoder, &fock).unwrap();
-            graph.encode_terminal_residual(&context,&mut encoder,&fock,&partials,&mut ResidentDispatchCursor::direct()).unwrap();
-            let data = context.begin_readback_many(encoder, &[(graph.coefficients(0).unwrap(), n*n*4),
-                (graph.density(0).unwrap(), n*n*4), (graph.eigenvalues(0).unwrap(), n*4),(&partials,tiles*16),
-                (&graph.channels[0].basis,n*n*4)], "Newton oracle").unwrap()
-                .wait_decode(|b| Ok((pod_vec_from_bytes::<f32>(b[0],n*n,"C")?,
-                    pod_vec_from_bytes::<f32>(b[1],n*n,"P")?, pod_vec_from_bytes::<f32>(b[2],n,"epsilon")?,
-                    pod_vec_from_bytes::<f32>(b[3],4*tiles,"residual and invariant maxima")?,
-                    pod_vec_from_bytes::<f32>(b[4],n*n,"warm basis")?))).unwrap();
-            assert!(data.0.iter().zip(&data.4).all(|(a,b)| a.to_bits()==b.to_bits()),
-                "terminal density rollover must preserve the corrected frame for warm restart");
-            let c = ArrayView2::from_shape((n,n), &data.0).unwrap().mapv(f64::from);
+            context.write_buffer(
+                &secant,
+                0,
+                bytemuck::cast_slice(&[[1.0_f32, 0.0, 0.0, 0.0]]),
+            );
+            let mut encoder = context
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            graph
+                .encode_terminal_secant_with_cursor(
+                    &context,
+                    &mut encoder,
+                    Some(&fock),
+                    &secant,
+                    &partials,
+                    &mut ResidentDispatchCursor::direct(),
+                )
+                .unwrap();
+            graph
+                .encode_terminal_rayleigh(&context, &mut encoder, &fock)
+                .unwrap();
+            graph
+                .encode_terminal_residual(
+                    &context,
+                    &mut encoder,
+                    &fock,
+                    &partials,
+                    &mut ResidentDispatchCursor::direct(),
+                )
+                .unwrap();
+            let data = context
+                .begin_readback_many(
+                    encoder,
+                    &[
+                        (graph.coefficients(0).unwrap(), n * n * 4),
+                        (graph.density(0).unwrap(), n * n * 4),
+                        (graph.eigenvalues(0).unwrap(), n * 4),
+                        (&partials, tiles * 16),
+                        (&graph.channels[0].basis, n * n * 4),
+                    ],
+                    "Newton oracle",
+                )
+                .unwrap()
+                .wait_decode(|b| {
+                    Ok((
+                        pod_vec_from_bytes::<f32>(b[0], n * n, "C")?,
+                        pod_vec_from_bytes::<f32>(b[1], n * n, "P")?,
+                        pod_vec_from_bytes::<f32>(b[2], n, "epsilon")?,
+                        pod_vec_from_bytes::<f32>(
+                            b[3],
+                            4 * tiles,
+                            "residual and invariant maxima",
+                        )?,
+                        pod_vec_from_bytes::<f32>(b[4], n * n, "warm basis")?,
+                    ))
+                })
+                .unwrap();
+            assert!(
+                data.0
+                    .iter()
+                    .zip(&data.4)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "terminal density rollover must preserve the corrected frame for warm restart"
+            );
+            let c = ArrayView2::from_shape((n, n), &data.0)
+                .unwrap()
+                .mapv(f64::from);
             let sc = overlap.mapv(f64::from).dot(&c);
-            let error = c.t().dot(&sc)-Array2::<f64>::eye(n);
+            let error = c.t().dot(&sc) - Array2::<f64>::eye(n);
             let fc = raw.mapv(f64::from).dot(&c);
-            let exact = x.dot(&q); let occ = exact.slice(s![..,..occupied]);
-            let expected = 2.0*occ.dot(&occ.t());
+            let exact = x.dot(&q);
+            let occ = exact.slice(s![.., ..occupied]);
+            let expected = 2.0 * occ.dot(&occ.t());
             let mut residual = 0.0_f64;
-            for i in 0..n { for j in 0..n {
-                residual = residual.max((fc[[i,j]]-sc[[i,j]]*f64::from(data.2[j])).abs());
-                assert!((f64::from(data.1[i*n+j])-expected[[i,j]]).abs()<2e-6);
-            }}
-            assert!(error.iter().all(|v| v.abs()<5e-7));
-            assert!(residual<2e-6, "n={n} generation={generation} residual={residual:e}");
-            let certified = data.3.chunks_exact(4).map(|v|v[0]).fold(0.0_f32,f32::max);
-            let certified_metric=data.3.chunks_exact(4).map(|v|v[1]).fold(0.0_f32,f32::max);
-            let electrons=data.3.chunks_exact(4).map(|v|f64::from(v[2])+f64::from(v[3])).sum::<f64>();
-            let reference_metric=error.iter().map(|v|v.abs()).fold(0.0_f64,f64::max);
-            let reference_electrons=data.1.iter().zip(overlap.t().iter()).map(|(&p,&s)|f64::from(p)*f64::from(s)).sum::<f64>();
-            assert!((f64::from(certified_metric)-reference_metric).abs()<2e-10);
-            assert!((electrons-reference_electrons).abs()<2e-9);
-            assert!((f64::from(certified)-residual).abs()<2e-10,
-                "certificate n={n}: GPU={certified:e} f64={residual:e}");
+            for i in 0..n {
+                for j in 0..n {
+                    residual = residual.max((fc[[i, j]] - sc[[i, j]] * f64::from(data.2[j])).abs());
+                    assert!((f64::from(data.1[i * n + j]) - expected[[i, j]]).abs() < 2e-6);
+                }
+            }
+            assert!(error.iter().all(|v| v.abs() < 5e-7));
+            assert!(
+                residual < 2e-6,
+                "n={n} generation={generation} residual={residual:e}"
+            );
+            let certified = data.3.chunks_exact(4).map(|v| v[0]).fold(0.0_f32, f32::max);
+            let certified_metric = data.3.chunks_exact(4).map(|v| v[1]).fold(0.0_f32, f32::max);
+            let electrons = data
+                .3
+                .chunks_exact(4)
+                .map(|v| f64::from(v[2]) + f64::from(v[3]))
+                .sum::<f64>();
+            let reference_metric = error.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+            let reference_electrons = data
+                .1
+                .iter()
+                .zip(overlap.t().iter())
+                .map(|(&p, &s)| f64::from(p) * f64::from(s))
+                .sum::<f64>();
+            assert!((f64::from(certified_metric) - reference_metric).abs() < 2e-10);
+            assert!((electrons - reference_electrons).abs() < 2e-9);
+            assert!(
+                (f64::from(certified) - residual).abs() < 2e-10,
+                "certificate n={n}: GPU={certified:e} f64={residual:e}"
+            );
         }
     }
 }
 
-#[cfg(all(test,not(target_arch="wasm32")))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
 fn terminal_secant_scaling_has_bounded_positive_curvature_and_reset() {
-    let context=WebGpuContext::request_blocking().expect("native GPU required");
-    let n=17_usize;
-    let params=context.create_uniform("secant oracle parameters",&MatrixParamsGpu {
-        n:n as u32,m:n as u32,inner:6,cols:0,diagonal_floor:0.0,reserved0:0.0,reserved1:0.0,reserved2:0.0 });
-    let mut h=vec![0.0_f32;n*n];
-    for i in 0..n {h[i*n+i]=if i<6 {-1.0}else{1.0};}
-    h[12]=1e-4;h[12*n]=1e-4;
-    let eta=0.0013810679_f64*2.0;
-    let k=f64::from(h[12])*2.0/(4.0+eta*eta);
-    let matrix=context.create_storage("secant H",&h).unwrap();
-    let directions=context.create_output::<f32>("secant directions",n*n).unwrap();
-    let partials=context.create_output::<[f32;4]>("secant reduction",n.div_ceil(16).pow(2)).unwrap();
-    let state=context.create_mutable_readback_storage("secant scalar",&[[1.0_f32,0.0,0.0,0.0]]).unwrap();
-    for (valid,ratio,expected) in [(false,0.8,1.0),(true,0.8,4.0),(true,-0.5,2.0/3.0),(true,2.0,1.0),(true,-10.0,1.0/11.0),(true,-63.0,1.0/64.0)] {
-        let mut previous=vec![if valid {0.0}else{f32::NAN};n*n];
-        previous[12]=(-2.0*k/ratio) as f32;previous[12*n]=(2.0*k/ratio) as f32;
-        context.write_buffer(&directions,0,bytemuck::cast_slice(&previous));
-        context.write_buffer(&state,0,bytemuck::cast_slice(&[1.0_f32,if valid {1.0}else{0.0},0.0,0.0]));
-        let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        context.encode_dispatch(&mut encoder,find_kernel("spectral_terminal_secant_tangent_main").unwrap(),
-            &[(0,&params),(1,&matrix),(2,&directions),(3,&partials),(4,&state)],[div_ceil((n*n) as u32,256),1,1]);
-        context.encode_dispatch(&mut encoder,find_kernel("spectral_terminal_secant_reduce_main").unwrap(),
-            &[(0,&params),(3,&partials),(4,&state)],[1,1,1]);
-        context.encode_dispatch(&mut encoder,find_kernel("spectral_terminal_secant_scale_main").unwrap(),
-            &[(0,&params),(2,&directions),(4,&state)],[div_ceil((n*n) as u32,64),1,1]);
-        let (scale,d)=context.begin_readback_many(encoder,&[(&state,16),(&directions,n*n*4)],"secant oracle").unwrap()
-            .wait_decode(|b|Ok((pod_vec_from_bytes::<f32>(b[0],4,"alpha")?,pod_vec_from_bytes::<f32>(b[1],n*n,"tangent")?))).unwrap();
-        assert!((f64::from(scale[0])-expected).abs()<1e-3,"valid={valid} ratio={ratio} alpha={scale:?}");
-        assert!(d.iter().all(|v|v.is_finite()));
-        assert!((f64::from(d[12])+2.0*k*expected).abs()<2e-7);
-        assert_eq!(d[12],-d[12*n]);
+    let context = WebGpuContext::request_blocking().expect("native GPU required");
+    let n = 17_usize;
+    let params = context.create_uniform(
+        "secant oracle parameters",
+        &MatrixParamsGpu {
+            n: n as u32,
+            m: n as u32,
+            inner: 6,
+            cols: 0,
+            diagonal_floor: 0.0,
+            reserved0: 0.0,
+            reserved1: 0.0,
+            reserved2: 0.0,
+        },
+    );
+    let mut h = vec![0.0_f32; n * n];
+    for i in 0..n {
+        h[i * n + i] = if i < 6 { -1.0 } else { 1.0 };
+    }
+    h[12] = 1e-4;
+    h[12 * n] = 1e-4;
+    let eta = 0.0013810679_f64 * 2.0;
+    let k = f64::from(h[12]) * 2.0 / (4.0 + eta * eta);
+    let matrix = context.create_storage("secant H", &h).unwrap();
+    let directions = context
+        .create_output::<f32>("secant directions", n * n)
+        .unwrap();
+    let partials = context
+        .create_output::<[f32; 4]>("secant reduction", n.div_ceil(16).pow(2))
+        .unwrap();
+    let state = context
+        .create_mutable_readback_storage("secant scalar", &[[1.0_f32, 0.0, 0.0, 0.0]])
+        .unwrap();
+    for (valid, ratio, expected) in [
+        (false, 0.8, 1.0),
+        (true, 0.8, 4.0),
+        (true, -0.5, 2.0 / 3.0),
+        (true, 2.0, 1.0),
+        (true, -10.0, 1.0 / 11.0),
+        (true, -63.0, 1.0 / 64.0),
+    ] {
+        let mut previous = vec![if valid { 0.0 } else { f32::NAN }; n * n];
+        previous[12] = (-2.0 * k / ratio) as f32;
+        previous[12 * n] = (2.0 * k / ratio) as f32;
+        context.write_buffer(&directions, 0, bytemuck::cast_slice(&previous));
+        context.write_buffer(
+            &state,
+            0,
+            bytemuck::cast_slice(&[1.0_f32, if valid { 1.0 } else { 0.0 }, 0.0, 0.0]),
+        );
+        let mut encoder = context
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        context.encode_dispatch(
+            &mut encoder,
+            find_kernel("spectral_terminal_secant_tangent_main").unwrap(),
+            &[
+                (0, &params),
+                (1, &matrix),
+                (2, &directions),
+                (3, &partials),
+                (4, &state),
+            ],
+            [div_ceil((n * n) as u32, 256), 1, 1],
+        );
+        context.encode_dispatch(
+            &mut encoder,
+            find_kernel("spectral_terminal_secant_reduce_main").unwrap(),
+            &[(0, &params), (3, &partials), (4, &state)],
+            [1, 1, 1],
+        );
+        context.encode_dispatch(
+            &mut encoder,
+            find_kernel("spectral_terminal_secant_scale_main").unwrap(),
+            &[(0, &params), (2, &directions), (4, &state)],
+            [div_ceil((n * n) as u32, 64), 1, 1],
+        );
+        let (scale, d) = context
+            .begin_readback_many(
+                encoder,
+                &[(&state, 16), (&directions, n * n * 4)],
+                "secant oracle",
+            )
+            .unwrap()
+            .wait_decode(|b| {
+                Ok((
+                    pod_vec_from_bytes::<f32>(b[0], 4, "alpha")?,
+                    pod_vec_from_bytes::<f32>(b[1], n * n, "tangent")?,
+                ))
+            })
+            .unwrap();
+        assert!(
+            (f64::from(scale[0]) - expected).abs() < 1e-3,
+            "valid={valid} ratio={ratio} alpha={scale:?}"
+        );
+        assert!(d.iter().all(|v| v.is_finite()));
+        assert!((f64::from(d[12]) + 2.0 * k * expected).abs() < 2e-7);
+        assert_eq!(d[12], -d[12 * n]);
     }
 }
 
-#[cfg(all(test,not(target_arch="wasm32")))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
 fn terminal_secant_resolves_stiff_density_response_in_three_updates() {
-    use ndarray::{s,Array2,ArrayView2};
-    let context=WebGpuContext::request_blocking().expect("native GPU required");
+    use ndarray::{s, Array2, ArrayView2};
+    let context = WebGpuContext::request_blocking().expect("native GPU required");
     // Terminal corrections start near stationarity, inside the tangent trust
     // radius. Cover the original contractive model and a stiff positive mode.
     for (response, angle) in [(-0.4, 0.001_f64), (5.0, 1.0e-5_f64)] {
-    let n=17;let occupied=6;
-    let identity=Array2::<f64>::eye(n);
-    let diagonal=Array2::from_diag(&ndarray::Array1::from_iter((0..n).map(|i|-1.0+0.15*i as f64)));
-    let fock=context.create_mutable_storage("response F",diagonal.mapv(|v|v as f32).as_slice().unwrap()).unwrap();
-    let overlap=context.create_storage("response S",identity.mapv(|v|v as f32).as_slice().unwrap()).unwrap();
-    let mut graph=ScfSpectralResident::new_with_fock_buffers(&context,&[&fock],identity.mapv(|v|v as f32).as_slice().unwrap(),
-        [occupied as f32;2],1,n,12,1e-6).unwrap();
-    graph.enable_metric_repair(&context,&overlap).unwrap();
-    let secant=context.create_mutable_readback_storage("response secant",&[[1.0_f32,0.0,0.0,0.0]]).unwrap();
-    let partials=context.create_output::<[f32;4]>("response scratch",n.div_ceil(16).pow(2)).unwrap();
-    let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    graph.encode(&context,&mut encoder).unwrap();context.queue.submit([encoder.finish()]);
-    let mut c=identity.clone();
-    c[[0,0]]=angle.cos();c[[12,12]]=angle.cos();c[[0,12]]=-angle.sin();c[[12,0]]=angle.sin();
-    context.write_buffer(graph.coefficients(0).unwrap(),0,bytemuck::cast_slice(c.mapv(|v|v as f32).as_slice().unwrap()));
-    let occ=c.slice(s![..,..occupied]);let mut p=2.0*occ.dot(&occ.t());
-    let coupling=response*(diagonal[[12,12]]-diagonal[[0,0]]);
-    for _ in 0..3 {
-        // These quadratic models have known linear response. The stiff
-        // positive-curvature case needs an inverse step of 1/11; a 1/4
-        // floor destabilizes it despite a well-conditioned AO metric.
-        let mut raw=diagonal.clone();raw[[0,12]]=coupling*p[[0,12]];raw[[12,0]]=raw[[0,12]];
-        context.write_buffer(&fock,0,bytemuck::cast_slice(raw.mapv(|v|v as f32).as_slice().unwrap()));
-        let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        graph.encode_terminal_secant_with_cursor(&context,&mut encoder,Some(&fock),&secant,&partials,&mut ResidentDispatchCursor::direct()).unwrap();
-        let density=context.begin_readback_many(encoder,&[(graph.density(0).unwrap(),n*n*4)],"response density").unwrap()
-            .wait_decode(|b|pod_vec_from_bytes::<f32>(b[0],n*n,"P")).unwrap();
-        p=ArrayView2::from_shape((n,n),&density).unwrap().mapv(f64::from);
-    }
-    let mut raw=diagonal.clone();raw[[0,12]]=coupling*p[[0,12]];raw[[12,0]]=raw[[0,12]];
-    context.write_buffer(&fock,0,bytemuck::cast_slice(raw.mapv(|v|v as f32).as_slice().unwrap()));
-    let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    graph.encode_terminal_rayleigh(&context,&mut encoder,&fock).unwrap();
-    let (coefficients,energies)=context.begin_readback_many(encoder,&[(graph.coefficients(0).unwrap(),n*n*4),(graph.eigenvalues(0).unwrap(),n*4)],"response final").unwrap()
-        .wait_decode(|b|Ok((pod_vec_from_bytes::<f32>(b[0],n*n,"C")?,pod_vec_from_bytes::<f32>(b[1],n,"epsilon")?))).unwrap();
-    let c=ArrayView2::from_shape((n,n),&coefficients).unwrap().mapv(f64::from);
-    let fc=raw.dot(&c);let mut residual=0.0_f64;
-    for i in 0..n {for j in 0..n {residual=residual.max((fc[[i,j]]-c[[i,j]]*f64::from(energies[j])).abs());}}
-    assert!(residual<2e-5,"stiff-response residual {residual:e}");
-    assert!(p[[0,12]].abs()<1e-4);
-    assert!((c.t().dot(&c)-identity).iter().all(|v|v.abs()<5e-7));
+        let n = 17;
+        let occupied = 6;
+        let identity = Array2::<f64>::eye(n);
+        let diagonal = Array2::from_diag(&ndarray::Array1::from_iter(
+            (0..n).map(|i| -1.0 + 0.15 * i as f64),
+        ));
+        let fock = context
+            .create_mutable_storage(
+                "response F",
+                diagonal.mapv(|v| v as f32).as_slice().unwrap(),
+            )
+            .unwrap();
+        let overlap = context
+            .create_storage(
+                "response S",
+                identity.mapv(|v| v as f32).as_slice().unwrap(),
+            )
+            .unwrap();
+        let mut graph = ScfSpectralResident::new_with_fock_buffers(
+            &context,
+            &[&fock],
+            identity.mapv(|v| v as f32).as_slice().unwrap(),
+            [occupied as f32; 2],
+            1,
+            n,
+            12,
+            1e-6,
+        )
+        .unwrap();
+        graph.enable_metric_repair(&context, &overlap).unwrap();
+        let secant = context
+            .create_mutable_readback_storage("response secant", &[[1.0_f32, 0.0, 0.0, 0.0]])
+            .unwrap();
+        let partials = context
+            .create_output::<[f32; 4]>("response scratch", n.div_ceil(16).pow(2))
+            .unwrap();
+        let mut encoder = context
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        graph.encode(&context, &mut encoder).unwrap();
+        context.queue.submit([encoder.finish()]);
+        let mut c = identity.clone();
+        c[[0, 0]] = angle.cos();
+        c[[12, 12]] = angle.cos();
+        c[[0, 12]] = -angle.sin();
+        c[[12, 0]] = angle.sin();
+        context.write_buffer(
+            graph.coefficients(0).unwrap(),
+            0,
+            bytemuck::cast_slice(c.mapv(|v| v as f32).as_slice().unwrap()),
+        );
+        let occ = c.slice(s![.., ..occupied]);
+        let mut p = 2.0 * occ.dot(&occ.t());
+        let coupling = response * (diagonal[[12, 12]] - diagonal[[0, 0]]);
+        for _ in 0..3 {
+            // These quadratic models have known linear response. The stiff
+            // positive-curvature case needs an inverse step of 1/11; a 1/4
+            // floor destabilizes it despite a well-conditioned AO metric.
+            let mut raw = diagonal.clone();
+            raw[[0, 12]] = coupling * p[[0, 12]];
+            raw[[12, 0]] = raw[[0, 12]];
+            context.write_buffer(
+                &fock,
+                0,
+                bytemuck::cast_slice(raw.mapv(|v| v as f32).as_slice().unwrap()),
+            );
+            let mut encoder = context
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            graph
+                .encode_terminal_secant_with_cursor(
+                    &context,
+                    &mut encoder,
+                    Some(&fock),
+                    &secant,
+                    &partials,
+                    &mut ResidentDispatchCursor::direct(),
+                )
+                .unwrap();
+            let density = context
+                .begin_readback_many(
+                    encoder,
+                    &[(graph.density(0).unwrap(), n * n * 4)],
+                    "response density",
+                )
+                .unwrap()
+                .wait_decode(|b| pod_vec_from_bytes::<f32>(b[0], n * n, "P"))
+                .unwrap();
+            p = ArrayView2::from_shape((n, n), &density)
+                .unwrap()
+                .mapv(f64::from);
+        }
+        let mut raw = diagonal.clone();
+        raw[[0, 12]] = coupling * p[[0, 12]];
+        raw[[12, 0]] = raw[[0, 12]];
+        context.write_buffer(
+            &fock,
+            0,
+            bytemuck::cast_slice(raw.mapv(|v| v as f32).as_slice().unwrap()),
+        );
+        let mut encoder = context
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        graph
+            .encode_terminal_rayleigh(&context, &mut encoder, &fock)
+            .unwrap();
+        let (coefficients, energies) = context
+            .begin_readback_many(
+                encoder,
+                &[
+                    (graph.coefficients(0).unwrap(), n * n * 4),
+                    (graph.eigenvalues(0).unwrap(), n * 4),
+                ],
+                "response final",
+            )
+            .unwrap()
+            .wait_decode(|b| {
+                Ok((
+                    pod_vec_from_bytes::<f32>(b[0], n * n, "C")?,
+                    pod_vec_from_bytes::<f32>(b[1], n, "epsilon")?,
+                ))
+            })
+            .unwrap();
+        let c = ArrayView2::from_shape((n, n), &coefficients)
+            .unwrap()
+            .mapv(f64::from);
+        let fc = raw.dot(&c);
+        let mut residual = 0.0_f64;
+        for i in 0..n {
+            for j in 0..n {
+                residual = residual.max((fc[[i, j]] - c[[i, j]] * f64::from(energies[j])).abs());
+            }
+        }
+        assert!(residual < 2e-5, "stiff-response residual {residual:e}");
+        assert!(p[[0, 12]].abs() < 1e-4);
+        assert!((c.t().dot(&c) - identity).iter().all(|v| v.abs() < 5e-7));
     }
 }
 
-#[cfg(all(test,not(target_arch="wasm32")))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
 fn terminal_stationarity_ignores_equal_occupation_gauge_and_detects_ov_coupling() {
     use ndarray::Array2;
-    let context=WebGpuContext::request_blocking().expect("native GPU required");
-    let n=17_usize;let occupied=6_usize;
-    let identity=Array2::<f32>::eye(n);
-    let mut diagonal=Array2::<f32>::zeros((n,n));
-    for i in 0..n {diagonal[[i,i]]=-1.0+0.1*i as f32;}
-    let fock=context.create_mutable_storage("stationarity F",diagonal.as_slice().unwrap()).unwrap();
-    let overlap=context.create_storage("stationarity S",identity.as_slice().unwrap()).unwrap();
-    let mut graph=ScfSpectralResident::new_with_fock_buffers(&context,&[&fock],identity.as_slice().unwrap(),
-        [occupied as f32;2],1,n,12,1e-6).unwrap();
-    graph.enable_metric_repair(&context,&overlap).unwrap();
-    let tiles=n.div_ceil(16).pow(2);
-    let compact=context.create_output::<f32>("compact stationarity maxima",4*tiles).unwrap();
-    let full=context.create_output::<f32>("full stationarity maxima",4*tiles).unwrap();
-    let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    graph.encode(&context,&mut encoder).unwrap();context.queue.submit([encoder.finish()]);
-    for (ov,angle) in [0.0_f32,1.25e-5,2.5e-5].into_iter()
-        .flat_map(|v|[0.0_f32,0.37].into_iter().map(move|a|(v,a))) {
-        let mut frame=identity.clone();
-        for (i,j) in [(0,1),(12,13)] {
-            frame[[i,i]]=angle.cos();frame[[j,j]]=angle.cos();
-            frame[[i,j]]=-angle.sin();frame[[j,i]]=angle.sin();
+    let context = WebGpuContext::request_blocking().expect("native GPU required");
+    let n = 17_usize;
+    let occupied = 6_usize;
+    let identity = Array2::<f32>::eye(n);
+    let mut diagonal = Array2::<f32>::zeros((n, n));
+    for i in 0..n {
+        diagonal[[i, i]] = -1.0 + 0.1 * i as f32;
+    }
+    let fock = context
+        .create_mutable_storage("stationarity F", diagonal.as_slice().unwrap())
+        .unwrap();
+    let overlap = context
+        .create_storage("stationarity S", identity.as_slice().unwrap())
+        .unwrap();
+    let mut graph = ScfSpectralResident::new_with_fock_buffers(
+        &context,
+        &[&fock],
+        identity.as_slice().unwrap(),
+        [occupied as f32; 2],
+        1,
+        n,
+        12,
+        1e-6,
+    )
+    .unwrap();
+    graph.enable_metric_repair(&context, &overlap).unwrap();
+    let tiles = n.div_ceil(16).pow(2);
+    let compact = context
+        .create_output::<f32>("compact stationarity maxima", 4 * tiles)
+        .unwrap();
+    let full = context
+        .create_output::<f32>("full stationarity maxima", 4 * tiles)
+        .unwrap();
+    let mut encoder = context
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    graph.encode(&context, &mut encoder).unwrap();
+    context.queue.submit([encoder.finish()]);
+    for (ov, angle) in [0.0_f32, 1.25e-5, 2.5e-5]
+        .into_iter()
+        .flat_map(|v| [0.0_f32, 0.37].into_iter().map(move |a| (v, a)))
+    {
+        let mut frame = identity.clone();
+        for (i, j) in [(0, 1), (12, 13)] {
+            frame[[i, i]] = angle.cos();
+            frame[[j, j]] = angle.cos();
+            frame[[i, j]] = -angle.sin();
+            frame[[j, i]] = angle.sin();
         }
-        context.write_buffer(graph.coefficients(0).unwrap(),0,bytemuck::cast_slice(frame.as_slice().unwrap()));
-        let mut raw=diagonal.clone();
-        raw[[0,1]]=5e-4;raw[[1,0]]=5e-4; // large occupied-occupied gauge coupling
-        raw[[0,12]]=ov;raw[[12,0]]=ov;
-        raw[[1,13]]=2.0*ov;raw[[13,1]]=2.0*ov;
-        context.write_buffer(&fock,0,bytemuck::cast_slice(raw.as_slice().unwrap()));
-        let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        graph.encode_terminal_ov_stationarity(&context,&mut encoder,&fock,&compact,&mut ResidentDispatchCursor::direct()).unwrap();
-        let compact_maxima=context.begin_readback_many(encoder,&[(&compact,16*tiles)],"compact stationarity oracle").unwrap()
-            .wait_decode(|b|pod_vec_from_bytes::<f32>(b[0],4*tiles,"compact stationarity")).unwrap();
-        let mut encoder=context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        graph.encode_terminal_stationarity(&context,&mut encoder,&fock,&full,&mut ResidentDispatchCursor::direct()).unwrap();
-        let full_maxima=context.begin_readback_many(encoder,&[(&full,16*tiles)],"full stationarity oracle").unwrap()
-            .wait_decode(|b|pod_vec_from_bytes::<f32>(b[0],4*tiles,"full stationarity")).unwrap();
-        let compact_measured=compact_maxima.chunks_exact(4).map(|v|v[0]).sum::<f32>().sqrt();
-        let full_measured=full_maxima.chunks_exact(4).map(|v|v[0]).sum::<f32>().sqrt();
-        let expected=2.0*ov;
+        context.write_buffer(
+            graph.coefficients(0).unwrap(),
+            0,
+            bytemuck::cast_slice(frame.as_slice().unwrap()),
+        );
+        let mut raw = diagonal.clone();
+        raw[[0, 1]] = 5e-4;
+        raw[[1, 0]] = 5e-4; // large occupied-occupied gauge coupling
+        raw[[0, 12]] = ov;
+        raw[[12, 0]] = ov;
+        raw[[1, 13]] = 2.0 * ov;
+        raw[[13, 1]] = 2.0 * ov;
+        context.write_buffer(&fock, 0, bytemuck::cast_slice(raw.as_slice().unwrap()));
+        let mut encoder = context
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        graph
+            .encode_terminal_ov_stationarity(
+                &context,
+                &mut encoder,
+                &fock,
+                &compact,
+                &mut ResidentDispatchCursor::direct(),
+            )
+            .unwrap();
+        let compact_maxima = context
+            .begin_readback_many(
+                encoder,
+                &[(&compact, 16 * tiles)],
+                "compact stationarity oracle",
+            )
+            .unwrap()
+            .wait_decode(|b| pod_vec_from_bytes::<f32>(b[0], 4 * tiles, "compact stationarity"))
+            .unwrap();
+        let mut encoder = context
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        graph
+            .encode_terminal_stationarity(
+                &context,
+                &mut encoder,
+                &fock,
+                &full,
+                &mut ResidentDispatchCursor::direct(),
+            )
+            .unwrap();
+        let full_maxima = context
+            .begin_readback_many(encoder, &[(&full, 16 * tiles)], "full stationarity oracle")
+            .unwrap()
+            .wait_decode(|b| pod_vec_from_bytes::<f32>(b[0], 4 * tiles, "full stationarity"))
+            .unwrap();
+        let compact_measured = compact_maxima
+            .chunks_exact(4)
+            .map(|v| v[0])
+            .sum::<f32>()
+            .sqrt();
+        let full_measured = full_maxima
+            .chunks_exact(4)
+            .map(|v| v[0])
+            .sum::<f32>()
+            .sqrt();
+        let expected = 2.0 * ov;
         assert!((compact_measured-expected).abs()<2e-7,
             "rotation-invariant norm ov={ov:e} angle={angle} compact={compact_measured:e} expected={expected:e}");
-        assert!((compact_measured-full_measured).abs()<2e-7,
-            "ov={ov:e} compact={compact_measured:e} full={full_measured:e}");
+        assert!(
+            (compact_measured - full_measured).abs() < 2e-7,
+            "ov={ov:e} compact={compact_measured:e} full={full_measured:e}"
+        );
     }
 }
 
@@ -531,42 +1195,90 @@ struct OccupationParamsGpu {
 #[test]
 fn resident_density_preserves_small_occupied_products() {
     let context = WebGpuContext::request_blocking().expect("native WebGPU required");
-    for (n, m, occupied) in [(1usize, 129usize, 129usize), (17, 129, 129),
-        (33, 137, 137), (33, 137, 35), (17, 129, 0)] {
+    for (n, m, occupied) in [
+        (1usize, 129usize, 129usize),
+        (17, 129, 129),
+        (33, 137, 137),
+        (33, 137, 35),
+        (17, 129, 0),
+    ] {
         let mut coefficients = vec![0.0_f32; n * m];
         for row in 0..n {
             for orbital in 0..m {
-                coefficients[row * m + orbital] = if orbital == 0 { 1.0 } else {
+                coefficients[row * m + orbital] = if orbital == 0 {
+                    1.0
+                } else {
                     ((row + orbital) % 3 + 1) as f32 * 2.0_f32.powi(-13)
                 };
             }
         }
-        let occupations = (0..m).map(|i| if i < occupied {
-            [1.0_f32, 0.5, 1.5, 2.0][i % 4]
-        } else { 0.0 }).collect::<Vec<_>>();
-        let params = context.create_uniform("density oracle parameters", &MatrixParamsGpu {
-            n: n as u32, m: m as u32, inner: occupied as u32, cols: 0,
-            diagonal_floor: 0.0, reserved0: 0.0, reserved1: 0.0, reserved2: 0.0,
-        });
-        let input = context.create_storage("density oracle coefficients", &coefficients).unwrap();
-        let occupation = context.create_storage("density oracle occupations", &occupations).unwrap();
-        let output = context.create_output::<f32>("density oracle output", n * n).unwrap();
-        let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        context.encode_dispatch(&mut encoder, find_kernel("density_compensated_main").unwrap(),
+        let occupations = (0..m)
+            .map(|i| {
+                if i < occupied {
+                    [1.0_f32, 0.5, 1.5, 2.0][i % 4]
+                } else {
+                    0.0
+                }
+            })
+            .collect::<Vec<_>>();
+        let params = context.create_uniform(
+            "density oracle parameters",
+            &MatrixParamsGpu {
+                n: n as u32,
+                m: m as u32,
+                inner: occupied as u32,
+                cols: 0,
+                diagonal_floor: 0.0,
+                reserved0: 0.0,
+                reserved1: 0.0,
+                reserved2: 0.0,
+            },
+        );
+        let input = context
+            .create_storage("density oracle coefficients", &coefficients)
+            .unwrap();
+        let occupation = context
+            .create_storage("density oracle occupations", &occupations)
+            .unwrap();
+        let output = context
+            .create_output::<f32>("density oracle output", n * n)
+            .unwrap();
+        let mut encoder = context
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        context.encode_dispatch(
+            &mut encoder,
+            find_kernel("density_compensated_main").unwrap(),
             &[(0, &params), (1, &input), (4, &occupation), (10, &output)],
-            [div_ceil(n as u32, 16), div_ceil(n as u32, 16), 1]);
-        let density = context.begin_readback_many(encoder, &[(&output, n * n * size_of::<f32>())],
-            "density oracle readback").unwrap().wait_decode(|slices| {
-                pod_vec_from_bytes::<f32>(slices[0], n * n, "density oracle")
-            }).unwrap();
+            [div_ceil(n as u32, 16), div_ceil(n as u32, 16), 1],
+        );
+        let density = context
+            .begin_readback_many(
+                encoder,
+                &[(&output, n * n * size_of::<f32>())],
+                "density oracle readback",
+            )
+            .unwrap()
+            .wait_decode(|slices| pod_vec_from_bytes::<f32>(slices[0], n * n, "density oracle"))
+            .unwrap();
         // ref/tblite/src/tblite/wavefunction/type.f90::get_density_matrix.
-        for row in 0..n { for col in 0..n {
-            let expected = (0..m).map(|orbital| f64::from(coefficients[row * m + orbital])
-                * f64::from(occupations[orbital]) * f64::from(coefficients[col * m + orbital]))
-                .sum::<f64>() as f32;
-            assert_eq!(density[row * n + col], expected, "n={n} m={m} ({row},{col})");
-            assert_eq!(density[row * n + col], density[col * n + row]);
-        }}
+        for row in 0..n {
+            for col in 0..n {
+                let expected = (0..m)
+                    .map(|orbital| {
+                        f64::from(coefficients[row * m + orbital])
+                            * f64::from(occupations[orbital])
+                            * f64::from(coefficients[col * m + orbital])
+                    })
+                    .sum::<f64>() as f32;
+                assert_eq!(
+                    density[row * n + col],
+                    expected,
+                    "n={n} m={m} ({row},{col})"
+                );
+                assert_eq!(density[row * n + col], density[col * n + row]);
+            }
+        }
     }
 }
 
@@ -662,11 +1374,22 @@ impl ScfSpectralResident {
             Error::InvalidInput("resident WebGPU spectral SCF shape overflows usize".to_string())
         })?;
         if orthogonalizer.len() != square || !orthogonalizer.iter().all(|value| value.is_finite()) {
-            return Err(Error::InvalidInput("resident spectral orthogonalizer is invalid".into()));
+            return Err(Error::InvalidInput(
+                "resident spectral orthogonalizer is invalid".into(),
+            ));
         }
-        let orthogonalizer = context.create_mutable_storage("resident spectral orthogonalizer", orthogonalizer)?;
-        Self::new_with_device_buffers(context, fock_channels, &orthogonalizer,
-            electron_counts, nspin, n, max_sweeps, tolerance)
+        let orthogonalizer =
+            context.create_mutable_storage("resident spectral orthogonalizer", orthogonalizer)?;
+        Self::new_with_device_buffers(
+            context,
+            fock_channels,
+            &orthogonalizer,
+            electron_counts,
+            nspin,
+            n,
+            max_sweeps,
+            tolerance,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -680,10 +1403,13 @@ impl ScfSpectralResident {
         max_sweeps: usize,
         tolerance: f32,
     ) -> Result<Self> {
-        let square = n.checked_mul(n).ok_or_else(|| Error::InvalidInput("resident spectral extent overflows".into()))?;
-        let matrix_bytes = square.checked_mul(size_of::<f32>()).ok_or_else(|| {
-            Error::InvalidInput("resident spectral byte extent overflows".into())
-        })? as u64;
+        let square = n
+            .checked_mul(n)
+            .ok_or_else(|| Error::InvalidInput("resident spectral extent overflows".into()))?;
+        let matrix_bytes = square
+            .checked_mul(size_of::<f32>())
+            .ok_or_else(|| Error::InvalidInput("resident spectral byte extent overflows".into()))?
+            as u64;
         if !(1..=2).contains(&nspin)
             || fock_channels.len() != nspin
             || n == 0
@@ -730,23 +1456,34 @@ impl ScfSpectralResident {
             .enumerate()
             .map(|(spin, fock)| {
                 let projected = context.create_output::<f32>(
-                    &format!("resident spectral projected Fock {spin}"), square,
+                    &format!("resident spectral projected Fock {spin}"),
+                    square,
                 )?;
                 let vectors = context.create_output::<f32>(
-                    &format!("resident spectral Jacobi vectors {spin}"), square,
+                    &format!("resident spectral Jacobi vectors {spin}"),
+                    square,
                 )?;
                 let sorted_vectors = context.create_output::<f32>(
-                    &format!("resident spectral sorted vectors {spin}"), square,
+                    &format!("resident spectral sorted vectors {spin}"),
+                    square,
                 )?;
-                let eigenvalues = context.create_output::<f32>(
-                    &format!("resident spectral eigenvalues {spin}"), n,
+                let eigenvalues = context
+                    .create_output::<f32>(&format!("resident spectral eigenvalues {spin}"), n)?;
+                let jacobi = BlockJacobiGraph::new(
+                    context,
+                    &projected,
+                    &vectors,
+                    &sorted_vectors,
+                    &eigenvalues,
+                    n,
+                    max_sweeps,
+                    tolerance,
                 )?;
-                let jacobi = BlockJacobiGraph::new(context, &projected, &vectors,
-                    &sorted_vectors, &eigenvalues, n, max_sweeps, tolerance)?;
                 Ok(ScfSpectralChannelResident {
                     fock: (*fock).clone(),
                     basis: context.create_output::<f32>(
-                        &format!("resident spectral warm basis {spin}"), square,
+                        &format!("resident spectral warm basis {spin}"),
+                        square,
                     )?,
                     // F*X is consumed before Jacobi starts; sorted eigenvectors
                     // are produced only after it ends. Neither value persists.
@@ -801,7 +1538,9 @@ impl ScfSpectralResident {
         n > 528 && n <= MAX_BLOCK_JACOBI_N
     }
 
-    pub(super) fn precision_reconditioned(&self) -> bool { self.metric_repair.is_some() }
+    pub(super) fn precision_reconditioned(&self) -> bool {
+        self.metric_repair.is_some()
+    }
 
     /// Only explicit orbital materialization needs a canonical gauge. Keep the
     /// energy-only recurrence and its persistent density/basis untouched.
@@ -812,61 +1551,171 @@ impl ScfSpectralResident {
         Ok(())
     }
 
-    pub(super) fn encode_canonicalization(&self, context: &WebGpuContext,
-        encoder: &mut wgpu::CommandEncoder, fock: &wgpu::Buffer, control: &wgpu::Buffer) -> Result<()> {
-        self.canonical.as_ref().ok_or_else(|| Error::InvalidInput("canonical workspace missing".into()))?
+    pub(super) fn encode_canonicalization(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        fock: &wgpu::Buffer,
+        control: &wgpu::Buffer,
+    ) -> Result<()> {
+        self.canonical
+            .as_ref()
+            .ok_or_else(|| Error::InvalidInput("canonical workspace missing".into()))?
             .encode(context, encoder, self, fock, control)
     }
 
     /// Near-stationary secant/Newton correction, not another SCF macrocycle.
     /// None reuses the preceding full stationarity projection; its Fock and
     /// coefficients must be unchanged and the quality check preserves it.
-    pub(super) fn encode_terminal_secant_with_cursor(&self,context:&WebGpuContext,
-        encoder:&mut wgpu::CommandEncoder,raw_fock:Option<&wgpu::Buffer>,
-        secant:&wgpu::Buffer,partials:&wgpu::Buffer,cursor:&mut ResidentDispatchCursor<'_>)->Result<()> {
-        let repair = self.metric_repair.as_ref().ok_or_else(|| Error::InvalidInput("terminal metric missing".into()))?;
-        if self.nspin != 1 { return Err(Error::InvalidInput("terminal Newton correction requires one restricted channel".into())); }
+    pub(super) fn encode_terminal_secant_with_cursor(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        raw_fock: Option<&wgpu::Buffer>,
+        secant: &wgpu::Buffer,
+        partials: &wgpu::Buffer,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) -> Result<()> {
+        let repair = self
+            .metric_repair
+            .as_ref()
+            .ok_or_else(|| Error::InvalidInput("terminal metric missing".into()))?;
+        if self.nspin != 1 {
+            return Err(Error::InvalidInput(
+                "terminal Newton correction requires one restricted channel".into(),
+            ));
+        }
         let channel = &self.channels[0];
         let n = self.n as u32;
-        let groups = [div_ceil(n,16),div_ceil(n,16),1];
+        let groups = [div_ceil(n, 16), div_ceil(n, 16), 1];
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
         if let Some(raw_fock) = raw_fock {
-            repair.project(context, &mut pass, cursor, &self.matrix_params,
-                &channel.coefficients, raw_fock, &channel.projected)?;
+            repair.project(
+                context,
+                &mut pass,
+                cursor,
+                &self.matrix_params,
+                &channel.coefficients,
+                raw_fock,
+                &channel.projected,
+            )?;
         }
-        context.encode_dispatch_in_pass_with_cursor(&mut pass,find_kernel("spectral_terminal_secant_tangent_main")?,
-            &[(0,&self.matrix_params),(1,&channel.projected),(2,&channel.sorted_vectors),(3,partials),(4,secant)],
-            [div_ceil(n*n,256),1,1],cursor);
-        context.encode_dispatch_in_pass_with_cursor(&mut pass,find_kernel("spectral_terminal_secant_reduce_main")?,
-            &[(0,&self.matrix_params),(3,partials),(4,secant)],[1,1,1],cursor);
-        context.encode_dispatch_in_pass_with_cursor(&mut pass,find_kernel("spectral_terminal_secant_scale_main")?,
-            &[(0,&self.matrix_params),(2,&channel.sorted_vectors),(4,secant)],[div_ceil(n*n,64),1,1],cursor);
-        context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("spectral_metric_correct_main")?,
-            &[(0,&self.matrix_params),(1,&channel.coefficients),(4,&channel.sorted_vectors),(5,&channel.basis)], groups, cursor);
-        repair.encode(context, &mut pass, cursor, &self.matrix_params, &channel.basis, &channel.coefficients)?;
-        context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("density_compensated_rollover_main")?,
-            &[(0,&self.matrix_params),(1,&channel.coefficients),(4,&self.logical0_occupation),
-              (10,&channel.density),(11,&channel.basis)], groups, cursor);
+        context.encode_dispatch_in_pass_with_cursor(
+            &mut pass,
+            find_kernel("spectral_terminal_secant_tangent_main")?,
+            &[
+                (0, &self.matrix_params),
+                (1, &channel.projected),
+                (2, &channel.sorted_vectors),
+                (3, partials),
+                (4, secant),
+            ],
+            [div_ceil(n * n, 256), 1, 1],
+            cursor,
+        );
+        context.encode_dispatch_in_pass_with_cursor(
+            &mut pass,
+            find_kernel("spectral_terminal_secant_reduce_main")?,
+            &[(0, &self.matrix_params), (3, partials), (4, secant)],
+            [1, 1, 1],
+            cursor,
+        );
+        context.encode_dispatch_in_pass_with_cursor(
+            &mut pass,
+            find_kernel("spectral_terminal_secant_scale_main")?,
+            &[
+                (0, &self.matrix_params),
+                (2, &channel.sorted_vectors),
+                (4, secant),
+            ],
+            [div_ceil(n * n, 64), 1, 1],
+            cursor,
+        );
+        context.encode_dispatch_in_pass_with_cursor(
+            &mut pass,
+            find_kernel("spectral_metric_correct_main")?,
+            &[
+                (0, &self.matrix_params),
+                (1, &channel.coefficients),
+                (4, &channel.sorted_vectors),
+                (5, &channel.basis),
+            ],
+            groups,
+            cursor,
+        );
+        repair.encode(
+            context,
+            &mut pass,
+            cursor,
+            &self.matrix_params,
+            &channel.basis,
+            &channel.coefficients,
+        )?;
+        context.encode_dispatch_in_pass_with_cursor(
+            &mut pass,
+            find_kernel("density_compensated_rollover_main")?,
+            &[
+                (0, &self.matrix_params),
+                (1, &channel.coefficients),
+                (4, &self.logical0_occupation),
+                (10, &channel.density),
+                (11, &channel.basis),
+            ],
+            groups,
+            cursor,
+        );
         Ok(())
     }
 
     #[cfg(test)]
-    pub(super) fn encode_terminal_rayleigh(&self, context: &WebGpuContext,
-        encoder: &mut wgpu::CommandEncoder, raw_fock: &wgpu::Buffer) -> Result<()> {
-        self.encode_terminal_rayleigh_with_cursor(context, encoder, raw_fock, &mut ResidentDispatchCursor::direct())
+    pub(super) fn encode_terminal_rayleigh(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        raw_fock: &wgpu::Buffer,
+    ) -> Result<()> {
+        self.encode_terminal_rayleigh_with_cursor(
+            context,
+            encoder,
+            raw_fock,
+            &mut ResidentDispatchCursor::direct(),
+        )
     }
 
     #[cfg(test)]
-    pub(super) fn encode_terminal_rayleigh_with_cursor(&self, context: &WebGpuContext,
-        encoder: &mut wgpu::CommandEncoder, raw_fock: &wgpu::Buffer,
-        cursor: &mut ResidentDispatchCursor<'_>) -> Result<()> {
-        let repair = self.metric_repair.as_ref().ok_or_else(|| Error::InvalidInput("terminal metric missing".into()))?;
+    pub(super) fn encode_terminal_rayleigh_with_cursor(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        raw_fock: &wgpu::Buffer,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) -> Result<()> {
+        let repair = self
+            .metric_repair
+            .as_ref()
+            .ok_or_else(|| Error::InvalidInput("terminal metric missing".into()))?;
         let channel = &self.channels[0];
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-        repair.project(context, &mut pass, cursor, &self.matrix_params, &channel.coefficients, raw_fock, &channel.projected)?;
-        context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("spectral_terminal_diagonal_main")?,
-            &[(0,&self.matrix_params),(1,&channel.projected),(3,&channel.eigenvalues)],
-            [div_ceil(self.n as u32,64),1,1], cursor);
+        repair.project(
+            context,
+            &mut pass,
+            cursor,
+            &self.matrix_params,
+            &channel.coefficients,
+            raw_fock,
+            &channel.projected,
+        )?;
+        context.encode_dispatch_in_pass_with_cursor(
+            &mut pass,
+            find_kernel("spectral_terminal_diagonal_main")?,
+            &[
+                (0, &self.matrix_params),
+                (1, &channel.projected),
+                (3, &channel.eigenvalues),
+            ],
+            [div_ceil(self.n as u32, 64), 1, 1],
+            cursor,
+        );
         Ok(())
     }
 
@@ -874,53 +1723,137 @@ impl ScfSpectralResident {
     /// F*C_virt and H_ov are accumulated in twofold f32. Recompute S*C from
     /// the current corrected coefficients. The product workspace is ephemeral;
     /// sorted_vectors retains live secant history through every certificate.
-    pub(super) fn encode_terminal_ov_stationarity(&self, context: &WebGpuContext,
-        encoder: &mut wgpu::CommandEncoder, fock: &wgpu::Buffer, partials: &wgpu::Buffer,
-        cursor: &mut ResidentDispatchCursor<'_>) -> Result<()> {
-        let repair = self.metric_repair.as_ref().ok_or_else(|| Error::InvalidInput("terminal metric missing".into()))?;
+    pub(super) fn encode_terminal_ov_stationarity(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        fock: &wgpu::Buffer,
+        partials: &wgpu::Buffer,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) -> Result<()> {
+        let repair = self
+            .metric_repair
+            .as_ref()
+            .ok_or_else(|| Error::InvalidInput("terminal metric missing".into()))?;
         let channel = &self.channels[0];
         let occupied = self.electron_counts[0].ceil() as u32;
         let n = self.n as u32;
-        let nvirt = n.checked_sub(occupied).ok_or_else(|| Error::InvalidInput("terminal occupied count exceeds dimension".into()))?;
+        let nvirt = n.checked_sub(occupied).ok_or_else(|| {
+            Error::InvalidInput("terminal occupied count exceeds dimension".into())
+        })?;
         if occupied == 0 || nvirt == 0 {
-            return Err(Error::InvalidInput("terminal occupied-virtual certificate requires both subspaces".into()));
+            return Err(Error::InvalidInput(
+                "terminal occupied-virtual certificate requires both subspaces".into(),
+            ));
         }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-        context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("spectral_terminal_fc_virtual_main")?,
-            &[(0,&self.matrix_params),(1,&channel.coefficients),(2,fock),(3,&repair.product)],
-            [div_ceil(nvirt,16),div_ceil(n,16),1], cursor);
-        context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("spectral_terminal_ov_max_main")?,
-            &[(0,&self.matrix_params),(1,&channel.coefficients),(3,&repair.product),(4,partials),(5,&channel.projected)],
-            [div_ceil(nvirt,16),div_ceil(occupied,16),1], cursor);
-        self.encode_terminal_ao_bound(context,&mut pass,partials,cursor)?;
+        context.encode_dispatch_in_pass_with_cursor(
+            &mut pass,
+            find_kernel("spectral_terminal_fc_virtual_main")?,
+            &[
+                (0, &self.matrix_params),
+                (1, &channel.coefficients),
+                (2, fock),
+                (3, &repair.product),
+            ],
+            [div_ceil(nvirt, 16), div_ceil(n, 16), 1],
+            cursor,
+        );
+        context.encode_dispatch_in_pass_with_cursor(
+            &mut pass,
+            find_kernel("spectral_terminal_ov_max_main")?,
+            &[
+                (0, &self.matrix_params),
+                (1, &channel.coefficients),
+                (3, &repair.product),
+                (4, partials),
+                (5, &channel.projected),
+            ],
+            [div_ceil(nvirt, 16), div_ceil(occupied, 16), 1],
+            cursor,
+        );
+        self.encode_terminal_ao_bound(context, &mut pass, partials, cursor)?;
         Ok(())
     }
 
     /// Certify the density-changing part of the physical stationarity equation.
     /// Rebuild the full compensated Fock projection and certify each
     /// occupation block without touching the live secant direction.
-    pub(super) fn encode_terminal_stationarity(&self, context: &WebGpuContext,
-        encoder: &mut wgpu::CommandEncoder, fock: &wgpu::Buffer, partials: &wgpu::Buffer,
-        cursor: &mut ResidentDispatchCursor<'_>) -> Result<()> {
-        let repair = self.metric_repair.as_ref().ok_or_else(|| Error::InvalidInput("terminal metric missing".into()))?;
+    pub(super) fn encode_terminal_stationarity(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        fock: &wgpu::Buffer,
+        partials: &wgpu::Buffer,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) -> Result<()> {
+        let repair = self
+            .metric_repair
+            .as_ref()
+            .ok_or_else(|| Error::InvalidInput("terminal metric missing".into()))?;
         let channel = &self.channels[0];
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-        repair.project(context, &mut pass, cursor, &self.matrix_params,
-            &channel.coefficients, fock, &channel.projected)?;
-        self.encode_terminal_ao_bound(context,&mut pass,partials,cursor)?;
+        repair.project(
+            context,
+            &mut pass,
+            cursor,
+            &self.matrix_params,
+            &channel.coefficients,
+            fock,
+            &channel.projected,
+        )?;
+        self.encode_terminal_ao_bound(context, &mut pass, partials, cursor)?;
         Ok(())
     }
 
-    fn encode_terminal_ao_bound(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>,
-        partials: &wgpu::Buffer, cursor: &mut ResidentDispatchCursor<'_>) -> Result<()> {
-        let channel=&self.channels[0];let repair=self.metric_repair.as_ref().expect("terminal metric validated");
-        let groups=[div_ceil(self.n as u32,16),div_ceil(self.n as u32,16),1];
-        context.encode_dispatch_in_pass_with_cursor(pass,find_kernel("spectral_metric_product_main")?,
-            &[(0,&self.matrix_params),(1,&channel.coefficients),(2,&repair.overlap),(3,&repair.product)],groups,cursor);
-        context.encode_dispatch_in_pass_with_cursor(pass,find_kernel("spectral_ao_stationarity_product_main")?,
-            &[(0,&self.matrix_params),(1,&repair.product),(2,&channel.projected),(3,&channel.jacobi_vectors)],groups,cursor);
-        context.encode_dispatch_in_pass_with_cursor(pass,find_kernel("spectral_ao_stationarity_reduce_main")?,
-            &[(0,&self.matrix_params),(3,&channel.jacobi_vectors),(4,partials)],[1,1,1],cursor);
+    fn encode_terminal_ao_bound(
+        &self,
+        context: &WebGpuContext,
+        pass: &mut wgpu::ComputePass<'_>,
+        partials: &wgpu::Buffer,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) -> Result<()> {
+        let channel = &self.channels[0];
+        let repair = self
+            .metric_repair
+            .as_ref()
+            .expect("terminal metric validated");
+        let groups = [div_ceil(self.n as u32, 16), div_ceil(self.n as u32, 16), 1];
+        context.encode_dispatch_in_pass_with_cursor(
+            pass,
+            find_kernel("spectral_metric_product_main")?,
+            &[
+                (0, &self.matrix_params),
+                (1, &channel.coefficients),
+                (2, &repair.overlap),
+                (3, &repair.product),
+            ],
+            groups,
+            cursor,
+        );
+        context.encode_dispatch_in_pass_with_cursor(
+            pass,
+            find_kernel("spectral_ao_stationarity_product_main")?,
+            &[
+                (0, &self.matrix_params),
+                (1, &repair.product),
+                (2, &channel.projected),
+                (3, &channel.jacobi_vectors),
+            ],
+            groups,
+            cursor,
+        );
+        context.encode_dispatch_in_pass_with_cursor(
+            pass,
+            find_kernel("spectral_ao_stationarity_reduce_main")?,
+            &[
+                (0, &self.matrix_params),
+                (3, &channel.jacobi_vectors),
+                (4, partials),
+            ],
+            [1, 1, 1],
+            cursor,
+        );
         Ok(())
     }
 
@@ -930,55 +1863,151 @@ impl ScfSpectralResident {
     /// Coefficients and product must remain unchanged until this call.
     /// Row partials are dead now: their Jacobi-vector plane holds the metric
     /// defect, preserving projected Fock and the live secant tangent separately.
-    pub(super) fn encode_terminal_quality_from_stationarity(&self, context: &WebGpuContext,
-        encoder: &mut wgpu::CommandEncoder, partials: &wgpu::Buffer,
-        cursor: &mut ResidentDispatchCursor<'_>) -> Result<()> {
-        let repair = self.metric_repair.as_ref().ok_or_else(|| Error::InvalidInput("terminal metric missing".into()))?;
+    pub(super) fn encode_terminal_quality_from_stationarity(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        partials: &wgpu::Buffer,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) -> Result<()> {
+        let repair = self
+            .metric_repair
+            .as_ref()
+            .ok_or_else(|| Error::InvalidInput("terminal metric missing".into()))?;
         let channel = &self.channels[0];
-        let groups = [div_ceil(self.n as u32,16),div_ceil(self.n as u32,16),1];
+        let groups = [div_ceil(self.n as u32, 16), div_ceil(self.n as u32, 16), 1];
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-        context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("spectral_metric_error_main")?,
-            &[(0,&self.matrix_params),(1,&channel.coefficients),(3,&repair.product),(4,&channel.jacobi_vectors)], groups, cursor);
-        context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("spectral_terminal_invariants_main")?,
-            &[(0,&self.matrix_params),(1,&channel.jacobi_vectors),(2,&channel.density),(3,&repair.overlap),(4,partials)], groups, cursor);
+        context.encode_dispatch_in_pass_with_cursor(
+            &mut pass,
+            find_kernel("spectral_metric_error_main")?,
+            &[
+                (0, &self.matrix_params),
+                (1, &channel.coefficients),
+                (3, &repair.product),
+                (4, &channel.jacobi_vectors),
+            ],
+            groups,
+            cursor,
+        );
+        context.encode_dispatch_in_pass_with_cursor(
+            &mut pass,
+            find_kernel("spectral_terminal_invariants_main")?,
+            &[
+                (0, &self.matrix_params),
+                (1, &channel.jacobi_vectors),
+                (2, &channel.density),
+                (3, &repair.overlap),
+                (4, partials),
+            ],
+            groups,
+            cursor,
+        );
         Ok(())
     }
 
     /// Publish Rayleigh diagonal values from the most recent compensated H projection.
-    pub(super) fn encode_terminal_projected_diagonal(&self, context: &WebGpuContext,
-        encoder: &mut wgpu::CommandEncoder, cursor: &mut ResidentDispatchCursor<'_>) -> Result<()> {
+    pub(super) fn encode_terminal_projected_diagonal(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) -> Result<()> {
         let channel = &self.channels[0];
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-        context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("spectral_terminal_diagonal_main")?,
-            &[(0,&self.matrix_params),(1,&channel.projected),(3,&channel.eigenvalues)],
-            [div_ceil(self.n as u32,64),1,1], cursor);
+        context.encode_dispatch_in_pass_with_cursor(
+            &mut pass,
+            find_kernel("spectral_terminal_diagonal_main")?,
+            &[
+                (0, &self.matrix_params),
+                (1, &channel.projected),
+                (3, &channel.eigenvalues),
+            ],
+            [div_ceil(self.n as u32, 64), 1, 1],
+            cursor,
+        );
         Ok(())
     }
 
-    pub(super) fn encode_terminal_residual(&self, context: &WebGpuContext,
-        encoder: &mut wgpu::CommandEncoder, fock: &wgpu::Buffer, partials: &wgpu::Buffer,
-        cursor: &mut ResidentDispatchCursor<'_>) -> Result<()> {
-        let repair = self.metric_repair.as_ref().ok_or_else(|| Error::InvalidInput("terminal metric missing".into()))?;
+    pub(super) fn encode_terminal_residual(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        fock: &wgpu::Buffer,
+        partials: &wgpu::Buffer,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) -> Result<()> {
+        let repair = self
+            .metric_repair
+            .as_ref()
+            .ok_or_else(|| Error::InvalidInput("terminal metric missing".into()))?;
         let channel = &self.channels[0];
-        let groups = [div_ceil(self.n as u32,16),div_ceil(self.n as u32,16),1];
+        let groups = [div_ceil(self.n as u32, 16), div_ceil(self.n as u32, 16), 1];
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-        context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("spectral_metric_product_main")?,
-            &[(0,&self.matrix_params),(1,&channel.coefficients),(2,fock),(3,&repair.product)], groups, cursor);
-        context.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("spectral_terminal_residual_main")?,
-            &[(0,&self.matrix_params),(1,&channel.coefficients),(2,&repair.overlap),(3,&repair.product),
-              (4,&channel.eigenvalues),(5,partials)], groups, cursor);
+        context.encode_dispatch_in_pass_with_cursor(
+            &mut pass,
+            find_kernel("spectral_metric_product_main")?,
+            &[
+                (0, &self.matrix_params),
+                (1, &channel.coefficients),
+                (2, fock),
+                (3, &repair.product),
+            ],
+            groups,
+            cursor,
+        );
+        context.encode_dispatch_in_pass_with_cursor(
+            &mut pass,
+            find_kernel("spectral_terminal_residual_main")?,
+            &[
+                (0, &self.matrix_params),
+                (1, &channel.coefficients),
+                (2, &repair.overlap),
+                (3, &repair.product),
+                (4, &channel.eigenvalues),
+                (5, partials),
+            ],
+            groups,
+            cursor,
+        );
         // The certificate kernel retained S*C after consuming F*C. Reuse it
         // for the full metric, without another product or square allocation.
-        context.encode_dispatch_in_pass_with_cursor(&mut pass,find_kernel("spectral_metric_error_main")?,
-            &[(0,&self.matrix_params),(1,&channel.coefficients),(3,&repair.product),(4,&repair.error)], groups,cursor);
-        context.encode_dispatch_in_pass_with_cursor(&mut pass,find_kernel("spectral_terminal_invariants_main")?,
-            &[(0,&self.matrix_params),(1,&repair.error),(2,&channel.density),(3,&repair.overlap),(4,partials)], groups,cursor);
+        context.encode_dispatch_in_pass_with_cursor(
+            &mut pass,
+            find_kernel("spectral_metric_error_main")?,
+            &[
+                (0, &self.matrix_params),
+                (1, &channel.coefficients),
+                (3, &repair.product),
+                (4, &repair.error),
+            ],
+            groups,
+            cursor,
+        );
+        context.encode_dispatch_in_pass_with_cursor(
+            &mut pass,
+            find_kernel("spectral_terminal_invariants_main")?,
+            &[
+                (0, &self.matrix_params),
+                (1, &repair.error),
+                (2, &channel.density),
+                (3, &repair.overlap),
+                (4, partials),
+            ],
+            groups,
+            cursor,
+        );
         Ok(())
     }
 
-    pub(super) fn enable_metric_repair(&mut self, context: &WebGpuContext, overlap: &wgpu::Buffer) -> Result<()> {
+    pub(super) fn enable_metric_repair(
+        &mut self,
+        context: &WebGpuContext,
+        overlap: &wgpu::Buffer,
+    ) -> Result<()> {
         if let Some(repair) = &mut self.metric_repair {
-            if overlap.size() != (self.n*self.n*size_of::<f32>()) as u64 || overlap == &repair.error {
+            if overlap.size() != (self.n * self.n * size_of::<f32>()) as u64
+                || overlap == &repair.error
+            {
                 return Err(Error::InvalidInput("changed spectral metric extent".into()));
             }
             repair.overlap = overlap.clone();
@@ -986,8 +2015,12 @@ impl ScfSpectralResident {
             // Projection/Jacobi A is dead after sorting and backtransformation.
             // Metric repair begins afterwards, so reuse its plane. Spin channels
             // execute serially and may share this residual scratch, not their C/P.
-            self.metric_repair = Some(MetricRepairGraph::new(context, overlap, self.n,
-                Some(&self.channels[0].projected))?);
+            self.metric_repair = Some(MetricRepairGraph::new(
+                context,
+                overlap,
+                self.n,
+                Some(&self.channels[0].projected),
+            )?);
         }
         Ok(())
     }
@@ -1003,10 +2036,16 @@ impl ScfSpectralResident {
         max_sweeps: usize,
         tolerance: f32,
     ) -> bool {
-        if self.n != n || self.nspin != nspin || self.electron_counts != electron_counts
-            || self.max_sweeps != max_sweeps || self.tolerance.to_bits() != tolerance.to_bits()
-            || fock_channels.len() != nspin || orthogonalizer.size() != (n * n * size_of::<f32>()) as u64
-            || fock_channels.iter().any(|buffer| buffer.size() < (n * n * size_of::<f32>()) as u64)
+        if self.n != n
+            || self.nspin != nspin
+            || self.electron_counts != electron_counts
+            || self.max_sweeps != max_sweeps
+            || self.tolerance.to_bits() != tolerance.to_bits()
+            || fock_channels.len() != nspin
+            || orthogonalizer.size() != (n * n * size_of::<f32>()) as u64
+            || fock_channels
+                .iter()
+                .any(|buffer| buffer.size() < (n * n * size_of::<f32>()) as u64)
         {
             return false;
         }
@@ -1029,7 +2068,9 @@ impl ScfSpectralResident {
             channel.jacobi.append_dispatches(target);
             target.push([div_ceil(n, 16), div_ceil(n, 16), 1].into());
             if self.metric_repair.is_some() {
-                for _ in 0..3 { target.push([div_ceil(n,16),div_ceil(n,16),1].into()); }
+                for _ in 0..3 {
+                    target.push([div_ceil(n, 16), div_ceil(n, 16), 1].into());
+                }
             }
             target.push([div_ceil(n, 16), div_ceil(n, 16), 1].into());
         }
@@ -1095,35 +2136,44 @@ impl ScfSpectralResident {
                 &self.orthogonalizer
             };
             if let Some(repair) = self.metric_repair.as_ref() {
-                repair.project(context, &mut pass, cursor, &self.matrix_params,
-                    basis, &channel.fock, &channel.projected)?;
+                repair.project(
+                    context,
+                    &mut pass,
+                    cursor,
+                    &self.matrix_params,
+                    basis,
+                    &channel.fock,
+                    &channel.projected,
+                )?;
             } else {
-            context.encode_dispatch_in_pass_with_cursor(
-                &mut pass,
-                find_kernel("square_matmul_tiled_main")?,
-                &[
-                    (0, &self.matrix_params),
-                    (1, &channel.fock),
-                    (2, basis),
-                    (7, &channel.temp),
-                ],
-                [div_ceil(n, 16), div_ceil(n, 16), 1],
-                cursor,
-            );
-            context.encode_dispatch_in_pass_with_cursor(
-                &mut pass,
-                find_kernel("transpose_left_matmul_tiled_main")?,
-                &[
-                    (0, &self.matrix_params),
-                    (1, basis),
-                    (2, &channel.temp),
-                    (7, &channel.projected),
-                ],
-                [div_ceil(n, 16), div_ceil(n, 16), 1],
-                cursor,
-            );
+                context.encode_dispatch_in_pass_with_cursor(
+                    &mut pass,
+                    find_kernel("square_matmul_tiled_main")?,
+                    &[
+                        (0, &self.matrix_params),
+                        (1, &channel.fock),
+                        (2, basis),
+                        (7, &channel.temp),
+                    ],
+                    [div_ceil(n, 16), div_ceil(n, 16), 1],
+                    cursor,
+                );
+                context.encode_dispatch_in_pass_with_cursor(
+                    &mut pass,
+                    find_kernel("transpose_left_matmul_tiled_main")?,
+                    &[
+                        (0, &self.matrix_params),
+                        (1, basis),
+                        (2, &channel.temp),
+                        (7, &channel.projected),
+                    ],
+                    [div_ceil(n, 16), div_ceil(n, 16), 1],
+                    cursor,
+                );
             }
-            channel.jacobi.encode_in_pass_with_cursor(context, &mut pass, cursor);
+            channel
+                .jacobi
+                .encode_in_pass_with_cursor(context, &mut pass, cursor);
             context.encode_dispatch_in_pass_with_cursor(
                 &mut pass,
                 find_kernel("square_matmul_tiled_main")?,
@@ -1142,10 +2192,18 @@ impl ScfSpectralResident {
                 &self.logical1_occupation
             };
             let (density_coefficients, rollover) = if let Some(repair) = &self.metric_repair {
-                repair.encode(context, &mut pass, cursor, &self.matrix_params,
-                    &channel.coefficients, &channel.basis)?;
+                repair.encode(
+                    context,
+                    &mut pass,
+                    cursor,
+                    &self.matrix_params,
+                    &channel.coefficients,
+                    &channel.basis,
+                )?;
                 (&channel.basis, &channel.coefficients)
-            } else { (&channel.coefficients, &channel.basis) };
+            } else {
+                (&channel.coefficients, &channel.basis)
+            };
             context.encode_dispatch_in_pass_with_cursor(
                 &mut pass,
                 find_kernel("density_compensated_rollover_main")?,
@@ -1193,31 +2251,52 @@ impl ScfSpectralResident {
     }
 
     pub(super) fn weighted_density(&self, spin: usize) -> Option<&wgpu::Buffer> {
-        self.channels.get(spin).and_then(|channel| channel.weighted_density.as_ref())
+        self.channels
+            .get(spin)
+            .and_then(|channel| channel.weighted_density.as_ref())
     }
 
     pub(super) fn prepare_weighted_density(&mut self, context: &WebGpuContext) -> Result<()> {
         for (spin, channel) in self.channels.iter_mut().enumerate() {
             if channel.weighted_density.is_none() {
                 channel.weighted_density = Some(context.create_output::<f32>(
-                    &format!("resident spectral weighted density {spin}"), self.n * self.n,
+                    &format!("resident spectral weighted density {spin}"),
+                    self.n * self.n,
                 )?);
             }
         }
         Ok(())
     }
 
-    pub(super) fn encode_weighted_density(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) -> Result<()> {
+    pub(super) fn encode_weighted_density(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<()> {
         let n = to_u32(self.n, "weighted density dimension")?;
         for (spin, channel) in self.channels.iter().enumerate() {
             let output = channel.weighted_density.as_ref().ok_or_else(|| {
-                Error::InvalidInput("weighted density was requested before storage preparation".into())
+                Error::InvalidInput(
+                    "weighted density was requested before storage preparation".into(),
+                )
             })?;
-            let occupation = if spin == 0 { &self.logical0_occupation } else { &self.logical1_occupation };
-            context.encode_dispatch(encoder, find_kernel("energy_weighted_density_main")?, &[
-                (0, &self.matrix_params), (1, &channel.coefficients),
-                (2, &channel.eigenvalues), (4, occupation), (10, output),
-            ], [div_ceil(n, 8), div_ceil(n, 8), 1]);
+            let occupation = if spin == 0 {
+                &self.logical0_occupation
+            } else {
+                &self.logical1_occupation
+            };
+            context.encode_dispatch(
+                encoder,
+                find_kernel("energy_weighted_density_main")?,
+                &[
+                    (0, &self.matrix_params),
+                    (1, &channel.coefficients),
+                    (2, &channel.eigenvalues),
+                    (4, occupation),
+                    (10, output),
+                ],
+                [div_ceil(n, 8), div_ceil(n, 8), 1],
+            );
         }
         Ok(())
     }
@@ -1233,10 +2312,19 @@ impl ScfSpectralResident {
 
 impl WebGpuContext {
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn lowdin_from_overlap_f32(&self, overlap: &wgpu::Buffer, n: usize) -> Result<(wgpu::Buffer, wgpu::Buffer)> {
-        let square = n.checked_mul(n).ok_or_else(|| Error::InvalidInput("Löwdin extent overflows".into()))?;
-        if n == 0 || n > MAX_BLOCK_JACOBI_N || overlap.size() != (square * size_of::<f32>()) as u64 {
-            return Err(Error::InvalidInput("device Löwdin requires a supported square overlap".into()));
+    pub(super) fn lowdin_from_overlap_f32(
+        &self,
+        overlap: &wgpu::Buffer,
+        n: usize,
+    ) -> Result<(wgpu::Buffer, wgpu::Buffer)> {
+        let square = n
+            .checked_mul(n)
+            .ok_or_else(|| Error::InvalidInput("Löwdin extent overflows".into()))?;
+        if n == 0 || n > MAX_BLOCK_JACOBI_N || overlap.size() != (square * size_of::<f32>()) as u64
+        {
+            return Err(Error::InvalidInput(
+                "device Löwdin requires a supported square overlap".into(),
+            ));
         }
         let matrix = self.create_output::<f32>("Löwdin Jacobi matrix", square)?;
         let vectors = self.create_output::<f32>("Löwdin Jacobi vectors", square)?;
@@ -1244,47 +2332,117 @@ impl WebGpuContext {
         let eigenvalues = self.create_output::<f32>("Löwdin overlap eigenvalues", n)?;
         let output = self.create_output::<f32>("Löwdin orthogonalizer", square)?;
         let status = self.create_output::<u32>("Löwdin status and rank", 2)?;
-        let params = self.create_uniform("Löwdin params", &MatrixParamsGpu {
-            n: to_u32(n, "Löwdin dimension")?, m: 0, inner: 0, cols: 0,
-            diagonal_floor: 1.0e-12, reserved0: 0.0, reserved1: 0.0, reserved2: 0.0,
-        });
-        let transpose_params = self.create_uniform("Löwdin transpose product params", &MatrixParamsGpu {
-            n: to_u32(n, "Löwdin dimension")?, m: 1, inner: 0, cols: 0,
-            diagonal_floor: 1.0e-12, reserved0: 0.0, reserved1: 0.0, reserved2: 0.0,
-        });
+        let params = self.create_uniform(
+            "Löwdin params",
+            &MatrixParamsGpu {
+                n: to_u32(n, "Löwdin dimension")?,
+                m: 0,
+                inner: 0,
+                cols: 0,
+                diagonal_floor: 1.0e-12,
+                reserved0: 0.0,
+                reserved1: 0.0,
+                reserved2: 0.0,
+            },
+        );
+        let transpose_params = self.create_uniform(
+            "Löwdin transpose product params",
+            &MatrixParamsGpu {
+                n: to_u32(n, "Löwdin dimension")?,
+                m: 1,
+                inner: 0,
+                cols: 0,
+                diagonal_floor: 1.0e-12,
+                reserved0: 0.0,
+                reserved1: 0.0,
+                reserved2: 0.0,
+            },
+        );
         // Nearly repeated fragment spectra need more block sweeps than an SCF
         // Fock matrix. The device still stops at the unchanged residual bound.
-        let jacobi = BlockJacobiGraph::new(self, &matrix, &vectors, &sorted, &eigenvalues,
-            n, 32, 1.0e-7)?;
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("device Löwdin orthogonalization"), ..Default::default()
-        });
+        let jacobi = BlockJacobiGraph::new(
+            self,
+            &matrix,
+            &vectors,
+            &sorted,
+            &eigenvalues,
+            n,
+            32,
+            1.0e-7,
+        )?;
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("device Löwdin orthogonalization"),
+                ..Default::default()
+            });
         encoder.copy_buffer_to_buffer(overlap, 0, &matrix, 0, overlap.size());
         let mut cursor = ResidentDispatchCursor::direct();
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
             jacobi.encode_in_pass_with_cursor(self, &mut pass, &mut cursor);
-            self.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("lowdin_main")?,
-                &[(0, &params), (1, &sorted), (2, &eigenvalues), (3, &jacobi.state), (4, &output), (5, &status)],
-                [div_ceil(n as u32, 8), div_ceil(n as u32, 8), 1], &mut cursor);
-            self.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("lowdin_metric_main")?,
+            self.encode_dispatch_in_pass_with_cursor(
+                &mut pass,
+                find_kernel("lowdin_main")?,
+                &[
+                    (0, &params),
+                    (1, &sorted),
+                    (2, &eigenvalues),
+                    (3, &jacobi.state),
+                    (4, &output),
+                    (5, &status),
+                ],
+                [div_ceil(n as u32, 8), div_ceil(n as u32, 8), 1],
+                &mut cursor,
+            );
+            self.encode_dispatch_in_pass_with_cursor(
+                &mut pass,
+                find_kernel("lowdin_metric_main")?,
                 &[(0, &params), (1, overlap), (2, &output), (7, &matrix)],
-                [div_ceil(n as u32, 8), div_ceil(n as u32, 8), 1], &mut cursor);
-            self.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("lowdin_metric_main")?,
-                &[(0, &transpose_params), (1, &output), (2, &matrix), (7, &vectors)],
-                [div_ceil(n as u32, 8), div_ceil(n as u32, 8), 1], &mut cursor);
-            self.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("lowdin_refine_main")?,
-                &[(0, &params), (1, &output), (2, &vectors), (3, &status), (7, &sorted)],
-                [div_ceil(n as u32, 8), div_ceil(n as u32, 8), 1], &mut cursor);
+                [div_ceil(n as u32, 8), div_ceil(n as u32, 8), 1],
+                &mut cursor,
+            );
+            self.encode_dispatch_in_pass_with_cursor(
+                &mut pass,
+                find_kernel("lowdin_metric_main")?,
+                &[
+                    (0, &transpose_params),
+                    (1, &output),
+                    (2, &matrix),
+                    (7, &vectors),
+                ],
+                [div_ceil(n as u32, 8), div_ceil(n as u32, 8), 1],
+                &mut cursor,
+            );
+            self.encode_dispatch_in_pass_with_cursor(
+                &mut pass,
+                find_kernel("lowdin_refine_main")?,
+                &[
+                    (0, &params),
+                    (1, &output),
+                    (2, &vectors),
+                    (3, &status),
+                    (7, &sorted),
+                ],
+                [div_ceil(n as u32, 8), div_ceil(n as u32, 8), 1],
+                &mut cursor,
+            );
         }
         self.submit(encoder.finish());
         #[cfg(feature = "runtime-diagnostics")]
         if std::env::var_os("TB_DEBUG_RESIDENT_PARITY").is_some() {
             let state = self.readback::<u32>(&jacobi.state, 8, "Löwdin spectral diagnostic")?;
             let spectrum = self.readback::<f32>(&eigenvalues, n, "Löwdin spectrum diagnostic")?;
-            eprintln!("DEVICE_LOWDIN_SPECTRUM n={n} flags={:?} norms={:?} min={} max={}",
-                &state[..4], state[4..].iter().map(|&bits| f32::from_bits(bits)).collect::<Vec<_>>(),
-                spectrum[0], spectrum[n - 1]);
+            eprintln!(
+                "DEVICE_LOWDIN_SPECTRUM n={n} flags={:?} norms={:?} min={} max={}",
+                &state[..4],
+                state[4..]
+                    .iter()
+                    .map(|&bits| f32::from_bits(bits))
+                    .collect::<Vec<_>>(),
+                spectrum[0],
+                spectrum[n - 1]
+            );
         }
         Ok((sorted, status))
     }
@@ -1531,7 +2689,11 @@ impl WebGpuContext {
                 .as_ref()
                 .expect("resident spectral state exists above");
             // Fixed dimensions do not imply an unchanged overlap metric.
-            self.write_buffer(&resident.orthogonalizer, 0, bytemuck::cast_slice(orthogonalizer));
+            self.write_buffer(
+                &resident.orthogonalizer,
+                0,
+                bytemuck::cast_slice(orthogonalizer),
+            );
             for (spin, fock) in fock_channels.iter().enumerate() {
                 let buffer = resident.fock(spin).ok_or_else(|| {
                     Error::InvalidInput(
@@ -1559,7 +2721,13 @@ impl WebGpuContext {
             sources.push((&channel.eigenvalues, n * size_of::<f32>()));
             sources.push((&channel.coefficients, square * size_of::<f32>()));
             sources.push((&channel.density, square * size_of::<f32>()));
-            sources.push((channel.weighted_density.as_ref().expect("weighted density prepared above"), square * size_of::<f32>()));
+            sources.push((
+                channel
+                    .weighted_density
+                    .as_ref()
+                    .expect("weighted density prepared above"),
+                square * size_of::<f32>(),
+            ));
         }
         self.begin_readback_many(encoder, &sources, "resident spectral SCF outputs")?
             .wait_decode(|slices| {

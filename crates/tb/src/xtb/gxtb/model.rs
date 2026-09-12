@@ -2015,13 +2015,14 @@ impl Model {
         context: &crate::scf::f32_native::WebGpuContext,
     ) -> Result<PreparedSystem> {
         if structure.periodic == PeriodicBoundary::Bulk {
-            // Explicit periodic geometry bootstrap: retain the source-backed full
-            // image sums, then upload once for the device-owned SCF recurrence.
-            let mut prepared = self.prepare_runtime_pre_scf_components_with_gxtb_defaults_for_capability(
-                structure, structure.total_charge, derivative_capability,
-            )?;
-            prepared.device_one_electron = Some(context.upload_gxtb_periodic_one_electron(&prepared)?);
-            return Ok(prepared);
+            if derivative_capability != ResponseLevel::Energy {
+                return Err(Error::InvalidInput("periodic resident nuclear gradients and stress are not yet supported".into()));
+            }
+            let translations = gxtb_lattice_translations(structure, D4S_REV_CN_CUTOFF)?;
+            return self.prepare_pre_scf_components_with_explicit_translations_for_capability_and_retention(
+                structure, structure.total_charge, translations.view(), derivative_capability,
+                PreparationScope::RuntimeCompact, Some(context),
+            );
         }
         if structure.periodic != PeriodicBoundary::None {
             return Err(Error::InvalidInput("resident preparation supports finite or bulk Gamma-point structures".into()));

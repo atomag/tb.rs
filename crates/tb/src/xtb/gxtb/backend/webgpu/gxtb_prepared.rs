@@ -61,32 +61,60 @@ pub(crate) struct GxtbOneElectronResident {
 }
 
 impl WebGpuContext {
-    fn gxtb_h0_onsite_f32(
+    pub(super) fn gxtb_h0_onsite_f32(
         &self,
         n: usize,
         onsite: &[super::super::GxtbH0OnsiteF32],
     ) -> Result<wgpu::Buffer> {
         let mut next_ao = 0_usize;
         for shell in onsite {
-            if shell.ao_range[0] as usize != next_ao || shell.ao_range[1] == 0
+            if shell.ao_range[0] as usize != next_ao
+                || shell.ao_range[1] == 0
                 || shell.coefficients.iter().any(|value| !value.is_finite())
             {
-                return Err(Error::InvalidInput("invalid device H0 onsite shell data".into()));
+                return Err(Error::InvalidInput(
+                    "invalid device H0 onsite shell data".into(),
+                ));
             }
-            next_ao = next_ao.checked_add(shell.ao_range[1] as usize)
+            next_ao = next_ao
+                .checked_add(shell.ao_range[1] as usize)
                 .ok_or_else(|| Error::InvalidInput("device H0 onsite AO range overflow".into()))?;
         }
         if n == 0 || next_ao != n {
-            return Err(Error::InvalidInput("device H0 onsite shells do not cover the AO space".into()));
+            return Err(Error::InvalidInput(
+                "device H0 onsite shells do not cover the AO space".into(),
+            ));
         }
-        let params = self.create_uniform("resident H0 onsite parameters", &[
-            to_u32(n, "onsite AO count")?, to_u32(onsite.len(), "onsite shell count")?, 0_u32, 0,
-        ]);
+        let params = self.create_uniform(
+            "resident H0 onsite parameters",
+            &[
+                to_u32(n, "onsite AO count")?,
+                to_u32(onsite.len(), "onsite shell count")?,
+                0_u32,
+                0,
+            ],
+        );
         let source = self.create_storage("resident H0 onsite shell data", onsite)?;
         let matrix = self.create_output::<f32>("resident H0 onsite matrix", n * n)?;
-        self.dispatch(find_kernel("gxtb_h0_onsite_main")?,
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("resident H0 accumulator initialization"),
+            });
+        // This buffer is recycled on geometry updates. The onsite kernel only
+        // writes the diagonal; pair accumulation requires fresh offdiagonals.
+        encoder.clear_buffer(&matrix, 0, None);
+        self.encode_dispatch(
+            &mut encoder,
+            find_kernel("gxtb_h0_onsite_main")?,
             &[(0, &params), (1, &source), (2, &matrix)],
-            [div_ceil(to_u32(onsite.len(), "onsite shell count")?, 64), 1, 1]);
+            [
+                div_ceil(to_u32(onsite.len(), "onsite shell count")?, 64),
+                1,
+                1,
+            ],
+        );
+        self.submit(encoder.finish());
         Ok(matrix)
     }
 
@@ -96,16 +124,18 @@ impl WebGpuContext {
         resident: &GxtbOneElectronResident,
     ) -> Result<ndarray::Array2<f64>> {
         let n = resident.nao;
-        let square = n.checked_mul(n).ok_or_else(|| {
-            Error::InvalidInput("device overlap matrix extent overflow".into())
-        })?;
+        let square = n
+            .checked_mul(n)
+            .ok_or_else(|| Error::InvalidInput("device overlap matrix extent overflow".into()))?;
         self.readback_many(
             &[(&resident.overlap, square * size_of::<f32>())],
             "device overlap host view",
             |slices| {
                 let values = pod_vec_from_bytes::<f32>(slices[0], square, "device overlap")?;
                 ndarray::Array2::from_shape_vec((n, n), values.into_iter().map(f64::from).collect())
-                    .map_err(|error| Error::InvalidInput(format!("reshape device overlap: {error}")))
+                    .map_err(|error| {
+                        Error::InvalidInput(format!("reshape device overlap: {error}"))
+                    })
             },
         )
     }
@@ -115,11 +145,16 @@ impl WebGpuContext {
         &self,
         basis: &crate::basis::BasisSet,
         resident: &GxtbOneElectronResident,
-    ) -> Result<(crate::xtb::gxtb::Hamiltonian, crate::electronic::integrals::HamiltonianIntegrals)> {
+    ) -> Result<(
+        crate::xtb::gxtb::Hamiltonian,
+        crate::electronic::integrals::HamiltonianIntegrals,
+    )> {
         use ndarray::Array2;
         let n = resident.nao;
         if basis.nao() != n {
-            return Err(Error::InvalidInput("device one-electron basis mismatch".into()));
+            return Err(Error::InvalidInput(
+                "device one-electron basis mismatch".into(),
+            ));
         }
         let square = n.checked_mul(n).ok_or_else(|| {
             Error::InvalidInput("device one-electron matrix extent overflow".into())
@@ -132,10 +167,10 @@ impl WebGpuContext {
             "device one-electron host view",
             |slices| {
                 let h0 = pod_vec_from_bytes::<f32>(slices[0], square, "device H0")?;
-                let packed = pod_vec_from_bytes::<[f32; 16]>(slices[1], square, "device integrals")?;
-                let overlap = Array2::from_shape_fn((n, n), |(row, col)| {
-                    f64::from(packed[row * n + col][0])
-                });
+                let packed =
+                    pod_vec_from_bytes::<[f32; 16]>(slices[1], square, "device integrals")?;
+                let overlap =
+                    Array2::from_shape_fn((n, n), |(row, col)| f64::from(packed[row * n + col][0]));
                 let dipole = std::array::from_fn(|axis| {
                     Array2::from_shape_fn((n, n), |(row, col)| {
                         f64::from(packed[row * n + col][4 + axis])
@@ -154,9 +189,12 @@ impl WebGpuContext {
                         f64::from(h0[row * n + col])
                     }),
                 };
-                Ok((one_electron, crate::electronic::integrals::HamiltonianIntegrals::from_dense(
-                    basis, overlap, dipole, quadrupole,
-                )))
+                Ok((
+                    one_electron,
+                    crate::electronic::integrals::HamiltonianIntegrals::from_dense(
+                        basis, overlap, dipole, quadrupole,
+                    ),
+                ))
             },
         )
     }
@@ -208,7 +246,10 @@ impl WebGpuContext {
             pair_key.push([
                 shell.atom,
                 shell.angular,
-                to_u32(plan.acp_shell_ao_offsets[shell_index], "resident H1 AO offset")?,
+                to_u32(
+                    plan.acp_shell_ao_offsets[shell_index],
+                    "resident H1 AO offset",
+                )?,
                 to_u32(count, "resident H1 AO count")?,
             ]);
         }
@@ -219,8 +260,12 @@ impl WebGpuContext {
             "resident prepared H1 shell AO starts",
             bytemuck::cast_slice(&pair_key),
             shell_count,
-            || plan.acp_shell_ao_offsets.iter()
-                .map(|&offset| to_u32(offset, "resident H1 AO start")).collect(),
+            || {
+                plan.acp_shell_ao_offsets
+                    .iter()
+                    .map(|&offset| to_u32(offset, "resident H1 AO start"))
+                    .collect()
+            },
         )?;
         let matrix_len = plan.nao.checked_mul(plan.nao).ok_or_else(|| {
             Error::InvalidInput("resident prepared H1 dense extent overflows usize".to_string())
@@ -234,7 +279,8 @@ impl WebGpuContext {
         let multipole_params_buffer =
             self.create_uniform("resident prepared H1 multipole params", &multipole_params);
         let overlap = self.create_output::<f32>("resident prepared H1 overlap", matrix_len)?;
-        let integrals = self.create_output::<[f32; 16]>("resident prepared SCF integrals", matrix_len)?;
+        let integrals =
+            self.create_output::<[f32; 16]>("resident prepared SCF integrals", matrix_len)?;
         self.dispatch(
             find_kernel("gxtb_overlap_dipole_dense_shell_pair_main")?,
             &[
@@ -301,7 +347,10 @@ impl WebGpuContext {
         prepared: &PreparedSystem,
     ) -> Result<GxtbPreparedOneElectronOutputF32> {
         let plan = gxtb_prepared_one_electron_plan_f32(
-            structure, &prepared.state, &prepared.h0_basis, &prepared.acp_basis,
+            structure,
+            &prepared.state,
+            &prepared.h0_basis,
+            &prepared.acp_basis,
             (!prepared.one_electron.h_h1_anisotropy.is_empty())
                 .then_some(&prepared.one_electron.h_h1_anisotropy),
         )?;
@@ -349,10 +398,14 @@ impl WebGpuContext {
         prepared: &PreparedSystem,
     ) -> Result<GxtbPreparedOneElectronHamiltonianF32> {
         let resident = self.gxtb_prepared_one_electron_buffers_f32(
-            structure, &prepared.state, &prepared.h0_basis, &prepared.acp_basis,
+            structure,
+            &prepared.state,
+            &prepared.h0_basis,
+            &prepared.acp_basis,
         )?;
         let hamiltonian = self.readback::<f32>(
-            &resident.hamiltonian, resident.nao * resident.nao,
+            &resident.hamiltonian,
+            resident.nao * resident.nao,
             "resident prepared one-electron Hamiltonian",
         )?;
         if !hamiltonian.iter().all(|value| value.is_finite()) {
@@ -361,7 +414,8 @@ impl WebGpuContext {
             ));
         }
         Ok(GxtbPreparedOneElectronHamiltonianF32 {
-            nao: to_u32(resident.nao, "resident prepared AO count")?, hamiltonian,
+            nao: to_u32(resident.nao, "resident prepared AO count")?,
+            hamiltonian,
         })
     }
 
@@ -373,9 +427,11 @@ impl WebGpuContext {
         h0_basis: &crate::basis::BasisSet,
         acp_basis: &crate::basis::BasisSet,
     ) -> Result<GxtbOneElectronResident> {
-        let plan = gxtb_prepared_one_electron_plan_f32(
-            structure, state, h0_basis, acp_basis, None,
-        )?;
+        if structure.periodic == mctc::io::PeriodicBoundary::Bulk {
+            return self.prepare_periodic_one_electron_f32(structure, state, h0_basis, acp_basis);
+        }
+        let plan =
+            gxtb_prepared_one_electron_plan_f32(structure, state, h0_basis, acp_basis, None)?;
         let matrix_len = plan.nao.checked_mul(plan.nao).ok_or_else(|| {
             Error::InvalidInput(
                 "resident prepared one-electron matrix extent overflows usize".to_string(),
@@ -525,42 +581,84 @@ mod tests {
     #[test]
     fn lowdin_reports_rank_deficient_overlap() {
         let context = WebGpuContext::request_blocking().expect("native WebGPU required");
-        let overlap = context.create_mutable_readback_storage("singular overlap", &[1.0_f32; 4]).unwrap();
+        let overlap = context
+            .create_mutable_readback_storage("singular overlap", &[1.0_f32; 4])
+            .unwrap();
         let (matrix, status) = context.lowdin_from_overlap_f32(&overlap, 2).unwrap();
-        assert_eq!(context.readback::<u32>(&status, 2, "singular Löwdin status").unwrap(), [5, 1]);
-        assert_eq!(context.readback::<f32>(&matrix, 4, "singular Löwdin matrix").unwrap(), [0.0; 4]);
+        assert_eq!(
+            context
+                .readback::<u32>(&status, 2, "singular Löwdin status")
+                .unwrap(),
+            [5, 1]
+        );
+        assert_eq!(
+            context
+                .readback::<f32>(&matrix, 4, "singular Löwdin matrix")
+                .unwrap(),
+            [0.0; 4]
+        );
     }
 
     #[test]
     fn resident_repulsion_geometry_matches_released_kernel() {
         use crate::repulsion::gxtb::{update_repulsion_cache, GxtbRepulsionCache};
         let context = WebGpuContext::request_blocking().expect("native WebGPU required");
-        for fixture in ["tests/fixtures/gxtb/water/water.xyz", "../../bench_data/caffeine.xyz"] {
-            let structure = read_structure(&Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture), None, CoordinateUnit::Angstrom).unwrap();
+        for fixture in [
+            "tests/fixtures/gxtb/water/water.xyz",
+            "../../bench_data/caffeine.xyz",
+        ] {
+            let structure = read_structure(
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture),
+                None,
+                CoordinateUnit::Angstrom,
+            )
+            .unwrap();
             let model = Model::from_gxtb_tables(&structure).unwrap();
-            let prepared = model.prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0).unwrap();
+            let prepared = model
+                .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+                .unwrap();
             let before = context.telemetry.snapshot();
-            let matrix = context.gxtb_prepared_repulsion_kernel_f32(&model, &prepared).unwrap();
-            assert_eq!(context.telemetry.snapshot().readback_calls, before.readback_calls);
+            let matrix = context
+                .gxtb_prepared_repulsion_kernel_f32(&model, &prepared)
+                .unwrap();
+            assert_eq!(
+                context.telemetry.snapshot().readback_calls,
+                before.readback_calls
+            );
             let nat = structure.natoms;
-            let actual = context.readback::<f32>(&matrix, nat * nat, "repulsion kernel test").unwrap();
+            let actual = context
+                .readback::<f32>(&matrix, nat * nat, "repulsion kernel test")
+                .unwrap();
             let input = prepared.state.repulsion_input();
             let element = &model.repulsion().element;
             let mut expected = GxtbRepulsionCache::new(nat);
-            update_repulsion_cache(input.positions, model.element_ids(), model.atomic_numbers(),
-                input.coordination_numbers, &element.rep_alpha, &element.rep_cn, input.translations,
-                &model.repulsion().parameters, &mut expected);
+            update_repulsion_cache(
+                input.positions,
+                model.element_ids(),
+                model.atomic_numbers(),
+                input.coordination_numbers,
+                &element.rep_alpha,
+                &element.rep_cn,
+                input.translations,
+                &model.repulsion().parameters,
+                &mut expected,
+            );
             let mut error = 0.0_f64;
             for row in 0..nat {
                 assert_eq!(actual[row * nat + row], 0.0);
                 for col in 0..nat {
                     assert_eq!(actual[row * nat + col], actual[col * nat + row]);
-                    error = error.max((f64::from(actual[row * nat + col]) - expected.matrix[[row, col]]).abs());
+                    error = error.max(
+                        (f64::from(actual[row * nat + col]) - expected.matrix[[row, col]]).abs(),
+                    );
                 }
             }
             assert!(actual.iter().any(|&value| value > 1.0e-4));
             let scale = expected.matrix.iter().copied().fold(0.0_f64, f64::max);
-            assert!(error <= 2.0e-6 * scale.max(1.0), "{fixture} repulsion kernel error {error:e}");
+            assert!(
+                error <= 2.0e-6 * scale.max(1.0),
+                "{fixture} repulsion kernel error {error:e}"
+            );
             eprintln!("DEVICE_REPULSION {fixture} max_error={error:e} scale={scale:e}");
         }
     }
@@ -583,21 +681,37 @@ mod tests {
                 coefficients[index * 2] = value as f32;
                 coefficients[index * 2 + 1] = (value - f64::from(value as f32)) as f32;
             }
-            onsite.push(super::super::super::GxtbH0OnsiteF32 { coefficients, ao_range: [start, count] });
-            expected.extend(std::iter::repeat_n((level - coefficient * coordination) as f32, count as usize));
+            onsite.push(super::super::super::GxtbH0OnsiteF32 {
+                coefficients,
+                ao_range: [start, count],
+            });
+            expected.extend(std::iter::repeat_n(
+                (level - coefficient * coordination) as f32,
+                count as usize,
+            ));
             start += count;
         }
         let n = start as usize;
         let before = context.telemetry.snapshot();
         let output = context.gxtb_h0_onsite_f32(n, &onsite).unwrap();
         let telemetry = context.telemetry.snapshot().delta_since(before);
-        assert_eq!(telemetry.initialization_bytes, (16 + onsite.len() * size_of::<super::super::super::GxtbH0OnsiteF32>()) as u64);
+        assert_eq!(
+            telemetry.initialization_bytes,
+            (16 + onsite.len() * size_of::<super::super::super::GxtbH0OnsiteF32>()) as u64
+        );
         assert_eq!(telemetry.readback_calls, 0);
         assert_eq!(telemetry.dispatches, 1);
-        let values = context.readback::<f32>(&output, n * n, "onsite test").unwrap();
-        for row in 0..n { for col in 0..n {
-            assert_eq!(values[row * n + col], if row == col { expected[row] } else { 0.0 });
-        }}
+        let values = context
+            .readback::<f32>(&output, n * n, "onsite test")
+            .unwrap();
+        for row in 0..n {
+            for col in 0..n {
+                assert_eq!(
+                    values[row * n + col],
+                    if row == col { expected[row] } else { 0.0 }
+                );
+            }
+        }
         assert!(expected[4] > 0.0 && expected[4] < f32::EPSILON);
     }
 
@@ -613,41 +727,70 @@ mod tests {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture);
             let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
             let model = Model::from_gxtb_tables(&structure).unwrap();
-            let prepared = model.prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0).unwrap();
+            let prepared = model
+                .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+                .unwrap();
             let before = context.telemetry.snapshot();
-            let device_prepared = model.prepare_resident_pre_scf_components(
-                &structure, crate::xtb::gxtb::ResponseLevel::Energy, &context,
-            ).unwrap();
+            let device_prepared = model
+                .prepare_resident_pre_scf_components(
+                    &structure,
+                    crate::xtb::gxtb::ResponseLevel::Energy,
+                    &context,
+                )
+                .unwrap();
             assert!(device_prepared.repulsion_energies.is_none());
             assert!(device_prepared.repulsion_energy.is_none());
             assert!(device_prepared.scf_integrals.overlap.is_empty());
             assert!(device_prepared.one_electron.hamiltonian.is_empty());
             let resident = device_prepared.device_one_electron.as_ref().unwrap();
             let after = context.telemetry.snapshot();
-            assert_eq!(after.readback_calls, before.readback_calls, "device producer must retain its outputs");
+            assert_eq!(
+                after.readback_calls, before.readback_calls,
+                "device producer must retain its outputs"
+            );
             let n = resident.nao;
-            let (orthogonalizer, status) = context.lowdin_from_overlap_f32(&resident.overlap, n).unwrap();
-            let state = context.readback::<u32>(&status, 2, "test Löwdin status").unwrap();
+            let (orthogonalizer, status) = context
+                .lowdin_from_overlap_f32(&resident.overlap, n)
+                .unwrap();
+            let state = context
+                .readback::<u32>(&status, 2, "test Löwdin status")
+                .unwrap();
             assert_eq!(state, [0, n as u32], "{fixture} Löwdin status");
-            let x = context.readback::<f32>(&orthogonalizer, n * n, "test Löwdin matrix").unwrap();
-            let x = ndarray::Array2::from_shape_vec((n, n), x.into_iter().map(f64::from).collect()).unwrap();
+            let x = context
+                .readback::<f32>(&orthogonalizer, n * n, "test Löwdin matrix")
+                .unwrap();
+            let x = ndarray::Array2::from_shape_vec((n, n), x.into_iter().map(f64::from).collect())
+                .unwrap();
             let metric = x.t().dot(&prepared.scf_integrals.overlap.dot(&x));
-            let metric_error = metric.indexed_iter().map(|((row, col), value)| {
-                (value - if row == col { 1.0 } else { 0.0 }).abs()
-            }).fold(0.0_f64, f64::max);
-            let s = context.readback::<f32>(&resident.overlap, n * n, "test device overlap").unwrap();
-            let s = ndarray::Array2::from_shape_vec((n, n), s.into_iter().map(f64::from).collect()).unwrap();
+            let metric_error = metric
+                .indexed_iter()
+                .map(|((row, col), value)| (value - if row == col { 1.0 } else { 0.0 }).abs())
+                .fold(0.0_f64, f64::max);
+            let s = context
+                .readback::<f32>(&resident.overlap, n * n, "test device overlap")
+                .unwrap();
+            let s = ndarray::Array2::from_shape_vec((n, n), s.into_iter().map(f64::from).collect())
+                .unwrap();
             let device_metric = x.t().dot(&s.dot(&x));
-            let device_metric_error = device_metric.indexed_iter().map(|((row, col), value)| {
-                (value - if row == col { 1.0 } else { 0.0 }).abs()
-            }).fold(0.0_f64, f64::max);
-            let overlap_diagonal_error = (0..n).map(|ao| {
-                (s[[ao, ao]] - prepared.scf_integrals.overlap[[ao, ao]]).abs()
-            }).fold(0.0_f64, f64::max);
+            let device_metric_error = device_metric
+                .indexed_iter()
+                .map(|((row, col), value)| (value - if row == col { 1.0 } else { 0.0 }).abs())
+                .fold(0.0_f64, f64::max);
+            let overlap_diagonal_error = (0..n)
+                .map(|ao| (s[[ao, ao]] - prepared.scf_integrals.overlap[[ao, ao]]).abs())
+                .fold(0.0_f64, f64::max);
             eprintln!("DEVICE_LOWDIN {fixture} metric_error={metric_error:e} device_metric_error={device_metric_error:e} overlap_diagonal_error={overlap_diagonal_error:e}");
-            assert!(metric_error < 2.0e-5, "{fixture} metric error {metric_error:e}");
-            assert!(device_metric_error <= 5.0e-7, "{fixture} device metric error {device_metric_error:e}");
-            let actual = context.readback::<[f32; 16]>(&resident.integrals, n * n, "test device integrals").unwrap();
+            assert!(
+                metric_error < 2.0e-5,
+                "{fixture} metric error {metric_error:e}"
+            );
+            assert!(
+                device_metric_error <= 5.0e-7,
+                "{fixture} device metric error {device_metric_error:e}"
+            );
+            let actual = context
+                .readback::<[f32; 16]>(&resident.integrals, n * n, "test device integrals")
+                .unwrap();
             let dipole = prepared.scf_integrals.materialize_dipole_dense(n);
             let quadrupole = prepared.scf_integrals.materialize_quadrupole_dense(n);
             let mut max_error = [0.0_f64; 10];
@@ -661,15 +804,20 @@ mod tests {
                     for (component, reference) in expected.enumerate() {
                         let index = [0, 4, 5, 6, 8, 9, 10, 11, 12, 13][component];
                         assert!(value[index].is_finite());
-                        max_error[component] = max_error[component].max((f64::from(value[index]) - reference).abs());
+                        max_error[component] =
+                            max_error[component].max((f64::from(value[index]) - reference).abs());
                         max_reference[component] = max_reference[component].max(reference.abs());
                     }
                 }
             }
             eprintln!("DEVICE_INTEGRALS {fixture} error={max_error:?}");
             for component in 0..10 {
-                assert!(max_error[component] <= 2.0e-5 * (1.0 + max_reference[component]),
-                    "{fixture} component {component}: error={}, scale={}", max_error[component], max_reference[component]);
+                assert!(
+                    max_error[component] <= 2.0e-5 * (1.0 + max_reference[component]),
+                    "{fixture} component {component}: error={}, scale={}",
+                    max_error[component],
+                    max_reference[component]
+                );
             }
         }
     }

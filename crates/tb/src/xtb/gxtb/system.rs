@@ -32,6 +32,9 @@ pub(crate) struct GxtbSystem {
     common: XtbCommon,
     prepared: Arc<PreparedSystem>,
     pub(super) structure: Structure,
+    // Exact coordinates used by the prepared graph. Reapplying the periodic
+    // inverse/forward lattice transform can change the last floating-point bit.
+    prepared_structure: Structure,
     h0_digest: [u8; 32],
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
     host_overlap: std::sync::OnceLock<ndarray::Array2<Real>>,
@@ -78,6 +81,7 @@ impl GxtbSystem {
             },
             prepared: Arc::new(prepared),
             structure: structure.clone(),
+            prepared_structure: canonical_structure,
             h0_digest,
             #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
             host_overlap: std::sync::OnceLock::new(),
@@ -121,8 +125,9 @@ impl GxtbSystem {
 
     pub(crate) fn overlap(
         &self,
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-        context: Option<&crate::scf::f32_native::WebGpuContext>,
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))] context: Option<
+            &crate::scf::f32_native::WebGpuContext,
+        >,
     ) -> Result<&ndarray::Array2<Real>> {
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
         if let Some(device) = self.prepared.device_one_electron.as_ref() {
@@ -149,8 +154,9 @@ impl GxtbSystem {
         requested: ResponseLevel,
     ) -> Result<Option<Arc<PreparedSystem>>> {
         if !std::ptr::eq(structure, &self.structure)
-            && structure.central_cell_canonicalized()?
-                != self.structure.central_cell_canonicalized()?
+            && structure != &self.structure
+            && structure != &self.prepared_structure
+            && structure.central_cell_canonicalized()? != self.prepared_structure
         {
             return Ok(None);
         }
@@ -205,7 +211,8 @@ impl GxtbSystem {
             None => {
                 // Explicit pre-SCF reference query; accepted SCF energy is unchanged.
                 let model = Model::from_gxtb_tables(&canonical_structure)?;
-                model.repulsion_energy_from_pre_scf_state(&prepared.state, &mut model.new_cache())?
+                model
+                    .repulsion_energy_from_pre_scf_state(&prepared.state, &mut model.new_cache())?
             }
         };
         GxtbClassicalEnergyComponents::new(
@@ -284,5 +291,55 @@ impl PreparedXtbSystem for GxtbSystem {
         requested: ResponseLevel,
     ) -> Result<Option<Arc<PreparedSystem>>> {
         self.prepared_components(structure, requested)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mctc::io::{Element, Lattice, PeriodicBoundary};
+    use nalgebra::{Matrix3, Point3};
+
+    #[test]
+    fn canonical_geometry_reuses_exact_prepared_owner() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen, Element::Hydrogen],
+            vec![Point3::new(0.17, 0.23, 0.31), Point3::new(1.57, 0.42, 0.19)],
+        )
+        .unwrap()
+        .with_lattice(
+            Lattice::new(Matrix3::new(9.7, 1.3, 0.2, 0.0, 10.1, 0.4, 0.0, 0.0, 11.3)),
+            PeriodicBoundary::Bulk,
+        );
+        let canonical = structure.central_cell_canonicalized().unwrap();
+        assert_ne!(
+            canonical,
+            canonical.central_cell_canonicalized().unwrap(),
+            "fixture must exercise floating-point drift on a second canonicalization"
+        );
+        let system = GxtbSystem::new(&structure, ResponseLevel::Energy).unwrap();
+        for geometry in [&structure, &canonical] {
+            let reused = system
+                .prepared_components(geometry, ResponseLevel::Energy)
+                .unwrap()
+                .expect("original and once-canonicalized geometry must reuse their owner");
+            assert!(Arc::ptr_eq(&reused, &system.prepared));
+        }
+        let mut changed = canonical.clone();
+        changed.positions[0].x += 1.0e-10;
+        assert!(system
+            .prepared_components(&changed, ResponseLevel::Energy)
+            .unwrap()
+            .is_none());
+        changed = canonical.clone();
+        changed.lattice.as_mut().unwrap().vectors[(0, 0)] += 1.0e-10;
+        assert!(system
+            .prepared_components(&changed, ResponseLevel::Energy)
+            .unwrap()
+            .is_none());
+        assert!(system
+            .prepared_components(&canonical, ResponseLevel::Gradient)
+            .unwrap()
+            .is_none());
     }
 }

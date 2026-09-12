@@ -76,8 +76,7 @@ impl WebGpuContext {
         };
         let params_buffer = self.create_uniform("g-xTB diatomic params", &params);
         let blocks_buffer = self.create_storage("g-xTB diatomic blocks", &packed_blocks)?;
-        let geometry_buffer =
-            self.create_storage("g-xTB diatomic geometry", &packed_geometry)?;
+        let geometry_buffer = self.create_storage("g-xTB diatomic geometry", &packed_geometry)?;
         let values_buffer = self.create_storage("g-xTB diatomic overlap input", &packed_values)?;
         let output_buffer =
             self.create_output::<f32>("g-xTB diatomic overlap output", total_values)?;

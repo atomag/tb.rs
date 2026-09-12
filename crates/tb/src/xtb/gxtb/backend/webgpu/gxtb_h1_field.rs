@@ -1,6 +1,4 @@
-use super::super::{
-    validate_gxtb_h1_field_input_f32, GxtbH1FieldInputF32, GxtbH1FieldPairF32,
-};
+use super::super::{validate_gxtb_h1_field_input_f32, GxtbH1FieldInputF32, GxtbH1FieldPairF32};
 use super::*;
 use crate::error::{Error, Result};
 use bytemuck::{Pod, Zeroable};
@@ -29,8 +27,10 @@ impl WebGpuContext {
         pair_geometry: &wgpu::Buffer,
     ) -> Result<wgpu::Buffer> {
         let params_buffer = self.create_uniform("g-xTB static H1 field params", &params);
-        let output_buffer = self
-            .create_output::<[f32; 4]>("g-xTB static H1 field output", params.atom_count as usize)?;
+        let output_buffer = self.create_output::<[f32; 4]>(
+            "g-xTB static H1 field output",
+            params.atom_count as usize,
+        )?;
         self.dispatch(
             find_kernel("gxtb_h1_binary_field_main")?,
             &[
@@ -71,7 +71,11 @@ impl WebGpuContext {
                 term_pairs.push(pair_index);
                 pairs.push(GxtbH1FieldPairF32 {
                     atoms: [
-                        if term.sign < 0.0 { atom as u32 } else { u32::MAX },
+                        if term.sign < 0.0 {
+                            atom as u32
+                        } else {
+                            u32::MAX
+                        },
                         u32::MAX,
                     ],
                     scale_reference: [term.pair_scale, term.reference_distance],
@@ -138,7 +142,9 @@ impl WebGpuContext {
                 &vec![[0.0_f32; 4]; atom_count],
             );
         }
-        if pair_indices.iter().any(|&pair| pair as usize >= pairs.len())
+        if pair_indices
+            .iter()
+            .any(|&pair| pair as usize >= pairs.len())
             || pairs.iter().any(|pair| {
                 pair.atoms[0] as usize >= atom_count
                     || pair.atoms[1] as usize >= atom_count

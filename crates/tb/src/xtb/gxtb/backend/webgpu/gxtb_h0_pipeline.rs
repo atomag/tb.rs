@@ -218,7 +218,10 @@ impl WebGpuContext {
                                     0,
                                 ],
                                 overlap_target: [
-                                    to_u32(layout.value_offset, "resident H0 overlap block offset")?,
+                                    to_u32(
+                                        layout.value_offset,
+                                        "resident H0 overlap block offset",
+                                    )?,
                                     to_u32(layout.col_dimension, "resident H0 overlap row stride")?,
                                     to_u32(row_offset, "resident H0 overlap row AO offset")?,
                                     to_u32(col_offset, "resident H0 overlap column AO offset")?,
@@ -365,8 +368,14 @@ impl WebGpuContext {
                 to_u32(layout.factor_offset, "resident H0 EHT AO factor offset")?,
                 to_u32(layout.row_dimension, "resident H0 EHT AO row dimension")?,
                 to_u32(layout.col_dimension, "resident H0 EHT AO column dimension")?,
-                to_u32(layout.row_shells.len(), "resident H0 EHT AO row shell count")?,
-                to_u32(layout.col_shells.len(), "resident H0 EHT AO column shell count")?,
+                to_u32(
+                    layout.row_shells.len(),
+                    "resident H0 EHT AO row shell count",
+                )?,
+                to_u32(
+                    layout.col_shells.len(),
+                    "resident H0 EHT AO column shell count",
+                )?,
                 0,
                 0,
             ]);
@@ -431,10 +440,8 @@ impl WebGpuContext {
         let eht_params_buffer = self.create_uniform("resident H0 EHT params", &eht_params);
         let eht_shells_buffer =
             self.create_storage("resident H0 EHT shells", &eht_shell_records)?;
-        let eht_pair_output = self.create_output::<EhtPairOutputGpu>(
-            "resident H0 EHT pair output",
-            pair_count,
-        )?;
+        let eht_pair_output =
+            self.create_output::<EhtPairOutputGpu>("resident H0 EHT pair output", pair_count)?;
 
         let eht_ao_params_buffer = self.create_uniform("resident H0 EHT AO params", &eht_ao_params);
         let eht_ao_blocks_buffer = self.create_geometry_static_storage_with(
