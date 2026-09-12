@@ -3,8 +3,8 @@ use super::{
     gxtb_qvszp_effective_charge_source_f32, gxtb_qvszp_h0_atom_pairs_f32, GxtbAcpProjectorF32,
     GxtbAcpQvszpOutputF32, GxtbAcpWeightInputF32, GxtbEhtShellF32, GxtbH1FieldInputF32,
     GxtbH1FieldPairF32, GxtbH1FieldTermF32, GxtbOneElectronInputF32, GxtbQvszpAtomF32,
-    GxtbQvszpH0AtomPairF32,
-    GxtbQvszpH0AtomPairOutputF32, GxtbQvszpPrimitiveF32, GxtbQvszpShellInputF32,
+    GxtbQvszpH0AtomPairF32, GxtbQvszpH0AtomPairOutputF32, GxtbQvszpPrimitiveF32,
+    GxtbQvszpShellInputF32,
 };
 use crate::basis::BasisSet;
 use crate::error::{Error, Result};
@@ -101,11 +101,17 @@ impl GxtbPreparedOneElectronPlanF32 {
         let mut next_ao = 0_usize;
         for shell in &self.h0_onsite {
             let start = shell.ao_range[0] as usize;
-            let end = start.checked_add(shell.ao_range[1] as usize).ok_or_else(|| {
-                Error::InvalidInput("prepared native-f32 H0 onsite AO range overflows usize".into())
-            })?;
+            let end = start
+                .checked_add(shell.ao_range[1] as usize)
+                .ok_or_else(|| {
+                    Error::InvalidInput(
+                        "prepared native-f32 H0 onsite AO range overflows usize".into(),
+                    )
+                })?;
             if start != next_ao || end <= start || end > self.nao {
-                return Err(Error::InvalidInput("prepared native-f32 H0 onsite AO coverage is inconsistent".into()));
+                return Err(Error::InvalidInput(
+                    "prepared native-f32 H0 onsite AO coverage is inconsistent".into(),
+                ));
             }
             let c = shell.coefficients;
             let level = f64::from(c[0]) + f64::from(c[1]);
@@ -118,7 +124,9 @@ impl GxtbPreparedOneElectronPlanF32 {
             next_ao = end;
         }
         if next_ao != self.nao {
-            return Err(Error::InvalidInput("prepared native-f32 H0 onsite shells do not cover the AO space".into()));
+            return Err(Error::InvalidInput(
+                "prepared native-f32 H0 onsite shells do not cover the AO space".into(),
+            ));
         }
         for (block_index, ((request, block), offsets)) in self
             .h0_pairs
@@ -453,7 +461,8 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
     }
 
     let nao = h0_basis.nao();
-    if nao == 0 || acp_basis.nao() != nao
+    if nao == 0
+        || acp_basis.nao() != nao
         || h1_reference.is_some_and(|matrix| matrix.dim() != (nao, nao))
     {
         return Err(Error::InvalidInput(format!(
@@ -513,7 +522,10 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
             let base_level = h0.selfenergy[[local_shell, type_index]];
             let cn_coefficient = h0.kcn[[local_shell, type_index]];
             let mut coefficients = [0.0_f32; 6];
-            for (index, value) in [base_level, cn_coefficient, internal_cn[atom]].into_iter().enumerate() {
+            for (index, value) in [base_level, cn_coefficient, internal_cn[atom]]
+                .into_iter()
+                .enumerate()
+            {
                 let high = value as f32;
                 coefficients[index * 2] = high;
                 coefficients[index * 2 + 1] = (value - f64::from(high)) as f32;
@@ -525,7 +537,9 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
                         Error::InvalidInput("prepared native-f32 H0 AO offset exceeds u32".into())
                     })?,
                     u32::try_from(h0_basis.nao_sh[global_shell]).map_err(|_| {
-                        Error::InvalidInput("prepared native-f32 H0 shell AO count exceeds u32".into())
+                        Error::InvalidInput(
+                            "prepared native-f32 H0 shell AO count exceeds u32".into(),
+                        )
                     })?,
                 ],
             });
@@ -588,10 +602,7 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
             hscale,
             intcut: h0_basis.intcut as f32,
         });
-        h0_pair_ao_offsets.push([
-            atom_ao_start(h0_basis, jat)?,
-            atom_ao_start(h0_basis, iat)?,
-        ]);
+        h0_pair_ao_offsets.push([atom_ao_start(h0_basis, jat)?, atom_ao_start(h0_basis, iat)?]);
     }
 
     let mut acp_atoms = Vec::with_capacity(structure.natoms);
@@ -736,7 +747,10 @@ pub(crate) fn gxtb_prepared_one_electron_f32(
     prepared: &PreparedSystem,
 ) -> Result<GxtbPreparedOneElectronOutputF32> {
     let plan = gxtb_prepared_one_electron_plan_f32(
-        structure, &prepared.state, &prepared.h0_basis, &prepared.acp_basis,
+        structure,
+        &prepared.state,
+        &prepared.h0_basis,
+        &prepared.acp_basis,
         (!prepared.one_electron.h_h1_anisotropy.is_empty())
             .then_some(&prepared.one_electron.h_h1_anisotropy),
     )?;

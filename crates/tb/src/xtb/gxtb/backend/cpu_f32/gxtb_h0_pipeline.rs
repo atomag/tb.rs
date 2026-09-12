@@ -163,7 +163,8 @@ fn build_gxtb_qvszp_h0_plan_f32(
             for (local_col, &col_shell) in col_shells.iter().enumerate() {
                 multipole_pair_count = multipole_pair_count.checked_add(1).ok_or_else(|| {
                     Error::InvalidInput(
-                        "native-f32 resident g-xTB H0 multipole-pair count overflows usize".to_string(),
+                        "native-f32 resident g-xTB H0 multipole-pair count overflows usize"
+                            .to_string(),
                     )
                 })?;
                 if collect_pair_records {

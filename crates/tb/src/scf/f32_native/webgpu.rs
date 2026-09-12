@@ -86,8 +86,12 @@ impl<'a> ResidentDispatchCursor<'a> {
 
     // Nested solver work is restored only by its parent-gated init dispatch.
     // Every terminal solver state clears it, so a stopped parent cannot revive it.
-    pub(super) fn dispatch_subproblem(&mut self, pass: &mut wgpu::ComputePass<'_>,
-        buffer: &wgpu::Buffer, offset: u64) {
+    pub(super) fn dispatch_subproblem(
+        &mut self,
+        pass: &mut wgpu::ComputePass<'_>,
+        buffer: &wgpu::Buffer,
+        offset: u64,
+    ) {
         pass.dispatch_workgroups_indirect(buffer, offset);
         if let ResidentDispatchMode::Indirect { next_offset, .. } = &mut self.mode {
             *next_offset += DISPATCH_INDIRECT_ARGUMENT_BYTES;
@@ -327,7 +331,10 @@ impl GeometryBufferPool {
         if !self.entries.contains_key(label) {
             self.entries.insert(label.to_owned(), Vec::new());
         }
-        let entries = self.entries.get_mut(label).expect("geometry label inserted above");
+        let entries = self
+            .entries
+            .get_mut(label)
+            .expect("geometry label inserted above");
         if let Some(index) = entries
             .iter()
             .position(|entry| entry.size == size && entry.usage == usage)
@@ -381,9 +388,7 @@ fn geometry_reusable_label(label: &str) -> bool {
     // Algebra graphs survive a geometry rewind. Their Jacobi metadata must
     // remain private when a canonical subproblem is constructed afterwards;
     // occurrence-indexed reuse would overwrite the retained solver's uniforms.
-    label.starts_with("resident ")
-        || label.starts_with("g-xTB ")
-        || label.starts_with("Löwdin ")
+    label.starts_with("resident ") || label.starts_with("g-xTB ") || label.starts_with("Löwdin ")
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -429,11 +434,15 @@ impl ReadbackTicket {
                 timeout: Some(Duration::from_secs(30)),
             })
             .map_err(|error| {
-                let lost = self.shared.lost_reason.lock()
+                let lost = self
+                    .shared
+                    .lost_reason
+                    .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 Error::External(format!(
                     "poll WebGPU readback {}: {error}; device loss: {}",
-                    self.label, lost.as_deref().unwrap_or("none reported")
+                    self.label,
+                    lost.as_deref().unwrap_or("none reported")
                 ))
             })?;
         let staging = self
@@ -615,7 +624,9 @@ impl WebGpuContext {
         let lost_reason = Arc::new(Mutex::new(None));
         let callback_reason = Arc::clone(&lost_reason);
         device.set_device_lost_callback(move |reason, message| {
-            *callback_reason.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            *callback_reason
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 Some(format!("{reason:?}: {message}"));
         });
         Ok(WebGpuShared {
@@ -766,8 +777,10 @@ impl WebGpuContext {
                     // first read and barrier. Implicit clearing otherwise runs even
                     // for the many workgroups whose Jacobi state is already inactive.
                     zero_initialize_workgroup_memory: cfg!(target_arch = "wasm32")
-                        || !matches!(kernel.entry_point,
-                            "block_jacobi_rotation_main" | "block_jacobi_right_main"),
+                        || !matches!(
+                            kernel.entry_point,
+                            "block_jacobi_rotation_main" | "block_jacobi_right_main"
+                        ),
                     ..Default::default()
                 },
                 cache: None,
@@ -837,7 +850,10 @@ impl WebGpuContext {
         descriptor: &wgpu::util::BufferInitDescriptor<'_>,
     ) -> wgpu::Buffer {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(label) = descriptor.label.filter(|label| geometry_reusable_label(label)) {
+        if let Some(label) = descriptor
+            .label
+            .filter(|label| geometry_reusable_label(label))
+        {
             const MAX_EXACT_SHADOW_BYTES: usize = 64 * 1024;
             let usage = descriptor.usage | wgpu::BufferUsages::COPY_DST;
             let mut pool = self
@@ -927,7 +943,9 @@ impl WebGpuContext {
         build: impl FnOnce() -> Result<Vec<T>>,
     ) -> Result<wgpu::Buffer> {
         let bytes = len.checked_mul(size_of::<T>()).ok_or_else(|| {
-            Error::InvalidInput(format!("WebGPU static storage buffer {label} size overflows usize"))
+            Error::InvalidInput(format!(
+                "WebGPU static storage buffer {label} size overflows usize"
+            ))
         })?;
         if bytes == 0 {
             return Err(Error::InvalidInput(format!(
@@ -1042,11 +1060,16 @@ impl WebGpuContext {
                 .prepared_geometry_buffers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let selected = if pool.pending { 1 - pool.active } else { pool.active };
+            let selected = if pool.pending {
+                1 - pool.active
+            } else {
+                pool.active
+            };
             let usage_bits = usage.bits();
-            let needs_rebuild = pool.entries.get(label).is_none_or(|entry| {
-                entry.size != bytes as u64 || entry.usage != usage_bits
-            });
+            let needs_rebuild = pool
+                .entries
+                .get(label)
+                .is_none_or(|entry| entry.size != bytes as u64 || entry.usage != usage_bits);
             if needs_rebuild {
                 let descriptor = wgpu::BufferDescriptor {
                     label: Some(label),
@@ -1440,7 +1463,9 @@ impl WebGpuContext {
             move |result| signal.complete(result),
         );
         self.telemetry.record_submission();
-        let submission = self.queue.submit(commands.into_iter().chain(std::iter::once(command_buffer)));
+        let submission = self
+            .queue
+            .submit(commands.into_iter().chain(std::iter::once(command_buffer)));
         self.telemetry.record_encode_time(encode_started.elapsed());
         Ok(ReadbackTicket {
             shared: Arc::clone(&self.shared),
@@ -1566,7 +1591,9 @@ impl WebGpuContext {
             // A prepared Arc address can be recycled after the old runtime is
             // dropped. Transactional geometry replacement is itself sufficient
             // evidence of invalidation, independently of pointer identity.
-            *self.gxtb_geometry_signature.lock()
+            *self
+                .gxtb_geometry_signature
+                .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             self.reset_gxtb_scf_resident();
         }
@@ -1596,8 +1623,11 @@ impl WebGpuContext {
     /// Invalidate geometry products while retaining compatible algebra work and pipelines.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn reset_gxtb_scf_resident(&self) {
-        let previous = self.gxtb_resident_scf.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let previous = self
+            .gxtb_resident_scf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         if let Some(graph) = previous {
             *self
                 .gxtb_restart_density
@@ -2356,13 +2386,13 @@ mod gxtb_multipole;
 mod gxtb_one_electron;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_pair.rs"]
 mod gxtb_pair;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../../xtb/gxtb/backend/webgpu/gxtb_periodic.rs"]
+mod gxtb_periodic;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_potential.rs"]
 mod gxtb_potential;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_prepared.rs"]
 mod gxtb_prepared;
-#[cfg(not(target_arch = "wasm32"))]
-#[path = "../../xtb/gxtb/backend/webgpu/gxtb_periodic.rs"]
-mod gxtb_periodic;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 pub(crate) use gxtb_prepared::GxtbOneElectronResident;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_qvszp.rs"]
@@ -2457,27 +2487,42 @@ mod shared_lifetime_tests {
     #[test]
     fn terminal_readback_ranges_preserve_alignment_and_order() {
         let context = WebGpuContext::request_blocking().expect("native WebGPU required");
-        let buffers = (0..MAX_READBACK_RANGES).map(|index| {
-            context.create_mutable_readback_storage(
-                "terminal range", &[index as u32, 2 * index as u32, 3 * index as u32],
-            ).unwrap()
-        }).collect::<Vec<_>>();
-        let sources = buffers.iter().map(|buffer| (buffer, 12)).collect::<Vec<_>>();
+        let buffers = (0..MAX_READBACK_RANGES)
+            .map(|index| {
+                context
+                    .create_mutable_readback_storage(
+                        "terminal range",
+                        &[index as u32, 2 * index as u32, 3 * index as u32],
+                    )
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let sources = buffers
+            .iter()
+            .map(|buffer| (buffer, 12))
+            .collect::<Vec<_>>();
         let before = context.telemetry.snapshot();
-        context.readback_many(&sources, "all terminal ranges", |slices| {
-            assert_eq!(slices.len(), MAX_READBACK_RANGES);
-            for (index, bytes) in slices.iter().enumerate() {
-                assert_eq!(pod_slice_from_bytes::<u32>(bytes, 3, "terminal range")?,
-                    &[index as u32, 2 * index as u32, 3 * index as u32]);
-            }
-            Ok(())
-        }).unwrap();
+        context
+            .readback_many(&sources, "all terminal ranges", |slices| {
+                assert_eq!(slices.len(), MAX_READBACK_RANGES);
+                for (index, bytes) in slices.iter().enumerate() {
+                    assert_eq!(
+                        pod_slice_from_bytes::<u32>(bytes, 3, "terminal range")?,
+                        &[index as u32, 2 * index as u32, 3 * index as u32]
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
         let telemetry = context.telemetry.snapshot().delta_since(before);
         assert_eq!(telemetry.readback_calls, 1);
         assert_eq!(telemetry.readback_bytes, (12 * MAX_READBACK_RANGES) as u64);
         assert_eq!(telemetry.hard_waits, 1);
         let too_many = vec![(&buffers[0], 12); MAX_READBACK_RANGES + 1];
-        assert!(matches!(context.readback_layout(&too_many, "overflow"), Err(Error::InvalidInput(_))));
+        assert!(matches!(
+            context.readback_layout(&too_many, "overflow"),
+            Err(Error::InvalidInput(_))
+        ));
     }
 
     #[test]
@@ -2746,7 +2791,9 @@ mod resident_stage_composition_tests {
         let telemetry = context.telemetry_snapshot();
         assert_eq!(telemetry.submissions, 1);
         let mut spectral_dispatches = Vec::new();
-        spectral.append_dispatches(&mut spectral_dispatches).expect("spectral dispatch schedule");
+        spectral
+            .append_dispatches(&mut spectral_dispatches)
+            .expect("spectral dispatch schedule");
         assert_eq!(telemetry.dispatches, spectral_dispatches.len() as u64 + 2);
         assert_eq!(telemetry.hard_waits, 1);
         assert_eq!(telemetry.readback_calls, 1);

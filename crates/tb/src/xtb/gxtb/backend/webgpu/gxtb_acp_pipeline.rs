@@ -216,7 +216,10 @@ impl WebGpuContext {
                 1,
                 projector.atom,
                 projector.angular,
-                to_u32(plan.aux_offsets[projector_index], "resident ACP auxiliary shell offset")?,
+                to_u32(
+                    plan.aux_offsets[projector_index],
+                    "resident ACP auxiliary shell offset",
+                )?,
             ]);
         }
         let auxiliary_shell_base = qvszp_shells.len();

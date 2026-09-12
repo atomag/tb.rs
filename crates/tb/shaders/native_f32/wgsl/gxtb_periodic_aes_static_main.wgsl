@@ -1,0 +1,209 @@
+// Canonical direct WGSL source: gxtb_periodic_aes_static_main.wgsl
+// Geometry-static periodic g-xTB AES producer. Each invocation owns one
+// target/source atom pair and reconstructs the sd/dd/sq Ewald operator directly
+// from compact Wigner-Seitz, direct-space, and reciprocal-space geometry.
+
+const PI: f32 = 3.14159265358979323846;
+const SQRT_PI: f32 = 1.7724538509055160273;
+const EPS: f32 = 1.4901161193847656e-8;
+const ERF_P: f32 = 0.3275911;
+const ERF_A1: f32 = 0.254829592;
+const ERF_A2: f32 = -0.284496736;
+const ERF_A3: f32 = 1.421413741;
+const ERF_A4: f32 = -1.453152027;
+const ERF_A5: f32 = 1.061405429;
+
+struct Params {
+    meta0: vec4<u32>, // nat, positions offset, reference offset, response offset
+    meta1: vec4<u32>, // direct offset/count, reciprocal offset/count
+    meta2: vec4<u32>, // WS offset, image-index base, reserved, reserved
+    value0: vec4<u32>, // alpha, volume, k3, k5 as f32 bits
+    value1: vec4<u32>, // k3s, k5s, weight_sd, weight_dd as f32 bits
+    value2: vec4<u32>, // weight_sq, reserved...
+};
+
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> fdata: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> idata: array<u32>;
+@group(0) @binding(3) var<storage, read_write> output: array<f32>;
+
+fn scalar_data(offset: u32, index: u32) -> f32 {
+    let packed = fdata[offset + index / 4u];
+    let lane = index & 3u;
+    if lane == 0u { return packed.x; }
+    if lane == 1u { return packed.y; }
+    if lane == 2u { return packed.z; }
+    return packed.w;
+}
+
+fn portable_erf(value: f32) -> f32 {
+    let magnitude = abs(value);
+    if magnitude == 0.0 { return 0.0; }
+    let t = 1.0 / (1.0 + ERF_P * magnitude);
+    let polynomial = t * (
+        ERF_A1 + t * (ERF_A2 + t * (ERF_A3 + t * (ERF_A4 + t * ERF_A5))));
+    let result = 1.0 - polynomial * exp(-magnitude * magnitude);
+    return select(result, -result, value < 0.0);
+}
+
+fn damping(amplitude: f32, slope: f32, distance: f32, reference: f32) -> f32 {
+    return 0.5 * amplitude * (1.0 - portable_erf(-slope * (distance - reference)));
+}
+
+fn add_kahan(sum: ptr<function, array<f32, 18>>, correction: ptr<function, array<f32, 18>>,
+    index: u32, value: f32) {
+    let adjusted = value - (*correction)[index];
+    let updated = (*sum)[index] + adjusted;
+    (*correction)[index] = (updated - (*sum)[index]) - adjusted;
+    (*sum)[index] = updated;
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn gxtb_periodic_aes_static_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let nat = params.meta0.x;
+    let pair = gid.x;
+    if pair >= nat * nat { return; }
+    let target_atom = pair / nat;
+    let source_atom = pair - target_atom * nat;
+    let geometry_pair = source_atom * nat + target_atom;
+    let range_start = idata[geometry_pair];
+    let range_end = idata[geometry_pair + 1u];
+    if range_end <= range_start { return; }
+    let image_count = range_end - range_start;
+    let wsw = 1.0 / f32(image_count);
+
+    let alpha = bitcast<f32>(params.value0.x);
+    let volume = bitcast<f32>(params.value0.y);
+    let k3 = bitcast<f32>(params.value0.z);
+    let k5 = bitcast<f32>(params.value0.w);
+    let k3s = bitcast<f32>(params.value1.x);
+    let k5s = bitcast<f32>(params.value1.y);
+    let weight_sd = bitcast<f32>(params.value1.z);
+    let weight_dd = bitcast<f32>(params.value1.w);
+    let weight_sq = bitcast<f32>(params.value2.x);
+    let target_scale = scalar_data(params.meta0.w, target_atom);
+    let source_scale = scalar_data(params.meta0.w, source_atom);
+    let reference = scalar_data(params.meta0.z, pair);
+    let position_source = fdata[params.meta0.y + source_atom].xyz;
+    let position_target = fdata[params.meta0.y + target_atom].xyz;
+    // Preserve exact central-self geometry even when floating-point image
+    // arithmetic is reassociated by the backend (tblite Ewald self exclusion).
+    let atom_displacement = select(
+        position_source - position_target,
+        vec3<f32>(0.0),
+        source_atom == target_atom,
+    );
+    let fac = 4.0 * PI / volume;
+    let alpha2 = alpha * alpha;
+
+    var sums: array<f32, 18>;
+    var corrections: array<f32, 18>;
+    for (var image_record = range_start; image_record < range_end; image_record += 1u) {
+        let image = idata[params.meta2.y + image_record];
+        let rij = atom_displacement - fdata[params.meta2.x + image].xyz;
+        var local: array<f32, 18>;
+        local[3u] = k5 * fac / 6.0;
+        local[7u] = k5 * fac / 6.0;
+        local[11u] = k5 * fac / 6.0;
+        local[12u] = -k5 * fac / 9.0;
+        local[14u] = -k5 * fac / 9.0;
+        local[17u] = -k5 * fac / 9.0;
+
+        for (var itr = 0u; itr < params.meta1.w; itr += 1u) {
+            let g = fdata[params.meta1.z + itr].xyz;
+            let g2 = dot(g, g);
+            if g2 < EPS { continue; }
+            let gv = dot(rij, g);
+            let expk = fac * exp(-0.25 * g2 / alpha2) / g2;
+            let sink = sin(gv) * expk;
+            let cosk = cos(gv) * expk;
+            local[0u] += k3 * 2.0 * g.x * sink;
+            local[1u] += k3 * 2.0 * g.y * sink;
+            local[2u] += k3 * 2.0 * g.z * sink;
+            for (var a = 0u; a < 3u; a += 1u) {
+                for (var b = 0u; b < 3u; b += 1u) {
+                    local[3u + a * 3u + b] += k5 * g[a] * g[b] * cosk;
+                }
+            }
+            local[12u] += k5 * g.x * g.x * cosk;
+            local[13u] += k5 * 2.0 * g.x * g.y * cosk;
+            local[14u] += k5 * g.y * g.y * cosk;
+            local[15u] += k5 * 2.0 * g.x * g.z * cosk;
+            local[16u] += k5 * 2.0 * g.y * g.z * cosk;
+            local[17u] += k5 * g.z * g.z * cosk;
+        }
+
+        for (var itr = 0u; itr < params.meta1.y; itr += 1u) {
+            let vec = rij + fdata[params.meta1.x + itr].xyz;
+            let r2 = dot(vec, vec);
+            if r2 < EPS * EPS { continue; }
+            let r = sqrt(r2);
+            let g1 = 1.0 / r;
+            let g3 = g1 * g1 * g1;
+            let g5 = g3 * g1 * g1;
+            let f3 = damping(k3, k3s, r, reference);
+            let f5 = damping(k5, k5s, r, reference);
+            let arg = r * alpha;
+            let expt = exp(-(arg * arg)) / SQRT_PI;
+            let erft = -portable_erf(arg) * g1;
+            let e1 = g1 * g1 * (erft + 2.0 * expt * alpha);
+            let e2 = g1 * g1 * (e1 + 4.0 * expt * alpha2 * alpha / 3.0);
+            let sd_term = f3 * g3 + k3 * e1;
+            let diag_base = f5 * g3 + k5 * e1;
+            let rank_term = f5 * g5 + k5 * e2;
+            local[0u] += vec.x * sd_term;
+            local[1u] += vec.y * sd_term;
+            local[2u] += vec.z * sd_term;
+            for (var a = 0u; a < 3u; a += 1u) {
+                for (var b = 0u; b < 3u; b += 1u) {
+                    let delta = select(0.0, 1.0, a == b);
+                    local[3u + a * 3u + b] += delta * diag_base - 3.0 * vec[a] * vec[b] * rank_term;
+                }
+            }
+            let trace = diag_base / 3.0;
+            local[12u] += vec.x * vec.x * rank_term - trace;
+            local[13u] += 2.0 * vec.x * vec.y * rank_term;
+            local[14u] += vec.y * vec.y * rank_term - trace;
+            local[15u] += 2.0 * vec.x * vec.z * rank_term;
+            local[16u] += 2.0 * vec.y * vec.z * rank_term;
+            local[17u] += vec.z * vec.z * rank_term - trace;
+        }
+
+        for (var component = 0u; component < 18u; component += 1u) {
+            var scaled = local[component] * wsw;
+            if component < 3u {
+                scaled *= target_scale;
+            } else if component < 12u {
+                scaled *= target_scale * source_scale;
+            }
+            add_kahan(&sums, &corrections, component, scaled);
+        }
+    }
+
+    if target_atom == source_atom {
+        let alpha3 = alpha * alpha * alpha;
+        let rr_dd = -2.0 * alpha3 / (3.0 * SQRT_PI);
+        let rr_sq = 4.0 * alpha3 / (9.0 * SQRT_PI);
+        let scale2 = target_scale * target_scale;
+        sums[3u] += 2.0 * k5 * rr_dd * scale2;
+        sums[7u] += 2.0 * k5 * rr_dd * scale2;
+        sums[11u] += 2.0 * k5 * rr_dd * scale2;
+        sums[12u] += k5 * rr_sq;
+        sums[14u] += k5 * rr_sq;
+        sums[17u] += k5 * rr_sq;
+    }
+    let surface = 4.0 * PI / (3.0 * volume);
+    let surface_dd = k5 * surface * target_scale * source_scale;
+    sums[3u] += surface_dd;
+    sums[7u] += surface_dd;
+    sums[11u] += surface_dd;
+
+    let base = pair * 18u;
+    for (var component = 0u; component < 18u; component += 1u) {
+        var value = sums[component] - corrections[component];
+        if component < 3u { value *= weight_sd; }
+        else if component < 12u { value *= weight_dd; }
+        else { value *= weight_sq; }
+        output[base + component] = value;
+    }
+}

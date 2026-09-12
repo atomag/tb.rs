@@ -36,6 +36,116 @@ struct ShellPeriodicGeometry {
     ws: WignerSeitzCell,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct PeriodicShellCoulombGeometryF32 {
+    pub alpha: f32,
+    pub volume: f32,
+    pub positions: Vec<[f32; 4]>,
+    pub direct_translations: Vec<[f32; 4]>,
+    pub reciprocal_translations: Vec<[f32; 4]>,
+    pub ws_translations: Vec<[f32; 4]>,
+    pub pair_offsets: Vec<u32>,
+    pub image_indices: Vec<u32>,
+}
+
+pub(crate) fn periodic_shell_coulomb_geometry_f32(
+    structure: &Structure,
+) -> crate::error::Result<PeriodicShellCoulombGeometryF32> {
+    let geometry = build_shell_periodic_geometry(structure)?.ok_or_else(|| {
+        Error::InvalidInput("resident periodic shell Coulomb geometry requires PBC".into())
+    })?;
+    let nat = structure.natoms;
+    let lattice = structure
+        .lattice
+        .as_ref()
+        .ok_or_else(|| Error::InvalidInput("periodic shell Coulomb requires a lattice".into()))?
+        .vectors;
+    let volume = lattice.determinant().abs();
+    let alpha = geometry.alpha as f32;
+    let volume_f32 = volume as f32;
+    if nat == 0
+        || !alpha.is_finite()
+        || alpha <= 0.0
+        || !volume_f32.is_finite()
+        || volume_f32 <= 0.0
+    {
+        return Err(Error::InvalidInput(
+            "resident periodic shell Coulomb geometry has invalid Ewald parameters".into(),
+        ));
+    }
+    let pack_columns = |matrix: &Array2<f64>, label: &str| -> crate::error::Result<Vec<[f32; 4]>> {
+        if matrix.nrows() != 3 {
+            return Err(Error::InvalidInput(format!(
+                "resident periodic shell Coulomb {label} needs three Cartesian rows"
+            )));
+        }
+        matrix
+            .columns()
+            .into_iter()
+            .map(|column| {
+                let value = [column[0] as f32, column[1] as f32, column[2] as f32, 0.0];
+                if value[..3].iter().all(|component| component.is_finite()) {
+                    Ok(value)
+                } else {
+                    Err(Error::InvalidInput(format!(
+                        "resident periodic shell Coulomb {label} exceeds finite f32 range"
+                    )))
+                }
+            })
+            .collect()
+    };
+    let positions = structure
+        .positions
+        .iter()
+        .map(|position| {
+            let value = [position.x as f32, position.y as f32, position.z as f32, 0.0];
+            if value[..3].iter().all(|component| component.is_finite()) {
+                Ok(value)
+            } else {
+                Err(Error::InvalidInput(
+                    "resident periodic shell Coulomb position exceeds finite f32 range".into(),
+                ))
+            }
+        })
+        .collect::<crate::error::Result<Vec<_>>>()?;
+    let direct_translations = pack_columns(&geometry.dtrans, "direct translation")?;
+    let reciprocal_translations = pack_columns(&geometry.rtrans, "reciprocal translation")?;
+    let ws_translations = pack_columns(&geometry.ws.trans, "Wigner-Seitz translation")?;
+    let pair_count = nat.checked_mul(nat).ok_or_else(|| {
+        Error::InvalidInput("periodic shell Coulomb pair extent overflows usize".into())
+    })?;
+    let mut pair_offsets = Vec::with_capacity(pair_count + 1);
+    let mut image_indices = Vec::new();
+    pair_offsets.push(0);
+    for source in 0..nat {
+        for target in 0..nat {
+            let nimg = geometry.ws.nimg[[source, target]];
+            for image in 0..nimg {
+                image_indices.push(
+                    u32::try_from(geometry.ws.tridx[[image, source, target]]).map_err(|_| {
+                        Error::InvalidInput(
+                            "periodic shell Coulomb translation index exceeds u32".into(),
+                        )
+                    })?,
+                );
+            }
+            pair_offsets.push(u32::try_from(image_indices.len()).map_err(|_| {
+                Error::InvalidInput("periodic shell Coulomb image list exceeds u32".into())
+            })?);
+        }
+    }
+    Ok(PeriodicShellCoulombGeometryF32 {
+        alpha,
+        volume: volume_f32,
+        positions,
+        direct_translations,
+        reciprocal_translations,
+        ws_translations,
+        pair_offsets,
+        image_indices,
+    })
+}
+
 impl ShellCoulombCache {
     pub fn new(
         model: &EffectiveCoulomb,

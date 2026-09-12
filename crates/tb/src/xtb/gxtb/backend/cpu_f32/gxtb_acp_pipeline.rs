@@ -178,7 +178,9 @@ pub(crate) fn gxtb_acp_from_qvszp_f32(
         .len()
         .checked_mul(qvszp_shells.len())
         .ok_or_else(|| {
-            Error::InvalidInput("native-f32 resident ACP shell-pair extent overflows usize".to_string())
+            Error::InvalidInput(
+                "native-f32 resident ACP shell-pair extent overflows usize".to_string(),
+            )
         })?;
     let mut overlap_pairs = Vec::with_capacity(pair_count);
     let auxiliary_shell_base = qvszp_shells.len();

@@ -256,13 +256,17 @@ impl PreparedSinglepointScfState {
         })?;
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
         if !policy.uses_resident_scf()
-            && runtime.pre_scf_components.as_deref().is_some_and(|components| {
-                components.device_one_electron.is_some()
-                    && components.one_electron.hamiltonian.is_empty()
-            })
+            && runtime
+                .pre_scf_components
+                .as_deref()
+                .is_some_and(|components| {
+                    components.device_one_electron.is_some()
+                        && components.one_electron.hamiltonian.is_empty()
+                })
         {
             return Err(Error::InvalidInput(
-                "device-only g-xTB geometry requires resident SCF or explicit host materialization".into(),
+                "device-only g-xTB geometry requires resident SCF or explicit host materialization"
+                    .into(),
             ));
         }
         runtime.webgpu_policy = policy;
@@ -472,7 +476,23 @@ impl PreparedSinglepointScfState {
                                 .to_string(),
                         )
                     })?;
+                    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+                    let defer_second_order_cache = structure.periodic == PeriodicBoundary::Bulk
+                        && pre_scf_components.as_ref().is_some_and(|components| {
+                            components.device_one_electron.is_some()
+                                && components.one_electron.hamiltonian.is_empty()
+                        });
+                    #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
+                    let defer_second_order_cache = false;
                     let shell_tb_runtime = match pre_scf_components.as_ref() {
+                        Some(components) if defer_second_order_cache => {
+                            Expansion::from_gxtb_tables_with_translations_deferred_periodic_static(
+                                structure,
+                                basis,
+                                cn,
+                                components.state.translations(),
+                            )?
+                        }
                         Some(components) => Expansion::from_gxtb_tables_with_translations(
                             structure,
                             basis,
@@ -545,10 +565,13 @@ impl PreparedSinglepointScfState {
             }
 
             #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-            if self.gxtb_runtime()
+            if self
+                .gxtb_runtime()
                 .and_then(|runtime| runtime.pre_scf_components.as_deref())
-                .is_some_and(|components| components.device_one_electron.is_some()
-                    && components.one_electron.hamiltonian.is_empty())
+                .is_some_and(|components| {
+                    components.device_one_electron.is_some()
+                        && components.one_electron.hamiltonian.is_empty()
+                })
             {
                 self.geometry = None;
                 return Ok(());

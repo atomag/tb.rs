@@ -524,10 +524,17 @@ impl WebGpuContext {
             nao: n,
             hamiltonian: self.create_storage("g-xTB resident SCF Fock H0", h0)?,
             overlap: self.create_storage("g-xTB resident SCF overlap", overlap)?,
-            integrals: self.create_storage("g-xTB resident SCF Fock integrals", &packed_integrals)?,
+            integrals: self
+                .create_storage("g-xTB resident SCF Fock integrals", &packed_integrals)?,
         };
         self.prepare_gxtb_scf_fock_from_buffers_f32(
-            one_electron, ao_to_atom, ao_to_shell, signature, nspin, shell_count, atom_count,
+            one_electron,
+            ao_to_atom,
+            ao_to_shell,
+            signature,
+            nspin,
+            shell_count,
+            atom_count,
         )
     }
 
@@ -544,22 +551,36 @@ impl WebGpuContext {
         atom_count: usize,
     ) -> Result<()> {
         let super::gxtb_prepared::GxtbOneElectronResident {
-            nao: n, hamiltonian: h0_buffer, overlap: overlap_buffer, integrals: integral_buffer,
+            nao: n,
+            hamiltonian: h0_buffer,
+            overlap: overlap_buffer,
+            integrals: integral_buffer,
         } = one_electron;
-        let square = n.checked_mul(n).ok_or_else(|| {
-            Error::InvalidInput("resident SCF buffer extent overflows".into())
-        })?;
-        if n == 0 || !(1..=2).contains(&nspin) || shell_count == 0 || atom_count == 0
+        let square = n
+            .checked_mul(n)
+            .ok_or_else(|| Error::InvalidInput("resident SCF buffer extent overflows".into()))?;
+        if n == 0
+            || !(1..=2).contains(&nspin)
+            || shell_count == 0
+            || atom_count == 0
             || h0_buffer.size() != (square * size_of::<f32>()) as u64
             || overlap_buffer.size() != (square * size_of::<f32>()) as u64
             || integral_buffer.size() != (square * size_of::<DirectedIntegralGpu>()) as u64
-            || ao_to_atom.len() != n || ao_to_shell.len() != n
+            || ao_to_atom.len() != n
+            || ao_to_shell.len() != n
             || ao_to_atom.iter().any(|&atom| atom as usize >= atom_count)
-            || ao_to_shell.iter().any(|&shell| shell as usize >= shell_count)
+            || ao_to_shell
+                .iter()
+                .any(|&shell| shell as usize >= shell_count)
         {
-            return Err(Error::InvalidInput("resident SCF device buffers have inconsistent extents".into()));
+            return Err(Error::InvalidInput(
+                "resident SCF device buffers have inconsistent extents".into(),
+            ));
         }
-        *self.gxtb_resident_scf.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .gxtb_resident_scf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.clear_gxtb_resident_density_fock();
         self.clear_gxtb_fused_potential_fock_resident();
         let owners = ao_to_atom

@@ -360,9 +360,14 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
     let kernels = wgsl_kernels().collect::<Vec<_>>();
     let mut identities = BTreeSet::new();
     let mut parsed_sources = BTreeSet::new();
-    assert_eq!(kernels.len(), 134);
-    assert_eq!(kernels.iter().filter(|kernel|
-        kernel.entry_point == "gxtb_scf_periodic_atom_potential_main").count(), 1);
+    assert_eq!(kernels.len(), 141);
+    assert_eq!(
+        kernels
+            .iter()
+            .filter(|kernel| kernel.entry_point == "gxtb_scf_periodic_atom_potential_main")
+            .count(),
+        1
+    );
     for kernel in &kernels {
         assert!(
             identities.insert((kernel.source_name, kernel.entry_point)),
@@ -438,7 +443,7 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
             }
         }
     }
-    assert_eq!(parsed_sources.len(), 120);
+    assert_eq!(parsed_sources.len(), 124);
 }
 
 #[test]
@@ -1046,9 +1051,9 @@ fn webgpu_pipelines_and_reference_kernels_match_cpu_f32() {
             + mulliken_quadrupole[mulliken_square + index]
             + mulliken_quadrupole[2 * mulliken_square + index];
         for (component, raw) in [0, 3, 4, 1, 5, 2].into_iter().enumerate() {
-            resident_quadrupole[component * mulliken_square + index] =
-                1.5 * mulliken_quadrupole[raw * mulliken_square + index]
-                    - if raw < 3 { 0.5 * trace } else { 0.0 };
+            resident_quadrupole[component * mulliken_square + index] = 1.5
+                * mulliken_quadrupole[raw * mulliken_square + index]
+                - if raw < 3 { 0.5 * trace } else { 0.0 };
         }
     }
     let fortran_to_cartesian = [0, 3, 1, 4, 5, 2];
@@ -2145,8 +2150,10 @@ fn webgpu_resident_kfock_coefficients_match_released_charge_scaling() {
     let pair_prefactor = [0.4_f32, 0.0, 0.0, -0.2];
     let ao_shell = [0_u32, 1_u32, 1_u32, 1_u32];
     let ao_coefficients = [
-        [0.5_f32, 0.0], [-0.25, 1.0 / 6.0],
-        [-0.25, 1.0 / 6.0], [-0.25, 1.0 / 6.0],
+        [0.5_f32, 0.0],
+        [-0.25, 1.0 / 6.0],
+        [-0.25, 1.0 / 6.0],
+        [-0.25, 1.0 / 6.0],
     ];
     let n = ao_shell.len();
     context.reset_telemetry();
@@ -2307,8 +2314,9 @@ fn webgpu_resident_full_fock_diis_tracks_f64_on_correlated_history() {
                     };
                     let mut value = base;
                     for mode in 0..9usize {
-                        let pattern = (((row + 1) * (mode + 3) + (col + 2) * (mode * 5 + 1))
-                            % 23) as f64 - 11.0;
+                        let pattern = (((row + 1) * (mode + 3) + (col + 2) * (mode * 5 + 1)) % 23)
+                            as f64
+                            - 11.0;
                         let decay = 0.79 - 0.031 * mode as f64;
                         let amplitude = 0.018 / (mode + 1) as f64;
                         value += amplitude * decay.powi(cycle as i32) * pattern;
@@ -2322,7 +2330,8 @@ fn webgpu_resident_full_fock_diis_tracks_f64_on_correlated_history() {
         }
 
         let references = raw_focks.iter().map(Vec::as_slice).collect::<Vec<_>>();
-        let gpu = context.resident_fock_diis_sequence_f32(&references)
+        let gpu = context
+            .resident_fock_diis_sequence_f32(&references)
             .expect("resident correlated-DIIS sequence");
         assert_eq!(gpu.len(), raw_focks.len());
         let mut cpu = FockDiisMixer::from_policy(n, 1, &GxtbScfPolicy::recovered_default());
@@ -2330,21 +2339,29 @@ fn webgpu_resident_full_fock_diis_tracks_f64_on_correlated_history() {
         let mut mixed_error_max = 0.0_f64;
         for (cycle, (raw, actual)) in raw_focks.iter().zip(&gpu).enumerate() {
             let mut fock = ndarray::Array2::from_shape_vec(
-                (n, n), raw.iter().copied().map(f64::from).collect(),
-            ).expect("correlated DIIS matrix");
+                (n, n),
+                raw.iter().copied().map(f64::from).collect(),
+            )
+            .expect("correlated DIIS matrix");
             cpu.extrapolate_for_cycle(cycle, std::slice::from_mut(&mut fock), None)
                 .expect("f64 correlated-DIIS step");
             assert_eq!(actual.mixed_fock.len(), fock.len());
             assert!(actual.mixed_fock.iter().all(|value| value.is_finite()));
-            let mixed_error = fock.iter().zip(&actual.mixed_fock)
+            let mixed_error = fock
+                .iter()
+                .zip(&actual.mixed_fock)
                 .map(|(&expected, &value)| (expected - f64::from(value)).abs())
                 .fold(0.0_f64, f64::max);
             if let Some(expected) = cpu.last_coefficients() {
                 assert_eq!(expected.len(), actual.history_len);
                 assert!(actual.coefficients.len() >= expected.len());
-                assert!(actual.coefficients[expected.len()..].iter().all(|&value| value == 0.0));
+                assert!(actual.coefficients[expected.len()..]
+                    .iter()
+                    .all(|&value| value == 0.0));
                 assert!(actual.coefficients.iter().all(|value| value.is_finite()));
-                let coefficient_error = expected.iter().zip(&actual.coefficients)
+                let coefficient_error = expected
+                    .iter()
+                    .zip(&actual.coefficients)
                     .map(|(&reference, &value)| (reference - f64::from(value)).abs())
                     .fold(0.0_f64, f64::max);
                 eprintln!("CORRELATED_DIIS n={n} cycle={} coefficient_error={coefficient_error:e} mixed_error={mixed_error:e}", cycle + 1);
@@ -2352,8 +2369,14 @@ fn webgpu_resident_full_fock_diis_tracks_f64_on_correlated_history() {
             }
             mixed_error_max = mixed_error_max.max(mixed_error);
         }
-        assert!(coefficient_error_max <= 2.0e-5, "n={n} coefficient error {coefficient_error_max:e}");
-        assert!(mixed_error_max <= 1.0e-6, "n={n} mixed-Fock error {mixed_error_max:e}");
+        assert!(
+            coefficient_error_max <= 2.0e-5,
+            "n={n} coefficient error {coefficient_error_max:e}"
+        );
+        assert!(
+            mixed_error_max <= 1.0e-6,
+            "n={n} mixed-Fock error {mixed_error_max:e}"
+        );
     }
 }
 
@@ -2364,12 +2387,35 @@ fn webgpu_resident_spectral_step_refreshes_changed_metric() {
     let fock = [-1.0_f32, 0.0, 0.0, 0.5];
     for scale in [1.0_f32, 0.5, 1.0] {
         let orthogonalizer = [scale, 0.0, 0.0, 1.0];
-        let actual = context.generalized_scf_spectral_step_resident_f32(
-            &[&fock], &orthogonalizer, [1.0; 2], 1, 2, 2, 1.0e-6,
-        ).unwrap();
-        assert_close("changed metric eigenvalue", actual.eigenvalues[0][0], -scale * scale, 1.0e-6);
-        assert_close("changed metric density", actual.densities[0][0], 2.0 * scale * scale, 1.0e-6);
-        assert_close("changed metric virtual eigenvalue", actual.eigenvalues[0][1], 0.5, 1.0e-6);
+        let actual = context
+            .generalized_scf_spectral_step_resident_f32(
+                &[&fock],
+                &orthogonalizer,
+                [1.0; 2],
+                1,
+                2,
+                2,
+                1.0e-6,
+            )
+            .unwrap();
+        assert_close(
+            "changed metric eigenvalue",
+            actual.eigenvalues[0][0],
+            -scale * scale,
+            1.0e-6,
+        );
+        assert_close(
+            "changed metric density",
+            actual.densities[0][0],
+            2.0 * scale * scale,
+            1.0e-6,
+        );
+        assert_close(
+            "changed metric virtual eigenvalue",
+            actual.eigenvalues[0][1],
+            0.5,
+            1.0e-6,
+        );
     }
 }
 
@@ -2478,7 +2524,10 @@ fn webgpu_resident_spectral_step_matches_one_shot_and_reuses_buffers() {
     assert_eq!(telemetry.staging_reuses, 1);
     // Both host inputs are refreshed; the production device-owned graph avoids this API boundary.
     assert_eq!(telemetry.upload_calls, 2);
-    assert_eq!(telemetry.upload_bytes, (2 * n * n * size_of::<f32>()) as u64);
+    assert_eq!(
+        telemetry.upload_bytes,
+        (2 * n * n * size_of::<f32>()) as u64
+    );
 }
 
 #[test]

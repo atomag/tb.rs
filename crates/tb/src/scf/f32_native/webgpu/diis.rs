@@ -124,14 +124,16 @@ impl ResidentFockDiisGraph {
         )?;
         // History length starts at zero, so this storage need not be initialized.
         let error_history = context.create_output::<f32>(
-            "resident full-Fock DIIS error history", error_history_extent,
+            "resident full-Fock DIIS error history",
+            error_history_extent,
         )?;
         let coefficients = context.create_mutable_readback_storage(
             "resident full-Fock DIIS coefficients",
             &vec![0.0_f32; max_vectors],
         )?;
         let gram_history = context.create_output::<[f32; 2]>(
-            "resident full-Fock DIIS Gram history", max_vectors * max_vectors,
+            "resident full-Fock DIIS Gram history",
+            max_vectors * max_vectors,
         )?;
         let pipeline = context.pipeline(find_kernel("resident_fock_diis_main")?);
         let layout = pipeline.get_bind_group_layout(0);
@@ -206,7 +208,11 @@ impl ResidentFockDiisGraph {
     }
 
     pub(super) fn clear_history(&self, context: &WebGpuContext) {
-        context.write_buffer(&self.state, 0, bytemuck::bytes_of(&ResidentFockDiisStateGpu::zeroed()));
+        context.write_buffer(
+            &self.state,
+            0,
+            bytemuck::bytes_of(&ResidentFockDiisStateGpu::zeroed()),
+        );
     }
 
     pub(super) fn current_fock(&self) -> &wgpu::Buffer {
@@ -274,7 +280,6 @@ impl ResidentFockDiisGraph {
 }
 
 impl WebGpuContext {
-
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn resident_fock_diis_sequence_f32(
         &self,
@@ -349,5 +354,4 @@ impl WebGpuContext {
         }
         Ok(output)
     }
-
 }

@@ -548,3 +548,38 @@ retain provenance to the pre-cleanup `overhead-final` binary. The final clean-fr
 matrix supplies the post-cleanup binary/fixture/energy/performance provenance. Cleanup
 did not alter numerical formulas, convergence thresholds, Jacobi budgets, or the
 resident policy prohibiting silent CPU fallback.
+
+## 2026-09-12: periodic prepared-owner and static-consumer repair
+
+`benchmarks/periodic-owner-fix-20260912/README.md` records four reproduced defects
+and their red/green regressions: non-idempotent canonical-coordinate comparison,
+missing periodic TB planes in the fused consumer owner, a singular AES self term,
+and stale offdiagonal H0 values after geometry-pool reuse. Prepared graph reuse is
+now exact, fused consumers share the GPU-packed static owner, same-atom AES uses
+exact zero displacement, and recycled H0 is cleared on device before accumulation.
+All solver and physical thresholds remain unchanged.
+
+The three explicit release acceptance tests pass, including 1088-AO repeated
+geometry updates and independent canonical checks. Maintained regression passes
+175 serialized plus 1118 complementary CPU tests, with seven existing opt-in tests
+ignored: serial 51.490 s, slowest 7.038 s, CPU 6.819 s. Five doctests and fifteen
+public geometry/state ownership tests pass. The W-only timing fixture now omits
+an unused density-only response calculation; its numerical assertions and the
+complete density-only case remain intact. Production binaries before/after this
+test-only cleanup are byte-identical.
+
+Eight frozen release-LTO reversed CPU/GPU benchmark points pass. Geometry-update
+CPU/GPU medians are 2248.792/579.473 ms at 612 AO and 6875.904/1870.900 ms at
+1088 AO (3.881x/3.675x). Maximum energy difference is 1.968e-5 Eh; independent
+geometry-terminal raw Fock residuals are 3.085e-6 and 2.932e-6. Runtime-fresh GPU
+medians are 301.483/1115.743 ms; the 1088-AO trajectory uses nine GPU cycles,
+compared with seven in the historical release6 baseline. No steady-SCF improvement
+is claimed from that historical comparison.
+
+No repeated CPU one-electron dense rebuild appears in the measured resident logs.
+Same-geometry warm runs allocate no buffers, pipelines, or devices. Compact-only
+whole-update traffic remains open: the second and third 1088-AO updates still
+record about 60.7 MB of host API initialization/upload payload, without per-buffer
+attribution in this repair. Full raw timings, RSS, bytes, build/source/binary hashes,
+and failed intermediate evidence are retained alongside the report. No commit
+was made for this repair.

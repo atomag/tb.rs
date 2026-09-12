@@ -15,13 +15,13 @@
   exact action with connector `list_resources`, then invoke the loaded tool; do not rebind
   an already-active session. Use explicit read/observe views. No SSH or shell.
 - `mcpx_received=true` proves MCPX delivery. Client/schema errors without it are fixed
-  against the current schema. UI/context compaction such as `Skipped N messages` is not
-  an MCP failure. Missing receipts leave delivery unconfirmed; an explicit platform
-  rejection establishes interception. Recover existing task/result/file evidence before
+  against the current schema. A host/client `Skipped N messages` with no `mcpx_received`
+  or MCPX request/task receipt is an OpenAI-side pre-MCPX delivery/context-compaction
+  failure. Recover existing task/result/file evidence before
   repeating effects. Record exact errors; consult official MCP docs; preserve approvals.
 - Keep calls granular: one coherent edit, test, build or benchmark case. Follow returned
-  cursors/offsets for truncated results; do not rerun effects to recover output. After two
-  no-progress attempts, change recovery method. Keep Activity concise (<512 bytes/field).
+  cursors/offsets for truncated results; do not rerun effects to recover output. After the
+  first failed retrieval, immediately change recovery method. Keep Activity concise (<512 bytes/field).
   Use one request ID per result read; serialize shared-target builds/device benchmarks.
 - Edit against a fresh SHA with unique matches/ranges. On `STALE_REVISION` or
   `MATCH_NOT_FOUND`, reread and regenerate with a new idempotency key. Compile/test after

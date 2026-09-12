@@ -172,19 +172,10 @@ fn one_dim_moments(
     return moments;
 }
 
-@compute @workgroup_size(64, 1, 1)
-fn gxtb_overlap_dipole_dense_shell_pair_main(
-    @builtin(workgroup_id) workgroup_id: vec3<u32>,
-    @builtin(local_invocation_index) local_index: u32,
+fn evaluate_shell_image(
+    row_shell: vec4<u32>, col_shell: vec4<u32>,
+    displacement: vec3<f32>, local_index: u32,
 ) {
-    let pair_index = workgroup_id.x + workgroup_id.y * 65535u;
-    if pair_index >= params.pair_count {
-        return;
-    }
-    let row_index = pair_index / params.shell_count;
-    let col_index = pair_index % params.shell_count;
-    let row_shell = shells[row_index].offset_count_angular_reserved;
-    let col_shell = shells[col_index].offset_count_angular_reserved;
     let cart_rows = cartesian_count(row_shell.z);
     let cart_cols = cartesian_count(col_shell.z);
     let cart_count = cart_rows * cart_cols;
@@ -204,7 +195,6 @@ fn gxtb_overlap_dipole_dense_shell_pair_main(
         let cart_col = element - cart_row * cart_cols;
         let lj = cartesian_exponents(row_shell.z, cart_row);
         let li = cartesian_exponents(col_shell.z, cart_col);
-        let displacement = positions[col_shell.w].xyz - positions[row_shell.w].xyz;
         let r2 = dot(displacement, displacement);
         var sum = vec4<f32>(0.0);
         var q0 = vec4<f32>(0.0);
@@ -256,13 +246,14 @@ fn gxtb_overlap_dipole_dense_shell_pair_main(
     }
     workgroupBarrier();
 
-    let rows = spherical_count(row_shell.z);
+}
+
+fn spherical_image(row_shell: vec4<u32>, col_shell: vec4<u32>, element: u32) -> AoIntegral {
+    let cart_rows = cartesian_count(row_shell.z);
+    let cart_cols = cartesian_count(col_shell.z);
     let cols = spherical_count(col_shell.z);
-    let output_count = rows * cols;
-    element = local_index;
-    while element < output_count {
-        let row = element / cols;
-        let col = element - row * cols;
+    let row = element / cols;
+    let col = element - row * cols;
         var sum = vec4<f32>(0.0);
         var q0 = vec4<f32>(0.0);
         var q1 = vec2<f32>(0.0);
@@ -283,18 +274,274 @@ fn gxtb_overlap_dipole_dense_shell_pair_main(
             }
             cart_row += 1u;
         }
-        let target_row = ao_starts[row_index] + row;
-        let target_col = ao_starts[col_index] + col;
-        if target_row < params.nao && target_col < params.nao {
-            let target_index = target_row * params.nao + target_col;
-            dense_overlap[target_index] = sum.x;
-            // Match integral::multipole::apply_traceless_cartesian_projection.
-            let half_trace = 0.5 * (q0.x + q0.w + q1.y);
-            dense_integrals[target_index].overlap_and_pad = vec4<f32>(sum.x, 0.0, 0.0, 0.0);
-            dense_integrals[target_index].dipole = vec4<f32>(sum.yzw, 0.0);
-            dense_integrals[target_index].quadrupole0 = 1.5 * q0 - vec4<f32>(half_trace, 0.0, 0.0, half_trace);
-            dense_integrals[target_index].quadrupole1 = vec4<f32>(1.5 * q1 - vec2<f32>(0.0, half_trace), 0.0, 0.0);
+    // ref/tblite integral/multipole.f90: traceless projection per image.
+    let half_trace = 0.5 * (q0.x + q0.w + q1.y);
+    return AoIntegral(vec4<f32>(sum.x, 0.0, 0.0, 0.0), vec4<f32>(sum.yzw, 0.0),
+        1.5 * q0 - vec4<f32>(half_trace, 0.0, 0.0, half_trace),
+        vec4<f32>(1.5 * q1 - vec2<f32>(0.0, half_trace), 0.0, 0.0));
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn gxtb_overlap_dipole_dense_shell_pair_main(
+    @builtin(workgroup_id) workgroup_id: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    let pair_index = workgroup_id.x + workgroup_id.y * 65535u;
+    if pair_index >= params.pair_count { return; }
+    let row_index = pair_index / params.shell_count;
+    let col_index = pair_index % params.shell_count;
+    let row_shell = shells[row_index].offset_count_angular_reserved;
+    let col_shell = shells[col_index].offset_count_angular_reserved;
+    evaluate_shell_image(row_shell, col_shell, positions[col_shell.w].xyz - positions[row_shell.w].xyz, lane);
+    let cols = spherical_count(col_shell.z);
+    if lane < spherical_count(row_shell.z) * cols {
+        let row = ao_starts[row_index] + lane / cols;
+        let col = ao_starts[col_index] + lane % cols;
+        if row < params.nao && col < params.nao {
+            let value = spherical_image(row_shell, col_shell, lane);
+            dense_overlap[row * params.nao + col] = value.overlap_and_pad.x;
+            dense_integrals[row * params.nao + col] = value;
         }
-        element += 64u;
+    }
+}
+
+// Header, atom fields, twofold positions and unique lattice translations.
+// Range headers index packed u32 image IDs; repeated displacements stay on GPU.
+@group(0) @binding(6) var<storage, read> periodic_data: array<vec4<f32>>;
+@group(0) @binding(8) var<storage, read> periodic_ranges: array<u32>;
+@group(0) @binding(9) var<storage, read_write> dense_h1: array<f32>;
+@group(0) @binding(10) var<storage, read> dense_eht: array<f32>;
+
+@compute @workgroup_size(64,1,1)
+fn gxtb_periodic_h0_h1_sum_main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x < params.nao * params.nao { dense_h1[id.x] += dense_eht[id.x]; }
+}
+
+fn periodic_round(v: vec3<f32>) -> vec3<f32> {
+    return bitcast<vec3<f32>>(bitcast<vec3<u32>>(v) ^ vec3<u32>(bitcast<u32>(periodic_data[0].z)));
+}
+fn periodic_difference(a: vec3<f32>, b: vec3<f32>) -> array<vec3<f32>,2> {
+    let high = periodic_round(a-b);
+    let back = periodic_round(a-high);
+    let low = periodic_round(periodic_round(a-periodic_round(high+back)) + periodic_round(back-b));
+    return array<vec3<f32>,2>(high,low);
+}
+fn periodic_displacement(row_atom: u32, col_atom: u32, image: u32) -> array<vec3<f32>,2> {
+    let nat = u32(periodic_data[0].x);
+    let row = 1u + nat + 2u * row_atom;
+    let col = 1u + nat + 2u * col_atom;
+    let translation = 1u + 3u * nat + 2u * image;
+    let delta = periodic_difference(periodic_data[col].xyz,periodic_data[row].xyz);
+    let shifted = periodic_difference(delta[0],periodic_data[translation].xyz);
+    let low = delta[1] + shifted[1] + periodic_data[col+1u].xyz
+        - periodic_data[row+1u].xyz - periodic_data[translation+1u].xyz;
+    return array<vec3<f32>,2>(shifted[0],low);
+}
+
+// Twofold arithmetic is restricted to the metric-producing overlap. The same
+// Gaussian product, screening and spherical transform are evaluated with retained
+// low parts; no fitted correction or modified physical tolerance is involved.
+fn pround(x: f32) -> f32 {
+    return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(periodic_data[0].z));
+}
+fn psum(a: f32, b: f32) -> vec2<f32> {
+    let high = pround(a+b);
+    let back = pround(high-a);
+    return vec2<f32>(high,pround(pround(a-pround(high-back))+pround(b-back)));
+}
+fn padd(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+    let s = psum(a.x,b.x);
+    return psum(s.x,pround(pround(s.y+a.y)+b.y));
+}
+fn pmul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+    let high = pround(a.x*b.x);
+    let low = pround(pround(fma(a.x,b.x,-high)+a.x*b.y)+a.y*b.x);
+    return psum(high,low);
+}
+fn pinv(a: vec2<f32>) -> vec2<f32> {
+    let high = pround(1.0/a.x);
+    let error = padd(vec2<f32>(1.0,0.0),-pmul(a,vec2<f32>(high,0.0)));
+    return psum(high,pround((error.x+error.y)*high));
+}
+fn psqrt(a: vec2<f32>) -> vec2<f32> {
+    let high = pround(sqrt(a.x));
+    return psum(high,pround((fma(-high,high,a.x)+a.y)/(2.0*high)));
+}
+const P_INV_FACTORIAL: array<vec2<f32>,11> = array<vec2<f32>,11>(
+    vec2<f32>(1.0,0.0),vec2<f32>(1.0,0.0),vec2<f32>(0.5,0.0),
+    vec2<f32>(0.1666666716337204,-4.967053879312289e-9),
+    vec2<f32>(0.0416666679084301,-1.2417634698280722e-9),
+    vec2<f32>(0.008333333767950535,-4.34617203337595e-10),
+    vec2<f32>(0.0013888889225199819,-3.3631094437103215e-11),
+    vec2<f32>(0.00019841270113829523,-2.725596874933456e-12),
+    vec2<f32>(2.4801587642286904e-5,-3.40699609366682e-13),
+    vec2<f32>(2.7557318844628753e-6,3.793571224297229e-14),
+    vec2<f32>(2.755731998149713e-7,-7.575112209051195e-15));
+fn pexp_negative(a: vec2<f32>) -> vec2<f32> {
+    let k = i32(round(-a.x*1.4426950408889634));
+    if k < -126 { return vec2<f32>(0.0); }
+    let r = padd(-a,-pmul(vec2<f32>(f32(k),0.0),
+        vec2<f32>(0.6931471824645996,-1.9046542121259336e-9)));
+    var value = P_INV_FACTORIAL[10];
+    for (var j = 9i; j >= 0i; j -= 1i) { value = padd(pmul(value,r),P_INV_FACTORIAL[u32(j)]); }
+    let scale = bitcast<f32>(u32(k+127i)<<23u);
+    return pmul(value,vec2<f32>(scale,0.0));
+}
+fn ppow(a: vec2<f32>, n: u32) -> vec2<f32> {
+    var value = vec2<f32>(1.0,0.0);
+    for (var k = 0u; k < n; k += 1u) { value = pmul(value,a); }
+    return value;
+}
+fn poverlap_1d(li: u32, lj: u32, rpi: vec2<f32>, rpj: vec2<f32>, inv: vec2<f32>) -> vec2<f32> {
+    var value = vec2<f32>(0.0);
+    for (var i = 0u; i <= li; i += 1u) {
+        for (var j = 0u; j <= lj; j += 1u) {
+            let degree = i+j;
+            if (degree & 1u) != 0u { continue; }
+            var moment = vec2<f32>(1.0,0.0);
+            for (var m = 1u; m < degree; m += 2u) {
+                moment = pmul(moment,pmul(inv,vec2<f32>(0.5*f32(m),0.0)));
+            }
+            let coefficient = pmul(ppow(rpi,li-i),ppow(rpj,lj-j));
+            value = padd(value,pmul(pmul(coefficient,moment),vec2<f32>(binomial(li,i)*binomial(lj,j),0.0)));
+        }
+    }
+    return value;
+}
+var<workgroup> precise_overlap: array<vec2<f32>,100>;
+fn evaluate_precise_overlap(row_shell: vec4<u32>, col_shell: vec4<u32>,
+    dr: array<vec3<f32>,2>, lane: u32) {
+    let cart_rows = cartesian_count(row_shell.z);
+    let cart_cols = cartesian_count(col_shell.z);
+    let dx = psum(dr[0].x,dr[1].x);
+    let dy = psum(dr[0].y,dr[1].y);
+    let dz = psum(dr[0].z,dr[1].z);
+    let r2 = padd(padd(pmul(dx,dx),pmul(dy,dy)),pmul(dz,dz));
+    for (var element = lane; element < cart_rows*cart_cols; element += 64u) {
+        let lj = cartesian_exponents(row_shell.z,element/cart_cols);
+        let li = cartesian_exponents(col_shell.z,element%cart_cols);
+        var sum = vec2<f32>(0.0);
+        for (var i = 0u; i < col_shell.y; i += 1u) {
+            let pi = primitives[col_shell.x+i].exponent_coefficient;
+            let ai = pi.xz;
+            for (var j = 0u; j < row_shell.y; j += 1u) {
+                let pj = primitives[row_shell.x+j].exponent_coefficient;
+                let aj = pj.xz;
+                let inv = pinv(padd(ai,aj));
+                let estimate = pmul(pmul(pmul(ai,aj),r2),inv);
+                if estimate.x > params.intcut || (estimate.x == params.intcut && estimate.y > 0.0) { continue; }
+                let wi = -pmul(aj,inv);
+                let wj = pmul(ai,inv);
+                let mx = poverlap_1d(li.x,lj.x,pmul(dx,wi),pmul(dx,wj),inv);
+                let my = poverlap_1d(li.y,lj.y,pmul(dy,wi),pmul(dy,wj),inv);
+                let mz = poverlap_1d(li.z,lj.z,pmul(dz,wi),pmul(dz,wj),inv);
+                let prefactor = pmul(pexp_negative(estimate),pmul(inv,psqrt(inv)));
+                let scale = pmul(pmul(pi.yw,pj.yw),pmul(prefactor,vec2<f32>(5.568327903747559,9.308414661290954e-8)));
+                sum = padd(sum,pmul(scale,pmul(pmul(mx,my),mz)));
+            }
+        }
+        precise_overlap[element] = sum;
+    }
+    workgroupBarrier();
+}
+fn ptransform(l: u32, row: u32, col: u32) -> vec2<f32> {
+    let value = transform_coefficient(l,row,col);
+    var low = 0.0;
+    if l == 2u {
+        if abs(value) == 1.7320508 { low = sign(value)*3.1087250107475484e-8; }
+        if abs(value) == 0.8660254 { low = sign(value)*1.5543625053737742e-8; }
+    }
+    return vec2<f32>(value,low);
+}
+fn spherical_precise_overlap(row_shell: vec4<u32>, col_shell: vec4<u32>, element: u32) -> vec2<f32> {
+    let rows = cartesian_count(row_shell.z);
+    let cols = cartesian_count(col_shell.z);
+    let spherical_cols = spherical_count(col_shell.z);
+    var sum = vec2<f32>(0.0);
+    for (var r = 0u; r < rows; r += 1u) {
+        for (var c = 0u; c < cols; c += 1u) {
+            let weight = pmul(ptransform(row_shell.z,element/spherical_cols,r),
+                ptransform(col_shell.z,element%spherical_cols,c));
+            sum = padd(sum,pmul(weight,precise_overlap[r*cols+c]));
+        }
+    }
+    return sum;
+}
+
+fn shift_image(value: AoIntegral, dr: vec3<f32>) -> AoIntegral {
+    let s = value.overlap_and_pad.x;
+    let d = value.dipole.xyz;
+    let diagonal = 2.0 * dr * d + dr * dr * s;
+    let xy = dr.x * d.y + dr.y * d.x + dr.x * dr.y * s;
+    let xz = dr.x * d.z + dr.z * d.x + dr.x * dr.z * s;
+    let yz = dr.y * d.z + dr.z * d.y + dr.y * dr.z * s;
+    let trace = 0.5 * (diagonal.x + diagonal.y + diagonal.z);
+    return AoIntegral(value.overlap_and_pad, vec4<f32>(d + dr * s, 0.0),
+        value.quadrupole0 + 1.5 * vec4<f32>(diagonal.x, xy, xz, diagonal.y)
+            - vec4<f32>(trace, 0.0, 0.0, trace),
+        value.quadrupole1 + vec4<f32>(1.5 * yz, 1.5 * diagonal.z - trace, 0.0, 0.0));
+}
+
+fn sum_integral(a: AoIntegral, b: AoIntegral) -> AoIntegral {
+    return AoIntegral(a.overlap_and_pad + b.overlap_and_pad, a.dipole + b.dipole,
+        a.quadrupole0 + b.quadrupole0, a.quadrupole1 + b.quadrupole1);
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn gxtb_periodic_multipole_h1_main(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    let pair = group.x + group.y * 65535u;
+    if pair >= params.pair_count { return; }
+    let row_index = pair / params.shell_count;
+    let col_index = pair % params.shell_count;
+    // Canonical shell pair owns both directed AO rectangles, including self images.
+    if row_index > col_index { return; }
+    let row_shell = shells[row_index].offset_count_angular_reserved;
+    let col_shell = shells[col_index].offset_count_angular_reserved;
+    let cols = spherical_count(col_shell.z);
+    let live = lane < spherical_count(row_shell.z) * cols;
+    let owner = col_shell.w * (col_shell.w + 1u) / 2u + row_shell.w;
+    let range = vec2<u32>(periodic_ranges[2u*owner],periodic_ranges[2u*owner+1u]);
+    var forward: AoIntegral;
+    var reverse: AoIntegral;
+    var h1 = 0.0;
+    var overlap_sum = vec2<f32>(0.0);
+    // Canonical order is fixed; no float atomics or global image intermediates.
+    for (var image = range.x; image < range.y; image += 1u) {
+        let parts = periodic_displacement(row_shell.w,col_shell.w,periodic_ranges[image]);
+        let dr = parts[0]+parts[1];
+        evaluate_shell_image(row_shell, col_shell, dr, lane);
+        evaluate_precise_overlap(row_shell,col_shell,parts,lane);
+        if live {
+            var value = spherical_image(row_shell, col_shell, lane);
+            let precise_overlap = spherical_precise_overlap(row_shell,col_shell,lane);
+            overlap_sum = padd(overlap_sum,precise_overlap);
+            value.overlap_and_pad.x = precise_overlap.x+precise_overlap.y;
+            let shifted = shift_image(value, dr);
+            forward = sum_integral(forward, value);
+            reverse = sum_integral(reverse, shifted);
+            // The released H1 worker contracts before the per-image origin is lost.
+            h1 -= 0.5 * (dot(periodic_data[1u+col_shell.w].xyz, value.dipole.xyz)
+                + dot(periodic_data[1u+row_shell.w].xyz, shifted.dipole.xyz));
+        }
+        workgroupBarrier();
+    }
+    if live {
+        let row = ao_starts[row_index] + lane / cols;
+        let col = ao_starts[col_index] + lane % cols;
+        let index = row * params.nao + col;
+        forward.overlap_and_pad.x = overlap_sum.x+overlap_sum.y;
+        reverse.overlap_and_pad.x = forward.overlap_and_pad.x;
+        dense_overlap[index] = forward.overlap_and_pad.x;
+        dense_integrals[index] = forward;
+        dense_h1[index] = h1;
+        if row_index != col_index {
+            let opposite = col * params.nao + row;
+            dense_overlap[opposite] = forward.overlap_and_pad.x;
+            dense_integrals[opposite] = reverse;
+            dense_h1[opposite] = h1;
+        }
     }
 }

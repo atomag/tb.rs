@@ -490,31 +490,50 @@ impl WebGpuContext {
     ) -> Result<wgpu::Buffer> {
         let input = prepared.state.repulsion_input();
         let nat = model.atomic_numbers().len();
-        if nat == 0 || nat > 1024 || input.positions.dim() != (nat, 3)
-            || input.translations.ncols() != 3 || input.translations.nrows() == 0
-            || input.positions.iter().chain(input.translations.iter()).any(|value| !value.is_finite())
+        if nat == 0
+            || nat > 1024
+            || input.positions.dim() != (nat, 3)
+            || input.translations.ncols() != 3
+            || input.translations.nrows() == 0
+            || input
+                .positions
+                .iter()
+                .chain(input.translations.iter())
+                .any(|value| !value.is_finite())
         {
-            return Err(Error::InvalidInput("resident repulsion requires valid geometry with 1..=1024 atoms".into()));
+            return Err(Error::InvalidInput(
+                "resident repulsion requires valid geometry with 1..=1024 atoms".into(),
+            ));
         }
         if input.translations.nrows() != 1 || input.translations.iter().any(|&value| value != 0.0) {
             return self.upload_gxtb_periodic_repulsion(model, prepared);
         }
         let matrix = self.create_output::<f32>("resident repulsion geometry kernel", nat * nat)?;
-        if nat == 1 { return Ok(matrix); }
+        if nat == 1 {
+            return Ok(matrix);
+        }
         let tables = &model.repulsion().element;
         let parameters = &model.repulsion().parameters;
-        let positions = (0..nat).map(|atom| {
-            std::array::from_fn(|axis| input.positions[[atom, axis]] as f32)
-        }).collect::<Vec<_>>();
-        let atoms = model.atomic_numbers().iter().enumerate().map(|(atom, &z)| {
-            let element = z - 1;
-            GxtbRepulsionAtomF32 {
-                zeff0: 1.0, charge_scale: 0.0, charge_quadratic: 0.0, charge: 0.0,
-                alpha0: tables.rep_alpha[element] as f32,
-                coordination_scale: tables.rep_cn[element] as f32,
-                coordination_number: input.coordination_numbers[atom] as f32,
-            }
-        }).collect::<Vec<_>>();
+        let positions = (0..nat)
+            .map(|atom| std::array::from_fn(|axis| input.positions[[atom, axis]] as f32))
+            .collect::<Vec<_>>();
+        let atoms = model
+            .atomic_numbers()
+            .iter()
+            .enumerate()
+            .map(|(atom, &z)| {
+                let element = z - 1;
+                GxtbRepulsionAtomF32 {
+                    zeff0: 1.0,
+                    charge_scale: 0.0,
+                    charge_quadratic: 0.0,
+                    charge: 0.0,
+                    alpha0: tables.rep_alpha[element] as f32,
+                    coordination_scale: tables.rep_cn[element] as f32,
+                    coordination_number: input.coordination_numbers[atom] as f32,
+                }
+            })
+            .collect::<Vec<_>>();
         let pair_count = nat * (nat - 1) / 2;
         let mut pairs = Vec::with_capacity(pair_count);
         let mut pair_parameters = Vec::with_capacity(pair_count);
@@ -536,34 +555,57 @@ impl WebGpuContext {
                 });
             }
         }
-        let pairs = GxtbRepulsionResident::new(self, &positions, &pairs, &atoms, &pair_parameters, 1.0e-6)?;
+        let pairs =
+            GxtbRepulsionResident::new(self, &positions, &pairs, &atoms, &pair_parameters, 1.0e-6)?;
         #[repr(C)]
         #[derive(Clone, Copy, Pod, Zeroable)]
         struct MatrixParams {
-            atom_count: u32, pair_count: u32, cutoff_squared: f32, minimum_squared: f32,
+            atom_count: u32,
+            pair_count: u32,
+            cutoff_squared: f32,
+            minimum_squared: f32,
         }
         let cutoff = parameters.cutoff as f32;
         if !cutoff.is_finite() || cutoff <= 0.0 {
-            return Err(Error::InvalidInput("resident repulsion cutoff must be finite and positive".into()));
+            return Err(Error::InvalidInput(
+                "resident repulsion cutoff must be finite and positive".into(),
+            ));
         }
-        let params = self.create_uniform("repulsion geometry scatter params", &MatrixParams {
-            atom_count: nat as u32, pair_count: pair_count as u32,
-            cutoff_squared: cutoff * cutoff, minimum_squared: 1.0e-12,
-        });
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let params = self.create_uniform(
+            "repulsion geometry scatter params",
+            &MatrixParams {
+                atom_count: nat as u32,
+                pair_count: pair_count as u32,
+                cutoff_squared: cutoff * cutoff,
+                minimum_squared: 1.0e-12,
+            },
+        );
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("resident repulsion geometry"), ..Default::default()
+                label: Some("resident repulsion geometry"),
+                ..Default::default()
             });
             pass.set_pipeline(&pairs.pair_pipeline);
             pass.set_bind_group(0, &pairs.pair_bind_group, &[]);
             pass.dispatch_workgroups(pairs.pair_workgroups[0], 1, 1);
             self.telemetry.record_dispatch();
             let mut cursor = ResidentDispatchCursor::direct();
-            self.encode_dispatch_in_pass_with_cursor(&mut pass, find_kernel("gxtb_repulsion_matrix_main")?,
-                &[(0, &params), (1, &pairs._positions), (2, &pairs._pairs),
-                  (3, &pairs.pair_output), (4, &matrix)],
-                [div_ceil(pair_count as u32, 64), 1, 1], &mut cursor);
+            self.encode_dispatch_in_pass_with_cursor(
+                &mut pass,
+                find_kernel("gxtb_repulsion_matrix_main")?,
+                &[
+                    (0, &params),
+                    (1, &pairs._positions),
+                    (2, &pairs._pairs),
+                    (3, &pairs.pair_output),
+                    (4, &matrix),
+                ],
+                [div_ceil(pair_count as u32, 64), 1, 1],
+                &mut cursor,
+            );
         }
         self.submit(encoder.finish());
         Ok(matrix)
