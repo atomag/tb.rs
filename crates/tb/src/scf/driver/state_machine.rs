@@ -681,9 +681,14 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 dense_fock.as_deref_mut(),
             )?
         };
+        let pending_owns_dense_fock = pending_method_fock
+            .as_ref()
+            .is_some_and(|pending| pending.owns_dense_exchange());
         let method_built_fock = if pending_method_fock.is_some() {
-            for fock in &mut wfn.coeff[..nspin] {
-                fock.fill(0.0);
+            if !pending_owns_dense_fock {
+                for fock in &mut wfn.coeff[..nspin] {
+                    fock.fill(0.0);
+                }
             }
             true
         } else {
@@ -724,9 +729,6 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         if let (Some(stats), Some(started)) = (timing.as_mut(), h0_assembly_started) {
             stats.fock_h0_assembly_time += started.elapsed();
         }
-        let pending_owns_dense_fock = pending_method_fock
-            .as_ref()
-            .is_some_and(|pending| pending.owns_dense_exchange());
         let dense_add_started = timing.as_ref().map(|_| Instant::now());
         if !method_owns_dense_fock && !pending_owns_dense_fock {
             if let Some(contribution) = dense_fock.as_mut() {
@@ -756,13 +758,13 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             }
         }
         if let Some(pending) = pending_method_fock.take() {
-            pending.finish_add(&mut wfn.coeff[..nspin])?;
+            pending.finish_into(&mut wfn.coeff[..nspin])?;
         }
         // Rust Fock builders may leave the redundant triangle in scratch
-        // storage. The released g-xTB mixer consumes a complete symmetric AO
-        // matrix, so canonicalize the physical buffer before both the raw-Fock
-        // boundary capture and the full-Fock DIIS handoff.
-        if fock_diis.is_some() {
+        // storage. Complete generation tickets already contain a fully written,
+        // symmetric base-plus-exchange Fock, so only partial host builders need
+        // canonicalization before raw-Fock capture and the DIIS handoff.
+        if fock_diis.is_some() && !pending_owns_dense_fock {
             let nspin = wfn.nspin.max(1);
             for fock in wfn.coeff.iter_mut().take(nspin) {
                 symmetrize_fock_storage(fock);

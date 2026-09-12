@@ -637,16 +637,6 @@ impl GxtbMfxOfxDenseFock {
             .prepare_direct_webgpu_coefficients_f32_into(input, output)
     }
 
-    #[cfg(feature = "webgpu")]
-    pub(crate) fn prepare_direct_webgpu_coefficients_f32(
-        &mut self,
-        input: DenseFockInput<'_>,
-    ) -> Result<GxtbKfockDirectPreparedF32> {
-        let mut output = GxtbKfockDirectPreparedF32::default();
-        self.prepare_direct_webgpu_coefficients_f32_into(input, &mut output)?;
-        Ok(output)
-    }
-
     #[cfg(all(test, feature = "gxtb-audit"))]
     pub(crate) fn inactive_paper_matrix_count_for_test(&self) -> usize {
         match self.storage {

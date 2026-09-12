@@ -337,6 +337,22 @@ pub(crate) fn add_potential(
     Ok(())
 }
 
+#[inline]
+fn overwrite_f64_from_f32(destination: &mut [f64], source: &[f32]) {
+    debug_assert_eq!(destination.len(), source.len());
+    for (slot, &value) in destination.iter_mut().zip(source) {
+        *slot = f64::from(value);
+    }
+}
+
+#[inline]
+fn add_f32_into_f64(destination: &mut [f64], source: &[f32]) {
+    debug_assert_eq!(destination.len(), source.len());
+    for (slot, &value) in destination.iter_mut().zip(source) {
+        *slot += f64::from(value);
+    }
+}
+
 pub(crate) struct GxtbPendingFockBuild {
     ticket: crate::scf::f32_native::GxtbScfFockTicket,
     n: usize,
@@ -344,7 +360,8 @@ pub(crate) struct GxtbPendingFockBuild {
 }
 
 impl GxtbPendingFockBuild {
-    fn finish_add_into(self, channels: &mut [Array2<f64>]) -> Result<()> {
+    fn finish_into_channels(self, channels: &mut [Array2<f64>]) -> Result<()> {
+        let overwrite = self.ticket.owns_dense_exchange();
         if channels.len() < self.nspin {
             return Err(Error::InvalidInput(format!(
                 "pending WebGPU Fock needs {} channels, got {}",
@@ -366,8 +383,10 @@ impl GxtbPendingFockBuild {
             }
             return self.ticket.finish_with(|alpha, beta| {
                 debug_assert!(beta.is_none());
-                for (slot, &value) in alpha_output.iter_mut().zip(alpha) {
-                    *slot += f64::from(value);
+                if overwrite {
+                    overwrite_f64_from_f32(alpha_output, alpha);
+                } else {
+                    add_f32_into_f64(alpha_output, alpha);
                 }
                 Ok(())
             });
@@ -389,11 +408,12 @@ impl GxtbPendingFockBuild {
             let beta = beta.ok_or_else(|| {
                 Error::InvalidInput("pending WebGPU beta Fock is absent".to_string())
             })?;
-            for (slot, &value) in alpha_output.iter_mut().zip(alpha) {
-                *slot += f64::from(value);
-            }
-            for (slot, &value) in beta_output.iter_mut().zip(beta) {
-                *slot += f64::from(value);
+            if overwrite {
+                overwrite_f64_from_f32(alpha_output, alpha);
+                overwrite_f64_from_f32(beta_output, beta);
+            } else {
+                add_f32_into_f64(alpha_output, alpha);
+                add_f32_into_f64(beta_output, beta);
             }
             Ok(())
         })
@@ -405,8 +425,8 @@ impl crate::scf::model::PendingScfFockChannels for GxtbPendingFockBuild {
         self.ticket.owns_dense_exchange()
     }
 
-    fn finish_add(self: Box<Self>, channels: &mut [Array2<f64>]) -> Result<()> {
-        (*self).finish_add_into(channels)
+    fn finish_into(self: Box<Self>, channels: &mut [Array2<f64>]) -> Result<()> {
+        (*self).finish_into_channels(channels)
     }
 
     fn settle_for_energy(self: Box<Self>) -> Result<crate::scf::model::SettledScfFockChannels> {
@@ -422,7 +442,7 @@ impl crate::scf::model::PendingScfFockChannels for GxtbPendingFockBuild {
         Ok(crate::scf::model::SettledScfFockChannels {
             pending: Box::new(pending),
             dense_exchange_energy: Some(f64::from(energy)),
-            shell_potential_handoff: Some(Array1::from_iter(response.into_iter().map(f64::from))),
+            shell_potential_handoff: Some(Array1::from_vec(response)),
         })
     }
 
@@ -692,7 +712,7 @@ pub(crate) fn build_fock_channels(
     for channel in channels.iter_mut().take(input.nspin) {
         channel.fill(0.0);
     }
-    pending.finish_add_into(channels)
+    pending.finish_into_channels(channels)
 }
 
 pub(crate) fn build_fused_fock_channels(
@@ -706,7 +726,7 @@ pub(crate) fn build_fused_fock_channels(
     for channel in channels.iter_mut().take(input.nspin) {
         channel.fill(0.0);
     }
-    pending.finish_add_into(channels)
+    pending.finish_into_channels(channels)
 }
 
 pub(crate) fn update_density(
@@ -879,4 +899,29 @@ pub(crate) fn update_energy_weighted_density(
             )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod pending_fock_tests {
+    use super::{add_f32_into_f64, overwrite_f64_from_f32};
+
+    #[test]
+    fn pending_fock_completion_overwrites_dirty_destination() {
+        let source = [1.25_f32, -2.5, 0.0, f32::INFINITY];
+        let mut destination = [f64::NAN, 9.0, -7.0, f64::NEG_INFINITY];
+
+        overwrite_f64_from_f32(&mut destination, &source);
+
+        assert_eq!(destination, [1.25, -2.5, 0.0, f64::INFINITY]);
+    }
+
+    #[test]
+    fn base_fock_completion_preserves_additive_composition() {
+        let source = [1.25_f32, -2.5, 0.0];
+        let mut destination = [0.75_f64, 2.0, -7.0];
+
+        add_f32_into_f64(&mut destination, &source);
+
+        assert_eq!(destination, [2.0, -0.5, -7.0]);
+    }
 }

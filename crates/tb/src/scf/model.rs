@@ -50,28 +50,6 @@ pub(crate) struct ScfMethodResponseInput<'a> {
     pub(crate) coordination_numbers: Option<&'a [Real]>,
 }
 
-/// Complete method-owned result for one resident SCF macrocycle.
-///
-/// The generic state machine retains energy, convergence, and final-result
-/// ownership. A resident method may replace the full-Fock DIIS, eigensolve,
-/// density construction, and Mulliken refresh with this state.
-#[derive(Debug, Clone)]
-pub(crate) struct ScfResidentMacrocycleResult {
-    pub(crate) mixed_fock: Array2<Real>,
-    pub(crate) subspace: Array2<Real>,
-    pub(crate) density: Array2<Real>,
-    pub(crate) projected_eigenvalues: Array1<Real>,
-    pub(crate) atomic_charges: Array1<Real>,
-    pub(crate) shell_charges: Array1<Real>,
-    pub(crate) atomic_dipoles: Array2<Real>,
-    pub(crate) atomic_quadrupoles: Array2<Real>,
-    pub(crate) fock_error_rmsd: Real,
-    pub(crate) diis_cycle: usize,
-    pub(crate) diis_history_len: usize,
-    pub(crate) diis_coefficients: Array1<Real>,
-    pub(crate) diis_solve_succeeded: bool,
-}
-
 /// Method-specific contributions needed by the generic SCF algorithm.
 ///
 /// Calls are intentionally coarse grained: one potential hook and one energy
@@ -90,8 +68,11 @@ pub(crate) trait PendingScfFockChannels {
         false
     }
 
-    /// Add the completed method-owned Fock to the caller's channels.
-    fn finish_add(self: Box<Self>, channels: &mut [Array2<f64>]) -> Result<()>;
+    /// Complete the pending method-owned Fock in the caller's channels.
+    ///
+    /// A ticket that owns dense exchange writes a complete Fock and may overwrite
+    /// dirty storage. Other tickets add their base Fock to caller-composed channels.
+    fn finish_into(self: Box<Self>, channels: &mut [Array2<f64>]) -> Result<()>;
 
     /// Optionally join a prefetched ticket at the energy boundary while retaining
     /// a ready Fock object for the following macrocycle.
@@ -143,23 +124,6 @@ pub(crate) trait ScfMethodHooks {
         _atom_buffer: &mut Array1<Real>,
     ) -> Result<()> {
         Ok(())
-    }
-
-    /// Optionally execute one complete resident SCF macrocycle.
-    ///
-    /// Returning `Some` transfers full-Fock DIIS, orbital/subspace update,
-    /// density construction, and Mulliken ownership for this cycle to the
-    /// method implementation. The generic driver still evaluates energy and
-    /// applies the released convergence policy.
-    fn resident_macrocycle(
-        &mut self,
-        input: ScfMethodFockInput<'_>,
-        wavefunction: &Wavefunction,
-        level_shift: Option<Real>,
-        dense_fock: Option<&mut dyn DenseFockContribution>,
-    ) -> Result<Option<ScfResidentMacrocycleResult>> {
-        let _ = (input, wavefunction, level_shift, dense_fock);
-        Ok(None)
     }
 
     /// Optionally build the complete exposed AO Fock channels.

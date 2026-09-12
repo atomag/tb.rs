@@ -195,7 +195,7 @@ impl GxtbScfFockTicket {
         )
     }
 
-    pub(crate) fn settle_restricted_generation(&mut self) -> Result<(f32, Vec<f32>)> {
+    pub(crate) fn settle_restricted_generation(&mut self) -> Result<(f32, Vec<f64>)> {
         let GxtbScfFockTicketLayout::RestrictedGeneration { shell_count, .. } = self.layout else {
             return Err(Error::InvalidInput(
                 "base WebGPU Fock ticket has no dense-exchange generation to settle".to_string(),
@@ -207,7 +207,10 @@ impl GxtbScfFockTicket {
                 shell_count,
                 "resident KFOCK scalar response",
             )?
-            .to_vec();
+            .iter()
+            .copied()
+            .map(f64::from)
+            .collect();
             let energy = pod_slice_from_bytes::<f32>(slices[2], 1, "resident KFOCK energy")?[0];
             Ok((energy, response))
         })
