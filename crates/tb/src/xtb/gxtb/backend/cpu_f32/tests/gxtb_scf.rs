@@ -390,6 +390,20 @@ fn webgpu_finite_aes_and_exact_scf_fock_match_native_f32_on_metal() {
             2.0e-6,
         );
     }
+    for row in 0..n {
+        for col in 0..row {
+            assert_eq!(
+                gpu.alpha[row * n + col].to_bits(),
+                gpu.alpha[col * n + row].to_bits(),
+                "WebGPU base alpha Fock must be exactly symmetric at ({row}, {col})"
+            );
+            assert_eq!(
+                gpu_beta[row * n + col].to_bits(),
+                gpu_beta[col * n + row].to_bits(),
+                "WebGPU base beta Fock must be exactly symmetric at ({row}, {col})"
+            );
+        }
+    }
 }
 
 #[test]
