@@ -18,8 +18,11 @@ pub(crate) fn apply_gfn2_shell_and_multipole(
             "missing shell charge channel for shell Coulomb derivatives".to_string(),
         )
     })?;
+    let coulomb = calc.gfn2_coulomb().ok_or_else(|| {
+        Error::InvalidInput("GFN2 derivatives require GFN2 calculator state".to_string())
+    })?;
     shell_coulomb_gradient_sigma_into_with_cache_and_scratch(
-        &calc.coulomb,
+        coulomb,
         mol,
         &calc.basis,
         qsh,

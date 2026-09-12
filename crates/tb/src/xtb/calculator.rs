@@ -4,7 +4,6 @@
 
 use crate::basis::BasisSet;
 use crate::calculation::{CalculationRequest, CalculationResult, Calculator, CalculatorBuilder};
-use crate::classical::halogen::HalogenCorrection;
 use crate::container::{ContainerCache, InteractionList, InteractionType};
 use crate::context::Context;
 use crate::coulomb::effective::EffectiveCoulomb;
@@ -15,7 +14,6 @@ use crate::properties::{
     d4_reference_atomic_polarizabilities, AtomicPolarizabilityMethod, MolecularPolarizability,
     PolarizabilityMethod, PropertyCapabilities, PropertyRequest, PropertyResult,
 };
-use crate::repulsion::effective::EffectiveRepulsion;
 use crate::repulsion::r#type::RepulsionType;
 use crate::scf::guess::reference_electron_count;
 use crate::scf::info::PotentialInfo;
@@ -39,7 +37,7 @@ use mctc::io::{PeriodicBoundary, Structure};
 use std::sync::Arc;
 
 mod state;
-pub(crate) use state::GxtbCalculatorState;
+pub(crate) use state::{Gfn2CalculatorState, GxtbCalculatorState, XtbCalculatorTheoryState};
 
 pub use crate::xtb::theory::XtbTheory as XtbMethod;
 
@@ -57,17 +55,11 @@ pub struct XtbCalculator {
     /// Core Hamiltonian
     pub(crate) h0: CoreHamiltonian,
 
-    /// Coulomb interaction
-    pub(crate) coulomb: EffectiveCoulomb,
+    /// Theory-owned interaction and prepared-component state.
+    pub(crate) theory_state: XtbCalculatorTheoryState,
 
-    /// Repulsion interaction
-    pub(crate) repulsion: EffectiveRepulsion,
-
-    /// Dispersion interaction
+    /// Dispersion interaction shared through the common container interface.
     pub(crate) dispersion: Box<dyn DispersionType>,
-
-    /// Halogen bonding correction
-    pub(crate) halogen: Option<HalogenCorrection>,
 
     /// Maximum SCF iterations
     pub(crate) max_iter: usize,
@@ -89,11 +81,6 @@ pub struct XtbCalculator {
 
     /// Optional spin-polarization interaction.
     pub(crate) spin_polarization: Option<SpinPolarization>,
-
-    /// Geometry-owned g-xTB preparation. `None` is the complete GFN2 state;
-    /// `Some` owns the prepared graph, source geometry, and H0 provenance as
-    /// one invariant.
-    pub(crate) gxtb_state: Option<GxtbCalculatorState>,
 }
 
 /// Recovered source split for the g-xTB printed D4 summary.
@@ -118,8 +105,10 @@ pub struct GxtbD4SummarySource {
 
 impl XtbCalculator {
     /// Return the closed maintained-method identity.
-    pub const fn method(&self) -> XtbMethod {
-        self.h0.theory()
+    pub fn method(&self) -> XtbMethod {
+        let theory = self.h0.theory();
+        debug_assert_eq!(theory, self.theory_state.theory());
+        theory
     }
 
     /// Return the calculator-owned AO basis.
@@ -132,9 +121,26 @@ impl XtbCalculator {
         &self.h0
     }
 
-    /// Return the calculator-owned Coulomb model as a read-only view.
+    /// Return the GFN2 shell-Coulomb model when this is a GFN2 calculator.
+    pub fn gfn2_coulomb(&self) -> Option<&EffectiveCoulomb> {
+        self.theory_state.gfn2().map(|state| &state.coulomb)
+    }
+
+    /// Return the calculator-owned GFN2 Coulomb model as a read-only view.
+    ///
+    /// This compatibility accessor is meaningful only for GFN2-xTB. New
+    /// method-agnostic code should use [`Self::gfn2_coulomb`].
     pub fn coulomb(&self) -> &EffectiveCoulomb {
-        &self.coulomb
+        self.gfn2_coulomb()
+            .expect("g-xTB has no generic GFN shell-Coulomb model")
+    }
+
+    pub(crate) fn gfn2_state(&self) -> Option<&Gfn2CalculatorState> {
+        self.theory_state.gfn2()
+    }
+
+    pub(crate) fn gxtb_state(&self) -> Option<&GxtbCalculatorState> {
+        self.theory_state.gxtb()
     }
 
     /// Return the configured SCF iteration cap.
@@ -230,11 +236,7 @@ impl XtbCalculator {
             None
         };
 
-        // These legacy XtbCalculator slots remain populated because the shared
-        // calculator API expects them. g-xTB singlepoint preparation and
-        // classical energy paths consume `GxtbPreparedPreScfComponents` instead
-        // of these generic GFN-style objects.
-        let gxtb_state = Some(GxtbCalculatorState::new(
+        let theory_state = XtbCalculatorTheoryState::Gxtb(GxtbCalculatorState::new(
             Arc::new(prepared),
             structure.clone(),
             &h0,
@@ -242,10 +244,8 @@ impl XtbCalculator {
         Ok(Self {
             basis,
             h0,
-            coulomb: EffectiveCoulomb::inactive_gxtb_slot(),
-            repulsion: EffectiveRepulsion::inactive_gxtb_slot(structure),
+            theory_state,
             dispersion: Box::new(D4Dispersion::from_gxtb(structure)),
-            halogen: None,
             max_iter: 250,
             mixer_damping: 0.4,
             save_integrals: false,
@@ -253,13 +253,11 @@ impl XtbCalculator {
             solvation_model_type: None,
             solvation_model_label: None,
             spin_polarization,
-            gxtb_state,
         })
     }
 
     pub fn gxtb_derivative_capability(&self) -> Option<GxtbDerivativeCapability> {
-        self.gxtb_state
-            .as_ref()
+        self.gxtb_state()
             .map(GxtbCalculatorState::derivative_capability)
     }
 
@@ -279,7 +277,6 @@ impl XtbCalculator {
         if !self.interactions.is_empty()
             || self.solvation_model_type.is_some()
             || self.solvation_model_label.is_some()
-            || self.halogen.is_some()
         {
             return Err(Error::InvalidInput(
                 "g-xTB geometry rebuild cannot clone calculator-owned interactions".to_string(),
@@ -291,8 +288,7 @@ impl XtbCalculator {
         let rebuilt_dispersion = self.dispersion.rebuilt_for_geometry(structure)?;
 
         let derivative_capability = self
-            .gxtb_state
-            .as_ref()
+            .gxtb_state()
             .map(GxtbCalculatorState::derivative_capability)
             .ok_or_else(|| {
                 Error::InvalidInput(
@@ -441,29 +437,14 @@ impl XtbCalculator {
         let basis = BasisSet::new_gfn2(structure)?;
         let h0 = CoreHamiltonian::new_gfn2(structure, &basis)?;
 
-        // Initialize interaction components
-        let mut coulomb = EffectiveCoulomb::from_gfn2(structure);
-        if structure.periodic != mctc::io::PeriodicBoundary::None {
-            coulomb.enable_periodic(structure, 1e-6)?;
-        }
-        let repulsion = EffectiveRepulsion::from_gfn2(structure);
+        let theory_state = XtbCalculatorTheoryState::Gfn2(Gfn2CalculatorState::new(structure)?);
         let dispersion: Box<dyn DispersionType> = Box::new(D4Dispersion::from_gfn2(structure));
-        let halogen = Some(HalogenCorrection::new(
-            structure,
-            1.0,
-            1.0,
-            vec![0.0; structure.natoms],
-            None,
-            None,
-        ));
 
         Ok(Self {
             basis,
             h0,
-            coulomb,
-            repulsion,
+            theory_state,
             dispersion,
-            halogen,
             max_iter: 250,
             mixer_damping: 0.4,
             save_integrals: false,
@@ -471,23 +452,19 @@ impl XtbCalculator {
             solvation_model_type: None,
             solvation_model_label: None,
             spin_polarization: None,
-            gxtb_state: None,
         })
     }
     pub(crate) fn prepared_gxtb_components_for_structure(
         &self,
         structure: &Structure,
     ) -> Result<Option<Arc<GxtbPreparedPreScfComponents>>> {
-        match (self.method(), self.gxtb_state.as_ref()) {
-            (XtbMethod::Gfn2, None) => Ok(None),
-            (XtbMethod::Gxtb, Some(state)) => {
+        match (self.method(), &self.theory_state) {
+            (XtbMethod::Gfn2, XtbCalculatorTheoryState::Gfn2(_)) => Ok(None),
+            (XtbMethod::Gxtb, XtbCalculatorTheoryState::Gxtb(state)) => {
                 state.prepared_for_structure(structure, &self.basis, &self.h0)
             }
-            (XtbMethod::Gfn2, Some(_)) => Err(Error::InvalidInput(
-                "GFN2 calculator unexpectedly owns g-xTB prepared state".to_string(),
-            )),
-            (XtbMethod::Gxtb, None) => Err(Error::InvalidInput(
-                "g-xTB calculator is missing its geometry-owned prepared state".to_string(),
+            _ => Err(Error::InvalidInput(
+                "calculator theory state does not match its core Hamiltonian".to_string(),
             )),
         }
     }
@@ -632,10 +609,10 @@ impl XtbCalculator {
 
     /// Return the active SCF channels for this calculator.
     pub fn variable_info(&self) -> PotentialInfo {
-        let mut info = self
-            .coulomb
-            .variable_info()
-            .max(self.dispersion.variable_info());
+        let mut info = self.dispersion.variable_info();
+        if let Some(coulomb) = self.gfn2_coulomb() {
+            info = info.max(coulomb.variable_info());
+        }
         if let Some(ref spin) = self.spin_polarization {
             info = info.max(spin.variable_info());
         }
@@ -844,7 +821,10 @@ impl Calculator for XtbCalculator {
                 .total_energy);
         }
 
-        let repulsion_energy = self.repulsion.get_energy(structure);
+        let gfn2 = self.gfn2_state().ok_or_else(|| {
+            Error::InvalidInput("GFN2 classical energy requires GFN2 calculator state".to_string())
+        })?;
+        let repulsion_energy = gfn2.repulsion.get_energy(structure);
 
         let ctx = Context::default();
         let mut dcache = ContainerCache::new();
@@ -857,7 +837,7 @@ impl Calculator for XtbCalculator {
         let interaction_energy =
             self.interactions
                 .get_engrad_nonsc(&ctx, structure, &mut icache, None, None)?;
-        let halogen_energy = self
+        let halogen_energy = gfn2
             .halogen
             .as_ref()
             .map_or(0.0, |halogen| halogen.get_energy(structure));
@@ -1528,9 +1508,10 @@ mod tests {
             (direct.nao(), direct.nao())
         );
         assert!(
-            direct.halogen.is_none(),
-            "g-xTB must not inherit GFN halogen"
+            direct.gfn2_state().is_none(),
+            "g-xTB must not own GFN2 Coulomb, repulsion, or halogen state"
         );
+        assert!(direct.gxtb_state().is_some());
 
         let expected_components = direct
             .compute_gxtb_classical_energy_components(&structure)

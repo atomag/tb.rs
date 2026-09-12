@@ -219,7 +219,7 @@ pub(super) fn prepare_singlepoint_runtime(
     }
     runtime
         .scf
-        .prepare(mol, &calc.basis, &calc.h0, &calc.coulomb)?;
+        .prepare(mol, &calc.basis, &calc.h0, calc.gfn2_coulomb())?;
     if calc.h0.is_gxtb() {
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
         if gxtb_scf_policy.uses_webgpu() {

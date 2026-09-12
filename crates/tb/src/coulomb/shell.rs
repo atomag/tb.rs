@@ -2748,8 +2748,8 @@ mod tests {
         .unwrap();
         let calc = XtbCalculator::new_gfn2(&structure).unwrap();
         let basis = calc.basis.clone();
-        let hubbard = calc.coulomb.charge.hubbard.as_ref().unwrap();
-        let atom_types = calc.coulomb.charge.atom_types.as_deref();
+        let hubbard = calc.coulomb().charge.hubbard.as_ref().unwrap();
+        let atom_types = calc.coulomb().charge.atom_types.as_deref();
         let blocks = ShellHubbardBlocks::new(hubbard, atom_types);
         let mut block = vec![0.0_f64; blocks.block_capacity(&basis)];
 
@@ -2783,9 +2783,9 @@ mod tests {
         let structure =
             Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
         let calc = XtbCalculator::new_gfn2(&structure).unwrap();
-        let hubbard = calc.coulomb.charge.hubbard.as_ref().unwrap();
+        let hubbard = calc.coulomb().charge.hubbard.as_ref().unwrap();
         assert_eq!(hubbard.shape(), &[3, 3, 1, 1]);
-        assert_eq!(calc.coulomb.charge.atom_types.as_deref(), Some(&[0][..]));
+        assert_eq!(calc.coulomb().charge.atom_types.as_deref(), Some(&[0][..]));
 
         let expected_h = GFN2_HUBBARD_PARAMETER[1] * (1.0 + GFN2_SHELL_HUBBARD_DELTA[1][0]);
         assert!((hubbard[[0, 0, 0, 0]] - expected_h).abs() < 1.0e-12);
@@ -2796,8 +2796,8 @@ mod tests {
         )
         .unwrap();
         let co_calc = XtbCalculator::new_gfn2(&co_structure).unwrap();
-        let co_hubbard = co_calc.coulomb.charge.hubbard.as_ref().unwrap();
-        let atom_types = co_calc.coulomb.charge.atom_types.as_ref().unwrap();
+        let co_hubbard = co_calc.coulomb().charge.hubbard.as_ref().unwrap();
+        let atom_types = co_calc.coulomb().charge.atom_types.as_ref().unwrap();
 
         let carbon_p = GFN2_HUBBARD_PARAMETER[6] * (1.0 + GFN2_SHELL_HUBBARD_DELTA[6][1]);
         let oxygen_s = GFN2_HUBBARD_PARAMETER[8] * (1.0 + GFN2_SHELL_HUBBARD_DELTA[8][0]);
@@ -2814,7 +2814,7 @@ mod tests {
         .unwrap();
         let calc = XtbCalculator::new_gfn2(&structure).unwrap();
         let basis = calc.basis.clone();
-        let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
+        let mut cache = ShellCoulombCache::new(calc.coulomb(), &structure, &basis).unwrap();
         let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
         wfn.qsh[0][0] = 0.3;
         wfn.qsh[0][1] = -0.3;
@@ -2842,7 +2842,7 @@ mod tests {
         .unwrap();
         let calc = XtbCalculator::new_gfn2(&structure).unwrap();
         let basis = calc.basis.clone();
-        let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
+        let mut cache = ShellCoulombCache::new(calc.coulomb(), &structure, &basis).unwrap();
         let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
 
         for (ish, q) in wfn.qsh[0].iter_mut().enumerate() {
@@ -2854,7 +2854,7 @@ mod tests {
         }
 
         let (expected_gradient, expected_sigma) = shell_coulomb_gradient_sigma_with_cache(
-            &calc.coulomb,
+            calc.coulomb(),
             &structure,
             &basis,
             &wfn,
@@ -2865,7 +2865,7 @@ mod tests {
         let mut actual_gradient = Array2::zeros((structure.natoms, 3));
         let mut actual_sigma = Array2::zeros((3, 3));
         shell_coulomb_gradient_sigma_into_with_cache(
-            &calc.coulomb,
+            calc.coulomb(),
             &structure,
             &basis,
             &wfn,
@@ -2888,7 +2888,7 @@ mod tests {
         .unwrap();
         let calc = XtbCalculator::new_gfn2(&structure).unwrap();
         let basis = calc.basis.clone();
-        let hubbard = calc.coulomb.charge.hubbard.as_ref().unwrap();
+        let hubbard = calc.coulomb().charge.hubbard.as_ref().unwrap();
         let mut qsh = Array1::<f64>::zeros(basis.nsh);
         qsh[0] = 1.0e-4_f64;
         qsh[1] = -1.0e-4_f64;
@@ -2900,9 +2900,9 @@ mod tests {
             &structure,
             &basis,
             hubbard,
-            calc.coulomb.charge.atom_types.as_deref(),
-            calc.coulomb.charge.gexp,
-            calc.coulomb.charge.hubbard_screening,
+            calc.coulomb().charge.atom_types.as_deref(),
+            calc.coulomb().charge.gexp,
+            calc.coulomb().charge.hubbard_screening,
             &qsh,
             &mut dadr_actual,
             &mut dad_l_actual,
@@ -2914,8 +2914,8 @@ mod tests {
             &structure,
             &basis,
             hubbard,
-            calc.coulomb.charge.atom_types.as_deref(),
-            calc.coulomb.charge.gexp,
+            calc.coulomb().charge.atom_types.as_deref(),
+            calc.coulomb().charge.gexp,
             &qsh,
             &mut dadr_reference,
             &mut dad_l_reference,
@@ -2938,7 +2938,7 @@ mod tests {
             .unwrap();
             let calc = XtbCalculator::new_gfn2(&structure).unwrap();
             let basis = calc.basis.clone();
-            let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
+            let mut cache = ShellCoulombCache::new(calc.coulomb(), &structure, &basis).unwrap();
             let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
 
             for (ish, q) in wfn.qsh[0].iter_mut().enumerate() {
@@ -2968,7 +2968,7 @@ mod tests {
         let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
         let calc = XtbCalculator::new_gfn2(&structure).unwrap();
         let basis = calc.basis.clone();
-        let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
+        let mut cache = ShellCoulombCache::new(calc.coulomb(), &structure, &basis).unwrap();
         let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
 
         for (ish, q) in wfn.qsh[0].iter_mut().enumerate() {
@@ -3019,7 +3019,7 @@ mod tests {
         .unwrap();
         let calc = XtbCalculator::new_gfn2(&structure).unwrap();
         let basis = calc.basis.clone();
-        let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
+        let mut cache = ShellCoulombCache::new(calc.coulomb(), &structure, &basis).unwrap();
         let mut wfn = Wavefunction::new(&basis, &structure).unwrap();
 
         for (ish, q) in wfn.qsh[0].iter_mut().enumerate() {
@@ -3099,7 +3099,7 @@ mod tests {
         }
 
         let (_grad, sigma) =
-            shell_coulomb_gradient_sigma(&calc.coulomb, &structure, &basis, &wfn).unwrap();
+            shell_coulomb_gradient_sigma(calc.coulomb(), &structure, &basis, &wfn).unwrap();
         let h = 1.0e-6;
         let strained_p = strain_structure_xx(&structure, h);
         let strained_m = strain_structure_xx(&structure, -h);
@@ -3109,8 +3109,8 @@ mod tests {
         let basis_m = calc_m.basis.clone();
         assert_eq!(basis.nsh, basis_p.nsh);
         assert_eq!(basis.nsh, basis_m.nsh);
-        let mut cache_p = ShellCoulombCache::new(&calc_p.coulomb, &strained_p, &basis_p).unwrap();
-        let mut cache_m = ShellCoulombCache::new(&calc_m.coulomb, &strained_m, &basis_m).unwrap();
+        let mut cache_p = ShellCoulombCache::new(calc_p.coulomb(), &strained_p, &basis_p).unwrap();
+        let mut cache_m = ShellCoulombCache::new(calc_m.coulomb(), &strained_m, &basis_m).unwrap();
         let e_p = cache_p.energy(&wfn.qsh[0]).unwrap();
         let e_m = cache_m.energy(&wfn.qsh[0]).unwrap();
         let fd = (e_p - e_m) / (2.0 * h);
@@ -3135,7 +3135,7 @@ mod tests {
         );
         let calc = XtbCalculator::new_gfn2(&structure).unwrap();
         let basis = calc.basis.clone();
-        let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
+        let mut cache = ShellCoulombCache::new(calc.coulomb(), &structure, &basis).unwrap();
 
         let first = cache.periodic_geometry(&structure).unwrap().unwrap();
         let first_signature = first.signature;

@@ -7306,9 +7306,7 @@ mod runtime_guard_tests {
         let _env_lock = crate::scf::test_env::gxtb_env_guard();
 
         use crate::container::InteractionList;
-        use crate::coulomb::effective::EffectiveCoulomb;
         use crate::disp::d4::D4Dispersion;
-        use crate::repulsion::effective::EffectiveRepulsion;
         use crate::xtb::gxtb::Model;
         use crate::xtb::h0::CoreHamiltonian;
 
@@ -7327,18 +7325,18 @@ mod runtime_guard_tests {
             .expect("prepare finite g-xTB components");
         let basis = components.acp_basis.clone();
         let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
-        let gxtb_state = Some(crate::xtb::calculator::GxtbCalculatorState::new(
-            components.clone().into(),
-            structure.clone(),
-            &h0,
-        ));
+        let theory_state = crate::xtb::calculator::XtbCalculatorTheoryState::Gxtb(
+            crate::xtb::calculator::GxtbCalculatorState::new(
+                components.clone().into(),
+                structure.clone(),
+                &h0,
+            ),
+        );
         let calc = XtbCalculator {
             h0,
             basis,
-            coulomb: EffectiveCoulomb::inactive_gxtb_slot(),
-            repulsion: EffectiveRepulsion::inactive_gxtb_slot(&structure),
+            theory_state,
             dispersion: Box::new(D4Dispersion::from_gxtb_binary_wired(&structure)),
-            halogen: None,
             max_iter: 250,
             mixer_damping: 0.4,
             save_integrals: false,
@@ -7346,7 +7344,6 @@ mod runtime_guard_tests {
             solvation_model_type: None,
             solvation_model_label: None,
             spin_polarization: None,
-            gxtb_state,
         };
 
         let runtime = build_singlepoint_runtime(
@@ -7484,9 +7481,7 @@ mod runtime_guard_tests {
     #[test]
     fn test_gxtb_classical_prescf_excludes_current_charge_repulsion_owned_by_scf() {
         use crate::container::InteractionList;
-        use crate::coulomb::effective::EffectiveCoulomb;
         use crate::disp::d4::D4Dispersion;
-        use crate::repulsion::effective::EffectiveRepulsion;
         use crate::xtb::gxtb::Model;
         use crate::xtb::h0::CoreHamiltonian;
 
@@ -7509,18 +7504,18 @@ mod runtime_guard_tests {
         );
         let basis = components.acp_basis.clone();
         let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
-        let gxtb_state = Some(crate::xtb::calculator::GxtbCalculatorState::new(
-            components.clone().into(),
-            structure.clone(),
-            &h0,
-        ));
+        let theory_state = crate::xtb::calculator::XtbCalculatorTheoryState::Gxtb(
+            crate::xtb::calculator::GxtbCalculatorState::new(
+                components.clone().into(),
+                structure.clone(),
+                &h0,
+            ),
+        );
         let calc = XtbCalculator {
             h0,
             basis,
-            coulomb: EffectiveCoulomb::inactive_gxtb_slot(),
-            repulsion: EffectiveRepulsion::inactive_gxtb_slot(&structure),
+            theory_state,
             dispersion: Box::new(D4Dispersion::from_gxtb_binary_wired(&structure)),
-            halogen: None,
             max_iter: 250,
             mixer_damping: 0.4,
             save_integrals: false,
@@ -7528,7 +7523,6 @@ mod runtime_guard_tests {
             solvation_model_type: None,
             solvation_model_label: None,
             spin_polarization: None,
-            gxtb_state,
         };
         let ctx = crate::context::Context::default();
         let mut dcache = crate::container::ContainerCache::new();
