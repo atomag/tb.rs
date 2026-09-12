@@ -583,12 +583,7 @@ fn fe3o4_pbc_structure_for_gxtb_trace() -> Structure {
 
 fn prepare_gxtb_trace_state(
     structure: &Structure,
-) -> (
-    BasisSet,
-    CoreHamiltonian,
-    EffectiveCoulomb,
-    PreparedSinglepointScfState,
-) {
+) -> (BasisSet, CoreHamiltonian, PreparedSinglepointScfState) {
     let model = Model::from_gxtb_tables(structure).expect("build g-xTB model");
     let components = model
         .prepare_pre_scf_components_with_gxtb_defaults(structure, structure.total_charge)
@@ -597,18 +592,11 @@ fn prepare_gxtb_trace_state(
     let h0 = CoreHamiltonian::new_gxtb(structure, &basis).expect("build g-xTB H0");
     let cn = components.state.coordination_numbers().internal().to_vec();
 
-    let mut coulomb_model = EffectiveCoulomb::inactive_gxtb_slot();
-    if structure.periodic != PeriodicBoundary::None {
-        coulomb_model
-            .enable_periodic(structure, 1.0e-6)
-            .expect("enable PBC Coulomb model");
-    }
-
     let mut prepared = PreparedSinglepointScfState::default();
     prepared.set_cn(Some(cn));
     prepared.set_gxtb_pre_scf_components(Some(components.clone().into()));
     prepared
-        .prepare(structure, &basis, &h0, &coulomb_model)
+        .prepare(structure, &basis, &h0, None)
         .expect("prepare g-xTB SCF runtime");
     prepared
         .set_gxtb_dispersion_for_tests(
@@ -616,7 +604,7 @@ fn prepare_gxtb_trace_state(
             structure,
         )
         .expect("prepare trace-only g-xTB D4 cache");
-    (basis, h0, coulomb_model, prepared)
+    (basis, h0, prepared)
 }
 
 fn read_periodic_parity_structure_for_scf_driver(filename: &str) -> Structure {
@@ -651,7 +639,7 @@ fn prepare_gfn2_trace_state(
     }
     let mut prepared = PreparedSinglepointScfState::default();
     prepared
-        .prepare(structure, &basis, &h0, &coulomb_model)
+        .prepare(structure, &basis, &h0, Some(&coulomb_model))
         .expect("prepare GFN2 SCF runtime");
     (basis, h0, coulomb_model, prepared)
 }
@@ -1155,12 +1143,11 @@ fn gxtb_shell_tb_runtime_participates_in_driver_potential_mixing_and_energy() {
     };
     settings.restart_wfn = Some(restart.clone());
 
-    let coulomb_model = EffectiveCoulomb::inactive_gxtb_slot();
     let mut prepared = PreparedSinglepointScfState::default();
     prepared.set_cn(Some(coordination_numbers.to_vec()));
     prepared.set_gxtb_pre_scf_components(Some(components.clone().into()));
     prepared
-        .prepare(&structure, &basis, &h0, &coulomb_model)
+        .prepare(&structure, &basis, &h0, None)
         .expect("prepare g-xTB SCF geometry");
     let prepared_h0_matrix;
     {
@@ -1391,12 +1378,11 @@ fn gxtb_released_repulsion_owner_writes_current_charge_potential() {
     };
     settings.restart_wfn = Some(restart.clone());
 
-    let coulomb_model = EffectiveCoulomb::inactive_gxtb_slot();
     let mut prepared = PreparedSinglepointScfState::default();
     prepared.set_cn(Some(coordination_numbers.clone()));
     prepared.set_gxtb_pre_scf_components(Some(components.clone().into()));
     prepared
-        .prepare(&structure, &basis, &h0, &coulomb_model)
+        .prepare(&structure, &basis, &h0, None)
         .expect("prepare g-xTB SCF geometry");
     prepared
         .set_gxtb_dispersion_for_tests(None, &structure)
@@ -1539,11 +1525,10 @@ fn gxtb_spin_polarization_participates_in_driver_potential_and_energy() {
     };
     settings.restart_wfn = Some(restart.clone());
 
-    let coulomb_model = EffectiveCoulomb::inactive_gxtb_slot();
     let mut prepared = PreparedSinglepointScfState::default();
     prepared.set_cn(Some(coordination_numbers.to_vec()));
     prepared
-        .prepare(&structure, &basis, &h0, &coulomb_model)
+        .prepare(&structure, &basis, &h0, None)
         .expect("prepare g-xTB SCF geometry");
     prepared
         .set_gxtb_dispersion_for_tests(None, &structure)
@@ -1740,11 +1725,10 @@ fn prepared_gxtb_d4srev_dispersion_participates_in_driver_energy_when_nonzero() 
     };
     settings.restart_wfn = Some(restart);
 
-    let coulomb_model = EffectiveCoulomb::inactive_gxtb_slot();
     let mut prepared = PreparedSinglepointScfState::default();
     prepared.set_cn(Some(coordination_numbers.to_vec()));
     prepared
-        .prepare(&structure, &basis, &h0, &coulomb_model)
+        .prepare(&structure, &basis, &h0, None)
         .expect("prepare g-xTB SCF geometry");
     prepared
         .set_gxtb_dispersion_for_tests(Some(D4Dispersion::from_gxtb(&structure)), &structure)
@@ -1977,12 +1961,11 @@ fn dense_fock_contribution_participates_in_driver_fock_and_energy() {
         state: Rc::clone(&dense_state),
     };
 
-    let coulomb_model = EffectiveCoulomb::inactive_gxtb_slot();
     let mut prepared = PreparedSinglepointScfState::default();
     prepared.set_cn(Some(coordination_numbers.to_vec()));
     prepared.set_dense_fock_contribution(Some(Box::new(dense)));
     prepared
-        .prepare(&structure, &basis, &h0, &coulomb_model)
+        .prepare(&structure, &basis, &h0, None)
         .expect("prepare dense-Fock SCF geometry");
     prepared
         .set_gxtb_dispersion_for_tests(None, &structure)
@@ -2299,7 +2282,7 @@ fn test_scf_water_regression_energy_charges_and_dipole() {
 }
 fn run_water_macrocycle_trace(max_iter: usize) -> ScfResult {
     let structure = water_structure_for_gxtb_trace();
-    let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+    let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
     prepared
         .set_gxtb_dispersion_for_tests(None, &structure)
         .expect("disable binary D4 for recovered source-handoff Fock replay test");
@@ -2313,7 +2296,7 @@ fn run_water_macrocycle_trace(max_iter: usize) -> ScfResult {
         &structure,
         &basis,
         &h0,
-        Some(&coulomb_model),
+        None,
         None,
         &mut settings,
         &mut prepared,
@@ -2328,7 +2311,7 @@ fn run_water_macrocycle_trace(max_iter: usize) -> ScfResult {
 #[test]
 fn gxtb_first_macrocycle_source_state_is_eeqbc_seed_before_update() {
     let structure = water_structure_for_gxtb_trace();
-    let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+    let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
     prepared
         .set_gxtb_dispersion_for_tests(None, &structure)
         .expect("disable binary D4 for recovered source-handoff Fock replay test");
@@ -2342,7 +2325,7 @@ fn gxtb_first_macrocycle_source_state_is_eeqbc_seed_before_update() {
         &structure,
         &basis,
         &h0,
-        Some(&coulomb_model),
+        None,
         None,
         &mut settings,
         &mut prepared,
@@ -2458,7 +2441,7 @@ fn gxtb_restricted_cycle2_fock_does_not_reuse_stale_mo_triangle() {
         0,
     );
 
-    let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+    let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
     let mut settings = ScfSettings::default();
     settings.convergence.max_iter = 2;
     settings.convergence.energy = -1.0;
@@ -2470,7 +2453,7 @@ fn gxtb_restricted_cycle2_fock_does_not_reuse_stale_mo_triangle() {
         &structure,
         &basis,
         &h0,
-        Some(&coulomb_model),
+        None,
         None,
         &mut settings,
         &mut prepared,
@@ -2527,7 +2510,7 @@ fn o10_6_live_six_case_driver_matches_raw_diis_state_and_handoff_trajectories() 
             .as_array()
             .unwrap_or_else(|| panic!("released {owner} cycles"));
 
-        let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+        let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
         let mut settings = ScfSettings::default();
         settings.convergence.max_iter = released_cycles.len();
         settings.collect_info = false;
@@ -2536,7 +2519,7 @@ fn o10_6_live_six_case_driver_matches_raw_diis_state_and_handoff_trajectories() 
             &structure,
             &basis,
             &h0,
-            Some(&coulomb_model),
+            None,
             None,
             &mut settings,
             &mut prepared,
@@ -2621,7 +2604,7 @@ fn o12_6b_nacoo2_live_trace_reports_first_x86_boundary_divergence() {
         .expect("released NaCoO2 cycles");
     assert_eq!(released_cycles, 90);
 
-    let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+    let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
     let mut settings = ScfSettings::default();
     settings.convergence.max_iter = 110;
     settings.collect_info = false;
@@ -2630,7 +2613,7 @@ fn o12_6b_nacoo2_live_trace_reports_first_x86_boundary_divergence() {
         &structure,
         &basis,
         &h0,
-        Some(&coulomb_model),
+        None,
         None,
         &mut settings,
         &mut prepared,
@@ -2732,7 +2715,7 @@ fn o12_6c_fe3o4_cycle1_full_unrestricted_fock_matches_x86() {
             .unwrap_or_else(|| panic!("released Fe3O4 cycle 1 {label}"))["payload"]
     };
 
-    let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+    let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
     let spin_polarization = SpinPolarization::new(&structure, &basis);
     let mut settings = ScfSettings::default();
     settings.convergence.max_iter = 1;
@@ -2742,7 +2725,7 @@ fn o12_6c_fe3o4_cycle1_full_unrestricted_fock_matches_x86() {
         &structure,
         &basis,
         &h0,
-        Some(&coulomb_model),
+        None,
         Some(&spin_polarization),
         &mut settings,
         &mut prepared,
@@ -2817,7 +2800,7 @@ fn o12_6d_ce2o3_cycle1_unrestricted_fock_matches_released_x86() {
             .unwrap_or_else(|| panic!("released Ce2O3 cycle 1 {label}"))["payload"]
     };
 
-    let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+    let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
     let read_x86_matrix = |path: &PathBuf, label: &str| {
         let capture = fs::read(path).unwrap_or_else(|err| panic!("read {label}: {err}"));
         assert_eq!(
@@ -2852,7 +2835,7 @@ fn o12_6d_ce2o3_cycle1_unrestricted_fock_matches_released_x86() {
         &structure,
         &basis,
         &h0,
-        Some(&coulomb_model),
+        None,
         Some(&spin_polarization),
         &mut settings,
         &mut prepared,
@@ -2911,7 +2894,7 @@ fn o12_6d_ce2o3_cycle1_unrestricted_fock_matches_released_x86() {
 #[test]
 fn gxtb_explicit_level_shift_is_after_diis_and_before_eigensolve() {
     let structure = water_structure_for_gxtb_trace();
-    let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+    let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
     prepared
         .set_gxtb_dispersion_for_tests(None, &structure)
         .expect("disable binary D4 for recovered source-handoff Fock replay test");
@@ -2928,7 +2911,7 @@ fn gxtb_explicit_level_shift_is_after_diis_and_before_eigensolve() {
         &structure,
         &basis,
         &h0,
-        Some(&coulomb_model),
+        None,
         None,
         &mut settings,
         &mut prepared,
@@ -2997,7 +2980,7 @@ fn gxtb_explicit_level_shift_is_after_diis_and_before_eigensolve() {
 #[test]
 fn gxtb_water_cation_macrocycle_trace_pins_driver_parity_surface() {
     let structure = water_cation_structure_for_gxtb_trace();
-    let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+    let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
 
     let mut settings = ScfSettings::default();
     settings.convergence.max_iter = 5;
@@ -3010,7 +2993,7 @@ fn gxtb_water_cation_macrocycle_trace_pins_driver_parity_surface() {
         &structure,
         &basis,
         &h0,
-        Some(&coulomb_model),
+        None,
         Some(&spin_probe),
         &mut settings,
         &mut prepared,
@@ -3138,7 +3121,7 @@ fn gxtb_water_cation_macrocycle_trace_pins_driver_parity_surface() {
 #[test]
 fn gxtb_macrocycle_trace_captures_water_fock_density_charge_spectrum_and_energy() {
     let structure = water_structure_for_gxtb_trace();
-    let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+    let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
     prepared
         .set_gxtb_dispersion_for_tests(None, &structure)
         .expect("disable binary D4 for recovered source-handoff Fock replay test");
@@ -3152,7 +3135,7 @@ fn gxtb_macrocycle_trace_captures_water_fock_density_charge_spectrum_and_energy(
         &structure,
         &basis,
         &h0,
-        Some(&coulomb_model),
+        None,
         None,
         &mut settings,
         &mut prepared,
@@ -3253,7 +3236,7 @@ fn gxtb_macrocycle_trace_captures_water_fock_density_charge_spectrum_and_energy(
 #[test]
 fn gxtb_later_cycle_source_handoff_replays_mixed_source_state_and_exposes_fock_residual() {
     let structure = water_structure_for_gxtb_trace();
-    let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+    let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
     prepared
         .set_gxtb_dispersion_for_tests(None, &structure)
         .expect("disable binary D4 for recovered source-handoff Fock replay test");
@@ -3267,7 +3250,7 @@ fn gxtb_later_cycle_source_handoff_replays_mixed_source_state_and_exposes_fock_r
         &structure,
         &basis,
         &h0,
-        Some(&coulomb_model),
+        None,
         None,
         &mut settings,
         &mut prepared,
@@ -3394,7 +3377,7 @@ fn gxtb_macrocycle_trace_comparator_accepts_stable_snapshot_clone() {
 #[test]
 fn gxtb_macrocycle_trace_captures_fe3o4_pbc_spin_channels_and_level_order() {
     let structure = fe3o4_pbc_structure_for_gxtb_trace();
-    let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+    let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
     let spin_polarization = SpinPolarization::new(&structure, &basis);
 
     let mut settings = ScfSettings::default();
@@ -3406,7 +3389,7 @@ fn gxtb_macrocycle_trace_captures_fe3o4_pbc_spin_channels_and_level_order() {
         &structure,
         &basis,
         &h0,
-        Some(&coulomb_model),
+        None,
         Some(&spin_polarization),
         &mut settings,
         &mut prepared,
@@ -3498,7 +3481,7 @@ fn gfn2_water_trah_builds_ao_basis_sigma_response() {
     let coulomb_model = EffectiveCoulomb::from_gfn2(&structure);
     let mut prepared = PreparedSinglepointScfState::default();
     prepared
-        .prepare(&structure, &basis, &h0, &coulomb_model)
+        .prepare(&structure, &basis, &h0, Some(&coulomb_model))
         .expect("prepare GFN2 SCF state");
 
     let mut settings = ScfSettings::default();
@@ -3545,7 +3528,7 @@ fn gfn2_water_trah_uses_analytic_sigma_without_finite_difference_fock_builds() {
     let coulomb_model = EffectiveCoulomb::from_gfn2(&structure);
     let mut prepared = PreparedSinglepointScfState::default();
     prepared
-        .prepare(&structure, &basis, &h0, &coulomb_model)
+        .prepare(&structure, &basis, &h0, Some(&coulomb_model))
         .expect("prepare GFN2 SCF state");
 
     let mut settings = ScfSettings::default();
@@ -3604,7 +3587,7 @@ fn gfn2_water_trah_uses_analytic_sigma_with_empty_interactions_and_d4_dispersion
         .expect("prepare D4 cache");
     let mut prepared = PreparedSinglepointScfState::default();
     prepared
-        .prepare(&structure, &basis, &h0, &coulomb_model)
+        .prepare(&structure, &basis, &h0, Some(&coulomb_model))
         .expect("prepare GFN2 SCF state");
 
     let mut settings = ScfSettings::default();
@@ -3654,7 +3637,7 @@ fn gfn2_water_analytic_sigma_matches_finite_difference_reference() {
     let coulomb_model = EffectiveCoulomb::from_gfn2(&structure);
     let mut prepared_state = PreparedSinglepointScfState::default();
     prepared_state
-        .prepare(&structure, &basis, &h0, &coulomb_model)
+        .prepare(&structure, &basis, &h0, Some(&coulomb_model))
         .expect("prepare GFN2 SCF state");
 
     let mut settings = ScfSettings::default();
@@ -3806,7 +3789,7 @@ fn gfn2_water_analytic_sigma_with_d4_matches_finite_difference_reference() {
     let mut interaction_cache = ContainerCache::new();
     let mut prepared_state = PreparedSinglepointScfState::default();
     prepared_state
-        .prepare(&structure, &basis, &h0, &coulomb_model)
+        .prepare(&structure, &basis, &h0, Some(&coulomb_model))
         .expect("prepare GFN2 SCF state");
 
     let mut settings = ScfSettings::default();
@@ -4184,7 +4167,7 @@ fn trah_ao_sigma_includes_active_dense_fock_response() {
 fn gxtb_water_trah_builds_ao_basis_sigma_response() {
     reset_trah_ao_sigma_response_calls();
     let structure = water_structure_for_gxtb_trace();
-    let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+    let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
 
     let mut settings = ScfSettings::default();
     settings.convergence.max_iter = 2;
@@ -4200,7 +4183,7 @@ fn gxtb_water_trah_builds_ao_basis_sigma_response() {
         &structure,
         &basis,
         &h0,
-        Some(&coulomb_model),
+        None,
         None,
         &mut settings,
         &mut prepared,
@@ -4222,7 +4205,7 @@ fn gxtb_water_trah_builds_ao_basis_sigma_response() {
 #[test]
 fn gxtb_trah_ao_sigma_zero_step_cancels_constant_potential_terms() {
     let structure = water_structure_for_gxtb_trace();
-    let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+    let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
 
     let mut settings = ScfSettings::default();
     settings.convergence.max_iter = 1;
@@ -4234,7 +4217,7 @@ fn gxtb_trah_ao_sigma_zero_step_cancels_constant_potential_terms() {
         &structure,
         &basis,
         &h0,
-        Some(&coulomb_model),
+        None,
         None,
         &mut settings,
         &mut prepared,
@@ -4292,7 +4275,7 @@ fn gxtb_trah_ao_sigma_zero_step_cancels_constant_potential_terms() {
         &geometry.integrals,
         &geometry.sparse_kernel_cache,
         &geometry.mulliken_projection_cache,
-        Some(&coulomb_model),
+        None,
         None,
         gxtb_spin_polarization,
         gxtb_aes,
@@ -4356,7 +4339,7 @@ fn gfn2_mno2_pbc_trah_sigma_matches_finite_difference_gradient() {
 // Opt-in: long WIP Fe3O4 AutoTRAH convergence probe; run with --features recovery-tests --release
 fn gxtb_fe3o4_pbc_autotrah_orbital_update_smoke() {
     let structure = fe3o4_pbc_structure_for_gxtb_trace();
-    let (basis, h0, coulomb_model, mut prepared) = prepare_gxtb_trace_state(&structure);
+    let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
     let spin_polarization = SpinPolarization::new(&structure, &basis);
 
     let mut settings = ScfSettings::default();
@@ -4379,7 +4362,7 @@ fn gxtb_fe3o4_pbc_autotrah_orbital_update_smoke() {
         &structure,
         &basis,
         &h0,
-        Some(&coulomb_model),
+        None,
         Some(&spin_polarization),
         &mut settings,
         &mut prepared,

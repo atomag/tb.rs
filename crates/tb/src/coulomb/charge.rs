@@ -31,23 +31,6 @@ pub struct ChargeCoulomb {
 }
 
 impl ChargeCoulomb {
-    /// Construct the inactive generic Coulomb slot carried by g-xTB.
-    ///
-    /// g-xTB owns charge-fluctuation terms in its prepared model; this value
-    /// exists only until shared calculator storage is split by method.
-    pub(crate) fn inactive_gxtb_slot() -> Self {
-        Self {
-            cutoff: 40.0,
-            damp: 2.0,
-            qref: 0.0,
-            rcut: 10.0,
-            gexp: 2.0,
-            hubbard_screening: None,
-            hubbard: None,
-            atom_types: None,
-        }
-    }
-
     /// Set Hubbard parameters from nested Vec [mshell, mshell, nid, nid]
     pub fn set_hubbard_parameters(&mut self, hubbard: Vec<Vec<Vec<Vec<Real>>>>) {
         self.set_hubbard_parameters_from_nested(&hubbard);

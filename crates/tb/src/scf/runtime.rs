@@ -304,7 +304,7 @@ impl PreparedSinglepointScfState {
         structure: &Structure,
         basis: &BasisSet,
         hamiltonian: &CoreHamiltonian,
-        coulomb: &EffectiveCoulomb,
+        gfn2_coulomb: Option<&EffectiveCoulomb>,
     ) -> Result<()> {
         let cn_owned = self.cn.take();
         let result = (|| {
@@ -319,6 +319,11 @@ impl PreparedSinglepointScfState {
                         Some(PreparedMethodScfRuntime::Gfn2(runtime)) => Some(runtime),
                         _ => None,
                     };
+                    let coulomb = gfn2_coulomb.ok_or_else(|| {
+                        Error::InvalidInput(
+                            "GFN2 SCF preparation requires a shell-Coulomb model".to_string(),
+                        )
+                    })?;
                     let runtime = Gfn2SinglepointScfRuntime::prepare(
                         previous,
                         coulomb,
@@ -1048,7 +1053,6 @@ mod tests {
             .expect("periodic H2 pre-SCF components");
         let h0 = CoreHamiltonian::new_gxtb(&structure, &components.h0_basis)
             .expect("periodic H2 g-xTB H0");
-        let coulomb = EffectiveCoulomb::inactive_gxtb_slot();
         let expected_periodic = ThirdOrder::from_gxtb_tables_with_translations(
             &structure,
             &components.acp_basis,
@@ -1080,7 +1084,7 @@ mod tests {
         ));
         prepared.set_gxtb_pre_scf_components(Some(components.clone().into()));
         prepared
-            .prepare(&structure, &components.acp_basis, &h0, &coulomb)
+            .prepare(&structure, &components.acp_basis, &h0, None)
             .expect("prepare periodic H2 SCF runtime");
         let runtime_tb3 = prepared
             .gxtb_runtime()
@@ -1118,14 +1122,13 @@ mod tests {
         );
         let basis = components.acp_basis.clone();
         let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
-        let coulomb = EffectiveCoulomb::inactive_gxtb_slot();
         let mut prepared = PreparedSinglepointScfState::default();
         prepared.set_cn(Some(
             components.state.coordination_numbers().internal().to_vec(),
         ));
 
         prepared
-            .prepare(&structure, &basis, &h0, &coulomb)
+            .prepare(&structure, &basis, &h0, None)
             .expect("prepare g-xTB state with default binary-parity SCF hooks");
 
         assert!(
@@ -1157,7 +1160,6 @@ mod tests {
         );
         let h0 = CoreHamiltonian::new_gxtb(&structure, &components.h0_basis)
             .expect("build g-xTB H0 defaults");
-        let coulomb = EffectiveCoulomb::inactive_gxtb_slot();
         let mut prepared = PreparedSinglepointScfState::default();
         prepared.set_cn(Some(
             components.state.coordination_numbers().internal().to_vec(),
@@ -1165,7 +1167,7 @@ mod tests {
         prepared.set_gxtb_pre_scf_components(Some(components.clone()));
 
         prepared
-            .prepare(&structure, &components.acp_basis, &h0, &coulomb)
+            .prepare(&structure, &components.acp_basis, &h0, None)
             .expect("prepare g-xTB state with pre-SCF one-electron matrix");
 
         let acp_max = components

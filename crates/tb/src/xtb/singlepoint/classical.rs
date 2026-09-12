@@ -93,11 +93,16 @@ pub(super) fn prepare_classical_prescf(
             return Ok(total_energy);
         }
 
+        let gfn2 = calc.gfn2_state().ok_or_else(|| {
+            Error::InvalidInput(
+                "GFN2 classical preparation requires GFN2 calculator state".to_string(),
+            )
+        })?;
         let (repulsion_energies, repulsion_grad, repulsion_sigma) = if compute_derivatives {
-            calc.repulsion.get_engrad_sigma_atomwise(mol)
+            gfn2.repulsion.get_engrad_sigma_atomwise(mol)
         } else {
             (
-                calc.repulsion.get_potential(mol),
+                gfn2.repulsion.get_potential(mol),
                 Array2::zeros((mol.natoms, 3)),
                 Array2::zeros((3, 3)),
             )
@@ -124,7 +129,7 @@ pub(super) fn prepare_classical_prescf(
         let mut total_grad = compute_derivatives.then(|| repulsion_grad + &dispersion_grad);
         let mut total_sigma = compute_derivatives.then(|| repulsion_sigma + &dispersion_sigma);
 
-        if let Some(halogen) = &calc.halogen {
+        if let Some(halogen) = &gfn2.halogen {
             let mut halogen_energies = vec![0.0; mol.natoms];
             if compute_derivatives {
                 let mut halogen_grad = Array2::zeros((mol.natoms, 3));

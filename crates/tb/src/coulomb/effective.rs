@@ -81,18 +81,6 @@ impl EffectiveCoulomb {
         }
         info
     }
-    /// Construct the inactive generic Coulomb slot carried by g-xTB.
-    pub(crate) fn inactive_gxtb_slot() -> Self {
-        Self {
-            charge: ChargeCoulomb::inactive_gxtb_slot(),
-            multipole: None,
-            uses_multipole_channels: false,
-            multipole_cutoff: 15.0,
-            ewald: None,
-            wignerseitz: None,
-        }
-    }
-
     /// Create EffectiveCoulomb for periodic systems with Ewald summation
     pub fn new_for_periodic(structure: &Structure, accuracy: Real) -> Result<Self> {
         let mut this = Self::from_gfn2(structure);
