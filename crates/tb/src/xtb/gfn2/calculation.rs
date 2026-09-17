@@ -259,7 +259,133 @@ impl Gfn2Calculation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mctc::io::Element;
+    use mctc::io::{read_structure, CoordinateUnit, Element};
+    use std::path::PathBuf;
+
+    fn isotropically_strained(mut structure: Structure, strain: Real) -> Structure {
+        let scale = 1.0 + strain;
+        for position in &mut structure.positions {
+            position.coords *= scale;
+        }
+        structure
+            .lattice
+            .as_mut()
+            .expect("periodic stress fixture must have a lattice")
+            .vectors *= scale;
+        structure
+    }
+
+    fn periodic_tio2() -> Structure {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/parity_systems/TiO2_rutile.poscar");
+        read_structure(&path, None, CoordinateUnit::Angstrom)
+            .expect("read periodic TiO2 stress fixture")
+    }
+
+    #[test]
+    fn periodic_cartesian_gradient_matches_total_energy_finite_difference() {
+        let structure = periodic_tio2();
+        let options = ScfOptions {
+            energy_threshold: 1.0e-10,
+            density_threshold: 1.0e-8,
+            max_iterations: 250,
+            ..ScfOptions::default()
+        };
+
+        let mut calculation = Gfn2::default()
+            .prepare(structure.clone())
+            .expect("prepare periodic GFN2 Cartesian derivative fixture");
+        let derivatives = calculation
+            .gradient(&options)
+            .expect("evaluate periodic GFN2 Cartesian derivatives");
+        assert!(derivatives.energy.convergence.converged);
+        let analytic = derivatives.gradient[[2, 1]];
+
+        let step = 1.0e-4;
+        let mut plus = structure.clone();
+        plus.positions[2].y += step;
+        let mut minus = structure;
+        minus.positions[2].y -= step;
+        let mut plus_calc = Gfn2::default()
+            .prepare(plus)
+            .expect("prepare +displacement");
+        let mut minus_calc = Gfn2::default()
+            .prepare(minus)
+            .expect("prepare -displacement");
+        let e_plus = plus_calc.energy(&options).expect("+displacement energy");
+        let e_minus = minus_calc.energy(&options).expect("-displacement energy");
+        assert!(e_plus.convergence.converged && e_minus.convergence.converged);
+        let finite_difference = (e_plus.total - e_minus.total) / (2.0 * step);
+        let abs_error = (analytic - finite_difference).abs();
+        let scale = analytic.abs().max(finite_difference.abs()).max(1.0);
+        assert!(
+            abs_error <= 2.0e-4 || abs_error / scale <= 2.0e-3,
+            "periodic GFN2 Cartesian derivative mismatch: analytic={analytic:.12e}, finite_difference={finite_difference:.12e}, abs_error={abs_error:.3e}"
+        );
+    }
+
+    #[test]
+    fn periodic_stress_matches_total_energy_isotropic_strain_derivative() {
+        let structure = periodic_tio2();
+        let options = ScfOptions {
+            energy_threshold: 1.0e-10,
+            density_threshold: 1.0e-8,
+            max_iterations: 250,
+            ..ScfOptions::default()
+        };
+
+        let volume = structure
+            .lattice
+            .as_ref()
+            .expect("periodic stress fixture must have a lattice")
+            .vectors
+            .determinant()
+            .abs();
+        let mut calculation = Gfn2::default()
+            .prepare(structure.clone())
+            .expect("prepare periodic GFN2 stress fixture");
+        let derivatives = calculation
+            .gradient(&options)
+            .expect("evaluate periodic GFN2 derivatives");
+        assert!(derivatives.energy.convergence.converged);
+        let sigma = derivatives
+            .deformation_derivative
+            .as_ref()
+            .expect("periodic GFN2 gradient must include deformation derivative");
+        let stress = derivatives
+            .stress
+            .as_ref()
+            .expect("periodic GFN2 gradient must include physical stress");
+        for row in 0..3 {
+            for col in 0..3 {
+                assert!(
+                    (stress[[row, col]] * volume - sigma[[row, col]]).abs() < 1.0e-12,
+                    "public stress must be the volume-normalized deformation derivative"
+                );
+            }
+        }
+        assert!(stress.iter().any(|value| value.abs() > 1.0e-8));
+        let analytic = sigma[[0, 0]] + sigma[[1, 1]] + sigma[[2, 2]];
+
+        let step = 1.0e-4;
+        let plus = isotropically_strained(structure.clone(), step);
+        let minus = isotropically_strained(structure, -step);
+        let mut plus_calc = Gfn2::default().prepare(plus).expect("prepare +strain");
+        let mut minus_calc = Gfn2::default().prepare(minus).expect("prepare -strain");
+        let e_plus = plus_calc.energy(&options).expect("+strain energy");
+        let e_minus = minus_calc.energy(&options).expect("-strain energy");
+        assert!(e_plus.convergence.converged && e_minus.convergence.converged);
+        let finite_difference = (e_plus.total - e_minus.total) / (2.0 * step);
+        let finite_difference_pre_scf = (e_plus.pre_scf - e_minus.pre_scf) / (2.0 * step);
+        let finite_difference_electronic = (e_plus.electronic - e_minus.electronic) / (2.0 * step);
+
+        let abs_error = (analytic - finite_difference).abs();
+        let scale = analytic.abs().max(finite_difference.abs()).max(1.0);
+        assert!(
+            abs_error <= 2.0e-5 || abs_error / scale <= 2.0e-4,
+            "periodic GFN2 deformation derivative mismatch: analytic_trace={analytic:.12e}, finite_difference={finite_difference:.12e}, finite_difference_pre_scf={finite_difference_pre_scf:.12e}, finite_difference_electronic={finite_difference_electronic:.12e}, abs_error={abs_error:.3e}"
+        );
+    }
 
     #[test]
     fn session_retains_and_invalidates_preparation() {

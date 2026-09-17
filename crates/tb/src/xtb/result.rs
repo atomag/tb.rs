@@ -3,6 +3,7 @@
 #![deny(missing_docs)]
 
 use mctc::env::Real;
+use mctc::io::Structure;
 use ndarray::{Array1, Array2};
 
 use crate::error::{Error, Result};
@@ -68,11 +69,19 @@ pub struct GradientResult {
     /// Rows follow input atom order; columns are x, y, z. Nuclear forces are
     /// the negative of this derivative. The returned array owns its allocation.
     pub gradient: Array2<Real>,
-    /// Raw deformation derivative in Hartree, row-major shape `(3, 3)`.
+    /// Stress tensor in Hartree/Bohr³, row-major shape `(3, 3)`.
     ///
-    /// This tensor has no volume normalization or pressure sign conversion.
-    /// Use the lattice-gradient conversion for derivatives of cell vectors.
+    /// For a periodic cell of volume `V`, this is `(1 / V) dE/dε`, where `ε`
+    /// is the affine strain. This matches the sign convention consumed by ASE
+    /// cell filters, which form the cell virial as `-V * stress`.
+    /// For finite systems, where stress is undefined, the legacy raw tensor is
+    /// retained for compatibility.
     pub stress: Option<Array2<Real>>,
+    /// Extensive affine deformation derivative `dE/dε` in Hartree.
+    ///
+    /// This is the raw tensor assembled by the analytic derivative pipeline and
+    /// is the quantity required by internal lattice-coordinate optimizers.
+    pub deformation_derivative: Option<Array2<Real>>,
 }
 
 /// Atom-resolved energy decomposition.
@@ -116,15 +125,32 @@ pub(crate) fn energy_from_raw(raw: SinglepointOutput) -> EnergyResult {
     }
 }
 
-pub(crate) fn gradient_from_raw(mut raw: SinglepointOutput) -> Result<GradientResult> {
+pub(crate) fn gradient_from_raw(
+    mut raw: SinglepointOutput,
+    structure: &Structure,
+) -> Result<GradientResult> {
     let gradient = raw.gradient.take().ok_or_else(|| {
         Error::InvalidInput("gradient operation completed without a gradient".to_string())
     })?;
-    let stress = raw.stress.take();
+    let deformation_derivative = raw.stress.take();
+    let stress = if let (Some(deformation_derivative), Some(lattice)) =
+        (deformation_derivative.as_ref(), structure.lattice.as_ref())
+    {
+        let volume = lattice.vectors.determinant().abs();
+        if !volume.is_finite() || volume <= Real::EPSILON {
+            return Err(Error::InvalidInput(
+                "periodic stress requires a finite nonzero cell volume".to_string(),
+            ));
+        }
+        Some(deformation_derivative.mapv(|value| value / volume))
+    } else {
+        deformation_derivative.clone()
+    };
     Ok(GradientResult {
         energy: energy_from_raw(raw),
         gradient,
         stress,
+        deformation_derivative,
     })
 }
 

@@ -2857,6 +2857,30 @@ mod tblite_impl {
                 accumulate_sigma_matrix(&self_ds, sigma, 0.5);
             }
 
+            // `amat_sdq_rec_3d` contains the reciprocal k=0 constants
+            //   A_dd = (4π/V) I / 6,
+            //   A_sq = -(4π/V) I / 9.
+            // They have no Cartesian force, but their explicit V^{-1} factor
+            // contributes to the deformation derivative.  The nonzero-k helper
+            // above cannot carry this term because k=0 is deliberately omitted
+            // from `rtrans`.
+            let fac = 4.0 * PI / volume;
+            let mut total_dipole = [0.0; 3];
+            let mut total_charge = 0.0;
+            let mut total_quadrupole_trace = 0.0;
+            for iat in 0..nat {
+                total_charge += charges[iat];
+                total_dipole[0] += dpat[[0, iat]];
+                total_dipole[1] += dpat[[1, iat]];
+                total_dipole[2] += dpat[[2, iat]];
+                total_quadrupole_trace += qpat[[0, iat]] + qpat[[2, iat]] + qpat[[5, iat]];
+            }
+            let zero_mode_energy = fac / 12.0 * dot3(total_dipole, total_dipole)
+                - fac / 9.0 * total_charge * total_quadrupole_trace;
+            for axis in 0..3 {
+                sigma[[axis, axis]] -= zero_mode_energy;
+            }
+
             Ok(())
         }
 
@@ -3985,15 +4009,6 @@ mod tblite_impl {
         ]
     }
 
-    fn quadrupole_scalar(q: &[f64; 6], vec: &[f64; 3]) -> f64 {
-        q[0] * vec[0] * vec[0]
-            + q[2] * vec[1] * vec[1]
-            + q[5] * vec[2] * vec[2]
-            + 2.0 * q[1] * vec[0] * vec[1]
-            + 2.0 * q[3] * vec[0] * vec[2]
-            + 2.0 * q[4] * vec[1] * vec[2]
-    }
-
     fn quadrupole_scalar_and_vector(q: &[f64; 6], vec: &[f64; 3]) -> (f64, [f64; 3]) {
         let qv = quadrupole_vector_contract(q, vec);
         let scalar = q[0] * vec[0] * vec[0]
@@ -4219,6 +4234,11 @@ mod tblite_impl {
             let dpiqj = dot3(vec, mi) * qj;
             let qidpj = dot3(vec, mj) * qi;
             let factor = 2.0 / g2 + 0.5 / alpha2;
+            let sd_vector = [
+                mi[0] * qj - mj[0] * qi,
+                mi[1] * qj - mj[1] * qi,
+                mi[2] * qj - mj[2] * qi,
+            ];
 
             for k in 0..3 {
                 dg[k] -= 2.0 * vec[k] * cosk * (dpiqj - qidpj);
@@ -4227,31 +4247,52 @@ mod tblite_impl {
                 for col in 0..3 {
                     let delta = if row == col { 1.0 } else { 0.0 };
                     ds[row][col] +=
-                        2.0 * sink * (dpiqj - qidpj) * (factor * vec[row] * vec[col] - delta);
+                        2.0 * sink * (dpiqj - qidpj) * (factor * vec[row] * vec[col] - delta)
+                            - sink
+                                * (vec[row] * sd_vector[col]
+                                    + sd_vector[row] * vec[col]);
                 }
             }
 
             let dpiv = dot3(mi, vec);
             let dpjv = dot3(mj, vec);
+            let dd_vector = [
+                mi[0] * dpjv + mj[0] * dpiv,
+                mi[1] * dpjv + mj[1] * dpiv,
+                mi[2] * dpjv + mj[2] * dpiv,
+            ];
             for k in 0..3 {
                 dg[k] += vec[k] * sink * dpiv * dpjv;
             }
             for row in 0..3 {
                 for col in 0..3 {
                     let delta = if row == col { 1.0 } else { 0.0 };
-                    ds[row][col] += cosk * dpiv * dpjv * (factor * vec[row] * vec[col] - delta);
+                    ds[row][col] += cosk
+                        * (dpiv * dpjv * (factor * vec[row] * vec[col] - delta)
+                            - 0.5
+                                * (vec[row] * dd_vector[col]
+                                    + dd_vector[row] * vec[col]));
                 }
             }
 
-            let qiqpj = qi * quadrupole_scalar(&tj, &vec);
-            let qpiqj = qj * quadrupole_scalar(&ti, &vec);
+            let (ti_scalar, ti_vector) = quadrupole_scalar_and_vector(&ti, &vec);
+            let (tj_scalar, tj_vector) = quadrupole_scalar_and_vector(&tj, &vec);
+            let qiqpj = qi * tj_scalar;
+            let qpiqj = qj * ti_scalar;
+            let sq_vector = [
+                qi * tj_vector[0] + qj * ti_vector[0],
+                qi * tj_vector[1] + qj * ti_vector[1],
+                qi * tj_vector[2] + qj * ti_vector[2],
+            ];
             for k in 0..3 {
                 dg[k] += vec[k] * sink * (qiqpj + qpiqj);
             }
             for row in 0..3 {
                 for col in 0..3 {
                     let delta = if row == col { 1.0 } else { 0.0 };
-                    ds[row][col] += cosk * (qiqpj + qpiqj) * (factor * vec[row] * vec[col] - delta);
+                    ds[row][col] += cosk
+                        * ((qiqpj + qpiqj) * (factor * vec[row] * vec[col] - delta)
+                            - (vec[row] * sq_vector[col] + sq_vector[row] * vec[col]));
                 }
             }
         }
@@ -4300,7 +4341,8 @@ mod tblite_impl {
                 for row in 0..3 {
                     for col in 0..3 {
                         let delta = if row == col { 1.0 } else { 0.0 };
-                        ds[row][col] += 2.0 * sink * value * (factor * vec[row] * vec[col] - delta);
+                        ds[row][col] +=
+                            2.0 * sink * value * (factor * vec[row] * vec[col] - delta);
                     }
                 }
             }
@@ -4313,21 +4355,24 @@ mod tblite_impl {
                 for row in 0..3 {
                     for col in 0..3 {
                         let delta = if row == col { 1.0 } else { 0.0 };
-                        ds[row][col] += cosk * value * (factor * vec[row] * vec[col] - delta);
+                        ds[row][col] +=
+                            cosk * value * (factor * vec[row] * vec[col] - delta);
                     }
                 }
             }
 
             if alpha_sq != 0.0 {
-                let value = alpha_sq
-                    * (qi * quadrupole_scalar(&tj, &vec) + qj * quadrupole_scalar(&ti, &vec));
+                let (ti_scalar, _) = quadrupole_scalar_and_vector(&ti, &vec);
+                let (tj_scalar, _) = quadrupole_scalar_and_vector(&tj, &vec);
+                let value = alpha_sq * (qi * tj_scalar + qj * ti_scalar);
                 for k in 0..3 {
                     dg[k] += vec[k] * sink * value;
                 }
                 for row in 0..3 {
                     for col in 0..3 {
                         let delta = if row == col { 1.0 } else { 0.0 };
-                        ds[row][col] += cosk * value * (factor * vec[row] * vec[col] - delta);
+                        ds[row][col] +=
+                            cosk * value * (factor * vec[row] * vec[col] - delta);
                     }
                 }
             }
@@ -4386,19 +4431,22 @@ mod tblite_impl {
             for row in 0..3 {
                 for col in 0..3 {
                     let delta = if row == col { 1.0 } else { 0.0 };
-                    ds[1][row][col] += cosk * dd_value * (factor * vec[row] * vec[col] - delta);
+                    ds[1][row][col] +=
+                        cosk * dd_value * (factor * vec[row] * vec[col] - delta);
                 }
             }
 
-            let sq_value = ewald_asymptote_d2
-                * (qi * quadrupole_scalar(&tj, &vec) + qj * quadrupole_scalar(&ti, &vec));
+            let (ti_scalar, _) = quadrupole_scalar_and_vector(&ti, &vec);
+            let (tj_scalar, _) = quadrupole_scalar_and_vector(&tj, &vec);
+            let sq_value = ewald_asymptote_d2 * (qi * tj_scalar + qj * ti_scalar);
             for k in 0..3 {
                 dg[2][k] += vec[k] * sink * sq_value;
             }
             for row in 0..3 {
                 for col in 0..3 {
                     let delta = if row == col { 1.0 } else { 0.0 };
-                    ds[2][row][col] += cosk * sq_value * (factor * vec[row] * vec[col] - delta);
+                    ds[2][row][col] +=
+                        cosk * sq_value * (factor * vec[row] * vec[col] - delta);
                 }
             }
         }
@@ -4480,8 +4528,8 @@ mod tblite_impl {
             for k in 0..3 {
                 dg[k] += g_sd[k];
             }
-            // Match tblite's direct-space helper semantics exactly: the
-            // charge-dipole stress contribution is not carried forward here.
+            let ds_sd = sym_outer_sigma(&vec, &g_sd);
+            add_scaled_sigma_to_array(&mut ds, &ds_sd, 1.0);
 
             let mut g_dd = [
                 -2.0 * fdmp5 * g5 * dpidpj * vec[0]
@@ -4519,7 +4567,8 @@ mod tblite_impl {
             for k in 0..3 {
                 dg[k] += g_dd[k];
             }
-            ds = sym_outer_sigma(&vec, &g_dd);
+            let ds_dd = sym_outer_sigma(&vec, &g_dd);
+            add_scaled_sigma_to_array(&mut ds, &ds_dd, 1.0);
 
             let (ti_scalar, ti_vec) = quadrupole_scalar_and_vector(&ti, &vec);
             let (tj_scalar, tj_vec) = quadrupole_scalar_and_vector(&tj, &vec);
@@ -5385,8 +5434,122 @@ mod tblite_impl {
             assert_eq!(actual_sigma, expected_sigma);
         }
 
+        fn isotropically_strained_structure(structure: &Structure, strain: f64) -> Structure {
+            let scale = 1.0 + strain;
+            let deformation = Matrix3::new(
+                scale, 0.0, 0.0,
+                0.0, scale, 0.0,
+                0.0, 0.0, scale,
+            );
+            let positions = structure
+                .positions
+                .iter()
+                .map(|point| {
+                    let vector = deformation * point.coords;
+                    Point3::from(vector)
+                })
+                .collect();
+            let lattice = structure
+                .lattice
+                .as_ref()
+                .map(|lattice| Lattice::new(deformation * lattice.vectors));
+            Structure {
+                natoms: structure.natoms,
+                elements: structure.elements.clone(),
+                positions,
+                lattice,
+                periodic: structure.periodic,
+                charges: structure.charges.clone(),
+                total_charge: structure.total_charge,
+                num_unpaired: structure.num_unpaired,
+            }
+        }
+
+        fn aes_trace_and_fd(
+            structure: &Structure,
+            charges: &[f64],
+            dpat: &Array2<f64>,
+            qpat: &Array2<f64>,
+        ) -> (f64, f64) {
+            let model = Multipole::from_gfn2(structure, None).unwrap();
+            let (_gradient, sigma) = model
+                .gradient_sigma(structure, charges, dpat, qpat, None, None)
+                .unwrap();
+            let analytic = sigma[[0, 0]] + sigma[[1, 1]] + sigma[[2, 2]];
+            let step = 1.0e-6;
+            let plus = isotropically_strained_structure(structure, step);
+            let minus = isotropically_strained_structure(structure, -step);
+            let plus_model = Multipole::from_gfn2(&plus, None).unwrap();
+            let minus_model = Multipole::from_gfn2(&minus, None).unwrap();
+            let e_plus = plus_model.energy_aes(charges, dpat, qpat);
+            let e_minus = minus_model.energy_aes(charges, dpat, qpat);
+            (analytic, (e_plus - e_minus) / (2.0 * step))
+        }
+
         #[test]
-        fn test_direct_periodic_sd_only_does_not_contribute_sigma() {
+        fn test_periodic_aes_sigma_matches_isotropic_strain_finite_difference() {
+            let structure = Structure::new(
+                vec![Element::Titanium, Element::Oxygen],
+                vec![Point3::new(0.7, 1.1, 0.4), Point3::new(3.2, 2.0, 1.6)],
+            )
+            .unwrap()
+            .with_lattice(
+                Lattice::new(Matrix3::new(
+                    8.0, 0.0, 0.0,
+                    0.0, 8.5, 0.0,
+                    0.0, 0.0, 9.0,
+                )),
+                PeriodicBoundary::Bulk,
+            );
+            let charges = vec![0.35, -0.27];
+            let dpat = Array2::from_shape_vec(
+                (3, 2),
+                vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11],
+            )
+            .unwrap();
+            let qpat = Array2::from_shape_vec(
+                (6, 2),
+                vec![
+                    0.09, -0.04, 0.02, 0.03, -0.05, 0.06,
+                    -0.01, 0.08, 0.07, -0.02, -0.04, -0.02,
+                ],
+            )
+            .unwrap();
+            let zero_charge = vec![0.0; 2];
+            let zero_dipole = Array2::zeros((3, 2));
+            let zero_quadrupole = Array2::zeros((6, 2));
+
+            let (dd_analytic, dd_fd) =
+                aes_trace_and_fd(&structure, &zero_charge, &dpat, &zero_quadrupole);
+            let (sq_analytic, sq_fd) =
+                aes_trace_and_fd(&structure, &charges, &zero_dipole, &qpat);
+            let (sd_dd_analytic, sd_dd_fd) =
+                aes_trace_and_fd(&structure, &charges, &dpat, &zero_quadrupole);
+            let sd_analytic = sd_dd_analytic - dd_analytic;
+            let sd_fd = sd_dd_fd - dd_fd;
+            let (analytic, finite_difference) =
+                aes_trace_and_fd(&structure, &charges, &dpat, &qpat);
+
+            assert!(
+                (sd_analytic - sd_fd).abs() < 2.0e-5,
+                "periodic AES charge-dipole deformation mismatch: analytic={sd_analytic:.12e}, finite_difference={sd_fd:.12e}"
+            );
+            assert!(
+                (dd_analytic - dd_fd).abs() < 2.0e-5,
+                "periodic AES dipole-dipole deformation mismatch: analytic={dd_analytic:.12e}, finite_difference={dd_fd:.12e}"
+            );
+            assert!(
+                (sq_analytic - sq_fd).abs() < 2.0e-5,
+                "periodic AES charge-quadrupole deformation mismatch: analytic={sq_analytic:.12e}, finite_difference={sq_fd:.12e}"
+            );
+            assert!(
+                (analytic - finite_difference).abs() < 2.0e-5,
+                "periodic AES deformation derivative mismatch: analytic_trace={analytic:.12e}, finite_difference={finite_difference:.12e}"
+            );
+        }
+
+        #[test]
+        fn test_direct_periodic_sd_contributes_sigma() {
             let mut trans = Array2::zeros((3, 1));
             trans[[0, 0]] = 1.2;
             trans[[1, 0]] = -0.4;
@@ -5408,13 +5571,17 @@ mod tblite_impl {
             );
 
             assert!(dg.iter().any(|value| value.abs() > 1.0e-12));
-            let sigma_norm = ds
-                .iter()
-                .flat_map(|row| row.iter())
-                .map(|value| value * value)
-                .sum::<f64>()
-                .sqrt();
-            assert!(sigma_norm < 1.0e-12);
+            let expected = sym_outer_sigma(&[1.5, -0.6, 0.8], &dg);
+            for row in 0..3 {
+                for col in 0..3 {
+                    assert!(
+                        (ds[row][col] - expected[row][col]).abs() < 1.0e-12,
+                        "charge-dipole sigma mismatch ({row},{col}): got={} expected={}",
+                        ds[row][col],
+                        expected[row][col]
+                    );
+                }
+            }
         }
 
         #[test]
