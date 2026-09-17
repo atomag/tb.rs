@@ -8,7 +8,7 @@
 use mctc::io::Structure;
 
 use super::calculation::GxtbCalculation;
-use super::scf::GxtbExecutionPolicy;
+use super::scf::{GxtbAdapterSelector, GxtbExecutionPolicy};
 use super::{GxtbSystem, ResponseLevel};
 use crate::error::Result;
 use crate::solvation::SolvationInput;
@@ -17,6 +17,8 @@ use dftd3::D3Parameters;
 /// Dispersion contribution selected before preparing g-xTB.
 #[derive(Debug, Clone)]
 pub enum GxtbDispersion {
+    /// No empirical dispersion correction.
+    None,
     /// Native self-consistent revD4 pair energy and charge-independent ATM term.
     NativeRevD4,
     /// Charge-independent D3 pair/ATM correction with explicit damping parameters.
@@ -35,6 +37,7 @@ pub struct Gxtb {
     dispersion: GxtbDispersion,
     response_level: ResponseLevel,
     execution: GxtbExecutionPolicy,
+    adapter: GxtbAdapterSelector,
     spin_polarized: bool,
     solvation: Option<SolvationInput>,
 }
@@ -45,6 +48,7 @@ impl Default for Gxtb {
             dispersion: GxtbDispersion::NativeRevD4,
             response_level: ResponseLevel::Gradient,
             execution: GxtbExecutionPolicy::default(),
+            adapter: GxtbAdapterSelector::default(),
             spin_polarized: false,
             solvation: None,
         }
@@ -52,6 +56,12 @@ impl Default for Gxtb {
 }
 
 impl Gxtb {
+    /// Disable the empirical dispersion correction explicitly.
+    pub fn without_dispersion(mut self) -> Self {
+        self.dispersion = GxtbDispersion::None;
+        self
+    }
+
     /// Replace native revD4 with the specified charge-independent D3 correction.
     ///
     /// This explicit ablation changes the physical model and removes the native
@@ -80,6 +90,12 @@ impl Gxtb {
         self
     }
 
+    /// Pin the WebGPU half of this calculation to one physical adapter.
+    pub fn with_adapter(mut self, adapter: GxtbAdapterSelector) -> Self {
+        self.adapter = adapter;
+        self
+    }
+
     /// Enable the additional parameterized spin-polarization interaction.
     ///
     /// The structure's electron count still determines restricted or unrestricted
@@ -105,7 +121,9 @@ impl Gxtb {
     pub fn prepare(self, structure: Structure) -> Result<GxtbCalculation> {
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
         let context = if self.execution.scf == super::scf::ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired {
-            Some(crate::scf::f32_native::WebGpuContext::request_blocking()?)
+            Some(crate::scf::f32_native::WebGpuContext::request_blocking_with_selector(
+                &self.adapter,
+            )?)
         } else {
             None
         };
@@ -123,6 +141,10 @@ impl Gxtb {
 
     pub(super) fn execution(&self) -> &GxtbExecutionPolicy {
         &self.execution
+    }
+
+    pub(super) fn adapter(&self) -> &GxtbAdapterSelector {
+        &self.adapter
     }
 
     pub(super) fn prepare_system(
@@ -150,6 +172,7 @@ impl Gxtb {
             { None }
         };
         let mut system = if let Some(system) = device_system { system } else { match &self.dispersion {
+            GxtbDispersion::None => GxtbSystem::without_dispersion(&structure, self.response_level)?,
             GxtbDispersion::NativeRevD4 => GxtbSystem::new(&structure, self.response_level)?,
             GxtbDispersion::D3(parameters) => {
                 GxtbSystem::with_d3(&structure, self.response_level, parameters.clone())?

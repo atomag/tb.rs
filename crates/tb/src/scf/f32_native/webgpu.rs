@@ -541,8 +541,9 @@ impl Drop for ReadbackTicket {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-static NATIVE_WEBGPU_SHARED: LazyLock<Mutex<Option<Arc<WebGpuShared>>>> =
-    LazyLock::new(|| Mutex::new(None));
+static NATIVE_WEBGPU_SHARED: LazyLock<
+    Mutex<HashMap<crate::xtb::gxtb::scf::GxtbAdapterSelector, Arc<WebGpuShared>>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Calculation-resident WebGPU resources backed by one process-shared device and pipeline cache.
 pub(crate) struct WebGpuContext {
@@ -594,16 +595,128 @@ impl Deref for WebGpuContext {
 }
 
 impl WebGpuContext {
-    async fn request_shared() -> Result<WebGpuShared> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                ..Default::default()
+    fn instance_descriptor() -> wgpu::InstanceDescriptor {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        #[cfg(target_arch = "wasm32")]
+        {
+            descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
+        }
+        #[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
+        {
+            descriptor.backends = wgpu::Backends::METAL;
+        }
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        {
+            descriptor.backends = wgpu::Backends::VULKAN;
+        }
+        descriptor
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn selected_adapter_index(
+        selector: &crate::xtb::gxtb::scf::GxtbAdapterSelector,
+        infos: &[wgpu::AdapterInfo],
+    ) -> Result<usize> {
+        use crate::xtb::gxtb::scf::GxtbAdapterSelector;
+
+        let matches = match selector {
+            GxtbAdapterSelector::Default => {
+                return Err(Error::InvalidInput(
+                    "default WebGPU adapter selection must use request_adapter".to_string(),
+                ));
+            }
+            GxtbAdapterSelector::Index(index) => {
+                if *index < infos.len() {
+                    return Ok(*index);
+                }
+                Vec::new()
+            }
+            GxtbAdapterSelector::PciBusId(wanted) => infos
+                .iter()
+                .enumerate()
+                .filter(|(_, info)| info.device_pci_bus_id.eq_ignore_ascii_case(wanted))
+                .map(|(index, _)| index)
+                .collect(),
+            GxtbAdapterSelector::Name(wanted) => {
+                let wanted = wanted.to_lowercase();
+                infos
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, info)| info.name.to_lowercase().contains(&wanted))
+                    .map(|(index, _)| index)
+                    .collect()
+            }
+        };
+        let listing = infos
+            .iter()
+            .enumerate()
+            .map(|(index, info)| {
+                let pci = if info.device_pci_bus_id.is_empty() {
+                    "pci unavailable".to_string()
+                } else {
+                    format!("pci {}", info.device_pci_bus_id)
+                };
+                format!(
+                    "{index}: {} [{:?}; {:?}; {pci}]",
+                    info.name, info.backend, info.device_type
+                )
             })
-            .await
-            .map_err(|error| Error::External(format!("request WebGPU adapter: {error}")))?;
+            .collect::<Vec<_>>()
+            .join(", ");
+        match matches.as_slice() {
+            [index] => Ok(*index),
+            [] => Err(Error::InvalidInput(format!(
+                "WebGPU adapter selector {selector:?} matched no adapter; available: [{listing}]"
+            ))),
+            _ => Err(Error::InvalidInput(format!(
+                "WebGPU adapter selector {selector:?} is ambiguous and matched indices {matches:?}; available: [{listing}]"
+            ))),
+        }
+    }
+
+    async fn request_shared(
+        selector: &crate::xtb::gxtb::scf::GxtbAdapterSelector,
+    ) -> Result<WebGpuShared> {
+        use crate::xtb::gxtb::scf::GxtbAdapterSelector;
+
+        let descriptor = Self::instance_descriptor();
+        let backends = descriptor.backends;
+        let instance = wgpu::Instance::new(descriptor);
+        #[cfg(target_arch = "wasm32")]
+        if !matches!(selector, GxtbAdapterSelector::Default) {
+            return Err(Error::InvalidInput(
+                "explicit physical-adapter selection is unavailable in browser WebGPU".to_string(),
+            ));
+        }
+        let adapter = match selector {
+            GxtbAdapterSelector::Default => instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    ..Default::default()
+                })
+                .await
+                .map_err(|error| Error::External(format!("request WebGPU adapter: {error}")))?,
+            #[cfg(not(target_arch = "wasm32"))]
+            _ => {
+                let adapters = instance.enumerate_adapters(backends).await;
+                let infos = adapters.iter().map(wgpu::Adapter::get_info).collect::<Vec<_>>();
+                let index = Self::selected_adapter_index(selector, &infos)?;
+                adapters.into_iter().nth(index).ok_or_else(|| {
+                    Error::External("selected WebGPU adapter disappeared during enumeration".to_string())
+                })?
+            }
+            #[cfg(target_arch = "wasm32")]
+            _ => unreachable!("explicit browser adapter selection rejected above"),
+        };
         let adapter_info = adapter.get_info();
+        if matches!(selector, GxtbAdapterSelector::Default)
+            && adapter_info.device_type == wgpu::DeviceType::Cpu
+        {
+            return Err(Error::InvalidInput(format!(
+                "device='gpu' requires a hardware GPU, but WGPU selected CPU adapter {:?}; select this adapter explicitly to use the emulated GPU backend",
+                adapter_info.name
+            )));
+        }
         let timestamp_features =
             wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
         let required_features = if std::env::var_os("TB_DEBUG_WEBGPU_STAGE_TIMESTAMPS").is_some()
@@ -691,7 +804,12 @@ impl WebGpuContext {
     pub(crate) async fn request() -> Result<Self> {
         #[cfg(not(target_arch = "wasm32"))]
         let started = std::time::Instant::now();
-        let context = Self::from_shared(Arc::new(Self::request_shared().await?), 1);
+        let context = Self::from_shared(
+            Arc::new(
+                Self::request_shared(&crate::xtb::gxtb::scf::GxtbAdapterSelector::Default).await?,
+            ),
+            1,
+        );
         #[cfg(not(target_arch = "wasm32"))]
         context
             .telemetry
@@ -702,15 +820,25 @@ impl WebGpuContext {
     /// Request a native calculation context backed by the process-shared device.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn request_blocking() -> Result<Self> {
+        Self::request_blocking_with_selector(
+            &crate::xtb::gxtb::scf::GxtbAdapterSelector::Default,
+        )
+    }
+
+    /// Request a native context pinned to one physical adapter.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn request_blocking_with_selector(
+        selector: &crate::xtb::gxtb::scf::GxtbAdapterSelector,
+    ) -> Result<Self> {
         let mut shared = NATIVE_WEBGPU_SHARED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(existing) = shared.as_ref() {
+        if let Some(existing) = shared.get(selector) {
             return Ok(Self::from_shared(Arc::clone(existing), 0));
         }
         let started = std::time::Instant::now();
-        let created = Arc::new(pollster::block_on(Self::request_shared())?);
-        *shared = Some(Arc::clone(&created));
+        let created = Arc::new(pollster::block_on(Self::request_shared(selector))?);
+        shared.insert(selector.clone(), Arc::clone(&created));
         let context = Self::from_shared(created, 1);
         context
             .telemetry

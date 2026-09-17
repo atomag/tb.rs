@@ -21,6 +21,7 @@ pub(super) fn build_singlepoint_runtime(
         compute_derivatives,
         integral_cutoff,
         &GxtbExecutionPolicy::default(),
+        &crate::xtb::gxtb::scf::GxtbAdapterSelector::default(),
     )?;
     Ok(runtime)
 }
@@ -136,6 +137,7 @@ pub(super) fn prepare_singlepoint_runtime(
     compute_derivatives: bool,
     integral_cutoff: Real,
     gxtb_execution: &GxtbExecutionPolicy,
+    gxtb_adapter: &crate::xtb::gxtb::scf::GxtbAdapterSelector,
 ) -> Result<()> {
     let collect_timing = diagnostic_env_var_os!("TB_DEBUG_RUNTIME_TIMING").is_some();
     let total_started = collect_timing.then(Instant::now);
@@ -192,7 +194,11 @@ pub(super) fn prepare_singlepoint_runtime(
             if runtime.webgpu.is_none() {
                 runtime.webgpu = runtime.scf.take_gxtb_webgpu_context();
                 if runtime.webgpu.is_none() {
-                    runtime.webgpu = Some(crate::scf::f32_native::WebGpuContext::request_blocking()?);
+                    runtime.webgpu = Some(
+                        crate::scf::f32_native::WebGpuContext::request_blocking_with_selector(
+                            gxtb_adapter,
+                        )?,
+                    );
                 }
             }
             let context = runtime.webgpu.as_ref().expect("requested host-view context");
@@ -270,15 +276,23 @@ pub(super) fn prepare_singlepoint_runtime(
             let context = runtime.webgpu.take();
             runtime
                 .scf
-                .configure_gxtb_webgpu_scf_with_context(gxtb_scf_policy, context)?;
+                .configure_gxtb_webgpu_scf_with_context(
+                    gxtb_scf_policy,
+                    gxtb_adapter,
+                    context,
+                )?;
             if let Some(signature) = gxtb_webgpu_signature {
                 runtime.scf.ensure_gxtb_webgpu_geometry_signature(signature);
             }
         } else {
-            runtime.scf.configure_gxtb_webgpu_scf(gxtb_scf_policy)?;
+            runtime
+                .scf
+                .configure_gxtb_webgpu_scf(gxtb_scf_policy, gxtb_adapter)?;
         }
         #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
-        runtime.scf.configure_gxtb_webgpu_scf(gxtb_scf_policy)?;
+        runtime
+            .scf
+            .configure_gxtb_webgpu_scf(gxtb_scf_policy, gxtb_adapter)?;
         if calc.dispersion.scf_d4().is_some() {
             runtime
                 .scf

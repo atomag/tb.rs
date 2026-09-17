@@ -682,6 +682,7 @@ fn xtb_gxtb_fixed_density_ledger_impl(
         false,
         accuracy.integral_cutoff,
         &accuracy.gxtb_execution,
+        &accuracy.gxtb_adapter,
     )?;
 
     // The fixed-density parity matrix is an *electronic* dynamic-Fock boundary.

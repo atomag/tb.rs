@@ -13,6 +13,23 @@
 /// and WebGPU policies when a platform-specific choice is required.
 pub const GXTB_WEBGPU_CROSSOVER_NAO: usize = 264;
 
+/// Physical WebGPU adapter selection for one g-xTB calculation.
+///
+/// The public Atomli layer translates its process-global selector into this
+/// backend-local type; ctb.rs retains ownership of its own WGPU device/queue.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub enum GxtbAdapterSelector {
+    /// Let WGPU choose the high-performance adapter.
+    #[default]
+    Default,
+    /// Select by the current native adapter enumeration index.
+    Index(usize),
+    /// Select by exact PCI bus identity when the backend exposes one.
+    PciBusId(String),
+    /// Select by a unique case-insensitive adapter-name substring.
+    Name(String),
+}
+
 /// Per-calculation selection of the g-xTB pre-SCF one-electron producer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ScfGxtbOneElectronPolicy {
@@ -171,6 +188,27 @@ impl GxtbExecutionPolicy {
         }
     }
 
+    /// Require native-f32 WebGPU preparation and the calculation-resident SCF executor.
+    pub const fn resident_webgpu_required() -> Self {
+        Self {
+            one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
+            scf: ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired,
+        }
+    }
+
+    /// Use WebGPU compute on a CPU-class/software adapter without routing the
+    /// canonical eigensolver or one-electron preparation through software WGSL.
+    ///
+    /// This keeps the fused potential/Fock graph on WGPU while retaining the
+    /// maintained CPU paths for work that is substantially slower on software
+    /// Vulkan implementations such as Mesa llvmpipe.
+    pub const fn emulated_webgpu_required() -> Self {
+        Self {
+            one_electron: ScfGxtbOneElectronPolicy::CpuF64,
+            scf: ScfGxtbScfPolicy::WebGpuF32FusedHybridRequired,
+        }
+    }
+
     /// Select the fastest measured CPU or WebGPU path from the AO dimension.
     pub const fn measured_crossover() -> Self {
         Self {
@@ -204,6 +242,26 @@ mod tests {
             scf.resolve_for_nao(GXTB_WEBGPU_CROSSOVER_NAO),
             ScfGxtbScfPolicy::WebGpuF32GenerationPipelineRequired
         );
+    }
+
+    #[test]
+    fn resident_webgpu_constructor_selects_resident_scf() {
+        let resident = GxtbExecutionPolicy::resident_webgpu_required();
+        assert_eq!(
+            resident.one_electron,
+            ScfGxtbOneElectronPolicy::WebGpuF32Required
+        );
+        assert_eq!(
+            resident.scf,
+            ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired
+        );
+    }
+
+    #[test]
+    fn emulated_webgpu_constructor_keeps_cpu_preparation_and_hybrid_scf() {
+        let emulated = GxtbExecutionPolicy::emulated_webgpu_required();
+        assert_eq!(emulated.one_electron, ScfGxtbOneElectronPolicy::CpuF64);
+        assert_eq!(emulated.scf, ScfGxtbScfPolicy::WebGpuF32FusedHybridRequired);
     }
 
     #[test]

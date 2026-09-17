@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::container::{ContainerCache, InteractionList};
 use crate::context::Context;
 use crate::disp::d4::D4Dispersion;
+use crate::disp::DispersionCorrection;
 use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::scf::guess::reference_electron_count;
@@ -86,6 +87,15 @@ impl GxtbSystem {
             #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
             host_overlap: std::sync::OnceLock::new(),
         })
+    }
+
+    pub(crate) fn without_dispersion(
+        structure: &Structure,
+        response_level: ResponseLevel,
+    ) -> Result<Self> {
+        let mut system = Self::new(structure, response_level)?;
+        system.common.dispersion = DispersionCorrection::None;
+        Ok(system)
     }
 
     pub(crate) fn with_d3(
