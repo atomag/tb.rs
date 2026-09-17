@@ -1023,7 +1023,7 @@ fn finish_optimization(
         _ => 0.0,
     };
 
-    let final_result = gradient_from_raw(result.aux.singlepoint)?;
+    let final_result = gradient_from_raw(result.aux.singlepoint, &result.aux.structure)?;
     Ok(OptimizationResult {
         structure: result.aux.structure,
         final_result,
@@ -1294,6 +1294,86 @@ mod tests {
             [true, true, false, false, false, true]
         );
         assert_eq!(default_cell_mask(PeriodicBoundary::Bulk), [true; 6]);
+    }
+
+    #[test]
+    fn test_gfn2_cell_optimization_moves_strained_periodic_cell() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/parity_systems/TiO2_rutile.poscar");
+        let mut structure =
+            mctc::io::read_structure(&path, None, mctc::io::CoordinateUnit::Angstrom).unwrap();
+        let scale = 1.04;
+        for position in &mut structure.positions {
+            position.coords *= scale;
+        }
+        structure.lattice.as_mut().unwrap().vectors *= scale;
+
+        let initial_volume = structure
+            .lattice
+            .as_ref()
+            .unwrap()
+            .vectors
+            .determinant()
+            .abs();
+        let calculator = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
+        let initial = {
+            let mut wfn = ElectronicState::default();
+            xtb_singlepoint(
+                &structure,
+                &calculator,
+                &mut wfn,
+                ScfOptions {
+                    compute_gradient: true,
+                    energy_threshold: 1.0e-9,
+                    density_threshold: 1.0e-7,
+                    ..ScfOptions::default()
+                },
+            )
+            .unwrap()
+        };
+        let initial_sigma = initial
+            .stress
+            .as_ref()
+            .expect("periodic GFN2 must return sigma");
+        let initial_sigma_norm = initial_sigma.iter().map(|x| x * x).sum::<Real>().sqrt();
+        assert!(
+            initial_sigma_norm > 1.0e-5,
+            "strained cell must have a usable cell gradient"
+        );
+
+        let result = xtb_optimize(
+            &calculator,
+            &mut structure,
+            &OptimizationSettings {
+                max_cycles: 3,
+                optimize_cell: true,
+                cell_mask: Some([true, true, true, false, false, false]),
+                cell_factor: Some(1.0),
+                cell_rms_tolerance: 1.0e-10,
+                cell_max_tolerance: 1.0e-10,
+                accuracy: ScfOptions {
+                    compute_gradient: true,
+                    energy_threshold: 1.0e-9,
+                    density_threshold: 1.0e-7,
+                    ..ScfOptions::default()
+                },
+                ..OptimizationSettings::default()
+            },
+        )
+        .unwrap();
+        let final_volume = result
+            .structure
+            .lattice
+            .as_ref()
+            .unwrap()
+            .vectors
+            .determinant()
+            .abs();
+        assert!(
+            ((final_volume - initial_volume) / initial_volume).abs() > 1.0e-5,
+            "cell optimizer must change volume when the periodic strain derivative is nonzero"
+        );
+        assert!(result.final_result.energy.total <= initial.energy + 1.0e-8);
     }
 
     #[test]

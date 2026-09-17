@@ -183,7 +183,10 @@ pub(crate) fn run_gradient(
     let mut options = options.clone();
     options.compute_gradient = true;
     options.atom_energy_mode = AtomEnergyMode::Off;
-    gradient_from_raw(run_raw(calculator, structure, state, work, options)?)
+    gradient_from_raw(
+        run_raw(calculator, structure, state, work, options)?,
+        structure,
+    )
 }
 
 pub(crate) fn run_atomic_energies(

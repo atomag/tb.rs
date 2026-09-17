@@ -20,10 +20,10 @@ impl RunOutput {
         }
     }
 
-    pub(super) fn stress(&self) -> Option<&Array2<Real>> {
+    pub(super) fn virial(&self) -> Option<&Array2<Real>> {
         match self {
             Self::Energy(_) => None,
-            Self::Gradient(result) => result.stress.as_ref(),
+            Self::Gradient(result) => result.deformation_derivative.as_ref(),
         }
     }
 }
@@ -77,8 +77,8 @@ pub(super) fn write_json(path: &PathBuf, result: &RunOutput) -> Result<()> {
     let mut payload = serde_json::Map::new();
     payload.insert("version".to_string(), json!(env!("CARGO_PKG_VERSION")));
     payload.insert("energy".to_string(), json!(result.energy().total));
-    if let Some(stress) = result.stress() {
-        payload.insert("virial".to_string(), json!(flatten_array2(stress)));
+    if let Some(virial) = result.virial() {
+        payload.insert("virial".to_string(), json!(flatten_array2(virial)));
     }
     if let Some(gradient) = result.gradient() {
         payload.insert("gradient".to_string(), json!(flatten_array2(gradient)));
@@ -97,8 +97,8 @@ pub(super) fn write_tagged(path: &PathBuf, result: &RunOutput) -> Result<()> {
     if let Some(gradient) = result.gradient() {
         write_tagged_matrix(&mut writer, "gradient", gradient)?;
     }
-    if let Some(stress) = result.stress() {
-        write_tagged_matrix(&mut writer, "virial", stress)?;
+    if let Some(virial) = result.virial() {
+        write_tagged_matrix(&mut writer, "virial", virial)?;
     }
     writer
         .flush()
