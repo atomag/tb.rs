@@ -17,6 +17,8 @@ use dftd3::D3Parameters;
 /// Dispersion contribution selected before preparing GFN2-xTB.
 #[derive(Debug, Clone)]
 pub enum Gfn2Dispersion {
+    /// No empirical dispersion correction.
+    None,
     /// Native self-consistent D4 pair energy and charge-independent ATM term.
     NativeD4,
     /// Charge-independent D3 pair/ATM correction with explicit damping parameters.
@@ -46,6 +48,12 @@ impl Default for Gfn2 {
 }
 
 impl Gfn2 {
+    /// Disable the empirical dispersion correction explicitly.
+    pub fn without_dispersion(mut self) -> Self {
+        self.dispersion = Gfn2Dispersion::None;
+        self
+    }
+
     /// Replace native D4 with the specified charge-independent D3 correction.
     ///
     /// This selects an explicit method ablation. D3 does not contribute a
@@ -83,6 +91,7 @@ impl Gfn2 {
 
     pub(super) fn prepare_system(&self, structure: Structure) -> Result<Gfn2System> {
         let mut system = match &self.dispersion {
+            Gfn2Dispersion::None => Gfn2System::without_dispersion(&structure)?,
             Gfn2Dispersion::NativeD4 => Gfn2System::new(&structure)?,
             Gfn2Dispersion::D3(parameters) => Gfn2System::with_d3(&structure, parameters.clone())?,
         };

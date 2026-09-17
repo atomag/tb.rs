@@ -245,7 +245,11 @@ impl PreparedSinglepointScfState {
         }
     }
 
-    pub(crate) fn configure_gxtb_webgpu_scf(&mut self, policy: ScfGxtbScfPolicy) -> Result<()> {
+    pub(crate) fn configure_gxtb_webgpu_scf(
+        &mut self,
+        policy: ScfGxtbScfPolicy,
+        adapter: &crate::xtb::gxtb::scf::GxtbAdapterSelector,
+    ) -> Result<()> {
         if policy.requires_dimension_resolution() {
             return Err(Error::InvalidInput(
                 "g-xTB SCF crossover policy must be resolved from the AO dimension".to_string(),
@@ -279,7 +283,7 @@ impl PreparedSinglepointScfState {
             if runtime.webgpu.is_some() {
                 return Ok(());
             }
-            match crate::scf::f32_native::WebGpuContext::request_blocking() {
+            match crate::scf::f32_native::WebGpuContext::request_blocking_with_selector(adapter) {
                 Ok(context) => {
                     runtime.webgpu = Some(context);
                     Ok(())
@@ -311,6 +315,7 @@ impl PreparedSinglepointScfState {
     pub(crate) fn configure_gxtb_webgpu_scf_with_context(
         &mut self,
         policy: ScfGxtbScfPolicy,
+        adapter: &crate::xtb::gxtb::scf::GxtbAdapterSelector,
         context: Option<crate::scf::f32_native::WebGpuContext>,
     ) -> Result<()> {
         if let Some(context) = context {
@@ -321,7 +326,7 @@ impl PreparedSinglepointScfState {
             })?;
             runtime.webgpu = Some(context);
         }
-        self.configure_gxtb_webgpu_scf(policy)
+        self.configure_gxtb_webgpu_scf(policy, adapter)
     }
 
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]

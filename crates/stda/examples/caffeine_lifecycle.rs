@@ -1,7 +1,7 @@
 //! Reproducible caffeine lifecycle benchmark; every failed convergence is fatal.
 //! Run: cargo run -p stda --release --offline --features tb/webgpu,tb/runtime-diagnostics
 //! --example caffeine_lifecycle -- cpu 1 3
-//! Policies: cpu, pipeline, xtb. Counts: 1, 2, 4, 8. Coordinates remain in Bohr.
+//! Policies: cpu, hybrid-cpu, hybrid, overlap, pipeline, resident, xtb. Counts: 1, 2, 4, 8. Coordinates remain in Bohr.
 use mctc::io::{read_structure, CoordinateUnit, Structure};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -198,10 +198,20 @@ fn responses(
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.len() != 4 {
-        return Err("usage: caffeine_lifecycle <cpu|pipeline|xtb> <1|2|4|8> <repeats>".into());
+        return Err("usage: caffeine_lifecycle <cpu|hybrid-cpu|hybrid|overlap|pipeline|resident|xtb> <1|2|4|8> <repeats>".into());
     }
     let policy = args[1].as_str();
-    if !["cpu", "pipeline", "xtb"].contains(&policy) {
+    if ![
+        "cpu",
+        "hybrid-cpu",
+        "hybrid",
+        "overlap",
+        "pipeline",
+        "resident",
+        "xtb",
+    ]
+    .contains(&policy)
+    {
         return Err("unknown policy".into());
     }
     let copies = args[2].parse::<usize>()?;
@@ -234,14 +244,27 @@ fn run() -> Result<()> {
             nstates,
         );
     }
-    let method = Gxtb::default().with_execution(if policy == "pipeline" {
-        GxtbExecutionPolicy {
+    let execution = match policy {
+        "hybrid-cpu" => GxtbExecutionPolicy {
+            one_electron: ScfGxtbOneElectronPolicy::CpuF64,
+            scf: ScfGxtbScfPolicy::WebGpuF32FusedHybridRequired,
+        },
+        "hybrid" => GxtbExecutionPolicy {
+            one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
+            scf: ScfGxtbScfPolicy::WebGpuF32FusedHybridRequired,
+        },
+        "overlap" => GxtbExecutionPolicy {
+            one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
+            scf: ScfGxtbScfPolicy::WebGpuF32FusedHybridOverlapRequired,
+        },
+        "pipeline" => GxtbExecutionPolicy {
             one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
             scf: ScfGxtbScfPolicy::WebGpuF32GenerationPipelineRequired,
-        }
-    } else {
-        GxtbExecutionPolicy::default()
-    });
+        },
+        "resident" => GxtbExecutionPolicy::resident_webgpu_required(),
+        _ => GxtbExecutionPolicy::default(),
+    };
+    let method = Gxtb::default().with_execution(execution);
     let options = ScfOptions {
         eigensolver: tb::scf::ScfEigensolver::Sygvd,
         ..Default::default()

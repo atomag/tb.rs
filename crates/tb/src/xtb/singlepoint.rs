@@ -579,6 +579,7 @@ pub(crate) fn xtb_gxtb_replay_periodic_derivative_ledger(
         true,
         accuracy.integral_cutoff,
         &accuracy.gxtb_execution,
+        &accuracy.gxtb_adapter,
     )?;
     let result = compute_final_derivatives(
         mol,

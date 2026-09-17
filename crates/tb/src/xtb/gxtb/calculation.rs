@@ -158,6 +158,7 @@ impl GxtbCalculation {
     fn options(&self, options: &ScfOptions) -> ScfOptions {
         let mut options = options.clone();
         options.gxtb_execution = self.method.execution().clone();
+        options.gxtb_adapter = self.method.adapter().clone();
         options
     }
 

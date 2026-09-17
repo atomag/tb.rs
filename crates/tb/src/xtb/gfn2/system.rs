@@ -65,6 +65,12 @@ impl Gfn2System {
         })
     }
 
+    pub(crate) fn without_dispersion(structure: &Structure) -> Result<Self> {
+        let mut system = Self::new(structure)?;
+        system.common.dispersion = DispersionCorrection::None;
+        Ok(system)
+    }
+
     pub(crate) fn with_d3(structure: &Structure, parameters: D3Parameters) -> Result<Self> {
         let mut system = Self::new(structure)?;
         system.common.dispersion = D3Dispersion::new(parameters, structure)?.into();
