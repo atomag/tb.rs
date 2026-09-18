@@ -30,7 +30,7 @@ bytemuck = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = { workspace = true, optional = true }
-wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "metal", "vulkan", "dx12", "gles"] }
+wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "spirv", "metal", "vulkan", "dx12", "gles"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "webgpu"] }
@@ -40,6 +40,9 @@ default = ["runtime-diagnostics"]
 runtime-diagnostics = ["algebra/runtime-diagnostics"]
 # Native-f32 WGSL kernels, WebGPU dispatch, and CPU validation oracle.
 webgpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu"]
+# Native product builds compile checked-in WGSL to SPIR-V in build.rs and do
+# not retain the shader text in the linked binary.
+precompiled-shaders = ["webgpu"]
 openblas-eigensolver = ["algebra/openblas-eigensolver"]
 fixture-json = ["fixtures", "serde", "serde_json"]
 fixtures = []
@@ -54,6 +57,9 @@ recovery-tests = ["gxtb-audit"]
 restart-json = ["serde", "serde_json"]
 serde = ["dep:serde"]
 slow-tests = []
+
+[build-dependencies]
+naga = { workspace = true, features = ["wgsl-in", "spv-out"] }
 
 [dev-dependencies]
 mctc = { workspace = true, features = ["test-instrumentation"] }

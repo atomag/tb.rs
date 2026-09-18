@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 const MANIFEST: &str = "shaders/native_f32/manifest.txt";
 const SLANG_DIR: &str = "shaders/native_f32/slang";
 const GENERATED_DIR: &str = "shaders/native_f32/generated/wgsl";
+const DIRECT_DIR: &str = "shaders/native_f32/wgsl";
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct KernelSpec {
     source: String,
     entry: String,
@@ -28,10 +29,27 @@ fn main() {
         }
         println!("cargo:rerun-if-changed={GENERATED_DIR}/{}", spec.generated);
     }
-    let generated = render_rust_manifest(&specs);
+    println!("cargo:rerun-if-changed={DIRECT_DIR}");
+
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
-    fs::write(out_dir.join("native_f32_shader_manifest.rs"), generated)
-        .expect("write native-f32 shader manifest");
+    fs::write(
+        out_dir.join("native_f32_shader_manifest.rs"),
+        render_rust_manifest(&specs),
+    )
+    .expect("write native-f32 shader manifest");
+
+    if env::var_os("CARGO_FEATURE_PRECOMPILED_SHADERS").is_some() {
+        let compiled = compile_catalog(&manifest_dir, &out_dir, &specs);
+        fs::write(
+            out_dir.join("native_f32_spirv_manifest.rs"),
+            render_spirv_manifest(&compiled),
+        )
+        .expect("write native-f32 SPIR-V manifest");
+        println!(
+            "cargo:warning=compiled {} g-xTB compute entries to source-free SPIR-V",
+            compiled.len()
+        );
+    }
 }
 
 fn read_manifest(path: &Path) -> Vec<KernelSpec> {
@@ -104,6 +122,136 @@ fn render_rust_manifest(specs: &[KernelSpec]) -> String {
             spec.workgroup[2]
         )
         .expect("render shader registry");
+    }
+    output.push_str("];\n");
+    output
+}
+
+#[derive(Debug)]
+struct CompiledKernel {
+    source_name: String,
+    canonical_source_name: String,
+    entry: String,
+    workgroup: [u32; 3],
+    file: String,
+}
+
+fn compile_catalog(
+    manifest_dir: &Path,
+    out_dir: &Path,
+    specs: &[KernelSpec],
+) -> Vec<CompiledKernel> {
+    let spv_dir = out_dir.join("native_f32_spirv");
+    fs::create_dir_all(&spv_dir).expect("create native-f32 SPIR-V directory");
+    let mut compiled = Vec::new();
+
+    for spec in specs {
+        let path = manifest_dir.join(GENERATED_DIR).join(&spec.generated);
+        let source = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        let file = write_spirv(&spv_dir, compiled.len(), &source, &spec.entry, &path);
+        compiled.push(CompiledKernel {
+            source_name: spec.generated.clone(),
+            canonical_source_name: spec.source.clone(),
+            entry: spec.entry.clone(),
+            workgroup: spec.workgroup,
+            file,
+        });
+    }
+
+    let direct_dir = manifest_dir.join(DIRECT_DIR);
+    let mut paths = fs::read_dir(&direct_dir)
+        .expect("read direct WGSL directory")
+        .map(|entry| entry.expect("direct WGSL entry").path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "wgsl")
+        })
+        .collect::<Vec<_>>();
+    paths.sort();
+    for path in paths {
+        let source = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        let module = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|error| panic!("parse {}: {error}", path.display()));
+        let mut entries = module
+            .entry_points
+            .iter()
+            .filter(|point| point.stage == naga::ShaderStage::Compute)
+            .map(|point| (point.name.clone(), point.workgroup_size))
+            .collect::<Vec<_>>();
+        entries.sort_by(|left, right| left.0.cmp(&right.0));
+        assert!(
+            !entries.is_empty(),
+            "{} has no compute entry",
+            path.display()
+        );
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("UTF-8 shader filename")
+            .to_owned();
+        for (entry, workgroup) in entries {
+            let file = write_spirv(&spv_dir, compiled.len(), &source, &entry, &path);
+            compiled.push(CompiledKernel {
+                source_name: name.clone(),
+                canonical_source_name: name.clone(),
+                entry,
+                workgroup,
+                file,
+            });
+        }
+    }
+    compiled
+}
+
+fn write_spirv(spv_dir: &Path, index: usize, source: &str, entry: &str, path: &Path) -> String {
+    let module = naga::front::wgsl::parse_str(source)
+        .unwrap_or_else(|error| panic!("parse {}::{entry}: {error}", path.display()));
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|error| panic!("validate {}::{entry}: {error:?}", path.display()));
+    let options = naga::back::spv::Options::default();
+    let pipeline = naga::back::spv::PipelineOptions {
+        shader_stage: naga::ShaderStage::Compute,
+        entry_point: entry.to_owned(),
+    };
+    let mut writer = naga::back::spv::Writer::new(&options)
+        .unwrap_or_else(|error| panic!("SPIR-V writer {}::{entry}: {error}", path.display()));
+    let mut words = Vec::new();
+    writer
+        .write(&module, &info, Some(&pipeline), &None, &mut words)
+        .unwrap_or_else(|error| panic!("SPIR-V write {}::{entry}: {error}", path.display()));
+    let file = format!("kernel_{index:04}.spv");
+    let mut bytes = Vec::with_capacity(words.len() * 4);
+    for word in words {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    fs::write(spv_dir.join(&file), bytes).expect("write native-f32 SPIR-V module");
+    file
+}
+
+fn render_spirv_manifest(kernels: &[CompiledKernel]) -> String {
+    let mut output = String::from(
+        "// @generated source-free SPIR-V catalog by crates/tb/build.rs.\n\
+         pub(crate) const COMPILED_KERNELS: &[WgslKernelSource] = &[\n",
+    );
+    for kernel in kernels {
+        writeln!(
+            output,
+            "    WgslKernelSource {{\n        source_name: {:?},\n        canonical_source_name: {:?},\n        entry_point: {:?},\n        spirv: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/native_f32_spirv/{}\")),\n        workgroup_size: [{}, {}, {}],\n    }},",
+            kernel.source_name,
+            kernel.canonical_source_name,
+            kernel.entry,
+            kernel.file,
+            kernel.workgroup[0],
+            kernel.workgroup[1],
+            kernel.workgroup[2]
+        )
+        .expect("render SPIR-V registry");
     }
     output.push_str("];\n");
     output

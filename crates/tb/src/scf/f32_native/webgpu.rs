@@ -699,10 +699,15 @@ impl WebGpuContext {
             #[cfg(not(target_arch = "wasm32"))]
             _ => {
                 let adapters = instance.enumerate_adapters(backends).await;
-                let infos = adapters.iter().map(wgpu::Adapter::get_info).collect::<Vec<_>>();
+                let infos = adapters
+                    .iter()
+                    .map(wgpu::Adapter::get_info)
+                    .collect::<Vec<_>>();
                 let index = Self::selected_adapter_index(selector, &infos)?;
                 adapters.into_iter().nth(index).ok_or_else(|| {
-                    Error::External("selected WebGPU adapter disappeared during enumeration".to_string())
+                    Error::External(
+                        "selected WebGPU adapter disappeared during enumeration".to_string(),
+                    )
                 })?
             }
             #[cfg(target_arch = "wasm32")]
@@ -820,9 +825,7 @@ impl WebGpuContext {
     /// Request a native calculation context backed by the process-shared device.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn request_blocking() -> Result<Self> {
-        Self::request_blocking_with_selector(
-            &crate::xtb::gxtb::scf::GxtbAdapterSelector::Default,
-        )
+        Self::request_blocking_with_selector(&crate::xtb::gxtb::scf::GxtbAdapterSelector::Default)
     }
 
     /// Request a native context pinned to one physical adapter.
@@ -888,11 +891,21 @@ impl WebGpuContext {
 
     fn compile_pipeline(&self, kernel: WgslKernelSource) -> wgpu::ComputePipeline {
         self.telemetry.record_pipeline_compilation();
+        #[cfg(not(feature = "precompiled-shaders"))]
+        let source = wgpu::ShaderSource::Wgsl(Cow::Borrowed(kernel.source));
+        #[cfg(feature = "precompiled-shaders")]
+        let source = wgpu::ShaderSource::SpirV(Cow::Owned(
+            kernel
+                .spirv
+                .chunks_exact(4)
+                .map(|word| u32::from_le_bytes(word.try_into().expect("SPIR-V word")))
+                .collect(),
+        ));
         let module = self
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(kernel.source_name),
-                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(kernel.source)),
+                source,
             });
         self.device
             .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

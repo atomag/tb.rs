@@ -71,18 +71,25 @@ pub(crate) use optimizer::*;
 pub(crate) use special::*;
 pub(crate) use webgpu::*;
 
-/// One checked-in WGSL compute module and its canonical source identity.
+/// One native-f32 compute module and its canonical source identity.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct WgslKernelSource {
     pub source_name: &'static str,
     pub canonical_source_name: &'static str,
     pub entry_point: &'static str,
+    #[cfg(not(feature = "precompiled-shaders"))]
     pub source: &'static str,
+    #[cfg(feature = "precompiled-shaders")]
+    pub spirv: &'static [u8],
     pub workgroup_size: [u32; 3],
 }
 
+#[cfg(not(feature = "precompiled-shaders"))]
 include!(concat!(env!("OUT_DIR"), "/native_f32_shader_manifest.rs"));
+#[cfg(feature = "precompiled-shaders")]
+include!(concat!(env!("OUT_DIR"), "/native_f32_spirv_manifest.rs"));
 
+#[cfg(not(feature = "precompiled-shaders"))]
 const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
     WgslKernelSource {
         source_name: "gxtb_overlap_dipole_dense_shell_pair_main.wgsl",
@@ -1176,11 +1183,17 @@ const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
     },
 ];
 
+#[cfg(not(feature = "precompiled-shaders"))]
 pub(crate) fn wgsl_kernels() -> impl Iterator<Item = WgslKernelSource> {
     WGSL_KERNELS
         .iter()
         .chain(DIRECT_WGSL_KERNELS.iter())
         .copied()
+}
+
+#[cfg(feature = "precompiled-shaders")]
+pub(crate) fn wgsl_kernels() -> impl Iterator<Item = WgslKernelSource> {
+    COMPILED_KERNELS.iter().copied()
 }
 
 #[cfg(test)]
