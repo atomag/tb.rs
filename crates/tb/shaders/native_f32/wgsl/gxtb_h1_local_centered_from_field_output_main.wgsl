@@ -13,14 +13,8 @@ struct H1Params {
 @group(0) @binding(2) var<storage, read> positions: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read> field: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read> overlap: array<f32>;
-struct AoIntegral {
-    overlap_and_pad: vec4<f32>,
-    dipole: vec4<f32>,
-    quadrupole0: vec4<f32>,
-    quadrupole1: vec4<f32>,
-};
 // The SCF integral plane already owns the same column-origin dipoles.
-@group(0) @binding(5) var<storage, read> integrals: array<AoIntegral>;
+@group(0) @binding(5) var<storage, read> integrals: array<array<f32, 10>>;
 @group(0) @binding(6) var<storage, read_write> directed_h1: array<f32>;
 
 @compute @workgroup_size(8, 8, 1)
@@ -36,11 +30,26 @@ fn gxtb_h1_local_centered_from_field_output_main(
     let col_atom = ao_atoms[col];
     let index = row * params.nao + col;
     let overlap_value = overlap[index];
-    let dipole_at_col = integrals[index].dipole.xyz;
+    let integral = read_integral_record(index);
+    let dipole_at_col = vec3<f32>(integral[1], integral[2], integral[3]);
     let shift = positions[col_atom].xyz - positions[row_atom].xyz;
     let dipole_at_row = fma(shift, vec3<f32>(overlap_value), dipole_at_col);
     directed_h1[index] = -0.5 * (
         dot(field[col_atom].xyz, dipole_at_col)
         + dot(field[row_atom].xyz, dipole_at_row)
     );
+}
+
+// Dense records retain their original layout. Sparse records have an opaque
+// u32 tile directory followed by dense 16x16 local blocks, each with 10 floats.
+fn read_integral_record(index: u32) -> array<f32, 10> {
+    let n = params.nao;
+    if arrayLength(&integrals) == n*n { return integrals[index]; }
+    let row = index/n;
+    let col = index%n;
+    let side = bitcast<u32>(integrals[0][0]);
+    let tile = (row >> 4u)*side + (col >> 4u);
+    let start = bitcast<u32>(integrals[1u+tile/10u][tile%10u]);
+    if start == 0u { var zero: array<f32,10>; return zero; }
+    return integrals[start + (row & 15u)*16u + (col & 15u)];
 }

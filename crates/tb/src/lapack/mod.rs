@@ -106,6 +106,12 @@ pub fn solve_generalized_eigenvalue_sygvd(
 }
 
 impl GeneralizedEigenSolver {
+    pub fn fork_prepared(&self) -> Result<Self> {
+        Ok(Self {
+            inner: self.inner.fork_prepared().map_err(map_error)?,
+        })
+    }
+
     pub fn new(n: usize, algorithm: GeneralizedEigenAlgorithm) -> Result<Self> {
         Ok(Self {
             inner: algebra_lapack::GeneralizedEigenSolver::new(n, algorithm).map_err(map_error)?,

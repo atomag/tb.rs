@@ -5,8 +5,8 @@ struct Params {
     start_cycle: u32,
     simple_damping: f32,
     reserved0: f32,
-    reserved1: f32,
-    reserved2: f32,
+    matrix_n: u32,
+    history_vector_len: u32,
 };
 
 struct State {
@@ -59,7 +59,23 @@ fn latest_low_index(element: u32) -> u32 {
 }
 
 fn history_low_index(history_index: u32) -> u32 {
-    return params.vector_len * params.max_vectors + history_index;
+    return params.history_vector_len * params.max_vectors + history_index;
+}
+
+// General vector replay keeps matrix_n=0. Production symmetric Focks retain
+// one triangle, while logical dense traversal preserves all rounding boundaries.
+fn history_element(element: u32) -> u32 {
+    if params.matrix_n == 0u { return element; }
+    let row = element / params.matrix_n;
+    let col = element % params.matrix_n;
+    let first = min(row, col);
+    let second = max(row, col);
+    return first * (2u * params.matrix_n + 1u - first) / 2u + second - first;
+}
+
+fn owns_history_element(element: u32) -> bool {
+    if params.matrix_n == 0u { return true; }
+    return element / params.matrix_n <= element % params.matrix_n;
 }
 
 fn make_ds(hi: f32, lo: f32) -> CompensatedF32 {
@@ -198,8 +214,8 @@ fn resident_fock_diis_main(@builtin(local_invocation_id) local: vec3<u32>) {
         latest_error[element] = error.hi;
         latest_error[latest_low_index(element)] = error.lo;
         local_error_square = add_ds(local_error_square, mul_ds(error, error));
-        if (commit_history_shared != 0u) {
-            let history_offset = history_destination_shared * params.vector_len + element;
+        if (commit_history_shared != 0u && owns_history_element(element)) {
+            let history_offset = history_destination_shared * params.history_vector_len + history_element(element);
             raw_history[history_offset] = current_fock[element];
             error_history[history_offset] = error.hi;
             error_history[history_low_index(history_offset)] = error.lo;
@@ -267,8 +283,9 @@ fn resident_fock_diis_main(@builtin(local_invocation_id) local: vec3<u32>) {
                 || physical_j == history_destination_shared) {
                 var sum = make_ds(0.0, 0.0);
                 for (var k = lane; k < params.vector_len; k += 256u) {
-                    let i_index = physical_i * params.vector_len + k;
-                    let j_index = physical_j * params.vector_len + k;
+                    let packed_k = history_element(k);
+                    let i_index = physical_i * params.history_vector_len + packed_k;
+                    let j_index = physical_j * params.history_vector_len + packed_k;
                     sum = add_ds(sum, mul_ds(
                         make_ds(error_history[i_index], error_history[history_low_index(i_index)]),
                         make_ds(error_history[j_index], error_history[history_low_index(j_index)]),
@@ -394,7 +411,7 @@ fn resident_fock_diis_main(@builtin(local_invocation_id) local: vec3<u32>) {
                     mixed,
                     mul_scalar(
                         solved_coefficients[logical],
-                        raw_history[physical * params.vector_len + element],
+                        raw_history[physical * params.history_vector_len + history_element(element)],
                     ),
                 );
             }

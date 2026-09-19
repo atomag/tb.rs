@@ -10,6 +10,8 @@ target/
 *.test
 *.log
 *.zip
+/benchmarks/gxtb-memory-*/*.gz
+/benchmarks/gxtb-memory-*/implementation.patch
 !papers/ptb-si.zip
 !papers/qvszp-supporting-information.zip
 flamegraph*.svg

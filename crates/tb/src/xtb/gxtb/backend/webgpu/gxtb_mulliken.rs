@@ -16,11 +16,12 @@ struct MullikenParamsGpu {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct AoIntegralGpu {
-    overlap_and_pad: [f32; 4],
-    dipole: [f32; 4],
+    overlap: f32,
+    dipole: [f32; 3],
     quadrupole0: [f32; 4],
-    quadrupole1: [f32; 4],
+    quadrupole1: [f32; 2],
 }
+const _: () = assert!(size_of::<AoIntegralGpu>() == 40);
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -139,12 +140,11 @@ fn packed_integrals(
 ) -> Vec<AoIntegralGpu> {
     (0..square)
         .map(|index| AoIntegralGpu {
-            overlap_and_pad: [overlap[index], 0.0, 0.0, 0.0],
+            overlap: overlap[index],
             dipole: [
                 dipole[index],
                 dipole[square + index],
                 dipole[2 * square + index],
-                0.0,
             ],
             quadrupole0: [
                 quadrupole[index],
@@ -155,8 +155,6 @@ fn packed_integrals(
             quadrupole1: [
                 quadrupole[4 * square + index],
                 quadrupole[5 * square + index],
-                0.0,
-                0.0,
             ],
         })
         .collect()
@@ -276,7 +274,7 @@ impl WebGpuContext {
             square,
         );
         let integrals = self.create_storage("g-xTB Mulliken integrals", &packed)?;
-        self.prepare_gxtb_mulliken_graph_from_buffer(input.reference(), nspin, n, integrals)
+        self.prepare_gxtb_mulliken_graph_from_buffer(input.reference(), nspin, n, integrals, square)
     }
 
     pub(super) fn prepare_gxtb_mulliken_graph_from_buffer(
@@ -285,10 +283,9 @@ impl WebGpuContext {
         nspin: usize,
         n: usize,
         integrals: wgpu::Buffer,
+        record_count: usize,
     ) -> Result<GxtbMullikenGraph> {
-        let expected = n
-            .checked_mul(n)
-            .and_then(|square| square.checked_mul(size_of::<AoIntegralGpu>()))
+        let expected = record_count.checked_mul(size_of::<AoIntegralGpu>())
             .ok_or_else(|| {
                 Error::InvalidInput("resident Mulliken integral extent overflows".into())
             })?;

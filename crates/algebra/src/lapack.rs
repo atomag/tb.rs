@@ -1526,6 +1526,23 @@ impl GeneralizedEigenSolver {
         Ok(Self { algorithm, backend })
     }
 
+    /// Create an independent solver sharing immutable prepared SYGVD transforms.
+    /// Mutable factorization/execution scratch belongs exclusively to each solver.
+    /// Re-preparing either solver leaves the other solver's geometry unchanged.
+    pub fn fork_prepared(&self) -> Result<Self> {
+        match (&self.algorithm, &self.backend) {
+            (GeneralizedEigenAlgorithm::Sygvd, GeneralizedEigenBackend::Sygvd(solver)) => {
+                Ok(Self {
+                    algorithm: self.algorithm,
+                    backend: GeneralizedEigenBackend::Sygvd(solver.fork_prepared()?),
+                })
+            }
+            _ => Err(Error::InvalidInput(
+                "sharing prepared overlap requires SYGVD".into(),
+            )),
+        }
+    }
+
     /// Release setup-only storage after overlap preparation.
     ///
     /// The retained prepared transform remains valid. This operation is

@@ -3,6 +3,7 @@ use std::cell::Cell;
 
 use crate::{timing::Timer, Error, Real, Result};
 use ndarray::{s, Array1, Array2};
+use std::sync::Arc;
 
 use super::{
     cholesky_lower_in_place, cholesky_upper_in_place, copy_symmetric_from_upper_into,
@@ -207,7 +208,7 @@ pub(crate) struct SygvdSolver {
     hmat: Option<Array2<Real>>,
     bmat: Array2<Real>,
     bmat_diag_inv: Vec<Real>,
-    congruence: CongruenceCache,
+    congruence: Arc<CongruenceCache>,
     trsm_scratch: Option<TrsmBlockedScratch>,
     execution_workspace: SygvdExecutionWorkspace,
     overlap_prepared: bool,
@@ -325,10 +326,10 @@ impl SygvdSolver {
             hmat: None,
             bmat: Array2::zeros((0, 0)),
             bmat_diag_inv: Vec::new(),
-            congruence: CongruenceCache {
+            congruence: Arc::new(CongruenceCache {
                 xmat: Array2::zeros((0, 0)),
                 xtmat: Array2::zeros((0, 0)),
-            },
+            }),
             trsm_scratch: Some(TrsmBlockedScratch::new()),
             execution_workspace: SygvdExecutionWorkspace::empty(),
             overlap_prepared: false,
@@ -345,6 +346,7 @@ impl SygvdSolver {
         }
 
         let n = overlap.nrows();
+        self.overlap_prepared = false;
         self.ensure_capacity(n);
         copy_symmetric_from_upper_into(overlap, &mut self.bmat);
         cholesky_upper_in_place(&mut self.bmat)?;
@@ -382,7 +384,15 @@ impl SygvdSolver {
     /// The whole cost lands once per geometry and is repaid by the first SCF
     /// iteration it serves.
     fn build_congruence_cache(&mut self, n: usize) -> Result<()> {
-        let cache = &mut self.congruence;
+        // A geometry replacement detaches from the old prepared pencil without
+        // copying its AO-square matrices. Existing forks retain their geometry.
+        if Arc::get_mut(&mut self.congruence).is_none() {
+            self.congruence = Arc::new(CongruenceCache {
+                xmat: Array2::zeros((0, 0)),
+                xtmat: Array2::zeros((0, 0)),
+            });
+        }
+        let cache = Arc::get_mut(&mut self.congruence).expect("unique preparation owner");
         if cache.xmat.dim() != (n, n) {
             cache.xmat = Array2::zeros((n, n));
             cache.xtmat = Array2::zeros((n, n));
@@ -432,6 +442,26 @@ impl SygvdSolver {
         self.trsm_scratch = None;
         self.execution_workspace.release();
         Ok(())
+    }
+
+    /// Share only the immutable geometry transform. No execution buffer or
+    /// Cholesky preparation workspace is cloned or allocated by this operation.
+    pub(crate) fn fork_prepared(&self) -> Result<Self> {
+        if !self.prepared_dimensions_match(self.n) {
+            return Err(Error::InvalidInput(
+                "cannot share an unprepared SYGVD pencil".into(),
+            ));
+        }
+        Ok(Self {
+            n: self.n,
+            hmat: None,
+            bmat: Array2::zeros((0, 0)),
+            bmat_diag_inv: Vec::new(),
+            congruence: Arc::clone(&self.congruence),
+            trsm_scratch: None,
+            execution_workspace: SygvdExecutionWorkspace::empty(),
+            overlap_prepared: true,
+        })
     }
 
     fn prepared_dimensions_match(&self, n: usize) -> bool {
@@ -2121,5 +2151,143 @@ mod tests {
             residual_max < 1.0e-8,
             "residual max error = {residual_max:e}"
         );
+    }
+}
+
+#[cfg(test)]
+mod shared_preparation_tests {
+    use super::*;
+
+    fn solve(solver: &mut SygvdSolver, h: &Array2<Real>) -> (Array1<Real>, Array2<Real>) {
+        let n = h.nrows();
+        let mut h = h.clone();
+        let mut e = Array1::zeros(n);
+        let mut c = Array2::zeros((n, n));
+        solver
+            .solve_into_prepared_in_place(&mut h, &mut e, &mut c)
+            .unwrap();
+        (e, c)
+    }
+
+    #[test]
+    fn shared_prepared_sygvd_concurrent_solves_and_geometry_detachment() {
+        let n = 17;
+        let overlap = Array2::from_shape_fn((n, n), |(r, c)| {
+            if r == c {
+                1.3
+            } else {
+                0.02 / (1 + r.abs_diff(c)) as Real
+            }
+        });
+        let h = Array2::from_shape_fn((n, n), |(r, c)| {
+            if r == c {
+                0.7 * r as Real + 1.0
+            } else {
+                0.05 / (1 + r.abs_diff(c)) as Real
+            }
+        });
+        let mut owner = SygvdSolver::new(n).unwrap();
+        assert!(owner.fork_prepared().is_err());
+        owner.prepare_overlap(&overlap).unwrap();
+        owner.release_preparation_storage().unwrap();
+        let mut a = owner.fork_prepared().unwrap();
+        let mut b = owner.fork_prepared().unwrap();
+        assert!(Arc::ptr_eq(&owner.congruence, &a.congruence));
+        assert!(Arc::ptr_eq(&owner.congruence, &b.congruence));
+        assert_eq!(Arc::strong_count(&owner.congruence), 3);
+        let mut reference = SygvdSolver::new(n).unwrap();
+        reference.prepare_overlap(&overlap).unwrap();
+        let expected = solve(&mut reference, &h);
+        let (actual_a, actual_b) = std::thread::scope(|scope| {
+            let ta = scope.spawn(|| solve(&mut a, &h));
+            let tb = scope.spawn(|| solve(&mut b, &h));
+            (ta.join().unwrap(), tb.join().unwrap())
+        });
+        assert_eq!(actual_a, expected);
+        assert_eq!(actual_b, expected);
+        assert_ne!(
+            a.execution_workspace.congruence_work.as_ptr(),
+            b.execution_workspace.congruence_work.as_ptr()
+        );
+        assert!(a.bmat.is_empty() && b.bmat.is_empty() && owner.bmat.is_empty());
+        let (e, c) = &actual_a;
+        let residual = h.dot(c) - overlap.dot(c) * e;
+        assert!(residual.iter().all(|x| x.abs() < 2e-12));
+        let metric = c.t().dot(&overlap.dot(c)) - Array2::<Real>::eye(n);
+        assert!(metric.iter().all(|x| x.abs() < 2e-12));
+        owner.prepare_overlap(&(&overlap * 1.1)).unwrap();
+        assert!(!Arc::ptr_eq(&owner.congruence, &a.congruence));
+        assert_eq!(solve(&mut a, &h), expected);
+        assert!(owner.prepare_overlap(&(-&overlap)).is_err());
+        assert!(owner.fork_prepared().is_err());
+        assert_eq!(solve(&mut b, &h), expected);
+    }
+
+    #[test]
+    #[ignore = "opt-in three-owner versus shared prepared-memory measurement"]
+    fn memory345_phase4_prepared_layout() {
+        use std::collections::BTreeSet;
+        let n = std::env::var("TB_MEMORY_N").map_or(512, |x| x.parse::<usize>().unwrap());
+        let independent = std::env::var("TB_MEMORY_LAYOUT").is_ok_and(|x| x == "dense");
+        let overlap = Array2::eye(n);
+        let started = std::time::Instant::now();
+        let mut owner = SygvdSolver::new(n).unwrap();
+        owner.prepare_overlap(&overlap).unwrap();
+        if !independent {
+            owner.release_preparation_storage().unwrap();
+        }
+        let mut solvers = vec![owner];
+        for _ in 0..2 {
+            let solver = if independent {
+                let mut solver = SygvdSolver::new(n).unwrap();
+                solver.prepare_overlap(&overlap).unwrap();
+                solver
+            } else {
+                solvers[0].fork_prepared().unwrap()
+            };
+            solvers.push(solver);
+        }
+        let mut allocations = BTreeSet::new();
+        let mut transform_bytes = 0;
+        for solver in &solvers {
+            if allocations.insert(Arc::as_ptr(&solver.congruence) as usize) {
+                transform_bytes += (solver.congruence.xmat.len() + solver.congruence.xtmat.len())
+                    * size_of::<Real>();
+            }
+        }
+        let setup_bytes: usize = solvers
+            .iter()
+            .map(|s| s.bmat.len() * size_of::<Real>())
+            .sum();
+        let expected_owners = if independent { 3 } else { 1 };
+        assert_eq!(allocations.len(), expected_owners);
+        assert_eq!(transform_bytes, expected_owners * 16 * n * n);
+        assert_eq!(setup_bytes, if independent { 24 * n * n } else { 0 });
+        let elapsed_s = started.elapsed().as_secs_f64();
+        println!("MEMORY345 {{\"phase\":4,\"n\":{n},\"independent\":{independent},\"distinct_transform_owners\":{},\"transform_bytes\":{transform_bytes},\"setup_bytes\":{setup_bytes},\"elapsed_s\":{elapsed_s}}}",allocations.len());
+        std::hint::black_box(solvers);
+    }
+
+    #[test]
+    #[ignore = "opt-in isolated prepared-memory accounting"]
+    fn memory345_phase4_prepared_overlap() {
+        let n = std::env::var("TB_MEMORY_N").map_or(512, |x| x.parse::<usize>().unwrap());
+        let overlap = Array2::eye(n);
+        let mut owner = SygvdSolver::new(n).unwrap();
+        owner.prepare_overlap(&overlap).unwrap();
+        let pair_bytes =
+            (owner.congruence.xmat.len() + owner.congruence.xtmat.len()) * size_of::<Real>();
+        let setup_bytes = owner.bmat.len() * size_of::<Real>();
+        owner.release_preparation_storage().unwrap();
+        let a = owner.fork_prepared().unwrap();
+        let b = owner.fork_prepared().unwrap();
+        assert!(
+            Arc::ptr_eq(&owner.congruence, &a.congruence)
+                && Arc::ptr_eq(&a.congruence, &b.congruence)
+        );
+        assert_eq!(pair_bytes, 16 * n * n);
+        assert!(owner.bmat.is_empty() && a.bmat.is_empty() && b.bmat.is_empty());
+        println!("MEMORY345 {{\"phase\":4,\"n\":{n},\"baseline_transform_bytes\":{},\"actual_transform_bytes\":{pair_bytes},\"saved_transform_bytes\":{},\"baseline_setup_bytes\":{},\"actual_setup_bytes\":0}}",3*pair_bytes,2*pair_bytes,3*setup_bytes);
+        std::hint::black_box((owner, a, b));
     }
 }

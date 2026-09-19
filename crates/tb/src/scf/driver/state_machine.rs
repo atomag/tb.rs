@@ -412,6 +412,9 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         let mut solver =
             GeneralizedEigenSolver::with_algorithm(overlap.nrows(), eigensolver_algorithm)?;
         solver.prepare_overlap(overlap)?;
+        if eigensolver_algorithm == ScfEigensolver::Sygvd {
+            solver.release_preparation_storage()?;
+        }
         Some(solver)
     } else {
         None
@@ -437,9 +440,17 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     {
         let mut solvers = Vec::with_capacity(wfn.nspin);
         for _ in 0..wfn.nspin {
-            let mut solver =
-                GeneralizedEigenSolver::with_algorithm(overlap.nrows(), eigensolver_algorithm)?;
-            solver.prepare_overlap(overlap)?;
+            let solver = if eigensolver_algorithm == ScfEigensolver::Sygvd {
+                eigensolver
+                    .as_ref()
+                    .expect("prepared dense eigensolver")
+                    .fork_prepared()?
+            } else {
+                let mut solver =
+                    GeneralizedEigenSolver::with_algorithm(overlap.nrows(), eigensolver_algorithm)?;
+                solver.prepare_overlap(overlap)?;
+                solver
+            };
             solvers.push(solver);
         }
         Some(solvers)

@@ -24,7 +24,16 @@ impl DiisCoefficientSolver {
         errors: &[Array1<f64>],
         ridge: f64,
     ) -> Result<Array1<f64>> {
-        let n = errors.len();
+        validate_error_dimensions(errors)?;
+        self.solve_with_gram(errors.len(), ridge, |i, j| errors[i].dot(&errors[j]))
+    }
+
+    pub(crate) fn solve_with_gram(
+        &mut self,
+        n: usize,
+        ridge: f64,
+        mut dot: impl FnMut(usize, usize) -> f64,
+    ) -> Result<Array1<f64>> {
         if n == 0 {
             return Err(Error::InvalidInput(
                 "DIIS coefficient solve needs at least one history vector".to_string(),
@@ -36,14 +45,13 @@ impl DiisCoefficientSolver {
                 self.max_vectors
             )));
         }
-        validate_error_dimensions(errors)?;
 
         {
             let mut b = self.b_workspace.slice_mut(s![..n + 1, ..n + 1]);
             b.fill(0.0);
             for i in 0..n {
                 for j in 0..n {
-                    b[[i, j]] = errors[i].dot(&errors[j]);
+                    b[[i, j]] = dot(i, j);
                 }
                 b[[i, i]] += ridge.max(0.0);
             }

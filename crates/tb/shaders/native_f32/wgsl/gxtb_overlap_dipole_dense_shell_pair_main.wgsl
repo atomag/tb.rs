@@ -54,7 +54,14 @@ struct AoIntegral {
     quadrupole0: vec4<f32>,
     quadrupole1: vec4<f32>,
 };
-@group(0) @binding(7) var<storage, read_write> dense_integrals: array<AoIntegral>;
+@group(0) @binding(7) var<storage, read_write> dense_integrals: array<array<f32, 10>>;
+
+// Storage has a 40-byte scalar stride; register arithmetic retains its vectors.
+fn pack_integral(v: AoIntegral) -> array<f32, 10> {
+    return array<f32, 10>(v.overlap_and_pad.x, v.dipole.x, v.dipole.y, v.dipole.z,
+        v.quadrupole0.x, v.quadrupole0.y, v.quadrupole0.z, v.quadrupole0.w,
+        v.quadrupole1.x, v.quadrupole1.y);
+}
 
 var<workgroup> cartesian: array<vec4<f32>, 100>;
 var<workgroup> cartesian_q0: array<vec4<f32>, 100>;
@@ -292,6 +299,12 @@ fn gxtb_overlap_dipole_dense_shell_pair_main(
     let col_index = pair_index % params.shell_count;
     let row_shell = shells[row_index].offset_count_angular_reserved;
     let col_shell = shells[col_index].offset_count_angular_reserved;
+    if lane==0u {
+        live_integral_tile=shell_has_integral_tile(ao_starts[row_index],ao_starts[col_index],
+            spherical_count(row_shell.z),spherical_count(col_shell.z));
+    }
+    if !workgroupUniformLoad(&live_integral_tile) { return; }
+
     evaluate_shell_image(row_shell, col_shell, positions[col_shell.w].xyz - positions[row_shell.w].xyz, lane);
     let cols = spherical_count(col_shell.z);
     if lane < spherical_count(row_shell.z) * cols {
@@ -300,7 +313,7 @@ fn gxtb_overlap_dipole_dense_shell_pair_main(
         if row < params.nao && col < params.nao {
             let value = spherical_image(row_shell, col_shell, lane);
             dense_overlap[row * params.nao + col] = value.overlap_and_pad.x;
-            dense_integrals[row * params.nao + col] = value;
+            store_integral(row, col, value);
         }
     }
 }
@@ -500,6 +513,12 @@ fn gxtb_periodic_multipole_h1_main(
     if row_index > col_index { return; }
     let row_shell = shells[row_index].offset_count_angular_reserved;
     let col_shell = shells[col_index].offset_count_angular_reserved;
+    if lane==0u {
+        live_integral_tile=shell_has_integral_tile(ao_starts[row_index],ao_starts[col_index],
+            spherical_count(row_shell.z),spherical_count(col_shell.z));
+    }
+    if !workgroupUniformLoad(&live_integral_tile) { return; }
+
     let cols = spherical_count(col_shell.z);
     let live = lane < spherical_count(row_shell.z) * cols;
     let owner = col_shell.w * (col_shell.w + 1u) / 2u + row_shell.w;
@@ -535,13 +554,32 @@ fn gxtb_periodic_multipole_h1_main(
         forward.overlap_and_pad.x = overlap_sum.x+overlap_sum.y;
         reverse.overlap_and_pad.x = forward.overlap_and_pad.x;
         dense_overlap[index] = forward.overlap_and_pad.x;
-        dense_integrals[index] = forward;
+        store_integral(row, col, forward);
         dense_h1[index] = h1;
         if row_index != col_index {
             let opposite = col * params.nao + row;
             dense_overlap[opposite] = forward.overlap_and_pad.x;
-            dense_integrals[opposite] = reverse;
+            store_integral(col, row, reverse);
             dense_h1[opposite] = h1;
         }
     }
+}
+
+// A zero directory entry is structurally screened. It has no writable payload.
+fn integral_slot(row: u32, col: u32) -> u32 {
+    if arrayLength(&dense_integrals) == params.nao*params.nao { return row*params.nao+col; }
+    let side=bitcast<u32>(dense_integrals[0][0]);
+    let tile=(row>>4u)*side+(col>>4u);
+    let start=bitcast<u32>(dense_integrals[1u+tile/10u][tile%10u]);
+    if start==0u { return 0xffffffffu; }
+    return start+(row&15u)*16u+(col&15u);
+}
+fn store_integral(row:u32,col:u32,value:AoIntegral) {
+    let slot=integral_slot(row,col);
+    if slot!=0xffffffffu { dense_integrals[slot]=pack_integral(value); }
+}
+var<workgroup> live_integral_tile: bool;
+fn shell_has_integral_tile(r:u32,c:u32,nr:u32,nc:u32) -> bool {
+    return integral_slot(r,c)!=0xffffffffu || integral_slot(r+nr-1u,c)!=0xffffffffu
+        || integral_slot(r,c+nc-1u)!=0xffffffffu || integral_slot(r+nr-1u,c+nc-1u)!=0xffffffffu;
 }

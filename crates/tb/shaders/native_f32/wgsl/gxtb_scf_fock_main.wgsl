@@ -35,12 +35,19 @@ struct AtomPotential {
 
 @group(0) @binding(0) var<uniform> params: FockParams;
 @group(0) @binding(1) var<storage, read> h0: array<f32>;
-@group(0) @binding(2) var<storage, read> integrals: array<DirectedIntegral>;
+@group(0) @binding(2) var<storage, read> integrals: array<array<f32, 10>>;
 @group(0) @binding(3) var<storage, read> owners: array<AoOwner>;
 @group(0) @binding(4) var<storage, read> shell_potential: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read> atom_potential: array<AtomPotential>;
 @group(0) @binding(6) var<storage, read_write> alpha_output: array<f32>;
 @group(0) @binding(7) var<storage, read_write> beta_output: array<f32>;
+
+fn load_integral(index: u32) -> DirectedIntegral {
+    let v = read_integral_record(index);
+    return DirectedIntegral(vec4<f32>(v[0], 0.0, 0.0, 0.0),
+        vec4<f32>(v[1], v[2], v[3], 0.0), vec4<f32>(v[4], v[5], v[6], v[7]),
+        vec4<f32>(v[8], v[9], 0.0, 0.0));
+}
 
 fn quadrupole_dot(q0: vec4<f32>, q1: vec4<f32>, p0: vec4<f32>, p1: vec4<f32>) -> f32 {
     return dot(q0, p0) + dot(q1.xy, p1.xy);
@@ -57,8 +64,8 @@ fn gxtb_scf_fock_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let reverse_index = col * params.n + row;
     let row_owner = owners[row];
     let col_owner = owners[col];
-    let direct = integrals[index];
-    let reverse = integrals[reverse_index];
+    let direct = load_integral(index);
+    let reverse = load_integral(reverse_index);
     let row_potential = atom_potential[row_owner.atom];
     let col_potential = atom_potential[col_owner.atom];
 
@@ -93,4 +100,18 @@ fn gxtb_scf_fock_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let magnet = -shell_magnet - dipole_magnet - quadrupole_magnet;
     alpha_output[index] = charge + magnet;
     beta_output[index] = charge - magnet;
+}
+
+// Dense records retain their original layout. Sparse records have an opaque
+// u32 tile directory followed by dense 16x16 local blocks, each with 10 floats.
+fn read_integral_record(index: u32) -> array<f32, 10> {
+    let n = params.n;
+    if arrayLength(&integrals) == n*n { return integrals[index]; }
+    let row = index/n;
+    let col = index%n;
+    let side = bitcast<u32>(integrals[0][0]);
+    let tile = (row >> 4u)*side + (col >> 4u);
+    let start = bitcast<u32>(integrals[1u+tile/10u][tile%10u]);
+    if start == 0u { var zero: array<f32,10>; return zero; }
+    return integrals[start + (row & 15u)*16u + (col & 15u)];
 }

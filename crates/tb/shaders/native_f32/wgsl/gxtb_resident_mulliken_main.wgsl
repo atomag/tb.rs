@@ -10,13 +10,6 @@ struct MullikenParams {
     rounding: vec4<u32>,
 };
 
-struct AoIntegral {
-    overlap_and_pad: vec4<f32>,
-    dipole: vec4<f32>,
-    quadrupole0: vec4<f32>,
-    quadrupole1: vec4<f32>,
-};
-
 struct AtomMullikenState {
     charge_magnet: vec4<f32>,
     dipole_charge: vec4<f32>,
@@ -30,7 +23,7 @@ struct AtomMullikenState {
 @group(0) @binding(0) var<uniform> params: MullikenParams;
 @group(0) @binding(1) var<storage, read> density0: array<f32>;
 @group(0) @binding(2) var<storage, read> density1: array<f32>;
-@group(0) @binding(3) var<storage, read> integrals: array<AoIntegral>;
+@group(0) @binding(3) var<storage, read> integrals: array<array<f32, 10>>;
 @group(0) @binding(4) var<storage, read> ao_owners: array<vec2<u32>>;
 @group(0) @binding(5) var<storage, read> reference_shell: array<f32>;
 @group(0) @binding(6) var<storage, read> reference_atom: array<f32>;
@@ -98,7 +91,7 @@ fn gxtb_resident_mulliken_main(@builtin(workgroup_id) group:vec3<u32>,
             if ao_owners[mu].x!=owner {continue;}
             for (var nu=lane;nu<params.n;nu+=64u) {
                 let index=mu*params.n+nu;
-                let value=integrals[nu*params.n+mu].overlap_and_pad.x;
+                let value=read_integral_record(nu*params.n+mu)[0];
                 population=spin_product(population,density0[index],density1[index],value);
             }
         }
@@ -122,13 +115,10 @@ fn gxtb_resident_mulliken_main(@builtin(workgroup_id) group:vec3<u32>,
     for (var mu=0u;mu<params.n;mu+=1u) {
         if ao_owners[mu].y!=owner {continue;}
         for (var nu=lane;nu<params.n;nu+=64u) {
-            let integral=integrals[nu*params.n+mu];
+            let integral=read_integral_record(nu*params.n+mu);
             let p0=density0[mu*params.n+nu];
             let p1=density1[mu*params.n+nu];
-            let values=array<f32,10>(integral.overlap_and_pad.x,
-                integral.dipole.x,integral.dipole.y,integral.dipole.z,
-                integral.quadrupole0.x,integral.quadrupole0.y,integral.quadrupole0.z,integral.quadrupole0.w,
-                integral.quadrupole1.x,integral.quadrupole1.y);
+            let values=integral;
             for (var c=0u;c<10u;c+=1u) {sums[c]=spin_product(sums[c],p0,p1,values[c]);}
         }
     }
@@ -164,4 +154,18 @@ fn gxtb_resident_mulliken_main(@builtin(workgroup_id) group:vec3<u32>,
         out.quadrupole_magnet0=spin_theta[0];out.quadrupole_magnet1=spin_theta[1];
         atom_state[owner]=out;
     }
+}
+
+// Dense records retain their original layout. Sparse records have an opaque
+// u32 tile directory followed by dense 16x16 local blocks, each with 10 floats.
+fn read_integral_record(index: u32) -> array<f32, 10> {
+    let n = params.n;
+    if arrayLength(&integrals) == n*n { return integrals[index]; }
+    let row = index/n;
+    let col = index%n;
+    let side = bitcast<u32>(integrals[0][0]);
+    let tile = (row >> 4u)*side + (col >> 4u);
+    let start = bitcast<u32>(integrals[1u+tile/10u][tile%10u]);
+    if start == 0u { var zero: array<f32,10>; return zero; }
+    return integrals[start + (row & 15u)*16u + (col & 15u)];
 }

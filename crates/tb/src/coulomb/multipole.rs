@@ -8,11 +8,11 @@ use crate::error::{Error, Result};
 
 pub use tblite_impl::Multipole;
 pub(crate) use tblite_impl::{
-    build_periodic_multipole_matrices_with_damping,
+    build_periodic_multipole_matrices_with_damping, periodic_multipole_geometry_f32,
     periodic_multipole_gradient_sigma_with_pair_damping,
     periodic_multipole_rank_derivatives_with_pair_damping,
-    periodic_multipole_geometry_f32, GxtbPeriodicMultipoleDerivativeConvention,
-    PeriodicMultipoleMatrices, PeriodicMultipoleRankDerivatives,
+    GxtbPeriodicMultipoleDerivativeConvention, PeriodicMultipoleMatrices,
+    PeriodicMultipoleRankDerivatives,
 };
 
 const FORTRAN_TO_INTERNAL_QPAT_INDEX: [usize; 6] = [0, 1, 3, 2, 4, 5];
@@ -822,7 +822,8 @@ mod tblite_impl {
         let volume = lattice.determinant().abs();
         if nat == 0 || !volume.is_finite() || volume <= EPS || !geometry.alpha.is_finite() {
             return Err(Error::InvalidInput(
-                "resident periodic multipole geometry has invalid extent or Ewald parameters".into(),
+                "resident periodic multipole geometry has invalid extent or Ewald parameters"
+                    .into(),
             ));
         }
         let pack_columns = |matrix: &Array2<f64>, label: &str| -> Result<Vec<[f32; 4]>> {
@@ -863,9 +864,9 @@ mod tblite_impl {
         let direct_translations = pack_columns(&geometry.dtrans, "direct translation")?;
         let reciprocal_translations = pack_columns(&geometry.rtrans, "reciprocal translation")?;
         let ws_translations = pack_columns(&geometry.wsc.trans, "Wigner-Seitz translation")?;
-        let pair_count = nat
-            .checked_mul(nat)
-            .ok_or_else(|| Error::InvalidInput("periodic multipole pair extent overflows usize".into()))?;
+        let pair_count = nat.checked_mul(nat).ok_or_else(|| {
+            Error::InvalidInput("periodic multipole pair extent overflows usize".into())
+        })?;
         let mut pair_offsets = Vec::with_capacity(pair_count + 1);
         let mut image_indices = Vec::new();
         pair_offsets.push(0);
@@ -873,10 +874,15 @@ mod tblite_impl {
             for target in 0..nat {
                 let nimg = geometry.wsc.nimg[[source, target]];
                 for image in 0..nimg {
-                    image_indices.push(u32::try_from(geometry.wsc.tridx[[image, source, target]])
-                        .map_err(|_| Error::InvalidInput(
-                            "periodic multipole translation index exceeds u32".into(),
-                        ))?);
+                    image_indices.push(
+                        u32::try_from(geometry.wsc.tridx[[image, source, target]]).map_err(
+                            |_| {
+                                Error::InvalidInput(
+                                    "periodic multipole translation index exceeds u32".into(),
+                                )
+                            },
+                        )?,
+                    );
                 }
                 pair_offsets.push(u32::try_from(image_indices.len()).map_err(|_| {
                     Error::InvalidInput("periodic multipole image list exceeds u32".into())
@@ -1572,6 +1578,8 @@ mod tblite_impl {
         Ok(output)
     }
 
+    include!("multipole_periodic_packed.rs");
+
     /// Direct tblite multipole matrix model used for GFN2 AES/AXC.
     ///
     /// Tensor shapes follow Fortran layout semantics:
@@ -1593,6 +1601,10 @@ mod tblite_impl {
         /// Stores one five-scalar record per unordered atom pair instead of
         /// dense 3 + 9 + 6 scalar channel matrices.
         pub pair0d: Option<Multipole0dPairOperator>,
+        /// Periodic channel tensors use packed records; dense arrays are empty.
+        /// Explicit diagnostic consumers can materialize the channel matrices.
+        pair3d: Option<Multipole3dPairOperator>,
+        geometry_signature: u64,
         /// Hash of coordination numbers used to build this multipole.
         /// Used to detect when matrices need to be rebuilt.
         pub cn_hash: u64,
@@ -1600,6 +1612,48 @@ mod tblite_impl {
     }
 
     impl Multipole {
+        #[inline(always)]
+        fn sd_value(&self, k: usize, j: usize, i: usize) -> f64 {
+            self.pair3d
+                .as_ref()
+                .map_or_else(|| self.amat_sd[[k, j, i]], |p| p.sd(k, j, i))
+        }
+        #[inline(always)]
+        fn dd_value(&self, k: usize, j: usize, l: usize, i: usize) -> f64 {
+            self.pair3d
+                .as_ref()
+                .map_or_else(|| self.amat_dd[[k, j, l, i]], |p| p.dd(k, j, l, i))
+        }
+        #[inline(always)]
+        fn sq_value(&self, m: usize, j: usize, i: usize) -> f64 {
+            self.pair3d
+                .as_ref()
+                .map_or_else(|| self.amat_sq[[m, j, i]], |p| p.sq(m, j, i))
+        }
+        /// Allocated channel payload, excluding geometry and local parameters.
+        pub fn channel_payload_bytes(&self) -> usize {
+            self.pair0d.as_ref().map_or(0, |p| p.payload_bytes())
+                + self.pair3d.as_ref().map_or(0, |p| p.payload_bytes())
+                + 8 * (self.amat_sd.len() + self.amat_dd.len() + self.amat_sq.len())
+        }
+        /// Explicit periodic or dense channel materialization for diagnostics.
+        /// Production energy and potential evaluation directly read packed data.
+        pub fn materialize_channel_matrices(
+            &self,
+        ) -> Result<(Array3<f64>, Array4<f64>, Array3<f64>)> {
+            if self.pair0d.is_some() {
+                return Err(Error::InvalidInput(
+                    "0D pair materialization requires the original geometry".into(),
+                ));
+            }
+            let n = self.channel_natoms();
+            Ok((
+                Array3::from_shape_fn((3, n, n), |(k, j, i)| self.sd_value(k, j, i)),
+                Array4::from_shape_fn((3, n, 3, n), |(k, j, l, i)| self.dd_value(k, j, l, i)),
+                Array3::from_shape_fn((6, n, n), |(m, j, i)| self.sq_value(m, j, i)),
+            ))
+        }
+
         /// Compute a hash of the CN values for change detection.
         fn compute_cn_hash(cn: Option<&[f64]>) -> u64 {
             let mut hasher = DefaultHasher::new();
@@ -1643,6 +1697,8 @@ mod tblite_impl {
         fn channel_natoms(&self) -> usize {
             if let Some(pair0d) = self.pair0d.as_ref() {
                 pair0d.natoms()
+            } else if let Some(pair3d) = self.pair3d.as_ref() {
+                pair3d.nat
             } else {
                 self.amat_sd.shape()[1]
             }
@@ -1696,6 +1752,7 @@ mod tblite_impl {
         }
 
         #[inline(always)]
+        #[cfg(test)]
         fn ensure_dense_storage(&mut self, nat: usize) {
             if self.amat_sd.shape() != [3, nat, nat] {
                 self.amat_sd = Array3::zeros((3, nat, nat));
@@ -1849,21 +1906,21 @@ mod tblite_impl {
             let periodic = is_periodic_3d(structure);
             let periodic_geometry = Self::build_periodic_geometry(structure)?;
 
-            let mut amat_sd = if periodic {
-                Array3::zeros((3, nat, nat))
-            } else {
-                Array3::zeros((3, 0, 0))
-            };
-            let mut amat_dd = if periodic {
-                Array4::zeros((3, nat, 3, nat))
-            } else {
-                Array4::zeros((3, 0, 3, 0))
-            };
-            let mut amat_sq = if periodic {
-                Array3::zeros((6, nat, nat))
-            } else {
-                Array3::zeros((6, 0, 0))
-            };
+            let amat_sd = Array3::zeros((3, 0, 0));
+            let amat_dd = Array4::zeros((3, 0, 3, 0));
+            let amat_sq = Array3::zeros((6, 0, 0));
+            let pair3d = periodic_geometry
+                .as_ref()
+                .map(|geometry| {
+                    Multipole3dPairOperator::build(
+                        structure,
+                        &mrad,
+                        GFN2_MP_DMP3,
+                        GFN2_MP_DMP5,
+                        geometry,
+                    )
+                })
+                .transpose()?;
 
             let pair0d = if periodic {
                 None
@@ -1876,26 +1933,13 @@ mod tblite_impl {
                 ))
             };
 
-            if periodic {
-                build_multipole_matrix_3d(
-                    structure,
-                    &mrad,
-                    GFN2_MP_DMP3,
-                    GFN2_MP_DMP5,
-                    periodic_geometry.as_ref(),
-                    &mut amat_sd,
-                    &mut amat_dd,
-                    &mut amat_sq,
-                )?;
-            }
-
             let cn_hash = Self::compute_cn_hash(cn);
 
             if diagnostic_env_var!("TB_DEBUG_MPMAT").is_ok() {
                 let mrad_norm = mrad.iter().map(|v| v * v).sum::<f64>().sqrt();
-                let sd_norm = amat_sd.iter().map(|v| v * v).sum::<f64>().sqrt();
-                let dd_norm = amat_dd.iter().map(|v| v * v).sum::<f64>().sqrt();
-                let sq_norm = amat_sq.iter().map(|v| v * v).sum::<f64>().sqrt();
+                let [sd_norm, dd_norm, sq_norm] = pair3d
+                    .as_ref()
+                    .map_or([0.0; 3], Multipole3dPairOperator::norms);
                 let cn_norm = cn
                     .map(|vals| vals.iter().map(|v| v * v).sum::<f64>().sqrt())
                     .unwrap_or(0.0);
@@ -1921,21 +1965,21 @@ mod tblite_impl {
                     "DBG_MPMAT_NORMS {:.12} {:.12} {:.12}",
                     sd_norm, dd_norm, sq_norm
                 );
-                if amat_sd.shape()[1] > 0 {
+                if let Some(pair) = pair3d.as_ref().filter(|p| p.nat > 0) {
                     eprintln!(
                         "DBG_MPMAT_A11_SD {:.12} {:.12} {:.12}",
-                        amat_sd[[0, 0, 0]],
-                        amat_sd[[1, 0, 0]],
+                        pair.sd(0, 0, 0),
+                        pair.sd(1, 0, 0),
                         amat_sd[[2, 0, 0]]
                     );
                     eprintln!(
                         "DBG_MPMAT_A11_SQ {:.12} {:.12} {:.12} {:.12} {:.12} {:.12}",
-                        amat_sq[[0, 0, 0]],
-                        amat_sq[[1, 0, 0]],
-                        amat_sq[[2, 0, 0]],
-                        amat_sq[[3, 0, 0]],
-                        amat_sq[[4, 0, 0]],
-                        amat_sq[[5, 0, 0]]
+                        pair.sq(0, 0, 0),
+                        pair.sq(1, 0, 0),
+                        pair.sq(2, 0, 0),
+                        pair.sq(3, 0, 0),
+                        pair.sq(4, 0, 0),
+                        pair.sq(5, 0, 0)
                     );
                 } else if let Some(pair0d) = pair0d.as_ref() {
                     eprintln!(
@@ -1948,7 +1992,7 @@ mod tblite_impl {
                 eprintln!("DBG_MPMAT_BUILT cn_hash={}", cn_hash);
             }
 
-            Ok(Self {
+            let model = Self {
                 dkernel,
                 qkernel,
                 mrad,
@@ -1957,9 +2001,14 @@ mod tblite_impl {
                 amat_dd,
                 amat_sq,
                 pair0d,
+                pair3d,
+                geometry_signature: Self::structure_signature(structure),
                 cn_hash,
                 periodic_geometry: RefCell::new(periodic_geometry),
-            })
+            };
+            #[cfg(test)]
+            let model = periodic_reference_for_test(model, structure)?;
+            Ok(model)
         }
 
         /// Update multipole matrices for new CN values.
@@ -1985,8 +2034,8 @@ mod tblite_impl {
             }
             let new_hash = Self::compute_cn_hash(cn);
 
-            // Check if CN changed
-            if new_hash == self.cn_hash {
+            let geometry_signature = Self::structure_signature(structure);
+            if new_hash == self.cn_hash && geometry_signature == self.geometry_signature {
                 return Ok(false); // No change, matrices are still valid
             }
 
@@ -2012,7 +2061,7 @@ mod tblite_impl {
 
             if periodic {
                 self.pair0d = None;
-                self.ensure_dense_storage(nat);
+                self.set_dense_0d_storage_empty();
                 let signature = Self::structure_signature(structure);
                 let rebuild = self
                     .periodic_geometry
@@ -2024,18 +2073,19 @@ mod tblite_impl {
                     *self.periodic_geometry.borrow_mut() =
                         Self::build_periodic_geometry(structure)?;
                 }
-                build_multipole_matrix_3d(
+                self.pair3d = Some(Multipole3dPairOperator::build(
                     structure,
                     &self.mrad,
                     GFN2_MP_DMP3,
                     GFN2_MP_DMP5,
-                    self.periodic_geometry.borrow().as_ref(),
-                    &mut self.amat_sd,
-                    &mut self.amat_dd,
-                    &mut self.amat_sq,
-                )?;
+                    self.periodic_geometry
+                        .borrow()
+                        .as_ref()
+                        .expect("prepared periodic geometry"),
+                )?);
             } else {
                 self.periodic_geometry.borrow_mut().take();
+                self.pair3d = None;
                 self.set_dense_0d_storage_empty();
                 self.pair0d = Some(Multipole0dPairOperator::from_structure(
                     structure,
@@ -2046,6 +2096,7 @@ mod tblite_impl {
             }
 
             self.cn_hash = new_hash;
+            self.geometry_signature = geometry_signature;
 
             if diagnostic_env_var!("TB_DEBUG_MPMAT").is_ok() {
                 eprintln!("DBG_MPMAT_REBUILT cn_hash={}", self.cn_hash);
@@ -2114,7 +2165,7 @@ mod tblite_impl {
                 for iat in 0..nat {
                     let mut sum = 0.0;
                     for jat in 0..nat {
-                        sum += self.amat_sd[[k, jat, iat]] * dpat[[k, jat]];
+                        sum += self.sd_value(k, jat, iat) * dpat[[k, jat]];
                     }
                     mur[iat] += sum;
                 }
@@ -2150,7 +2201,7 @@ mod tblite_impl {
                 for iat in 0..nat {
                     let mut sum = 0.0;
                     for jat in 0..nat {
-                        sum += self.amat_sq[[m, jat, iat]] * qpat[[m, jat]];
+                        sum += self.sq_value(m, jat, iat) * qpat[[m, jat]];
                     }
                     t1[iat] += sum;
                 }
@@ -2898,7 +2949,7 @@ mod tblite_impl {
                 for k in 0..3 {
                     let mut sum = 0.0;
                     for iat in 0..nat {
-                        sum += self.amat_sd[[k, jat, iat]] * charges[iat];
+                        sum += self.sd_value(k, jat, iat) * charges[iat];
                     }
                     out_vdp[[k, jat]] += alpha * sum;
                 }
@@ -2919,7 +2970,7 @@ mod tblite_impl {
                 let mut sum = 0.0;
                 for jat in 0..nat {
                     for k in 0..3 {
-                        sum += self.amat_sd[[k, jat, iat]] * dpat[[k, jat]];
+                        sum += self.sd_value(k, jat, iat) * dpat[[k, jat]];
                     }
                 }
                 out_vat[iat] += alpha * sum;
@@ -2940,7 +2991,7 @@ mod tblite_impl {
                     let mut sum = 0.0;
                     for iat in 0..nat {
                         for l in 0..3 {
-                            sum += self.amat_dd[[k, jat, l, iat]] * dpat[[l, iat]];
+                            sum += self.dd_value(k, jat, l, iat) * dpat[[l, iat]];
                         }
                     }
                     out_vdp[[k, jat]] += alpha * sum;
@@ -2962,7 +3013,7 @@ mod tblite_impl {
                 for m in 0..6 {
                     let mut sum = 0.0;
                     for iat in 0..nat {
-                        sum += self.amat_sq[[m, jat, iat]] * charges[iat];
+                        sum += self.sq_value(m, jat, iat) * charges[iat];
                     }
                     out_vqp[[m, jat]] += alpha * sum;
                 }
@@ -2983,7 +3034,7 @@ mod tblite_impl {
                 let mut sum = 0.0;
                 for jat in 0..nat {
                     for m in 0..6 {
-                        sum += self.amat_sq[[m, jat, iat]] * qpat[[m, jat]];
+                        sum += self.sq_value(m, jat, iat) * qpat[[m, jat]];
                     }
                 }
                 out_vat[iat] += alpha * sum;
@@ -3038,6 +3089,79 @@ mod tblite_impl {
                 return;
             }
 
+            if let Some(pairs) = self.pair3d.as_ref() {
+                // Gather each canonical record once. Each output retains the
+                // source-atom order and SD-before-DD accumulation of the dense kernel.
+                let write_dp = vdp.is_some() && (do_sd || do_dd);
+                let write_qp = vqp.is_some() && do_sq;
+                let write_scalar = write_vat && (do_sd_trans || do_sq_trans);
+                for target in 0..nat {
+                    let mut scalar = 0.0;
+                    let mut dipole = [0.0; 3];
+                    let mut quadrupole = [0.0; 6];
+                    for source in 0..nat {
+                        let record = pairs.pair(source, target);
+                        if write_dp {
+                            for k in 0..3 {
+                                if do_sd {
+                                    let sd = if source >= target {
+                                        record[k]
+                                    } else {
+                                        -record[k]
+                                    };
+                                    dipole[k] += alpha_sd * sd * charges[source];
+                                }
+                                if do_dd {
+                                    for l in 0..3 {
+                                        dipole[k] += alpha_dd
+                                            * record[3 + DD_COMPONENT[k][l]]
+                                            * dpat[[l, source]];
+                                    }
+                                }
+                            }
+                        }
+                        if write_scalar {
+                            if do_sd_trans {
+                                for k in 0..3 {
+                                    let sd = if target >= source {
+                                        record[k]
+                                    } else {
+                                        -record[k]
+                                    };
+                                    scalar += alpha_sd_trans * sd * dpat[[k, source]];
+                                }
+                            }
+                            if do_sq_trans {
+                                for m in 0..6 {
+                                    scalar += alpha_sq_trans * record[9 + m] * qpat[[m, source]];
+                                }
+                            }
+                        }
+                        if write_qp {
+                            for m in 0..6 {
+                                quadrupole[m] += record[9 + m] * charges[source];
+                            }
+                        }
+                    }
+                    if write_scalar {
+                        add_vat(target, scalar);
+                    }
+                    if write_dp {
+                        let out = vdp.as_mut().unwrap();
+                        for k in 0..3 {
+                            out[[k, target]] += dipole[k];
+                        }
+                    }
+                    if write_qp {
+                        let out = vqp.as_mut().unwrap();
+                        for m in 0..6 {
+                            out[[quadrupole_component_map[m], target]] += alpha_sq * quadrupole[m];
+                        }
+                    }
+                }
+                return;
+            }
+
             if let Some(ref mut out_vdp) = vdp {
                 if do_sd || do_dd {
                     for jat in 0..nat {
@@ -3045,12 +3169,12 @@ mod tblite_impl {
                             let mut sum = 0.0;
                             for iat in 0..nat {
                                 if do_sd {
-                                    sum += alpha_sd * self.amat_sd[[k, jat, iat]] * charges[iat];
+                                    sum += alpha_sd * self.sd_value(k, jat, iat) * charges[iat];
                                 }
                                 if do_dd {
                                     for l in 0..3 {
                                         sum += alpha_dd
-                                            * self.amat_dd[[k, jat, l, iat]]
+                                            * self.dd_value(k, jat, l, iat)
                                             * dpat[[l, iat]];
                                     }
                                 }
@@ -3067,14 +3191,12 @@ mod tblite_impl {
                     for jat in 0..nat {
                         if do_sd_trans {
                             for k in 0..3 {
-                                sum +=
-                                    alpha_sd_trans * self.amat_sd[[k, jat, iat]] * dpat[[k, jat]];
+                                sum += alpha_sd_trans * self.sd_value(k, jat, iat) * dpat[[k, jat]];
                             }
                         }
                         if do_sq_trans {
                             for m in 0..6 {
-                                sum +=
-                                    alpha_sq_trans * self.amat_sq[[m, jat, iat]] * qpat[[m, jat]];
+                                sum += alpha_sq_trans * self.sq_value(m, jat, iat) * qpat[[m, jat]];
                             }
                         }
                     }
@@ -3088,7 +3210,7 @@ mod tblite_impl {
                         for m in 0..6 {
                             let mut sum = 0.0;
                             for iat in 0..nat {
-                                sum += self.amat_sq[[m, jat, iat]] * charges[iat];
+                                sum += self.sq_value(m, jat, iat) * charges[iat];
                             }
                             out_vqp[[quadrupole_component_map[m], jat]] += alpha_sq * sum;
                         }
@@ -3479,6 +3601,7 @@ mod tblite_impl {
         }
     }
 
+    #[cfg(test)]
     fn build_multipole_matrix_3d(
         structure: &Structure,
         rad: &[f64],
@@ -4248,9 +4371,7 @@ mod tblite_impl {
                     let delta = if row == col { 1.0 } else { 0.0 };
                     ds[row][col] +=
                         2.0 * sink * (dpiqj - qidpj) * (factor * vec[row] * vec[col] - delta)
-                            - sink
-                                * (vec[row] * sd_vector[col]
-                                    + sd_vector[row] * vec[col]);
+                            - sink * (vec[row] * sd_vector[col] + sd_vector[row] * vec[col]);
                 }
             }
 
@@ -4269,9 +4390,7 @@ mod tblite_impl {
                     let delta = if row == col { 1.0 } else { 0.0 };
                     ds[row][col] += cosk
                         * (dpiv * dpjv * (factor * vec[row] * vec[col] - delta)
-                            - 0.5
-                                * (vec[row] * dd_vector[col]
-                                    + dd_vector[row] * vec[col]));
+                            - 0.5 * (vec[row] * dd_vector[col] + dd_vector[row] * vec[col]));
                 }
             }
 
@@ -4341,8 +4460,7 @@ mod tblite_impl {
                 for row in 0..3 {
                     for col in 0..3 {
                         let delta = if row == col { 1.0 } else { 0.0 };
-                        ds[row][col] +=
-                            2.0 * sink * value * (factor * vec[row] * vec[col] - delta);
+                        ds[row][col] += 2.0 * sink * value * (factor * vec[row] * vec[col] - delta);
                     }
                 }
             }
@@ -4355,8 +4473,7 @@ mod tblite_impl {
                 for row in 0..3 {
                     for col in 0..3 {
                         let delta = if row == col { 1.0 } else { 0.0 };
-                        ds[row][col] +=
-                            cosk * value * (factor * vec[row] * vec[col] - delta);
+                        ds[row][col] += cosk * value * (factor * vec[row] * vec[col] - delta);
                     }
                 }
             }
@@ -4371,8 +4488,7 @@ mod tblite_impl {
                 for row in 0..3 {
                     for col in 0..3 {
                         let delta = if row == col { 1.0 } else { 0.0 };
-                        ds[row][col] +=
-                            cosk * value * (factor * vec[row] * vec[col] - delta);
+                        ds[row][col] += cosk * value * (factor * vec[row] * vec[col] - delta);
                     }
                 }
             }
@@ -4431,8 +4547,7 @@ mod tblite_impl {
             for row in 0..3 {
                 for col in 0..3 {
                     let delta = if row == col { 1.0 } else { 0.0 };
-                    ds[1][row][col] +=
-                        cosk * dd_value * (factor * vec[row] * vec[col] - delta);
+                    ds[1][row][col] += cosk * dd_value * (factor * vec[row] * vec[col] - delta);
                 }
             }
 
@@ -4445,8 +4560,7 @@ mod tblite_impl {
             for row in 0..3 {
                 for col in 0..3 {
                     let delta = if row == col { 1.0 } else { 0.0 };
-                    ds[2][row][col] +=
-                        cosk * sq_value * (factor * vec[row] * vec[col] - delta);
+                    ds[2][row][col] += cosk * sq_value * (factor * vec[row] * vec[col] - delta);
                 }
             }
         }
@@ -5083,10 +5197,15 @@ mod tblite_impl {
                         ALLOCATION_COUNT.with(|count| count.set(count.get() + 1));
                     }
                 });
-                unsafe { System.alloc(layout) }
+                let ptr = unsafe { System.alloc(layout) };
+                if !ptr.is_null() {
+                    crate::test_memory::allocation(layout.size());
+                }
+                ptr
             }
 
             unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+                crate::test_memory::deallocation(layout.size());
                 unsafe { System.dealloc(ptr, layout) }
             }
 
@@ -5096,7 +5215,12 @@ mod tblite_impl {
                         ALLOCATION_COUNT.with(|count| count.set(count.get() + 1));
                     }
                 });
-                unsafe { System.realloc(ptr, layout, new_size) }
+                let result = unsafe { System.realloc(ptr, layout, new_size) };
+                if !result.is_null() {
+                    crate::test_memory::deallocation(layout.size());
+                    crate::test_memory::allocation(new_size);
+                }
+                result
             }
 
             unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
@@ -5105,7 +5229,11 @@ mod tblite_impl {
                         ALLOCATION_COUNT.with(|count| count.set(count.get() + 1));
                     }
                 });
-                unsafe { System.alloc_zeroed(layout) }
+                let ptr = unsafe { System.alloc_zeroed(layout) };
+                if !ptr.is_null() {
+                    crate::test_memory::allocation(layout.size());
+                }
+                ptr
             }
         }
 
@@ -5135,6 +5263,8 @@ mod tblite_impl {
                 amat_dd: Array4::zeros((3, nat, 3, nat)),
                 amat_sq: Array3::zeros((6, nat, nat)),
                 pair0d: None,
+                pair3d: None,
+                geometry_signature: 0,
                 cn_hash: 0,
                 periodic_geometry: std::cell::RefCell::new(None),
             }
@@ -5436,11 +5566,7 @@ mod tblite_impl {
 
         fn isotropically_strained_structure(structure: &Structure, strain: f64) -> Structure {
             let scale = 1.0 + strain;
-            let deformation = Matrix3::new(
-                scale, 0.0, 0.0,
-                0.0, scale, 0.0,
-                0.0, 0.0, scale,
-            );
+            let deformation = Matrix3::new(scale, 0.0, 0.0, 0.0, scale, 0.0, 0.0, 0.0, scale);
             let positions = structure
                 .positions
                 .iter()
@@ -5494,24 +5620,16 @@ mod tblite_impl {
             )
             .unwrap()
             .with_lattice(
-                Lattice::new(Matrix3::new(
-                    8.0, 0.0, 0.0,
-                    0.0, 8.5, 0.0,
-                    0.0, 0.0, 9.0,
-                )),
+                Lattice::new(Matrix3::new(8.0, 0.0, 0.0, 0.0, 8.5, 0.0, 0.0, 0.0, 9.0)),
                 PeriodicBoundary::Bulk,
             );
             let charges = vec![0.35, -0.27];
-            let dpat = Array2::from_shape_vec(
-                (3, 2),
-                vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11],
-            )
-            .unwrap();
+            let dpat = Array2::from_shape_vec((3, 2), vec![0.12, -0.07, -0.03, 0.05, 0.08, -0.11])
+                .unwrap();
             let qpat = Array2::from_shape_vec(
                 (6, 2),
                 vec![
-                    0.09, -0.04, 0.02, 0.03, -0.05, 0.06,
-                    -0.01, 0.08, 0.07, -0.02, -0.04, -0.02,
+                    0.09, -0.04, 0.02, 0.03, -0.05, 0.06, -0.01, 0.08, 0.07, -0.02, -0.04, -0.02,
                 ],
             )
             .unwrap();
@@ -5521,8 +5639,7 @@ mod tblite_impl {
 
             let (dd_analytic, dd_fd) =
                 aes_trace_and_fd(&structure, &zero_charge, &dpat, &zero_quadrupole);
-            let (sq_analytic, sq_fd) =
-                aes_trace_and_fd(&structure, &charges, &zero_dipole, &qpat);
+            let (sq_analytic, sq_fd) = aes_trace_and_fd(&structure, &charges, &zero_dipole, &qpat);
             let (sd_dd_analytic, sd_dd_fd) =
                 aes_trace_and_fd(&structure, &charges, &dpat, &zero_quadrupole);
             let sd_analytic = sd_dd_analytic - dd_analytic;

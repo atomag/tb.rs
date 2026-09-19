@@ -1,3 +1,10 @@
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "integral_tiles_tests.rs"]
+mod integral_tiles_tests;
+#[path = "integral_tiles.rs"]
+pub(super) mod integral_tiles;
+use integral_tiles::IntegralTiles;
+use std::sync::Arc;
 use super::super::{
     gxtb_prepared_one_electron_plan_f32, gxtb_spherical_count_f32,
     GxtbPreparedOneElectronHamiltonianF32, GxtbPreparedOneElectronOutputF32,
@@ -58,6 +65,13 @@ pub(crate) struct GxtbOneElectronResident {
     pub(crate) hamiltonian: wgpu::Buffer,
     pub(crate) overlap: wgpu::Buffer,
     pub(crate) integrals: wgpu::Buffer,
+    pub(crate) integral_tiles: Option<Arc<IntegralTiles>>,
+}
+
+impl GxtbOneElectronResident {
+    pub(crate) fn integral_record_count(&self) -> usize {
+        self.integral_tiles.as_ref().map_or(self.nao * self.nao, |tiles| tiles.record_count)
+    }
 }
 
 impl WebGpuContext {
@@ -162,25 +176,22 @@ impl WebGpuContext {
         self.readback_many(
             &[
                 (&resident.hamiltonian, square * size_of::<f32>()),
-                (&resident.integrals, square * size_of::<[f32; 16]>()),
+                (&resident.integrals, resident.integral_record_count() * size_of::<[f32; 10]>()),
             ],
             "device one-electron host view",
             |slices| {
-                let h0 = pod_vec_from_bytes::<f32>(slices[0], square, "device H0")?;
+                let h0 = pod_slice_from_bytes::<f32>(slices[0], square, "device H0")?;
                 let packed =
-                    pod_vec_from_bytes::<[f32; 16]>(slices[1], square, "device integrals")?;
-                let overlap =
-                    Array2::from_shape_fn((n, n), |(row, col)| f64::from(packed[row * n + col][0]));
-                let dipole = std::array::from_fn(|axis| {
-                    Array2::from_shape_fn((n, n), |(row, col)| {
-                        f64::from(packed[row * n + col][4 + axis])
-                    })
-                });
-                let quadrupole = std::array::from_fn(|axis| {
-                    Array2::from_shape_fn((n, n), |(row, col)| {
-                        f64::from(packed[row * n + col][8 + axis])
-                    })
-                });
+                    pod_slice_from_bytes::<[f32; 10]>(slices[1], resident.integral_record_count(), "device integrals")?;
+                let integrals = if let Some(tiles) = resident.integral_tiles.as_ref() {
+                    crate::electronic::integrals::HamiltonianIntegrals::from_record_reader(
+                        basis, |row, col, c| tiles.component(packed, row, col, c),
+                    )?
+                } else {
+                    crate::electronic::integrals::HamiltonianIntegrals::from_interleaved_f32(
+                        basis, packed, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+                    )?
+                };
                 let one_electron = crate::xtb::gxtb::Hamiltonian {
                     h_eht: Array2::zeros((0, 0)),
                     h_h1_anisotropy: Array2::zeros((0, 0)),
@@ -189,12 +200,7 @@ impl WebGpuContext {
                         f64::from(h0[row * n + col])
                     }),
                 };
-                Ok((
-                    one_electron,
-                    crate::electronic::integrals::HamiltonianIntegrals::from_dense(
-                        basis, overlap, dipole, quadrupole,
-                    ),
-                ))
+                Ok((one_electron, integrals))
             },
         )
     }
@@ -204,7 +210,7 @@ impl WebGpuContext {
         &self,
         plan: &super::super::GxtbPreparedOneElectronPlanF32,
         acp: &GxtbAcpResidentBufferF32,
-    ) -> Result<(wgpu::Buffer, wgpu::Buffer, wgpu::Buffer)> {
+    ) -> Result<(wgpu::Buffer, wgpu::Buffer, wgpu::Buffer, Option<Arc<IntegralTiles>>)> {
         let shell_count = plan.acp_shells.len();
         if shell_count == 0
             || acp.ao_shell_count as usize != shell_count
@@ -279,9 +285,27 @@ impl WebGpuContext {
         let multipole_params_buffer =
             self.create_uniform("resident prepared H1 multipole params", &multipole_params);
         let overlap = self.create_output::<f32>("resident prepared H1 overlap", matrix_len)?;
-        let integrals =
-            self.create_output::<[f32; 16]>("resident prepared SCF integrals", matrix_len)?;
-        self.dispatch(
+        let integral_tiles = if plan.nao >= 256 {
+            let minimum: Vec<_> = plan.acp_shells.iter().map(|s|
+                s.primitives.iter().map(|p| f64::from(p.exponent)).fold(f64::INFINITY, f64::min)
+            ).collect();
+            IntegralTiles::from_shells(plan.nao, &plan.acp_shell_ao_offsets,
+                &plan.acp_shell_ao_counts, &minimum, f64::from(plan.acp_intcut), |row, col| {
+                    let a = plan.positions[plan.acp_shells[row].atom as usize];
+                    let b = plan.positions[plan.acp_shells[col].atom as usize];
+                    (0..3).map(|k| (f64::from(a[k]) - f64::from(b[k])).powi(2)).sum()
+                })?.map(Arc::new)
+        } else { None };
+        let records = integral_tiles.as_ref().map_or(matrix_len, |tiles| tiles.record_count);
+        let integrals = self.create_output::<[f32; 10]>("resident prepared SCF integrals", records)?;
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        if let Some(tiles) = integral_tiles.as_ref() {
+            self.write_buffer(&integrals, 0, bytemuck::cast_slice(&tiles.prefix()));
+            encoder.clear_buffer(&integrals, (tiles.header_records * 40) as u64, None);
+            encoder.clear_buffer(&overlap, 0, None);
+        }
+        self.encode_dispatch(
+            &mut encoder,
             find_kernel("gxtb_overlap_dipole_dense_shell_pair_main")?,
             &[
                 (0, &multipole_params_buffer),
@@ -294,6 +318,7 @@ impl WebGpuContext {
             ],
             linear_workgroups_2d(multipole_params.pair_count),
         );
+        self.submit(encoder.finish());
 
         let field = self.gxtb_h1_binary_field_indexed_buffer_f32(
             &plan.h1_field,
@@ -330,7 +355,7 @@ impl WebGpuContext {
             &[(0, &h1_params_buffer), (1, &directed), (2, &symmetric)],
             [div_ceil(nao, 8), div_ceil(nao, 8), 1],
         );
-        Ok((symmetric, overlap, integrals))
+        Ok((symmetric, overlap, integrals, integral_tiles))
     }
 
     /// Execute a maintained finite g-xTB pre-SCF one-electron graph on WebGPU.
@@ -540,7 +565,7 @@ impl WebGpuContext {
             );
         }
 
-        let (h1, overlap, integrals) = self.gxtb_prepared_h1_buffer_f32(&plan, &acp)?;
+        let (h1, overlap, integrals, integral_tiles) = self.gxtb_prepared_h1_buffer_f32(&plan, &acp)?;
         let final_params = PreparedOneElectronParamsGpu {
             value_count: to_u32(matrix_len, "resident prepared matrix value count")?,
             reserved0: 0,
@@ -567,6 +592,7 @@ impl WebGpuContext {
             hamiltonian: output,
             overlap,
             integrals,
+            integral_tiles,
         })
     }
 }
@@ -577,6 +603,68 @@ mod tests {
     use crate::xtb::gxtb::Model;
     use mctc::io::{read_structure, CoordinateUnit};
     use std::path::Path;
+
+    #[test]
+    #[ignore = "opt-in isolated memory benchmark"]
+    fn memory123_gpu_materialize() {
+        use crate::basis::BasisSet;
+        use mctc::io::Element;
+        use nalgebra::Point3;
+        let n = crate::test_memory::dimension();
+        let structure = Structure::new(
+            vec![Element::Hydrogen; n],
+            (0..n)
+                .map(|i| Point3::new(i as f64 * 2.0, 0.0, 0.0))
+                .collect(),
+        )
+        .unwrap();
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+        let mut records = vec![[0.0_f32; 10]; n * n];
+        for row in 0..n {
+            for col in row.saturating_sub(1)..(row + 2).min(n) {
+                let record = &mut records[row * n + col];
+                record[0] = if row == col { 1.0 } else { 0.03125 };
+                for (component, index) in (1..10).enumerate() {
+                    record[index] = (component + 1) as f32 * 0.0078125;
+                }
+            }
+        }
+        let integrals = context
+            .create_mutable_readback_storage("memory probe integrals", &records)
+            .unwrap();
+        drop(records);
+        let hamiltonian = context
+            .create_mutable_readback_storage("memory probe H0", &vec![0.125_f32; n * n])
+            .unwrap();
+        let resident = GxtbOneElectronResident {
+            nao: n,
+            overlap: hamiltonian.clone(),
+            hamiltonian,
+            integrals,
+            integral_tiles: None,
+        };
+        let start = std::time::Instant::now();
+        let (stats, (h, ints)) = crate::test_memory::measure(4 * n * n, || {
+            context
+                .materialize_gxtb_one_electron(&basis, &resident)
+                .unwrap()
+        });
+        let elapsed = start.elapsed().as_secs_f64();
+        let expected_sum = n as f64 + (2 * n - 2) as f64 * 0.03125;
+        assert_eq!(ints.overlap.sum(), expected_sum);
+        assert_eq!(h.hamiltonian.sum(), n as f64 * n as f64 * 0.125);
+        assert_eq!(ints.multipole_blocks.len(), 3 * n - 2);
+        std::println!(
+            "MEMORY123 {}",
+            serde_json::json!({"case":"gpu_materialize", "n":n,
+            "integral_device_bytes":resident.integrals.size(), "allocated_bytes":stats.allocated,
+            "peak_delta_bytes":stats.peak_delta, "plane_allocations":stats.plane_allocations,
+            "checksum":ints.multipole_values.iter().sum::<f64>()+ints.overlap.sum()+h.hamiltonian.sum(),
+            "elapsed_s":elapsed})
+        );
+        std::hint::black_box((h, ints));
+    }
 
     #[test]
     fn lowdin_reports_rank_deficient_overlap() {
@@ -743,6 +831,10 @@ mod tests {
             assert!(device_prepared.scf_integrals.overlap.is_empty());
             assert!(device_prepared.one_electron.hamiltonian.is_empty());
             let resident = device_prepared.device_one_electron.as_ref().unwrap();
+            assert_eq!(
+                resident.integrals.size(),
+                (40 * resident.nao * resident.nao) as u64
+            );
             let after = context.telemetry.snapshot();
             assert_eq!(
                 after.readback_calls, before.readback_calls,
@@ -789,7 +881,7 @@ mod tests {
                 "{fixture} device metric error {device_metric_error:e}"
             );
             let actual = context
-                .readback::<[f32; 16]>(&resident.integrals, n * n, "test device integrals")
+                .readback::<[f32; 10]>(&resident.integrals, n * n, "test device integrals")
                 .unwrap();
             let dipole = prepared.scf_integrals.materialize_dipole_dense(n);
             let quadrupole = prepared.scf_integrals.materialize_quadrupole_dense(n);
@@ -802,7 +894,7 @@ mod tests {
                         .chain(dipole.iter().map(|matrix| matrix[[row, col]]))
                         .chain(quadrupole.iter().map(|matrix| matrix[[row, col]]));
                     for (component, reference) in expected.enumerate() {
-                        let index = [0, 4, 5, 6, 8, 9, 10, 11, 12, 13][component];
+                        let index = component;
                         assert!(value[index].is_finite());
                         max_error[component] =
                             max_error[component].max((f64::from(value[index]) - reference).abs());
