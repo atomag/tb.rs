@@ -82,6 +82,18 @@ pub fn solve_generalized_eigenvalue_with_solver(
 }
 
 impl GeneralizedEigenSolver {
+    /// Share the immutable prepared overlap; iterative solve work remains private.
+    pub(crate) fn fork_prepared(&self) -> Result<Self> {
+        Ok(Self {
+            algorithm: self.algorithm,
+            inner: self.inner.fork_prepared()?,
+        })
+    }
+
+    pub(crate) fn release_preparation_storage(&mut self) -> Result<()> {
+        self.inner.release_preparation_storage()
+    }
+
     pub fn new(n: usize) -> Result<Self> {
         Self::with_algorithm(n, ScfEigensolver::default())
     }
@@ -318,6 +330,11 @@ mod tests {
     use serde::{Deserialize, Serialize};
     use std::fs;
     use std::path::PathBuf;
+
+    #[test]
+    fn default_eigensolver_uses_sygvd_shared_preparation_path() {
+        assert_eq!(ScfEigensolver::default(), ScfEigensolver::Sygvd);
+    }
 
     #[derive(Debug, Clone, Serialize, Deserialize)]
     struct MatrixFixture {

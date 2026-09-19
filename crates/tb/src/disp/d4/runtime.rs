@@ -121,6 +121,10 @@ impl D4Dispersion {
         let mref = model.max_reference_count();
         let ncoup = model.ncoup();
         let q = wavefunction_charge_slice(wavefunction, nat);
+        if d4_cache.ensure_rev_scf(q.as_ref())? {
+            *energy += d4_cache.cached_scf_energy.unwrap();
+            return Ok(());
+        }
         // SCF asks for the accepted-density energy before it asks for that
         // density's next potential. Build charge derivatives here so both
         // scalars can share one D4 tensor traversal.
@@ -219,6 +223,12 @@ impl D4Dispersion {
         let mref = model.max_reference_count();
         let ncoup = model.ncoup();
         let q = wavefunction_charge_slice(wavefunction, nat);
+        if let Some(factors) = d4_cache.rev_factor.as_ref() {
+            if q.iter().any(|x| !x.is_finite()) {
+                return Err(Error::InvalidInput("D4S-rev needs finite charges".into()));
+            }
+            return Ok(factors.energy_potential(q.as_ref()).0);
+        }
         d4_cache.ensure_weight_state(model, structure, q.as_ref(), false);
 
         let mut energies = Array1::zeros(nat);
@@ -562,6 +572,17 @@ impl D4Dispersion {
         let mref = model.max_reference_count();
         let ncoup = model.ncoup();
         let q = wavefunction_charge_slice(wavefunction, structure.natoms);
+        if d4_cache.ensure_rev_scf(q.as_ref())? {
+            d4_cache.debug_potential_calls += 1;
+            for (target, value) in potential
+                .iter_mut()
+                .take(nat)
+                .zip(d4_cache.cached_scf_potential.as_ref().unwrap())
+            {
+                *target += *value;
+            }
+            return Ok(());
+        }
 
         // First check that the geometry-side dispersion storage exists and
         // compute weight references if needed.

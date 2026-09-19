@@ -11,8 +11,8 @@ struct ResidentFockDiisParamsGpu {
     start_cycle: u32,
     simple_damping: f32,
     reserved0: f32,
-    reserved1: f32,
-    reserved2: f32,
+    matrix_n: u32,
+    history_vector_len: u32,
 }
 
 #[repr(C)]
@@ -42,6 +42,7 @@ pub(crate) struct ResidentFockDiisStepF32 {
 pub(super) struct ResidentFockDiisGraph {
     settings: FockDiisSettings,
     vector_len: usize,
+    matrix_n: usize,
     max_vectors: usize,
     state: wgpu::Buffer,
     current_fock: wgpu::Buffer,
@@ -75,6 +76,30 @@ impl ResidentFockDiisGraph {
         vector_len: usize,
         settings: FockDiisSettings,
     ) -> Result<Self> {
+        Self::new_with_layout(context, current_fock, vector_len, 0, settings)
+    }
+
+    /// Symmetric AO Focks share each off-diagonal history entry. The current,
+    /// previous and latest-error planes retain their public dense layout.
+    pub(super) fn new_symmetric_with_current(
+        context: &WebGpuContext,
+        current_fock: &wgpu::Buffer,
+        n: usize,
+        settings: FockDiisSettings,
+    ) -> Result<Self> {
+        let square = n.checked_mul(n).ok_or_else(|| {
+            Error::InvalidInput("symmetric DIIS AO extent overflows usize".into())
+        })?;
+        Self::new_with_layout(context, current_fock, square, n, settings)
+    }
+
+    fn new_with_layout(
+        context: &WebGpuContext,
+        current_fock: &wgpu::Buffer,
+        vector_len: usize,
+        matrix_n: usize,
+        settings: FockDiisSettings,
+    ) -> Result<Self> {
         let max_vectors = settings.max_vectors.max(1);
         if vector_len == 0 || max_vectors > 7 {
             return Err(Error::InvalidInput(
@@ -82,7 +107,26 @@ impl ResidentFockDiisGraph {
                     .to_string(),
             ));
         }
-        let history_extent = vector_len.checked_mul(max_vectors).ok_or_else(|| {
+        let current_bytes = vector_len.checked_mul(size_of::<f32>()).ok_or_else(|| {
+            Error::InvalidInput("DIIS current byte extent overflows usize".into())
+        })?;
+        if current_fock.size() != current_bytes as u64 {
+            return Err(Error::InvalidInput(
+                "DIIS current buffer has inconsistent extent".into(),
+            ));
+        }
+        let history_vector_len = if matrix_n == 0 {
+            vector_len
+        } else {
+            matrix_n
+                .checked_add(1)
+                .and_then(|next| matrix_n.checked_mul(next))
+                .map(|twice| twice / 2)
+                .ok_or_else(|| {
+                    Error::InvalidInput("triangular DIIS extent overflows usize".into())
+                })?
+        };
+        let history_extent = history_vector_len.checked_mul(max_vectors).ok_or_else(|| {
             Error::InvalidInput("resident DIIS history extent overflows usize".to_string())
         })?;
         let vector_state_extent = vector_len.checked_mul(2).ok_or_else(|| {
@@ -101,8 +145,8 @@ impl ResidentFockDiisGraph {
             start_cycle: to_u32(settings.start_cycle.max(1), "resident DIIS start cycle")?,
             simple_damping: settings.simple_damping.clamp(0.0, 1.0) as f32,
             reserved0: 0.0,
-            reserved1: 0.0,
-            reserved2: 0.0,
+            matrix_n: to_u32(matrix_n, "symmetric DIIS dimension")?,
+            history_vector_len: to_u32(history_vector_len, "DIIS history vector length")?,
         };
         let params_buffer = context.create_uniform("resident full-Fock DIIS params", &params);
         let state = context.create_mutable_readback_storage(
@@ -184,6 +228,7 @@ impl ResidentFockDiisGraph {
         Ok(Self {
             settings,
             vector_len,
+            matrix_n,
             max_vectors,
             state,
             current_fock,
@@ -205,6 +250,12 @@ impl ResidentFockDiisGraph {
             && self.settings.start_cycle.max(1) == settings.start_cycle.max(1)
             && (self.settings.simple_damping.clamp(0.0, 1.0) as f32).to_bits()
                 == (settings.simple_damping.clamp(0.0, 1.0) as f32).to_bits()
+    }
+
+    pub(super) fn matches_symmetric(&self, n: usize, settings: &FockDiisSettings) -> bool {
+        self.matrix_n == n
+            && n.checked_mul(n)
+                .is_some_and(|square| self.matches(square, settings))
     }
 
     pub(super) fn clear_history(&self, context: &WebGpuContext) {
@@ -277,6 +328,123 @@ impl ResidentFockDiisGraph {
         let mut cursor = ResidentDispatchCursor::direct();
         self.encode_with_cursor(context, encoder, &mut cursor);
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn packed_gpu_diis_matches_dense_history_bitwise_through_rollover_and_reset() {
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    for n in [5usize, 17, 33, 65] {
+        let square = n * n;
+        let settings = FockDiisSettings::from_policy(&GxtbScfPolicy::recovered_default());
+        let current = context
+            .create_mutable_readback_storage("packed parity current", &vec![0.0_f32; square])
+            .unwrap();
+        let packed = ResidentFockDiisGraph::new_symmetric_with_current(
+            &context,
+            &current,
+            n,
+            settings.clone(),
+        )
+        .unwrap();
+        let dense = ResidentFockDiisGraph::new(&context, square, settings.clone()).unwrap();
+        assert_eq!(
+            packed._raw_history.size(),
+            (7 * n * (n + 1) / 2 * size_of::<f32>()) as u64
+        );
+        assert_eq!(packed._error_history.size(), 2 * packed._raw_history.size());
+        assert!(packed.matches_symmetric(n, &settings));
+        assert!(!packed.matches_symmetric(n + 1, &settings));
+        assert!(!dense.matches_symmetric(n, &settings));
+        for reset in 0..2 {
+            packed.clear_history(&context);
+            dense.clear_history(&context);
+            for cycle in 0..12 {
+                let raw: Vec<f32> = (0..square)
+                    .map(|i| {
+                        let (r, c) = ((i / n).min(i % n), (i / n).max(i % n));
+                        let seed = ((r * 997 + c * 271 + cycle * 719 + reset * 11) as u32)
+                            .wrapping_mul(1664525)
+                            .wrapping_add(1013904223);
+                        (seed % 65521) as f32 / 65536.0 - 0.5
+                    })
+                    .collect();
+                let mut results = Vec::new();
+                for graph in [&dense, &packed] {
+                    context.write_buffer(&graph.current_fock, 0, bytemuck::cast_slice(&raw));
+                    let mut encoder = context
+                        .device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                    graph.encode(&context, &mut encoder);
+                    context.submit(encoder.finish());
+                    let result = context
+                        .readback_many(
+                            &[
+                                (&graph.current_fock, square * 4),
+                                (&graph.state, size_of::<ResidentFockDiisStateGpu>()),
+                                (&graph.coefficients, graph.max_vectors * 4),
+                            ],
+                            "DIIS history parity",
+                            |slices| {
+                                Ok(slices
+                                    .iter()
+                                    .map(|slice| slice.to_vec())
+                                    .collect::<Vec<_>>())
+                            },
+                        )
+                        .unwrap();
+                    let state = pod_slice_from_bytes::<ResidentFockDiisStateGpu>(
+                        &result[1],
+                        1,
+                        "DIIS parity state",
+                    )
+                    .unwrap()[0];
+                    assert_eq!(state.cycle as usize, cycle + 1);
+                    assert_eq!(state.flags, 0, "n={n} cycle={cycle}");
+                    results.push(result);
+                }
+                assert_eq!(results[0], results[1], "n={n} cycle={cycle} reset={reset}");
+            }
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "opt-in isolated memory benchmark"]
+fn memory123_gpu_diis() {
+    let n = crate::test_memory::dimension();
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    let current = context
+        .create_output::<f32>("memory probe current Fock", n * n)
+        .unwrap();
+    let settings = FockDiisSettings::from_policy(&GxtbScfPolicy::recovered_default());
+    let start = std::time::Instant::now();
+    let graph =
+        ResidentFockDiisGraph::new_symmetric_with_current(&context, &current, n, settings).unwrap();
+    let buffers = [
+        &graph.previous_mixed_fock,
+        &graph.latest_error,
+        &graph._raw_history,
+        &graph._error_history,
+    ];
+    let payload: u64 = buffers.iter().map(|buffer| buffer.size()).sum();
+    let mut encoder = context
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    for buffer in buffers {
+        encoder.clear_buffer(buffer, 0, None);
+    }
+    context.submit(encoder.finish());
+    context
+        .readback::<f32>(&graph.previous_mixed_fock, 1, "memory probe sync")
+        .unwrap();
+    std::println!(
+        "MEMORY123 {}",
+        serde_json::json!({"case":"gpu_diis", "n":n,
+        "payload_bytes":payload, "raw_history_bytes":graph._raw_history.size(),
+        "error_history_bytes":graph._error_history.size(), "elapsed_s":start.elapsed().as_secs_f64()})
+    );
 }
 
 impl WebGpuContext {

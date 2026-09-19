@@ -7,6 +7,9 @@
 
 use std::borrow::Cow;
 
+mod rev_factor;
+use rev_factor::RevD4Factors;
+
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3, Array4, ArrayView2, ArrayViewMut2, Axis};
@@ -108,6 +111,8 @@ pub struct DispersionCache {
     /// Only required for multi-coupling D4S. Standard GFN2-D4 (`ncoup == 1`)
     /// uses `disp_kernel` instead to avoid storing the reference-reference axes.
     pub dispmat: Option<Array4<Real>>,
+    /// Charge-separated revised-D4 pair operator; reference axes are never expanded.
+    rev_factor: Option<RevD4Factors>,
     /// Scalar pair dispersion kernel [nat, nat] for standard D4.
     ///
     /// The omitted reference-reference block is reconstructed from
@@ -296,6 +301,7 @@ impl DispersionCache {
             dcndr: Array3::zeros((3, natoms, natoms)),
             dcnd_l: Array3::zeros((3, 3, natoms)),
             dispmat: None,
+            rev_factor: None,
             disp_kernel: None,
             disp_contract: None,
             element_indices: Vec::new(),
@@ -542,6 +548,23 @@ impl DispersionCache {
             return true;
         }
 
+        if self.rev_factor.is_some() {
+            if !self.q_matches_cache(q) {
+                self.invalidate_q_cache();
+                self.cached_q = Some(q.to_vec());
+            }
+            self.ensure_atomic_c6_derivatives_allocated(nat);
+            self.rev_factor.as_ref().unwrap().atomic_c6_into(
+                q,
+                self.cached_c6.as_mut().unwrap(),
+                Some((
+                    self.cached_dc6dcn.as_mut().unwrap(),
+                    self.cached_dc6dq.as_mut().unwrap(),
+                )),
+            );
+            self.cached_gradient_state_valid = true;
+            return false;
+        }
         self.ensure_weight_state(model, structure, q, true);
         self.ensure_atomic_c6_derivatives_allocated(nat);
         if self.cached_gradient_state_valid {
@@ -1035,16 +1058,16 @@ impl D4Dispersion {
             return Ok(Array1::zeros(nat));
         }
 
-        // Fortran: weight_references(..., qat=0) and get_atomic_c6(...)
         let model = &self.model;
-        let mref = model.max_reference_count();
-        let ncoup = model.ncoup();
-        let mut gwvec = Array3::zeros((mref, nat, ncoup));
-        let q0 = vec![0.0; nat];
-        model.fill_reference_weights(structure, &d4_cache.cn, &q0, &mut gwvec, None, None);
-
         let mut c6 = Array2::zeros((nat, nat));
-        model.fill_atomic_c6(structure, &gwvec, None, None, &mut c6, None, None);
+        let q0 = vec![0.0; nat];
+        if let Some(factors) = d4_cache.rev_factor.as_ref() {
+            factors.atomic_c6_into(&q0, &mut c6, None);
+        } else {
+            let mut gwvec = Array3::zeros((model.max_reference_count(), nat, model.ncoup()));
+            model.fill_reference_weights(structure, &d4_cache.cn, &q0, &mut gwvec, None, None);
+            model.fill_atomic_c6(structure, &gwvec, None, None, &mut c6, None, None);
+        }
 
         // Fortran: get_lattice_points(..., cutoff%disp3, lattr)
         let periodic = match structure.periodic {
@@ -1253,33 +1276,35 @@ impl D4Dispersion {
         }
 
         let model = &self.model;
-        let mref = model.max_reference_count();
-        let ncoup = model.ncoup();
         let q0 = vec![0.0; nat];
-        let mut gwvec = Array3::zeros((mref, nat, ncoup));
-        let mut gwdcn = Array3::zeros((mref, nat, ncoup));
-        let mut gwdq = Array3::zeros((mref, nat, ncoup));
-        model.fill_reference_weights(
-            structure,
-            &d4_cache.cn,
-            &q0,
-            &mut gwvec,
-            Some(&mut gwdcn),
-            Some(&mut gwdq),
-        );
-
         let mut c6 = Array2::zeros((nat, nat));
         let mut dc6dcn = Array2::zeros((nat, nat));
         let mut dc6dq = Array2::zeros((nat, nat));
-        model.fill_atomic_c6(
-            structure,
-            &gwvec,
-            Some(&gwdcn),
-            Some(&gwdq),
-            &mut c6,
-            Some(&mut dc6dcn),
-            Some(&mut dc6dq),
-        );
+        if let Some(factors) = d4_cache.rev_factor.as_ref() {
+            factors.atomic_c6_into(&q0, &mut c6, Some((&mut dc6dcn, &mut dc6dq)));
+        } else {
+            let shape = (model.max_reference_count(), nat, model.ncoup());
+            let mut gwvec = Array3::zeros(shape);
+            let mut gwdcn = Array3::zeros(shape);
+            let mut gwdq = Array3::zeros(shape);
+            model.fill_reference_weights(
+                structure,
+                &d4_cache.cn,
+                &q0,
+                &mut gwvec,
+                Some(&mut gwdcn),
+                Some(&mut gwdq),
+            );
+            model.fill_atomic_c6(
+                structure,
+                &gwvec,
+                Some(&gwdcn),
+                Some(&gwdq),
+                &mut c6,
+                Some(&mut dc6dcn),
+                Some(&mut dc6dq),
+            );
+        }
 
         let periodic = match structure.periodic {
             mctc::io::PeriodicBoundary::None => [false, false, false],
@@ -1583,8 +1608,12 @@ impl D4Dispersion {
         let ncoup = model.ncoup();
         let d4_cache = self.ensure_cache(structure, cache)?;
 
-        // Ensure cache arrays are allocated
-        d4_cache.ensure_allocated(mref, nat, ncoup);
+        // Invalidate the geometry owner before rebuilding, including error paths.
+        // This also avoids retaining two generations of the quadratic factors.
+        d4_cache.rev_factor = None;
+        if !matches!(self.model, D4DispersionModel::D4SRev(_)) {
+            d4_cache.ensure_allocated(mref, nat, ncoup);
+        }
 
         // Helper to convert Option<Lattice> to ndarray Array2
         let get_lat_arr = |lat_opt: &Option<mctc::io::Lattice>| -> ndarray::Array2<Real> {
@@ -1638,9 +1667,22 @@ impl D4Dispersion {
         let element_indices = model.element_indices(structure);
         let species_atoms = species_atoms_for_indices(&element_indices, model.unique_vec().len());
 
-        // Calculate dispersion storage.  Standard D4 needs only the scalar pair
-        // kernel K_ij; the reference C6 block is applied lazily in the matvec.
-        if ncoup == 1 {
+        // Calculate dispersion storage without expanding revised-D4 reference axes.
+        if matches!(self.model, D4DispersionModel::D4SRev(_)) {
+            let factors = RevD4Factors::build(self, structure, &d4_cache.cn, &lattr_disp)?;
+            d4_cache.rev_factor = Some(factors);
+            d4_cache.dispmat = None;
+            d4_cache.disp_kernel = None;
+            d4_cache.disp_contract = None;
+            d4_cache.gwvec = None;
+            d4_cache.dgwdq = None;
+            d4_cache.cached_gwdcn = None;
+            d4_cache.vvec = None;
+            d4_cache.active_dispersion_partners.clear();
+            d4_cache.element_indices = element_indices;
+            d4_cache.species_atoms = species_atoms;
+            d4_cache.last_ncoup = ncoup;
+        } else if ncoup == 1 {
             if d4_cache.disp_kernel.is_none() {
                 d4_cache.disp_kernel = Some(Array2::zeros((structure.natoms, structure.natoms)));
             }
@@ -1877,7 +1919,11 @@ impl D4Dispersion {
         let mut two_body_energy = 0.0;
         let mut atom_potential = Array1::zeros(nat);
 
-        if ncoup == 1 {
+        if let Some(factors) = d4_cache.rev_factor.as_ref() {
+            let (energies, potential) = factors.energy_potential(q.as_slice().unwrap());
+            two_body_energy = energies.sum();
+            atom_potential = potential;
+        } else if ncoup == 1 {
             let element_indices = model.element_indices(structure);
             let mut scratch = Array2::zeros((mref, nat));
             let mut vvec = Array2::zeros((mref, nat));
@@ -1976,99 +2022,53 @@ impl D4Dispersion {
                 model.ncoup
             )));
         }
-        let mref = model.max_reference_count();
-        let dispmat = d4_cache.dispmat.as_ref().ok_or_else(|| {
-            Error::InvalidInput(
-                "resident D4S-rev factorization requires the prepared dense reference-pair matrix"
-                    .to_string(),
-            )
+        let factors = d4_cache.rev_factor.as_ref().ok_or_else(|| {
+            Error::InvalidInput("resident D4S-rev pair factors are unavailable".into())
         })?;
-        if dispmat.dim() != (mref, nat, mref, nat) {
-            return Err(Error::InvalidInput(format!(
-                "resident D4S-rev reference-pair matrix has shape {:?}, expected ({mref}, {nat}, {mref}, {nat})",
-                dispmat.dim()
-            )));
-        }
-
         let element_indices = model.element_indices(structure);
-        let zero_charge = vec![0.0; nat];
-        let mut zero_weights = Array3::zeros((mref, nat, nat));
-        model.fill_reference_weights(
-            structure,
-            &d4_cache.cn,
-            &zero_charge,
-            &mut zero_weights,
-            None,
-            None,
-        );
-
-        let mut charge_parameters = Vec::with_capacity(nat);
-        let mut zero_numerator = Vec::with_capacity(nat);
-        for &species in &element_indices {
-            let parameters = model.tanh_params[species];
-            let numerator = parameters[0] + parameters[1] * parameters[3].tanh();
-            if !numerator.is_finite() || numerator.abs() <= 64.0 * Real::EPSILON {
-                return Err(Error::InvalidInput(format!(
-                    "resident D4S-rev zero-charge numerator is singular for species index {species}"
-                )));
-            }
-            let packed = parameters.map(|value| value as f32);
-            if !packed.iter().all(|value| value.is_finite()) {
-                return Err(Error::InvalidInput(
-                    "resident D4S-rev charge parameters exceed finite f32 range".to_string(),
-                ));
-            }
-            charge_parameters.push(packed);
-            zero_numerator.push(numerator);
+        let charge_parameters: Vec<_> = factors
+            .parameters
+            .iter()
+            .map(|p| p.map(|value| value as f32))
+            .collect();
+        let kernel_matrix: Vec<f32> = factors.kernel.iter().map(|&value| value as f32).collect();
+        if charge_parameters
+            .iter()
+            .flatten()
+            .chain(kernel_matrix.iter())
+            .any(|x| !x.is_finite())
+        {
+            return Err(Error::InvalidInput(
+                "resident D4S-rev factors exceed finite f32 range".into(),
+            ));
         }
-
-        let mut kernel_matrix = vec![0.0_f32; nat * nat];
-        for iat in 0..nat {
-            let izp = element_indices[iat];
-            let nref_i = model.reference_count(izp).min(mref);
-            for jat in 0..nat {
-                let jzp = element_indices[jat];
-                let nref_j = model.reference_count(jzp).min(mref);
-                let mut value = 0.0;
-                let mut correction = 0.0;
-                for iref in 0..nref_i {
-                    let left = zero_weights[[iref, iat, jat]] / zero_numerator[iat];
-                    for jref in 0..nref_j {
-                        let right = zero_weights[[jref, jat, iat]] / zero_numerator[jat];
-                        let term = dispmat[[iref, iat, jref, jat]] * left * right;
-                        let adjusted = term - correction;
-                        let updated = value + adjusted;
-                        correction = (updated - value) - adjusted;
-                        value = updated;
-                    }
-                }
-                let packed = (value - correction) as f32;
-                if !packed.is_finite() {
-                    return Err(Error::InvalidInput(format!(
-                        "resident D4S-rev atom-pair factor ({iat}, {jat}) exceeds finite f32 range"
-                    )));
-                }
-                kernel_matrix[iat * nat + jat] = packed;
-            }
-        }
-
         let mut atm_c6 = Array2::zeros((nat, nat));
-        self.model.fill_atomic_c6(
-            structure, &zero_weights, None, None, &mut atm_c6, None, None,
-        );
-        let atm_atoms = structure.positions.iter().zip(&element_indices)
-            .map(|(position, &species)| [
-                position.x as f32, position.y as f32, position.z as f32,
-                self.model.r4r2()[species] as f32,
-            ]).collect();
+        factors.atomic_c6_into(&vec![0.0; nat], &mut atm_c6, None);
+        let atm_atoms = structure
+            .positions
+            .iter()
+            .zip(&element_indices)
+            .map(|(position, &species)| {
+                [
+                    position.x as f32,
+                    position.y as f32,
+                    position.z as f32,
+                    self.model.r4r2()[species] as f32,
+                ]
+            })
+            .collect();
         let mut atm_damping = [
             (self.cutoff.disp3 * self.cutoff.disp3) as f32,
-            self.damping.s9 as f32, self.damping.a1 as f32, self.damping.a2 as f32,
+            self.damping.s9 as f32,
+            self.damping.a1 as f32,
+            self.damping.a2 as f32,
         ];
         let mut atm_screening = [0.0, 0.0, (self.damping.alp / 3.0) as f32, 0.0];
         if let Some(screened) = self.screened_pair.as_ref() {
             atm_damping[1..].copy_from_slice(&[
-                screened.s9 as f32, screened.a1 as f32, screened.a2 as f32,
+                screened.s9 as f32,
+                screened.a1 as f32,
+                screened.a2 as f32,
             ]);
             atm_screening = [screened.beta as f32, screened.rs as f32, 0.0, 1.0];
         }
@@ -2077,7 +2077,9 @@ impl D4Dispersion {
         }
         let periodic_atm = if structure.periodic != mctc::io::PeriodicBoundary::None {
             Some(self.compute_non_scf_energies(structure, d4_cache)?.to_vec())
-        } else { None };
+        } else {
+            None
+        };
         Ok(GxtbD4SRevResidentF32 {
             periodic_atm,
             kernel_matrix,
@@ -2118,6 +2120,18 @@ impl D4Dispersion {
         let mut cache = ContainerCache::new();
         self.update(structure, &mut cache)?;
         let d4_cache = self.require_cache(&mut cache)?;
+        if matches!(self.model, D4DispersionModel::D4SRev(_)) {
+            let factors = RevD4Factors::build(
+                self,
+                structure,
+                coordination_numbers.as_slice().unwrap(),
+                d4_cache
+                    .disp_lattice_points
+                    .as_ref()
+                    .expect("prepared pair translations"),
+            )?;
+            return Ok(factors.energy_potential(q.as_slice().unwrap()).0.sum());
+        }
         let model = &self.model;
         let mref = model.max_reference_count();
         let ncoup = model.ncoup();

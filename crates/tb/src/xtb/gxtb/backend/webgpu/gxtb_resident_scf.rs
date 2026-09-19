@@ -954,12 +954,12 @@ impl GxtbResidentCanonicalMacrocycle {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        let diis = match cached_diis.filter(|graph| graph.matches(square, &settings)) {
+        let diis = match cached_diis.filter(|graph| graph.matches_symmetric(n, &settings)) {
             Some(graph) => graph,
             None => {
                 let raw_fock =
                     context.create_output::<f32>("resident canonical raw Fock", square)?;
-                ResidentFockDiisGraph::new_with_current(context, &raw_fock, square, settings)?
+                ResidentFockDiisGraph::new_symmetric_with_current(context, &raw_fock, n, settings)?
             }
         };
         // A small periodic cell still needs raw-Fock certification after a

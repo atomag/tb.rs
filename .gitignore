@@ -1,0 +1,88 @@
+target/
+**/target/
+.DS_Store
+
+# Local editor/agent state
+/.claude/
+/.oracle/
+/.codex/
+/CLAUDE.md
+/AGENTS.md
+/plans/
+/docs/plans/
+/docs/superpowers/
+/skills/
+/impl_paper/
+**/verify-tree/
+/benchmarks/*-20[0-9][0-9][0-9][0-9][0-9][0-9]/
+.env
+.env.local
+
+# Temporary and test files
+*.tmp
+*.test
+*.log
+*.zip
+/benchmarks/gxtb-memory-*/*.gz
+/benchmarks/gxtb-memory-*/implementation.patch
+flamegraph*.svg
+tblite*.txt
+
+# Local offline source package output (never track)
+/release/
+
+# Test directories
+test_*/
+tmp_*/
+
+# Python cache
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+
+# External libraries
+lapack-*/
+vendor-runtime/
+
+# Local literature
+/papers/
+
+# IDE
+.vscode/
+.idea/
+
+# Binary artifacts
+check_lx
+
+# Test XYZ files
+h2o*.xyz
+
+# Local decompiler, agent, manuscript, and xtb scratch outputs
+/tmp/
+/var/
+/.superpowers/
+/.worktrees/
+/core
+/coord
+/charges
+/wbo
+/molden.input
+/xtbrestart
+/xtbtopo.mol
+/energy
+/gradient
+/gradlatt
+/gdb.txt
+/*.engrad
+*.lldb_stdout.txt
+*.lldb_stderr.txt
+
+# Generated reports
+/reports/
+
+# Reference implementations (kept locally but not tracked)
+ref/
+# Vendored Rust sources may legitimately contain a directory named `target`.
+!vendor/**/src/target/
+!vendor/**/src/target/**

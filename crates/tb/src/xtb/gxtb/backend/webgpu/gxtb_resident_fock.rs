@@ -189,6 +189,7 @@ impl GxtbResidentDensityFockGraph {
             1,
             fock.n,
             fock._integral_buffer.clone(),
+            fock.integral_record_count,
         )?;
         let shell_params_value = ResidentShellParamsGpu {
             counts: [

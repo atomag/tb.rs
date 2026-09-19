@@ -114,6 +114,117 @@ impl HamiltonianIntegrals {
         }
     }
 
+    /// Decode directed AO records directly into the final sparse representation.
+    /// The component map is S, Dx, Dy, Dz and six native-order quadrupoles.
+    /// Nonzero support and reverse-block semantics match `from_dense` exactly.
+    #[cfg(any(feature = "webgpu", test))]
+    pub(crate) fn from_interleaved_f32<const STRIDE: usize>(
+        basis: &BasisSet,
+        records: &[[f32; STRIDE]],
+        components: [usize; 10],
+    ) -> Result<Self> {
+        let nao = basis.nao();
+        let square = nao
+            .checked_mul(nao)
+            .ok_or_else(|| Error::InvalidInput("integral record extent overflows usize".into()))?;
+        if records.len() != square || components.iter().any(|&c| c >= STRIDE) {
+            return Err(Error::InvalidInput("invalid integral record extent or components".into()));
+        }
+        Self::from_record_reader(basis, |row, col, component| records[row * nao + col][components[component]])
+    }
+
+    /// Decode a dense or tile-backed record reader into final shell-block storage.
+    #[cfg(any(feature = "webgpu", test))]
+    pub(crate) fn from_record_reader(
+        basis: &BasisSet,
+        read: impl Fn(usize, usize, usize) -> f32,
+    ) -> Result<Self> {
+        let nao = basis.nao();
+        if basis.iao_sh.len() < basis.nsh || basis.nao_sh.len() < basis.nsh {
+            return Err(Error::InvalidInput(
+                "integral records and basis have inconsistent extents".into(),
+            ));
+        }
+        for shell in 0..basis.nsh {
+            if basis.iao_sh[shell]
+                .checked_add(basis.nao_sh[shell])
+                .is_none_or(|end| end > nao)
+            {
+                return Err(Error::InvalidInput(
+                    "integral shell span exceeds AO extent".into(),
+                ));
+            }
+        }
+        let overlap = Array2::from_shape_fn((nao, nao), |(row, col)| {
+            Real::from(read(row, col, 0))
+        });
+        let mut overlap_shells = vec![Vec::new(); basis.nsh];
+        let mut multipole_blocks = Vec::new();
+        let mut value_len = 0usize;
+        for col_shell in 0..basis.nsh {
+            for row_shell in 0..basis.nsh {
+                let span = AoShellBlockSpan {
+                    row_shell,
+                    col_shell,
+                    row_start: basis.iao_sh[row_shell],
+                    col_start: basis.iao_sh[col_shell],
+                    nrows: basis.nao_sh[row_shell],
+                    ncols: basis.nao_sh[col_shell],
+                };
+                if dense_overlap_block_nonzero(&overlap, span) {
+                    overlap_shells[col_shell].push(span);
+                }
+                let active = (span.row_start..span.row_start + span.nrows).any(|row| {
+                    (span.col_start..span.col_start + span.ncols)
+                        .any(|col| (1..10).any(|c| read(row, col, c) != 0.0))
+                });
+                if active {
+                    multipole_blocks.push(SparseMultipoleBlock {
+                        span,
+                        reverse_block: None,
+                        value_start: value_len,
+                    });
+                    value_len = value_len
+                        .checked_add(SparseMultipoleBlock::value_len_for_span(span))
+                        .ok_or_else(|| {
+                            Error::InvalidInput("sparse integral payload overflows usize".into())
+                        })?;
+                }
+            }
+        }
+        // Allocate once after support discovery. No AO-square component arrays
+        // or per-shell temporary vectors are needed, including for dense support.
+        let mut multipole_values = vec![0.0; value_len];
+        for block in &multipole_blocks {
+            let span = block.span;
+            let block_len = span.nrows * span.ncols;
+            for component in 0..9 {
+                let start = block.value_start + component * block_len;
+                for (row_offset, dst) in multipole_values[start..start + block_len]
+                    .chunks_exact_mut(span.ncols)
+                    .enumerate()
+                {
+                    let row = span.row_start + row_offset;
+                    for (col, dst) in dst.iter_mut().enumerate() {
+                        *dst = Real::from(read(row, span.col_start + col, component + 1));
+                    }
+                }
+            }
+        }
+        sort_and_dedup_overlap_columns(&mut overlap_shells);
+        finalize_multipole_blocks(basis.nsh, &mut multipole_blocks);
+        let multipole_shells = build_multipole_shell_index(basis.nsh, &multipole_blocks);
+        let multipole_fock_shells = build_multipole_fock_index(basis.nsh, &multipole_blocks);
+        Ok(Self {
+            overlap,
+            overlap_shells: ShellColumnIndex::from_columns(overlap_shells),
+            multipole_blocks,
+            multipole_values,
+            multipole_shells,
+            multipole_fock_shells,
+        })
+    }
+
     pub fn from_dense(
         basis: &BasisSet,
         overlap: Array2<Real>,
@@ -515,6 +626,87 @@ fn build_multipole_fock_index(
         });
     }
     ShellColumnIndex::from_columns(columns)
+}
+
+#[cfg(test)]
+#[test]
+fn interleaved_integral_decoder_preserves_directed_blocks_and_components() {
+    use nalgebra::Point3;
+    let structure = Structure::new(
+        vec![Element::Hydrogen, Element::Carbon, Element::Iodine],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(2.0, 0.0, 0.0),
+            Point3::new(4.0, 0.0, 0.0),
+        ],
+    )
+    .unwrap();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    let n = basis.nao();
+    for dense in [false, true] {
+        let records: Vec<[f32; 10]> = (0..n * n)
+            .map(|index| {
+                let (row, col) = (index / n, index % n);
+                std::array::from_fn(|c| {
+                    if dense || row.abs_diff(col) <= 1 {
+                        ((row * 31 + col * 7 + c * 13) as f32 - 17.0) / 64.0
+                    } else {
+                        0.0
+                    }
+                })
+            })
+            .collect();
+        let reference = HamiltonianIntegrals::from_dense(
+            &basis,
+            Array2::from_shape_fn((n, n), |(r, c)| f64::from(records[r * n + c][0])),
+            std::array::from_fn(|k| {
+                Array2::from_shape_fn((n, n), |(r, c)| f64::from(records[r * n + c][1 + k]))
+            }),
+            std::array::from_fn(|k| {
+                Array2::from_shape_fn((n, n), |(r, c)| f64::from(records[r * n + c][4 + k]))
+            }),
+        );
+        let actual = HamiltonianIntegrals::from_interleaved_f32(
+            &basis,
+            &records,
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+        )
+        .unwrap();
+        assert_eq!(actual.overlap, reference.overlap);
+        assert_eq!(actual.overlap_shells, reference.overlap_shells);
+        assert_eq!(actual.multipole_values, reference.multipole_values);
+        assert_eq!(actual.multipole_shells, reference.multipole_shells);
+        assert_eq!(
+            actual.multipole_fock_shells,
+            reference.multipole_fock_shells
+        );
+        assert_eq!(
+            actual.multipole_blocks.len(),
+            reference.multipole_blocks.len()
+        );
+        for (a, b) in actual
+            .multipole_blocks
+            .iter()
+            .zip(&reference.multipole_blocks)
+        {
+            assert_eq!(
+                (a.span, a.reverse_block, a.value_start),
+                (b.span, b.reverse_block, b.value_start)
+            );
+        }
+    }
+    assert!(HamiltonianIntegrals::from_interleaved_f32(
+        &basis,
+        &[[0.0; 10]],
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    )
+    .is_err());
+    assert!(HamiltonianIntegrals::from_interleaved_f32(
+        &basis,
+        &vec![[0.0; 10]; n * n],
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 10]
+    )
+    .is_err());
 }
 
 fn dense_overlap_block_nonzero(overlap: &Array2<Real>, span: AoShellBlockSpan) -> bool {

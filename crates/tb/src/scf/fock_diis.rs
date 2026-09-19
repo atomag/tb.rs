@@ -14,6 +14,9 @@ use crate::scf::convergence::ConvergenceStatus;
 use crate::scf::diis::DiisCoefficientSolver;
 use ndarray::{Array1, Array2};
 
+#[path = "fock_diis_packed.rs"]
+mod packed;
+
 const HARTREE_PER_EV: f64 = 1.0 / 27.211_386_245_988;
 
 /// Binary-observed default g-xTB energy threshold printed by `xtb --gxtb`.
@@ -217,6 +220,7 @@ fn validate_fock_channels(focks: &[Array2<f64>], nspin: usize) -> Result<usize> 
     Ok(nao)
 }
 
+#[cfg(test)]
 fn pack_spin_major_column_major_fock_into(
     focks: &[Array2<f64>],
     nspin: usize,
@@ -245,6 +249,7 @@ fn pack_spin_major_column_major_fock_into(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn unpack_spin_major_column_major_fock(
     packed: &Array1<f64>,
     focks: &mut [Array2<f64>],
@@ -288,6 +293,7 @@ pub(crate) fn unpack_spin_major_column_major_fock(
 
 #[derive(Debug, Clone)]
 pub(crate) struct FockDiisMixer {
+    nao: usize,
     nspin: usize,
     settings: FockDiisSettings,
     raw_focks: Vec<Array1<f64>>,
@@ -307,8 +313,9 @@ impl FockDiisMixer {
     pub(crate) fn new(nao: usize, nspin: usize, settings: FockDiisSettings) -> Self {
         let nspin = nspin.max(1);
         let max_vectors = settings.max_vectors.max(1);
-        let packed_len = nspin * nao * nao;
+        let packed_len = nspin * packed::len(nao);
         Self {
+            nao,
             nspin,
             settings: FockDiisSettings {
                 max_vectors,
@@ -357,8 +364,9 @@ impl FockDiisMixer {
     }
 
     #[cfg(test)]
-    pub(crate) fn latest_error(&self) -> Option<&Array1<f64>> {
-        self.has_latest_error.then_some(&self.latest_error)
+    pub(crate) fn latest_error(&self) -> Option<Array1<f64>> {
+        self.has_latest_error
+            .then(|| packed::dense_column_major(&self.latest_error, self.nao, self.nspin))
     }
 
     #[cfg(test)]
@@ -384,7 +392,9 @@ impl FockDiisMixer {
             if error.is_empty() {
                 0.0
             } else {
-                (error.dot(error) / error.len() as f64).sqrt()
+                (packed::dot(error, error, self.nao, self.nspin)
+                    / (self.nspin * self.nao * self.nao) as f64)
+                    .sqrt()
             }
         })
     }
@@ -397,7 +407,7 @@ impl FockDiisMixer {
     ) -> Result<bool> {
         self.last_coefficients = None;
         self.last_coefficients_accepted = false;
-        pack_spin_major_column_major_fock_into(focks, self.nspin, &mut self.current_fock)?;
+        packed::pack(focks, self.nspin, &mut self.current_fock)?;
         if !self.has_previous_mixed_fock {
             self.latest_error.fill(0.0);
             self.has_latest_error = true;
@@ -428,7 +438,7 @@ impl FockDiisMixer {
             {
                 *mixed += self.settings.simple_damping * *error;
             }
-            unpack_spin_major_column_major_fock(&self.previous_mixed_fock, focks, self.nspin)?;
+            packed::unpack(&self.previous_mixed_fock, focks, self.nspin)?;
             return Ok(true);
         }
 
@@ -441,7 +451,9 @@ impl FockDiisMixer {
 
         let coeffs = self
             .coefficient_solver
-            .solve_with_ridge(&self.errors[..self.history_len], 0.0)?;
+            .solve_with_gram(self.history_len, 0.0, |i, j| {
+                packed::dot(&self.errors[i], &self.errors[j], self.nao, self.nspin)
+            })?;
 
         self.previous_mixed_fock.fill(0.0);
         for (coeff, fock) in coeffs.iter().zip(self.raw_focks[..self.history_len].iter()) {
@@ -449,7 +461,7 @@ impl FockDiisMixer {
                 *mixed += *coeff * *value;
             }
         }
-        unpack_spin_major_column_major_fock(&self.previous_mixed_fock, focks, self.nspin)?;
+        packed::unpack(&self.previous_mixed_fock, focks, self.nspin)?;
         self.last_coefficients = Some(coeffs);
         self.last_coefficients_accepted = true;
         Ok(true)
@@ -732,6 +744,49 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "opt-in isolated memory benchmark"]
+    fn memory123_cpu_diis() {
+        let n = crate::test_memory::dimension();
+        let spin = std::env::var("TB_MEMORY_SPIN").map_or(1, |x| x.parse::<usize>().unwrap());
+        let start = std::time::Instant::now();
+        let (stats, mixer) = crate::test_memory::measure(4 * n * n, || {
+            let mut mixer =
+                FockDiisMixer::from_policy(n, spin, &GxtbScfPolicy::recovered_default());
+            for buffer in mixer
+                .raw_focks
+                .iter_mut()
+                .chain(mixer.errors.iter_mut())
+                .chain([
+                    &mut mixer.current_fock,
+                    &mut mixer.previous_mixed_fock,
+                    &mut mixer.latest_error,
+                ])
+            {
+                buffer.fill(0.125);
+            }
+            mixer
+        });
+        let payload: usize = mixer
+            .raw_focks
+            .iter()
+            .chain(mixer.errors.iter())
+            .chain([
+                &mixer.current_fock,
+                &mixer.previous_mixed_fock,
+                &mixer.latest_error,
+            ])
+            .map(|x| x.len() * size_of::<f64>())
+            .sum();
+        std::println!(
+            "MEMORY123 {}",
+            serde_json::json!({"case":"cpu_diis", "n":n, "spin":spin,
+            "payload_bytes":payload, "allocated_bytes":stats.allocated, "peak_delta_bytes":stats.peak_delta,
+            "elapsed_s":start.elapsed().as_secs_f64()})
+        );
+        std::hint::black_box(mixer);
+    }
+
+    #[test]
     fn fock_history_layout_is_spin_major_and_column_major() {
         let alpha = mat2(1.0, 2.0, 3.0, 4.0);
         let beta = mat2(10.0, 20.0, 30.0, 40.0);
@@ -803,7 +858,7 @@ mod tests {
 
         for cycle in 0..12 {
             let mut fock = vec![Array2::from_shape_fn((2, 2), |(row, col)| {
-                cycle as f64 + 0.25 * row as f64 + 0.5 * col as f64
+                cycle as f64 + 0.25 * row.min(col) as f64 + 0.5 * row.max(col) as f64
             })];
             mixer.extrapolate_for_cycle(cycle, &mut fock, None).unwrap();
         }

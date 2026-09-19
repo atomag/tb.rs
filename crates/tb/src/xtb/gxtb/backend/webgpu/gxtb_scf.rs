@@ -39,11 +39,12 @@ struct FockParamsGpu {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct DirectedIntegralGpu {
-    overlap_and_pad: [f32; 4],
-    dipole: [f32; 4],
+    overlap: f32,
+    dipole: [f32; 3],
     quadrupole0: [f32; 4],
-    quadrupole1: [f32; 4],
+    quadrupole1: [f32; 2],
 }
+const _: () = assert!(size_of::<DirectedIntegralGpu>() == 40);
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -76,6 +77,7 @@ pub(super) struct GxtbScfFockResident {
     pub(super) _h0_buffer: wgpu::Buffer,
     pub(super) overlap_buffer: wgpu::Buffer,
     pub(super) _integral_buffer: wgpu::Buffer,
+    pub(super) integral_record_count: usize,
     pub(super) _owner_buffer: wgpu::Buffer,
     pub(super) shell_buffer: wgpu::Buffer,
     pub(super) atom_buffer: wgpu::Buffer,
@@ -499,12 +501,11 @@ impl WebGpuContext {
         }
         let packed_integrals = (0..square)
             .map(|index| DirectedIntegralGpu {
-                overlap_and_pad: [overlap[index], 0.0, 0.0, 0.0],
+                overlap: overlap[index],
                 dipole: [
                     dipole_integrals[index],
                     dipole_integrals[square + index],
                     dipole_integrals[2 * square + index],
-                    0.0,
                 ],
                 quadrupole0: [
                     quadrupole_integrals[index],
@@ -515,8 +516,6 @@ impl WebGpuContext {
                 quadrupole1: [
                     quadrupole_integrals[4 * square + index],
                     quadrupole_integrals[5 * square + index],
-                    0.0,
-                    0.0,
                 ],
             })
             .collect::<Vec<_>>();
@@ -526,6 +525,7 @@ impl WebGpuContext {
             overlap: self.create_storage("g-xTB resident SCF overlap", overlap)?,
             integrals: self
                 .create_storage("g-xTB resident SCF Fock integrals", &packed_integrals)?,
+            integral_tiles: None,
         };
         self.prepare_gxtb_scf_fock_from_buffers_f32(
             one_electron,
@@ -550,11 +550,13 @@ impl WebGpuContext {
         shell_count: usize,
         atom_count: usize,
     ) -> Result<()> {
+        let integral_record_count = one_electron.integral_record_count();
         let super::gxtb_prepared::GxtbOneElectronResident {
             nao: n,
             hamiltonian: h0_buffer,
             overlap: overlap_buffer,
             integrals: integral_buffer,
+            integral_tiles: _,
         } = one_electron;
         let square = n
             .checked_mul(n)
@@ -565,7 +567,7 @@ impl WebGpuContext {
             || atom_count == 0
             || h0_buffer.size() != (square * size_of::<f32>()) as u64
             || overlap_buffer.size() != (square * size_of::<f32>()) as u64
-            || integral_buffer.size() != (square * size_of::<DirectedIntegralGpu>()) as u64
+            || integral_buffer.size() != (integral_record_count * size_of::<DirectedIntegralGpu>()) as u64
             || ao_to_atom.len() != n
             || ao_to_shell.len() != n
             || ao_to_atom.iter().any(|&atom| atom as usize >= atom_count)
@@ -664,6 +666,7 @@ impl WebGpuContext {
             _h0_buffer: h0_buffer,
             overlap_buffer,
             _integral_buffer: integral_buffer,
+            integral_record_count,
             _owner_buffer: owner_buffer,
             shell_buffer,
             atom_buffer,
