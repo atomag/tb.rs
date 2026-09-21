@@ -58,9 +58,6 @@ macro_rules! diagnostic_env_var_os {
     }};
 }
 
-#[cfg(test)]
-pub(crate) mod test_memory;
-
 mod diagnostics;
 pub use diagnostics::{TraceSink, WebGpuTelemetrySnapshot};
 

@@ -297,8 +297,8 @@ impl ShellCoulombCache {
         }
         let mut gradient = Array2::zeros((structure.natoms, 3));
         let mut sigma = Array2::zeros((3, 3));
-        let mut dadr = Array3::zeros((3, structure.natoms, basis.nsh));
-        let mut dad_l = Array3::zeros((3, 3, basis.nsh));
+        let mut dadr = Array3::zeros((0, 0, 0));
+        let mut dad_l = Array3::zeros((0, 0, 0));
         shell_coulomb_gradient_sigma_into_with_cache_and_scratch(
             model,
             structure,
@@ -646,8 +646,8 @@ pub(crate) fn shell_coulomb_gradient_sigma_into_with_cache(
         )));
     }
 
-    let mut dadr = Array3::zeros((3, structure.natoms, basis.nsh));
-    let mut dad_l = Array3::zeros((3, 3, basis.nsh));
+    let mut dadr = Array3::zeros((0, 0, 0));
+    let mut dad_l = Array3::zeros((0, 0, 0));
     shell_coulomb_gradient_sigma_into_with_cache_and_scratch(
         model, structure, basis, qsh, cache, &mut dadr, &mut dad_l, gradient, sigma,
     )
@@ -698,6 +698,22 @@ fn shell_coulomb_gradient_sigma_into_core(
             qsh.len(),
             basis.nsh
         )));
+    }
+    if structure.periodic == mctc::io::PeriodicBoundary::None
+        && restrict_atom.is_none()
+        && !debug_shell_deriv_tensors_enabled()
+    {
+        // Release tensors retained by an earlier diagnostic or periodic call.
+        // Normal molecular force evaluation never creates these owners.
+        if !dadr.is_empty() {
+            *dadr = Array3::zeros((0, 0, 0));
+        }
+        if !dad_l.is_empty() {
+            *dad_l = Array3::zeros((0, 0, 0));
+        }
+        return quadratic_shell_coulomb_gradient_sigma_0d_into(
+            model, structure, basis, qsh, gradient, sigma,
+        );
     }
     if dadr.dim() != (3, structure.natoms, basis.nsh) {
         *dadr = Array3::zeros((3, structure.natoms, basis.nsh));
@@ -1008,6 +1024,75 @@ fn accumulate_shell_coulomb_derivs_0d_range(
     }
 }
 
+/// Contract the molecular quadratic derivative during its shell-pair sweep.
+///
+/// Provenance: ref/tblite/src/tblite/coulomb/charge/effective.f90,
+/// get_damat_0d, and contract_shell_coulomb_derivs below. Contracting the
+/// two symmetric shell terms cancels the stress factor 1/2, leaving q_i*q_j.
+/// The existing bilinear sweep specializes that weight at compile time;
+/// radial kernels, pair screening, thread budgets and range ordering remain
+/// unchanged. Only O(natoms) gradient partials survive each worker.
+fn quadratic_shell_coulomb_gradient_sigma_0d_into(
+    model: &EffectiveCoulomb,
+    structure: &Structure,
+    basis: &BasisSet,
+    qsh: &Array1<f64>,
+    gradient: &mut Array2<f64>,
+    sigma: &mut Array2<f64>,
+) -> crate::error::Result<()> {
+    let hubbard = model.charge.hubbard.as_ref().ok_or_else(|| {
+        Error::InvalidInput("effective Coulomb model has no Hubbard tensor".to_string())
+    })?;
+    if qsh.len() != basis.nsh || gradient.dim() != (structure.natoms, 3) || sigma.dim() != (3, 3) {
+        return Err(Error::InvalidInput(
+            "invalid shell Coulomb derivative input/output shape".into(),
+        ));
+    }
+    // Public Array1 callers may retain a strided charge view in owned storage.
+    // The normal electronic-state path borrows its contiguous vector directly.
+    let contiguous;
+    let charges = match qsh.as_slice() {
+        Some(charges) => charges,
+        None => {
+            contiguous = qsh.iter().copied().collect::<Vec<_>>();
+            &contiguous
+        }
+    };
+    let atom_types = model.charge.atom_types.as_deref();
+    let mut sigma_acc = [[0.0; 3]; 3];
+    if !try_bilinear_shell_coulomb_gradient_sigma_0d_parallel::<true>(
+        model,
+        structure,
+        basis,
+        hubbard,
+        atom_types,
+        charges,
+        charges,
+        gradient,
+        &mut sigma_acc,
+    ) {
+        accumulate_bilinear_shell_coulomb_0d_range::<true>(
+            0..structure.natoms,
+            structure,
+            basis,
+            hubbard,
+            atom_types,
+            model.charge.gexp,
+            model.charge.hubbard_screening,
+            charges,
+            charges,
+            gradient,
+            &mut sigma_acc,
+        );
+    }
+    for ic in 0..3 {
+        for jc in 0..3 {
+            sigma[[ic, jc]] += sigma_acc[ic][jc];
+        }
+    }
+    Ok(())
+}
+
 /// Single-sweep molecular evaluation of the symmetrized bilinear derivative
 /// `F(left, right) + F(right, left)`.
 ///
@@ -1045,7 +1130,7 @@ fn bilinear_shell_coulomb_gradient_sigma_0d(
     let mut gradient = Array2::zeros((structure.natoms, 3));
     let mut sigma_acc = [[0.0_f64; 3]; 3];
 
-    if !try_bilinear_shell_coulomb_gradient_sigma_0d_parallel(
+    if !try_bilinear_shell_coulomb_gradient_sigma_0d_parallel::<false>(
         model,
         structure,
         basis,
@@ -1056,7 +1141,7 @@ fn bilinear_shell_coulomb_gradient_sigma_0d(
         &mut gradient,
         &mut sigma_acc,
     ) {
-        accumulate_bilinear_shell_coulomb_0d_range(
+        accumulate_bilinear_shell_coulomb_0d_range::<false>(
             0..structure.natoms,
             structure,
             basis,
@@ -1081,7 +1166,7 @@ fn bilinear_shell_coulomb_gradient_sigma_0d(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn try_bilinear_shell_coulomb_gradient_sigma_0d_parallel(
+fn try_bilinear_shell_coulomb_gradient_sigma_0d_parallel<const QUADRATIC: bool>(
     model: &EffectiveCoulomb,
     structure: &Structure,
     basis: &BasisSet,
@@ -1115,7 +1200,7 @@ fn try_bilinear_shell_coulomb_gradient_sigma_0d_parallel(
             handles.push(scope.spawn(move || {
                 let mut local_gradient = Array2::zeros((structure.natoms, 3));
                 let mut local_sigma = [[0.0_f64; 3]; 3];
-                accumulate_bilinear_shell_coulomb_0d_range(
+                accumulate_bilinear_shell_coulomb_0d_range::<QUADRATIC>(
                     range,
                     structure,
                     basis,
@@ -1155,7 +1240,7 @@ fn try_bilinear_shell_coulomb_gradient_sigma_0d_parallel(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn accumulate_bilinear_shell_coulomb_0d_range(
+fn accumulate_bilinear_shell_coulomb_0d_range<const QUADRATIC: bool>(
     atom_range: Range<usize>,
     structure: &Structure,
     basis: &BasisSet,
@@ -1200,7 +1285,11 @@ fn accumulate_bilinear_shell_coulomb_0d_range(
                 let row = &gam_block[local_ish * nsh_j..local_ish * nsh_j + nsh_j];
                 for local_jsh in 0..nsh_j {
                     let jsh = jj + local_jsh;
-                    let weight = left_i * right[jsh] + right_i * left[jsh];
+                    let weight = if QUADRATIC {
+                        left_i * right[jsh]
+                    } else {
+                        left_i * right[jsh] + right_i * left[jsh]
+                    };
                     pair_coeff += radial_at.eval(row[local_jsh]) * weight;
                 }
             }
@@ -2717,6 +2806,10 @@ fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
 fn norm3(v: [f64; 3]) -> f64 {
     dot3(v, v).sqrt()
 }
+
+#[cfg(test)]
+#[path = "shell_memory_tests.rs"]
+mod memory_tests;
 
 #[cfg(test)]
 mod tests {

@@ -1116,14 +1116,22 @@ impl SygvdSolver {
             .workspace
             .eigenvalues_work
             .resize(hamiltonian.nrows(), 0.0);
-        let vector_count = super::dsyevd::dsyevd_with_scratch_vector_limit_dynamic(
-            'V',
-            'U',
-            hamiltonian,
-            &mut context.workspace.eigenvalues_work,
-            &mut context.workspace.dsyevd_scratch,
-            vector_limit,
-            vector_selector,
+        let eigenvalues = &mut context.workspace.eigenvalues_work;
+        // HX is dead after reduction. Large solves lend that allocation to
+        // DSYEVD; small solves retain their cache-resident scratch policy.
+        let vector_count = context.workspace.dsyevd_scratch.with_large_vector_buffer(
+            &mut context.workspace.congruence_work,
+            |scratch| {
+                super::dsyevd::dsyevd_with_scratch_vector_limit_dynamic(
+                    'V',
+                    'U',
+                    hamiltonian,
+                    eigenvalues,
+                    scratch,
+                    vector_limit,
+                    vector_selector,
+                )
+            },
         )?;
         let solved = SolveResult { vector_count };
         let solve_ms = solve_started.elapsed_ms();
@@ -1162,14 +1170,20 @@ impl SygvdSolver {
             .workspace
             .eigenvalues_work
             .resize(hamiltonian.nrows(), 0.0);
-        let vector_count = super::dsyevd::dsyevd_with_scratch_vector_range(
-            'V',
-            'U',
-            hamiltonian,
-            &mut context.workspace.eigenvalues_work,
-            &mut context.workspace.dsyevd_scratch,
-            first_vector,
-            vector_count,
+        let eigenvalues = &mut context.workspace.eigenvalues_work;
+        let vector_count = context.workspace.dsyevd_scratch.with_large_vector_buffer(
+            &mut context.workspace.congruence_work,
+            |scratch| {
+                super::dsyevd::dsyevd_with_scratch_vector_range(
+                    'V',
+                    'U',
+                    hamiltonian,
+                    eigenvalues,
+                    scratch,
+                    first_vector,
+                    vector_count,
+                )
+            },
         )?;
         let solved = SolveResult { vector_count };
         let solve_ms = solve_started.elapsed_ms();
@@ -1204,14 +1218,20 @@ impl SygvdSolver {
             .workspace
             .eigenvalues_work
             .resize(hamiltonian.nrows(), 0.0);
-        let vector_count = super::dsyevd::dsyevd_with_scratch_vector_limit_dynamic(
-            'V',
-            'U',
-            hamiltonian,
-            &mut context.workspace.eigenvalues_work,
-            &mut context.workspace.dsyevd_scratch,
-            vector_limit,
-            vector_selector,
+        let eigenvalues = &mut context.workspace.eigenvalues_work;
+        let vector_count = context.workspace.dsyevd_scratch.with_large_vector_buffer(
+            &mut context.workspace.congruence_work,
+            |scratch| {
+                super::dsyevd::dsyevd_with_scratch_vector_limit_dynamic(
+                    'V',
+                    'U',
+                    hamiltonian,
+                    eigenvalues,
+                    scratch,
+                    vector_limit,
+                    vector_selector,
+                )
+            },
         )?;
         let solved = SolveResult { vector_count };
         let solve_ms = solve_started.elapsed_ms();

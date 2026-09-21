@@ -2,6 +2,10 @@
 use super::*;
 use super::{hadamard::*, handoff::*, source_stage::*};
 
+#[cfg(test)]
+#[path = "dense_fock_memory_tests.rs"]
+mod memory_tests;
+
 #[cfg(feature = "gxtb-audit")]
 use crate::xtb::gxtb::audit::binary::exchange::gxtb_ofx_eq155_get_gons_onecenter_tensors_from_shell_charges;
 
@@ -271,6 +275,38 @@ pub(crate) fn gxtb_kfock_invariant_product_source_from_prepared_fields_in_blocks
         source,
         source,
     )?;
+    let mut product_source = Array2::<Real>::zeros((basis.nao, basis.nao));
+    gxtb_kfock_write_invariant_source_in_blocks(
+        &mut product_source,
+        basis,
+        parameter_table,
+        get_gons,
+        rotational_shell_scales,
+        blocks,
+        |mu, nu, _| source[[mu, nu]],
+    )?;
+    Ok(product_source)
+}
+
+/// Write the same ordered invariant Hadamard expression into an existing owner.
+/// `source_value` selects an independent density or the entry being overwritten.
+/// Exact-block products and new zeroed arrays have zero support outside the
+/// visited blocks; callers retain that invariant when reusing their storage.
+#[allow(clippy::too_many_arguments)]
+fn gxtb_kfock_write_invariant_source_in_blocks(
+    product_source: &mut Array2<Real>,
+    basis: &BasisSet,
+    parameter_table: &GxtbParameterTable,
+    get_gons: &GxtbGetGonsReleasedCacheFields,
+    rotational_shell_scales: ArrayView1<'_, Real>,
+    blocks: &GxtbExactAoBlocks,
+    source_value: impl Fn(usize, usize, Real) -> Real,
+) -> Result<()> {
+    if product_source.dim() != (basis.nao, basis.nao) {
+        return Err(Error::InvalidInput(
+            "g-xTB invariant source destination has the wrong shape".into(),
+        ));
+    }
     let expected_tensor = (
         basis.nsh_at.iter().copied().max().unwrap_or(0),
         basis.nsh_at.iter().copied().max().unwrap_or(0),
@@ -292,10 +328,11 @@ pub(crate) fn gxtb_kfock_invariant_product_source_from_prepared_fields_in_blocks
         )));
     }
 
-    let mut product_source = Array2::<Real>::zeros((basis.nao, basis.nao));
     blocks.for_each_pair(|mu, nu| {
-        let source_value = source[[mu, nu]];
+        let source_value = source_value(mu, nu, product_source[[mu, nu]]);
         if source_value == 0.0 {
+            // Recycled PS may be nonzero where the density is exactly zero.
+            product_source[[mu, nu]] = 0.0;
             return Ok(());
         }
         let row_shell = basis.ao2sh[mu];
@@ -320,8 +357,7 @@ pub(crate) fn gxtb_kfock_invariant_product_source_from_prepared_fields_in_blocks
         }
         product_source[[mu, nu]] = value;
         Ok(())
-    })?;
-    Ok(product_source)
+    })
 }
 
 /// Build only the live onsite-FX/onsite-RI part of a KFOCK Hadamard cluster.
@@ -1107,9 +1143,11 @@ impl GxtbKfockDenseFock {
         structure: &Structure,
         basis: &BasisSet,
     ) -> Result<GxtbKfockDirectPreparedF32> {
-        if !matches!(structure.periodic, PeriodicBoundary::None | PeriodicBoundary::Bulk)
-            || self.onecenter_shell_tensor_source
-                != GxtbKfockOnecenterShellTensorSource::Eq155ChargeScaledLiveShellCharges
+        if !matches!(
+            structure.periodic,
+            PeriodicBoundary::None | PeriodicBoundary::Bulk
+        ) || self.onecenter_shell_tensor_source
+            != GxtbKfockOnecenterShellTensorSource::Eq155ChargeScaledLiveShellCharges
         {
             return Err(Error::InvalidInput("resident KFOCK requires the released live shell-charge owner and finite or bulk geometry".into()));
         }
@@ -1117,8 +1155,15 @@ impl GxtbKfockDenseFock {
         let n = basis.nao;
         let nsh = basis.nsh;
         let nat = structure.natoms;
-        if n == 0 || nsh == 0 || n > u32::MAX as usize || nsh > u32::MAX as usize || nat > u32::MAX as usize {
-            return Err(Error::InvalidInput("resident KFOCK dimensions exceed the device index range".into()));
+        if n == 0
+            || nsh == 0
+            || n > u32::MAX as usize
+            || nsh > u32::MAX as usize
+            || nat > u32::MAX as usize
+        {
+            return Err(Error::InvalidInput(
+                "resident KFOCK dimensions exceed the device index range".into(),
+            ));
         }
         let parameter_table = self.parameter_table.as_ref().ok_or_else(|| {
             Error::InvalidInput("resident KFOCK requires the shell parameter table".into())
@@ -1133,13 +1178,22 @@ impl GxtbKfockDenseFock {
             || scales.atom_bond_order_damping_matrix.dim() != (nat, nat)
             || kq.dim() != (max_local, nat)
         {
-            return Err(Error::InvalidInput("resident KFOCK metadata shapes are inconsistent".into()));
+            return Err(Error::InvalidInput(
+                "resident KFOCK metadata shapes are inconsistent".into(),
+            ));
         }
-        let shell_square = nsh.checked_mul(nsh).ok_or_else(|| Error::InvalidInput("resident KFOCK shell-square overflows usize".into()))?;
-        let derivative_len = max_local.checked_mul(max_local).and_then(|v| v.checked_mul(nsh))
-            .ok_or_else(|| Error::InvalidInput("resident KFOCK derivative extent overflows usize".into()))?;
-        let rotational_len = max_local.checked_mul(nsh)
-            .ok_or_else(|| Error::InvalidInput("resident KFOCK rotational extent overflows usize".into()))?;
+        let shell_square = nsh.checked_mul(nsh).ok_or_else(|| {
+            Error::InvalidInput("resident KFOCK shell-square overflows usize".into())
+        })?;
+        let derivative_len = max_local
+            .checked_mul(max_local)
+            .and_then(|v| v.checked_mul(nsh))
+            .ok_or_else(|| {
+                Error::InvalidInput("resident KFOCK derivative extent overflows usize".into())
+            })?;
+        let rotational_len = max_local.checked_mul(nsh).ok_or_else(|| {
+            Error::InvalidInput("resident KFOCK rotational extent overflows usize".into())
+        })?;
         let mut output = GxtbKfockDirectPreparedF32 {
             resident_pair_base_sp: vec![[0.0; 2]; shell_square],
             resident_pair_prefactor: vec![0.0; shell_square],
@@ -1160,14 +1214,24 @@ impl GxtbKfockDenseFock {
             let angular = gxtb_get_gons_shell_angular_momentum(basis, target)?;
             let start = basis.iao_sh[target];
             let count = basis.nao_sh[target];
-            let end = start.checked_add(count).ok_or_else(|| Error::InvalidInput("resident KFOCK AO range overflows usize".into()))?;
+            let end = start.checked_add(count).ok_or_else(|| {
+                Error::InvalidInput("resident KFOCK AO range overflows usize".into())
+            })?;
             if end > n || count == 0 {
-                return Err(Error::InvalidInput("resident KFOCK AO range is inconsistent".into()));
+                return Err(Error::InvalidInput(
+                    "resident KFOCK AO range is inconsistent".into(),
+                ));
             }
-            output.shell_owner_local.push([atom as u32, local_target as u32]);
+            output
+                .shell_owner_local
+                .push([atom as u32, local_target as u32]);
             output.shell_ao_range.push([start as u32, count as u32]);
             let target_scale = kq[[local_target, atom]];
-            let normalization = if angular == 0 { 0.0 } else { 1.0 / (4 * angular + 2) as f32 };
+            let normalization = if angular == 0 {
+                0.0
+            } else {
+                1.0 / (4 * angular + 2) as f32
+            };
             output.resident_ao_shell[start..end].fill(target as u32);
             output.resident_ao_coefficients[start..end].fill([target_scale as f32, normalization]);
             for source in 0..nsh {
@@ -1176,15 +1240,22 @@ impl GxtbKfockDenseFock {
                 // Match the maintained periodic cluster1/local cluster2/3
                 // producers: finite interatomic density/BO terms are absent.
                 // Onsite lambda, rotational terms and live derivatives remain.
-                let base = if periodic { 0.0 } else { parameter_table.density[[target, source]] };
-                let base_sp = if periodic { 0.0 } else {
+                let base = if periodic {
+                    0.0
+                } else {
+                    parameter_table.density[[target, source]]
+                };
+                let base_sp = if periodic {
+                    0.0
+                } else {
                     base - 4.0 * scales.atom_bond_order_damping_matrix[[atom, source_atom]]
                 };
                 let prefactor = if atom == source_atom {
                     GXTB_MFX_FOCK_EXCHANGE_FRACTION * lambda0[[local_target, local_source, atom]]
-                } else { 0.0 };
-                output.resident_pair_base_sp[target * nsh + source] =
-                    [base as f32, base_sp as f32];
+                } else {
+                    0.0
+                };
+                output.resident_pair_base_sp[target * nsh + source] = [base as f32, base_sp as f32];
                 output.resident_pair_prefactor[target * nsh + source] = prefactor as f32;
                 if atom == source_atom {
                     // Released get_gons cache+0x218: preserve both f64 increments
@@ -1204,8 +1275,10 @@ impl GxtbKfockDenseFock {
             // Released get_gons cache+0x2f0, including its zero s-shell branch.
             if angular != 0 {
                 output.rotational_derivative[local_target * nsh + target] =
-                    (-GXTB_MFX_FOCK_EXCHANGE_FRACTION * target_scale
-                        * lambda0[[local_target, local_target, atom]] / (4 * angular + 2) as f64) as f32;
+                    (-GXTB_MFX_FOCK_EXCHANGE_FRACTION
+                        * target_scale
+                        * lambda0[[local_target, local_target, atom]]
+                        / (4 * angular + 2) as f64) as f32;
             }
         }
         Ok(output)
@@ -1239,8 +1312,7 @@ impl GxtbKfockDenseFock {
                     "direct WebGPU KFOCK needs live rotational shell scales".to_string(),
                 )
             })?;
-        let lambda0 =
-            gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;
+        let lambda0 = gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;
         let charge_exchange_scale = gxtb_fock_charge_exchange_scaling_by_atom_shell(basis)?;
         let n = basis.nao;
         let square = n.checked_mul(n).ok_or_else(|| {
@@ -1862,22 +1934,6 @@ impl GxtbKfockDenseFock {
         )?;
 
         let periodic_compact = structure.periodic != PeriodicBoundary::None;
-        let product_source_started = crate::time::Instant::now();
-        let product_source = if periodic_compact {
-            None
-        } else {
-            Some(
-                gxtb_kfock_invariant_product_source_from_prepared_fields_in_blocks(
-                    basis,
-                    density,
-                    parameter_table,
-                    live_cache_fields,
-                    rotational_shell_scales.view(),
-                    blocks,
-                )?,
-            )
-        };
-        let product_source_elapsed = product_source_started.elapsed();
         let cluster1_started = crate::time::Instant::now();
         let cluster1 = gxtb_kfock_cluster1_product_source_from_prepared_fields_in_blocks(
             basis,
@@ -1891,30 +1947,55 @@ impl GxtbKfockDenseFock {
             blocks,
         )?;
         let cluster1_elapsed = cluster1_started.elapsed();
+        // Scalar response and cluster 1 were the last consumers of PS/SP.
+        // Reuse PS for the density-based source, and release an independently
+        // owned SP for nonsymmetric callers. No additional matrix copy occurs.
+        drop(overlap_density_owned);
+        let product_source_started = crate::time::Instant::now();
+        let product_source = if periodic_compact {
+            drop(density_overlap);
+            None
+        } else {
+            let mut source = density_overlap;
+            gxtb_kfock_write_invariant_source_in_blocks(
+                &mut source,
+                basis,
+                parameter_table,
+                live_cache_fields,
+                rotational_shell_scales.view(),
+                blocks,
+                |mu, nu, _| density[[mu, nu]],
+            )?;
+            Some(source)
+        };
+        let product_source_elapsed = product_source_started.elapsed();
         let cluster2_started = crate::time::Instant::now();
-        let cluster2 = if periodic_compact {
-            // The periodic cluster-2 source is atom-block diagonal.  Its input
-            // is no longer needed after the scalar handoff, so transform that
-            // storage in place and reuse it as the final AO-cache destination.
+        if periodic_compact {
+            // The periodic cluster-2 source is atom-block diagonal. Its input
+            // is no longer needed after the scalar handoff.
             gxtb_kfock_transform_to_local_product_source_in_place(
                 &mut half_overlap_density_overlap,
                 basis,
                 live_cache_fields,
                 rotational_shell_scales.view(),
             )?;
-            None
         } else {
-            Some(
-                gxtb_kfock_invariant_product_source_from_prepared_fields_in_blocks(
-                    basis,
-                    half_overlap_density_overlap.view(),
-                    parameter_table,
-                    live_cache_fields,
-                    rotational_shell_scales.view(),
-                    blocks,
-                )?,
-            )
-        };
+            validate_ofx_matrix_inputs(
+                basis,
+                "g-xTB blocked invariant line-3220 product source",
+                half_overlap_density_overlap.view(),
+                half_overlap_density_overlap.view(),
+            )?;
+            gxtb_kfock_write_invariant_source_in_blocks(
+                &mut half_overlap_density_overlap,
+                basis,
+                parameter_table,
+                live_cache_fields,
+                rotational_shell_scales.view(),
+                blocks,
+                |_, _, value| value,
+            )?;
+        }
         let cluster2_elapsed = cluster2_started.elapsed();
         // Captured live-cache topology: cluster 1 is retained, line 3211
         // adds the onsite column source, cluster 3 adds 0.5*S*X, and the
@@ -1948,8 +2029,7 @@ impl GxtbKfockDenseFock {
                 .as_ref()
                 .expect("finite compact KFOCK product source");
             source_accumulator += &(blocks.product(overlap, product_source.view())? * 0.5);
-            let cluster2 = cluster2.expect("finite compact KFOCK cluster-2 source");
-            cluster2 + blocks.product(source_accumulator.view(), overlap)?
+            half_overlap_density_overlap + blocks.product(source_accumulator.view(), overlap)?
         };
         blocks.scaled_row_daxpy(
             &mut final_cache,
@@ -2335,13 +2415,27 @@ mod resident_metadata_tests {
 
     #[test]
     fn resident_kfock_metadata_matches_released_cache_without_host_charge_state() {
-        for fixture in ["tests/fixtures/gxtb/water/water.xyz", "tests/fixtures/gxtb/h2s_bent/h2s_bent.xyz"] {
-            let structure = read_structure(&Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture), None, CoordinateUnit::Angstrom).unwrap();
+        for fixture in [
+            "tests/fixtures/gxtb/water/water.xyz",
+            "tests/fixtures/gxtb/h2s_bent/h2s_bent.xyz",
+        ] {
+            let structure = read_structure(
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture),
+                None,
+                CoordinateUnit::Angstrom,
+            )
+            .unwrap();
             let model = Model::from_gxtb_tables(&structure).unwrap();
-            let prepared = model.prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0).unwrap();
+            let prepared = model
+                .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+                .unwrap();
             let basis = &prepared.acp_basis;
-            let mut owner = GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(&structure, basis).unwrap();
-            let actual = owner.prepare_resident_webgpu_metadata_f32(&structure, basis).unwrap();
+            let mut owner =
+                GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(&structure, basis)
+                    .unwrap();
+            let actual = owner
+                .prepare_resident_webgpu_metadata_f32(&structure, basis)
+                .unwrap();
             assert!(owner.live_cache_fields.is_none());
             assert!(owner.live_shell_charges.is_none());
             assert!(actual.invariant_scale.is_empty());
@@ -2350,23 +2444,39 @@ mod resident_metadata_tests {
             assert_eq!(actual.resident_pair_base_sp.len(), basis.nsh * basis.nsh);
             assert_eq!(actual.resident_pair_prefactor.len(), basis.nsh * basis.nsh);
             assert!(actual.charge_derivative.iter().any(|v| v.abs() > 1.0e-6));
-            assert!(actual.rotational_derivative.iter().any(|v| v.abs() > 1.0e-6));
+            assert!(actual
+                .rotational_derivative
+                .iter()
+                .any(|v| v.abs() > 1.0e-6));
             let mut first_lambda = Vec::new();
             for sign in [-1.0, 1.0] {
                 let charges = Array1::from_shape_fn(basis.nsh, |i| sign * (0.1 + 0.03 * i as f64));
-                owner.install_live_shell_charge_source(&structure, basis, charges.view()).unwrap();
+                owner
+                    .install_live_shell_charge_source(&structure, basis, charges.view())
+                    .unwrap();
                 let mut expected = GxtbKfockDirectPreparedF32::default();
-                owner.pack_direct_webgpu_coefficients_f32(&structure, basis, &mut expected).unwrap();
+                owner
+                    .pack_direct_webgpu_coefficients_f32(&structure, basis, &mut expected)
+                    .unwrap();
                 assert_eq!(actual.resident_pair_base_sp, expected.resident_pair_base_sp);
-                assert_eq!(actual.resident_pair_prefactor, expected.resident_pair_prefactor);
+                assert_eq!(
+                    actual.resident_pair_prefactor,
+                    expected.resident_pair_prefactor
+                );
                 assert_eq!(actual.resident_ao_shell, expected.resident_ao_shell);
-                assert_eq!(actual.resident_ao_coefficients, expected.resident_ao_coefficients);
+                assert_eq!(
+                    actual.resident_ao_coefficients,
+                    expected.resident_ao_coefficients
+                );
                 assert_eq!(actual.shell_owner_local, expected.shell_owner_local);
                 assert_eq!(actual.shell_ao_range, expected.shell_ao_range);
                 assert_eq!(actual.charge_derivative, expected.charge_derivative);
                 assert_eq!(actual.rotational_derivative, expected.rotational_derivative);
-                if sign < 0.0 { first_lambda = expected.onsite_lambda; }
-                else { assert_ne!(first_lambda, expected.onsite_lambda); }
+                if sign < 0.0 {
+                    first_lambda = expected.onsite_lambda;
+                } else {
+                    assert_ne!(first_lambda, expected.onsite_lambda);
+                }
             }
         }
     }

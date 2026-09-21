@@ -5197,15 +5197,10 @@ mod tblite_impl {
                         ALLOCATION_COUNT.with(|count| count.set(count.get() + 1));
                     }
                 });
-                let ptr = unsafe { System.alloc(layout) };
-                if !ptr.is_null() {
-                    crate::test_memory::allocation(layout.size());
-                }
-                ptr
+                unsafe { System.alloc(layout) }
             }
 
             unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-                crate::test_memory::deallocation(layout.size());
                 unsafe { System.dealloc(ptr, layout) }
             }
 
@@ -5215,12 +5210,7 @@ mod tblite_impl {
                         ALLOCATION_COUNT.with(|count| count.set(count.get() + 1));
                     }
                 });
-                let result = unsafe { System.realloc(ptr, layout, new_size) };
-                if !result.is_null() {
-                    crate::test_memory::deallocation(layout.size());
-                    crate::test_memory::allocation(new_size);
-                }
-                result
+                unsafe { System.realloc(ptr, layout, new_size) }
             }
 
             unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
@@ -5229,11 +5219,7 @@ mod tblite_impl {
                         ALLOCATION_COUNT.with(|count| count.set(count.get() + 1));
                     }
                 });
-                let ptr = unsafe { System.alloc_zeroed(layout) };
-                if !ptr.is_null() {
-                    crate::test_memory::allocation(layout.size());
-                }
-                ptr
+                unsafe { System.alloc_zeroed(layout) }
             }
         }
 

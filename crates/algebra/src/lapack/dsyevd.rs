@@ -3,7 +3,11 @@
 //! Translated from LAPACK's dsyevd.f.
 
 use crate::{Error, Real, Result};
-use ndarray::{s, Array2};
+use ndarray::{s, Array1, Array2};
+
+#[cfg(test)]
+#[path = "dsyevd_memory_tests.rs"]
+mod memory_tests;
 
 use super::dlamch::{dlamch_eps, dlamch_sfmin};
 use super::dlansy::dlansy;
@@ -37,6 +41,7 @@ pub(crate) struct DsyevdScratch {
     tridiag_e: Vec<Real>,
     tau: Vec<Real>,
     z: Array2<Real>,
+    lent_vector_order: Option<usize>,
     dormtr_work: Vec<Real>,
     dormtr: DormtrScratch,
     dsytrd: DsytrdScratch,
@@ -83,6 +88,7 @@ impl DsyevdScratch {
             tridiag_e: Vec::new(),
             tau: Vec::new(),
             z: Array2::zeros((0, 0)),
+            lent_vector_order: None,
             dormtr_work: Vec::new(),
             dormtr: DormtrScratch::new(),
             dsytrd: DsytrdScratch::new(),
@@ -91,10 +97,92 @@ impl DsyevdScratch {
         }
     }
 
+    /// Share large solver buffers while preserving the cache-resident policy.
+    /// Below 128 AOs even a full duplicate is smaller than 128 KiB; preserving
+    /// its original ownership avoids the measured small-SCF cycling overhead.
+    #[inline]
+    pub(crate) fn with_large_vector_buffer<R>(
+        &mut self,
+        buffer: &mut Array2<Real>,
+        operation: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if buffer.nrows() < 128 {
+            return operation(self);
+        }
+        self.with_vector_buffer(buffer, operation)
+    }
+
+    /// Temporarily borrow dead congruence scratch as the eigenvector owner.
+    /// The loan is returned on success, numerical error, or unwinding. Full
+    /// vector handoff retains its existing owner swap; a selected solve uses
+    /// a compact row-major prefix while retaining the initialized backing Vec.
+    pub(crate) fn with_vector_buffer<R>(
+        &mut self,
+        buffer: &mut Array2<Real>,
+        operation: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let n = buffer.nrows();
+        assert_eq!(buffer.ncols(), n, "DSYEVD loan must be square");
+        assert!(
+            self.lent_vector_order.is_none(),
+            "nested DSYEVD vector loan"
+        );
+        self.z = std::mem::take(buffer);
+        self.lent_vector_order = Some(n);
+        struct Loan<'a> {
+            scratch: &'a mut DsyevdScratch,
+            buffer: &'a mut Array2<Real>,
+            order: usize,
+        }
+        impl Drop for Loan<'_> {
+            fn drop(&mut self) {
+                let owner = std::mem::take(&mut self.scratch.z);
+                *self.buffer = reshape_dead_vector_storage(owner, self.order, self.order);
+                self.scratch.lent_vector_order = None;
+            }
+        }
+        let loan = Loan {
+            scratch: self,
+            buffer,
+            order: n,
+        };
+        operation(loan.scratch)
+    }
+
+    fn ensure_vector_storage(&mut self, n: usize, cols: usize) {
+        if self.z.dim() == (n, cols) {
+            return;
+        }
+        if let Some(order) = self.lent_vector_order {
+            assert_eq!(order, n, "DSYEVD loan dimension changed");
+            assert!(cols <= n, "DSYEVD vector count exceeds matrix order");
+            self.z = reshape_dead_vector_storage(std::mem::take(&mut self.z), n, cols);
+        } else {
+            self.z = Array2::zeros((n, cols));
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn selected_vector_storage_dim(&self) -> (usize, usize) {
         self.z.dim()
     }
+}
+
+/// Rebind fully initialized, dead storage without a copy or allocation.
+/// A full DSYEVD handoff can return a sliced/column-major input owner. Its
+/// values and old offset are dead, so restore a standard-layout prefix of the
+/// backing vector. slice_move retains the entire Vec for later square reuse.
+fn reshape_dead_vector_storage(owner: Array2<Real>, rows: usize, cols: usize) -> Array2<Real> {
+    // Full-vector handoffs already return a usable matrix owner. Keep that
+    // common small-system path to a move; only compact layouts need rebinding.
+    if owner.dim() == (rows, cols) && owner.is_standard_layout() {
+        return owner;
+    }
+    let (values, _) = owner.into_raw_vec_and_offset();
+    Array1::from_vec(values)
+        .slice_move(s![..rows * cols])
+        .into_shape_with_order((rows, cols))
+        .expect("initialized DSYEVD backing storage covers its logical shape")
 }
 
 #[allow(dead_code)]
@@ -356,9 +444,7 @@ fn dsyevd_with_scratch_vector_range_dynamic(
             }
 
             if transform_cols < n && recovers_small_subset(transform_cols) {
-                if scratch.z.dim() != (n, transform_cols) {
-                    scratch.z = Array2::<Real>::zeros((n, transform_cols));
-                }
+                scratch.ensure_vector_storage(n, transform_cols);
                 if first_vector == 0 {
                     selected_eigenvectors_from_eigenvalues_into(
                         &scratch.tridiag_d,
@@ -387,9 +473,7 @@ fn dsyevd_with_scratch_vector_range_dynamic(
                 &scratch.tridiag_d[..n],
                 &scratch.tridiag_e,
             ) {
-                if scratch.z.dim() != (n, transform_cols) {
-                    scratch.z = Array2::<Real>::zeros((n, transform_cols));
-                }
+                scratch.ensure_vector_storage(n, transform_cols);
                 #[cfg(test)]
                 record_dsyevd_vector_stage(DsyevdVectorStage::RootLimitedDstedc);
                 dstedc_with_scratch_vector_limit(
@@ -402,9 +486,7 @@ fn dsyevd_with_scratch_vector_range_dynamic(
                 )?;
                 w[..n].copy_from_slice(&scratch.tridiag_d[..n]);
             } else {
-                if scratch.z.dim() != (n, n) {
-                    scratch.z = Array2::<Real>::zeros((n, n));
-                }
+                scratch.ensure_vector_storage(n, n);
                 #[cfg(test)]
                 record_dsyevd_vector_stage(DsyevdVectorStage::FullDstedc);
                 dstedc_with_scratch(
@@ -417,9 +499,7 @@ fn dsyevd_with_scratch_vector_range_dynamic(
                 w[..n].copy_from_slice(&scratch.tridiag_d[..n]);
             }
         } else if can_use_root_limited_dstedc(first_vector, transform_cols, &w[..n], &scratch.e) {
-            if scratch.z.dim() != (n, transform_cols) {
-                scratch.z = Array2::<Real>::zeros((n, transform_cols));
-            }
+            scratch.ensure_vector_storage(n, transform_cols);
             #[cfg(test)]
             record_dsyevd_vector_stage(DsyevdVectorStage::RootLimitedDstedc);
             dstedc_with_scratch_vector_limit(
@@ -431,9 +511,7 @@ fn dsyevd_with_scratch_vector_range_dynamic(
                 &mut scratch.dstedc,
             )?;
         } else {
-            if scratch.z.dim() != (n, n) {
-                scratch.z = Array2::<Real>::zeros((n, n));
-            }
+            scratch.ensure_vector_storage(n, n);
             #[cfg(test)]
             record_dsyevd_vector_stage(DsyevdVectorStage::FullDstedc);
             dstedc_with_scratch(
