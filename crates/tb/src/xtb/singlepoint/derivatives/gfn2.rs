@@ -12,7 +12,6 @@ pub(crate) fn apply_gfn2_shell_and_multipole(
     sigma: &mut Array2<Real>,
 ) -> Result<()> {
     let shell_started = timing.as_ref().map(|_| Instant::now());
-    scratch.prepare_shell_coulomb_derivs(mol.natoms, calc.basis.nsh);
     let qsh = wfn.qsh.first().ok_or_else(|| {
         Error::InvalidInput(
             "missing shell charge channel for shell Coulomb derivatives".to_string(),

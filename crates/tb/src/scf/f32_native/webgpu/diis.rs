@@ -409,44 +409,6 @@ fn packed_gpu_diis_matches_dense_history_bitwise_through_rollover_and_reset() {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[test]
-#[ignore = "opt-in isolated memory benchmark"]
-fn memory123_gpu_diis() {
-    let n = crate::test_memory::dimension();
-    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
-    let current = context
-        .create_output::<f32>("memory probe current Fock", n * n)
-        .unwrap();
-    let settings = FockDiisSettings::from_policy(&GxtbScfPolicy::recovered_default());
-    let start = std::time::Instant::now();
-    let graph =
-        ResidentFockDiisGraph::new_symmetric_with_current(&context, &current, n, settings).unwrap();
-    let buffers = [
-        &graph.previous_mixed_fock,
-        &graph.latest_error,
-        &graph._raw_history,
-        &graph._error_history,
-    ];
-    let payload: u64 = buffers.iter().map(|buffer| buffer.size()).sum();
-    let mut encoder = context
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    for buffer in buffers {
-        encoder.clear_buffer(buffer, 0, None);
-    }
-    context.submit(encoder.finish());
-    context
-        .readback::<f32>(&graph.previous_mixed_fock, 1, "memory probe sync")
-        .unwrap();
-    std::println!(
-        "MEMORY123 {}",
-        serde_json::json!({"case":"gpu_diis", "n":n,
-        "payload_bytes":payload, "raw_history_bytes":graph._raw_history.size(),
-        "error_history_bytes":graph._error_history.size(), "elapsed_s":start.elapsed().as_secs_f64()})
-    );
-}
-
 impl WebGpuContext {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn resident_fock_diis_sequence_f32(

@@ -267,87 +267,6 @@ mod periodic_packed_tests {
     }
 }
 
-#[cfg(test)]
-#[test]
-#[ignore = "opt-in isolated periodic channel allocation measurement"]
-fn memory345_phase5a_periodic() {
-    use mctc::io::{Element, Lattice, PeriodicBoundary};
-    use nalgebra::{Matrix3, Point3};
-    let n = crate::test_memory::dimension();
-    let dense = std::env::var("TB_MEMORY_LAYOUT").is_ok_and(|x| x == "dense");
-    let side = (n as f64).cbrt().ceil() as usize;
-    let length = (side + 1) as f64 * 3.7;
-    let structure = Structure::new(
-        vec![Element::Carbon; n],
-        (0..n)
-            .map(|i| {
-                Point3::new(
-                    (i % side) as f64 * 3.7 + 0.1,
-                    (i / side % side) as f64 * 3.7 + 0.2,
-                    (i / (side * side)) as f64 * 3.7 + 0.3,
-                )
-            })
-            .collect(),
-    )
-    .unwrap()
-    .with_lattice(
-        Lattice::new(Matrix3::new(
-            length, 0.3, 0.2, 0.0, length, 0.4, 0.0, 0.0, length,
-        )),
-        PeriodicBoundary::Bulk,
-    );
-    let geometry = Multipole::build_periodic_geometry(&structure)
-        .unwrap()
-        .unwrap();
-    let rad = vec![3.1; n];
-    let started = std::time::Instant::now();
-    let (stats, (payload, checksum)) = crate::test_memory::measure(8 * n * n, || {
-        if dense {
-            let mut sd = Array3::zeros((3, n, n));
-            let mut dd = Array4::zeros((3, n, 3, n));
-            let mut sq = Array3::zeros((6, n, n));
-            build_multipole_matrix_3d(
-                &structure,
-                &rad,
-                GFN2_MP_DMP3,
-                GFN2_MP_DMP5,
-                Some(&geometry),
-                &mut sd,
-                &mut dd,
-                &mut sq,
-            )
-            .unwrap();
-            let checksum = sd
-                .iter()
-                .chain(dd.iter())
-                .chain(sq.iter())
-                .map(|x| x * x)
-                .sum::<f64>();
-            (8 * (sd.len() + dd.len() + sq.len()), checksum)
-        } else {
-            let packed = Multipole3dPairOperator::build(
-                &structure,
-                &rad,
-                GFN2_MP_DMP3,
-                GFN2_MP_DMP5,
-                &geometry,
-            )
-            .unwrap();
-            let norms = packed.norms();
-            (
-                packed.payload_bytes(),
-                norms.iter().map(|x| x * x).sum::<f64>(),
-            )
-        }
-    });
-    assert!(checksum.is_finite() && checksum > 1e-8);
-    println!(
-        "MEMORY345 {}",
-        serde_json::json!({"phase":"5a","n":n,"dense":dense,"payload_bytes":payload,
-        "peak_delta_bytes":stats.peak_delta,"allocated_bytes":stats.allocated,"checksum":checksum,"elapsed_s":started.elapsed().as_secs_f64()})
-    );
-}
-
 // Thread-local diagnostic substitution leaves release constructors unchanged.
 #[cfg(test)]
 thread_local! {
@@ -359,9 +278,14 @@ fn periodic_reference_for_test(mut model: Multipole, structure: &Structure) -> R
     if DENSE_PERIODIC_REFERENCE.with(std::cell::Cell::get) && model.pair3d.is_some() {
         model.ensure_dense_storage(structure.natoms);
         build_multipole_matrix_3d(
-            structure, &model.mrad, GFN2_MP_DMP3, GFN2_MP_DMP5,
+            structure,
+            &model.mrad,
+            GFN2_MP_DMP3,
+            GFN2_MP_DMP5,
             model.periodic_geometry.borrow().as_ref(),
-            &mut model.amat_sd, &mut model.amat_dd, &mut model.amat_sq,
+            &mut model.amat_sd,
+            &mut model.amat_dd,
+            &mut model.amat_sq,
         )?;
         model.pair3d = None;
     }
@@ -377,7 +301,9 @@ fn phase5_periodic_force_difference_contracts_with_scf_tolerance() {
     use std::path::Path;
     struct Reset;
     impl Drop for Reset {
-        fn drop(&mut self) { DENSE_PERIODIC_REFERENCE.with(|flag| flag.set(false)); }
+        fn drop(&mut self) {
+            DENSE_PERIODIC_REFERENCE.with(|flag| flag.set(false));
+        }
     }
     let _reset = Reset;
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -389,27 +315,47 @@ fn phase5_periodic_force_difference_contracts_with_scf_tolerance() {
     for (label, energy_threshold, density_threshold) in
         [("default", 1e-6, 2e-5), ("tight", 1e-10, 2e-8)]
     {
-        let options = ScfOptions { energy_threshold, density_threshold, max_iterations: 400,
-            ..ScfOptions::default() };
+        let options = ScfOptions {
+            energy_threshold,
+            density_threshold,
+            max_iterations: 400,
+            ..ScfOptions::default()
+        };
         let mut outputs = Vec::new();
         for dense in [true, false] {
             DENSE_PERIODIC_REFERENCE.with(|flag| flag.set(dense));
-            let mut calculation = Gfn2::default().with_spin_polarization()
-                .prepare(structure.clone()).unwrap();
+            let mut calculation = Gfn2::default()
+                .with_spin_polarization()
+                .prepare(structure.clone())
+                .unwrap();
             let result = calculation.gradient(&options).unwrap();
             assert!(result.energy.convergence.converged, "{label} dense={dense}");
             outputs.push(result);
         }
-        let force_error = outputs[0].gradient.iter().zip(outputs[1].gradient.iter())
-            .map(|(a,b)| (a-b).abs()).fold(0.0, f64::max);
-        let energy_error = (outputs[0].energy.total-outputs[1].energy.total).abs();
+        let force_error = outputs[0]
+            .gradient
+            .iter()
+            .zip(outputs[1].gradient.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        let energy_error = (outputs[0].energy.total - outputs[1].energy.total).abs();
         assert!(force_error.is_finite() && energy_error.is_finite());
-        println!("MEMORY345 {}", serde_json::json!({"phase":"5a-force-convergence",
+        println!(
+            "MEMORY345 {}",
+            serde_json::json!({"phase":"5a-force-convergence",
             "setting":label,"energy_threshold":energy_threshold,"density_threshold":density_threshold,
             "force_error":force_error,"energy_error":energy_error,
-            "iterations":[outputs[0].energy.convergence.iterations,outputs[1].energy.convergence.iterations]}));
+            "iterations":[outputs[0].energy.convergence.iterations,outputs[1].energy.convergence.iterations]})
+        );
         differences.push(force_error);
     }
-    assert!(differences[1] < 1e-7, "tight SCF force discrepancy {}", differences[1]);
-    assert!(differences[1] < differences[0], "tightening SCF must reduce layout sensitivity");
+    assert!(
+        differences[1] < 1e-7,
+        "tight SCF force discrepancy {}",
+        differences[1]
+    );
+    assert!(
+        differences[1] < differences[0],
+        "tightening SCF must reduce layout sensitivity"
+    );
 }

@@ -744,49 +744,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "opt-in isolated memory benchmark"]
-    fn memory123_cpu_diis() {
-        let n = crate::test_memory::dimension();
-        let spin = std::env::var("TB_MEMORY_SPIN").map_or(1, |x| x.parse::<usize>().unwrap());
-        let start = std::time::Instant::now();
-        let (stats, mixer) = crate::test_memory::measure(4 * n * n, || {
-            let mut mixer =
-                FockDiisMixer::from_policy(n, spin, &GxtbScfPolicy::recovered_default());
-            for buffer in mixer
-                .raw_focks
-                .iter_mut()
-                .chain(mixer.errors.iter_mut())
-                .chain([
-                    &mut mixer.current_fock,
-                    &mut mixer.previous_mixed_fock,
-                    &mut mixer.latest_error,
-                ])
-            {
-                buffer.fill(0.125);
-            }
-            mixer
-        });
-        let payload: usize = mixer
-            .raw_focks
-            .iter()
-            .chain(mixer.errors.iter())
-            .chain([
-                &mixer.current_fock,
-                &mixer.previous_mixed_fock,
-                &mixer.latest_error,
-            ])
-            .map(|x| x.len() * size_of::<f64>())
-            .sum();
-        std::println!(
-            "MEMORY123 {}",
-            serde_json::json!({"case":"cpu_diis", "n":n, "spin":spin,
-            "payload_bytes":payload, "allocated_bytes":stats.allocated, "peak_delta_bytes":stats.peak_delta,
-            "elapsed_s":start.elapsed().as_secs_f64()})
-        );
-        std::hint::black_box(mixer);
-    }
-
-    #[test]
     fn fock_history_layout_is_spin_major_and_column_major() {
         let alpha = mat2(1.0, 2.0, 3.0, 4.0);
         let beta = mat2(10.0, 20.0, 30.0, 40.0);

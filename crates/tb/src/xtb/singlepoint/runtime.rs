@@ -86,19 +86,6 @@ impl FinalDerivativeScratch {
         }
         self.sigma.assign(sigma);
     }
-
-    fn prepare_shell_coulomb_derivs(&mut self, nat: usize, nsh: usize) {
-        if self.shell_dadr.dim() != (3, nat, nsh) {
-            self.shell_dadr = Array3::zeros((3, nat, nsh));
-        } else {
-            self.shell_dadr.fill(0.0);
-        }
-        if self.shell_dad_l.dim() != (3, 3, nsh) {
-            self.shell_dad_l = Array3::zeros((3, 3, nsh));
-        } else {
-            self.shell_dad_l.fill(0.0);
-        }
-    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -241,12 +228,16 @@ impl SinglepointExecutionRuntime {
     }
 
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-    pub(crate) fn gxtb_preparation_context(&self) -> Option<&crate::scf::f32_native::WebGpuContext> {
+    pub(crate) fn gxtb_preparation_context(
+        &self,
+    ) -> Option<&crate::scf::f32_native::WebGpuContext> {
         self.scf.gxtb_webgpu_context().or(self.webgpu.as_ref())
     }
 
     pub(crate) fn resident_state_pending(&self) -> bool {
-        self.scf.gxtb_runtime().is_some_and(|runtime| runtime.resident_state_pending)
+        self.scf
+            .gxtb_runtime()
+            .is_some_and(|runtime| runtime.resident_state_pending)
     }
 
     pub(crate) fn gpu_telemetry(&self) -> Option<crate::diagnostics::WebGpuTelemetrySnapshot> {

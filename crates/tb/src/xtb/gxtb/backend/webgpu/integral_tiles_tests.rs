@@ -240,36 +240,3 @@ fn sparse_gpu_integrals_match_dense_producer_fock_mulliken_and_decode() {
         "active_tiles":tiles.offsets.iter().filter(|&&x|x!=0).count(),"numerical_parity":true})
     );
 }
-
-#[test]
-#[ignore = "opt-in real-geometry GPU memory measurement"]
-fn memory345_real_gpu_integral_layout() {
-    use crate::xtb::gxtb::{Model, ResponseLevel};
-    use mctc::io::{read_structure, CoordinateUnit};
-    let path = std::env::var("TB_MEMORY_INPUT").expect("TB_MEMORY_INPUT");
-    let structure =
-        read_structure(std::path::Path::new(&path), None, CoordinateUnit::Angstrom).unwrap();
-    let model = Model::from_gxtb_tables(&structure).unwrap();
-    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
-    let before = context.telemetry.snapshot();
-    let prepared = model
-        .prepare_resident_pre_scf_components(&structure, ResponseLevel::Energy, &context)
-        .unwrap();
-    let resident = prepared.device_one_electron.as_ref().unwrap();
-    let n = resident.nao;
-    let actual = resident.integrals.size();
-    let (header, tiles) = resident.integral_tiles.as_ref().map_or((0, 0), |t| {
-        (
-            40 * t.header_records,
-            t.offsets.iter().filter(|&&x| x != 0).count(),
-        )
-    });
-    let telemetry = context.telemetry.snapshot().delta_since(before);
-    assert_eq!(actual, 40 * resident.integral_record_count() as u64);
-    println!(
-        "MEMORY345 {}",
-        serde_json::json!({"phase":3,"input":path,"n":n,"nat":structure.natoms,
-        "dense_bytes":40*n*n,"actual_bytes":actual,"sparse":resident.integral_tiles.is_some(),
-        "header_bytes":header,"active_tiles":tiles,"initialization_bytes":telemetry.initialization_bytes})
-    );
-}
