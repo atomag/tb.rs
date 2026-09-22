@@ -8,6 +8,11 @@ use mctc::data::covalent_radius_full;
 use mctc::io::{PeriodicBoundary, Structure};
 use nalgebra::{distance, DMatrix, DVector, Vector3};
 
+#[path = "charges/periodic.rs"]
+mod periodic;
+mod response;
+pub use response::{Eeq2019State, EeqChargeResponse};
+
 const EEQ_CUTOFF: f64 = 25.0;
 const EEQ_KCN: f64 = 7.5;
 const EEQ_CN_MAX: f64 = 8.0;
@@ -319,12 +324,26 @@ pub fn solve_eeq_charges(
 
 /// Solve the multicharge EEQ2019 model for atomic charges.
 pub fn solve_eeq2019_charges(structure: &Structure, total_charge: f64) -> Option<EEQCharges> {
+    let state = Eeq2019State::new(structure, total_charge)?;
+    let charges = state.charges().to_vec();
+    let asum = charges.iter().map(|q| q.abs()).sum();
+    Some(EEQCharges {
+        charges,
+        total_charge,
+        asum,
+    })
+}
+
+fn eeq2019_system(
+    structure: &Structure,
+    total_charge: f64,
+) -> Option<(DMatrix<f64>, DVector<f64>, Vec<f64>)> {
     let nat = structure.natoms;
-    if nat == 0 {
+    if nat == 0 || !total_charge.is_finite() {
         return None;
     }
 
-    let cn = eeq_coordination_numbers(structure);
+    let cn = eeq_coordination_numbers(structure)?;
     let n = nat + 1;
     let mut a = DMatrix::<f64>::zeros(n, n);
     let mut b = DVector::<f64>::zeros(n);
@@ -350,21 +369,20 @@ pub fn solve_eeq2019_charges(structure: &Structure, total_charge: f64) -> Option
         }
     }
 
+    if structure.periodic != PeriodicBoundary::None {
+        if structure.periodic != PeriodicBoundary::Bulk {
+            return None;
+        }
+        periodic::fill_coulomb_matrix(structure, &mut a)?;
+    }
+
     for i in 0..nat {
         a[(i, nat)] = 1.0;
         a[(nat, i)] = 1.0;
     }
     b[nat] = total_charge;
 
-    let x = a.lu().solve(&b)?;
-    let charges: Vec<f64> = x.iter().take(nat).copied().collect();
-    let asum: f64 = charges.iter().map(|q| q.abs()).sum();
-
-    Some(EEQCharges {
-        charges,
-        total_charge,
-        asum,
-    })
+    Some((a, b, cn))
 }
 
 fn gaussian_coulomb_kernel(r: f64, rad_i: f64, rad_j: f64) -> f64 {
@@ -375,26 +393,27 @@ fn gaussian_coulomb_kernel(r: f64, rad_i: f64, rad_j: f64) -> f64 {
     }
 }
 
-fn eeq_coordination_numbers(structure: &Structure) -> Vec<f64> {
+fn eeq_coordination_numbers(structure: &Structure) -> Option<Vec<f64>> {
     let nat = structure.natoms;
     let mut cn = vec![0.0; nat];
     if nat == 0 {
-        return cn;
+        return Some(cn);
     }
 
     let cutoff2 = EEQ_CUTOFF * EEQ_CUTOFF;
-    let translations = lattice_points(structure);
+    let translations =
+        mctc::lattice::lattice_translations_for_cutoff(structure, EEQ_CUTOFF).ok()?;
 
     for i in 0..nat {
         let zi = structure.elements[i].atomic_number() as usize;
-        let rcov_i = covalent_radius_full(zi);
+        let rcov_i = (4.0 / 3.0) * covalent_radius_full(zi);
 
         for j in 0..=i {
             let zj = structure.elements[j].atomic_number() as usize;
-            let rcov = rcov_i + covalent_radius_full(zj);
+            let rcov = rcov_i + (4.0 / 3.0) * covalent_radius_full(zj);
 
             for translation in &translations {
-                let shifted_j = structure.positions[j] + translation;
+                let shifted_j = structure.positions[j] + Vector3::from(*translation);
                 let r2 = (structure.positions[i] - shifted_j).norm_squared();
                 if r2 > cutoff2 || r2 < 1.0e-12 {
                     continue;
@@ -410,53 +429,14 @@ fn eeq_coordination_numbers(structure: &Structure) -> Vec<f64> {
     }
 
     for value in &mut cn {
-        *value = value.min(EEQ_CN_MAX);
+        // mctc/ncoord/type.f90 uses a smooth coordination-number cap.
+        *value = EEQ_CN_MAX.exp().ln_1p() - (EEQ_CN_MAX - *value).exp().ln_1p();
     }
-    cn
+    Some(cn)
 }
 
 fn erf_count(k: f64, r: f64, rcov: f64) -> f64 {
     0.5 * (1.0 + libm::erf(-k * (r - rcov) / rcov))
-}
-
-fn lattice_points(structure: &Structure) -> Vec<Vector3<f64>> {
-    let mut translations = vec![Vector3::new(0.0, 0.0, 0.0)];
-    let Some(lattice) = structure.lattice.as_ref() else {
-        return translations;
-    };
-
-    let a_len = lattice.vectors.column(0).norm();
-    let b_len = lattice.vectors.column(1).norm();
-    let c_len = lattice.vectors.column(2).norm();
-    let na = ((EEQ_CUTOFF / a_len).ceil() as isize).max(0);
-    let nb = ((EEQ_CUTOFF / b_len).ceil() as isize).max(0);
-    let nc = ((EEQ_CUTOFF / c_len).ceil() as isize).max(0);
-
-    let (ia_range, ib_range, ic_range) = match structure.periodic {
-        PeriodicBoundary::None => (0..=0, 0..=0, 0..=0),
-        PeriodicBoundary::Chain => (-na..=na, 0..=0, 0..=0),
-        PeriodicBoundary::Slab => (-na..=na, -nb..=nb, 0..=0),
-        PeriodicBoundary::Bulk => (-na..=na, -nb..=nb, -nc..=nc),
-    };
-
-    for ia in ia_range.clone() {
-        for ib in ib_range.clone() {
-            for ic in ic_range.clone() {
-                if ia == 0 && ib == 0 && ic == 0 {
-                    continue;
-                }
-
-                let t = ia as f64 * lattice.vectors.column(0)
-                    + ib as f64 * lattice.vectors.column(1)
-                    + ic as f64 * lattice.vectors.column(2);
-                if t.norm() <= EEQ_CUTOFF {
-                    translations.push(Vector3::new(t[0], t[1], t[2]));
-                }
-            }
-        }
-    }
-
-    translations
 }
 
 #[cfg(test)]
@@ -481,8 +461,9 @@ mod tests {
 
         let result = solve_eeq2019_charges(&structure, 0.0).unwrap();
         assert!((result.charges.iter().sum::<f64>()).abs() < 1.0e-12);
-        assert!((result.charges[0] - 0.8020465368054475).abs() < 1.0e-12);
-        assert!((result.charges[1] + 0.8020465368054475).abs() < 1.0e-12);
+        // Official DFT-D4 4.2.0 EEQ2019 capture for this geometry.
+        assert!((result.charges[0] - 0.7921066363424322).abs() < 1.0e-12);
+        assert!((result.charges[1] + 0.7921066363424327).abs() < 1.0e-12);
         assert!(
             result.charges.iter().all(|q| q.abs() < 2.0),
             "pathological EEQ charges: {:?}",
