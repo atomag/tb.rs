@@ -1976,6 +1976,8 @@ pub(crate) struct GxtbResidentScfExecutionInputF32<'a> {
 pub(crate) struct GxtbResidentScfExecutionOutputF32 {
     pub(crate) density: Vec<f32>,
     pub(crate) weighted_density: Vec<f32>,
+    /// Final device exchange source required by the H0/q-vSZP derivative writers.
+    pub(crate) derivative_exchange_handoff: Vec<f32>,
     pub(crate) coefficients: Vec<f32>,
     pub(crate) orbital_energies: Vec<f32>,
     pub(crate) alpha_occupations: Vec<f32>,
@@ -2160,6 +2162,7 @@ impl WebGpuContext {
             Ok(GxtbResidentScfExecutionOutputF32 {
                 density: Vec::new(),
                 weighted_density: Vec::new(),
+                derivative_exchange_handoff: Vec::new(),
                 coefficients: Vec::new(),
                 orbital_energies: pod_vec_from_bytes::<f32>(
                     slices[0],
@@ -2696,6 +2699,15 @@ impl WebGpuContext {
         } else {
             None
         };
+        // Join the O(nshell) derivative source to the existing terminal readback.
+        // Scalar energy requests keep their original transfer contract.
+        let derivative_handoff_index = if input.build_xmat {
+            let index = sources.len();
+            sources.push((graph.final_exchange_scalar_response(), shell_count * size_of::<f32>()));
+            Some(index)
+        } else {
+            None
+        };
         #[cfg(feature = "runtime-diagnostics")]
         let diagnostic_start = sources.len();
         #[cfg(feature = "runtime-diagnostics")]
@@ -2784,6 +2796,10 @@ impl WebGpuContext {
                     },
                     weighted_density: match weighted_index {
                         Some(index) => pod_vec_from_bytes::<f32>(slices[index], square, "resident final weighted density")?,
+                        None => Vec::new(),
+                    },
+                    derivative_exchange_handoff: match derivative_handoff_index {
+                        Some(index) => pod_vec_from_bytes::<f32>(slices[index], shell_count, "resident derivative exchange handoff")?,
                         None => Vec::new(),
                     },
                     coefficients: match orbital_state_index {

@@ -467,6 +467,12 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
     wfn.focc[0] = Array1::from_iter(resident.alpha_occupations.iter().copied().map(Real::from));
     wfn.focc[1] = Array1::from_iter(resident.beta_occupations.iter().copied().map(Real::from));
     if build_xmat {
+        // The resident executor bypasses host add_fock. Transfer its real final
+        // exchange source to the existing derivative owner with the same state.
+        let owner = dense_fock.as_deref_mut()
+            .and_then(|owner| owner.as_any_mut().downcast_mut::<GxtbMfxOfxDenseFock>())
+            .ok_or_else(|| Error::InvalidInput("resident derivative exchange owner is missing".into()))?;
+        owner.retain_resident_derivative_handoff(&resident.derivative_exchange_handoff, basis.nsh)?;
         wfn.xmat[0] = array2_from_f32(
             &resident.weighted_density,
             n,

@@ -462,6 +462,22 @@ impl GxtbReleasedNextFockCache {
 }
 
 impl GxtbMfxOfxDenseFock {
+    /// Publish the source read from the same resident SCF generation as X/P.
+    /// The derivative ladder must consume this value without a host Fock rebuild.
+    pub(crate) fn retain_resident_derivative_handoff(
+        &mut self,
+        handoff: &[f32],
+        shell_count: usize,
+    ) -> Result<()> {
+        if handoff.len() != shell_count || handoff.iter().any(|value| !value.is_finite()) {
+            return Err(Error::InvalidInput(
+                "resident exchange derivative handoff must be finite and match the shell count".into(),
+            ));
+        }
+        self.last_shell_potential_handoff = Some(Array1::from_iter(handoff.iter().copied().map(Real::from)));
+        Ok(())
+    }
+
     pub fn new(mfx: GxtbMfxDenseFock, ofx: GxtbOfxDenseFock) -> Result<Self> {
         Self::with_term_weights(mfx, ofx, GxtbExchangeTermWeights::mfx_ofx_only())
     }
