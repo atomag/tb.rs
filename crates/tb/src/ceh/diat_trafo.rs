@@ -73,7 +73,7 @@ pub fn diat_trafo_tblite_source(
 /// The checked-in tblite/CEH transform remains [`diat_trafo`].  This separately
 /// named entry point is restricted to the released g-xTB H0 path whose MnO2
 /// d-d return boundary records the last-bit accumulation ordering.
-pub fn diat_trafo_released_gxtb(
+pub fn diat_trafo_gxtb_ordered(
     block_overlap: &mut Array2<Real>,
     vec: &[Real; 3],
     ksig: Real,
@@ -90,7 +90,7 @@ pub fn diat_trafo_released_gxtb(
         kdel,
         nsh_j,
         nsh_i,
-        harmtr_released_gxtb_accumulation,
+        harmtr_gxtb_ordered_accumulation,
     );
 }
 
@@ -383,7 +383,7 @@ fn harmtr(maxl: usize, vec: &[Real; 3]) -> Array2<Real> {
 /// `component_boundary/mno2_diat_trafo_dd.json` and the captured 34x34 H0
 /// matrix with SHA-256
 /// `363f94d2f88cd06a27d13c54060b45a307b5c49e2c118938b52ae4d8f747df03`.
-fn harmtr_released_gxtb_accumulation(maxl: usize, vec: &[Real; 3]) -> Array2<Real> {
+fn harmtr_gxtb_ordered_accumulation(maxl: usize, vec: &[Real; 3]) -> Array2<Real> {
     let mut trafomat = harmtr(maxl, vec);
     if maxl >= 2 {
         for row in 0..SDIM[maxl] {
@@ -1506,7 +1506,7 @@ mod tests {
                 actual[[row, col]] = input[col * 9 + row].as_f64().unwrap();
             }
         }
-        diat_trafo_released_gxtb(
+        diat_trafo_gxtb_ordered(
             &mut actual,
             &vec,
             fixture["ksig"].as_f64().unwrap(),
@@ -1768,7 +1768,7 @@ mod tests {
         overlap[[3, 0]] = 0.354851007823;
 
         let vec = [1.433550017589, 0.0, 0.952958649028];
-        diat_trafo_released_gxtb(&mut overlap, &vec, 2.5699512641058604, 0.0, 3.5, 2, 2);
+        diat_trafo_gxtb_ordered(&mut overlap, &vec, 2.5699512641058604, 0.0, 3.5, 2, 2);
 
         assert!((overlap[[0, 0]] - 1.309608375880).abs() < 1.0e-10);
         assert!((overlap[[2, 0]] - 0.606222618696).abs() < 1.0e-10);

@@ -8,6 +8,8 @@
 use std::borrow::Cow;
 
 mod rev_factor;
+#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+mod resident_response;
 use rev_factor::RevD4Factors;
 
 use mctc::env::Real;
@@ -829,10 +831,10 @@ impl D4DispersionModel {
 enum AtmGradientMultiplicity {
     /// Preserve `dftd4/damping/atm.f90`, which omits `triple_scale` only from
     /// the primitive-cell Cartesian gradient.
-    ReleasedDftd4Source,
+    UnitCartesianWeight,
     /// Differentiate the SI Eq. 161 energy with the same unordered-triple
     /// multiplicity used by its energy, CN adjoint, and lattice derivative.
-    PaperVariational,
+    Variational,
 }
 
 #[derive(Debug)]
@@ -842,9 +844,52 @@ pub struct D4Dispersion {
     screened_pair: Option<ScreenedDampingParameters>,
     atm_gradient_multiplicity: AtmGradientMultiplicity,
     cutoff: RealspaceCutoff,
+    cutoff_widths: [Real; 2],
 }
 
 impl D4Dispersion {
+    /// Set pair and ATM switching widths in Bohr for standard D4.
+    /// Zero preserves the hard cutoff. Widths above the radius cover the full interval.
+    pub fn with_cutoff_widths(mut self, widths: [Real; 2]) -> Result<Self> {
+        if widths
+            .iter()
+            .any(|width| !width.is_finite() || *width < 0.0)
+        {
+            return Err(Error::InvalidInput(
+                "D4 cutoff widths must be finite and nonnegative".into(),
+            ));
+        }
+        if widths != [0.0; 2] && !matches!(self.model, D4DispersionModel::D4(_)) {
+            return Err(Error::InvalidInput(
+                "smooth real-space cutoffs require standard D4; D4S and D4S-rev are unsupported"
+                    .into(),
+            ));
+        }
+        self.cutoff_widths = widths;
+        Ok(self)
+    }
+
+    /// Set positive, finite real-space radii in Bohr.
+    pub fn with_cutoff(mut self, cutoff: RealspaceCutoff) -> Result<Self> {
+        if [cutoff.disp2, cutoff.disp3, cutoff.cn]
+            .iter()
+            .any(|radius| !radius.is_finite() || *radius <= 0.0)
+        {
+            return Err(Error::InvalidInput(
+                "D4 cutoff radii must be finite and positive".into(),
+            ));
+        }
+        self.cutoff = cutoff;
+        Ok(self)
+    }
+
+    /// Differentiate periodic ATM energies with their unordered-triple weights.
+    /// The retained released-source route omits these weights in Cartesian forces.
+    pub fn with_variational_atm_derivatives(mut self) -> Self {
+        self.atm_gradient_multiplicity = AtmGradientMultiplicity::Variational;
+        self
+    }
+
     fn from_parts(
         model: D4DispersionModel,
         damping: RationalDampingParameters,
@@ -858,6 +903,7 @@ impl D4Dispersion {
             screened_pair,
             atm_gradient_multiplicity,
             cutoff,
+            cutoff_widths: [0.0; 2],
         }
     }
 
@@ -871,7 +917,7 @@ impl D4Dispersion {
             D4DispersionModel::D4(D4Model::new(structure, charge_model)),
             damping,
             None,
-            AtmGradientMultiplicity::ReleasedDftd4Source,
+            AtmGradientMultiplicity::UnitCartesianWeight,
             RealspaceCutoff {
                 cn: 30.0,
                 disp2: 50.0,
@@ -890,7 +936,7 @@ impl D4Dispersion {
             D4DispersionModel::D4S(D4SModel::new(structure, charge_model)),
             damping,
             None,
-            AtmGradientMultiplicity::ReleasedDftd4Source,
+            AtmGradientMultiplicity::UnitCartesianWeight,
             RealspaceCutoff {
                 cn: 30.0,
                 disp2: 50.0,
@@ -905,7 +951,7 @@ impl D4Dispersion {
             D4DispersionModel::D4SRev(RevD4Model::new(structure)),
             damping,
             None,
-            AtmGradientMultiplicity::PaperVariational,
+            AtmGradientMultiplicity::Variational,
             RealspaceCutoff {
                 cn: 30.0,
                 disp2: 50.0,
@@ -929,7 +975,7 @@ impl D4Dispersion {
             D4DispersionModel::D4SRev(RevD4Model::new(structure)),
             Self::gxtb_current_damping(),
             Some(Self::gxtb_current_screened_pair()),
-            AtmGradientMultiplicity::PaperVariational,
+            AtmGradientMultiplicity::Variational,
             Self::gxtb_current_cutoff(),
         )
     }
@@ -974,7 +1020,7 @@ impl D4Dispersion {
             D4DispersionModel::D4SRev(RevD4Model::new(structure)),
             Self::gxtb_current_damping(),
             Some(Self::gxtb_current_screened_pair()),
-            AtmGradientMultiplicity::ReleasedDftd4Source,
+            AtmGradientMultiplicity::UnitCartesianWeight,
             Self::gxtb_current_cutoff(),
         )
     }
@@ -1067,7 +1113,10 @@ impl D4Dispersion {
         D4_NONSC_ATOMWISE_ENERGY_CALLS.with(|calls| calls.set(calls.get() + 1));
 
         let nat = structure.natoms;
-        if nat < 2 || self.damping.s9.abs() < f64::EPSILON {
+        if nat == 0
+            || (nat < 2 && structure.periodic == mctc::io::PeriodicBoundary::None)
+            || self.damping.s9.abs() < f64::EPSILON
+        {
             return Ok(Array1::zeros(nat));
         }
 
@@ -1193,7 +1242,18 @@ impl D4Dispersion {
                                 * (-r2ij + r2jk + r2ik)
                                 / r5
                                 + 1.0 / r3;
-                            let rr = ang * fdmp;
+                            let switch = [r2ij, r2ik, r2jk]
+                                .into_iter()
+                                .map(|r2| {
+                                    smooth_cutoff(
+                                        r2.sqrt(),
+                                        self.cutoff.disp3,
+                                        self.cutoff_widths[1],
+                                    )
+                                    .0
+                                })
+                                .product::<Real>();
+                            let rr = ang * fdmp * switch;
                             let de = rr * c9 * triple;
 
                             energies[iat] -= de / 3.0;
@@ -1276,7 +1336,10 @@ impl D4Dispersion {
         let mut cn_gradient = Array2::zeros((nat, 3));
         let mut cn_sigma = Array2::zeros((3, 3));
 
-        if nat < 2 || self.damping.s9.abs() < f64::EPSILON {
+        if nat == 0
+            || (nat < 2 && structure.periodic == mctc::io::PeriodicBoundary::None)
+            || self.damping.s9.abs() < f64::EPSILON
+        {
             return Ok((
                 0.0,
                 energies,
@@ -1397,7 +1460,10 @@ impl D4Dispersion {
         let mut gradient = Array2::zeros((nat, 3));
         let mut sigma = Array2::zeros((3, 3));
         let mut dedcn = Array1::zeros(nat);
-        if nat < 2 || self.damping.s9.abs() < f64::EPSILON {
+        if nat == 0
+            || (nat < 2 && structure.periodic == mctc::io::PeriodicBoundary::None)
+            || self.damping.s9.abs() < f64::EPSILON
+        {
             return Ok((energy, energies, gradient, sigma, dedcn));
         }
 
@@ -1507,6 +1573,22 @@ impl D4Dispersion {
                                     -2.0 * self.damping.s9 * self.damping.alp * power * base * base;
                                 (damping, scaled, scaled, scaled)
                             };
+                            // Each scaled radial derivative is -r * d(fdmp)/dr.
+                            // Apply the product rule without division by a vanishing switch.
+                            let radii = [r2ij.sqrt(), r2ik.sqrt(), r2jk.sqrt()];
+                            let switches = radii.map(|r| {
+                                smooth_cutoff(r, self.cutoff.disp3, self.cutoff_widths[1])
+                            });
+                            let product = switches[0].0 * switches[1].0 * switches[2].0;
+                            let scaled = [dfdmp_ij, dfdmp_ik, dfdmp_jk];
+                            let scaled = std::array::from_fn::<_, 3, _>(|edge| {
+                                let others =
+                                    switches[(edge + 1) % 3].0 * switches[(edge + 2) % 3].0;
+                                scaled[edge] * product
+                                    - radii[edge] * fdmp * switches[edge].1 * others
+                            });
+                            let fdmp = fdmp * product;
+                            let [dfdmp_ij, dfdmp_ik, dfdmp_jk] = scaled;
                             let ang = 0.375
                                 * (r2ij + r2jk - r2ik)
                                 * (r2ij - r2jk + r2ik)
@@ -1543,8 +1625,8 @@ impl D4Dispersion {
                                 / r5;
 
                             let gradient_triple = match self.atm_gradient_multiplicity {
-                                AtmGradientMultiplicity::ReleasedDftd4Source => 1.0,
-                                AtmGradientMultiplicity::PaperVariational => triple,
+                                AtmGradientMultiplicity::UnitCartesianWeight => 1.0,
+                                AtmGradientMultiplicity::Variational => triple,
                             };
                             let pref_ij = c9 * (-dang_ij * fdmp + ang * dfdmp_ij) / r2ij;
                             let pref_ik = c9 * (-dang_ik * fdmp + ang * dfdmp_ik) / r2ik;
@@ -1700,12 +1782,13 @@ impl D4Dispersion {
                 d4_cache.disp_kernel = Some(Array2::zeros((structure.natoms, structure.natoms)));
             }
             if let Some(ref mut kernel) = d4_cache.disp_kernel {
-                fill_dispersion_kernel_with_indices(
+                fill_dispersion_kernel_with_width(
                     structure,
                     model,
                     &self.damping,
                     &lattr_disp,
                     self.cutoff.disp2,
+                    self.cutoff_widths[0],
                     &element_indices,
                     kernel,
                 );
@@ -2185,8 +2268,8 @@ impl D4Dispersion {
             direct_cutoffs: [
                 self.cutoff.disp2 as f32,
                 self.cutoff.disp3 as f32,
-                0.0,
-                0.0,
+                self.cutoff_widths[0] as f32,
+                self.cutoff_widths[1] as f32,
             ],
             atm_c6: atm_c6.iter().map(|&value| value as f32).collect(),
             atm_atoms,
@@ -2510,7 +2593,7 @@ impl D4Dispersion {
             None
         };
 
-        if nat < 2 {
+        if nat == 0 || (nat < 2 && structure.periodic == mctc::io::PeriodicBoundary::None) {
             return Ok(());
         }
 
@@ -2624,6 +2707,10 @@ impl D4Dispersion {
                         )
                     };
 
+                    let (switch, derivative) =
+                        smooth_cutoff(r2.sqrt(), self.cutoff.disp2, self.cutoff_widths[0]);
+                    let gdisp = gdisp * switch + edisp * derivative / r2.sqrt();
+                    let edisp = edisp * switch;
                     let d_g = [
                         -c6ij * gdisp * vec_x,
                         -c6ij * gdisp * vec_y,
@@ -2995,6 +3082,53 @@ pub fn dispersion_kernel_entry(
     iat: usize,
     jat: usize,
 ) -> Real {
+    dispersion_kernel_entry_with_width(
+        mol,
+        disp,
+        param,
+        trans,
+        cutoff,
+        0.0,
+        element_indices,
+        iat,
+        jat,
+    )
+}
+
+/// DFT-D4 4.2.0 quintic switch, from `dftd4_cutoff::smooth_cutoff`.
+/// Both first and second derivatives vanish at the switching boundaries.
+/// Reference: https://dftd4.github.io/dftd4/proc/smooth_cutoff.html
+#[inline]
+fn smooth_cutoff(distance: Real, cutoff: Real, width: Real) -> (Real, Real) {
+    if width == 0.0 {
+        return (1.0, 0.0);
+    }
+    let width = width.min(cutoff);
+    if distance <= cutoff - width {
+        (1.0, 0.0)
+    } else if distance >= cutoff {
+        (0.0, 0.0)
+    } else {
+        let x = (cutoff - distance) / width;
+        (
+            x.powi(3) * (10.0 + x * (-15.0 + 6.0 * x)),
+            -30.0 * x.powi(2) * (1.0 - x).powi(2) / width,
+        )
+    }
+}
+
+#[inline(always)]
+fn dispersion_kernel_entry_with_width(
+    mol: &Structure,
+    disp: &D4DispersionModel,
+    param: &RationalDampingParameters,
+    trans: &ndarray::Array2<Real>,
+    cutoff: Real,
+    width: Real,
+    element_indices: &[usize],
+    iat: usize,
+    jat: usize,
+) -> Real {
     let cutoff2 = cutoff * cutoff;
     let izp = element_indices[iat];
     let jzp = element_indices[jat];
@@ -3019,7 +3153,7 @@ pub fn dispersion_kernel_entry(
 
         let t6 = 1.0 / (r2.powi(3) + r0ij6);
         let t8 = 1.0 / (r2.powi(4) + r0ij8);
-        d_e -= param.s6 * t6 + param.s8 * rrij * t8;
+        d_e -= (param.s6 * t6 + param.s8 * rrij * t8) * smooth_cutoff(r2.sqrt(), cutoff, width).0;
     }
 
     d_e
@@ -3051,14 +3185,45 @@ pub fn fill_dispersion_kernel_with_indices(
     element_indices: &[usize],
     kernel: &mut ndarray::Array2<Real>,
 ) {
+    fill_dispersion_kernel_with_width(
+        mol,
+        disp,
+        param,
+        trans,
+        cutoff,
+        0.0,
+        element_indices,
+        kernel,
+    );
+}
+
+fn fill_dispersion_kernel_with_width(
+    mol: &Structure,
+    disp: &D4DispersionModel,
+    param: &RationalDampingParameters,
+    trans: &ndarray::Array2<Real>,
+    cutoff: Real,
+    width: Real,
+    element_indices: &[usize],
+    kernel: &mut ndarray::Array2<Real>,
+) {
     let nat = mol.natoms;
     debug_assert_eq!(element_indices.len(), nat);
     kernel.fill(0.0);
 
     for iat in 0..nat {
         for jat in 0..=iat {
-            let d_e =
-                dispersion_kernel_entry(mol, disp, param, trans, cutoff, element_indices, iat, jat);
+            let d_e = dispersion_kernel_entry_with_width(
+                mol,
+                disp,
+                param,
+                trans,
+                cutoff,
+                width,
+                element_indices,
+                iat,
+                jat,
+            );
             kernel[[iat, jat]] = d_e;
             kernel[[jat, iat]] = d_e;
         }

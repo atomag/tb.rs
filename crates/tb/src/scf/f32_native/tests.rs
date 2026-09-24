@@ -360,7 +360,20 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
     let kernels = wgsl_kernels().collect::<Vec<_>>();
     let mut identities = BTreeSet::new();
     let mut parsed_sources = BTreeSet::new();
-    assert_eq!(kernels.len(), 141);
+    assert_eq!(kernels.len(), 149);
+    for entry in [
+        "gxtb_resident_response_contract_main",
+        "gxtb_response_matrix_sources_main",
+        "gxtb_response_state_sources_main",
+        "gxtb_response_matmul_main",
+        "gxtb_response_exchange_copy_main",
+        "gxtb_response_exchange_sources_main",
+        "gxtb_response_exchange_combine_main",
+        "gxtb_response_exchange_finish_main",
+    ] {
+        assert_eq!(kernels.iter().filter(|kernel| kernel.entry_point == entry).count(), 1,
+            "resident response entry point must have one canonical owner: {entry}");
+    }
     assert_eq!(
         kernels
             .iter()
@@ -443,7 +456,7 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
             }
         }
     }
-    assert_eq!(parsed_sources.len(), 124);
+    assert_eq!(parsed_sources.len(), 132);
 }
 
 #[test]
@@ -2195,13 +2208,13 @@ fn webgpu_resident_kfock_coefficients_match_released_charge_scaling() {
         );
         assert_close(
             "resident KFOCK cluster-1 SP coefficient",
-            actual.cluster1_scales[index][0],
+            actual.local_correction_scale_fields[index][0],
             fixed[1] - 2.0 * rotational,
             2.0e-6,
         );
         assert_close(
             "resident KFOCK cluster-1 PS coefficient",
-            actual.cluster1_scales[index][1],
+            actual.local_correction_scale_fields[index][1],
             0.5 * lambda,
             2.0e-6,
         );
@@ -2334,7 +2347,7 @@ fn webgpu_resident_full_fock_diis_tracks_f64_on_correlated_history() {
             .resident_fock_diis_sequence_f32(&references)
             .expect("resident correlated-DIIS sequence");
         assert_eq!(gpu.len(), raw_focks.len());
-        let mut cpu = FockDiisMixer::from_policy(n, 1, &GxtbScfPolicy::recovered_default());
+        let mut cpu = FockDiisMixer::from_policy(n, 1, &GxtbScfPolicy::production_defaults());
         let mut coefficient_error_max = 0.0_f64;
         let mut mixed_error_max = 0.0_f64;
         for (cycle, (raw, actual)) in raw_focks.iter().zip(&gpu).enumerate() {

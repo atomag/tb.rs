@@ -7,10 +7,10 @@
 /// constructor stores `1.5` into the scalar argument consumed by
 /// `tblite_xtb_h0_mp_get_anisotropy_`.  This is a binary-parity descriptor,
 /// separate from the paper-level internal CN steepness used for Eq. 47 CN.
-pub(crate) const GXTB_H0_BINARY_ANISOTROPY_STEEPNESS: Real = 1.5;
+pub(crate) const GXTB_H0_ANISOTROPY_STEEPNESS: Real = 1.5;
 /// Pair cutoff used by the H0 anisotropy recovery helper when only an explicit
 /// translation list is supplied instead of the binary adjacency list.
-pub(crate) const GXTB_H0_BINARY_ANISOTROPY_CUTOFF: Real = 30.0;
+pub(crate) const GXTB_H0_ANISOTROPY_CUTOFF: Real = 30.0;
 
 #[inline]
 fn gxtb_table_element_index(atomic_number: usize) -> Result<usize> {
@@ -26,7 +26,7 @@ fn gxtb_table_element_index(atomic_number: usize) -> Result<usize> {
 /// The closed binary constructs an atom-type pair matrix by calling
 /// `new_average(id=0)`, i.e. the arithmetic average helper, on
 /// `pa_h0_dip_scale(Z_A)` and `pa_h0_dip_scale(Z_B)`.
-pub fn gxtb_h0_binary_anisotropy_pair_scale(
+pub fn gxtb_h0_anisotropy_pair_scale(
     atomic_number_i: usize,
     atomic_number_j: usize,
 ) -> Result<Real> {
@@ -66,7 +66,7 @@ fn gxtb_vdw_pair_table_index(zi: usize, zj: usize) -> Option<usize> {
 /// H0 anisotropy producer consumes the former as the scale matrix and the latter
 /// as the `R0_AB` matrix in
 /// `0.5 * scale_AB * (1 + erf(-1.5 * (R_AB - R0_AB)))`.
-pub fn gxtb_h0_binary_anisotropy_reference_distance(
+pub fn gxtb_h0_anisotropy_reference_distance(
     atomic_number_i: usize,
     atomic_number_j: usize,
 ) -> Result<Real> {
@@ -133,7 +133,7 @@ pub fn gxtb_h0_binary_anisotropy_reference_distance(
 /// `R_AB = r_A - r_B - T`.  Same-atom image pairs (A == B, T != 0) cancel
 /// exactly over ±T and are skipped.  For molecules the translation list is the
 /// single zero vector, reproducing the released binary bit-for-bit.
-pub fn gxtb_h0_binary_anisotropy_field(structure: &Structure) -> Result<Array2<Real>> {
+pub fn gxtb_h0_anisotropy_field(structure: &Structure) -> Result<Array2<Real>> {
     if structure.natoms != structure.elements.len() || structure.natoms != structure.positions.len()
     {
         return Err(Error::InvalidInput(format!(
@@ -156,9 +156,9 @@ pub fn gxtb_h0_binary_anisotropy_field(structure: &Structure) -> Result<Array2<R
         }
     }
 
-    let cutoff2 = GXTB_H0_BINARY_ANISOTROPY_CUTOFF * GXTB_H0_BINARY_ANISOTROPY_CUTOFF;
+    let cutoff2 = GXTB_H0_ANISOTROPY_CUTOFF * GXTB_H0_ANISOTROPY_CUTOFF;
     let translations =
-        crate::xtb::gxtb::gxtb_lattice_translations(structure, GXTB_H0_BINARY_ANISOTROPY_CUTOFF)
+        crate::xtb::gxtb::gxtb_lattice_translations(structure, GXTB_H0_ANISOTROPY_CUTOFF)
             .map_err(|error| Error::InvalidInput(error.to_string()))?;
     let mut field = Array2::zeros((structure.natoms, 3));
 
@@ -167,11 +167,9 @@ pub fn gxtb_h0_binary_anisotropy_field(structure: &Structure) -> Result<Array2<R
         for jat in 0..iat {
             let position_j = structure.positions[jat];
             let pair_scale =
-                gxtb_h0_binary_anisotropy_pair_scale(atomic_numbers[iat], atomic_numbers[jat])?;
-            let reference_distance = gxtb_h0_binary_anisotropy_reference_distance(
-                atomic_numbers[iat],
-                atomic_numbers[jat],
-            )?;
+                gxtb_h0_anisotropy_pair_scale(atomic_numbers[iat], atomic_numbers[jat])?;
+            let reference_distance =
+                gxtb_h0_anisotropy_reference_distance(atomic_numbers[iat], atomic_numbers[jat])?;
             for itr in 0..translations.nrows() {
                 let rvec = [
                     position_i.x - position_j.x - translations[[itr, 0]],
@@ -186,7 +184,7 @@ pub fn gxtb_h0_binary_anisotropy_field(structure: &Structure) -> Result<Array2<R
                 let count = 0.5
                     * (1.0
                         + libm::erf(
-                            -GXTB_H0_BINARY_ANISOTROPY_STEEPNESS * (distance - reference_distance),
+                            -GXTB_H0_ANISOTROPY_STEEPNESS * (distance - reference_distance),
                         ));
                 let prefactor = pair_scale * count;
                 for component in 0..3 {
@@ -275,15 +273,19 @@ impl<'a> Default for GxtbAddAnisotropicH1MatrixSources<'a> {
     }
 }
 
+#[cfg(any(test, feature = "gxtb-audit"))]
 pub const GXTB_ADD_VMP_TO_H1_CALL_DIPOLE: u64 = 0x100151258;
+#[cfg(any(test, feature = "gxtb-audit"))]
 pub const GXTB_ADD_VMP_TO_H1_CALL_QUADRUPOLE: u64 = 0x100151280;
 
+#[cfg(any(test, feature = "gxtb-audit"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GxtbAddVmpToH1Rank {
     Dipole,
     Quadrupole,
 }
 
+#[cfg(any(test, feature = "gxtb-audit"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GxtbAddVmpToH1CallSite {
     pub call_address: u64,
@@ -303,6 +305,7 @@ pub struct GxtbAddVmpToH1CallSite {
 /// descriptors.  Both pass the same packed H1 target descriptor.  These are
 /// multipole-rank calls, not per-spin calls; spin traversal lives inside the
 /// lowerer and must not be inferred from the number of call sites.
+#[cfg(any(test, feature = "gxtb-audit"))]
 pub fn gxtb_add_vmp_to_h1_recovered_rank_call_sites() -> [GxtbAddVmpToH1CallSite; 2] {
     [
         GxtbAddVmpToH1CallSite {
@@ -581,7 +584,7 @@ pub fn apply_gxtb_dynamic_multipole_rank_matrix(
 /// This is retained as an audit/probe route for the H0 CN-gradient dipole field.
 /// The later `scf_` rank calls use the generic directed multipole lowering;
 /// they are separate from this static H0 half-sum field.
-pub fn apply_gxtb_h0_binary_anisotropy_field(
+pub fn apply_gxtb_h0_anisotropy_field(
     hamiltonian: &mut Array2<Real>,
     basis: &BasisSet,
     field: ArrayView2<'_, Real>,
@@ -804,7 +807,7 @@ pub fn gxtb_h0_local_centered_anisotropy_fixed_field_derivative(
                             ))
                         })?;
                     let (_overlap, _dipole, _quadrupole, _doverlap, ddtmpi, ddtmpj, _, _) =
-                        multipole_grad_cgto_released_gxtb(cgto_j, cgto_i, r2, &vec, basis.intcut);
+                        multipole_grad_cgto_gxtb_ordered(cgto_j, cgto_i, r2, &vec, basis.intcut);
                     let nao_i = basis.nao_sh[ish];
                     let nao_j = basis.nao_sh[jsh];
                     debug_assert_eq!(ddtmpi[0][0].dim(), (nao_j, nao_i));
@@ -877,9 +880,9 @@ pub fn gxtb_h0_anisotropy_field_gradient(
         .iter()
         .map(|element| element.atomic_number() as usize)
         .collect::<Vec<_>>();
-    let cutoff2 = GXTB_H0_BINARY_ANISOTROPY_CUTOFF * GXTB_H0_BINARY_ANISOTROPY_CUTOFF;
+    let cutoff2 = GXTB_H0_ANISOTROPY_CUTOFF * GXTB_H0_ANISOTROPY_CUTOFF;
     let translations =
-        crate::xtb::gxtb::gxtb_lattice_translations(structure, GXTB_H0_BINARY_ANISOTROPY_CUTOFF)
+        crate::xtb::gxtb::gxtb_lattice_translations(structure, GXTB_H0_ANISOTROPY_CUTOFF)
             .map_err(|error| Error::InvalidInput(error.to_string()))?;
     let mut result = GxtbCartesianDerivativeComponent::zeros(structure.natoms);
     for iat in 0..structure.natoms {
@@ -887,11 +890,9 @@ pub fn gxtb_h0_anisotropy_field_gradient(
         for jat in 0..iat {
             let position_j = structure.positions[jat];
             let pair_scale =
-                gxtb_h0_binary_anisotropy_pair_scale(atomic_numbers[iat], atomic_numbers[jat])?;
-            let reference_distance = gxtb_h0_binary_anisotropy_reference_distance(
-                atomic_numbers[iat],
-                atomic_numbers[jat],
-            )?;
+                gxtb_h0_anisotropy_pair_scale(atomic_numbers[iat], atomic_numbers[jat])?;
+            let reference_distance =
+                gxtb_h0_anisotropy_reference_distance(atomic_numbers[iat], atomic_numbers[jat])?;
             // The released x86 `get_anisotropy_gradient` outlined worker
             // (FUN_01371eb1) traverses only the central-cell lower triangle
             // (`jat < iat`) with no translation list; like the field producer
@@ -919,11 +920,9 @@ pub fn gxtb_h0_anisotropy_field_gradient(
                     continue;
                 }
                 let distance = r2.sqrt();
-                let argument =
-                    GXTB_H0_BINARY_ANISOTROPY_STEEPNESS * (distance - reference_distance);
+                let argument = GXTB_H0_ANISOTROPY_STEEPNESS * (distance - reference_distance);
                 let count = 0.5 * (1.0 + libm::erf(-argument));
-                let count_derivative = -GXTB_H0_BINARY_ANISOTROPY_STEEPNESS
-                    / std::f64::consts::PI.sqrt()
+                let count_derivative = -GXTB_H0_ANISOTROPY_STEEPNESS / std::f64::consts::PI.sqrt()
                     * (-argument * argument).exp();
                 let dot = adjoint_difference[0] * rvec[0]
                     + adjoint_difference[1] * rvec[1]

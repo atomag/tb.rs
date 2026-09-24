@@ -10,7 +10,7 @@ use crate::integral::overlap::{
     form_product, horizontal_shift, overlap_1d, transform0_back_row_major_pair_into, LMAP, LX,
     MAXL, MAXL2, MLAO, MSAO,
 };
-use crate::integral::recurrence::form_product_released_gxtb;
+use crate::integral::recurrence::form_product_gxtb_ordered;
 use mctc::env::Real;
 use ndarray::Array2;
 use std::array::from_fn;
@@ -115,7 +115,7 @@ pub fn multipole_grad_cgto(
 /// differentiating an f shell, while checked-in `ref/tblite` retains a distinct
 /// source-level g-branch assignment.  Keep the binary behavior explicitly named
 /// so generic tblite recurrence validation remains source exact.
-pub fn multipole_grad_cgto_released_gxtb(
+pub fn multipole_grad_cgto_gxtb_ordered(
     cgtoj: &Cgto,
     cgtoi: &Cgto,
     r2: Real,
@@ -134,7 +134,7 @@ pub fn multipole_grad_cgto_released_gxtb(
     multipole_grad_cgto_with_convention::<true>(cgtoj, cgtoi, r2, vec, intcut)
 }
 
-fn multipole_grad_cgto_with_convention<const RELEASED_GXTB: bool>(
+fn multipole_grad_cgto_with_convention<const GXTB_ORDERED_ACCUMULATION: bool>(
     cgtoj: &Cgto,
     cgtoi: &Cgto,
     r2: Real,
@@ -216,7 +216,7 @@ fn multipole_grad_cgto_with_convention<const RELEASED_GXTB: bool>(
                         LX[2][mli + LMAP[cgtoi.angular]],
                     ];
 
-                    let (s, d, q, ds, dd, dq) = multipole_grad_3d::<RELEASED_GXTB>(
+                    let (s, d, q, ds, dd, dq) = multipole_grad_3d::<GXTB_ORDERED_ACCUMULATION>(
                         &rpj,
                         &rpi,
                         cgtoj.exponents[jp],
@@ -757,7 +757,7 @@ pub fn multipole_grad_cgto_h0_into(
 }
 
 /// H0 multipole-gradient kernel following the named released g-xTB recurrence.
-pub fn multipole_grad_cgto_h0_released_gxtb_into(
+pub fn multipole_grad_cgto_h0_gxtb_ordered_into(
     cgtoj: &Cgto,
     cgtoi: &Cgto,
     r2: Real,
@@ -768,7 +768,7 @@ pub fn multipole_grad_cgto_h0_released_gxtb_into(
     multipole_grad_cgto_h0_with_convention_into::<true>(cgtoj, cgtoi, r2, vec, intcut, workspace);
 }
 
-fn multipole_grad_cgto_h0_with_convention_into<const RELEASED_GXTB: bool>(
+fn multipole_grad_cgto_h0_with_convention_into<const GXTB_ORDERED_ACCUMULATION: bool>(
     cgtoj: &Cgto,
     cgtoi: &Cgto,
     r2: Real,
@@ -819,8 +819,9 @@ fn multipole_grad_cgto_h0_with_convention_into<const RELEASED_GXTB: bool>(
 
             for (mli, li) in li_cart.iter().enumerate().take(cart_cols) {
                 for (mlj, lj) in lj_cart.iter().enumerate().take(cart_rows) {
-                    let (s, d, ds, dd, dq) =
-                        multipole_grad_3d_h0::<RELEASED_GXTB>(&rpj, &rpi, aj, ai, &lj, &li, &s1d);
+                    let (s, d, ds, dd, dq) = multipole_grad_3d_h0::<GXTB_ORDERED_ACCUMULATION>(
+                        &rpj, &rpi, aj, ai, &lj, &li, &s1d,
+                    );
 
                     workspace.s3d[[mlj, mli]] += cc * s;
                     for ic in 0..3 {
@@ -1978,7 +1979,7 @@ pub fn multipole_grad_cgto_h0_weighted_contract_generic_into(
     assert_eq!(sph_dstmp_coeff.len(), n_ao_pair);
     assert_eq!(sph_density.len(), n_ao_pair);
 
-    multipole_grad_cgto_h0_released_gxtb_into(cgtoj, cgtoi, r2, vec, intcut, workspace);
+    multipole_grad_cgto_h0_gxtb_ordered_into(cgtoj, cgtoi, r2, vec, intcut, workspace);
 
     if n_ao_pair == 0 {
         return;
@@ -2541,21 +2542,21 @@ fn fill_array2_grid<const M: usize, const N: usize>(
 /// This is a direct translation of `tblite/src/tblite/integral/multipole.f90::multipole_grad_3d`
 /// and returns quadrupole components in tblite/Fortran order `(xx, xy, yy, xz, yz, zz)`.
 #[inline(always)]
-fn form_product_for_multipole<const RELEASED_GXTB: bool>(
+fn form_product_for_multipole<const GXTB_ORDERED_ACCUMULATION: bool>(
     a: &[Real],
     b: &[Real],
     la: usize,
     lb: usize,
     out: &mut [Real],
 ) {
-    if RELEASED_GXTB {
-        form_product_released_gxtb(a, b, la, lb, out);
+    if GXTB_ORDERED_ACCUMULATION {
+        form_product_gxtb_ordered(a, b, la, lb, out);
     } else {
         form_product(a, b, la, lb, out);
     }
 }
 
-fn multipole_grad_3d<const RELEASED_GXTB: bool>(
+fn multipole_grad_3d<const GXTB_ORDERED_ACCUMULATION: bool>(
     rpj: &[Real; 3],
     rpi: &[Real; 3],
     _aj: Real,
@@ -2593,8 +2594,14 @@ fn multipole_grad_3d<const RELEASED_GXTB: bool>(
         horizontal_shift(rpi[k], li[k] + 1, &mut gi);
         horizontal_shift(rpi[k], li[k], &mut vi);
         horizontal_shift(rpj[k], lj[k], &mut vj);
-        form_product_for_multipole::<RELEASED_GXTB>(&vi, &vj, li[k], lj[k], &mut vv);
-        form_product_for_multipole::<RELEASED_GXTB>(&gi, &vj, li[k] + 1, lj[k], &mut gg);
+        form_product_for_multipole::<GXTB_ORDERED_ACCUMULATION>(&vi, &vj, li[k], lj[k], &mut vv);
+        form_product_for_multipole::<GXTB_ORDERED_ACCUMULATION>(
+            &gi,
+            &vj,
+            li[k] + 1,
+            lj[k],
+            &mut gg,
+        );
 
         for l in 0..=li[k] + lj[k] + 1 {
             v1d[k][0] += s1d[l] * vv[l];
@@ -2678,7 +2685,7 @@ fn multipole_grad_3d<const RELEASED_GXTB: bool>(
 /// gradients, but not the undifferentiated quadrupole integral. Avoiding that return
 /// removes six Cartesian products per primitive/cartesian pair without changing any
 /// consumed value.
-fn multipole_grad_3d_h0<const RELEASED_GXTB: bool>(
+fn multipole_grad_3d_h0<const GXTB_ORDERED_ACCUMULATION: bool>(
     rpj: &[Real; 3],
     rpi: &[Real; 3],
     _aj: Real,
@@ -2709,8 +2716,14 @@ fn multipole_grad_3d_h0<const RELEASED_GXTB: bool>(
         horizontal_shift(rpi[k], li[k] + 1, &mut gi);
         horizontal_shift(rpi[k], li[k], &mut vi);
         horizontal_shift(rpj[k], lj[k], &mut vj);
-        form_product_for_multipole::<RELEASED_GXTB>(&vi, &vj, li[k], lj[k], &mut vv);
-        form_product_for_multipole::<RELEASED_GXTB>(&gi, &vj, li[k] + 1, lj[k], &mut gg);
+        form_product_for_multipole::<GXTB_ORDERED_ACCUMULATION>(&vi, &vj, li[k], lj[k], &mut vv);
+        form_product_for_multipole::<GXTB_ORDERED_ACCUMULATION>(
+            &gi,
+            &vj,
+            li[k] + 1,
+            lj[k],
+            &mut gg,
+        );
 
         for l in 0..=li[k] + lj[k] + 1 {
             v1d[k][0] += s1d[l] * vv[l];
@@ -3416,7 +3429,7 @@ mod tests {
                 .collect::<Vec<_>>();
 
             let mut full = MultipoleGradH0Workspace::default();
-            multipole_grad_cgto_h0_released_gxtb_into(&cgtoj, &cgtoi, r2, &vec, intcut, &mut full);
+            multipole_grad_cgto_h0_gxtb_ordered_into(&cgtoj, &cgtoi, r2, &vec, intcut, &mut full);
             let mut expected_d_g = [0.0; 3];
             let mut expected_dcni = 0.0;
             let mut expected_dcnj = 0.0;

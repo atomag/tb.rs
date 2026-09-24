@@ -7,6 +7,8 @@ use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 
 pub use tblite_impl::Multipole;
+#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+pub(crate) use tblite_impl::periodic_multipole_response_coefficients;
 pub(crate) use tblite_impl::{
     build_periodic_multipole_matrices_with_damping, periodic_multipole_geometry_f32,
     periodic_multipole_gradient_sigma_with_pair_damping,
@@ -908,8 +910,8 @@ mod tblite_impl {
     /// represented by the matrix builder.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum GxtbPeriodicMultipoleDerivativeConvention {
-        PaperVariational,
-        ReleasedBinary,
+        Variational,
+        UnscaledFirstDipoleNoTrace,
     }
 
     /// Build the three-matrix periodic Ewald operator with a caller-owned pair
@@ -1577,6 +1579,9 @@ mod tblite_impl {
         }
         Ok(output)
     }
+
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    include!("multipole_resident_response.rs");
 
     include!("multipole_periodic_packed.rs");
 
@@ -4873,8 +4878,8 @@ mod tblite_impl {
                                     + tabc[2][2][k] * right[2])
                     };
                     let left = match derivative_convention {
-                        GxtbPeriodicMultipoleDerivativeConvention::PaperVariational => mi,
-                        GxtbPeriodicMultipoleDerivativeConvention::ReleasedBinary => ri,
+                        GxtbPeriodicMultipoleDerivativeConvention::Variational => mi,
+                        GxtbPeriodicMultipoleDerivativeConvention::UnscaledFirstDipoleNoTrace => ri,
                     };
                     // The paper route differentiates the same DD energy matrix
                     // built above, so both endpoints carry their response
@@ -4901,8 +4906,8 @@ mod tblite_impl {
                 // -I f5/(3 r^3).  Keep its radial derivative explicitly.
                 let ddmp5_diag = r1 * dfdmp5_dr - 3.0 * fdmp5;
                 let trace_gradient_scale = match derivative_convention {
-                    GxtbPeriodicMultipoleDerivativeConvention::PaperVariational => 1.0,
-                    GxtbPeriodicMultipoleDerivativeConvention::ReleasedBinary => 0.0,
+                    GxtbPeriodicMultipoleDerivativeConvention::Variational => 1.0,
+                    GxtbPeriodicMultipoleDerivativeConvention::UnscaledFirstDipoleNoTrace => 0.0,
                 };
                 let mut g_sq = [
                     -eq * ddmp5 * g7 * vec[0]
@@ -5069,8 +5074,8 @@ mod tblite_impl {
                                 + tabc[2][2][k] * right[2])
                 };
                 let left = match derivative_convention {
-                    GxtbPeriodicMultipoleDerivativeConvention::PaperVariational => mi,
-                    GxtbPeriodicMultipoleDerivativeConvention::ReleasedBinary => ri,
+                    GxtbPeriodicMultipoleDerivativeConvention::Variational => mi,
+                    GxtbPeriodicMultipoleDerivativeConvention::UnscaledFirstDipoleNoTrace => ri,
                 };
                 g_dd[k] += contract(left, mj);
                 dg[1][k] += g_dd[k];
@@ -5083,8 +5088,8 @@ mod tblite_impl {
             let trace_weight = qj * (ti[0] + ti[2] + ti[5]) + qi * (tj[0] + tj[2] + tj[5]);
             let ddmp5_diag = r1 * dfdmp5_dr - 3.0 * fdmp5;
             let trace_gradient_scale = match derivative_convention {
-                GxtbPeriodicMultipoleDerivativeConvention::PaperVariational => 1.0,
-                GxtbPeriodicMultipoleDerivativeConvention::ReleasedBinary => 0.0,
+                GxtbPeriodicMultipoleDerivativeConvention::Variational => 1.0,
+                GxtbPeriodicMultipoleDerivativeConvention::UnscaledFirstDipoleNoTrace => 0.0,
             };
             let mut g_sq = [
                 -eq * ddmp5 * g7 * vec[0] - 2.0 * fdmp5 * g5 * (qi * tj_vec[0] + qj * ti_vec[0])

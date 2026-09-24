@@ -189,7 +189,8 @@ pub(super) fn prepare_singlepoint_runtime(
             Arc::new(gxtb_runtime_pre_scf_components(mol, requested)?)
         };
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-        let components = if (compute_derivatives || !gxtb_scf_policy.uses_resident_scf())
+        let components = if ((compute_derivatives && mol.periodic != PeriodicBoundary::Bulk)
+            || !gxtb_scf_policy.uses_resident_scf())
             && components.device_one_electron.is_some()
             && components.one_electron.hamiltonian.is_empty()
         {

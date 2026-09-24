@@ -87,7 +87,7 @@ pub(crate) fn validate_gxtb_h1_field_input_f32(input: &GxtbH1FieldInputF32) -> R
 }
 
 /// Evaluate the released static-H1 atom field through deterministic adjacency reductions.
-pub(crate) fn gxtb_h1_binary_field_f32(input: &GxtbH1FieldInputF32) -> Result<Vec<[f32; 3]>> {
+pub(crate) fn gxtb_h1_anisotropy_field_f32(input: &GxtbH1FieldInputF32) -> Result<Vec<[f32; 3]>> {
     validate_gxtb_h1_field_input_f32(input)?;
     let atom_count = input.atom_count as usize;
     let mut field = vec![[0.0_f32; 3]; atom_count];

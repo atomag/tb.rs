@@ -104,7 +104,7 @@ fn recycled_finite_cache_matches_full_replay_for_both_spin_counts() {
         let expected = kernel
             .fock_matrix_for_density_with_nspin(&mol, &basis, s.view(), p.view(), spin)
             .unwrap();
-        let expected_response = gxtb_get_kfock_scalar_response_replay_with_blocks(
+        let expected_response = gxtb_kfock_shell_charge_response_with_blocks(
             &basis,
             p.view(),
             s.view(),

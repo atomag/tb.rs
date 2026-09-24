@@ -9,8 +9,8 @@ use super::*;
 #[derive(Debug, Clone, PartialEq)]
 #[cfg(feature = "gxtb-audit")]
 pub struct GxtbOfxEq155SpinResolvedGetGonsOnecenterTensors {
-    pub alpha: GxtbOfxEq155GetGonsOnecenterTensors,
-    pub beta: GxtbOfxEq155GetGonsOnecenterTensors,
+    pub alpha: GxtbOnsiteExchangeSourceTensors,
+    pub beta: GxtbOnsiteExchangeSourceTensors,
     pub charge_eq155_lambda: Array3<Real>,
     pub magnetization_eq155_lambda: Array3<Real>,
 }
@@ -506,7 +506,7 @@ pub fn gxtb_get_gons_source_loads() -> &'static [GxtbGetGonsSourceLoad] {
 /// Reviewed x64 store destinations for the first recovered `get_gons` ASM block.
 ///
 /// These records are intentionally register-level. They connect the safe Rust
-/// source arrays in [`gxtb_get_gons_completed_source_fields`] to the ASM store
+/// source arrays in [`gxtb_onsite_exchange_normalized_fields`] to the ASM store
 /// instructions, but they do not assign the four stores to BO/onsite-RI
 /// chemistry descriptors yet. That final mapping depends on unresolved Fortran
 /// descriptor aliases around the wrapper output arguments.
@@ -531,7 +531,7 @@ pub fn gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_an
     charge_source_window: ArrayView3<'_, Real>,
     charge_source_window_derivative: ArrayView3<'_, Real>,
     lambda0_derivative: ArrayView3<'_, Real>,
-) -> Result<GxtbOfxEq155GetGonsOnecenterTensorDerivative> {
+) -> Result<GxtbOnsiteExchangeSourceTensorDerivative> {
     let lambda0 = gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;
     let expected_shape = lambda0.dim();
     if charge_source_window.dim() != expected_shape
@@ -548,12 +548,10 @@ pub fn gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_an
     }
 
     let charge_exchange_scale = gxtb_fock_charge_exchange_scaling_by_atom_shell(basis)?;
-    let mut eq155_charge_scaled_lambda_derivative = Array3::<Real>::zeros(expected_shape);
-    let mut eq159_negative_charge_derivative_lambda_derivative =
-        Array3::<Real>::zeros(expected_shape);
-    let mut eq159_normalized_charge_scaled_lambda_derivative =
-        Array3::<Real>::zeros(expected_shape);
-    let mut eq159_normalized_negative_charge_derivative_lambda_derivative =
+    let mut source_charge_scaled_lambda_derivative = Array3::<Real>::zeros(expected_shape);
+    let mut negative_lambda_charge_derivative_differential = Array3::<Real>::zeros(expected_shape);
+    let mut normalized_charge_scaled_lambda_derivative = Array3::<Real>::zeros(expected_shape);
+    let mut normalized_negative_lambda_charge_derivative_differential =
         Array3::<Real>::zeros(expected_shape);
 
     for atom in 0..structure.natoms {
@@ -564,7 +562,7 @@ pub fn gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_an
             let angular = gxtb_get_gons_shell_angular_momentum(basis, source_shell)?;
             // The x64 worker jumps over normalized stores for l=0. The full
             // derivative keeps those zero-initialized destinations zero.
-            let normalization = gxtb_get_gons_angular_normalization(angular);
+            let normalization = gxtb_onsite_exchange_angular_normalization(angular);
             let kq = charge_exchange_scale[[local_source, atom]];
             if !kq.is_finite() {
                 return Err(Error::InvalidInput(format!(
@@ -595,24 +593,24 @@ pub fn gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_an
                         "g-xTB SI Eq.155/159 full derivative result invalid at ({local_target},{local_source},{atom}): dLambda={value}, dNegative={negative_value}"
                     )));
                 }
-                eq155_charge_scaled_lambda_derivative[[local_target, local_source, atom]] = value;
-                eq159_negative_charge_derivative_lambda_derivative
+                source_charge_scaled_lambda_derivative[[local_target, local_source, atom]] = value;
+                negative_lambda_charge_derivative_differential
                     [[local_target, local_source, atom]] = negative_value;
                 if let Some(normalization) = normalization {
-                    eq159_normalized_charge_scaled_lambda_derivative
+                    normalized_charge_scaled_lambda_derivative
                         [[local_target, local_source, atom]] = value * normalization;
-                    eq159_normalized_negative_charge_derivative_lambda_derivative
+                    normalized_negative_lambda_charge_derivative_differential
                         [[local_target, local_source, atom]] = negative_value * normalization;
                 }
             }
         }
     }
 
-    Ok(GxtbOfxEq155GetGonsOnecenterTensorDerivative {
-        eq155_charge_scaled_lambda_derivative,
-        eq159_negative_charge_derivative_lambda_derivative,
-        eq159_normalized_charge_scaled_lambda_derivative,
-        eq159_normalized_negative_charge_derivative_lambda_derivative,
+    Ok(GxtbOnsiteExchangeSourceTensorDerivative {
+        source_charge_scaled_lambda_derivative,
+        negative_lambda_charge_derivative_differential,
+        normalized_charge_scaled_lambda_derivative,
+        normalized_negative_lambda_charge_derivative_differential,
     })
 }
 
@@ -632,19 +630,17 @@ pub fn gxtb_ofx_eq155_get_gons_spin_resolved_onecenter_tensors_from_charge_sourc
         )));
     }
 
-    let alpha = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
+    let alpha = gxtb_onsite_source_tensors_from_charge_window(
         structure,
         basis,
         alpha_charge_source_window,
     )?;
-    let beta = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
-        structure,
-        basis,
-        beta_charge_source_window,
-    )?;
-    let charge_eq155_lambda = &alpha.eq155_charge_scaled_lambda + &beta.eq155_charge_scaled_lambda;
+    let beta =
+        gxtb_onsite_source_tensors_from_charge_window(structure, basis, beta_charge_source_window)?;
+    let charge_eq155_lambda =
+        &alpha.source_charge_scaled_lambda + &beta.source_charge_scaled_lambda;
     let magnetization_eq155_lambda =
-        &alpha.eq155_charge_scaled_lambda - &beta.eq155_charge_scaled_lambda;
+        &alpha.source_charge_scaled_lambda - &beta.source_charge_scaled_lambda;
 
     Ok(GxtbOfxEq155SpinResolvedGetGonsOnecenterTensors {
         alpha,
@@ -658,7 +654,7 @@ pub fn gxtb_ofx_eq155_get_gons_spin_resolved_onecenter_tensors_from_charge_sourc
 ///
 /// This is the tensor-level producer used by the K-Fock replay path. It keeps the
 /// printed Eq.155 `Lambda0` table fixed and applies the live charge-channel
-/// shell source through [`gxtb_ofx_eq155_charge_scaled_lambda_fields`], preserving
+/// shell source through [`gxtb_onsite_exchange_column_fields`], preserving
 /// the recovered `get_gons` normalized-output branch for `l > 0`.
 ///
 /// This function is intentionally a compatibility lowering:
@@ -666,14 +662,14 @@ pub fn gxtb_ofx_eq155_get_gons_spin_resolved_onecenter_tensors_from_charge_sourc
 /// `q_source[target_shell, source_shell, atom] := q_shell[source_shell]`.
 ///
 /// The paper-led Eq.156 producer should call
-/// [`gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window`]
+/// [`gxtb_onsite_source_tensors_from_charge_window`]
 /// directly so target-shell resolution is not lost.
 #[cfg(feature = "gxtb-audit")]
 pub fn gxtb_ofx_eq155_get_gons_onecenter_tensors_from_shell_charges(
     structure: &Structure,
     basis: &BasisSet,
     shell_charges: ArrayView1<'_, Real>,
-) -> Result<GxtbOfxEq155GetGonsOnecenterTensors> {
+) -> Result<GxtbOnsiteExchangeSourceTensors> {
     if shell_charges.len() != basis.nsh {
         return Err(Error::InvalidInput(format!(
             "g-xTB SI Eq.155/159 get_gons one-center tensors need {} shell charges, got {}",
@@ -704,11 +700,7 @@ pub fn gxtb_ofx_eq155_get_gons_onecenter_tensors_from_shell_charges(
         }
     }
 
-    gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
-        structure,
-        basis,
-        charge_source_window.view(),
-    )
+    gxtb_onsite_source_tensors_from_charge_window(structure, basis, charge_source_window.view())
 }
 
 /// Write the recovered finite `get_gons` source fields into explicit outputs.
@@ -720,7 +712,7 @@ pub fn gxtb_ofx_eq155_get_gons_onecenter_tensors_from_shell_charges(
 /// calling, matching the recovered `get_gons` wrapper contract.
 #[cfg(feature = "gxtb-audit")]
 pub fn gxtb_get_gons_write_completed_source_fields(
-    fields: &GxtbGetGonsCompletedSourceFields,
+    fields: &GxtbOnsiteExchangeNormalizedFields,
     mut outputs: GxtbGetGonsOutputViewsMut<'_>,
 ) -> Result<()> {
     let shape = validate_gons_completed_field_shapes(fields)?;
@@ -796,7 +788,7 @@ pub fn gxtb_get_gons_write_completed_source_fields(
 /// outputs remain zero when the worker skips their stores.
 #[cfg(feature = "gxtb-audit")]
 pub fn gxtb_get_gons_zero_and_write_completed_source_fields(
-    fields: &GxtbGetGonsCompletedSourceFields,
+    fields: &GxtbOnsiteExchangeNormalizedFields,
     mut outputs: GxtbGetGonsOutputViewsMut<'_>,
 ) -> Result<()> {
     let shape = validate_gons_completed_field_shapes(fields)?;
@@ -855,7 +847,7 @@ pub fn gxtb_get_gons_zero_and_write_completed_source_fields(
 
 #[cfg(feature = "gxtb-audit")]
 fn validate_gons_completed_field_shapes(
-    fields: &GxtbGetGonsCompletedSourceFields,
+    fields: &GxtbOnsiteExchangeNormalizedFields,
 ) -> Result<(usize, usize)> {
     let shape = fields.scaled_auxiliary_complement.dim();
     if fields.negative_scaled_lhs_auxiliary.dim() != shape {

@@ -1,5 +1,5 @@
 use super::super::*;
-use crate::ceh::diat_trafo::diat_trafo_released_gxtb;
+use crate::ceh::diat_trafo::diat_trafo_gxtb_ordered;
 use ndarray::Array2;
 
 fn close(label: &str, actual: f32, expected: f32, tolerance: f32) {
@@ -68,7 +68,7 @@ fn released_f64_reference(block: &GxtbDiatomicOverlapBlockF32) -> Vec<f32> {
             overlap[[row, col]] = f64::from(block.overlap[row * cols + col]);
         }
     }
-    diat_trafo_released_gxtb(
+    diat_trafo_gxtb_ordered(
         &mut overlap,
         &block.displacement.map(f64::from),
         f64::from(block.scales[0]),

@@ -162,7 +162,7 @@ impl WebGpuContext {
         basis: &crate::basis::BasisSet,
         resident: &GxtbOneElectronResident,
     ) -> Result<(
-        crate::xtb::gxtb::Hamiltonian,
+        crate::xtb::gxtb::one_electron::Hamiltonian,
         crate::electronic::integrals::HamiltonianIntegrals,
     )> {
         use ndarray::Array2;
@@ -203,7 +203,7 @@ impl WebGpuContext {
                         [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
                     )?
                 };
-                let one_electron = crate::xtb::gxtb::Hamiltonian {
+                let one_electron = crate::xtb::gxtb::one_electron::Hamiltonian {
                     h_eht: Array2::zeros((0, 0)),
                     h_h1_anisotropy: Array2::zeros((0, 0)),
                     h_acp: Array2::zeros((0, 0)),
@@ -359,7 +359,7 @@ impl WebGpuContext {
         );
         self.submit(encoder.finish());
 
-        let field = self.gxtb_h1_binary_field_indexed_buffer_f32(
+        let field = self.gxtb_h1_anisotropy_field_indexed_buffer_f32(
             &plan.h1_field,
             &plan.h1_field_pair_indices,
             &plan.h1_field_pairs,
@@ -487,7 +487,7 @@ impl WebGpuContext {
     pub(crate) fn gxtb_prepared_one_electron_buffers_f32(
         &self,
         structure: &Structure,
-        state: &crate::xtb::gxtb::AtomicEnvironment,
+        state: &crate::xtb::gxtb::environment::AtomicEnvironment,
         h0_basis: &crate::basis::BasisSet,
         acp_basis: &crate::basis::BasisSet,
     ) -> Result<GxtbOneElectronResident> {

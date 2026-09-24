@@ -1,7 +1,7 @@
 use super::super::*;
 use crate::scf::geometry::build_integral_bundle_and_local_centered_vector_matrix_for_structure;
 use crate::xtb::gxtb::Model as GxtbModel;
-use crate::xtb::h0::gxtb_h0_binary_anisotropy_field;
+use crate::xtb::h0::gxtb_h0_anisotropy_field;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 
@@ -155,7 +155,7 @@ fn released_gxtb_static_h1_matches_production_water_normal_basis() {
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
-    let field = gxtb_h0_binary_anisotropy_field(&structure).unwrap();
+    let field = gxtb_h0_anisotropy_field(&structure).unwrap();
     let (integrals, expected) =
         build_integral_bundle_and_local_centered_vector_matrix_for_structure(
             &prepared.acp_basis,

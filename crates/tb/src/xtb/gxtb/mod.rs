@@ -13,7 +13,6 @@ pub mod multipole;
 pub mod spin;
 mod system;
 
-mod energy;
 pub mod environment;
 mod method;
 pub(crate) mod model;
@@ -29,7 +28,6 @@ mod support;
 pub mod audit;
 
 pub use calculation::GxtbCalculation;
-pub use energy::EnergyBreakdown;
 pub use environment::GeometryInput;
 pub use method::{Gxtb, GxtbDispersion};
 pub use model::{Model, PreparedSystem, ResponseLevel};
@@ -37,6 +35,5 @@ pub use parameters::Parameters;
 pub use prepare::PrepareOptions;
 pub(crate) use system::GxtbSystem;
 
-// Crate-local compatibility for implementation code while production callers
-// migrate to the physical paths above.
-pub(crate) use model::*;
+// Crate-local compatibility retained only for the established H0 translation helper.
+pub(crate) use model::gxtb_lattice_translations;

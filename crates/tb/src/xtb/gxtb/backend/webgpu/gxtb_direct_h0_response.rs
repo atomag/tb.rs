@@ -2,7 +2,7 @@
 use super::*;
 use crate::basis::BasisSet;
 use crate::periodic_pair::PeriodicPairList;
-use crate::xtb::h0::{gxtb_h0_binary_anisotropy_field, CoreHamiltonian};
+use crate::xtb::h0::{gxtb_h0_anisotropy_field, CoreHamiltonian};
 use crate::xtb::qvszp::gxtb_qvszp_basis_table;
 
 #[repr(C)]
@@ -136,7 +136,7 @@ pub(super) fn append(
     let normal = prepare_basis(build, structure, normal_basis, false, &descriptor_atoms[0])?;
     let h0 = prepare_basis(build, structure, basis, true, &descriptor_atoms[1])?;
     let h0_model = CoreHamiltonian::new_gxtb(structure, basis)?;
-    let field = gxtb_h0_binary_anisotropy_field(structure)?;
+    let field = gxtb_h0_anisotropy_field(structure)?;
     let positions = structure
         .positions
         .iter()

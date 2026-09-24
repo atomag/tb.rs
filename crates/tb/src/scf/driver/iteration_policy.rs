@@ -57,7 +57,7 @@ trait ScfIterationPolicy {
         iteration: usize,
         status: ConvergenceStatus,
         translation_block_cycle: Option<TranslationBlockCycle>,
-        latch: &mut GxtbReleasedConvergenceLatch,
+        latch: &mut GxtbConvergenceLatch,
         translation_block_solver: &mut Option<PeriodicTranslationBlockSolver>,
     ) -> bool;
 }
@@ -147,7 +147,7 @@ impl ScfIterationPolicy for Gfn2IterationPolicy {
         _iteration: usize,
         status: ConvergenceStatus,
         _translation_block_cycle: Option<TranslationBlockCycle>,
-        _latch: &mut GxtbReleasedConvergenceLatch,
+        _latch: &mut GxtbConvergenceLatch,
         _translation_block_solver: &mut Option<PeriodicTranslationBlockSolver>,
     ) -> bool {
         matches!(status, ConvergenceStatus::FullyConverged)
@@ -185,7 +185,7 @@ impl ScfIterationPolicy for GxtbIterationPolicy {
     }
 
     fn fock_diis_policy() -> Option<GxtbScfPolicy> {
-        Some(GxtbScfPolicy::recovered_default())
+        Some(GxtbScfPolicy::production_defaults())
     }
 
     fn initial_sad(
@@ -260,26 +260,26 @@ impl ScfIterationPolicy for GxtbIterationPolicy {
         iteration: usize,
         status: ConvergenceStatus,
         translation_block_cycle: Option<TranslationBlockCycle>,
-        latch: &mut GxtbReleasedConvergenceLatch,
+        latch: &mut GxtbConvergenceLatch,
         translation_block_solver: &mut Option<PeriodicTranslationBlockSolver>,
     ) -> bool {
-        let released_accepted = latch.observe(iteration, status);
+        let convergence_latched = latch.observe(iteration, status);
         match translation_block_cycle {
             Some(TranslationBlockCycle::CanonicalSeed) => {
-                *latch = GxtbReleasedConvergenceLatch::default();
+                *latch = GxtbConvergenceLatch::default();
                 false
             }
-            Some(TranslationBlockCycle::Constrained) if released_accepted => {
+            Some(TranslationBlockCycle::Constrained) if convergence_latched => {
                 translation_block_solver
                     .as_mut()
                     .expect("translation-block cycle requires solver state")
                     .begin_canonical_validation();
-                *latch = GxtbReleasedConvergenceLatch::default();
+                *latch = GxtbConvergenceLatch::default();
                 false
             }
             Some(TranslationBlockCycle::Constrained) => false,
-            Some(TranslationBlockCycle::CanonicalValidation) => released_accepted,
-            None => released_accepted,
+            Some(TranslationBlockCycle::CanonicalValidation) => convergence_latched,
+            None => convergence_latched,
         }
     }
 }
@@ -291,18 +291,10 @@ mod iteration_policy_tests {
     #[test]
     fn gxtb_range_i_scope_is_restricted_zero_temperature() {
         assert!(<GxtbIterationPolicy as ScfIterationPolicy>::SUPPORTS_RANGE_I);
-        assert!(
-            !<GxtbIterationPolicy as ScfIterationPolicy>::SUPPORTS_UNRESTRICTED_RANGE_I
-        );
-        assert!(
-            !<GxtbIterationPolicy as ScfIterationPolicy>::SUPPORTS_FINITE_TEMPERATURE_RANGE_I
-        );
+        assert!(!<GxtbIterationPolicy as ScfIterationPolicy>::SUPPORTS_UNRESTRICTED_RANGE_I);
+        assert!(!<GxtbIterationPolicy as ScfIterationPolicy>::SUPPORTS_FINITE_TEMPERATURE_RANGE_I);
         assert!(<Gfn2IterationPolicy as ScfIterationPolicy>::SUPPORTS_RANGE_I);
-        assert!(
-            <Gfn2IterationPolicy as ScfIterationPolicy>::SUPPORTS_UNRESTRICTED_RANGE_I
-        );
-        assert!(
-            <Gfn2IterationPolicy as ScfIterationPolicy>::SUPPORTS_FINITE_TEMPERATURE_RANGE_I
-        );
+        assert!(<Gfn2IterationPolicy as ScfIterationPolicy>::SUPPORTS_UNRESTRICTED_RANGE_I);
+        assert!(<Gfn2IterationPolicy as ScfIterationPolicy>::SUPPORTS_FINITE_TEMPERATURE_RANGE_I);
     }
 }

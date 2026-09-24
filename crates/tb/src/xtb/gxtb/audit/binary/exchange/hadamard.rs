@@ -145,9 +145,9 @@ pub struct GxtbKfockShellHadamardWorkerArgumentContract {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(feature = "gxtb-audit")]
 pub struct GxtbKfockShellHadamardWorkerArgumentContractSet {
-    pub cluster1: GxtbKfockShellHadamardWorkerArgumentContract,
-    pub cluster2: GxtbKfockShellHadamardWorkerArgumentContract,
-    pub cluster3: GxtbKfockShellHadamardWorkerArgumentContract,
+    pub overlap_density_terms: GxtbKfockShellHadamardWorkerArgumentContract,
+    pub sandwiched_density_terms: GxtbKfockShellHadamardWorkerArgumentContract,
+    pub density_terms: GxtbKfockShellHadamardWorkerArgumentContract,
 }
 
 /// Role of the real shell-scale descriptor passed as visible arg4 to `fcn.08031839`.
@@ -278,9 +278,9 @@ impl GxtbKfockHadamardClusterKind {
 pub fn gxtb_get_kfock_shell_hadamard_worker_argument_contracts(
 ) -> GxtbKfockShellHadamardWorkerArgumentContractSet {
     GxtbKfockShellHadamardWorkerArgumentContractSet {
-        cluster1: GXTB_KFOCK_SHELL_WORKER_CLUSTER1,
-        cluster2: GXTB_KFOCK_SHELL_WORKER_CLUSTER2,
-        cluster3: GXTB_KFOCK_SHELL_WORKER_CLUSTER3,
+        overlap_density_terms: GXTB_KFOCK_SHELL_WORKER_CLUSTER1,
+        sandwiched_density_terms: GXTB_KFOCK_SHELL_WORKER_CLUSTER2,
+        density_terms: GXTB_KFOCK_SHELL_WORKER_CLUSTER3,
     }
 }
 
@@ -601,7 +601,7 @@ impl post_cluster3_descriptor_sealed::Sealed
 {
 }
 
-/// Descriptor lowering accepted by the shared post-cluster3 audit adapters.
+/// Descriptor lowering accepted by the shared post-density_terms audit adapters.
 #[doc(hidden)]
 pub trait GxtbKfockPostCluster3Descriptor: Copy + post_cluster3_descriptor_sealed::Sealed {
     #[doc(hidden)]
@@ -998,7 +998,7 @@ fn gxtb_get_kfock_post_cluster3_worker_current_slice_base_offset(
     checked_nonnegative_descriptor_value("g-xTB fcn.0801667b current slice offset", base_offset)
 }
 
-/// Apply the recovered post-cluster2 copy/reset source update.
+/// Apply the recovered post-sandwiched_density_terms copy/reset source update.
 ///
 /// Immediately after the x64 cluster-2 Hadamard helpers, lines after 2932 copy
 /// the current `iStack_920` matrix into the selected current `iStack_d0` source
@@ -1513,7 +1513,7 @@ pub fn gxtb_kfock_fold3_caches<'a>(
 
 /// Replay the recovered three-cluster fold and the following `fcn.0801667b` worker.
 ///
-/// The x64 caller invokes `fcn.0801667b` immediately after the post-cluster3
+/// The x64 caller invokes `fcn.0801667b` immediately after the post-density_terms
 /// `Var4A0`/scatter segment. The worker's `arg4` descriptor is intentionally an
 /// explicit caller-owned buffer here: the three-cluster fold tells us when the
 /// worker runs, while this boundary keeps the descriptor source separate until
@@ -1651,7 +1651,7 @@ pub fn gxtb_kfock_fold3_post_caches<'a>(
     )
 }
 
-/// Replay the cache-backed post-cluster3 fold with full x64 descriptor fields.
+/// Replay the cache-backed post-density_terms fold with full x64 descriptor fields.
 ///
 /// This is the lower-bound-aware counterpart to
 /// [`gxtb_kfock_fold3_post_caches`].
@@ -1818,7 +1818,7 @@ pub fn gxtb_kfock_fold3_post_matrices_complete<'slots, 'scales, 'sources>(
 #[cfg(feature = "gxtb-audit")]
 pub use self::gxtb_kfock_fold3_post_matrices_complete as gxtb_kfock_fold3_post_matrices_complete_x64;
 
-/// Replay the matrix-backed post-cluster3 fold with full x64 `fcn.0801667b` fields.
+/// Replay the matrix-backed post-density_terms fold with full x64 `fcn.0801667b` fields.
 ///
 /// This is the lower-bound-aware counterpart to
 /// [`gxtb_kfock_fold3_post_matrices`].
@@ -1878,7 +1878,7 @@ pub fn gxtb_kfock_fold3_density_overlap_factor(
         &stage,
         current_density_source.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views,
         slot_inputs,
@@ -1955,7 +1955,7 @@ pub fn gxtb_kfock_fold3_density_overlap_s(
         &stage,
         current_density_source.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views,
         slot_inputs,
@@ -2032,7 +2032,7 @@ pub fn gxtb_kfock_fold3_density_overlap_s_complete<'scales, 'sources>(
         &stage,
         current_density_source.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         slot_inputs,
     )?;
@@ -2100,10 +2100,8 @@ pub fn gxtb_kfock_fold3_density_overlap_s_callsite(
     scatter_target: ArrayView1<'_, Real>,
     scatter_target_indices: &[usize],
 ) -> Result<GxtbKfockThreeClusterDescriptorFoldOutput> {
-    let callsite_sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density_spin_slice,
-        overlap,
-    )?;
+    let callsite_sources =
+        gxtb_kfock_hadamard_sources_from_density_overlap(density_spin_slice, overlap)?;
     let complete_sources = gxtb_kfock_complete_sources_from_callsite(&callsite_sources)?;
 
     gxtb_kfock_fold3_density_overlap_s_complete(
@@ -2182,7 +2180,7 @@ pub fn gxtb_kfock_fold3_post_density_overlap_s_complete<'scales, 'sources>(
         &stage,
         current_density_source.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views,
         slot_inputs,
@@ -2251,10 +2249,8 @@ pub fn gxtb_kfock_fold3_post_density_overlap_s_callsite(
     post_cluster3_worker_fields: impl GxtbKfockPostCluster3Descriptor,
     post_cluster3_worker_scale: Real,
 ) -> Result<GxtbKfockThreeClusterPostWorkerFoldOutput> {
-    let callsite_sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density_spin_slice,
-        overlap,
-    )?;
+    let callsite_sources =
+        gxtb_kfock_hadamard_sources_from_density_overlap(density_spin_slice, overlap)?;
     let complete_sources = gxtb_kfock_complete_sources_from_callsite(&callsite_sources)?;
 
     gxtb_kfock_fold3_post_density_overlap_s_complete(
@@ -2351,10 +2347,8 @@ pub fn gxtb_kfock_dense_handoff_density_overlap_s_callsite_x64_sym(
         basis,
         tensor,
     )?;
-    let callsite_sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density_spin_slice,
-        overlap,
-    )?;
+    let callsite_sources =
+        gxtb_kfock_hadamard_sources_from_density_overlap(density_spin_slice, overlap)?;
     let complete_sources = gxtb_kfock_complete_sources_from_callsite(&callsite_sources)?;
     let current_density_source = density_spin_slice.to_owned();
     let current_exchange_source = current_exchange_source.to_owned();
@@ -2365,7 +2359,7 @@ pub fn gxtb_kfock_dense_handoff_density_overlap_s_callsite_x64_sym(
         &stage,
         current_density_source.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views,
         slot_inputs,
@@ -2420,7 +2414,7 @@ pub fn gxtb_kfock_dense_handoff_density_overlap_s_callsite_x64_sym(
 /// This is the post-worker counterpart to
 /// [`gxtb_kfock_fold3_density_overlap_s`]:
 /// it keeps `overlap` as the recovered `var_4a0` source factor, then applies
-/// the selected post-cluster3 worker slice with caller-owned descriptor data.
+/// the selected post-density_terms worker slice with caller-owned descriptor data.
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "gxtb-audit")]
 pub fn gxtb_kfock_fold3_post_density_overlap_s(
@@ -2465,7 +2459,7 @@ pub fn gxtb_kfock_fold3_post_density_overlap_s(
         &stage,
         current_density_source.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views,
         slot_inputs,
@@ -2507,7 +2501,7 @@ pub fn gxtb_kfock_fold3_post_density_overlap_s(
 #[cfg(feature = "gxtb-audit")]
 pub use self::gxtb_kfock_fold3_post_density_overlap_s as gxtb_kfock_fold3_post_density_overlap_s_x64;
 
-/// Replay the post-cluster3 fold from binary-observed density/overlap roles.
+/// Replay the post-density_terms fold from binary-observed density/overlap roles.
 ///
 /// This is the density/overlap counterpart to
 /// [`gxtb_kfock_fold3_post_matrices`].
@@ -2563,7 +2557,7 @@ pub fn gxtb_kfock_fold3_post_density_overlap_factor(
         &stage,
         current_density_source.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views,
         slot_inputs,
@@ -2597,7 +2591,7 @@ pub fn gxtb_kfock_fold3_post_density_overlap_factor(
     )
 }
 
-/// Replay the density/overlap post-cluster3 fold with full x64 descriptor fields.
+/// Replay the density/overlap post-density_terms fold with full x64 descriptor fields.
 ///
 /// This is the lower-bound-aware counterpart to
 /// [`gxtb_kfock_fold3_post_density_overlap_factor`].
@@ -2753,7 +2747,7 @@ pub fn gxtb_kfock_rewrite_ao_fock_density_overlap_factor(
         &stage,
         current_density_source.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views,
         slot_inputs,
@@ -2798,7 +2792,7 @@ pub fn gxtb_kfock_rewrite_ao_fock_density_overlap_s(
         &stage,
         current_density_source.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views,
         slot_inputs,
@@ -3022,7 +3016,7 @@ pub fn gxtb_kfock_hadamard_sources_complete<'a>(
     stage: &'a GxtbKfockRecoveredPreWorkerStage,
     inputs: GxtbKfockHadamardCompleteSourceInputs<'a>,
 ) -> Result<GxtbKfockHadamardDescriptorSources<'a>> {
-    let shape = stage.source_stage.density_overlap_after_line1468.dim();
+    let shape = stage.source_stage.density_overlap_workspace.dim();
     validate_gxtb_kfock_complete_hadamard_source(
         "iStack_bc0",
         inputs.cluster2_shell_source,
@@ -3047,9 +3041,7 @@ pub fn gxtb_kfock_hadamard_sources_complete<'a>(
     )?;
 
     Ok(GxtbKfockHadamardDescriptorSources {
-        density_overlap_source_matrix: Some(
-            stage.source_stage.density_overlap_after_line1468.view(),
-        ),
+        density_overlap_source_matrix: Some(stage.source_stage.density_overlap_workspace.view()),
         cluster2_shell_source: Some(inputs.cluster2_shell_source),
         cluster2_atom_source: Some(inputs.cluster2_atom_source),
         cluster2_onsite_source: Some(inputs.cluster2_onsite_source),
@@ -3091,32 +3083,32 @@ fn validate_gxtb_kfock_complete_hadamard_source(
 /// chemistry beyond SI Eq. 153/159.
 #[cfg(feature = "gxtb-audit")]
 pub fn gxtb_kfock_complete_sources_from_callsite<'a>(
-    sources: &'a GxtbKfockHadamardCallsiteSourceMatrices,
+    sources: &'a GxtbKfockHadamardSources,
 ) -> Result<GxtbKfockHadamardCompleteSourceInputs<'a>> {
-    let shape = sources.cluster1_overlap_density.dim();
+    let shape = sources.overlap_density_source.dim();
     validate_gxtb_kfock_complete_hadamard_source(
         "cluster-1 callsite var_760",
-        sources.cluster1_overlap_density.view(),
+        sources.overlap_density_source.view(),
         shape,
     )?;
     validate_gxtb_kfock_complete_hadamard_source(
         "cluster-2 callsite source",
-        sources.cluster2_overlap_density_overlap.view(),
+        sources.half_overlap_density_overlap_source.view(),
         shape,
     )?;
     validate_gxtb_kfock_complete_hadamard_source(
         "cluster-3 callsite source",
-        sources.cluster3_density.view(),
+        sources.untransformed_density_source.view(),
         shape,
     )?;
 
     Ok(GxtbKfockHadamardCompleteSourceInputs {
-        cluster2_shell_source: sources.cluster2_overlap_density_overlap.view(),
-        cluster2_atom_source: sources.cluster2_overlap_density_overlap.view(),
-        cluster2_onsite_source: sources.cluster2_overlap_density_overlap.view(),
-        cluster3_shell_source: sources.cluster3_density.view(),
-        cluster3_atom_source: sources.cluster3_density.view(),
-        cluster3_onsite_source: sources.cluster3_density.view(),
+        cluster2_shell_source: sources.half_overlap_density_overlap_source.view(),
+        cluster2_atom_source: sources.half_overlap_density_overlap_source.view(),
+        cluster2_onsite_source: sources.half_overlap_density_overlap_source.view(),
+        cluster3_shell_source: sources.untransformed_density_source.view(),
+        cluster3_atom_source: sources.untransformed_density_source.view(),
+        cluster3_onsite_source: sources.untransformed_density_source.view(),
     })
 }
 
@@ -3135,7 +3127,7 @@ pub fn gxtb_get_kfock_hadamard_complete_sources_from_recovered_aliases<'a>(
     stage: &GxtbKfockRecoveredPreWorkerStage,
     inputs: GxtbKfockHadamardAliasInputs<'a>,
 ) -> Result<GxtbKfockHadamardCompleteSourceInputs<'a>> {
-    let shape = stage.source_stage.density_overlap_after_line1468.dim();
+    let shape = stage.source_stage.density_overlap_workspace.dim();
     if let Some(density_overlap_source_matrix) = inputs.density_overlap_source_matrix {
         validate_gxtb_kfock_complete_hadamard_source(
             "var_760 alias",
@@ -3219,9 +3211,9 @@ pub struct GxtbKfockHadamardScaleSourceLabels {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(feature = "gxtb-audit")]
 pub struct GxtbKfockHadamardClusterScaleSourceLabelSet {
-    pub cluster1: GxtbKfockHadamardScaleSourceLabels,
-    pub cluster2: GxtbKfockHadamardScaleSourceLabels,
-    pub cluster3: GxtbKfockHadamardScaleSourceLabels,
+    pub overlap_density_terms: GxtbKfockHadamardScaleSourceLabels,
+    pub sandwiched_density_terms: GxtbKfockHadamardScaleSourceLabels,
+    pub density_terms: GxtbKfockHadamardScaleSourceLabels,
 }
 
 #[cfg(feature = "gxtb-audit")]
@@ -3229,9 +3221,9 @@ impl GxtbKfockHadamardClusterScaleSourceLabelSet {
     #[cfg(feature = "gxtb-audit")]
     fn get(&self, kind: GxtbKfockHadamardClusterKind) -> &GxtbKfockHadamardScaleSourceLabels {
         match kind {
-            GxtbKfockHadamardClusterKind::Cluster1 => &self.cluster1,
-            GxtbKfockHadamardClusterKind::Cluster2 => &self.cluster2,
-            GxtbKfockHadamardClusterKind::Cluster3 => &self.cluster3,
+            GxtbKfockHadamardClusterKind::Cluster1 => &self.overlap_density_terms,
+            GxtbKfockHadamardClusterKind::Cluster2 => &self.sandwiched_density_terms,
+            GxtbKfockHadamardClusterKind::Cluster3 => &self.density_terms,
         }
     }
 }
@@ -3247,9 +3239,9 @@ impl GxtbKfockHadamardClusterScaleSourceLabelSet {
 #[derive(Debug, Clone)]
 #[cfg(feature = "gxtb-audit")]
 pub struct GxtbKfockHadamardClusterScaleSet<'a> {
-    pub cluster1: GxtbKfockHadamardScaleInputs<'a>,
-    pub cluster2: GxtbKfockHadamardScaleInputs<'a>,
-    pub cluster3: GxtbKfockHadamardScaleInputs<'a>,
+    pub overlap_density_terms: GxtbKfockHadamardScaleInputs<'a>,
+    pub sandwiched_density_terms: GxtbKfockHadamardScaleInputs<'a>,
+    pub density_terms: GxtbKfockHadamardScaleInputs<'a>,
 }
 
 #[cfg(feature = "gxtb-audit")]
@@ -3257,31 +3249,35 @@ impl<'a> GxtbKfockHadamardClusterScaleSet<'a> {
     /// Reproduce the older collapsed call path when all clusters share scales.
     pub fn from_shared(scales: &GxtbKfockHadamardScaleInputs<'a>) -> Self {
         Self {
-            cluster1: scales.clone(),
-            cluster2: scales.clone(),
-            cluster3: scales.clone(),
+            overlap_density_terms: scales.clone(),
+            sandwiched_density_terms: scales.clone(),
+            density_terms: scales.clone(),
         }
     }
 
     /// Attach recovered x64 literal prefactors to per-cluster scale views.
     pub fn from_recovered_literal_prefactors(
-        cluster1: GxtbKfockHadamardScaleViews<'a>,
-        cluster2: GxtbKfockHadamardScaleViews<'a>,
-        cluster3: GxtbKfockHadamardScaleViews<'a>,
+        overlap_density_terms: GxtbKfockHadamardScaleViews<'a>,
+        sandwiched_density_terms: GxtbKfockHadamardScaleViews<'a>,
+        density_terms: GxtbKfockHadamardScaleViews<'a>,
     ) -> Self {
-        let prefactors = gxtb_get_kfock_hadamard_recovered_literal_prefactors();
+        let prefactors = gxtb_kfock_hadamard_prefactors();
         Self {
-            cluster1: prefactors.cluster1.with_scale_views(cluster1),
-            cluster2: prefactors.cluster2.with_scale_views(cluster2),
-            cluster3: prefactors.cluster3.with_scale_views(cluster3),
+            overlap_density_terms: prefactors
+                .overlap_density_terms
+                .with_scale_views(overlap_density_terms),
+            sandwiched_density_terms: prefactors
+                .sandwiched_density_terms
+                .with_scale_views(sandwiched_density_terms),
+            density_terms: prefactors.density_terms.with_scale_views(density_terms),
         }
     }
 
     fn get(&self, kind: GxtbKfockHadamardClusterKind) -> &GxtbKfockHadamardScaleInputs<'a> {
         match kind {
-            GxtbKfockHadamardClusterKind::Cluster1 => &self.cluster1,
-            GxtbKfockHadamardClusterKind::Cluster2 => &self.cluster2,
-            GxtbKfockHadamardClusterKind::Cluster3 => &self.cluster3,
+            GxtbKfockHadamardClusterKind::Cluster1 => &self.overlap_density_terms,
+            GxtbKfockHadamardClusterKind::Cluster2 => &self.sandwiched_density_terms,
+            GxtbKfockHadamardClusterKind::Cluster3 => &self.density_terms,
         }
     }
 }
@@ -3295,13 +3291,13 @@ impl<'a> GxtbKfockHadamardClusterScaleSet<'a> {
 pub fn gxtb_get_kfock_hadamard_recovered_scale_source_labels(
 ) -> GxtbKfockHadamardClusterScaleSourceLabelSet {
     GxtbKfockHadamardClusterScaleSourceLabelSet {
-        cluster1: gxtb_kfock_hadamard_scale_source_labels_from_contract(
+        overlap_density_terms: gxtb_kfock_hadamard_scale_source_labels_from_contract(
             GxtbKfockHadamardClusterKind::Cluster1,
         ),
-        cluster2: gxtb_kfock_hadamard_scale_source_labels_from_contract(
+        sandwiched_density_terms: gxtb_kfock_hadamard_scale_source_labels_from_contract(
             GxtbKfockHadamardClusterKind::Cluster2,
         ),
-        cluster3: gxtb_kfock_hadamard_scale_source_labels_from_contract(
+        density_terms: gxtb_kfock_hadamard_scale_source_labels_from_contract(
             GxtbKfockHadamardClusterKind::Cluster3,
         ),
     }
@@ -3485,7 +3481,7 @@ pub fn gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors<'sources, 'sca
 ///
 /// This is the direct production boundary for the descriptor-driven recovered
 /// helper clusters. Default SCC exchange still multiplies this family by
-/// [`GXTB_KFOCK_HADAMARD_GATE`] until the
+/// [`GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT`] until the
 /// upstream source-producer descriptors are fully wired, but the finite AO
 /// update itself is implemented and tested here.
 #[cfg(feature = "gxtb-audit")]
@@ -3553,7 +3549,7 @@ pub fn gxtb_kfock_hadamard_add_complete<'a>(
 /// and cluster 3 consumes the current `var_4a8` slice through
 /// `iStack_aa0/iStack_a40/iStack_9e0`. The default SCF exchange object still
 /// keeps this recovered branch under
-/// [`GXTB_KFOCK_HADAMARD_GATE`]; this helper
+/// [`GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT`]; this helper
 /// only removes caller-side orchestration from the decompile-backed path.
 #[cfg(feature = "gxtb-audit")]
 pub fn gxtb_kfock_hadamard_add_aliases<'a>(
@@ -3571,7 +3567,7 @@ pub fn gxtb_kfock_hadamard_add_aliases<'a>(
 /// This is the preferred decompile-backed entry point for the cluster sequence:
 /// it preserves both descriptor aliasing and the x64 evidence that each cluster
 /// can read scale/tensor state from a different hidden object base. Runtime
-/// chemistry is scaled by [`GXTB_KFOCK_HADAMARD_GATE`] through the combined SCC
+/// chemistry is scaled by [`GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT`] through the combined SCC
 /// exchange object.
 #[cfg(feature = "gxtb-audit")]
 pub fn gxtb_kfock_hadamard_add_aliases_scaled<'a>(
@@ -3825,14 +3821,13 @@ pub fn gxtb_kfock_observed_onsite_from_sources(
     basis: &BasisSet,
     atom: usize,
 ) -> Result<()> {
-    let sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density_spin_slice,
-        overlap,
-    )?;
+    let sources = gxtb_kfock_hadamard_sources_from_density_overlap(density_spin_slice, overlap)?;
     let source = match source_family {
-        GxtbKfockHadamardClusterKind::Cluster1 => sources.cluster1_overlap_density.view(),
-        GxtbKfockHadamardClusterKind::Cluster2 => sources.cluster2_overlap_density_overlap.view(),
-        GxtbKfockHadamardClusterKind::Cluster3 => sources.cluster3_density.view(),
+        GxtbKfockHadamardClusterKind::Cluster1 => sources.overlap_density_source.view(),
+        GxtbKfockHadamardClusterKind::Cluster2 => {
+            sources.half_overlap_density_overlap_source.view()
+        }
+        GxtbKfockHadamardClusterKind::Cluster3 => sources.untransformed_density_source.view(),
     };
 
     gxtb_kfock_observed_onsite_target_update(

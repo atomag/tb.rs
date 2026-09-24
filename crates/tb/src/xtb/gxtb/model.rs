@@ -59,7 +59,7 @@ use crate::xtb::acp::{AcpModel, AcpParameters, AcpProjectorSource, GxtbPbcAcpCon
 #[cfg(feature = "gxtb-audit")]
 use crate::xtb::gfn2::shell_coulomb::shell_coulomb_potential;
 use crate::xtb::h0::{
-    apply_gxtb_h0_local_centered_anisotropy_field, gxtb_h0_binary_anisotropy_field, CoreHamiltonian,
+    apply_gxtb_h0_local_centered_anisotropy_field, gxtb_h0_anisotropy_field, CoreHamiltonian,
 };
 use crate::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charges, gxtb_qvszp_basis_table,
@@ -98,12 +98,9 @@ const D4S_REV_CN_MAX_ATOMIC_NUMBER: usize = 103;
 
 // Compatibility bindings for established downstream names. The nominal types
 // below use the vocabulary of their physical or runtime ownership modules.
-pub(crate) use self::PreparationScope as GxtbPreScfRetention;
 #[doc(hidden)]
 pub use self::{
-    AtomMap as GxtbAtomMap, CoordinationChannels as GxtbCoordinationNumbers,
-    CoordinationDerivatives as GxtbInternalCoordinationDerivatives,
-    ElementRepulsionParameters as GxtbElementRepulsionParameters,
+    AtomMap as GxtbAtomMap, ElementRepulsionParameters as GxtbElementRepulsionParameters,
     Hamiltonian as GxtbOneElectronHamiltonian, PreparedSystem as GxtbPreparedPreScfComponents,
     RepulsionInput as GxtbRepulsionInput, RepulsionModel as GxtbRepulsionModel,
     ResponseLevel as GxtbDerivativeCapability, RuntimeCache as GxtbModelCache,
@@ -261,7 +258,7 @@ impl ElementRepulsionParameters {
     }
 
     fn charge_law(&self) -> GxtbRepulsionChargeLaw<'_> {
-        GxtbRepulsionChargeLaw::decompiled_linear(self.rep_zeff.as_slice(), self.rep_q.as_slice())
+        GxtbRepulsionChargeLaw::linear(self.rep_zeff.as_slice(), self.rep_q.as_slice())
     }
 
     fn validate_atomic_numbers(&self, atomic_numbers: &[usize]) -> Result<()> {
@@ -413,7 +410,7 @@ impl RepulsionModel {
     }
 
     pub fn from_gxtb_tables_for_elements(unique_atomic_numbers: &[usize]) -> Result<Self> {
-        let element = GxtbElementRepulsionParameters::from_gxtb_tables();
+        let element = ElementRepulsionParameters::from_gxtb_tables();
         let parameters = element
             .pair_parameters_for_elements(unique_atomic_numbers, DEFAULT_REPULSION_CUTOFF)?;
         Ok(Self::new(element, parameters))
@@ -1464,7 +1461,7 @@ pub struct GxtbFixedDensityExchangeComponentSet {
 /// Fock handoff rather than through a shell-potential channel.  `total_energy`
 /// and `total_fock` now include the same recovered dense-exchange source; the
 /// paper-only scalar subtotal remains available as
-/// `total_energy_without_recovered_kfock`. Local TB source ownership follows the recovered
+/// `total_energy_without_combined_exchange`. Local TB source ownership follows the recovered
 /// runtime boundary: first-order finite source is shell-lowered, third-order
 /// finite source is atom-lowered, and fourth-order scalar/potential are
 /// shell-resolved.
@@ -1483,7 +1480,7 @@ pub struct GxtbFixedDensityElectronicComponentSet {
     pub emfx: GxtbFixedDensityAoComponent,
     pub eofx: GxtbFixedDensityAoComponent,
     pub ekfock: GxtbFixedDensityAoComponent,
-    pub total_energy_without_recovered_kfock: Real,
+    pub total_energy_without_combined_exchange: Real,
     pub total_energy: Real,
     pub total_fock: Vec<Array2<Real>>,
 }
@@ -1898,10 +1895,10 @@ impl Model {
         structure: &Structure,
         eeqbc2025_parameters: Eeqbc2025Parameters,
     ) -> Result<Self> {
-        let atom_map = GxtbAtomMap::from_structure(structure)?;
+        let atom_map = AtomMap::from_structure(structure)?;
         let eeqbc2025 = Eeqbc2025Model::from_structure(structure)?;
         let repulsion =
-            GxtbRepulsionModel::from_gxtb_tables_for_elements(atom_map.unique_atomic_numbers())?;
+            RepulsionModel::from_gxtb_tables_for_elements(atom_map.unique_atomic_numbers())?;
         repulsion.validate_atom_map(&atom_map)?;
         Ok(Self {
             atom_map,
@@ -1912,7 +1909,7 @@ impl Model {
     }
 
     pub fn from_repulsion_model(structure: &Structure, repulsion: RepulsionModel) -> Result<Self> {
-        let atom_map = GxtbAtomMap::from_structure(structure)?;
+        let atom_map = AtomMap::from_structure(structure)?;
         let eeqbc2025 = Eeqbc2025Model::from_structure(structure)?;
         repulsion.validate_atom_map(&atom_map)?;
         Ok(Self {
@@ -1925,7 +1922,7 @@ impl Model {
     }
 
     pub fn new_cache(&self) -> RuntimeCache {
-        GxtbModelCache::new(self.atom_map.natoms())
+        RuntimeCache::new(self.atom_map.natoms())
     }
 
     /// Prepare g-xTB pre-SCF components with production defaults.
@@ -1950,7 +1947,7 @@ impl Model {
         self.prepare_pre_scf_components_with_gxtb_defaults_for_capability(
             structure,
             total_charge,
-            GxtbDerivativeCapability::NuclearDerivatives,
+            ResponseLevel::NuclearDerivatives,
         )
     }
 
@@ -1965,7 +1962,7 @@ impl Model {
             structure,
             total_charge,
             derivative_capability,
-            GxtbPreScfRetention::FullLedger,
+            PreparationScope::FullLedger,
         )
     }
 
@@ -1980,7 +1977,7 @@ impl Model {
             structure,
             total_charge,
             derivative_capability,
-            GxtbPreScfRetention::RuntimeCompact,
+            PreparationScope::RuntimeCompact,
         )
     }
 
@@ -2330,7 +2327,7 @@ impl Model {
             structure,
             total_charge,
             translations,
-            GxtbDerivativeCapability::NuclearDerivatives,
+            ResponseLevel::NuclearDerivatives,
         )
     }
 
@@ -2347,7 +2344,7 @@ impl Model {
             total_charge,
             translations,
             derivative_capability,
-            GxtbPreScfRetention::FullLedger,
+            PreparationScope::FullLedger,
             #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
             None,
         )
@@ -2360,8 +2357,9 @@ impl Model {
         translations: ArrayView2<'_, Real>,
         derivative_capability: ResponseLevel,
         retention: PreparationScope,
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-        webgpu: Option<&crate::scf::f32_native::WebGpuContext>,
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))] webgpu: Option<
+            &crate::scf::f32_native::WebGpuContext,
+        >,
     ) -> Result<PreparedSystem> {
         #[cfg(feature = "runtime-diagnostics")]
         let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_PRESCF_TIMING").is_some();
@@ -2446,180 +2444,189 @@ impl Model {
                 }
             }
             #[cfg(not(all(feature = "webgpu", not(target_arch = "wasm32"))))]
-            { None }
+            {
+                None
+            }
         };
-        let (integrals, scf_integrals, acp_source, one_electron) =
-            if device_geometry.is_some() {
-                // Only derivative consumers require the host ACP source. The
-                // forward H0 and all SCF integrals remain GPU-produced.
-                let acp_source = if derivative_capability != ResponseLevel::Energy {
-                    Some(AcpModel::new(AcpParameters::from_gxtb_tables())?.projector_source(
-                        structure, &acp_basis, state.coordination_numbers().internal(),
-                    )?)
-                } else {
-                    None
-                };
-                mark_stage!("device_one_electron");
-                // Host matrix storage is materialized only for explicit CPU consumers.
-                (HamiltonianIntegrals::empty(), HamiltonianIntegrals::empty(), acp_source,
-                    Hamiltonian {
-                        h_eht: Array2::zeros((0, 0)),
-                        h_h1_anisotropy: Array2::zeros((0, 0)),
-                        h_acp: Array2::zeros((0, 0)),
-                        hamiltonian: Array2::zeros((0, 0)),
-                    })
-            } else {
-        // H_EHT and its H0 overlap share one canonical producer. Public audit
-        // preparation retains the full periodic H0 multipole ledger. Runtime
-        // preparation owns only H_EHT, so evaluating H0-basis dipole and
-        // quadrupole recurrences there would be dead work.
-        let h0 = CoreHamiltonian::new_gxtb(structure, &h0_basis)?;
-        let shell_selfenergy =
-            gxtb_h0_shell_selfenergy_from_internal_cn(&h0, &h0_basis, structure, &state)?;
-
-        // The normal-basis traversal owns the SCF overlap/multipoles and the
-        // image-local H1 contraction. After the descriptor state and both bases
-        // exist, it has no dependency on the H0 overlap/EHT traversal.
-        let ((integrals, prepared_h_eht), (scf_integrals, prepared_h1_anisotropy)) = if structure
-            .periodic
-            == PeriodicBoundary::None
-        {
-            let h0_result = match retention {
-                GxtbPreScfRetention::FullLedger => h0.build_gxtb_overlap_and_hamiltonian_fused(
-                    structure,
-                    &h0_basis,
-                    &shell_selfenergy,
-                )?,
-                GxtbPreScfRetention::RuntimeCompact => (
-                    HamiltonianIntegrals::empty(),
-                    h0.build_gxtb_hamiltonian_only_at_cutoff(
+        let (integrals, scf_integrals, acp_source, one_electron) = if device_geometry.is_some() {
+            // Only derivative consumers require the host ACP source. The
+            // forward H0 and all SCF integrals remain GPU-produced.
+            let acp_source = if derivative_capability != ResponseLevel::Energy {
+                Some(
+                    AcpModel::new(AcpParameters::from_gxtb_tables())?.projector_source(
                         structure,
-                        &h0_basis,
-                        &shell_selfenergy,
-                        h0_basis.realspace_cutoff(None),
+                        &acp_basis,
+                        state.coordination_numbers().internal(),
                     )?,
-                ),
+                )
+            } else {
+                None
             };
-            mark_stage!("h0_integrals_and_eht");
-            let scf_integrals = build_integral_bundle_for_structure(&acp_basis, structure)?;
-            mark_stage!("scf_integrals");
-            let field = gxtb_h0_binary_anisotropy_field(structure)?;
-            let mut matrix = Array2::zeros((acp_basis.nao(), acp_basis.nao()));
-            apply_gxtb_h0_local_centered_anisotropy_field(
-                &mut matrix,
-                &acp_basis,
-                structure,
-                field.view(),
-                &scf_integrals,
-            )?;
-            mark_stage!("h1_from_scf_integrals");
-            (h0_result, (scf_integrals, matrix))
+            mark_stage!("device_one_electron");
+            // Host matrix storage is materialized only for explicit CPU consumers.
+            (
+                HamiltonianIntegrals::empty(),
+                HamiltonianIntegrals::empty(),
+                acp_source,
+                Hamiltonian {
+                    h_eht: Array2::zeros((0, 0)),
+                    h_h1_anisotropy: Array2::zeros((0, 0)),
+                    h_acp: Array2::zeros((0, 0)),
+                    hamiltonian: Array2::zeros((0, 0)),
+                },
+            )
         } else {
-            // Checked-in tblite constructs the periodic adjacency boundary
-            // from the normal calculator basis and passes it into H0.
-            let integral_cutoff = acp_basis.realspace_cutoff(None);
-            let field = gxtb_h0_binary_anisotropy_field(structure)?;
-            match retention {
-                GxtbPreScfRetention::FullLedger => {
-                    let h0_result = h0.build_integrals_and_hamiltonian_fused_at_cutoff(
-                        structure,
-                        &h0_basis,
-                        Some(&shell_selfenergy),
-                        integral_cutoff,
-                        None,
-                    )?;
-                    mark_stage!("h0_integrals_and_eht");
-                    let scf_result =
-                        build_integral_bundle_and_local_centered_vector_matrix_for_structure(
-                            &acp_basis,
-                            structure,
-                            field.view(),
-                        )?;
-                    mark_stage!("scf_integrals_and_h1");
-                    (h0_result, scf_result)
-                }
-                GxtbPreScfRetention::RuntimeCompact => {
-                    let thread_budget = crate::parallel::requested_thread_budget().unwrap_or(1);
-                    if thread_budget < 2 {
-                        let h0_result = (
+            // H_EHT and its H0 overlap share one canonical producer. Public audit
+            // preparation retains the full periodic H0 multipole ledger. Runtime
+            // preparation owns only H_EHT, so evaluating H0-basis dipole and
+            // quadrupole recurrences there would be dead work.
+            let h0 = CoreHamiltonian::new_gxtb(structure, &h0_basis)?;
+            let shell_selfenergy =
+                gxtb_h0_shell_selfenergy_from_internal_cn(&h0, &h0_basis, structure, &state)?;
+
+            // The normal-basis traversal owns the SCF overlap/multipoles and the
+            // image-local H1 contraction. After the descriptor state and both bases
+            // exist, it has no dependency on the H0 overlap/EHT traversal.
+            let ((integrals, prepared_h_eht), (scf_integrals, prepared_h1_anisotropy)) =
+                if structure.periodic == PeriodicBoundary::None {
+                    let h0_result = match retention {
+                        PreparationScope::FullLedger => h0
+                            .build_gxtb_overlap_and_hamiltonian_fused(
+                                structure,
+                                &h0_basis,
+                                &shell_selfenergy,
+                            )?,
+                        PreparationScope::RuntimeCompact => (
                             HamiltonianIntegrals::empty(),
                             h0.build_gxtb_hamiltonian_only_at_cutoff(
                                 structure,
                                 &h0_basis,
                                 &shell_selfenergy,
-                                integral_cutoff,
+                                h0_basis.realspace_cutoff(None),
                             )?,
-                        );
-                        mark_stage!("h0_integrals_and_eht");
-                        let scf_result =
+                        ),
+                    };
+                    mark_stage!("h0_integrals_and_eht");
+                    let scf_integrals = build_integral_bundle_for_structure(&acp_basis, structure)?;
+                    mark_stage!("scf_integrals");
+                    let field = gxtb_h0_anisotropy_field(structure)?;
+                    let mut matrix = Array2::zeros((acp_basis.nao(), acp_basis.nao()));
+                    apply_gxtb_h0_local_centered_anisotropy_field(
+                        &mut matrix,
+                        &acp_basis,
+                        structure,
+                        field.view(),
+                        &scf_integrals,
+                    )?;
+                    mark_stage!("h1_from_scf_integrals");
+                    (h0_result, (scf_integrals, matrix))
+                } else {
+                    // Checked-in tblite constructs the periodic adjacency boundary
+                    // from the normal calculator basis and passes it into H0.
+                    let integral_cutoff = acp_basis.realspace_cutoff(None);
+                    let field = gxtb_h0_anisotropy_field(structure)?;
+                    match retention {
+                        PreparationScope::FullLedger => {
+                            let h0_result = h0.build_integrals_and_hamiltonian_fused_at_cutoff(
+                                structure,
+                                &h0_basis,
+                                Some(&shell_selfenergy),
+                                integral_cutoff,
+                                None,
+                            )?;
+                            mark_stage!("h0_integrals_and_eht");
+                            let scf_result =
+                        build_integral_bundle_and_local_centered_vector_matrix_for_structure(
+                            &acp_basis,
+                            structure,
+                            field.view(),
+                        )?;
+                            mark_stage!("scf_integrals_and_h1");
+                            (h0_result, scf_result)
+                        }
+                        PreparationScope::RuntimeCompact => {
+                            let thread_budget =
+                                crate::parallel::requested_thread_budget().unwrap_or(1);
+                            if thread_budget < 2 {
+                                let h0_result = (
+                                    HamiltonianIntegrals::empty(),
+                                    h0.build_gxtb_hamiltonian_only_at_cutoff(
+                                        structure,
+                                        &h0_basis,
+                                        &shell_selfenergy,
+                                        integral_cutoff,
+                                    )?,
+                                );
+                                mark_stage!("h0_integrals_and_eht");
+                                let scf_result =
                             build_integral_bundle_and_local_centered_vector_matrix_for_structure(
                                 &acp_basis,
                                 structure,
                                 field.view(),
                             )?;
-                        mark_stage!("scf_integrals_and_h1");
-                        (h0_result, scf_result)
-                    } else {
-                        let normal_workers = thread_budget.saturating_sub(1).max(1);
-                        let joined = std::thread::scope(|scope| -> Result<_> {
-                            let h0_task = scope.spawn(|| {
-                                h0.build_gxtb_hamiltonian_only_at_cutoff(
-                                    structure,
-                                    &h0_basis,
-                                    &shell_selfenergy,
-                                    integral_cutoff,
-                                )
-                            });
-                            let scf_result = build_integral_bundle_and_local_centered_vector_matrix_for_structure_with_workers(
+                                mark_stage!("scf_integrals_and_h1");
+                                (h0_result, scf_result)
+                            } else {
+                                let normal_workers = thread_budget.saturating_sub(1).max(1);
+                                let joined = std::thread::scope(|scope| -> Result<_> {
+                                    let h0_task = scope.spawn(|| {
+                                        h0.build_gxtb_hamiltonian_only_at_cutoff(
+                                            structure,
+                                            &h0_basis,
+                                            &shell_selfenergy,
+                                            integral_cutoff,
+                                        )
+                                    });
+                                    let scf_result = build_integral_bundle_and_local_centered_vector_matrix_for_structure_with_workers(
                                 &acp_basis,
                                 structure,
                                 field.view(),
                                 normal_workers,
                             );
-                            let h_eht = h0_task.join().map_err(|_| {
-                                Error::InvalidInput(
-                                    "periodic g-xTB H0 preparation task panicked".into(),
-                                )
-                            })??;
-                            Ok(((HamiltonianIntegrals::empty(), h_eht), scf_result?))
-                        })?;
-                        mark_stage!("h0_and_scf_integrals");
-                        joined
+                                    let h_eht = h0_task.join().map_err(|_| {
+                                        Error::InvalidInput(
+                                            "periodic g-xTB H0 preparation task panicked".into(),
+                                        )
+                                    })??;
+                                    Ok(((HamiltonianIntegrals::empty(), h_eht), scf_result?))
+                                })?;
+                                mark_stage!("h0_and_scf_integrals");
+                                joined
+                            }
+                        }
                     }
-                }
-            }
-        };
-        let acp_contraction = GxtbPbcAcpContraction::binary_for_structure(structure);
-        let acp_source = if structure.periodic == PeriodicBoundary::None {
-            let model = AcpModel::new(AcpParameters::from_gxtb_tables())?;
-            // Keep only the forward projector source across SCF. Cartesian and
-            // q-vSZP derivatives depend on the accepted density and are
-            // evaluated by the weighted post-SCF traversal instead of being
-            // recorded into a phase-spanning derivative tape here.
-            Some(model.projector_source(
+                };
+            let acp_contraction = GxtbPbcAcpContraction::for_structure(structure);
+            let acp_source = if structure.periodic == PeriodicBoundary::None {
+                let model = AcpModel::new(AcpParameters::from_gxtb_tables())?;
+                // Keep only the forward projector source across SCF. Cartesian and
+                // q-vSZP derivatives depend on the accepted density and are
+                // evaluated by the weighted post-SCF traversal instead of being
+                // recorded into a phase-spanning derivative tape here.
+                Some(model.projector_source(
+                    structure,
+                    &acp_basis,
+                    state.coordination_numbers().internal(),
+                )?)
+            } else {
+                None
+            };
+            mark_stage!("acp_source");
+            let one_electron = self.assemble_hamiltonian(
                 structure,
+                &h0_basis,
+                &integrals,
                 &acp_basis,
-                state.coordination_numbers().internal(),
-            )?)
-        } else {
-            None
-        };
-        mark_stage!("acp_source");
-        let one_electron = self.assemble_hamiltonian(
-            structure,
-            &h0_basis,
-            &integrals,
-            &acp_basis,
-            &state,
-            translations.view(),
-            acp_contraction,
-            acp_source.as_ref(),
-            Some(prepared_h_eht),
-            Some(prepared_h1_anisotropy),
-            retention.retains_diagnostic_planes(),
-        )?;
-        mark_stage!("one_electron");
-        (integrals, scf_integrals, acp_source, one_electron)
+                &state,
+                translations.view(),
+                acp_contraction,
+                acp_source.as_ref(),
+                Some(prepared_h_eht),
+                Some(prepared_h1_anisotropy),
+                retention.retains_diagnostic_planes(),
+            )?;
+            mark_stage!("one_electron");
+            (integrals, scf_integrals, acp_source, one_electron)
         };
         let integrals = if retention.retains_diagnostic_planes() {
             integrals
@@ -2637,7 +2644,8 @@ impl Model {
             self.repulsion_energy_atomwise(
                 state.repulsion_input(),
                 &mut cache,
-                energies.as_slice_mut()
+                energies
+                    .as_slice_mut()
                     .expect("owned g-xTB repulsion energy array is contiguous"),
             )?;
             Some(energies)
@@ -3009,8 +3017,8 @@ impl Model {
         let d4s_rev_coordination_numbers =
             gxtb_d4s_rev_coordination_numbers(structure, translations)?;
         let internal_derivatives = match derivative_capability {
-            GxtbDerivativeCapability::EnergyOnly => None,
-            GxtbDerivativeCapability::NuclearDerivatives => Some(
+            ResponseLevel::EnergyOnly => None,
+            ResponseLevel::NuclearDerivatives => Some(
                 gxtb_internal_coordination_derivative_bundle(structure, translations)?,
             ),
         };
@@ -3058,7 +3066,7 @@ impl Model {
             &qvszp_parameters,
             internal_derivatives
                 .as_ref()
-                .map(GxtbInternalCoordinationDerivatives::shared_coordination_numbers),
+                .map(CoordinationDerivatives::shared_coordination_numbers),
         )?;
         Ok((state, internal_derivatives))
     }
@@ -3115,7 +3123,7 @@ impl Model {
             ));
         }
 
-        let coordination_numbers = GxtbCoordinationNumbers::from_input_with_internal_owner(
+        let coordination_numbers = CoordinationChannels::from_input_with_internal_owner(
             coordination_number_input,
             natoms,
             internal_owner,
@@ -3611,7 +3619,13 @@ impl Model {
                 density.dim()
             )));
         }
+        let h0 = CoreHamiltonian::new_gxtb(structure, basis)?;
+        let target_electrons = reference_electron_count(&h0, basis, structure);
+        let target_occupation = reference_electron_occupation(&h0, basis, structure);
         let mut wfn = ElectronicState::new(basis, structure)?;
+        wfn.initialize_occupation(target_electrons, 1);
+        wfn.set_fractional_electron_occupation(target_occupation);
+        crate::scf::guess::initialize_reference_occupations(&mut wfn, &h0, basis, structure);
         wfn.density[0].assign(&density);
         let sparse_cache = SparseIntegralKernelCache::from_integrals(integrals);
         let projection_cache =
@@ -3815,7 +3829,7 @@ impl Model {
         )?;
         let GxtbFixedDensityExchangeComponentSet { emfx, eofx, ekfock } = exchange;
 
-        let total_energy_without_recovered_kfock = eeht.energy
+        let total_energy_without_combined_exchange = eeht.energy
             + eh1_static.energy
             + eacp.energy
             + e1.energy
@@ -3826,7 +3840,7 @@ impl Model {
             + e4.energy
             + emfx.energy
             + eofx.energy;
-        let total_energy = total_energy_without_recovered_kfock + ekfock.energy;
+        let total_energy = total_energy_without_combined_exchange + ekfock.energy;
         let total_fock = gxtb_sum_component_focks(
             &[
                 &eeht,
@@ -3859,7 +3873,7 @@ impl Model {
             emfx,
             eofx,
             ekfock,
-            total_energy_without_recovered_kfock,
+            total_energy_without_combined_exchange,
             total_energy,
             total_fock,
         })
@@ -4058,7 +4072,7 @@ impl Model {
 
     /// Build the single released exchange owner and its mutually exclusive
     /// paper diagnostics from one or two AO-density channels.
-    pub fn fixed_density_released_exchange_component_from_spin_densities_pre_scf_state(
+    pub fn fixed_density_exchange_component_from_spin_densities_pre_scf_state(
         &self,
         structure: &Structure,
         basis: &BasisSet,
@@ -4170,7 +4184,7 @@ impl Model {
         let ekfock = gxtb_fock_only_component(
             structure,
             basis,
-            exchange_weights.recovered_kfock_hadamard * exchange_energy.recovered_kfock_hadamard,
+            exchange_weights.combined_exchange * exchange_energy.combined_exchange,
             ekfock_fock,
         );
         Ok(GxtbFixedDensityExchangeComponentSet { emfx, eofx, ekfock })
@@ -4646,13 +4660,13 @@ impl Model {
             basis,
             state,
             translations,
-            GxtbPbcAcpContraction::binary_for_structure(structure),
+            GxtbPbcAcpContraction::for_structure(structure),
         )
     }
 
     /// Build the g-xTB ACP matrix using an explicit PBC contraction policy.
     ///
-    /// Use `Binary3dStubZero` only for xtb-binary parity recovery. The explicit
+    /// Use `ZeroPeriodicContribution` only for xtb-binary parity recovery. The explicit
     /// `SumOverlapThenContract` policy remains the paper-aligned Gamma-point
     /// extension of the SI Eq. 78c auxiliary-overlap product.
     pub fn acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
@@ -4741,7 +4755,7 @@ impl Model {
             acp_basis,
             state,
             translations,
-            GxtbPbcAcpContraction::binary_for_structure(structure),
+            GxtbPbcAcpContraction::for_structure(structure),
         )
     }
 
@@ -4819,9 +4833,9 @@ impl Model {
         // route consumes the translations frozen in the accepted pre-SCF
         // state.  Alternative image contractions remain explicit diagnostic
         // calls through the non-binary ACP modes below.
-        let released_periodic_owner = structure.periodic != PeriodicBoundary::None
-            && acp_contraction == GxtbPbcAcpContraction::Binary3dStubZero;
-        if released_periodic_owner {
+        let periodic_exchange_owner = structure.periodic != PeriodicBoundary::None
+            && acp_contraction == GxtbPbcAcpContraction::ZeroPeriodicContribution;
+        if periodic_exchange_owner {
             let state_translations = state.translations();
             let same_translations = translations.dim() == state_translations.dim()
                 && translations
@@ -4836,7 +4850,7 @@ impl Model {
             }
         }
         let h_eht = if let Some(prepared) = prepared_h_eht {
-            if structure.periodic != PeriodicBoundary::None && !released_periodic_owner {
+            if structure.periodic != PeriodicBoundary::None && !periodic_exchange_owner {
                 return Err(Error::InvalidInput(
                     "prepared periodic H_EHT requires the released periodic H0 owner".to_string(),
                 ));
@@ -4850,7 +4864,7 @@ impl Model {
                 )));
             }
             prepared
-        } else if released_periodic_owner {
+        } else if periodic_exchange_owner {
             let h0 = CoreHamiltonian::new_gxtb(structure, h0_basis)?;
             let shell_selfenergy =
                 gxtb_h0_shell_selfenergy_from_internal_cn(&h0, h0_basis, structure, state)?;
@@ -4901,7 +4915,7 @@ impl Model {
             }
             prepared
         } else {
-            let field = gxtb_h0_binary_anisotropy_field(structure)?;
+            let field = gxtb_h0_anisotropy_field(structure)?;
             let (_h1_integrals, matrix) =
                 build_integral_bundle_and_local_centered_vector_matrix_for_structure(
                     acp_basis,
@@ -4912,7 +4926,7 @@ impl Model {
         };
         // The released periodic ACP owner is identically zero. Runtime compact
         // preparation can omit both its computation and its dense zero matrix.
-        let h_acp = if !retain_component_planes && released_periodic_owner {
+        let h_acp = if !retain_component_planes && periodic_exchange_owner {
             None
         } else if let Some(source) = prepared_finite_acp_source {
             if structure.periodic != PeriodicBoundary::None

@@ -605,7 +605,7 @@ mod tests {
                         dbocorr.view(),
                     )
                     .unwrap();
-                    let overlap_fock = recovered_live_qsh_kfock_directional_fock_derivative(
+                    let overlap_fock = live_qsh_kfock_directional_fock_derivative(
                         &kfock,
                         input,
                         densities[0].view(),
@@ -634,7 +634,7 @@ mod tests {
             GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
                 .expect("build production released exchange runtime");
         let split = released_runtime
-            .released_kfock_derivative_split_for_density_with_shell_charges(
+            .kfock_derivative_split_for_density_with_shell_charges(
                 &structure,
                 &basis,
                 &overlap,
@@ -656,13 +656,7 @@ mod tests {
             1.0e-14,
         );
         let replay = kfock
-            .replay_for_density_with_nspin(
-                &structure,
-                &basis,
-                overlap.view(),
-                densities[0].view(),
-                1,
-            )
+            .evaluate_density_with_nspin(&structure, &basis, overlap.view(), densities[0].view(), 1)
             .expect("replay released KFOCK for overlap-handoff diagnosis");
         let mut source_accumulator = gxtb_kfock_cluster1_product_source_from_shell_charges(
             &structure,
@@ -672,7 +666,7 @@ mod tests {
             qsh.view(),
         )
         .unwrap();
-        gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+        gxtb_kfock_add_symmetric_onsite_source(
             &mut source_accumulator,
             overlap.view(),
             replay
@@ -779,7 +773,7 @@ mod tests {
                 if row != col {
                     direction[[col, row]] = 1.0;
                 }
-                let fock_derivative = recovered_live_qsh_kfock_directional_fock_derivative(
+                let fock_derivative = live_qsh_kfock_directional_fock_derivative(
                     &kfock,
                     input,
                     densities[0].view(),
@@ -824,7 +818,7 @@ mod tests {
             ),
             (
                 "P_final_cache",
-                sym(densities[0].dot(&replay.post_cluster3.final_cache), -0.25),
+                sym(densities[0].dot(&replay.cache_assembly.final_cache), -0.25),
             ),
         ];
         for (label, candidate) in candidates {
@@ -860,13 +854,7 @@ mod tests {
 
         reset_gxtb_kfock_unprepared_live_source_build_count();
         kfock
-            .replay_for_density_with_nspin(
-                &structure,
-                &basis,
-                overlap.view(),
-                densities[0].view(),
-                1,
-            )
+            .evaluate_density_with_nspin(&structure, &basis, overlap.view(), densities[0].view(), 1)
             .expect("replay released get_kfock runtime");
 
         assert_eq!(
@@ -895,15 +883,9 @@ mod tests {
             .expect("refresh live get_gons cache");
 
         let diagnostic_replay = kfock
-            .replay_for_density_with_nspin(
-                &structure,
-                &basis,
-                overlap.view(),
-                densities[0].view(),
-                1,
-            )
+            .evaluate_density_with_nspin(&structure, &basis, overlap.view(), densities[0].view(), 1)
             .expect("full diagnostic KFOCK replay");
-        let diagnostic = diagnostic_replay.post_cluster3.final_cache.clone();
+        let diagnostic = diagnostic_replay.cache_assembly.final_cache.clone();
         reset_gxtb_kfock_symmetric_product_call_count();
         let production = kfock
             .production_cache_for_density_with_nspin(
@@ -1003,13 +985,7 @@ mod tests {
             GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges(&structure, &basis, qsh.view())
                 .expect("build released get_kfock runtime");
         let replay = kfock
-            .replay_for_density_with_nspin(
-                &structure,
-                &basis,
-                overlap.view(),
-                densities[0].view(),
-                1,
-            )
+            .evaluate_density_with_nspin(&structure, &basis, overlap.view(), densities[0].view(), 1)
             .expect("prepare released get_kfock replay");
         let input = DenseFockInput {
             structure: &structure,
@@ -1023,7 +999,7 @@ mod tests {
         let zero_atom = Array2::<Real>::zeros((structure.natoms, structure.natoms));
 
         reset_gxtb_kfock_directional_build_counts();
-        recovered_live_qsh_kfock_directional_fock_derivative(
+        live_qsh_kfock_directional_fock_derivative(
             &kfock,
             input,
             densities[0].view(),
@@ -1052,7 +1028,7 @@ mod tests {
 
         reset_gxtb_kfock_directional_fock_replay_count();
         runtime
-            .released_kfock_runtime_derivative_for_density_with_shell_charges(
+            .kfock_runtime_derivative_for_density_with_shell_charges(
                 &structure,
                 &basis,
                 &overlap,
@@ -1663,7 +1639,7 @@ mod tests {
         ];
         let left_dual = ofx_dual_density(overlap.view(), left.view()).unwrap();
         let right_dual = ofx_dual_density(overlap.view(), right.view()).unwrap();
-        let oriented = ofx_fock_from_oriented_dual_density_eq155(
+        let oriented = ofx_fock_from_oriented_dual_density(
             &basis,
             overlap.view(),
             right_dual.view(),
@@ -1707,14 +1683,14 @@ mod tests {
         let right_dual = ofx_dual_density(overlap.view(), right.view()).unwrap();
         let right_transpose_dual = ofx_dual_density(overlap.view(), right.t()).unwrap();
         let right_symmetric_dual = &right_dual + &right_transpose_dual;
-        let oriented = ofx_fock_from_oriented_dual_density_eq155(
+        let oriented = ofx_fock_from_oriented_dual_density(
             &basis,
             overlap.view(),
             right_dual.view(),
             lambda.view(),
         )
         .unwrap();
-        let transpose = ofx_fock_from_oriented_dual_density_eq155(
+        let transpose = ofx_fock_from_oriented_dual_density(
             &basis,
             overlap.view(),
             right_transpose_dual.view(),
@@ -1859,7 +1835,7 @@ mod tests {
         let kfock =
             GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges(&structure, &basis, qsh.view())
                 .expect("build released get_kfock dense Fock runtime");
-        let mut contribution = GxtbMfxOfxDenseFock::with_recovered_kfock_runtime(
+        let mut contribution = GxtbMfxOfxDenseFock::with_kfock_runtime(
             GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
                 .expect("build default g-xTB MFX dense Fock"),
             GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
@@ -1868,7 +1844,7 @@ mod tests {
             GxtbExchangeTermWeights {
                 mfx: 0.0,
                 ofx: 0.0,
-                recovered_kfock_hadamard: 1.0,
+                combined_exchange: 1.0,
                 same_center_mfx: 1.0,
                 open_shell_same_center_mfx: 1.0,
             },
@@ -1937,11 +1913,11 @@ mod tests {
                 qsh.view(),
             )
             .unwrap();
-            GxtbMfxOfxDenseFock::with_recovered_kfock_runtime(
+            GxtbMfxOfxDenseFock::with_kfock_runtime(
                 GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
                 GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
                 kfock,
-                GxtbExchangeTermWeights::binary_parity_defaults(),
+                GxtbExchangeTermWeights::production_defaults(),
             )
             .unwrap()
         };
@@ -2004,11 +1980,11 @@ mod tests {
                 qsh.view(),
             )
             .unwrap();
-            GxtbMfxOfxDenseFock::with_recovered_kfock_runtime(
+            GxtbMfxOfxDenseFock::with_kfock_runtime(
                 GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
                 GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
                 kfock,
-                GxtbExchangeTermWeights::binary_parity_defaults(),
+                GxtbExchangeTermWeights::production_defaults(),
             )
             .unwrap()
         };
@@ -2071,7 +2047,7 @@ mod tests {
                 density: &density_f32,
                 overlap: &overlap_f32,
                 invariant_scale: &prepared.invariant_scale,
-                cluster1_scales: &prepared.cluster1_scales,
+                local_correction_scale_fields: &prepared.local_correction_scale_fields,
                 onsite_lambda: &prepared.onsite_lambda,
                 shell_meta: &shell_meta,
                 charge_derivative: &prepared.charge_derivative,
@@ -2137,11 +2113,11 @@ mod tests {
                 qsh.view(),
             )
             .unwrap();
-            GxtbMfxOfxDenseFock::with_recovered_kfock_runtime(
+            GxtbMfxOfxDenseFock::with_kfock_runtime(
                 GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
                 GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
                 kfock,
-                GxtbExchangeTermWeights::binary_parity_defaults(),
+                GxtbExchangeTermWeights::production_defaults(),
             )
             .unwrap()
         };
@@ -2196,19 +2172,19 @@ mod tests {
     fn exchange_owner_is_exclusive_for_paper_and_released_paths() {
         assert_eq!(
             GxtbExchangeTermWeights::mfx_ofx_only().owner().unwrap(),
-            Some(GxtbExchangeOwner::PaperMfxOfx)
+            Some(GxtbExchangeOwner::SeparateMfxOfx)
         );
         assert_eq!(
-            GxtbExchangeTermWeights::binary_parity_defaults()
+            GxtbExchangeTermWeights::production_defaults()
                 .owner()
                 .unwrap(),
-            Some(GxtbExchangeOwner::ReleasedKfock)
+            Some(GxtbExchangeOwner::CombinedMfxOfx)
         );
 
         let mixed = GxtbExchangeTermWeights {
             mfx: 1.0,
             ofx: 1.0,
-            recovered_kfock_hadamard: 1.0,
+            combined_exchange: 1.0,
             same_center_mfx: 1.0,
             open_shell_same_center_mfx: 1.0,
         };
@@ -2229,7 +2205,7 @@ mod tests {
         let inactive_terms = contribution.inactive_exchange_terms();
 
         assert_eq!(inactive_terms.len(), 1);
-        assert_eq!(inactive_terms[0].name, "released get_kfock exchange owner");
+        assert_eq!(inactive_terms[0].name, "combined exchange");
         assert_close(
             "inactive get_kfock Hadamard scale",
             inactive_terms[0].scale,
@@ -2239,7 +2215,7 @@ mod tests {
         assert!(
             inactive_terms[0]
                 .reason
-                .contains("paper MFX+OFX diagnostic owner"),
+                .contains("separate MFX+OFX formulation"),
             "inactive term reason should identify the selected paper owner"
         );
     }
@@ -2253,13 +2229,13 @@ mod tests {
                 .expect("build default g-xTB combined exchange");
         assert_close(
             "default recovered get_kfock Hadamard gate",
-            source_contribution.term_weights().recovered_kfock_hadamard,
-            GXTB_KFOCK_HADAMARD_GATE,
+            source_contribution.term_weights().combined_exchange,
+            GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT,
             0.0,
         );
         assert_close(
             "default released get_kfock exchange owner is active",
-            GXTB_KFOCK_HADAMARD_GATE,
+            GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT,
             1.0,
             0.0,
         );
@@ -2281,7 +2257,7 @@ mod tests {
             .expect("source generator should build the released KFOCK exchange surface");
 
         assert_eq!(
-            sources.recovered_kfock_hadamard.len(),
+            sources.combined_exchange.len(),
             1,
             "source generator should expose one released KFOCK AO-cache owner channel",
         );
@@ -2292,7 +2268,7 @@ mod tests {
             "released-default source generation must not evaluate zero-weight paper MFX/OFX owners"
         );
         assert!(
-            sources.recovered_kfock_hadamard[0]
+            sources.combined_exchange[0]
                 .iter()
                 .any(|value| value.abs() > 1.0e-12),
             "default released KFOCK AO-cache owner should be active",
@@ -2397,7 +2373,7 @@ mod tests {
             sources.ofx_assemblies.is_empty(),
             "OFX source was evaluated"
         );
-        assert_eq!(sources.recovered_kfock_hadamard.len(), 1);
+        assert_eq!(sources.combined_exchange.len(), 1);
 
         let energy = contribution
             .component_energy_for_density_with_shell_charges(
@@ -2411,9 +2387,9 @@ mod tests {
             .expect("evaluate released-default exchange energy");
         assert_eq!(energy.mfx, 0.0, "MFX energy was evaluated");
         assert_eq!(energy.ofx, 0.0, "OFX energy was evaluated");
-        assert_eq!(energy.total_without_recovered_kfock, 0.0);
-        assert!(energy.recovered_kfock_hadamard.abs() > 1.0e-12);
-        assert_eq!(energy.total, energy.recovered_kfock_hadamard);
+        assert_eq!(energy.separate_exchange_total, 0.0);
+        assert!(energy.combined_exchange.abs() > 1.0e-12);
+        assert_eq!(energy.total, energy.combined_exchange);
     }
 
     #[test]
@@ -2579,8 +2555,7 @@ mod tests {
             mfx_energy_from_fock_partitioned_by_atom(&basis, mfx_fock.view(), density.view())
                 .unwrap();
         let dual_density = ofx_dual_density(overlap.view(), density.view()).unwrap();
-        let ofx_assembly =
-            ofx_energy_eq155_assembly(&basis, dual_density.view(), lambda.view()).unwrap();
+        let ofx_assembly = ofx_energy_assembly(&basis, dual_density.view(), lambda.view()).unwrap();
 
         assert_close(
             "combined exchange MFX partition total",
@@ -2626,7 +2601,7 @@ mod tests {
         );
         assert_close(
             "combined exchange total without recovered KFOCK",
-            energy.total_without_recovered_kfock,
+            energy.separate_exchange_total,
             mfx_partition.total + ofx_assembly.total,
             1.0e-14,
         );
@@ -2696,10 +2671,10 @@ mod tests {
             .unwrap();
         let expected_mfx = mfx_energy_from_fock(mfx_alpha.view(), alpha_density.view()).unwrap()
             + mfx_energy_from_fock(mfx_beta.view(), beta_density.view()).unwrap();
-        let ofx_alpha_energy = ofx_energy_eq155_assembly(&basis, dual_alpha.view(), lambda.view())
+        let ofx_alpha_energy = ofx_energy_assembly(&basis, dual_alpha.view(), lambda.view())
             .unwrap()
             .total;
-        let ofx_beta_energy = ofx_energy_eq155_assembly(&basis, dual_beta.view(), lambda.view())
+        let ofx_beta_energy = ofx_energy_assembly(&basis, dual_beta.view(), lambda.view())
             .unwrap()
             .total;
 
@@ -2727,7 +2702,7 @@ mod tests {
             GxtbExchangeTermWeights {
                 mfx: 1.0,
                 ofx: 1.0,
-                recovered_kfock_hadamard: 0.0,
+                combined_exchange: 0.0,
                 same_center_mfx: 1.75,
                 open_shell_same_center_mfx: 1.0,
             },
@@ -2774,7 +2749,7 @@ mod tests {
         );
         assert_close(
             "finite same-center scaled total",
-            energy.total_without_recovered_kfock,
+            energy.separate_exchange_total,
             expected_mfx
                 + ofx_energy_from_dual_density(&basis, dual_density.view(), lambda.view()).unwrap(),
             1.0e-14,
@@ -2843,7 +2818,7 @@ mod tests {
             GxtbExchangeTermWeights {
                 mfx: 1.0,
                 ofx: 1.0,
-                recovered_kfock_hadamard: 0.0,
+                combined_exchange: 0.0,
                 same_center_mfx: 1.6,
                 open_shell_same_center_mfx: 1.0,
             },
@@ -2910,7 +2885,7 @@ mod tests {
             GxtbExchangeTermWeights {
                 mfx: 1.0,
                 ofx: 1.0,
-                recovered_kfock_hadamard: 0.0,
+                combined_exchange: 0.0,
                 same_center_mfx: 1.0,
                 open_shell_same_center_mfx: 1.5,
             },
@@ -2980,24 +2955,27 @@ mod tests {
     }
 
     #[test]
-    fn default_combined_exchange_reports_active_exclusive_kfock_source_ownership() {
+    fn default_combined_exchange_reports_semantic_kfock_runtime_status() {
         let (structure, _model, basis) = water_prescf_basis_for_binary_kfock_fixture();
         let contribution =
             GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
                 .expect("build default g-xTB combined exchange");
         assert_close(
             "default KFOCK owner weight",
-            contribution.term_weights().recovered_kfock_hadamard,
+            contribution.term_weights().combined_exchange,
             1.0,
             0.0,
         );
         assert_eq!(
             contribution.exchange_owner().unwrap(),
-            Some(GxtbExchangeOwner::ReleasedKfock)
+            Some(GxtbExchangeOwner::CombinedMfxOfx)
         );
         assert_eq!(
-            contribution.recovered_kfock_source_ownership().label(),
-            "active_eq155_live_shell_charge_replay"
+            contribution.kfock_runtime_status(),
+            GxtbKfockRuntimeStatus {
+                enabled: true,
+                source: Some(GxtbKfockOnecenterSource::LiveShellCharges),
+            }
         );
         assert!(
             contribution.inactive_exchange_terms().is_empty(),
@@ -3014,7 +2992,7 @@ mod tests {
 
         assert_eq!(
             contribution.exchange_owner().unwrap(),
-            Some(GxtbExchangeOwner::ReleasedKfock)
+            Some(GxtbExchangeOwner::CombinedMfxOfx)
         );
         assert_eq!(
             contribution.inactive_paper_matrix_count_for_test(),

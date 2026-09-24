@@ -18,7 +18,8 @@ use dftd3::{D3Dispersion, D3Parameters};
 use mctc::env::Real;
 use mctc::io::Structure;
 
-use super::{GxtbClassicalEnergyComponents, Model, PreparedSystem, ResponseLevel};
+use super::model::GxtbClassicalEnergyComponents;
+use super::{Model, PreparedSystem, ResponseLevel};
 
 /// Source terms used by the released g-xTB D4 summary.
 #[derive(Debug, Clone, Copy, PartialEq)]

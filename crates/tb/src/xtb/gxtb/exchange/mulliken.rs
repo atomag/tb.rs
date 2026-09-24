@@ -517,7 +517,7 @@ pub fn gxtb_bocorr_damping_matrix_periodic_images_from_tables(
 /// of evaluating the finite `get_gbocorr_0d` damping formula. Address-level
 /// provenance remains under `gxtb::audit::binary::exchange`; production owns
 /// only the validated zero-matrix semantics.
-pub fn gxtb_bocorr_periodic_kmatrix_binary(structure: &Structure) -> Result<Array2<Real>> {
+pub fn gxtb_bocorr_periodic_kmatrix(structure: &Structure) -> Result<Array2<Real>> {
     if structure.positions.len() != structure.natoms {
         return Err(Error::InvalidInput(format!(
             "g-xTB periodic BO correction binary branch needs {} positions, got {}",
@@ -1129,7 +1129,7 @@ pub fn mfx_fock_matrix(
 /// addends; `unscaled_sum` is their sum, and `fock` applies the common `-1/8`
 /// factor.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GxtbMfxEq153DenseAssembly {
+pub struct GxtbMfxFockComponents {
     /// `S × P`, feeding `[gamma ◦ (S × P)] × S`.
     pub overlap_density_source: Array2<Real>,
     /// `P × S`, feeding `S × [(P × S) ◦ gamma]`.
@@ -1157,7 +1157,7 @@ pub struct GxtbMfxEq153DenseAssembly {
 /// the explicit overlap factors in Eq.153, which is the part contracted with
 /// actual AO overlap derivatives in the SI Lagrangian framework.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GxtbMfxEq153FockOverlapDerivative {
+pub struct GxtbMfxFockOverlapDerivative {
     pub overlap_density_source_derivative: Array2<Real>,
     pub density_overlap_source_derivative: Array2<Real>,
     pub overlap_density_overlap_source_derivative: Array2<Real>,
@@ -1172,11 +1172,11 @@ pub struct GxtbMfxEq153FockOverlapDerivative {
 /// First differential of SI Eq.153 with respect to the range-separated kernel `gamma`.
 ///
 /// This is the `d gamma / dR` side of the coordinate-gradient descriptor.  It is
-/// separate from [`GxtbMfxEq153FockOverlapDerivative`] because the paper's Eq.23/24
+/// separate from [`GxtbMfxFockOverlapDerivative`] because the paper's Eq.23/24
 /// Lagrangian assembly contracts every explicit coordinate dependency at fixed
 /// MO coefficients, and `gamma(R)` is not an overlap derivative.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GxtbMfxEq153FockGammaDerivative {
+pub struct GxtbMfxFockGammaDerivative {
     pub mu_kappa_term_derivative: Array2<Real>,
     pub mu_nu_term_derivative: Array2<Real>,
     pub lambda_kappa_term_derivative: Array2<Real>,
@@ -1192,67 +1192,65 @@ pub struct GxtbMfxEq153FockGammaDerivative {
 /// fields explicit prevents a passing `dS` test from hiding an unrecovered
 /// kernel descriptor.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GxtbMfxEq153FockCoordinateDerivative {
-    pub overlap_derivative: GxtbMfxEq153FockOverlapDerivative,
-    pub gamma_derivative: GxtbMfxEq153FockGammaDerivative,
+pub struct GxtbMfxFockCoordinateDerivative {
+    pub overlap_derivative: GxtbMfxFockOverlapDerivative,
+    pub gamma_derivative: GxtbMfxFockGammaDerivative,
     pub fock_derivative: Array2<Real>,
 }
 
 /// Static paper-to-code map for SI Eq. 153 terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GxtbMfxEq153DenseAssemblyTermMapping {
+pub struct GxtbMfxTermReference {
     /// Gamma index placement in Eq. 152 / Eq. 153.
     pub gamma_placement: &'static str,
     /// Dense matrix expression in the SI Eq. 153 notation.
-    pub si_eq153_expression: &'static str,
-    /// Field in [`GxtbMfxEq153DenseAssembly`].
+    pub mfx_fock_expression: &'static str,
+    /// Field in [`GxtbMfxFockComponents`].
     pub dense_assembly_field: &'static str,
     /// Current compact Rust expression.
     pub compact_rust_path: &'static str,
-    /// Relation to the recovered post-cluster3 AO-cache handoff.
-    pub post_cluster3_handoff_role: &'static str,
+    /// Relation to the recovered post-density_terms AO-cache handoff.
+    pub cache_assembly_role: &'static str,
 }
 
-const GXTB_MFX_EQ153_DENSE_ASSEMBLY_TERM_MAPPINGS: [GxtbMfxEq153DenseAssemblyTermMapping; 4] = [
-    GxtbMfxEq153DenseAssemblyTermMapping {
+const GXTB_MFX_TERM_REFERENCES: [GxtbMfxTermReference; 4] = [
+    GxtbMfxTermReference {
         gamma_placement: "gamma_{mu,kappa}",
-        si_eq153_expression: "[gamma ◦ (S × P)] × S",
+        mfx_fock_expression: "[gamma ◦ (S × P)] × S",
         dense_assembly_field: "mu_kappa_term",
         compact_rust_path: "hadamard(gamma, overlap.dot(density)).dot(overlap)",
-        post_cluster3_handoff_role:
+        cache_assembly_role:
             "compact-left SP source; not the line-3220/3244 S×X×S product-source slot",
     },
-    GxtbMfxEq153DenseAssemblyTermMapping {
+    GxtbMfxTermReference {
         gamma_placement: "gamma_{mu,nu}",
-        si_eq153_expression: "gamma ◦ (S × P × S)",
+        mfx_fock_expression: "gamma ◦ (S × P × S)",
         dense_assembly_field: "mu_nu_term",
         compact_rust_path: "hadamard(gamma, overlap.dot(density).dot(overlap))",
-        post_cluster3_handoff_role:
+        cache_assembly_role:
             "compact center SPS source; not the line-3220/3244 S×X×S product-source slot",
     },
-    GxtbMfxEq153DenseAssemblyTermMapping {
+    GxtbMfxTermReference {
         gamma_placement: "gamma_{lambda,kappa}",
-        si_eq153_expression: "S × (gamma ◦ P) × S",
+        mfx_fock_expression: "S × (gamma ◦ P) × S",
         dense_assembly_field: "lambda_kappa_term",
         compact_rust_path: "overlap.dot(hadamard(gamma, density)).dot(overlap)",
-        post_cluster3_handoff_role:
-            "handoff-compatible: line 3220/3244 with product source X = gamma ◦ P",
+        cache_assembly_role: "handoff-compatible: line 3220/3244 with product source X = gamma ◦ P",
     },
-    GxtbMfxEq153DenseAssemblyTermMapping {
+    GxtbMfxTermReference {
         gamma_placement: "gamma_{lambda,nu}",
-        si_eq153_expression: "S × [(P × S) ◦ gamma]",
+        mfx_fock_expression: "S × [(P × S) ◦ gamma]",
         dense_assembly_field: "lambda_nu_term",
         compact_rust_path: "overlap.dot(hadamard(density.dot(overlap), gamma))",
-        post_cluster3_handoff_role:
+        cache_assembly_role:
             "compact-right PS source; not the line-3220/3244 S×X×S product-source slot",
     },
 ];
 
 /// Return the recovered SI Eq. 153 dense-term map used by
 /// [`mfx_fock_matrix_compact`].
-pub fn gxtb_mfx_eq153_dense_assembly_term_mappings(
-) -> &'static [GxtbMfxEq153DenseAssemblyTermMapping] {
-    &GXTB_MFX_EQ153_DENSE_ASSEMBLY_TERM_MAPPINGS
+pub fn gxtb_mfx_dense_assembly_term_mappings() -> &'static [GxtbMfxTermReference] {
+    &GXTB_MFX_TERM_REFERENCES
 }
 
 /// Build the line-3220/3244 product source for the SI Eq. 153
@@ -1263,7 +1261,7 @@ pub fn gxtb_mfx_eq153_dense_assembly_term_mappings(
 /// `lambda_kappa_term`.  The global MFX factor `-1/8` is intentionally not
 /// applied here because the recovered get_kfock handoff stores raw dense
 /// products.
-pub fn mfx_fock_matrix_eq153_lambda_kappa_product_source(
+pub fn mfx_fock_matrix_lambda_kappa_product_source(
     density: ArrayView2<'_, Real>,
     gamma: ArrayView2<'_, Real>,
 ) -> Result<Array2<Real>> {
@@ -1277,15 +1275,15 @@ pub fn mfx_fock_matrix_eq153_lambda_kappa_product_source(
     Ok(hadamard(gamma, density))
 }
 
-/// Replay the recovered post-cluster3 line-3220/3244 AO-cache handoff for the
+/// Replay the recovered post-density_terms line-3220/3244 AO-cache handoff for the
 /// SI Eq. 153 `gamma_{lambda,kappa}` dense addend.
-pub fn mfx_fock_matrix_eq153_lambda_kappa_handoff(
+pub fn mfx_fock_matrix_lambda_kappa_handoff(
     overlap: ArrayView2<'_, Real>,
     density: ArrayView2<'_, Real>,
     gamma: ArrayView2<'_, Real>,
 ) -> Result<Array2<Real>> {
     validate_square_same_shape("MFX Eq. 153 lambda-kappa handoff", overlap, density, gamma)?;
-    let product_source = mfx_fock_matrix_eq153_lambda_kappa_product_source(density, gamma)?;
+    let product_source = mfx_fock_matrix_lambda_kappa_product_source(density, gamma)?;
     let zero_workspace = Array2::<Real>::zeros(overlap.dim());
     let zero_scratch = Array2::<Real>::zeros(overlap.dim());
     Ok(gxtb_get_kfock_apply_symmetric_source_dsymm_dgemm_segment(
@@ -1294,7 +1292,7 @@ pub fn mfx_fock_matrix_eq153_lambda_kappa_handoff(
         zero_workspace.view(),
         zero_scratch.view(),
     )?
-    .dense_exchange_product_after_line_3244)
+    .two_sided_overlap_product)
 }
 
 /// Dense matrix contraction for SI Eq. 153.
@@ -1302,11 +1300,11 @@ pub fn mfx_fock_matrix_eq153_lambda_kappa_handoff(
 /// With `S` as overlap, `P` as density, and `gamma` as the AO-resolved MFX
 /// kernel, this evaluates the four Eq. 152 gamma placements as
 /// `(gamma o SP)S`, `gamma o SPS`, `S(gamma o P)S`, and `S((PS) o gamma)`.
-pub fn mfx_fock_matrix_eq153_assembly(
+pub fn mfx_fock_matrix_assembly(
     overlap: ArrayView2<'_, Real>,
     density: ArrayView2<'_, Real>,
     gamma: ArrayView2<'_, Real>,
-) -> Result<GxtbMfxEq153DenseAssembly> {
+) -> Result<GxtbMfxFockComponents> {
     validate_square_same_shape("MFX overlap", overlap, density, gamma)?;
     let overlap_density_source = overlap.dot(&density);
     let density_overlap_source = density.dot(&overlap);
@@ -1320,7 +1318,7 @@ pub fn mfx_fock_matrix_eq153_assembly(
     let unscaled_sum = &mu_kappa_term + &mu_nu_term + &lambda_kappa_term + &lambda_nu_term;
     let fock = unscaled_sum.mapv(|value| -0.125 * value);
 
-    Ok(GxtbMfxEq153DenseAssembly {
+    Ok(GxtbMfxFockComponents {
         overlap_density_source,
         density_overlap_source,
         overlap_density_overlap_source,
@@ -1338,7 +1336,7 @@ pub fn mfx_fock_matrix_compact(
     density: ArrayView2<'_, Real>,
     gamma: ArrayView2<'_, Real>,
 ) -> Result<Array2<Real>> {
-    Ok(mfx_fock_matrix_eq153_assembly(overlap, density, gamma)?.fock)
+    Ok(mfx_fock_matrix_assembly(overlap, density, gamma)?.fock)
 }
 
 /// Differentiate the SI Eq.153 MFX Fock matrix with respect to `dS`.
@@ -1350,12 +1348,12 @@ pub fn mfx_fock_matrix_compact(
 /// where Eq.153 has
 /// `A=(gamma o (S*P))*S`, `B=gamma o (S*P*S)`,
 /// `C=S*(gamma o P)*S`, and `D=S*((P*S) o gamma)`.
-pub fn mfx_fock_matrix_eq153_overlap_derivative(
+pub fn mfx_fock_matrix_overlap_derivative(
     overlap: ArrayView2<'_, Real>,
     density: ArrayView2<'_, Real>,
     gamma: ArrayView2<'_, Real>,
     overlap_derivative: ArrayView2<'_, Real>,
-) -> Result<GxtbMfxEq153FockOverlapDerivative> {
+) -> Result<GxtbMfxFockOverlapDerivative> {
     validate_square_same_shape("MFX overlap derivative", overlap, density, gamma)?;
     if overlap_derivative.dim() != overlap.dim() {
         return Err(Error::InvalidInput(format!(
@@ -1396,7 +1394,7 @@ pub fn mfx_fock_matrix_eq153_overlap_derivative(
         + &lambda_nu_term_derivative;
     let fock_derivative = unscaled_sum_derivative.mapv(|value| -0.125 * value);
 
-    Ok(GxtbMfxEq153FockOverlapDerivative {
+    Ok(GxtbMfxFockOverlapDerivative {
         overlap_density_source_derivative,
         density_overlap_source_derivative,
         overlap_density_overlap_source_derivative,
@@ -1415,12 +1413,12 @@ pub fn mfx_fock_matrix_eq153_overlap_derivative(
 ///
 /// `dF = -1/8 * ([dγ o (S*P)]*S + dγ o (S*P*S) + S*(dγ o P)*S
 ///              + S*((P*S) o dγ))`.
-pub fn mfx_fock_matrix_eq153_gamma_derivative(
+pub fn mfx_fock_matrix_gamma_derivative(
     overlap: ArrayView2<'_, Real>,
     density: ArrayView2<'_, Real>,
     gamma: ArrayView2<'_, Real>,
     gamma_derivative: ArrayView2<'_, Real>,
-) -> Result<GxtbMfxEq153FockGammaDerivative> {
+) -> Result<GxtbMfxFockGammaDerivative> {
     validate_square_same_shape("MFX gamma derivative", overlap, density, gamma)?;
     if gamma_derivative.dim() != gamma.dim() {
         return Err(Error::InvalidInput(format!(
@@ -1456,7 +1454,7 @@ pub fn mfx_fock_matrix_eq153_gamma_derivative(
         + &lambda_nu_term_derivative;
     let fock_derivative = unscaled_sum_derivative.mapv(|value| -0.125 * value);
 
-    Ok(GxtbMfxEq153FockGammaDerivative {
+    Ok(GxtbMfxFockGammaDerivative {
         mu_kappa_term_derivative,
         mu_nu_term_derivative,
         lambda_kappa_term_derivative,
@@ -1471,20 +1469,19 @@ pub fn mfx_fock_matrix_eq153_gamma_derivative(
 /// `overlap_derivative` includes direct AO-overlap motion plus the q-vSZP
 /// contraction contribution. `gamma_derivative` is the coordinate derivative of
 /// the screened range-separated kernel from SI Eq.149.
-pub fn mfx_fock_matrix_eq153_coordinate_derivative(
+pub fn mfx_fock_matrix_coordinate_derivative(
     overlap: ArrayView2<'_, Real>,
     density: ArrayView2<'_, Real>,
     gamma: ArrayView2<'_, Real>,
     overlap_derivative: ArrayView2<'_, Real>,
     gamma_derivative: ArrayView2<'_, Real>,
-) -> Result<GxtbMfxEq153FockCoordinateDerivative> {
+) -> Result<GxtbMfxFockCoordinateDerivative> {
     let overlap_part =
-        mfx_fock_matrix_eq153_overlap_derivative(overlap, density, gamma, overlap_derivative)?;
-    let gamma_part =
-        mfx_fock_matrix_eq153_gamma_derivative(overlap, density, gamma, gamma_derivative)?;
+        mfx_fock_matrix_overlap_derivative(overlap, density, gamma, overlap_derivative)?;
+    let gamma_part = mfx_fock_matrix_gamma_derivative(overlap, density, gamma, gamma_derivative)?;
     let fock_derivative = &overlap_part.fock_derivative + &gamma_part.fock_derivative;
 
-    Ok(GxtbMfxEq153FockCoordinateDerivative {
+    Ok(GxtbMfxFockCoordinateDerivative {
         overlap_derivative: overlap_part,
         gamma_derivative: gamma_part,
         fock_derivative,

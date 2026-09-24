@@ -16,9 +16,9 @@ pub struct Energy {
     pub ofx_offdiagonal_pair: Real,
     pub ofx_rotational_shell: Real,
     pub same_center_onsite_handoff: Real,
-    pub recovered_kfock_hadamard: Real,
+    pub combined_exchange: Real,
     pub total: Real,
-    pub total_without_recovered_kfock: Real,
+    pub separate_exchange_total: Real,
 }
 
 /// AO-gamma backed dense MFX contribution for the SCF dense-Fock hook.
@@ -147,19 +147,19 @@ impl DenseFockContribution for GxtbMfxDenseFock {
 
 /// Exchange term weights for the current g-xTB dense-Fock runtime.
 ///
-/// MFX and OFX are paper-defined SI Secs. 1.15-1.16 terms. The
-/// `recovered_kfock_hadamard` slot names the decompile-backed helper clusters
-/// at the same exchange-Fock boundary.
+/// `mfx` and `ofx` weight the separate Mulliken and onsite formulations.
+/// `combined_exchange` weights the combined density-matrix exchange operator.
+/// These formulations are mutually exclusive to prevent double-counting.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbExchangeTermWeights {
     pub mfx: Real,
     pub ofx: Real,
-    pub recovered_kfock_hadamard: Real,
+    pub combined_exchange: Real,
     pub same_center_mfx: Real,
     pub open_shell_same_center_mfx: Real,
 }
 
-/// Released `get_kgrad` derivative handoff split.
+/// Explicit-coordinate and overlap-response components of the exchange derivative.
 ///
 /// The x86 implementation writes the finite shell-gamma/Mulliken and
 /// bond-order response through the explicit exchange-gradient target, while
@@ -167,7 +167,7 @@ pub struct GxtbExchangeTermWeights {
 /// the downstream overlap/Pulay owner.  The two Cartesian responses below are
 /// the exact directional equivalents of those distinct binary destinations.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GxtbReleasedKfockDerivativeSplit {
+pub struct GxtbKfockDerivativeComponents {
     pub explicit_mulliken_bocorr_gradient: Array2<Real>,
     pub explicit_mulliken_bocorr_sigma: Array2<Real>,
     pub overlap_handoff_gradient: Array2<Real>,
@@ -183,7 +183,7 @@ pub struct GxtbReleasedKfockDerivativeSplit {
 /// channels. The overlap channel stays as its independently required AO
 /// adjoint and is consumed by the downstream H0/Pulay writer.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GxtbReleasedKfockRuntimeDerivative {
+pub struct GxtbKfockRuntimeDerivative {
     pub explicit_mulliken_bocorr_gradient: Array2<Real>,
     pub explicit_mulliken_bocorr_sigma: Array2<Real>,
     pub overlap_handoff_adjoint: Array2<Real>,
@@ -192,17 +192,15 @@ pub struct GxtbReleasedKfockRuntimeDerivative {
 /// Exclusive owner of the range-separated dense exchange surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GxtbExchangeOwner {
-    /// Paper SI Eq. 153 MFX plus SI Eq. 159 OFX.
-    PaperMfxOfx,
-    /// Released `get_kfock` cache written through the final worker descriptor.
-    ReleasedKfock,
+    /// Evaluate Mulliken and onsite exchange contributions separately (SI Eqs. 153 and 159).
+    SeparateMfxOfx,
+    /// Evaluate the combined exchange operator with live onsite charge corrections.
+    CombinedMfxOfx,
 }
 
-/// Runtime-visible exchange term that is implemented or recovered but disabled.
+/// Exchange contribution excluded by the selected formulation.
 ///
-/// This is intentionally small metadata, not a replacement for tests. It keeps
-/// paper/SI or decompile-backed terms visible at the SCF wiring point when the
-/// released binary path has not enabled the contribution.
+/// This metadata reports the excluded contribution and its selection reason.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GxtbInactiveExchangeTerm {
     pub name: &'static str,
@@ -211,53 +209,40 @@ pub struct GxtbInactiveExchangeTerm {
 }
 
 const GXTB_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 1] = [GxtbInactiveExchangeTerm {
-    name: "released get_kfock exchange owner",
+    name: "combined exchange",
     scale: 0.0,
-    reason: "the explicit paper MFX+OFX diagnostic owner is selected",
+    reason: "the separate MFX+OFX formulation is selected",
 }];
 const GXTB_NO_INACTIVE_EXCHANGE_TERMS: [GxtbInactiveExchangeTerm; 0] = [];
 
-/// Ownership state for the recovered `get_kfock` Hadamard replay branch.
+/// Runtime status of the dense K-Fock exchange path.
 ///
-/// This enum reports both active and gated source states. The released default
-/// selects the decompile-backed `get_kfock` owner exclusively; the paper
-/// SI Eq. 153 MFX plus SI Eq. 155/159 OFX path remains an explicit diagnostic
-/// owner selected through term weights.
+/// Availability, activation, and source policy are represented independently so
+/// diagnostic provenance does not become a permanent runtime taxonomy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GxtbRecoveredKfockSourceOwnership {
-    MissingRuntime,
-    GatedFixedTensorDiagnostic,
-    GatedEq155LiveShellChargeDiagnostic,
-    GatedEq156DualDensityDiagnostic,
-    ActiveFixedTensorReplay,
-    ActiveEq155LiveShellChargeReplay,
-    ActiveEq156DualDensityReplay,
+pub struct GxtbKfockRuntimeStatus {
+    /// Whether the dense K-Fock contribution participates in the current Fock build.
+    pub enabled: bool,
+    /// Source policy when K-Fock runtime state is present; `None` means no runtime state.
+    pub source: Option<GxtbKfockOnecenterSource>,
 }
 
-impl GxtbRecoveredKfockSourceOwnership {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::MissingRuntime => "missing_runtime",
-            Self::GatedFixedTensorDiagnostic => "gated_fixed_tensor_diagnostic",
-            Self::GatedEq155LiveShellChargeDiagnostic => "gated_eq155_live_shell_charge_diagnostic",
-            Self::GatedEq156DualDensityDiagnostic => "gated_eq156_dual_density_diagnostic",
-            Self::ActiveFixedTensorReplay => "active_fixed_tensor_replay",
-            Self::ActiveEq155LiveShellChargeReplay => "active_eq155_live_shell_charge_replay",
-            Self::ActiveEq156DualDensityReplay => "active_eq156_dual_density_replay",
-        }
+impl GxtbKfockRuntimeStatus {
+    pub const fn available(self) -> bool {
+        self.source.is_some()
     }
 }
 
 impl GxtbExchangeTermWeights {
-    /// Default released-runtime weights for exclusive whole-exchange ownership.
+    /// Default weights for exclusive combined-exchange evaluation.
     ///
     /// The released `get_kfock` cache owns the combined MFX/OFX surface. The
     /// paper MFX+OFX path remains available through [`Self::mfx_ofx_only`].
-    pub fn binary_parity_defaults() -> Self {
+    pub fn production_defaults() -> Self {
         Self {
             mfx: 0.0,
             ofx: 0.0,
-            recovered_kfock_hadamard: GXTB_KFOCK_HADAMARD_GATE,
+            combined_exchange: GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT,
             same_center_mfx: GXTB_SAME_CENTER_MFX_SCALE_DEFAULT,
             open_shell_same_center_mfx: GXTB_OPEN_SHELL_SAME_CENTER_MFX_SCALE_DEFAULT,
         }
@@ -269,7 +254,7 @@ impl GxtbExchangeTermWeights {
         Self {
             mfx: 1.0,
             ofx: 1.0,
-            recovered_kfock_hadamard: 0.0,
+            combined_exchange: 0.0,
             same_center_mfx: 1.0,
             open_shell_same_center_mfx: 1.0,
         }
@@ -277,30 +262,27 @@ impl GxtbExchangeTermWeights {
 
     /// Determine the active exchange owner after validating exclusivity.
     pub fn owner(self) -> Result<Option<GxtbExchangeOwner>> {
-        let paper_active = self.mfx != 0.0 || self.ofx != 0.0;
-        let released_active = self.recovered_kfock_hadamard != 0.0;
-        if paper_active && released_active {
+        let separate_active = self.mfx != 0.0 || self.ofx != 0.0;
+        let combined_active = self.combined_exchange != 0.0;
+        if separate_active && combined_active {
             return Err(Error::InvalidInput(format!(
                 "g-xTB exchange ownership is exclusive: paper MFX/OFX weights ({}, {}) cannot be combined with released KFOCK weight {}",
-                self.mfx, self.ofx, self.recovered_kfock_hadamard
+                self.mfx, self.ofx, self.combined_exchange
             )));
         }
-        Ok(match (paper_active, released_active) {
-            (true, false) => Some(GxtbExchangeOwner::PaperMfxOfx),
-            (false, true) => Some(GxtbExchangeOwner::ReleasedKfock),
+        Ok(match (separate_active, combined_active) {
+            (true, false) => Some(GxtbExchangeOwner::SeparateMfxOfx),
+            (false, true) => Some(GxtbExchangeOwner::CombinedMfxOfx),
             (false, false) => None,
             (true, true) => unreachable!(),
         })
     }
 
-    fn validate(self, has_recovered_kfock_runtime: bool) -> Result<()> {
+    fn validate(self, has_kfock_runtime: bool) -> Result<()> {
         for (name, value) in [
             ("MFX", self.mfx),
             ("OFX", self.ofx),
-            (
-                "recovered get_kfock Hadamard",
-                self.recovered_kfock_hadamard,
-            ),
+            ("recovered get_kfock Hadamard", self.combined_exchange),
             ("same-center MFX", self.same_center_mfx),
             (
                 "open-shell same-center MFX",
@@ -314,10 +296,10 @@ impl GxtbExchangeTermWeights {
             }
         }
         self.owner()?;
-        if self.recovered_kfock_hadamard != 0.0 && !has_recovered_kfock_runtime {
+        if self.combined_exchange != 0.0 && !has_kfock_runtime {
             return Err(Error::InvalidInput(format!(
                 "g-xTB recovered get_kfock Hadamard exchange needs recovered runtime state; got scale {}",
-                self.recovered_kfock_hadamard
+                self.combined_exchange
             )));
         }
         Ok(())
@@ -416,10 +398,10 @@ pub struct Fock {
     /// released KFOCK AO cache for the accepted density. The next macrocycle's
     /// Fock build consumes that same density, overlap, and shell-charge source;
     /// retain the cache instead of replaying the full staged product graph.
-    released_next_fock_cache: Option<GxtbReleasedNextFockCache>,
+    next_fock_cache: Option<GxtbNextFockCache>,
     /// GPU-owned full-Fock execution returns the matching exchange energy and
     /// final shell-response source before the next-cycle Fock is consumed.
-    released_external_generation: Option<GxtbReleasedExternalGeneration>,
+    exchange_generation_result: Option<GxtbExchangeGenerationResult>,
 }
 
 #[derive(Debug, Clone)]
@@ -432,24 +414,24 @@ enum GxtbExchangeStorage {
         kfock: Option<GxtbKfockDenseFock>,
     },
     /// Normal released production owns KFOCK exclusively.
-    ReleasedProduction { kfock: GxtbKfockDenseFock },
+    Combined { kfock: GxtbKfockDenseFock },
 }
 
 #[derive(Debug, Clone)]
-struct GxtbReleasedExternalGeneration {
+struct GxtbExchangeGenerationResult {
     generation: DenseFockStateGeneration,
     energy: Real,
     shell_potential_handoff: Array1<Real>,
 }
 
 #[derive(Debug, Clone)]
-struct GxtbReleasedNextFockCache {
+struct GxtbNextFockCache {
     generation: DenseFockStateGeneration,
     ao_caches: Vec<Array2<Real>>,
     scalar_responses: Vec<Array1<Real>>,
 }
 
-impl GxtbReleasedNextFockCache {
+impl GxtbNextFockCache {
     fn matches(
         &self,
         generation: Option<DenseFockStateGeneration>,
@@ -490,7 +472,7 @@ impl GxtbMfxOfxDenseFock {
         Self::with_optional_kfock(mfx, ofx, None, term_weights)
     }
 
-    pub fn with_recovered_kfock_runtime(
+    pub fn with_kfock_runtime(
         mfx: GxtbMfxDenseFock,
         ofx: GxtbOfxDenseFock,
         kfock: GxtbKfockDenseFock,
@@ -517,27 +499,27 @@ impl GxtbMfxOfxDenseFock {
             storage: GxtbExchangeStorage::Diagnostic { mfx, ofx, kfock },
             term_weights,
             last_shell_potential_handoff: None,
-            released_next_fock_cache: None,
-            released_external_generation: None,
+            next_fock_cache: None,
+            exchange_generation_result: None,
         })
     }
 
-    fn uses_released_default_topology(&self) -> bool {
+    fn uses_combined_exchange_topology(&self) -> bool {
         self.term_weights.mfx == 0.0
             && self.term_weights.ofx == 0.0
-            && self.term_weights.recovered_kfock_hadamard == 1.0
+            && self.term_weights.combined_exchange == 1.0
     }
 
     #[cfg(all(test, feature = "gxtb-audit"))]
     pub(crate) fn released_next_fock_cache_len_for_test(&self) -> Option<usize> {
-        self.released_next_fock_cache
+        self.next_fock_cache
             .as_ref()
             .map(|cache| cache.ao_caches.len())
     }
 
     #[cfg(all(test, feature = "gxtb-audit"))]
     pub(crate) fn released_next_fock_identity_matrix_count_for_test(&self) -> Option<usize> {
-        self.released_next_fock_cache.as_ref().map(|_| 0)
+        self.next_fock_cache.as_ref().map(|_| 0)
     }
 
     /// Build combined dense exchange from explicit MFX and OFX scalar inputs.
@@ -555,7 +537,7 @@ impl GxtbMfxOfxDenseFock {
             mfx,
             GxtbOfxDenseFock::from_gxtb_tables(structure, basis, fock_exchange_fraction)?,
             Some(kfock),
-            GxtbExchangeTermWeights::binary_parity_defaults(),
+            GxtbExchangeTermWeights::production_defaults(),
         )
     }
 
@@ -574,7 +556,7 @@ impl GxtbMfxOfxDenseFock {
             mfx,
             GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?,
             Some(kfock),
-            GxtbExchangeTermWeights::binary_parity_defaults(),
+            GxtbExchangeTermWeights::production_defaults(),
         )
     }
 
@@ -582,25 +564,25 @@ impl GxtbMfxOfxDenseFock {
         structure: &Structure,
         basis: &BasisSet,
     ) -> Result<Self> {
-        let term_weights = GxtbExchangeTermWeights::binary_parity_defaults();
+        let term_weights = GxtbExchangeTermWeights::production_defaults();
         term_weights.validate(true)?;
         Ok(Self {
-            storage: GxtbExchangeStorage::ReleasedProduction {
+            storage: GxtbExchangeStorage::Combined {
                 kfock: GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(
                     structure, basis,
                 )?,
             },
             term_weights,
             last_shell_potential_handoff: None,
-            released_next_fock_cache: None,
-            released_external_generation: None,
+            next_fock_cache: None,
+            exchange_generation_result: None,
         })
     }
 
     pub fn mfx(&self) -> &GxtbMfxDenseFock {
         match &self.storage {
             GxtbExchangeStorage::Diagnostic { mfx, .. } => mfx,
-            GxtbExchangeStorage::ReleasedProduction { .. } => {
+            GxtbExchangeStorage::Combined { .. } => {
                 panic!("released production exchange has no inactive MFX matrix")
             }
         }
@@ -609,7 +591,7 @@ impl GxtbMfxOfxDenseFock {
     pub fn ofx(&self) -> &GxtbOfxDenseFock {
         match &self.storage {
             GxtbExchangeStorage::Diagnostic { ofx, .. } => ofx,
-            GxtbExchangeStorage::ReleasedProduction { .. } => {
+            GxtbExchangeStorage::Combined { .. } => {
                 panic!("released production exchange has no inactive OFX matrix")
             }
         }
@@ -618,7 +600,7 @@ impl GxtbMfxOfxDenseFock {
     fn ofx_mut(&mut self) -> &mut GxtbOfxDenseFock {
         match &mut self.storage {
             GxtbExchangeStorage::Diagnostic { ofx, .. } => ofx,
-            GxtbExchangeStorage::ReleasedProduction { .. } => {
+            GxtbExchangeStorage::Combined { .. } => {
                 panic!("released production exchange has no inactive OFX matrix")
             }
         }
@@ -627,14 +609,14 @@ impl GxtbMfxOfxDenseFock {
     pub(crate) fn kfock(&self) -> Option<&GxtbKfockDenseFock> {
         match &self.storage {
             GxtbExchangeStorage::Diagnostic { kfock, .. } => kfock.as_ref(),
-            GxtbExchangeStorage::ReleasedProduction { kfock } => Some(kfock),
+            GxtbExchangeStorage::Combined { kfock } => Some(kfock),
         }
     }
 
     fn kfock_mut(&mut self) -> Option<&mut GxtbKfockDenseFock> {
         match &mut self.storage {
             GxtbExchangeStorage::Diagnostic { kfock, .. } => kfock.as_mut(),
-            GxtbExchangeStorage::ReleasedProduction { kfock } => Some(kfock),
+            GxtbExchangeStorage::Combined { kfock } => Some(kfock),
         }
     }
 
@@ -668,7 +650,7 @@ impl GxtbMfxOfxDenseFock {
     pub(crate) fn inactive_paper_matrix_count_for_test(&self) -> usize {
         match self.storage {
             GxtbExchangeStorage::Diagnostic { .. } => 2,
-            GxtbExchangeStorage::ReleasedProduction { .. } => 0,
+            GxtbExchangeStorage::Combined { .. } => 0,
         }
     }
 
@@ -681,32 +663,12 @@ impl GxtbMfxOfxDenseFock {
         self.term_weights.owner()
     }
 
-    pub fn recovered_kfock_source_ownership(&self) -> GxtbRecoveredKfockSourceOwnership {
-        let Some(kfock) = self.kfock() else {
-            return GxtbRecoveredKfockSourceOwnership::MissingRuntime;
-        };
-        let active = self.term_weights.recovered_kfock_hadamard != 0.0;
-        match (active, kfock.onecenter_shell_tensor_source_label()) {
-            (false, "fixed_onecenter_tensor") => {
-                GxtbRecoveredKfockSourceOwnership::GatedFixedTensorDiagnostic
-            }
-            (false, "eq155_live_shell_charge_scaled") => {
-                GxtbRecoveredKfockSourceOwnership::GatedEq155LiveShellChargeDiagnostic
-            }
-            (false, "eq156_dual_density_charge_source_window") => {
-                GxtbRecoveredKfockSourceOwnership::GatedEq156DualDensityDiagnostic
-            }
-            (true, "fixed_onecenter_tensor") => {
-                GxtbRecoveredKfockSourceOwnership::ActiveFixedTensorReplay
-            }
-            (true, "eq155_live_shell_charge_scaled") => {
-                GxtbRecoveredKfockSourceOwnership::ActiveEq155LiveShellChargeReplay
-            }
-            (true, "eq156_dual_density_charge_source_window") => {
-                GxtbRecoveredKfockSourceOwnership::ActiveEq156DualDensityReplay
-            }
-            _ if active => GxtbRecoveredKfockSourceOwnership::ActiveFixedTensorReplay,
-            _ => GxtbRecoveredKfockSourceOwnership::GatedFixedTensorDiagnostic,
+    /// Report K-Fock availability, activation, and source semantics independently.
+    pub fn kfock_runtime_status(&self) -> GxtbKfockRuntimeStatus {
+        let source = self.kfock().map(GxtbKfockDenseFock::onecenter_source);
+        GxtbKfockRuntimeStatus {
+            enabled: source.is_some() && self.term_weights.combined_exchange != 0.0,
+            source,
         }
     }
 
@@ -788,11 +750,8 @@ impl GxtbMfxOfxDenseFock {
 
                 if self.term_weights.ofx != 0.0 {
                     let dual_density = ofx_dual_density(input.overlap.view(), density)?;
-                    let ofx_assembly = ofx_energy_eq155_assembly(
-                        input.basis,
-                        dual_density.view(),
-                        self.ofx().lambda(),
-                    )?;
+                    let ofx_assembly =
+                        ofx_energy_assembly(input.basis, dual_density.view(), self.ofx().lambda())?;
                     e_ofx += ofx_assembly.total;
                     e_ofx_offdiagonal_pair += ofx_assembly.offdiagonal_pair_energy;
                     e_ofx_rotational_shell += ofx_assembly.rotational_shell_energy;
@@ -800,13 +759,10 @@ impl GxtbMfxOfxDenseFock {
             }
         }
 
-        let recovered_weight = self.term_weights.recovered_kfock_hadamard;
-        let e_recovered =
-            recovered_kfock_hadamard_energy(self.kfock_mut(), input, recovered_weight)?;
-        let total_without_recovered_kfock =
-            self.term_weights.mfx * e_mfx + self.term_weights.ofx * e_ofx;
-        let total = total_without_recovered_kfock
-            + self.term_weights.recovered_kfock_hadamard * e_recovered;
+        let combined_weight = self.term_weights.combined_exchange;
+        let e_combined = kfock_hadamard_energy(self.kfock_mut(), input, combined_weight)?;
+        let separate_exchange_total = self.term_weights.mfx * e_mfx + self.term_weights.ofx * e_ofx;
+        let total = separate_exchange_total + self.term_weights.combined_exchange * e_combined;
         Ok(GxtbDenseExchangeEnergy {
             mfx: e_mfx,
             mfx_same_center: e_mfx_same_center,
@@ -815,9 +771,9 @@ impl GxtbMfxOfxDenseFock {
             ofx_offdiagonal_pair: e_ofx_offdiagonal_pair,
             ofx_rotational_shell: e_ofx_rotational_shell,
             same_center_onsite_handoff: e_mfx_same_center + e_ofx,
-            recovered_kfock_hadamard: e_recovered,
+            combined_exchange: e_combined,
             total,
-            total_without_recovered_kfock,
+            separate_exchange_total,
         })
     }
 
@@ -827,7 +783,7 @@ impl GxtbMfxOfxDenseFock {
     /// recovered K-Fock replay branch visible as inactive.  Explicit diagnostic
     /// constructors with nonzero recovered K-Fock weight return an empty list.
     pub fn inactive_exchange_terms(&self) -> &'static [GxtbInactiveExchangeTerm] {
-        if self.kfock().is_some() && self.term_weights.recovered_kfock_hadamard != 0.0 {
+        if self.kfock().is_some() && self.term_weights.combined_exchange != 0.0 {
             &GXTB_NO_INACTIVE_EXCHANGE_TERMS
         } else {
             &GXTB_INACTIVE_EXCHANGE_TERMS
@@ -903,13 +859,13 @@ impl GxtbMfxOfxDenseFock {
             self.term_weights.mfx,
             self.term_weights.ofx,
         )?;
-        let recovered_weight = self.term_weights.recovered_kfock_hadamard;
-        add_recovered_kfock_hadamard_gradient_sigma_for_input(
+        let combined_weight = self.term_weights.combined_exchange;
+        add_kfock_hadamard_gradient_sigma_for_input(
             self.kfock_mut(),
             input,
             &mut gradient,
             &mut sigma,
-            recovered_weight,
+            combined_weight,
         )?;
         Ok((gradient, sigma))
     }
@@ -919,7 +875,7 @@ impl GxtbMfxOfxDenseFock {
     /// This API is intentionally restricted to the exclusive released KFOCK
     /// owner. Paper MFX/OFX diagnostics have a different derivative contract
     /// and must not be folded into this handoff.
-    pub fn released_kfock_derivative_split_for_density_with_shell_charges(
+    pub fn kfock_derivative_split_for_density_with_shell_charges(
         &mut self,
         structure: &Structure,
         basis: &BasisSet,
@@ -927,7 +883,7 @@ impl GxtbMfxOfxDenseFock {
         density: &[Array2<Real>],
         nspin: usize,
         charge_shell_charges: Option<ArrayView1<'_, Real>>,
-    ) -> Result<GxtbReleasedKfockDerivativeSplit> {
+    ) -> Result<GxtbKfockDerivativeComponents> {
         if self.term_weights.mfx != 0.0 || self.term_weights.ofx != 0.0 {
             return Err(Error::InvalidInput(format!(
                 "released get_kgrad derivative split requires exclusive KFOCK ownership, got MFX/OFX weights ({}, {})",
@@ -942,7 +898,7 @@ impl GxtbMfxOfxDenseFock {
             nspin,
             charge_shell_charges,
         };
-        let recovered_weight = self.term_weights.recovered_kfock_hadamard;
+        let combined_weight = self.term_weights.combined_exchange;
         let kfock = self.kfock_mut().ok_or_else(|| {
             Error::InvalidInput(
                 "released get_kgrad derivative split is missing recovered KFOCK runtime state"
@@ -955,7 +911,7 @@ impl GxtbMfxOfxDenseFock {
         let stage_started = collect_timing.then(crate::time::Instant::now);
         kfock.refresh_live_shell_charge_source_from_input(input, true)?;
         kfock.validate_input(input, None)?;
-        let prepared_replays = recovered_kfock_dense_replays_for_input(kfock, input)?;
+        let prepared_density_evaluations = kfock_density_evaluations_for_input(kfock, input)?;
         if let Some(started) = stage_started {
             eprintln!(
                 "DBG_GXTB_EXCHANGE_DERIV_BUCKET name=prepare total_ms={:.3}",
@@ -963,11 +919,11 @@ impl GxtbMfxOfxDenseFock {
             );
         }
         let stage_started = collect_timing.then(crate::time::Instant::now);
-        let overlap_handoff_adjoint = recovered_kfock_overlap_handoff_adjoint_for_input(
+        let overlap_handoff_adjoint = kfock_overlap_handoff_adjoint_for_input(
             kfock,
             input,
-            recovered_weight,
-            Some(&prepared_replays),
+            combined_weight,
+            Some(&prepared_density_evaluations),
         )?;
         if let Some(started) = stage_started {
             eprintln!(
@@ -980,7 +936,7 @@ impl GxtbMfxOfxDenseFock {
             // but the normal driver retains the overlap matrix in wdensity.
             // Its subsequent orbital DGEMM uses beta=1, so H0 consumes the
             // accumulated AO adjoint.
-            return Ok(GxtbReleasedKfockDerivativeSplit {
+            return Ok(GxtbKfockDerivativeComponents {
                 explicit_mulliken_bocorr_gradient: Array2::zeros((structure.natoms, 3)),
                 explicit_mulliken_bocorr_sigma: Array2::zeros((3, 3)),
                 overlap_handoff_gradient: Array2::zeros((structure.natoms, 3)),
@@ -990,12 +946,12 @@ impl GxtbMfxOfxDenseFock {
         }
         let stage_started = collect_timing.then(crate::time::Instant::now);
         let (explicit_mulliken_bocorr_gradient, explicit_mulliken_bocorr_sigma) =
-            recovered_kfock_hadamard_gradient_sigma_for_prepared_input_channel(
+            kfock_hadamard_gradient_sigma_for_prepared_input_channel(
                 kfock,
                 input,
-                recovered_weight,
+                combined_weight,
                 GxtbKfockDerivativeChannel::ExplicitMullikenBocorr,
-                Some(&prepared_replays),
+                Some(&prepared_density_evaluations),
             )?;
         if let Some(started) = stage_started {
             eprintln!(
@@ -1005,12 +961,12 @@ impl GxtbMfxOfxDenseFock {
         }
         let stage_started = collect_timing.then(crate::time::Instant::now);
         let (overlap_handoff_gradient, overlap_handoff_sigma) =
-            recovered_kfock_hadamard_gradient_sigma_for_prepared_input_channel(
+            kfock_hadamard_gradient_sigma_for_prepared_input_channel(
                 kfock,
                 input,
-                recovered_weight,
+                combined_weight,
                 GxtbKfockDerivativeChannel::OverlapHandoff,
-                Some(&prepared_replays),
+                Some(&prepared_density_evaluations),
             )?;
         if let Some(started) = stage_started {
             eprintln!(
@@ -1024,7 +980,7 @@ impl GxtbMfxOfxDenseFock {
                 1.0e3 * started.elapsed().as_secs_f64()
             );
         }
-        Ok(GxtbReleasedKfockDerivativeSplit {
+        Ok(GxtbKfockDerivativeComponents {
             explicit_mulliken_bocorr_gradient,
             explicit_mulliken_bocorr_sigma,
             overlap_handoff_gradient,
@@ -1036,7 +992,7 @@ impl GxtbMfxOfxDenseFock {
     /// Evaluate only the final-product destinations consumed by normal
     /// runtime: the direct explicit writer plus the AO overlap adjoint handed
     /// to the downstream H0/Pulay owner.
-    pub fn released_kfock_runtime_derivative_for_density_with_shell_charges(
+    pub fn kfock_runtime_derivative_for_density_with_shell_charges(
         &mut self,
         structure: &Structure,
         basis: &BasisSet,
@@ -1044,7 +1000,7 @@ impl GxtbMfxOfxDenseFock {
         density: &[Array2<Real>],
         nspin: usize,
         charge_shell_charges: Option<ArrayView1<'_, Real>>,
-    ) -> Result<GxtbReleasedKfockRuntimeDerivative> {
+    ) -> Result<GxtbKfockRuntimeDerivative> {
         if self.term_weights.mfx != 0.0 || self.term_weights.ofx != 0.0 {
             return Err(Error::InvalidInput(format!(
                 "released get_kgrad runtime derivative requires exclusive KFOCK ownership, got MFX/OFX weights ({}, {})",
@@ -1071,7 +1027,7 @@ impl GxtbMfxOfxDenseFock {
         kfock.refresh_live_shell_charge_source_from_input(input, true)?;
         kfock.validate_input(input, None)?;
         let stage_started = collect_timing.then(crate::time::Instant::now);
-        let prepared_replays = recovered_kfock_compact_gradient_replays_for_input(kfock, input)?;
+        let prepared_density_evaluations = kfock_gradient_intermediates_for_input(kfock, input)?;
         if let Some(started) = stage_started {
             eprintln!(
                 "DBG_GXTB_EXCHANGE_DERIV_BUCKET name=runtime.prepare total_ms={:.3}",
@@ -1079,10 +1035,10 @@ impl GxtbMfxOfxDenseFock {
             );
         }
         let stage_started = collect_timing.then(crate::time::Instant::now);
-        let overlap_handoff_adjoint = recovered_kfock_overlap_handoff_adjoint_for_compact_input(
+        let overlap_handoff_adjoint = kfock_overlap_handoff_adjoint_for_compact_input(
             input,
-            self.term_weights.recovered_kfock_hadamard,
-            &prepared_replays,
+            self.term_weights.combined_exchange,
+            &prepared_density_evaluations,
         )?;
         if let Some(started) = stage_started {
             eprintln!(
@@ -1093,10 +1049,10 @@ impl GxtbMfxOfxDenseFock {
         let stage_started = collect_timing.then(crate::time::Instant::now);
         let (explicit_mulliken_bocorr_gradient, explicit_mulliken_bocorr_sigma) =
             if structure.periodic == PeriodicBoundary::None {
-                recovered_kfock_explicit_adjoint_gradient_sigma_for_compact_input(
+                kfock_explicit_adjoint_gradient_sigma_for_compact_input(
                     input,
-                    self.term_weights.recovered_kfock_hadamard,
-                    &prepared_replays,
+                    self.term_weights.combined_exchange,
+                    &prepared_density_evaluations,
                 )?
             } else {
                 (Array2::zeros((structure.natoms, 3)), Array2::zeros((3, 3)))
@@ -1113,7 +1069,7 @@ impl GxtbMfxOfxDenseFock {
                 1.0e3 * started.elapsed().as_secs_f64()
             );
         }
-        Ok(GxtbReleasedKfockRuntimeDerivative {
+        Ok(GxtbKfockRuntimeDerivative {
             explicit_mulliken_bocorr_gradient,
             explicit_mulliken_bocorr_sigma,
             overlap_handoff_adjoint,
@@ -1189,7 +1145,7 @@ impl GxtbMfxOfxDenseFock {
             nspin,
             charge_shell_charges,
         };
-        let prepared_replays = if self.term_weights.recovered_kfock_hadamard != 0.0 {
+        let prepared_density_evaluations = if self.term_weights.combined_exchange != 0.0 {
             let kfock = self.kfock_mut().ok_or_else(|| {
                 Error::InvalidInput(
                     "g-xTB batched overlap derivative is missing recovered KFOCK state".to_string(),
@@ -1197,21 +1153,21 @@ impl GxtbMfxOfxDenseFock {
             })?;
             kfock.refresh_live_shell_charge_source_from_input(input, true)?;
             kfock.validate_input(input, None)?;
-            Some(recovered_kfock_dense_replays_for_input(kfock, input)?)
+            Some(kfock_density_evaluations_for_input(kfock, input)?)
         } else {
             None
         };
-        let recovered_overlap_adjoint = if self.term_weights.recovered_kfock_hadamard != 0.0 {
+        let combined_overlap_adjoint = if self.term_weights.combined_exchange != 0.0 {
             let kfock = self.kfock().ok_or_else(|| {
                 Error::InvalidInput(
                     "g-xTB batched overlap derivative lost recovered KFOCK state".to_string(),
                 )
             })?;
-            Some(recovered_kfock_overlap_handoff_adjoint_for_input(
+            Some(kfock_overlap_handoff_adjoint_for_input(
                 kfock,
                 input,
-                self.term_weights.recovered_kfock_hadamard,
-                prepared_replays.as_deref(),
+                self.term_weights.combined_exchange,
+                prepared_density_evaluations.as_deref(),
             )?)
         } else {
             None
@@ -1231,7 +1187,7 @@ impl GxtbMfxOfxDenseFock {
                     )));
                 }
                 if self.term_weights.mfx != 0.0 {
-                    let derivative = mfx_fock_matrix_eq153_coordinate_derivative(
+                    let derivative = mfx_fock_matrix_coordinate_derivative(
                         overlap.view(),
                         channel_density,
                         self.mfx().gamma.view(),
@@ -1246,7 +1202,7 @@ impl GxtbMfxOfxDenseFock {
                     let dual_derivative =
                         ofx_dual_density_derivative(channel_density, overlap_derivative.view())?;
                     directional_derivative += self.term_weights.ofx
-                        * ofx_energy_eq155_directional_derivative(
+                        * ofx_energy_directional_derivative(
                             basis,
                             dual_density.view(),
                             dual_derivative.view(),
@@ -1255,12 +1211,12 @@ impl GxtbMfxOfxDenseFock {
                         )?;
                 }
             }
-            if self.term_weights.recovered_kfock_hadamard != 0.0 {
+            if self.term_weights.combined_exchange != 0.0 {
                 // The released x86 get_kgrad matrix is the negative
                 // overlap-energy adjoint. O11.6 independently gates both its
                 // captured matrix and this contraction against the complete
                 // forward directional replay at 1e-12.
-                directional_derivative -= recovered_overlap_adjoint
+                directional_derivative -= combined_overlap_adjoint
                     .as_ref()
                     .expect("prepared recovered overlap adjoint")
                     .iter()
@@ -1337,10 +1293,10 @@ impl GxtbMfxOfxDenseFock {
         density: &[Array2<Real>],
         nspin: usize,
     ) -> Result<SourceGeneratorOutput> {
-        if self.term_weights.recovered_kfock_hadamard != 0.0 {
+        if self.term_weights.combined_exchange != 0.0 {
             return Err(Error::InvalidInput(format!(
                 "g-xTB exchange source generator needs charge-channel shell charges for active recovered get_kfock Hadamard scale {}; use source_generator_for_density_with_shell_charges",
-                self.term_weights.recovered_kfock_hadamard
+                self.term_weights.combined_exchange
             )));
         }
         gxtb_exchange_source_generator_from_ao_tables(
@@ -1377,12 +1333,12 @@ impl GxtbMfxOfxDenseFock {
             GxtbExchangeTermWeights {
                 mfx: self.term_weights.mfx,
                 ofx: self.term_weights.ofx,
-                recovered_kfock_hadamard: 0.0,
+                combined_exchange: 0.0,
                 same_center_mfx: self.term_weights.same_center_mfx,
                 open_shell_same_center_mfx: self.term_weights.open_shell_same_center_mfx,
             },
         )?;
-        let scale = self.term_weights.recovered_kfock_hadamard;
+        let scale = self.term_weights.combined_exchange;
         if scale == 0.0 {
             return Ok(output);
         }
@@ -1394,11 +1350,11 @@ impl GxtbMfxOfxDenseFock {
             )
         })?;
         let scalar_fields =
-            gxtb_get_gons_released_cache_fields_from_shell_charges(structure, basis, charge_qsh)?;
+            gxtb_onsite_exchange_cache_from_shell_charges(structure, basis, charge_qsh)?;
         let spin_scale = gxtb_get_kfock_spin_scale(nspin)?;
         let mut scalar_response = Array1::<Real>::zeros(basis.nsh);
         for channel_density in density.iter().take(nspin) {
-            scalar_response += &gxtb_get_kfock_scalar_response_replay(
+            scalar_response += &gxtb_kfock_shell_charge_response(
                 basis,
                 channel_density.view(),
                 overlap.view(),
@@ -1408,10 +1364,10 @@ impl GxtbMfxOfxDenseFock {
         }
         output.vsh_exchange.column_mut(0).assign(&scalar_response);
 
-        let mut recovered = (0..nspin)
+        let mut assembled_result = (0..nspin)
             .map(|_| Array2::zeros((basis.nao(), basis.nao())))
             .collect::<Vec<_>>();
-        add_scaled_recovered_kfock_hadamard_contribution(
+        add_scaled_kfock_hadamard_contribution(
             self.kfock_mut(),
             DenseFockInput {
                 structure,
@@ -1421,12 +1377,12 @@ impl GxtbMfxOfxDenseFock {
                 nspin,
                 charge_shell_charges,
             },
-            &mut recovered,
+            &mut assembled_result,
             scale,
         )?;
         for spin in 0..nspin {
-            output.kao_exchange[spin] += &recovered[spin];
-            output.recovered_kfock_hadamard[spin].assign(&recovered[spin]);
+            output.kao_exchange[spin] += &assembled_result[spin];
+            output.combined_exchange[spin].assign(&assembled_result[spin]);
         }
         Ok(output)
     }
@@ -1442,10 +1398,10 @@ impl GxtbMfxOfxDenseFock {
 pub struct SourceGeneratorOutput {
     pub vsh_exchange: Array2<Real>,
     pub kao_exchange: Vec<Array2<Real>>,
-    pub mfx_assemblies: Vec<GxtbMfxEq153DenseAssembly>,
+    pub mfx_assemblies: Vec<GxtbMfxFockComponents>,
     pub ofx_dual_density: Vec<Array2<Real>>,
-    pub ofx_assemblies: Vec<GxtbOfxEq159FockAssembly>,
-    pub recovered_kfock_hadamard: Vec<Array2<Real>>,
+    pub ofx_assemblies: Vec<GxtbOfxFockComponents>,
+    pub combined_exchange: Vec<Array2<Real>>,
 }
 
 /// Build the exchange source generator from recovered g-xTB MFX/OFX tables.
@@ -1482,11 +1438,11 @@ pub fn gxtb_exchange_source_generator_from_ao_tables(
     lambda: ArrayView2<'_, Real>,
     term_weights: GxtbExchangeTermWeights,
 ) -> Result<SourceGeneratorOutput> {
-    term_weights.validate(term_weights.recovered_kfock_hadamard != 0.0)?;
-    if term_weights.recovered_kfock_hadamard != 0.0 {
+    term_weights.validate(term_weights.combined_exchange != 0.0)?;
+    if term_weights.combined_exchange != 0.0 {
         return Err(Error::InvalidInput(format!(
             "g-xTB exchange source generator does not yet expose recovered get_kfock Hadamard source fields at non-zero scale {}",
-            term_weights.recovered_kfock_hadamard
+            term_weights.combined_exchange
         )));
     }
     let nao = basis.nao();
@@ -1516,7 +1472,7 @@ pub fn gxtb_exchange_source_generator_from_ao_tables(
     let mut mfx_assemblies = Vec::with_capacity(nspin);
     let mut ofx_dual_density_sources = Vec::with_capacity(nspin);
     let mut ofx_assemblies = Vec::with_capacity(nspin);
-    let mut recovered_kfock_hadamard = Vec::with_capacity(nspin);
+    let mut combined_exchange = Vec::with_capacity(nspin);
 
     for spin in 0..nspin {
         if density[spin].dim() != (nao, nao) {
@@ -1538,7 +1494,7 @@ pub fn gxtb_exchange_source_generator_from_ao_tables(
             mfx_assemblies: Vec::new(),
             ofx_dual_density: Vec::new(),
             ofx_assemblies: Vec::new(),
-            recovered_kfock_hadamard: (0..nspin).map(|_| Array2::zeros((nao, nao))).collect(),
+            combined_exchange: (0..nspin).map(|_| Array2::zeros((nao, nao))).collect(),
         });
     }
 
@@ -1554,12 +1510,10 @@ pub fn gxtb_exchange_source_generator_from_ao_tables(
 
     {
         for spin in 0..nspin {
-            let mut mfx =
-                mfx_fock_matrix_eq153_assembly(overlap.view(), density[spin].view(), gamma)?;
+            let mut mfx = mfx_fock_matrix_assembly(overlap.view(), density[spin].view(), gamma)?;
             gxtb_apply_same_center_mfx_scale(structure, basis, &mut mfx.fock, same_center_scale)?;
             let dual_density = ofx_dual_density(overlap.view(), density[spin].view())?;
-            let ofx =
-                ofx_fock_matrix_eq159_assembly(basis, overlap.view(), dual_density.view(), lambda)?;
+            let ofx = ofx_fock_matrix_assembly(basis, overlap.view(), dual_density.view(), lambda)?;
 
             let mut kao = mfx.fock.mapv(|value| term_weights.mfx * value);
             kao += &ofx.fock.mapv(|value| term_weights.ofx * value);
@@ -1567,7 +1521,7 @@ pub fn gxtb_exchange_source_generator_from_ao_tables(
             mfx_assemblies.push(mfx);
             ofx_dual_density_sources.push(dual_density);
             ofx_assemblies.push(ofx);
-            recovered_kfock_hadamard.push(Array2::zeros((nao, nao)));
+            combined_exchange.push(Array2::zeros((nao, nao)));
             kao_exchange.push(kao);
         }
     }
@@ -1578,7 +1532,7 @@ pub fn gxtb_exchange_source_generator_from_ao_tables(
         mfx_assemblies,
         ofx_dual_density: ofx_dual_density_sources,
         ofx_assemblies,
-        recovered_kfock_hadamard,
+        combined_exchange,
     })
 }
 
@@ -1828,7 +1782,7 @@ fn add_mfx_ofx_gradient_sigma_for_input(
                     let density = input.density[spin].view();
 
                     if mfx_scale != 0.0 {
-                        let mfx_derivative = mfx_fock_matrix_eq153_coordinate_derivative(
+                        let mfx_derivative = mfx_fock_matrix_coordinate_derivative(
                             input.overlap.view(),
                             density,
                             mfx.gamma.view(),
@@ -1844,7 +1798,7 @@ fn add_mfx_ofx_gradient_sigma_for_input(
                         let dual_derivative =
                             ofx_dual_density_derivative(density, overlap_derivative.view())?;
                         directional_derivative += ofx_scale
-                            * ofx_energy_eq155_directional_derivative(
+                            * ofx_energy_directional_derivative(
                                 input.basis,
                                 dual_density.view(),
                                 dual_derivative.view(),
@@ -1872,10 +1826,10 @@ fn add_mfx_ofx_gradient_sigma_for_input(
     Ok(())
 }
 
-fn recovered_kfock_product_source_directional_derivative_from_parameter_tables(
+fn kfock_product_source_directional_derivative_from_parameter_tables(
     basis: &BasisSet,
-    source_family: &GxtbKfockGeneralSourceProducerSourceFamily,
-    source_family_derivative: &GxtbKfockGeneralSourceProducerSourceFamily,
+    source_family: &GxtbKfockProductSources,
+    source_family_derivative: &GxtbKfockProductSources,
     parameter_table: &GxtbParameterTable,
     parameter_table_derivative: &GxtbParameterTable,
 ) -> Result<Array2<Real>> {
@@ -2042,7 +1996,7 @@ fn active_atom_source_right_dot(
     Ok(product)
 }
 
-fn recovered_kfock_source_stage_overlap_derivative(
+fn kfock_source_stage_overlap_derivative(
     basis: &BasisSet,
     density: ArrayView2<'_, Real>,
     overlap: ArrayView2<'_, Real>,
@@ -2051,7 +2005,7 @@ fn recovered_kfock_source_stage_overlap_derivative(
     overlap_derivative: ArrayView2<'_, Real>,
     onecenter_shell_tensor: ArrayView3<'_, Real>,
     one_based_column: usize,
-) -> Result<GxtbKfockRecoveredSourceStage> {
+) -> Result<GxtbKfockSourceStage> {
     let density_overlap_product_derivative =
         &(&density_overlap_derivative * &overlap) + &(&density_overlap * &overlap_derivative);
 
@@ -2070,10 +2024,10 @@ fn recovered_kfock_source_stage_overlap_derivative(
         onecenter_shell_tensor,
     )?;
 
-    Ok(GxtbKfockRecoveredSourceStage {
+    Ok(GxtbKfockSourceStage {
         source_column_count: density.ncols(),
         one_based_column,
-        density_overlap_after_line1468: density_overlap_derivative,
+        density_overlap_workspace: density_overlap_derivative,
         density_overlap_product: density_overlap_product_derivative,
         onsite_fx_inputs,
         onsite_fx_vectors,
@@ -2085,7 +2039,7 @@ fn gxtb_kfock_general_source_family_overlap_derivative(
     density: ArrayView2<'_, Real>,
     overlap: ArrayView2<'_, Real>,
     overlap_derivative: ArrayView2<'_, Real>,
-) -> Result<GxtbKfockGeneralSourceProducerSourceFamily> {
+) -> Result<GxtbKfockProductSources> {
     validate_ofx_matrix_inputs(
         basis,
         "g-xTB recovered get_kfock source-family derivative",
@@ -2108,7 +2062,7 @@ fn gxtb_kfock_general_source_family_overlap_derivative(
         + &overlap_density_product.dot(&overlap_derivative))
         * 0.5;
 
-    Ok(GxtbKfockGeneralSourceProducerSourceFamily {
+    Ok(GxtbKfockProductSources {
         density_overlap_product,
         half_overlap_density_overlap_product,
         density: Array2::<Real>::zeros((basis.nao, basis.nao)),
@@ -2163,7 +2117,7 @@ pub(crate) fn gxtb_kfock_charge_shell_overlap_directional_derivative(
 
 fn gxtb_get_gons_live_cache_directional_derivatives_from_fields(
     basis: &BasisSet,
-    fields: &GxtbGetGonsReleasedCacheFields,
+    fields: &GxtbOnsiteExchangeCache,
     shell_charge_derivative: ArrayView1<'_, Real>,
 ) -> Result<(Array3<Real>, Array2<Real>)> {
     #[cfg(feature = "gxtb-audit")]
@@ -2175,9 +2129,9 @@ fn gxtb_get_gons_live_cache_directional_derivatives_from_fields(
             shell_charge_derivative.len()
         )));
     }
-    let (max_local, _, nat) = fields.cache_1a0_charge_scaled_lambda.dim();
-    let mut cache_1a0_derivative = Array3::<Real>::zeros((max_local, max_local, nat));
-    let mut cache_290_derivative = Array2::<Real>::zeros((max_local, nat));
+    let (max_local, _, nat) = fields.charge_scaled_lambda.dim();
+    let mut lambda_cache_derivative = Array3::<Real>::zeros((max_local, max_local, nat));
+    let mut rotational_cache_derivative = Array2::<Real>::zeros((max_local, nat));
 
     for atom in 0..nat {
         let shell_start = basis.ish_at[atom];
@@ -2186,43 +2140,43 @@ fn gxtb_get_gons_live_cache_directional_derivatives_from_fields(
             for local_source in 0..basis.nsh_at[atom] {
                 let mut value = 0.0;
                 for shell in shell_start..shell_end {
-                    value += fields.cache_218_charge_derivative
-                        [[local_target, local_source, shell]]
+                    value += fields.lambda_charge_derivative[[local_target, local_source, shell]]
                         * shell_charge_derivative[shell];
                 }
-                cache_1a0_derivative[[local_target, local_source, atom]] = value;
+                lambda_cache_derivative[[local_target, local_source, atom]] = value;
             }
             let mut rotational = 0.0;
             for shell in shell_start..shell_end {
-                rotational += fields.cache_2f0_rotational_same_shell_charge_derivative
-                    [[local_target, shell]]
+                rotational += fields.rotational_same_shell_charge_derivative[[local_target, shell]]
                     * shell_charge_derivative[shell];
             }
-            cache_290_derivative[[local_target, atom]] = rotational;
+            rotational_cache_derivative[[local_target, atom]] = rotational;
         }
     }
 
-    Ok((cache_1a0_derivative, cache_290_derivative))
+    Ok((lambda_cache_derivative, rotational_cache_derivative))
 }
 
 struct GxtbKfockLiveCacheDirectionalDerivatives {
-    cache_1a0: Array3<Real>,
+    lambda_cache: Array3<Real>,
     rotational_shell_scales: Array1<Real>,
 }
 
 fn prepare_gxtb_kfock_live_cache_directional_derivatives(
     basis: &BasisSet,
-    fields: &GxtbGetGonsReleasedCacheFields,
+    fields: &GxtbOnsiteExchangeCache,
     shell_charge_derivative: ArrayView1<'_, Real>,
 ) -> Result<GxtbKfockLiveCacheDirectionalDerivatives> {
-    let (cache_1a0, cache_290) = gxtb_get_gons_live_cache_directional_derivatives_from_fields(
-        basis,
-        fields,
-        shell_charge_derivative,
-    )?;
-    let rotational_shell_scales = gxtb_get_gons_cache290_shell_scales(basis, cache_290.view())?;
+    let (lambda_cache, rotational_cache) =
+        gxtb_get_gons_live_cache_directional_derivatives_from_fields(
+            basis,
+            fields,
+            shell_charge_derivative,
+        )?;
+    let rotational_shell_scales =
+        gxtb_onsite_rotational_shell_scales(basis, rotational_cache.view())?;
     Ok(GxtbKfockLiveCacheDirectionalDerivatives {
-        cache_1a0,
+        lambda_cache,
         rotational_shell_scales,
     })
 }
@@ -2233,7 +2187,7 @@ fn gxtb_kfock_invariant_product_source_directional_derivative(
     density_derivative: Option<ArrayView2<'_, Real>>,
     parameter_table: &GxtbParameterTable,
     parameter_table_derivative: &GxtbParameterTable,
-    fields: &GxtbGetGonsReleasedCacheFields,
+    fields: &GxtbOnsiteExchangeCache,
     rotational_shell_scales: ArrayView1<'_, Real>,
     cache_derivatives: Option<&GxtbKfockLiveCacheDirectionalDerivatives>,
 ) -> Result<Array2<Real>> {
@@ -2259,7 +2213,7 @@ fn gxtb_kfock_invariant_product_source_directional_derivative(
             &mut derivative,
             density_derivative,
             basis,
-            fields.cache_1a0_charge_scaled_lambda.view(),
+            fields.charge_scaled_lambda.view(),
             0.5,
         )?;
         gxtb_onsite_ri_hadamard_add(
@@ -2279,7 +2233,7 @@ fn gxtb_kfock_invariant_product_source_directional_derivative(
             &mut derivative,
             density,
             basis,
-            cache_derivatives.cache_1a0.view(),
+            cache_derivatives.lambda_cache.view(),
             0.5,
         )?;
         gxtb_onsite_ri_hadamard_add(
@@ -2301,7 +2255,7 @@ fn gxtb_kfock_invariant_product_source_directional_derivative(
     Ok(derivative)
 }
 
-fn gxtb_kfock_cluster1_product_source_directional_derivative(
+fn gxtb_kfock_overlap_density_source_directional_derivative(
     basis: &BasisSet,
     overlap_density: ArrayView2<'_, Real>,
     density_overlap: ArrayView2<'_, Real>,
@@ -2310,8 +2264,8 @@ fn gxtb_kfock_cluster1_product_source_directional_derivative(
     atom_bond_order_damping_derivative: ArrayView2<'_, Real>,
     parameter_table: &GxtbParameterTable,
     parameter_table_derivative: &GxtbParameterTable,
-    cluster1_scales: &GxtbKfockCluster1ScaleFields,
-    fields: &GxtbGetGonsReleasedCacheFields,
+    local_correction_scale_fields: &GxtbKfockLocalCorrectionScales,
+    fields: &GxtbOnsiteExchangeCache,
     rotational_shell_scales: ArrayView1<'_, Real>,
     cache_derivatives: Option<&GxtbKfockLiveCacheDirectionalDerivatives>,
 ) -> Result<Array2<Real>> {
@@ -2335,7 +2289,9 @@ fn gxtb_kfock_cluster1_product_source_directional_derivative(
         &mut derivative,
         overlap_density_derivative,
         basis,
-        cluster1_scales.atom_bond_order_damping_matrix.view(),
+        local_correction_scale_fields
+            .atom_bond_order_damping_matrix
+            .view(),
         -4.0,
     )?;
     gxtb_atom_hadamard_add(
@@ -2349,7 +2305,7 @@ fn gxtb_kfock_cluster1_product_source_directional_derivative(
         &mut derivative,
         density_overlap_derivative,
         basis,
-        fields.cache_1a0_charge_scaled_lambda.view(),
+        fields.charge_scaled_lambda.view(),
         0.5,
     )?;
     gxtb_onsite_ri_hadamard_add(
@@ -2368,7 +2324,7 @@ fn gxtb_kfock_cluster1_product_source_directional_derivative(
             &mut derivative,
             density_overlap,
             basis,
-            cache_derivatives.cache_1a0.view(),
+            cache_derivatives.lambda_cache.view(),
             0.5,
         )?;
         gxtb_onsite_ri_hadamard_add(
@@ -2389,7 +2345,7 @@ fn gxtb_kfock_cluster1_product_source_directional_derivative(
     Ok(derivative)
 }
 
-pub(crate) fn recovered_live_qsh_kfock_directional_fock_derivative(
+pub(crate) fn live_qsh_kfock_directional_fock_derivative(
     kfock: &GxtbKfockDenseFock,
     input: DenseFockInput<'_>,
     density: ArrayView2<'_, Real>,
@@ -2398,7 +2354,7 @@ pub(crate) fn recovered_live_qsh_kfock_directional_fock_derivative(
     atom_bond_order_damping_derivative: ArrayView2<'_, Real>,
     differentiate_live_shell_charges: bool,
     active_ao_range: Option<(usize, usize)>,
-    prepared_replay: Option<&GxtbKfockDenseReplayForDensity>,
+    prepared_density_evaluation: Option<&GxtbKfockDensityEvaluation>,
 ) -> Result<Array2<Real>> {
     #[cfg(feature = "gxtb-audit")]
     note_gxtb_kfock_directional_fock_replay();
@@ -2407,24 +2363,24 @@ pub(crate) fn recovered_live_qsh_kfock_directional_fock_derivative(
             "g-xTB live-qsh KFOCK derivative requires accepted charge shell charges".to_string(),
         )
     })?;
-    let owned_replay;
-    let replay = if let Some(replay) = prepared_replay {
-        replay
+    let owned_density_evaluation;
+    let density_evaluation = if let Some(density_evaluation) = prepared_density_evaluation {
+        density_evaluation
     } else {
-        owned_replay = kfock.replay_for_density_with_nspin(
+        owned_density_evaluation = kfock.evaluate_density_with_nspin(
             input.structure,
             input.basis,
             input.overlap.view(),
             density,
             input.nspin,
         )?;
-        &owned_replay
+        &owned_density_evaluation
     };
     let owned_fields;
-    let fields = if let Some(fields) = replay.live_cache_fields.as_ref() {
+    let fields = if let Some(fields) = density_evaluation.live_cache_fields.as_ref() {
         fields
     } else {
-        owned_fields = gxtb_get_gons_released_cache_fields_from_shell_charges(
+        owned_fields = gxtb_onsite_exchange_cache_from_shell_charges(
             input.structure,
             input.basis,
             shell_charges.view(),
@@ -2443,16 +2399,16 @@ pub(crate) fn recovered_live_qsh_kfock_directional_fock_derivative(
         None
     };
     let owned_rotational_shell_scales;
-    let rotational_shell_scales = if let Some(scales) = replay.live_rotational_shell_scales.as_ref()
-    {
-        scales.view()
-    } else {
-        owned_rotational_shell_scales = gxtb_get_gons_cache290_shell_scales(
-            input.basis,
-            fields.cache_290_rotational_same_shell_scale.view(),
-        )?;
-        owned_rotational_shell_scales.view()
-    };
+    let rotational_shell_scales =
+        if let Some(scales) = density_evaluation.live_rotational_shell_scales.as_ref() {
+            scales.view()
+        } else {
+            owned_rotational_shell_scales = gxtb_onsite_rotational_shell_scales(
+                input.basis,
+                fields.rotational_same_shell_scale.view(),
+            )?;
+            owned_rotational_shell_scales.view()
+        };
 
     #[cfg(feature = "gxtb-audit")]
     note_gxtb_kfock_directional_parameter_table_build();
@@ -2463,21 +2419,24 @@ pub(crate) fn recovered_live_qsh_kfock_directional_fock_derivative(
     let density_overlap_derivative =
         active_atom_source_right_dot(density, overlap_derivative, active_ao_range)?;
 
-    let mut source_stage_derivative = recovered_kfock_source_stage_overlap_derivative(
+    let mut source_stage_derivative = kfock_source_stage_overlap_derivative(
         input.basis,
         density,
         input.overlap.view(),
-        replay.source_stage.density_overlap_after_line1468.view(),
+        density_evaluation
+            .source_stage
+            .density_overlap_workspace
+            .view(),
         density_overlap_derivative,
         overlap_derivative,
-        fields.cache_1a0_charge_scaled_lambda.view(),
-        replay.source_stage.one_based_column,
+        fields.charge_scaled_lambda.view(),
+        density_evaluation.source_stage.one_based_column,
     )?;
     if let Some(cache_derivatives) = cache_derivatives.as_ref() {
         let tensor_source_vectors = gxtb_kfock_onsite_fx_vectors_from_inputs_onecenter_all_atoms(
-            &replay.source_stage.onsite_fx_inputs,
+            &density_evaluation.source_stage.onsite_fx_inputs,
             input.basis,
-            cache_derivatives.cache_1a0.view(),
+            cache_derivatives.lambda_cache.view(),
         )?;
         source_stage_derivative
             .onsite_fx_vectors
@@ -2495,71 +2454,75 @@ pub(crate) fn recovered_live_qsh_kfock_directional_fock_derivative(
         input.basis,
         density,
         None,
-        &replay.parameter_table,
+        &density_evaluation.parameter_table,
         &parameter_table_derivative,
         fields,
         rotational_shell_scales,
         cache_derivatives.as_ref(),
     )?;
 
-    let overlap_density = replay
+    let overlap_density = density_evaluation
         .onsite_ri_bo_sources
         .source_families
-        .cluster1_overlap_density
+        .overlap_density_source
         .view();
-    let cluster1_derivative = gxtb_kfock_cluster1_product_source_directional_derivative(
+    let overlap_density_term_derivative = gxtb_kfock_overlap_density_source_directional_derivative(
         input.basis,
         overlap_density,
         overlap_density.t(),
         overlap_density_derivative.view(),
-        source_stage_derivative
-            .density_overlap_after_line1468
-            .view(),
+        source_stage_derivative.density_overlap_workspace.view(),
         atom_bond_order_damping_derivative,
-        &replay.parameter_table,
+        &density_evaluation.parameter_table,
         &parameter_table_derivative,
-        &replay.onsite_ri_bo_sources.cluster1_scale_fields,
+        &density_evaluation
+            .onsite_ri_bo_sources
+            .local_correction_scales,
         fields,
         rotational_shell_scales,
         cache_derivatives.as_ref(),
     )?;
 
-    let cluster2_density = replay
+    let sandwiched_density_source = density_evaluation
         .onsite_ri_bo_sources
         .source_families
-        .cluster2_overlap_density_overlap
+        .half_overlap_density_overlap_source
         .view();
-    let cluster2_density_derivative =
+    let sandwiched_density_source_derivative =
         (active_atom_source_left_dot(
             overlap_derivative,
-            replay.source_stage.density_overlap_after_line1468.view(),
+            density_evaluation
+                .source_stage
+                .density_overlap_workspace
+                .view(),
             active_ao_range,
         )? + active_atom_source_right_dot(overlap_density, overlap_derivative, active_ao_range)?)
             * 0.5;
-    let cluster2_derivative = gxtb_kfock_invariant_product_source_directional_derivative(
-        input.basis,
-        cluster2_density,
-        Some(cluster2_density_derivative.view()),
-        &replay.parameter_table,
-        &parameter_table_derivative,
-        fields,
-        rotational_shell_scales,
-        cache_derivatives.as_ref(),
-    )?;
+    let sandwiched_density_term_derivative =
+        gxtb_kfock_invariant_product_source_directional_derivative(
+            input.basis,
+            sandwiched_density_source,
+            Some(sandwiched_density_source_derivative.view()),
+            &density_evaluation.parameter_table,
+            &parameter_table_derivative,
+            fields,
+            rotational_shell_scales,
+            cache_derivatives.as_ref(),
+        )?;
 
-    let source_accumulator = &replay.source_accumulator_before_final_overlap;
+    let source_accumulator = &density_evaluation.source_accumulator_before_final_overlap;
 
-    let mut source_accumulator_derivative = cluster1_derivative;
-    gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+    let mut source_accumulator_derivative = overlap_density_term_derivative;
+    gxtb_kfock_add_symmetric_onsite_source(
         &mut source_accumulator_derivative,
         overlap_derivative,
-        replay
+        density_evaluation
             .source_stage
             .onsite_fx_vectors
             .onsite_fx_density_column
             .view(),
     )?;
-    gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+    gxtb_kfock_add_symmetric_onsite_source(
         &mut source_accumulator_derivative,
         input.overlap.view(),
         source_stage_derivative
@@ -2569,7 +2532,7 @@ pub(crate) fn recovered_live_qsh_kfock_directional_fock_derivative(
     )?;
     source_accumulator_derivative += &((active_atom_source_left_dot(
         overlap_derivative,
-        replay.dense_exchange_product_source.view(),
+        density_evaluation.dense_exchange_product_source.view(),
         active_ao_range,
     )? + active_atom_source_right_dot(
         input.overlap.view(),
@@ -2577,7 +2540,7 @@ pub(crate) fn recovered_live_qsh_kfock_directional_fock_derivative(
         active_ao_range,
     )?) * 0.5);
 
-    let loop_entry_derivative = cluster2_derivative
+    let loop_entry_derivative = sandwiched_density_term_derivative
         + source_accumulator_derivative.dot(input.overlap)
         + active_atom_source_right_dot(
             source_accumulator.view(),
@@ -2586,10 +2549,10 @@ pub(crate) fn recovered_live_qsh_kfock_directional_fock_derivative(
         )?;
 
     let scatter_indices = gxtb_kfock_default_ao_cache_scatter_indices(input.basis.nao)?;
-    let first = gxtb_kfock_post3_cache_update_sym(
+    let first = gxtb_kfock_assemble_cache_sym(
         loop_entry_derivative.view(),
         overlap_derivative,
-        replay
+        density_evaluation
             .source_stage
             .onsite_fx_vectors
             .onsite_fx_density_overlap_diagonal
@@ -2603,7 +2566,7 @@ pub(crate) fn recovered_live_qsh_kfock_directional_fock_derivative(
     )?;
     let zero_entry = Array2::<Real>::zeros(loop_entry_derivative.dim());
     let zero_row_sum = Array1::<Real>::zeros(input.basis.nao);
-    let second = gxtb_kfock_post3_cache_update_sym(
+    let second = gxtb_kfock_assemble_cache_sym(
         zero_entry.view(),
         input.overlap.view(),
         source_stage_derivative
@@ -2626,7 +2589,7 @@ pub(crate) fn recovered_kfock_hadamard_directional_fock_derivative(
     gamma_derivative: ArrayView2<'_, Real>,
     atom_bond_order_damping_derivative: ArrayView2<'_, Real>,
 ) -> Result<Array2<Real>> {
-    recovered_kfock_hadamard_directional_fock_derivative_with_prepared_replay(
+    kfock_hadamard_directional_fock_derivative_with_prepared_evaluation(
         kfock,
         input,
         density,
@@ -2637,17 +2600,17 @@ pub(crate) fn recovered_kfock_hadamard_directional_fock_derivative(
     )
 }
 
-fn recovered_kfock_hadamard_directional_fock_derivative_with_prepared_replay(
+fn kfock_hadamard_directional_fock_derivative_with_prepared_evaluation(
     kfock: &GxtbKfockDenseFock,
     input: DenseFockInput<'_>,
     density: ArrayView2<'_, Real>,
     overlap_derivative: ArrayView2<'_, Real>,
     gamma_derivative: ArrayView2<'_, Real>,
     atom_bond_order_damping_derivative: ArrayView2<'_, Real>,
-    prepared_replay: Option<&GxtbKfockDenseReplayForDensity>,
+    prepared_density_evaluation: Option<&GxtbKfockDensityEvaluation>,
 ) -> Result<Array2<Real>> {
     if kfock.live_shell_charges.is_some() {
-        return recovered_live_qsh_kfock_directional_fock_derivative(
+        return live_qsh_kfock_directional_fock_derivative(
             kfock,
             input,
             density,
@@ -2656,21 +2619,21 @@ fn recovered_kfock_hadamard_directional_fock_derivative_with_prepared_replay(
             atom_bond_order_damping_derivative,
             true,
             None,
-            prepared_replay,
+            prepared_density_evaluation,
         );
     }
-    let owned_replay;
-    let replay = if let Some(replay) = prepared_replay {
-        replay
+    let owned_density_evaluation;
+    let density_evaluation = if let Some(density_evaluation) = prepared_density_evaluation {
+        density_evaluation
     } else {
-        owned_replay = kfock.replay_for_density_with_nspin(
+        owned_density_evaluation = kfock.evaluate_density_with_nspin(
             input.structure,
             input.basis,
             input.overlap.view(),
             density,
             input.nspin,
         )?;
-        &owned_replay
+        &owned_density_evaluation
     };
     let source_family_derivative = gxtb_kfock_general_source_family_overlap_derivative(
         input.basis,
@@ -2679,16 +2642,14 @@ fn recovered_kfock_hadamard_directional_fock_derivative_with_prepared_replay(
         overlap_derivative,
     )?;
     let dynamic_onecenter_shell_tensor = if kfock.onecenter_shell_tensor_source
-        == GxtbKfockOnecenterShellTensorSource::Eq156DualDensityChargeSourceWindow
+        == GxtbKfockOnecenterSource::DualDensityChargeWindow
     {
-        Some(
-            gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density(
-                input.structure,
-                input.basis,
-                input.overlap.view(),
-                density,
-            )?,
-        )
+        Some(gxtb_kfock_charge_scaled_onecenter_tensor_from_dual_density(
+            input.structure,
+            input.basis,
+            input.overlap.view(),
+            density,
+        )?)
     } else {
         None
     };
@@ -2697,15 +2658,18 @@ fn recovered_kfock_hadamard_directional_fock_derivative_with_prepared_replay(
         .map(|tensor| tensor.view())
         .unwrap_or_else(|| kfock.onecenter_shell_tensor.view());
     let density_overlap_derivative = density.dot(&overlap_derivative);
-    let mut source_stage_derivative = recovered_kfock_source_stage_overlap_derivative(
+    let mut source_stage_derivative = kfock_source_stage_overlap_derivative(
         input.basis,
         density,
         input.overlap.view(),
-        replay.source_stage.density_overlap_after_line1468.view(),
+        density_evaluation
+            .source_stage
+            .density_overlap_workspace
+            .view(),
         density_overlap_derivative,
         overlap_derivative,
         live_onecenter_shell_tensor,
-        replay.source_stage.one_based_column,
+        density_evaluation.source_stage.one_based_column,
     )?;
 
     // The released Eq.156 owner rebuilds the one-center get_gons tensor from
@@ -2714,30 +2678,28 @@ fn recovered_kfock_hadamard_directional_fock_derivative_with_prepared_replay(
     //
     //   d(Lambda x) = Lambda dx + dLambda x.
     //
-    // `recovered_kfock_source_stage_overlap_derivative` supplies the first
+    // `kfock_source_stage_overlap_derivative` supplies the first
     // term.  The block below supplies the second through the already recovered
     // Eq.156 source-window and Eq.155 get_gons derivatives.
-    if kfock.onecenter_shell_tensor_source
-        == GxtbKfockOnecenterShellTensorSource::Eq156DualDensityChargeSourceWindow
-    {
+    if kfock.onecenter_shell_tensor_source == GxtbKfockOnecenterSource::DualDensityChargeWindow {
         let source_window_derivative =
-            gxtb_ofx_eq156_dual_density_charge_source_window_overlap_derivative(
+            gxtb_ofx_dual_density_charge_source_window_overlap_derivative(
                 input.basis,
                 input.overlap.view(),
                 density,
                 overlap_derivative,
             )?;
         let onecenter_tensor_derivative =
-            gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_window_derivative(
+            gxtb_onsite_source_tensor_derivative_from_charge_window_derivative(
                 input.structure,
                 input.basis,
                 source_window_derivative
-                    .get_gons_shell_pair_charge_source_window_derivative
+                    .shell_pair_charge_window_derivative
                     .view(),
             )?
-            .eq155_charge_scaled_lambda_derivative;
+            .source_charge_scaled_lambda_derivative;
         let tensor_source_vectors = gxtb_kfock_onsite_fx_vectors_from_inputs_onecenter_all_atoms(
-            &replay.source_stage.onsite_fx_inputs,
+            &density_evaluation.source_stage.onsite_fx_inputs,
             input.basis,
             onecenter_tensor_derivative.view(),
         )?;
@@ -2765,16 +2727,16 @@ fn recovered_kfock_hadamard_directional_fock_derivative_with_prepared_replay(
     };
 
     let product_source_derivative =
-        recovered_kfock_product_source_directional_derivative_from_parameter_tables(
+        kfock_product_source_directional_derivative_from_parameter_tables(
             input.basis,
-            &replay.source_producer_source_family,
+            &density_evaluation.source_producer_source_family,
             &source_family_derivative,
             &parameter_table,
             &parameter_table_derivative,
         )?;
 
     let left = overlap_derivative
-        .dot(&replay.dense_exchange_product_source)
+        .dot(&density_evaluation.dense_exchange_product_source)
         .dot(input.overlap);
     let middle = input
         .overlap
@@ -2782,12 +2744,12 @@ fn recovered_kfock_hadamard_directional_fock_derivative_with_prepared_replay(
         .dot(input.overlap);
     let right = input
         .overlap
-        .dot(&replay.dense_exchange_product_source)
+        .dot(&density_evaluation.dense_exchange_product_source)
         .dot(&overlap_derivative);
     let mut derivative = left + middle + right;
 
     for row in 0..input.basis.nao {
-        let scale = replay
+        let scale = density_evaluation
             .source_stage
             .onsite_fx_vectors
             .onsite_fx_density_overlap_diagonal[row];
@@ -2820,7 +2782,7 @@ fn recovered_kfock_hadamard_directional_fock_derivative_with_prepared_replay(
                     "g-xTB recovered get_kfock derivative scatter target view failed: {err}"
                 ))
             })?;
-        gxtb_get_kfock_apply_recovered_quarter_scatter_add(
+        gxtb_kfock_add_diagonal_scatter(
             scatter_target,
             source_stage_derivative
                 .onsite_fx_vectors
@@ -2852,16 +2814,16 @@ enum GxtbKfockDerivativeChannel {
 /// `beta=1`; and the caller receives `spin_scale/4 * (C + C^T)`. The normal
 /// driver preserves this matrix when `get_wdensity` performs its orbital
 /// DGEMM with `beta=1`, so H0 consumes the complete exchange handoff.
-fn recovered_kfock_dense_replays_for_input(
+fn kfock_density_evaluations_for_input(
     kfock: &GxtbKfockDenseFock,
     input: DenseFockInput<'_>,
-) -> Result<Vec<GxtbKfockDenseReplayForDensity>> {
+) -> Result<Vec<GxtbKfockDensityEvaluation>> {
     input
         .density
         .iter()
         .take(input.nspin)
         .map(|density| {
-            kfock.replay_for_density_with_nspin(
+            kfock.evaluate_density_with_nspin(
                 input.structure,
                 input.basis,
                 input.overlap.view(),
@@ -2883,18 +2845,18 @@ fn recovered_kfock_dense_replays_for_input(
 /// theory path; runtime equality is pinned against that replay by
 /// `finite_runtime_exchange_split_matches_required_diagnostic_destinations`.
 #[derive(Debug)]
-struct GxtbKfockCompactGradientReplay {
+struct GxtbKfockGradientIntermediates {
     exact_blocks: Arc<GxtbExactAoBlocks>,
     density_overlap: Array2<Real>,
     overlap_density_owned: Option<Array2<Real>>,
     half_overlap_density_overlap: Array2<Real>,
-    cluster1_hadamard_source: Array2<Real>,
-    cluster3_hadamard_source: Array2<Real>,
+    overlap_density_hadamard_source: Array2<Real>,
+    density_hadamard_source: Array2<Real>,
     onsite_fx_density_column: Array1<Real>,
     onsite_fx_density_overlap_diagonal: Array1<Real>,
 }
 
-impl GxtbKfockCompactGradientReplay {
+impl GxtbKfockGradientIntermediates {
     fn overlap_density(&self) -> ArrayView2<'_, Real> {
         self.overlap_density_owned
             .as_ref()
@@ -2902,10 +2864,10 @@ impl GxtbKfockCompactGradientReplay {
     }
 }
 
-fn recovered_kfock_compact_gradient_replays_for_input(
+fn kfock_gradient_intermediates_for_input(
     kfock: &mut GxtbKfockDenseFock,
     input: DenseFockInput<'_>,
-) -> Result<Vec<GxtbKfockCompactGradientReplay>> {
+) -> Result<Vec<GxtbKfockGradientIntermediates>> {
     let exact_support = input
         .density
         .iter()
@@ -2927,13 +2889,13 @@ fn recovered_kfock_compact_gradient_replays_for_input(
             "compact KFOCK gradient replay is missing rotational shell scales".to_string(),
         )
     })?;
-    let cluster1_scale_fields = kfock.cluster1_scale_fields.as_ref().ok_or_else(|| {
+    let local_correction_scales = kfock.local_correction_scales.as_ref().ok_or_else(|| {
         Error::InvalidInput(
             "compact KFOCK gradient replay is missing cluster-1 scale fields".to_string(),
         )
     })?;
     let nao = input.basis.nao();
-    let mut replays = Vec::with_capacity(input.nspin);
+    let mut density_evaluations = Vec::with_capacity(input.nspin);
     for (density, exact_blocks) in input
         .density
         .iter()
@@ -2971,7 +2933,7 @@ fn recovered_kfock_compact_gradient_replays_for_input(
                 .as_slice()
                 .expect("owned KFOCK gradient source is contiguous"),
             input.basis,
-            live_cache_fields.cache_1a0_charge_scaled_lambda.view(),
+            live_cache_fields.charge_scaled_lambda.view(),
         )?;
         gxtb_onsite_fx_onecenter_shell_tensor_symv(
             onsite_fx_density_overlap_diagonal
@@ -2981,22 +2943,22 @@ fn recovered_kfock_compact_gradient_replays_for_input(
                 .as_slice()
                 .expect("owned KFOCK gradient source is contiguous"),
             input.basis,
-            live_cache_fields.cache_1a0_charge_scaled_lambda.view(),
+            live_cache_fields.charge_scaled_lambda.view(),
         )?;
 
-        let cluster1_hadamard_source =
-            gxtb_kfock_cluster1_product_source_from_prepared_fields_in_blocks(
+        let overlap_density_hadamard_source =
+            gxtb_kfock_overlap_density_source_from_prepared_fields_in_blocks(
                 input.basis,
                 overlap_density.view(),
                 density_overlap.view(),
                 parameter_table,
-                cluster1_scale_fields,
+                local_correction_scales,
                 live_cache_fields,
                 rotational_shell_scales.view(),
                 input.structure.periodic,
                 &exact_blocks,
             )?;
-        let cluster3_hadamard_source = if input.structure.periodic == PeriodicBoundary::None {
+        let density_hadamard_source = if input.structure.periodic == PeriodicBoundary::None {
             gxtb_kfock_invariant_product_source_from_prepared_fields_in_blocks(
                 input.basis,
                 density.view(),
@@ -3013,24 +2975,24 @@ fn recovered_kfock_compact_gradient_replays_for_input(
                 rotational_shell_scales.view(),
             )?
         };
-        replays.push(GxtbKfockCompactGradientReplay {
+        density_evaluations.push(GxtbKfockGradientIntermediates {
             exact_blocks,
             density_overlap,
             overlap_density_owned,
             half_overlap_density_overlap,
-            cluster1_hadamard_source,
-            cluster3_hadamard_source,
+            overlap_density_hadamard_source,
+            density_hadamard_source,
             onsite_fx_density_column,
             onsite_fx_density_overlap_diagonal,
         });
     }
-    Ok(replays)
+    Ok(density_evaluations)
 }
 
-fn recovered_kfock_overlap_handoff_adjoint_for_compact_input(
+fn kfock_overlap_handoff_adjoint_for_compact_input(
     input: DenseFockInput<'_>,
     scale: Real,
-    prepared_replays: &[GxtbKfockCompactGradientReplay],
+    prepared_density_evaluations: &[GxtbKfockGradientIntermediates],
 ) -> Result<Array2<Real>> {
     let nao = input.basis.nao();
     let mut adjoint = Array2::<Real>::zeros((nao, nao));
@@ -3039,33 +3001,35 @@ fn recovered_kfock_overlap_handoff_adjoint_for_compact_input(
     }
     let spin_scale = gxtb_get_kfock_spin_scale(input.nspin)?;
     for (spin, density) in input.density.iter().take(input.nspin).enumerate() {
-        let replay = prepared_replays.get(spin).ok_or_else(|| {
+        let density_evaluation = prepared_density_evaluations.get(spin).ok_or_else(|| {
             Error::InvalidInput(format!(
                 "compact KFOCK gradient replay count {} is smaller than nspin {}",
-                prepared_replays.len(),
+                prepared_density_evaluations.len(),
                 input.nspin
             ))
         })?;
-        let mut first_dsymm_destination = replay.cluster1_hadamard_source.clone();
-        first_dsymm_destination += &replay
-            .exact_blocks
-            .product(input.overlap.view(), replay.cluster3_hadamard_source.view())?;
+        let mut first_dsymm_destination =
+            density_evaluation.overlap_density_hadamard_source.clone();
+        first_dsymm_destination += &density_evaluation.exact_blocks.product(
+            input.overlap.view(),
+            density_evaluation.density_hadamard_source.view(),
+        )?;
 
         let mut daxpy_seed = Array2::<Real>::zeros((nao, nao));
-        replay.exact_blocks.scaled_column_daxpy(
+        density_evaluation.exact_blocks.scaled_column_daxpy(
             &mut daxpy_seed,
             density.view(),
-            replay.onsite_fx_density_overlap_diagonal.view(),
+            density_evaluation.onsite_fx_density_overlap_diagonal.view(),
             0.5,
         )?;
-        replay.exact_blocks.scaled_column_daxpy(
+        density_evaluation.exact_blocks.scaled_column_daxpy(
             &mut daxpy_seed,
-            replay.density_overlap.view(),
-            replay.onsite_fx_density_column.view(),
+            density_evaluation.density_overlap.view(),
+            density_evaluation.onsite_fx_density_column.view(),
             0.5,
         )?;
         let second_dsymm_destination = daxpy_seed
-            + replay
+            + density_evaluation
                 .exact_blocks
                 .product(density.view(), first_dsymm_destination.view())?;
         adjoint += &((&second_dsymm_destination + &second_dsymm_destination.t())
@@ -3074,11 +3038,11 @@ fn recovered_kfock_overlap_handoff_adjoint_for_compact_input(
     Ok(adjoint)
 }
 
-fn recovered_kfock_overlap_handoff_adjoint_for_input(
+fn kfock_overlap_handoff_adjoint_for_input(
     kfock: &GxtbKfockDenseFock,
     input: DenseFockInput<'_>,
     scale: Real,
-    prepared_replays: Option<&[GxtbKfockDenseReplayForDensity]>,
+    prepared_density_evaluations: Option<&[GxtbKfockDensityEvaluation]>,
 ) -> Result<Array2<Real>> {
     let nao = input.basis.nao();
     let mut adjoint = Array2::<Real>::zeros((nao, nao));
@@ -3088,31 +3052,34 @@ fn recovered_kfock_overlap_handoff_adjoint_for_input(
 
     let spin_scale = gxtb_get_kfock_spin_scale(input.nspin)?;
     for (spin, density) in input.density.iter().take(input.nspin).enumerate() {
-        let owned_replay;
-        let replay = if let Some(replays) = prepared_replays {
-            replays.get(spin).ok_or_else(|| {
+        let owned_density_evaluation;
+        let density_evaluation = if let Some(density_evaluations) = prepared_density_evaluations {
+            density_evaluations.get(spin).ok_or_else(|| {
                 Error::InvalidInput(format!(
                     "g-xTB prepared KFOCK replay count {} is smaller than nspin {}",
-                    replays.len(),
+                    density_evaluations.len(),
                     input.nspin
                 ))
             })?
         } else {
-            owned_replay = kfock.replay_for_density_with_nspin(
+            owned_density_evaluation = kfock.evaluate_density_with_nspin(
                 input.structure,
                 input.basis,
                 input.overlap.view(),
                 density.view(),
                 input.nspin,
             )?;
-            &owned_replay
+            &owned_density_evaluation
         };
 
         // x86 call 2 (`0x1bedefb`) retains the cluster-1 destination and adds
-        // `S * cluster3` with unit alpha and beta. Both source buffers match
+        // `S * density_terms` with unit alpha and beta. Both source buffers match
         // the live-qsh replay independently at roundoff precision.
-        let mut first_dsymm_destination = replay.cluster1_hadamard_source.clone();
-        first_dsymm_destination += &input.overlap.dot(&replay.cluster3_hadamard_source);
+        let mut first_dsymm_destination =
+            density_evaluation.overlap_density_hadamard_source.clone();
+        first_dsymm_destination += &input
+            .overlap
+            .dot(&density_evaluation.density_hadamard_source);
 
         // Before x86 call 3, two 0.5-scaled DAXPY loops seed the destination.
         // Their per-column coefficients are the two onsite-FX SYMV callbacks:
@@ -3122,12 +3089,12 @@ fn recovered_kfock_overlap_handoff_adjoint_for_input(
         let mut daxpy_seed = Array2::<Real>::zeros((nao, nao));
         for col in 0..nao {
             let density_scale = 0.5
-                * replay
+                * density_evaluation
                     .source_stage
                     .onsite_fx_vectors
                     .onsite_fx_density_overlap_diagonal[col];
             let density_overlap_scale = 0.5
-                * replay
+                * density_evaluation
                     .source_stage
                     .onsite_fx_vectors
                     .onsite_fx_density_column[col];
@@ -3229,28 +3196,28 @@ fn mfx_gamma_derivative_pair_contraction(
 /// source matrices.
 ///
 /// The released call topology is `L = C2 + (C1 + 0.5*S*X)*S`, followed by the
-/// captured post-cluster3 symmetric worker. For the final scalar
+/// captured post-density_terms symmetric worker. For the final scalar
 /// `0.5*Tr(P*F)`, this is the exact transpose of that staged-GEMM graph:
 /// one loop-entry adjoint is propagated to `C2`, `C1`, and `X`, then through
 /// the captured shell/atom Hadamard sources. The explicit evidence is the x86
 /// staged DSYMM/DGEMM capture (including call 2 at `0x1bedefb`) and the final
-/// `fcn.0801667b` post-cluster3 symmetric worker. No formula or coefficient is
+/// `fcn.0801667b` post-density_terms symmetric worker. No formula or coefficient is
 /// inferred from residuals. The restricted and unrestricted reverse results
 /// are pinned against the retained forward replay by
 /// `finite_runtime_exchange_split_matches_required_diagnostic_destinations`.
 
-fn recovered_kfock_explicit_source_adjoints_for_compact_input(
+fn kfock_explicit_source_adjoints_for_compact_input(
     input: DenseFockInput<'_>,
     scale: Real,
-    prepared_replays: &[GxtbKfockCompactGradientReplay],
+    prepared_density_evaluations: &[GxtbKfockGradientIntermediates],
 ) -> Result<GxtbKfockExplicitSourceAdjoints> {
     let nao = input.basis.nao();
     let nat = input.structure.natoms;
-    if prepared_replays.len() < input.nspin || input.density.len() < input.nspin {
+    if prepared_density_evaluations.len() < input.nspin || input.density.len() < input.nspin {
         return Err(Error::InvalidInput(format!(
             "compact g-xTB explicit source adjoint needs {} spin replays/densities, got {}/{}",
             input.nspin,
-            prepared_replays.len(),
+            prepared_density_evaluations.len(),
             input.density.len()
         )));
     }
@@ -3265,26 +3232,27 @@ fn recovered_kfock_explicit_source_adjoints_for_compact_input(
                 density.dim()
             )));
         }
-        let replay = &prepared_replays[spin];
+        let density_evaluation = &prepared_density_evaluations[spin];
         let loop_entry_adjoint = (density + &density.t()) * (-0.125 * spin_scale * scale);
-        let cluster1_adjoint = replay
+        let overlap_density_term_adjoint = density_evaluation
             .exact_blocks
             .product(loop_entry_adjoint.view(), input.overlap.t())?;
-        let left_product_source_adjoint = replay
+        let left_product_source_adjoint = density_evaluation
             .exact_blocks
             .product(input.overlap.t(), loop_entry_adjoint.view())?;
-        let product_source_adjoint = replay
+        let product_source_adjoint = density_evaluation
             .exact_blocks
             .product(left_product_source_adjoint.view(), input.overlap.t())?
             * 0.5;
-        replay.exact_blocks.for_each_pair(|mu, nu| {
-            let cluster1_weight = cluster1_adjoint[[mu, nu]] * replay.overlap_density()[[mu, nu]];
+        density_evaluation.exact_blocks.for_each_pair(|mu, nu| {
+            let overlap_density_term_weight = overlap_density_term_adjoint[[mu, nu]]
+                * density_evaluation.overlap_density()[[mu, nu]];
             gamma[[mu, nu]] += loop_entry_adjoint[[mu, nu]]
-                * replay.half_overlap_density_overlap[[mu, nu]]
-                + cluster1_weight
+                * density_evaluation.half_overlap_density_overlap[[mu, nu]]
+                + overlap_density_term_weight
                 + product_source_adjoint[[mu, nu]] * density[[mu, nu]];
             atom_bond_order_damping[[input.basis.ao2at[mu], input.basis.ao2at[nu]]] +=
-                -4.0 * cluster1_weight;
+                -4.0 * overlap_density_term_weight;
             Ok(())
         })?;
     }
@@ -3295,10 +3263,10 @@ fn recovered_kfock_explicit_source_adjoints_for_compact_input(
     })
 }
 
-fn recovered_kfock_explicit_adjoint_gradient_sigma_for_compact_input(
+fn kfock_explicit_adjoint_gradient_sigma_for_compact_input(
     input: DenseFockInput<'_>,
     scale: Real,
-    prepared_replays: &[GxtbKfockCompactGradientReplay],
+    prepared_density_evaluations: &[GxtbKfockGradientIntermediates],
 ) -> Result<(Array2<Real>, Array2<Real>)> {
     let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
     let explicit_started = collect_timing.then(crate::time::Instant::now);
@@ -3314,22 +3282,21 @@ fn recovered_kfock_explicit_adjoint_gradient_sigma_for_compact_input(
                 .to_string(),
         ));
     }
-    let explicit =
-        recovered_kfock_explicit_source_adjoints_for_compact_input(input, scale, prepared_replays)?;
+    let explicit = kfock_explicit_source_adjoints_for_compact_input(
+        input,
+        scale,
+        prepared_density_evaluations,
+    )?;
     if let Some(started) = explicit_started {
         eprintln!(
             "DBG_GXTB_EXCHANGE_DERIV_BUCKET name=scalar.explicit_adjoints total_ms={:.3}",
             1.0e3 * started.elapsed().as_secs_f64()
         );
     }
-    recovered_kfock_explicit_adjoint_gradient_sigma_from_source_adjoints(
-        input,
-        explicit,
-        collect_timing,
-    )
+    kfock_explicit_adjoint_gradient_sigma_from_source_adjoints(input, explicit, collect_timing)
 }
 
-fn recovered_kfock_explicit_adjoint_gradient_sigma_from_source_adjoints(
+fn kfock_explicit_adjoint_gradient_sigma_from_source_adjoints(
     input: DenseFockInput<'_>,
     explicit: GxtbKfockExplicitSourceAdjoints,
     collect_timing: bool,
@@ -3442,7 +3409,7 @@ fn recovered_kfock_explicit_adjoint_gradient_sigma_from_source_adjoints(
     Ok((gradient, sigma))
 }
 
-fn recovered_kfock_hadamard_gradient_sigma_for_input_channel(
+fn kfock_hadamard_gradient_sigma_for_input_channel(
     kfock: &mut GxtbKfockDenseFock,
     input: DenseFockInput<'_>,
     scale: Real,
@@ -3452,17 +3419,15 @@ fn recovered_kfock_hadamard_gradient_sigma_for_input_channel(
         kfock.refresh_live_shell_charge_source_from_input(input, true)?;
         kfock.validate_input(input, None)?;
     }
-    recovered_kfock_hadamard_gradient_sigma_for_prepared_input_channel(
-        kfock, input, scale, channel, None,
-    )
+    kfock_hadamard_gradient_sigma_for_prepared_input_channel(kfock, input, scale, channel, None)
 }
 
-fn recovered_kfock_hadamard_gradient_sigma_for_prepared_input_channel(
+fn kfock_hadamard_gradient_sigma_for_prepared_input_channel(
     kfock: &mut GxtbKfockDenseFock,
     input: DenseFockInput<'_>,
     scale: Real,
     channel: GxtbKfockDerivativeChannel,
-    prepared_replays: Option<&[GxtbKfockDenseReplayForDensity]>,
+    prepared_density_evaluations: Option<&[GxtbKfockDensityEvaluation]>,
 ) -> Result<(Array2<Real>, Array2<Real>)> {
     let nat = input.structure.natoms;
     let mut gradient = Array2::<Real>::zeros((nat, 3));
@@ -3654,7 +3619,7 @@ fn recovered_kfock_hadamard_gradient_sigma_for_prepared_input_channel(
                         GxtbKfockDerivativeChannel::ExplicitMullikenBocorr
                             | GxtbKfockDerivativeChannel::OverlapHandoff
                     ) {
-                    recovered_live_qsh_kfock_directional_fock_derivative(
+                    live_qsh_kfock_directional_fock_derivative(
                         kfock,
                         input,
                         input.density[spin].view(),
@@ -3663,17 +3628,19 @@ fn recovered_kfock_hadamard_gradient_sigma_for_prepared_input_channel(
                         bocorr_source,
                         false,
                         active_ao_range,
-                        prepared_replays.and_then(|replays| replays.get(spin)),
+                        prepared_density_evaluations
+                            .and_then(|density_evaluations| density_evaluations.get(spin)),
                     )?
                 } else {
-                    recovered_kfock_hadamard_directional_fock_derivative_with_prepared_replay(
+                    kfock_hadamard_directional_fock_derivative_with_prepared_evaluation(
                         kfock,
                         input,
                         input.density[spin].view(),
                         overlap_source,
                         gamma_source,
                         bocorr_source,
-                        prepared_replays.and_then(|replays| replays.get(spin)),
+                        prepared_density_evaluations
+                            .and_then(|density_evaluations| density_evaluations.get(spin)),
                     )?
                 };
                 directional_derivative += scale
@@ -3695,7 +3662,7 @@ fn recovered_kfock_hadamard_gradient_sigma_for_prepared_input_channel(
     Ok((gradient, sigma))
 }
 
-fn add_recovered_kfock_hadamard_gradient_sigma_for_input(
+fn add_kfock_hadamard_gradient_sigma_for_input(
     kfock: Option<&mut GxtbKfockDenseFock>,
     input: DenseFockInput<'_>,
     gradient: &mut Array2<Real>,
@@ -3710,13 +3677,12 @@ fn add_recovered_kfock_hadamard_gradient_sigma_for_input(
             "g-xTB recovered get_kfock Hadamard gradient needs recovered runtime state; got scale {scale}"
         )));
     };
-    let (component_gradient, component_sigma) =
-        recovered_kfock_hadamard_gradient_sigma_for_input_channel(
-            kfock,
-            input,
-            scale,
-            GxtbKfockDerivativeChannel::All,
-        )?;
+    let (component_gradient, component_sigma) = kfock_hadamard_gradient_sigma_for_input_channel(
+        kfock,
+        input,
+        scale,
+        GxtbKfockDerivativeChannel::All,
+    )?;
     if gradient.dim() != component_gradient.dim() || sigma.dim() != component_sigma.dim() {
         return Err(Error::InvalidInput(format!(
             "g-xTB recovered get_kfock derivative targets have shapes {:?}/{:?}, expected {:?}/{:?}",
@@ -4042,8 +4008,8 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
         if let Some(kfock) = self.kfock_mut() {
             kfock.set_periodic_translation_blocks_active(active);
         }
-        self.released_next_fock_cache = None;
-        self.released_external_generation = None;
+        self.next_fock_cache = None;
+        self.exchange_generation_result = None;
     }
 
     fn preserves_exact_scf_blocks(&self) -> bool {
@@ -4052,7 +4018,7 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
         // therefore an exact zero overlap coupling cannot create an off-block
         // Fock entry. Keep diagnostic MFX/OFX combinations conservative until
         // they have their own isolated block-preservation pins.
-        self.uses_released_default_topology()
+        self.uses_combined_exchange_topology()
     }
 
     fn add_fock(&mut self, input: DenseFockInput<'_>, fock: &mut [Array2<Real>]) -> Result<()> {
@@ -4072,18 +4038,18 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
         // allocated three additional AO matrices per spin and then cloned the
         // whole object during restricted spin lowering, although none of those
         // diagnostic planes survive this boundary.
-        if self.uses_released_default_topology() {
+        if self.uses_combined_exchange_topology() {
             let charge_qsh = input.charge_shell_charges.ok_or_else(|| {
                 Error::InvalidInput(
                     "g-xTB released KFOCK source needs charge-channel shell charges".to_string(),
                 )
             })?;
             let cached = if self
-                .released_next_fock_cache
+                .next_fock_cache
                 .as_ref()
                 .is_some_and(|cache| cache.matches(generation, input))
             {
-                self.released_next_fock_cache.take()
+                self.next_fock_cache.take()
             } else {
                 None
             };
@@ -4216,9 +4182,9 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
         input: DenseFockInput<'_>,
         generation: Option<DenseFockStateGeneration>,
     ) -> Result<Real> {
-        self.released_next_fock_cache = None;
+        self.next_fock_cache = None;
         if let Some(external) = self
-            .released_external_generation
+            .exchange_generation_result
             .take()
             .filter(|external| generation == Some(external.generation))
         {
@@ -4232,7 +4198,7 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
             self.last_shell_potential_handoff = Some(external.shell_potential_handoff);
             return Ok(external.energy);
         }
-        if self.uses_released_default_topology() {
+        if self.uses_combined_exchange_topology() {
             input.charge_shell_charges.ok_or_else(|| {
                 Error::InvalidInput(
                     "g-xTB released KFOCK energy needs charge-channel shell charges".to_string(),
@@ -4265,7 +4231,7 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
                 scalar_responses.push(scalar_response);
             }
             if let Some(generation) = generation {
-                self.released_next_fock_cache = Some(GxtbReleasedNextFockCache {
+                self.next_fock_cache = Some(GxtbNextFockCache {
                     generation,
                     ao_caches,
                     scalar_responses,
@@ -4284,24 +4250,21 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
         } else {
             self.ofx_mut().energy(input)?
         };
-        let recovered_weight = self.term_weights.recovered_kfock_hadamard;
-        let e_recovered =
-            recovered_kfock_hadamard_energy(self.kfock_mut(), input, recovered_weight)?;
-        let total_without_recovered_kfock =
-            self.term_weights.mfx * e_mfx + self.term_weights.ofx * e_ofx;
-        let total = total_without_recovered_kfock
-            + self.term_weights.recovered_kfock_hadamard * e_recovered;
+        let combined_weight = self.term_weights.combined_exchange;
+        let e_combined = kfock_hadamard_energy(self.kfock_mut(), input, combined_weight)?;
+        let separate_exchange_total = self.term_weights.mfx * e_mfx + self.term_weights.ofx * e_ofx;
+        let total = separate_exchange_total + self.term_weights.combined_exchange * e_combined;
         if diagnostic_env_var_os!(GXTB_EXCHANGE_TRACE_ENV).is_some() {
             eprintln!(
                 "DBG_GXTB_EXCHANGE e_mfx={:.16e} e_ofx={:.16e} e_recovered_kfock_hadamard={:.16e} total={:.16e} total_without_recovered_kfock={:.16e} weight_mfx={:.16e} weight_ofx={:.16e} weight_recovered={:.16e}",
                 e_mfx,
                 e_ofx,
-                e_recovered,
+                e_combined,
                 total,
-                total_without_recovered_kfock,
+                separate_exchange_total,
                 self.term_weights.mfx,
                 self.term_weights.ofx,
-                self.term_weights.recovered_kfock_hadamard
+                self.term_weights.combined_exchange
             );
         }
         Ok(total)
@@ -4313,7 +4276,7 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
         energy: Real,
         shell_potential_handoff: Array1<Real>,
     ) -> Result<bool> {
-        if !self.uses_released_default_topology()
+        if !self.uses_combined_exchange_topology()
             || !energy.is_finite()
             || !shell_potential_handoff
                 .iter()
@@ -4321,8 +4284,8 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
         {
             return Ok(false);
         }
-        self.released_next_fock_cache = None;
-        self.released_external_generation = Some(GxtbReleasedExternalGeneration {
+        self.next_fock_cache = None;
+        self.exchange_generation_result = Some(GxtbExchangeGenerationResult {
             generation,
             energy,
             shell_potential_handoff,
@@ -4331,12 +4294,12 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
     }
 
     fn clear_transient_cache(&mut self) {
-        self.released_next_fock_cache = None;
-        self.released_external_generation = None;
+        self.next_fock_cache = None;
+        self.exchange_generation_result = None;
     }
 }
 
-fn add_scaled_recovered_kfock_hadamard_contribution(
+fn add_scaled_kfock_hadamard_contribution(
     kfock: Option<&mut GxtbKfockDenseFock>,
     input: DenseFockInput<'_>,
     fock: &mut [Array2<Real>],
@@ -4360,7 +4323,7 @@ fn add_scaled_recovered_kfock_hadamard_contribution(
     }
 }
 
-fn recovered_kfock_hadamard_energy(
+fn kfock_hadamard_energy(
     kfock: Option<&mut GxtbKfockDenseFock>,
     input: DenseFockInput<'_>,
     scale: Real,

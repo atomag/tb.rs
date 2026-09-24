@@ -43,7 +43,7 @@ pub fn form_product(a: &[Real], b: &[Real], la: usize, lb: usize, d: &mut [Real]
 }
 
 #[inline(always)]
-fn form_product_with_convention<const RELEASED_GXTB: bool>(
+fn form_product_with_convention<const GXTB_ORDERED_ACCUMULATION: bool>(
     a: &[Real],
     b: &[Real],
     la: usize,
@@ -69,7 +69,7 @@ fn form_product_with_convention<const RELEASED_GXTB: bool>(
         }
 
         d[4] += a[2] * b[2];
-        if RELEASED_GXTB {
+        if GXTB_ORDERED_ACCUMULATION {
             // Released x86 g-xTB, SHA-256
             // 1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26,
             // `tblite_integral_multipole_mp_form_product_.V` at
@@ -160,7 +160,7 @@ fn form_product_with_convention<const RELEASED_GXTB: bool>(
 /// in the derivative-activated g branch; the isolated binary boundary test
 /// below pins that distinction before any g-xTB runtime uses it.
 #[inline]
-pub(crate) fn form_product_released_gxtb(
+pub(crate) fn form_product_gxtb_ordered(
     a: &[Real],
     b: &[Real],
     la: usize,
@@ -197,7 +197,7 @@ mod tests {
         let right = values("right_coefficients");
         let expected = values("output_after");
         let mut actual = [0.0; 9];
-        form_product_released_gxtb(
+        form_product_gxtb_ordered(
             &left,
             &right,
             fixture["call"]["left_degree"]

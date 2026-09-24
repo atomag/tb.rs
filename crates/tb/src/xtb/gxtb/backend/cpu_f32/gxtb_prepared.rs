@@ -12,8 +12,8 @@ use crate::periodic_pair::PeriodicPairList;
 use crate::xtb::acp::AcpParameters;
 use crate::xtb::gxtb::PreparedSystem;
 use crate::xtb::h0::{
-    gxtb_h0_binary_anisotropy_pair_scale, gxtb_h0_binary_anisotropy_reference_distance,
-    CoreHamiltonian, GXTB_H0_BINARY_ANISOTROPY_CUTOFF, GXTB_H0_BINARY_ANISOTROPY_STEEPNESS,
+    gxtb_h0_anisotropy_pair_scale, gxtb_h0_anisotropy_reference_distance, CoreHamiltonian,
+    GXTB_H0_ANISOTROPY_CUTOFF, GXTB_H0_ANISOTROPY_STEEPNESS,
 };
 use crate::xtb::qvszp::{
     gxtb_h0_qvszp_effective_charge_parameters, gxtb_qvszp_basis_table,
@@ -320,7 +320,7 @@ fn finite_h1_field_input(
     let mut per_atom_pair_indices = vec![Vec::new(); structure.natoms];
     let mut pairs = Vec::new();
     let mut pair_displacements = Vec::new();
-    let cutoff2 = GXTB_H0_BINARY_ANISOTROPY_CUTOFF * GXTB_H0_BINARY_ANISOTROPY_CUTOFF;
+    let cutoff2 = GXTB_H0_ANISOTROPY_CUTOFF * GXTB_H0_ANISOTROPY_CUTOFF;
     for iat in 0..structure.natoms {
         for jat in 0..iat {
             let displacement = [
@@ -335,10 +335,9 @@ fn finite_h1_field_input(
             let atomic_number_i = structure.elements[iat].atomic_number() as usize;
             let atomic_number_j = structure.elements[jat].atomic_number() as usize;
             let pair_scale =
-                gxtb_h0_binary_anisotropy_pair_scale(atomic_number_i, atomic_number_j)? as f32;
+                gxtb_h0_anisotropy_pair_scale(atomic_number_i, atomic_number_j)? as f32;
             let reference_distance =
-                gxtb_h0_binary_anisotropy_reference_distance(atomic_number_i, atomic_number_j)?
-                    as f32;
+                gxtb_h0_anisotropy_reference_distance(atomic_number_i, atomic_number_j)? as f32;
             let displacement = [
                 displacement[0] as f32,
                 displacement[1] as f32,
@@ -388,7 +387,7 @@ fn finite_h1_field_input(
             })?,
             offsets,
             terms,
-            steepness: GXTB_H0_BINARY_ANISOTROPY_STEEPNESS as f32,
+            steepness: GXTB_H0_ANISOTROPY_STEEPNESS as f32,
         },
         pair_indices,
         pairs,
@@ -429,7 +428,7 @@ fn validate_descriptor_source(
 /// Lower a maintained finite g-xTB pre-SCF graph into resident native-f32 inputs.
 pub(crate) fn gxtb_prepared_one_electron_plan_f32(
     structure: &Structure,
-    state: &crate::xtb::gxtb::AtomicEnvironment,
+    state: &crate::xtb::gxtb::environment::AtomicEnvironment,
     h0_basis: &BasisSet,
     acp_basis: &BasisSet,
     h1_reference: Option<&ndarray::Array2<mctc::env::Real>>,

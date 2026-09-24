@@ -1199,7 +1199,7 @@ fn webgpu_complete_direct_kfock_graph_matches_cpu_reference() {
             0.18 + 0.013 * ((row + 2 * col) % 5) as f32
         })
         .collect::<Vec<_>>();
-    let cluster1_scales = (0..n * n)
+    let local_correction_scale_fields = (0..n * n)
         .map(|index| {
             let row = index / n;
             let col = index % n;
@@ -1257,15 +1257,16 @@ fn webgpu_complete_direct_kfock_graph_matches_cpu_reference() {
     }
     let sps = matmul(&ps_t, &overlap);
     let mut product_source = vec![0.0_f32; n * n];
-    let mut cluster1 = vec![0.0_f32; n * n];
-    let mut cluster2 = vec![0.0_f32; n * n];
+    let mut overlap_density_terms = vec![0.0_f32; n * n];
+    let mut sandwiched_density_terms = vec![0.0_f32; n * n];
     for row in 0..n {
         for col in 0..n {
             let index = row * n + col;
             product_source[index] = invariant_scale[index] * density[index];
-            cluster1[index] = cluster1_scales[index][0] * ps[col * n + row]
-                + cluster1_scales[index][1] * ps[index];
-            cluster2[index] = 0.5 * invariant_scale[index] * sps[index];
+            overlap_density_terms[index] = local_correction_scale_fields[index][0]
+                * ps[col * n + row]
+                + local_correction_scale_fields[index][1] * ps[index];
+            sandwiched_density_terms[index] = 0.5 * invariant_scale[index] * sps[index];
         }
     }
     let mut source_vectors = vec![[0.0_f32; 3]; n];
@@ -1290,7 +1291,7 @@ fn webgpu_complete_direct_kfock_graph_matches_cpu_reference() {
     for row in 0..n {
         for col in 0..n {
             let index = row * n + col;
-            source_accumulator[index] = cluster1[index]
+            source_accumulator[index] = overlap_density_terms[index]
                 + 0.5 * overlap_product_source[index]
                 + 0.25 * onsite_vectors[col][0] * overlap[index];
         }
@@ -1298,8 +1299,9 @@ fn webgpu_complete_direct_kfock_graph_matches_cpu_reference() {
     let source_overlap = matmul(&source_accumulator, &overlap);
     let raw_value = |row: usize, col: usize| {
         let index = row * n + col;
-        let mut value =
-            cluster2[index] + source_overlap[index] + 0.5 * onsite_vectors[row][1] * overlap[index];
+        let mut value = sandwiched_density_terms[index]
+            + source_overlap[index]
+            + 0.5 * onsite_vectors[row][1] * overlap[index];
         if row == col {
             value += 0.25 * onsite_vectors[row][2];
         }
@@ -1392,7 +1394,7 @@ fn webgpu_complete_direct_kfock_graph_matches_cpu_reference() {
             density: &density,
             overlap: &overlap,
             invariant_scale: &invariant_scale,
-            cluster1_scales: &cluster1_scales,
+            local_correction_scale_fields: &local_correction_scale_fields,
             onsite_lambda: &onsite_lambda,
             shell_meta: &shell_meta,
             charge_derivative: &charge_derivative,

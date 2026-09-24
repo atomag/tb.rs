@@ -10,6 +10,10 @@
 //! - Released `get_multipole_matrix/get_potential` ownership for the full
 //!   five-channel Eq. 116 Fock source, including internal-CN dipole scaling.
 
+#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[path = "resident_response.rs"]
+mod resident_response;
+
 use super::super::support::{arithmetic_average, vdw_pair_radius};
 use crate::coulomb::multipole::{
     build_periodic_multipole_matrices_with_damping,
@@ -53,7 +57,7 @@ const GXTB_AES_CN_SQRT_OFFSET: Real = 1.0e-6;
 const FORTRAN_TO_INTERNAL_QPAT_INDEX: [usize; 6] = [0, 1, 3, 2, 4, 5];
 // `xtb_aespot_mp_setvsdq_` returns VQ in descriptor order
 // (xx, yy, zz, xy, xz, yz), distinct from the internal integral order.
-const SETVSDQ_SHAPE_TO_BINARY_QPAT_INDEX: [usize; 6] = [0, 3, 1, 4, 5, 2];
+const SETVSDQ_SHAPE_TO_PACKED_QPAT_INDEX: [usize; 6] = [0, 3, 1, 4, 5, 2];
 
 /// Global g-xTB AES damping constants for SI Eq. 117.
 ///
@@ -120,8 +124,8 @@ pub struct Electrostatics {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GxtbAesPeriodicConvention {
-    PaperVariational,
-    ReleasedBinary,
+    Variational,
+    UnscaledFirstDipoleNoTrace,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -159,24 +163,24 @@ impl GxtbAesDampingParameters {
 
 impl GxtbAesTermWeights {
     /// Binary-parity energy default: all SI Eq. 116 terms active.
-    pub fn binary_parity_defaults() -> Self {
-        Self::all_paper_terms()
+    pub fn production_defaults() -> Self {
+        Self::all_multipole_terms()
     }
 
     /// Binary-parity Fock default recovered from the released five-matrix
     /// multipole cache: all SI Eq. 116 channels are active.
-    pub fn binary_parity_fock_defaults() -> Self {
-        Self::all_paper_terms()
+    pub fn production_fock_defaults() -> Self {
+        Self::all_multipole_terms()
     }
 
     /// Self-consistent AES scope in the current g-xTB release.
     pub fn scf_active_defaults() -> Self {
-        Self::binary_parity_fock_defaults()
+        Self::production_fock_defaults()
     }
 
     /// Enable all five SI Eq. 116 paper terms. This is also the current
     /// binary-parity energy default.
-    pub fn all_paper_terms() -> Self {
+    pub fn all_multipole_terms() -> Self {
         Self {
             charge_dipole: 1.0,
             dipole_dipole: 1.0,
@@ -241,7 +245,7 @@ impl GxtbAnisotropicElectrostatics {
         Self::from_reference_distances_with_dipole_response_scales(
             gxtb_aes_reference_distances_from_tables(structure)?,
             GxtbAesDampingParameters::gxtb_2025_defaults(),
-            GxtbAesTermWeights::binary_parity_defaults(),
+            GxtbAesTermWeights::production_defaults(),
             gxtb_aes_dipole_response_scales_from_tables_and_coordination_numbers(
                 structure,
                 coordination_numbers,
@@ -288,9 +292,9 @@ impl GxtbAnisotropicElectrostatics {
             reference_distances,
             damping,
             energy_weights: weights,
-            fock_weights: GxtbAesTermWeights::binary_parity_fock_defaults(),
+            fock_weights: GxtbAesTermWeights::production_fock_defaults(),
             dipole_response_scale,
-            periodic_convention: GxtbAesPeriodicConvention::PaperVariational,
+            periodic_convention: GxtbAesPeriodicConvention::Variational,
             periodic_matrices: RefCell::new(None),
         })
     }
@@ -324,26 +328,26 @@ impl GxtbAnisotropicElectrostatics {
     /// Cartesian worker omits two terms needed to differentiate SI Eq. 116/117.
     /// Production constructors intentionally retain the paper-variational
     /// convention; this opt-in route exists only for explicit binary parity.
-    pub fn with_released_binary_periodic_boundary(mut self) -> Self {
-        self.periodic_convention = GxtbAesPeriodicConvention::ReleasedBinary;
+    pub fn with_unscaled_dipole_no_trace_periodic_derivatives(mut self) -> Self {
+        self.periodic_convention = GxtbAesPeriodicConvention::UnscaledFirstDipoleNoTrace;
         self.periodic_matrices.get_mut().take();
         self
     }
 
     fn periodic_ewald_asymptotes(&self) -> (Real, Real) {
         match self.periodic_convention {
-            GxtbAesPeriodicConvention::PaperVariational => (self.damping.k3, self.damping.k5),
-            GxtbAesPeriodicConvention::ReleasedBinary => (1.0, 1.0),
+            GxtbAesPeriodicConvention::Variational => (self.damping.k3, self.damping.k5),
+            GxtbAesPeriodicConvention::UnscaledFirstDipoleNoTrace => (1.0, 1.0),
         }
     }
 
     fn periodic_derivative_convention(&self) -> GxtbPeriodicMultipoleDerivativeConvention {
         match self.periodic_convention {
-            GxtbAesPeriodicConvention::PaperVariational => {
-                GxtbPeriodicMultipoleDerivativeConvention::PaperVariational
+            GxtbAesPeriodicConvention::Variational => {
+                GxtbPeriodicMultipoleDerivativeConvention::Variational
             }
-            GxtbAesPeriodicConvention::ReleasedBinary => {
-                GxtbPeriodicMultipoleDerivativeConvention::ReleasedBinary
+            GxtbAesPeriodicConvention::UnscaledFirstDipoleNoTrace => {
+                GxtbPeriodicMultipoleDerivativeConvention::UnscaledFirstDipoleNoTrace
             }
         }
     }
@@ -476,7 +480,7 @@ impl GxtbAnisotropicElectrostatics {
     }
 
     /// Raw SI Eq. 116 terms before production multipliers are applied.
-    pub fn paper_energy_terms(
+    pub fn variational_energy_terms(
         &self,
         structure: &Structure,
         charges: &[Real],
@@ -511,7 +515,7 @@ impl GxtbAnisotropicElectrostatics {
                             translations[[itrans, 2]],
                         ],
                     )?;
-                    let pair_terms = aes_pair_paper_terms(
+                    let pair_terms = aes_pair_energy_terms(
                         pair,
                         charges[iat],
                         charges[jat],
@@ -669,7 +673,7 @@ impl GxtbAnisotropicElectrostatics {
         quadrupoles: &Array2<Real>,
     ) -> Result<GxtbAesEnergyTerms> {
         Ok(self
-            .paper_energy_terms(structure, charges, dipoles, quadrupoles)?
+            .variational_energy_terms(structure, charges, dipoles, quadrupoles)?
             .weighted(self.energy_weights))
     }
 
@@ -707,7 +711,7 @@ impl GxtbAnisotropicElectrostatics {
     ///
     /// Only the charge-dipole, dipole-dipole, and dipole-quadrupole groups
     /// depend on these scales. The expressions below differentiate the same
-    /// pair terms used by `paper_energy_terms`; no numerical perturbation or
+    /// pair terms used by `variational_energy_terms`; no numerical perturbation or
     /// alternate energy route is involved.
     pub fn dipole_response_scale_energy_adjoint(
         &self,
@@ -858,7 +862,7 @@ impl GxtbAnisotropicElectrostatics {
             // traversal.  Its historical endpoint output omits reciprocal
             // response-scale derivatives, so use it only for gradient/sigma
             // and evaluate the scale adjoint exactly from the same matrices.
-            let released_scale_adjoint = periodic_multipole_gradient_sigma_with_pair_damping(
+            let exchange_scale_adjoint = periodic_multipole_gradient_sigma_with_pair_damping(
                 structure,
                 &self.reference_distances,
                 &self.dipole_response_scale,
@@ -894,12 +898,12 @@ impl GxtbAnisotropicElectrostatics {
                 sigma,
             )?;
             return match self.periodic_convention {
-                GxtbAesPeriodicConvention::PaperVariational => self
+                GxtbAesPeriodicConvention::Variational => self
                     .periodic_dipole_response_scale_energy_adjoint_from_matrices(
                         structure, charges, dipoles, nat,
                     ),
-                GxtbAesPeriodicConvention::ReleasedBinary => {
-                    Ok(Array1::from_vec(released_scale_adjoint))
+                GxtbAesPeriodicConvention::UnscaledFirstDipoleNoTrace => {
+                    Ok(Array1::from_vec(exchange_scale_adjoint))
                 }
             };
         }
@@ -1125,11 +1129,11 @@ impl GxtbAnisotropicElectrostatics {
             ranks.sigma[rank] = sigma;
         }
         match self.periodic_convention {
-            GxtbAesPeriodicConvention::PaperVariational => {
+            GxtbAesPeriodicConvention::Variational => {
                 ranks.scale_adjoint =
                     self.periodic_rank_scale_adjoints_from_matrices(structure, charges, dipoles)?;
             }
-            GxtbAesPeriodicConvention::ReleasedBinary => {
+            GxtbAesPeriodicConvention::UnscaledFirstDipoleNoTrace => {
                 for (rank, adjoint) in scale_adjoint.into_iter().enumerate() {
                     ranks.scale_adjoint[rank] = Array1::from_vec(adjoint);
                 }
@@ -1187,7 +1191,7 @@ impl GxtbAnisotropicElectrostatics {
                 scales[atom] = candidate_scale;
                 self.clone()
                     .with_dipole_response_scales(scales)?
-                    .paper_energy_terms(structure, charges, dipoles, &zero_quadrupoles)
+                    .variational_energy_terms(structure, charges, dipoles, &zero_quadrupoles)
             };
             let minus = scale_sensitive_terms(-1.0)?;
             let zero = scale_sensitive_terms(0.0)?;
@@ -1836,7 +1840,7 @@ impl Neg for Dual3 {
     }
 }
 
-fn aes_pair_paper_terms(
+fn aes_pair_energy_terms(
     pair: AesPair,
     qi: Real,
     qj: Real,
@@ -2189,7 +2193,7 @@ fn accumulate_setvsdq_source_to_target(
     let scalar_shape = quadrupole_scalar_shape(source_to_target);
     let trace_shape = [1.0, 0.0, 1.0, 0.0, 0.0, 1.0];
     for component in 0..6 {
-        let mapped = SETVSDQ_SHAPE_TO_BINARY_QPAT_INDEX[component];
+        let mapped = SETVSDQ_SHAPE_TO_PACKED_QPAT_INDEX[component];
         potential.vqp[[mapped, target_atom, ispin]] -= source_charge
             * qtheta
             * (1.5 * scalar_shape[component] - 0.5 * pair.r2 * trace_shape[component]);
@@ -2736,7 +2740,7 @@ mod tests {
         let model = GxtbAnisotropicElectrostatics::from_reference_distances(
             reference_distances,
             GxtbAesDampingParameters::gxtb_2025_defaults(),
-            GxtbAesTermWeights::binary_parity_defaults(),
+            GxtbAesTermWeights::production_defaults(),
         )
         .unwrap();
 
@@ -2832,7 +2836,7 @@ mod tests {
             ];
             let trace_shape = [1.0, 0.0, 1.0, 0.0, 0.0, 1.0];
             for component in 0..6 {
-                let mapped = SETVSDQ_SHAPE_TO_BINARY_QPAT_INDEX[component];
+                let mapped = SETVSDQ_SHAPE_TO_PACKED_QPAT_INDEX[component];
                 vqp[target_atom][mapped] -= source_charge
                     * qtheta
                     * (1.5 * scalar_shape[component] - 0.5 * r2 * trace_shape[component]);
@@ -2844,7 +2848,7 @@ mod tests {
         let rij = [rj[0] - ri[0], rj[1] - ri[1], rj[2] - ri[2]];
         let distance = dot3(rij, rij).sqrt();
         let damping = GxtbAesDampingParameters::gxtb_2025_defaults().damping_values(distance, 1.1);
-        let weights = GxtbAesTermWeights::binary_parity_defaults();
+        let weights = GxtbAesTermWeights::production_defaults();
 
         let mut expected_vat = [0.0; 2];
         let mut expected_vdp = [[0.0; 3]; 2];
@@ -2941,18 +2945,18 @@ mod tests {
         let model = GxtbAnisotropicElectrostatics::from_reference_distances(
             reference_distances.clone(),
             GxtbAesDampingParameters::gxtb_2025_defaults(),
-            GxtbAesTermWeights::binary_parity_defaults(),
+            GxtbAesTermWeights::production_defaults(),
         )
         .unwrap();
         let full_model = GxtbAnisotropicElectrostatics::from_reference_distances(
             reference_distances,
             GxtbAesDampingParameters::gxtb_2025_defaults(),
-            GxtbAesTermWeights::all_paper_terms(),
+            GxtbAesTermWeights::all_multipole_terms(),
         )
         .unwrap();
 
         let paper_terms = model
-            .paper_energy_terms(&structure, &charges, &dipoles, &quadrupoles)
+            .variational_energy_terms(&structure, &charges, &dipoles, &quadrupoles)
             .unwrap();
         assert!(paper_terms.dipole_quadrupole.abs() > 1.0e-12);
         assert!(paper_terms.quadrupole_quadrupole.abs() > 1.0e-12);
@@ -2997,7 +3001,7 @@ mod tests {
         let model = GxtbAnisotropicElectrostatics::from_reference_distances(
             reference_distances,
             GxtbAesDampingParameters::gxtb_2025_defaults(),
-            GxtbAesTermWeights::all_paper_terms(),
+            GxtbAesTermWeights::all_multipole_terms(),
         )
         .unwrap();
         let charges = [0.31, -0.27];
@@ -3076,8 +3080,8 @@ mod tests {
 
     #[test]
     fn released_aes_fock_activates_all_five_eq_116_channels() {
-        let weights = GxtbAesTermWeights::binary_parity_fock_defaults();
-        assert_eq!(weights, GxtbAesTermWeights::all_paper_terms());
+        let weights = GxtbAesTermWeights::production_fock_defaults();
+        assert_eq!(weights, GxtbAesTermWeights::all_multipole_terms());
     }
 
     fn shifted_structure(
@@ -3185,7 +3189,9 @@ mod tests {
             }
         }
 
-        let released = model.clone().with_released_binary_periodic_boundary();
+        let released = model
+            .clone()
+            .with_unscaled_dipole_no_trace_periodic_derivatives();
         let mut released_gradient = Array2::zeros((structure.natoms, 3));
         let mut released_sigma = Array2::zeros((3, 3));
         released
@@ -3304,7 +3310,7 @@ mod tests {
     #[test]
     fn aes_fixed_moment_full_eq116_gradient_matches_energy_central_difference() {
         assert_aes_fixed_moment_gradient_matches_central_difference(
-            GxtbAesTermWeights::all_paper_terms(),
+            GxtbAesTermWeights::all_multipole_terms(),
             2.0e-8,
         );
     }
@@ -3373,7 +3379,7 @@ mod tests {
             GxtbAnisotropicElectrostatics::from_reference_distances_with_dipole_response_scales(
                 reference_distances,
                 GxtbAesDampingParameters::gxtb_2025_defaults(),
-                GxtbAesTermWeights::all_paper_terms(),
+                GxtbAesTermWeights::all_multipole_terms(),
                 scales.clone(),
             )
             .unwrap();
@@ -3452,7 +3458,7 @@ mod tests {
             GxtbAnisotropicElectrostatics::from_reference_distances_with_dipole_response_scales(
                 reference_distances,
                 GxtbAesDampingParameters::gxtb_2025_defaults(),
-                GxtbAesTermWeights::all_paper_terms(),
+                GxtbAesTermWeights::all_multipole_terms(),
                 scales.clone(),
             )
             .unwrap();
@@ -3611,11 +3617,11 @@ mod tests {
             GxtbAnisotropicElectrostatics::from_reference_distances_with_dipole_response_scales(
                 Array2::from_shape_vec((2, 2), vec![0.0, 1.1, 1.1, 0.0]).unwrap(),
                 GxtbAesDampingParameters::gxtb_2025_defaults(),
-                GxtbAesTermWeights::all_paper_terms(),
+                GxtbAesTermWeights::all_multipole_terms(),
                 vec![1.3, 0.8],
             )
             .unwrap()
-            .with_fock_term_weights(GxtbAesTermWeights::all_paper_terms())
+            .with_fock_term_weights(GxtbAesTermWeights::all_multipole_terms())
             .unwrap();
         let charges = [0.31, -0.27];
         let dipoles = array![[0.18, -0.11], [-0.07, 0.16], [0.05, 0.09]];

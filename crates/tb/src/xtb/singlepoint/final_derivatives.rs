@@ -18,7 +18,7 @@ fn compute_final_derivatives(
     accuracy: &ScfOptions,
     runtime: &mut SinglepointExecutionRuntime,
     capture_periodic_trace: bool,
-    replay_exchange_shell_potential_handoff: Option<ArrayView1<'_, Real>>,
+    exchange_shell_potential_handoff: Option<ArrayView1<'_, Real>>,
 ) -> Result<FinalDerivativeOutput> {
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
     if resident_periodic_response_requested(mol, calc, accuracy) {
@@ -103,15 +103,20 @@ fn compute_final_derivatives(
         if let Some(charges) = wfn.qat.first() {
             let shell_started = timing.as_ref().map(|_| Instant::now());
             if charges.len() == mol.natoms {
-                let coulomb = xtb_calc.gfn2_coulomb().ok_or_else(|| Error::InvalidInput(
-                    "GFN2 derivatives require the GFN2 shell-Coulomb owner".into()))?;
-                let coulomb_grad = coulomb.gradient(charges.as_slice().unwrap_or(&[]), &mol.positions);
+                let coulomb = xtb_calc.gfn2_coulomb().ok_or_else(|| {
+                    Error::InvalidInput(
+                        "GFN2 derivatives require the GFN2 shell-Coulomb owner".into(),
+                    )
+                })?;
+                let coulomb_grad =
+                    coulomb.gradient(charges.as_slice().unwrap_or(&[]), &mol.positions);
                 for (iat, g) in coulomb_grad.iter().enumerate().take(mol.natoms) {
                     gradient[[iat, 0]] += g[0];
                     gradient[[iat, 1]] += g[1];
                     gradient[[iat, 2]] += g[2];
                 }
-                sigma += &coulomb.calculate_sigma(charges.as_slice().unwrap_or(&[]), &mol.positions);
+                sigma +=
+                    &coulomb.calculate_sigma(charges.as_slice().unwrap_or(&[]), &mol.positions);
             }
             if let (Some(stats), Some(started)) = (timing.as_mut(), shell_started) {
                 stats.shell_coulomb_time += started.elapsed();
@@ -142,7 +147,13 @@ fn compute_final_derivatives(
 
     if gradient_components.dispersion {
         let dispersion_started = timing.as_ref().map(|_| Instant::now());
-        xtb_calc.dispersion.accumulate_scf_gradient_sigma(mol, &mut runtime.dispersion_cache, wfn, &mut gradient, &mut sigma)?;
+        xtb_calc.dispersion.accumulate_scf_gradient_sigma(
+            mol,
+            &mut runtime.dispersion_cache,
+            wfn,
+            &mut gradient,
+            &mut sigma,
+        )?;
         if let (Some(stats), Some(started)) = (timing.as_mut(), dispersion_started) {
             stats.dispersion_time += started.elapsed();
         }
@@ -187,7 +198,7 @@ fn compute_final_derivatives(
                             .to_string(),
                     )
                 })?;
-            let exchange = gxtb_released_exchange_runtime_derivative_split_with_shell_charges(
+            let exchange = gxtb_exchange_runtime_derivative_split_with_shell_charges(
                 mol,
                 components,
                 live_exchange,
@@ -202,7 +213,7 @@ fn compute_final_derivatives(
                 gradient += &exchange.explicit_mulliken_bocorr.gradient;
                 sigma += &exchange.explicit_mulliken_bocorr.sigma;
             } else {
-                apply_gxtb_released_periodic_exchange_3d_sigma_assignment(&gradient, &mut sigma)?;
+                assign_gxtb_periodic_exchange_sigma(&gradient, &mut sigma)?;
             }
             gxtb_exchange_overlap_handoff_adjoint = Some(exchange.overlap_handoff_adjoint);
             // The released H0/q-vSZP derivative writers consume the shell
@@ -210,9 +221,7 @@ fn compute_final_derivatives(
             // it from the accepted post-solve density is a different state.
             // Normal runtime therefore requires the dense-Fock owner's cache;
             // fixed-state replay injects the captured value explicitly.
-            let shell_potential_handoff = if let Some(handoff) =
-                replay_exchange_shell_potential_handoff
-            {
+            let shell_potential_handoff = if let Some(handoff) = exchange_shell_potential_handoff {
                 handoff.to_owned()
             } else {
                 live_exchange
@@ -395,7 +404,7 @@ fn compute_final_derivatives(
         // unmodified potential for the q-vSZP callback, which owns its own
         // explicitly recovered coefficient-space field term.
         let adjusted_h0_vdp = if xtb_calc.h0.is_gxtb() && gradient_components.hamiltonian {
-            let field = gxtb_h0_binary_anisotropy_field(mol)?;
+            let field = gxtb_h0_anisotropy_field(mol)?;
             let mut vdp = h0_potential.vdp.to_owned();
             for atom in 0..mol.natoms {
                 for dir in 0..3 {
@@ -542,12 +551,12 @@ fn compute_final_derivatives(
                     }
                 } else {
                     // The released periodic ACP producer is the recovered
-                    // Binary3dStubZero forward owner. Its fixed-density
+                    // ZeroPeriodicContribution forward owner. Its fixed-density
                     // derivative is therefore the same exact zero; do not run
                     // the finite auxiliary-projector or CN response here.
                     debug_assert_eq!(
-                        crate::xtb::acp::GxtbPbcAcpContraction::binary_for_structure(mol),
-                        crate::xtb::acp::GxtbPbcAcpContraction::Binary3dStubZero
+                        crate::xtb::acp::GxtbPbcAcpContraction::for_structure(mol),
+                        crate::xtb::acp::GxtbPbcAcpContraction::ZeroPeriodicContribution
                     );
                 }
                 debug_print_gradient_snapshot("after_acp", &gradient);

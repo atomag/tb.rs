@@ -16,13 +16,13 @@ pub struct GxtbKfockOnsiteFxSourceFields {
 
 /// Recovered finite `get_kfock` source state immediately before the outlined worker.
 ///
-/// This extends [`GxtbKfockRecoveredSourceStage`] with the line-2524
+/// This extends [`GxtbKfockSourceStage`] with the line-2524
 /// explicit-zero DGEMM workspace. The zero-valued `iStack_c20` field is kept
 /// because it is a reviewed source-setup event in the binary control flow.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg(feature = "gxtb-audit")]
 pub struct GxtbKfockRecoveredPreWorkerStage {
-    pub source_stage: GxtbKfockRecoveredSourceStage,
+    pub source_stage: GxtbKfockSourceStage,
     pub zero_dgemm_workspace_after_line2524: Array2<Real>,
 }
 
@@ -190,7 +190,7 @@ pub fn gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
 ) -> Result<GxtbKfockOnsiteFxSourceVectors> {
-    let inputs = gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
+    let inputs = gxtb_kfock_onsite_fx_input_vectors(
         density_source_matrix,
         one_based_column,
         density_overlap_source_matrix,
@@ -256,7 +256,7 @@ pub fn gxtb_kfock_onsite_fx_vectors_onecenter(
     basis: &BasisSet,
     onecenter_shell_tensor: ArrayView3<'_, Real>,
 ) -> Result<GxtbKfockOnsiteFxSourceVectors> {
-    let inputs = gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
+    let inputs = gxtb_kfock_onsite_fx_input_vectors(
         density_source_matrix,
         one_based_column,
         density_overlap_source_matrix,
@@ -289,20 +289,20 @@ pub fn gxtb_kfock_stage_matrices(
     density_overlap_product_factor: ArrayView2<'_, Real>,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
-) -> Result<GxtbKfockRecoveredSourceStage> {
-    let density_overlap_after_line1468 = gxtb_get_kfock_apply_density_overlap_dsymm_update(
+) -> Result<GxtbKfockSourceStage> {
+    let density_overlap_workspace = gxtb_get_kfock_apply_density_overlap_dsymm_update(
         symmetric_source_matrix,
         right_source_matrix,
         density_overlap_scratch,
     )?;
     let density_overlap_product = gxtb_get_kfock_density_overlap_product_source(
-        density_overlap_after_line1468.view(),
+        density_overlap_workspace.view(),
         density_overlap_product_factor,
     )?;
-    let onsite_fx_inputs = gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
+    let onsite_fx_inputs = gxtb_kfock_onsite_fx_input_vectors(
         density_source_matrix,
         one_based_column,
-        density_overlap_after_line1468.view(),
+        density_overlap_workspace.view(),
         density_overlap_product.view(),
     )?;
 
@@ -348,10 +348,10 @@ pub fn gxtb_kfock_stage_matrices(
         onsite_fx_product_row_sum,
     };
 
-    Ok(GxtbKfockRecoveredSourceStage {
+    Ok(GxtbKfockSourceStage {
         source_column_count: density_source_matrix.ncols(),
         one_based_column,
-        density_overlap_after_line1468,
+        density_overlap_workspace,
         density_overlap_product,
         onsite_fx_inputs,
         onsite_fx_vectors,
@@ -375,7 +375,7 @@ pub fn gxtb_kfock_stage_symmetric_factor(
     one_based_column: usize,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
-) -> Result<GxtbKfockRecoveredSourceStage> {
+) -> Result<GxtbKfockSourceStage> {
     gxtb_kfock_stage_matrices(
         symmetric_source_matrix,
         right_source_matrix,
@@ -418,7 +418,7 @@ pub fn gxtb_kfock_pre_stage_matrices(
         tensor,
     )?;
     let zero_dgemm_workspace_after_line2524 = gxtb_get_kfock_apply_line2524_zero_dgemm_update(
-        source_stage.density_overlap_after_line1468.view(),
+        source_stage.density_overlap_workspace.view(),
         symmetric_source_matrix,
         zero_dgemm_workspace_scratch,
     )?;
@@ -457,7 +457,7 @@ pub fn gxtb_kfock_pre_stage_symmetric_factor(
         tensor,
     )?;
     let zero_dgemm_workspace_after_line2524 = gxtb_get_kfock_apply_line2524_zero_dgemm_update(
-        source_stage.density_overlap_after_line1468.view(),
+        source_stage.density_overlap_workspace.view(),
         symmetric_source_matrix,
         zero_dgemm_workspace_scratch,
     )?;
@@ -488,7 +488,7 @@ pub fn gxtb_kfock_stage_density_overlap(
     density_overlap_product_factor: ArrayView2<'_, Real>,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
-) -> Result<GxtbKfockRecoveredSourceStage> {
+) -> Result<GxtbKfockSourceStage> {
     validate_gxtb_get_kfock_density_overlap_spin_slice(
         density_spin_slice,
         overlap,
@@ -526,7 +526,7 @@ pub fn gxtb_kfock_stage_density_overlap_factor(
     source_factor: GxtbKfockSourceFactorDescriptorInput,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
-) -> Result<GxtbKfockRecoveredSourceStage> {
+) -> Result<GxtbKfockSourceStage> {
     let source_factor =
         gxtb_get_kfock_density_overlap_product_factor_view(source_factor_data, source_factor)?;
     gxtb_kfock_stage_density_overlap(
@@ -556,7 +556,7 @@ pub fn gxtb_kfock_stage_density_overlap_s(
     one_based_density_column: usize,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
-) -> Result<GxtbKfockRecoveredSourceStage> {
+) -> Result<GxtbKfockSourceStage> {
     gxtb_kfock_stage_density_overlap(
         density_spin_slice,
         overlap,
@@ -680,7 +680,7 @@ pub fn gxtb_kfock_pre_stage_density_overlap_s(
 #[derive(Debug, Clone, PartialEq)]
 #[cfg(feature = "gxtb-audit")]
 pub struct GxtbKfockHadamardAliasClosure {
-    pub source_matrices: GxtbKfockHadamardCallsiteSourceMatrices,
+    pub source_matrices: GxtbKfockHadamardSources,
 }
 
 #[cfg(feature = "gxtb-audit")]
@@ -689,13 +689,15 @@ impl GxtbKfockHadamardAliasClosure {
     #[cfg(feature = "gxtb-audit")]
     pub fn as_alias_inputs(&self) -> GxtbKfockHadamardAliasInputs<'_> {
         GxtbKfockHadamardAliasInputs {
-            density_overlap_source_matrix: Some(
-                self.source_matrices.cluster1_overlap_density.view(),
-            ),
+            density_overlap_source_matrix: Some(self.source_matrices.overlap_density_source.view()),
             cluster2_current_exchange_source: Some(
-                self.source_matrices.cluster2_overlap_density_overlap.view(),
+                self.source_matrices
+                    .half_overlap_density_overlap_source
+                    .view(),
             ),
-            cluster3_current_density_source: Some(self.source_matrices.cluster3_density.view()),
+            cluster3_current_density_source: Some(
+                self.source_matrices.untransformed_density_source.view(),
+            ),
         }
     }
 }
@@ -706,10 +708,8 @@ pub fn gxtb_get_kfock_hadamard_alias_closure_from_density_overlap(
     density_spin_slice: ArrayView2<'_, Real>,
     overlap: ArrayView2<'_, Real>,
 ) -> Result<GxtbKfockHadamardAliasClosure> {
-    let source_matrices = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density_spin_slice,
-        overlap,
-    )?;
+    let source_matrices =
+        gxtb_kfock_hadamard_sources_from_density_overlap(density_spin_slice, overlap)?;
     Ok(GxtbKfockHadamardAliasClosure { source_matrices })
 }
 
@@ -728,13 +728,10 @@ pub fn gxtb_kfock_cluster1_bo_from_density_overlap(
     structure: &Structure,
     basis: &BasisSet,
 ) -> Result<()> {
-    let sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density_spin_slice,
-        overlap,
-    )?;
+    let sources = gxtb_kfock_hadamard_sources_from_density_overlap(density_spin_slice, overlap)?;
     let atom_bond_order_scale = gxtb_bocorr_damping_matrix_from_tables(structure)?;
-    let prefactor = gxtb_get_kfock_hadamard_recovered_literal_prefactors()
-        .cluster1
+    let prefactor = gxtb_kfock_hadamard_prefactors()
+        .overlap_density_terms
         .atom_prefactor
         .ok_or_else(|| {
             Error::InvalidInput(
@@ -744,7 +741,7 @@ pub fn gxtb_kfock_cluster1_bo_from_density_overlap(
 
     gxtb_atom_hadamard_add(
         target,
-        sources.cluster1_overlap_density.view(),
+        sources.overlap_density_source.view(),
         basis,
         atom_bond_order_scale.view(),
         prefactor,
@@ -769,13 +766,10 @@ pub fn gxtb_kfock_cluster1_onsite_fx_from_density_overlap(
     basis: &BasisSet,
     current_atom: usize,
 ) -> Result<()> {
-    let sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density_spin_slice,
-        overlap,
-    )?;
+    let sources = gxtb_kfock_hadamard_sources_from_density_overlap(density_spin_slice, overlap)?;
     gxtb_get_kfock_apply_onsite_fx_observed_sp_target_update(
         target,
-        sources.cluster1_overlap_density.view(),
+        sources.overlap_density_source.view(),
         onecenter_scale_matrix,
         basis,
         current_atom,
@@ -799,13 +793,10 @@ pub fn gxtb_kfock_cluster1_onsite_ri_from_density_overlap(
     basis: &BasisSet,
     current_atom: usize,
 ) -> Result<()> {
-    let sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density_spin_slice,
-        overlap,
-    )?;
+    let sources = gxtb_kfock_hadamard_sources_from_density_overlap(density_spin_slice, overlap)?;
     gxtb_get_kfock_apply_onsite_ri_observed_p_diagonal_target_update(
         target,
-        sources.cluster1_overlap_density.view(),
+        sources.overlap_density_source.view(),
         shell_scale_matrix,
         basis,
         current_atom,
@@ -830,13 +821,10 @@ pub fn gxtb_kfock_cluster1_onsite_from_density_overlap(
     basis: &BasisSet,
     current_atom: usize,
 ) -> Result<()> {
-    let sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density_spin_slice,
-        overlap,
-    )?;
+    let sources = gxtb_kfock_hadamard_sources_from_density_overlap(density_spin_slice, overlap)?;
     gxtb_kfock_observed_onsite_target_update(
         target,
-        sources.cluster1_overlap_density.view(),
+        sources.overlap_density_source.view(),
         onecenter_scale_matrix,
         shell_scale_matrix,
         basis,
@@ -893,7 +881,7 @@ pub fn gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage<'a>(
     stage: &'a GxtbKfockRecoveredPreWorkerStage,
 ) -> GxtbKfockOutlinedWorkerFanIn<'a> {
     GxtbKfockOutlinedWorkerFanIn {
-        density_overlap_source_matrix: stage.source_stage.density_overlap_after_line1468.view(),
+        density_overlap_source_matrix: stage.source_stage.density_overlap_workspace.view(),
         density_column_source: stage
             .source_stage
             .onsite_fx_inputs
@@ -1332,7 +1320,7 @@ pub fn gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage<'a>(
     cluster2_current_exchange_source: ArrayView2<'a, Real>,
     cluster3_current_density_source: ArrayView2<'a, Real>,
 ) -> Result<GxtbKfockHadamardAliasInputs<'a>> {
-    let expected_shape = stage.source_stage.density_overlap_after_line1468.raw_dim();
+    let expected_shape = stage.source_stage.density_overlap_workspace.raw_dim();
     if cluster2_current_exchange_source.raw_dim() != expected_shape {
         return Err(Error::InvalidInput(format!(
             "g-xTB get_kfock cluster-2 current iStack_d0 source shape {:?} does not match recovered var_760 shape {:?}",
@@ -1348,9 +1336,7 @@ pub fn gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage<'a>(
         )));
     }
     Ok(GxtbKfockHadamardAliasInputs {
-        density_overlap_source_matrix: Some(
-            stage.source_stage.density_overlap_after_line1468.view(),
-        ),
+        density_overlap_source_matrix: Some(stage.source_stage.density_overlap_workspace.view()),
         cluster2_current_exchange_source: Some(cluster2_current_exchange_source),
         cluster3_current_density_source: Some(cluster3_current_density_source),
     })

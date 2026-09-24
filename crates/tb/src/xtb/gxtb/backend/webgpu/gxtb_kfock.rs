@@ -53,8 +53,8 @@ mod tests {
                 &graph._density_overlap,
                 &graph._overlap_density_overlap,
                 &graph._product_source,
-                &graph._cluster1,
-                &graph._cluster2,
+                &graph._overlap_density_terms,
+                &graph._sandwiched_density_terms,
                 &graph._overlap_product_source,
                 &graph._source_accumulator,
                 &graph._source_overlap,
@@ -97,7 +97,7 @@ mod tests {
                         density: &density,
                         overlap: &overlap,
                         invariant_scale: &invariant,
-                        cluster1_scales: &scales,
+                        local_correction_scale_fields: &scales,
                         onsite_lambda: &onsite,
                         shell_meta: &meta,
                         charge_derivative: &derivative,
@@ -117,7 +117,11 @@ mod tests {
                 ] {
                     context.write_buffer(buffer, 0, bytemuck::cast_slice(values));
                 }
-                context.write_buffer(&graph.cluster1_scales, 0, bytemuck::cast_slice(&scales));
+                context.write_buffer(
+                    &graph.local_correction_scale_fields,
+                    0,
+                    bytemuck::cast_slice(&scales),
+                );
                 let ref_raw = context
                     .create_storage("unaliased raw", &reference.fock)
                     .unwrap();
@@ -537,7 +541,7 @@ pub(crate) struct GxtbKfockDirectInputF32<'a> {
     pub(crate) density: &'a [f32],
     pub(crate) overlap: &'a [f32],
     pub(crate) invariant_scale: &'a [f32],
-    pub(crate) cluster1_scales: &'a [[f32; 2]],
+    pub(crate) local_correction_scale_fields: &'a [[f32; 2]],
     pub(crate) onsite_lambda: &'a [f32],
     pub(crate) shell_meta: &'a [GxtbKfockShellMetaF32],
     pub(crate) charge_derivative: &'a [f32],
@@ -762,7 +766,7 @@ fn validate_direct_kfock_input(input: GxtbKfockDirectInputF32<'_>) -> Result<(us
         || input.density.len() != square
         || input.overlap.len() != square
         || input.invariant_scale.len() != square
-        || input.cluster1_scales.len() != square
+        || input.local_correction_scale_fields.len() != square
         || input.onsite_lambda.len() != square
         || input.charge_derivative.len() != derivative_len
         || input.rotational_derivative.len() != rotational_len
@@ -776,7 +780,7 @@ fn validate_direct_kfock_input(input: GxtbKfockDirectInputF32<'_>) -> Result<(us
         .iter()
         .chain(input.overlap)
         .chain(input.invariant_scale)
-        .chain(input.cluster1_scales.iter().flatten())
+        .chain(input.local_correction_scale_fields.iter().flatten())
         .chain(input.onsite_lambda)
         .chain(input.charge_derivative)
         .chain(input.rotational_derivative)
@@ -825,7 +829,7 @@ pub(crate) struct GxtbKfockResidentCoefficientInputF32<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GxtbKfockResidentCoefficientOutputF32 {
     pub(crate) invariant_scale: Vec<f32>,
-    pub(crate) cluster1_scales: Vec<[f32; 2]>,
+    pub(crate) local_correction_scale_fields: Vec<[f32; 2]>,
     pub(crate) onsite_lambda: Vec<f32>,
 }
 
@@ -876,7 +880,8 @@ pub(super) struct GxtbKfockResident {
     density: wgpu::Buffer,
     _overlap: wgpu::Buffer,
     invariant_scale: wgpu::Buffer,
-    pub(super) cluster1_scales: wgpu::Buffer,
+    // Response kernels borrow the accepted coefficient generation directly.
+    pub(super) local_correction_scale_fields: wgpu::Buffer,
     pub(super) onsite_lambda: wgpu::Buffer,
     _shell_meta: wgpu::Buffer,
     _atom_shells: wgpu::Buffer,
@@ -886,8 +891,8 @@ pub(super) struct GxtbKfockResident {
     _density_overlap: wgpu::Buffer,
     _overlap_density_overlap: wgpu::Buffer,
     _product_source: wgpu::Buffer,
-    _cluster1: wgpu::Buffer,
-    _cluster2: wgpu::Buffer,
+    _overlap_density_terms: wgpu::Buffer,
+    _sandwiched_density_terms: wgpu::Buffer,
     _source_vectors: wgpu::Buffer,
     _onsite_vectors: wgpu::Buffer,
     _overlap_product_source: wgpu::Buffer,
@@ -948,7 +953,7 @@ impl GxtbKfockCoefficientResident {
         context: &WebGpuContext,
         shell_state: &wgpu::Buffer,
         invariant_scale: &wgpu::Buffer,
-        cluster1_scales: &wgpu::Buffer,
+        local_correction_scale_fields: &wgpu::Buffer,
         onsite_lambda: &wgpu::Buffer,
         input: GxtbKfockResidentCoefficientInputF32<'_>,
         n: usize,
@@ -1022,7 +1027,7 @@ impl GxtbKfockCoefficientResident {
                 (3, &pair_prefactor),
                 (4, &ao_static),
                 (5, invariant_scale),
-                (6, cluster1_scales),
+                (6, local_correction_scale_fields),
                 (7, onsite_lambda),
             ],
         );
@@ -1236,7 +1241,7 @@ impl GxtbKfockResident {
         // the first KFOCK consumer, so these outputs need no host zero fill.
         let invariant_scale =
             context.create_output::<f32>("resident KFOCK invariant scale", square)?;
-        let cluster1_scales =
+        let local_correction_scale_fields =
             context.create_output::<[f32; 2]>("resident KFOCK cluster-1 scales", square)?;
         let onsite_lambda = context.create_output::<f32>("resident KFOCK onsite Lambda", square)?;
         let shell_meta =
@@ -1277,8 +1282,10 @@ impl GxtbKfockResident {
             context.create_output::<f32>("resident KFOCK S*P*S", square)?;
         let product_source =
             context.create_output::<f32>("resident KFOCK invariant source", square)?;
-        let cluster1 = context.create_output::<f32>("resident KFOCK cluster 1", square)?;
-        let cluster2 = context.create_output::<f32>("resident KFOCK cluster 2", square)?;
+        let overlap_density_terms =
+            context.create_output::<f32>("resident KFOCK cluster 1", square)?;
+        let sandwiched_density_terms =
+            context.create_output::<f32>("resident KFOCK cluster 2", square)?;
         let source_vectors =
             context.create_output::<[f32; 4]>("resident KFOCK source vectors", n)?;
         let onsite_vectors =
@@ -1292,7 +1299,7 @@ impl GxtbKfockResident {
         let overlap_product_source = density_overlap.clone();
         let source_accumulator = overlap_density_overlap.clone();
         let source_overlap = product_source.clone();
-        let raw_fock = cluster1.clone();
+        let raw_fock = overlap_density_terms.clone();
         let scalar_response =
             context.create_output::<f32>("resident KFOCK scalar response", shell_count)?;
         let energy = context.create_output::<f32>("resident KFOCK energy", 2)?;
@@ -1350,10 +1357,10 @@ impl GxtbKfockResident {
                 (2, &density_overlap),
                 (3, &overlap_density_overlap),
                 (4, &invariant_scale),
-                (5, &cluster1_scales),
+                (5, &local_correction_scale_fields),
                 (6, &product_source),
-                (7, &cluster1),
-                (8, &cluster2),
+                (7, &overlap_density_terms),
+                (8, &sandwiched_density_terms),
             ],
             square_groups,
         )?);
@@ -1408,7 +1415,7 @@ impl GxtbKfockResident {
                     (0, &matrix_params_buffer),
                     (1, &overlap),
                     (2, &product_source),
-                    (3, &cluster1),
+                    (3, &overlap_density_terms),
                     (4, &onsite_vectors),
                     (7, &source_accumulator),
                 ],
@@ -1431,7 +1438,7 @@ impl GxtbKfockResident {
                 "gxtb_kfock_source_combine_main",
                 &[
                     (0, &params_buffer),
-                    (1, &cluster1),
+                    (1, &overlap_density_terms),
                     (2, &overlap_product_source),
                     (3, &overlap),
                     (4, &onsite_vectors),
@@ -1456,7 +1463,7 @@ impl GxtbKfockResident {
             "gxtb_kfock_finalize_main",
             &[
                 (0, &params_buffer),
-                (1, &cluster2),
+                (1, &sandwiched_density_terms),
                 (2, &source_overlap),
                 (3, &overlap),
                 (4, &onsite_vectors),
@@ -1502,7 +1509,7 @@ impl GxtbKfockResident {
             density,
             _overlap: overlap,
             invariant_scale,
-            cluster1_scales,
+            local_correction_scale_fields,
             onsite_lambda,
             _shell_meta: shell_meta,
             _atom_shells: atom_shells,
@@ -1512,8 +1519,8 @@ impl GxtbKfockResident {
             _density_overlap: density_overlap,
             _overlap_density_overlap: overlap_density_overlap,
             _product_source: product_source,
-            _cluster1: cluster1,
-            _cluster2: cluster2,
+            _overlap_density_terms: overlap_density_terms,
+            _sandwiched_density_terms: sandwiched_density_terms,
             _source_vectors: source_vectors,
             _onsite_vectors: onsite_vectors,
             _overlap_product_source: overlap_product_source,
@@ -1605,7 +1612,7 @@ impl GxtbKfockResident {
             context,
             shell_state,
             &self.invariant_scale,
-            &self.cluster1_scales,
+            &self.local_correction_scale_fields,
             &self.onsite_lambda,
             input,
             self.n,
@@ -1727,8 +1734,10 @@ impl WebGpuContext {
         let overlap = self.create_storage("direct KFOCK overlap", input.overlap)?;
         let invariant_scale =
             self.create_storage("direct KFOCK invariant scale", input.invariant_scale)?;
-        let cluster1_scales =
-            self.create_storage("direct KFOCK cluster-1 scales", input.cluster1_scales)?;
+        let local_correction_scale_fields = self.create_storage(
+            "direct KFOCK cluster-1 scales",
+            input.local_correction_scale_fields,
+        )?;
         let onsite_lambda =
             self.create_storage("direct KFOCK onsite Lambda", input.onsite_lambda)?;
         let shell_meta = self.create_storage("direct KFOCK shell metadata", input.shell_meta)?;
@@ -1743,8 +1752,9 @@ impl WebGpuContext {
         let overlap_density_overlap = self.create_output::<f32>("direct KFOCK S*P*S", square)?;
         let product_source =
             self.create_output::<f32>("direct KFOCK invariant product source", square)?;
-        let cluster1 = self.create_output::<f32>("direct KFOCK cluster 1", square)?;
-        let cluster2 = self.create_output::<f32>("direct KFOCK cluster 2", square)?;
+        let overlap_density_terms = self.create_output::<f32>("direct KFOCK cluster 1", square)?;
+        let sandwiched_density_terms =
+            self.create_output::<f32>("direct KFOCK cluster 2", square)?;
         let source_vectors =
             self.create_output::<[f32; 4]>("direct KFOCK source vectors", input.n)?;
         let onsite_vectors =
@@ -1805,10 +1815,10 @@ impl WebGpuContext {
                 (2, &density_overlap),
                 (3, &overlap_density_overlap),
                 (4, &invariant_scale),
-                (5, &cluster1_scales),
+                (5, &local_correction_scale_fields),
                 (6, &product_source),
-                (7, &cluster1),
-                (8, &cluster2),
+                (7, &overlap_density_terms),
+                (8, &sandwiched_density_terms),
             ],
             square_groups,
         );
@@ -1851,7 +1861,7 @@ impl WebGpuContext {
             find_kernel("gxtb_kfock_source_combine_main")?,
             &[
                 (0, &params_buffer),
-                (1, &cluster1),
+                (1, &overlap_density_terms),
                 (2, &overlap_product_source),
                 (3, &overlap),
                 (4, &onsite_vectors),
@@ -1875,7 +1885,7 @@ impl WebGpuContext {
             find_kernel("gxtb_kfock_finalize_main")?,
             &[
                 (0, &params_buffer),
-                (1, &cluster2),
+                (1, &sandwiched_density_terms),
                 (2, &source_overlap),
                 (3, &overlap),
                 (4, &onsite_vectors),
@@ -2227,14 +2237,14 @@ impl WebGpuContext {
             self.create_storage("resident KFOCK coefficient test shell state", shell_state)?;
         let invariant =
             self.create_output::<f32>("resident KFOCK coefficient test invariant", square)?;
-        let cluster1 =
+        let overlap_density_terms =
             self.create_output::<[f32; 2]>("resident KFOCK coefficient test cluster-1", square)?;
         let onsite = self.create_output::<f32>("resident KFOCK coefficient test onsite", square)?;
         let graph = GxtbKfockCoefficientResident::new(
             self,
             &shell_buffer,
             &invariant,
-            &cluster1,
+            &overlap_density_terms,
             &onsite,
             input,
             n,
@@ -2256,7 +2266,7 @@ impl WebGpuContext {
             encoder,
             &[
                 (&invariant, square * size_of::<f32>()),
-                (&cluster1, square * size_of::<[f32; 2]>()),
+                (&overlap_density_terms, square * size_of::<[f32; 2]>()),
                 (&onsite, square * size_of::<f32>()),
             ],
             "resident KFOCK coefficient test",
@@ -2268,7 +2278,7 @@ impl WebGpuContext {
                     square,
                     "resident KFOCK invariant scale",
                 )?,
-                cluster1_scales: pod_vec_from_bytes::<[f32; 2]>(
+                local_correction_scale_fields: pod_vec_from_bytes::<[f32; 2]>(
                     slices[1],
                     square,
                     "resident KFOCK cluster-1 scales",

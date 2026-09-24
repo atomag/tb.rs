@@ -15,7 +15,7 @@ use tb::xtb::gxtb::exchange::mulliken::{
 };
 use tb::xtb::gxtb::exchange::onsite::{
     gxtb_ofx_lambda_from_onecenter_table, ofx_dual_density, ofx_fock_from_dual_density,
-    ofx_fock_from_oriented_dual_density_eq155,
+    ofx_fock_from_oriented_dual_density,
 };
 use tb::xtb::GxtbCalculation;
 use tb::ScfOptions;
@@ -27,14 +27,14 @@ pub(crate) struct GxtbTdaTransition {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct PaperExchangeTdaBlocks {
+pub(crate) struct ExchangeTdaBlocks {
     pub(crate) a: Array2<Real>,
     pub(crate) b: Array2<Real>,
     pub(crate) apb: Array2<Real>,
 }
 
 #[derive(Debug, Clone)]
-struct PaperExchangeTdaBuild {
+struct ExchangeTdaBuild {
     a: Array2<Real>,
     b: Option<Array2<Real>>,
     apb: Option<Array2<Real>>,
@@ -105,12 +105,12 @@ fn mo_matrix_element(
 /// it in normal runtime. `a` and `b` use the two independently oriented paper
 /// exchange permutations. `apb` is the restricted physical symmetric-density
 /// response and must equal `a + b`.
-pub(crate) fn paper_exchange_tda_blocks(
+pub(crate) fn exchange_tda_blocks(
     calculation: &GxtbCalculation,
     transitions: &[GxtbTdaTransition],
-) -> Result<PaperExchangeTdaBlocks> {
-    let build = build_paper_exchange_tda_blocks(calculation, transitions, true)?;
-    Ok(PaperExchangeTdaBlocks {
+) -> Result<ExchangeTdaBlocks> {
+    let build = build_exchange_tda_blocks(calculation, transitions, true)?;
+    Ok(ExchangeTdaBlocks {
         a: build.a,
         b: build
             .b
@@ -121,11 +121,11 @@ pub(crate) fn paper_exchange_tda_blocks(
     })
 }
 
-fn build_paper_exchange_tda_blocks(
+fn build_exchange_tda_blocks(
     calculation: &GxtbCalculation,
     transitions: &[GxtbTdaTransition],
     include_validation_blocks: bool,
-) -> Result<PaperExchangeTdaBuild> {
+) -> Result<ExchangeTdaBuild> {
     if transitions.is_empty() {
         return Err(Error::InvalidInput(
             "paper g-xTB exchange control needs at least one transition".to_string(),
@@ -219,7 +219,7 @@ fn build_paper_exchange_tda_blocks(
             coefficients[[mu, right.occupied]] * coefficients[[nu, right.virtual_orbital]]
         });
         let oriented_dual = ofx_dual_density(overlap.view(), oriented.view())?;
-        let oriented_ofx = ofx_fock_from_oriented_dual_density_eq155(
+        let oriented_ofx = ofx_fock_from_oriented_dual_density(
             basis,
             overlap.view(),
             oriented_dual.view(),
@@ -229,7 +229,7 @@ fn build_paper_exchange_tda_blocks(
             let transposed = oriented.t().to_owned();
             let symmetric = &oriented + &oriented.t();
             let transposed_dual = ofx_dual_density(overlap.view(), transposed.view())?;
-            let transposed_ofx = ofx_fock_from_oriented_dual_density_eq155(
+            let transposed_ofx = ofx_fock_from_oriented_dual_density(
                 basis,
                 overlap.view(),
                 transposed_dual.view(),
@@ -303,7 +303,7 @@ fn build_paper_exchange_tda_blocks(
             }
         }
     }
-    Ok(PaperExchangeTdaBuild { a, b, apb })
+    Ok(ExchangeTdaBuild { a, b, apb })
 }
 
 /// Build symmetrized shell Mulliken descriptors for two MO subspaces.
@@ -502,8 +502,8 @@ mod tests {
     use tb::ScfOptions;
 
     use super::{
-        collect_gxtb_tda_transitions, mfx_exchange_b_block, mfx_exchange_block,
-        paper_exchange_tda_blocks, shell_pair_descriptors,
+        collect_gxtb_tda_transitions, exchange_tda_blocks, mfx_exchange_b_block,
+        mfx_exchange_block, shell_pair_descriptors,
     };
 
     const TOL: f64 = 2.0e-13;
@@ -617,7 +617,7 @@ mod tests {
             .dot(&right.view().insert_axis(Axis(0)))
     }
 
-    fn explicit_eq152_fock(
+    fn unsymmetrized_mfx_fock(
         density: &Array2<f64>,
         overlap: &Array2<f64>,
         gamma_ao: &Array2<f64>,
@@ -640,7 +640,7 @@ mod tests {
         })
     }
 
-    fn explicit_eq153_symmetric_fock(
+    fn symmetrized_mfx_fock(
         density: &Array2<f64>,
         overlap: &Array2<f64>,
         gamma_ao: &Array2<f64>,
@@ -691,7 +691,7 @@ mod tests {
                             &occupied.column(j).to_owned(),
                             &virtuals.column(b).to_owned(),
                         );
-                        let fock = explicit_eq152_fock(&density, &overlap, &gamma_ao);
+                        let fock = unsymmetrized_mfx_fock(&density, &overlap, &gamma_ao);
                         let projected = occupied.column(i).dot(&fock.dot(&virtuals.column(a)));
                         let row = i * 2 + a;
                         let col = j * 2 + b;
@@ -743,7 +743,7 @@ mod tests {
                             &virtuals.column(b).to_owned(),
                             &occupied.column(j).to_owned(),
                         );
-                        let fock = explicit_eq152_fock(&density, &overlap, &gamma_ao);
+                        let fock = unsymmetrized_mfx_fock(&density, &overlap, &gamma_ao);
                         let projected = occupied.column(i).dot(&fock.dot(&virtuals.column(a)));
                         let row = i * 2 + a;
                         let col = j * 2 + b;
@@ -755,7 +755,7 @@ mod tests {
 
                         let symmetric_density = &density + &density.t();
                         let symmetric_fock =
-                            explicit_eq153_symmetric_fock(&symmetric_density, &overlap, &gamma_ao);
+                            symmetrized_mfx_fock(&symmetric_density, &overlap, &gamma_ao);
                         let restricted_apb = 2.0
                             * occupied
                                 .column(i)
@@ -791,7 +791,7 @@ mod tests {
             calculation.basis().nao(),
         )
         .unwrap();
-        let paper = paper_exchange_tda_blocks(&calculation, &transitions).unwrap();
+        let paper = exchange_tda_blocks(&calculation, &transitions).unwrap();
 
         assert!(!transitions.is_empty());
         let max_asymmetry = |matrix: &Array2<f64>| {
@@ -800,25 +800,25 @@ mod tests {
                 .map(|((row, column), value)| (value - matrix[[column, row]]).abs())
                 .fold(0.0_f64, f64::max)
         };
-        let paper_a_asymmetry = max_asymmetry(&paper.a);
-        let paper_apb_asymmetry = max_asymmetry(&paper.apb);
-        let paper_reconstruction_error = (&paper.a + &paper.b - &paper.apb)
+        let exchange_a_asymmetry = max_asymmetry(&paper.a);
+        let exchange_apb_asymmetry = max_asymmetry(&paper.apb);
+        let exchange_reconstruction_error = (&paper.a + &paper.b - &paper.apb)
             .iter()
             .map(|value| value.abs())
             .fold(0.0_f64, f64::max);
         assert!(
-            paper_a_asymmetry <= 2.0e-12,
+            exchange_a_asymmetry <= 2.0e-12,
             "paper MFX+OFX TDA A block is asymmetric by {:.3e}",
-            paper_a_asymmetry,
+            exchange_a_asymmetry,
         );
         assert!(
-            paper_apb_asymmetry <= 2.0e-12,
+            exchange_apb_asymmetry <= 2.0e-12,
             "paper MFX+OFX A+B block is asymmetric by {:.3e}",
-            paper_apb_asymmetry,
+            exchange_apb_asymmetry,
         );
         assert!(
-            paper_reconstruction_error <= 2.0e-12,
-            "paper MFX+OFX oriented A/B blocks do not reconstruct the restricted symmetric response: {paper_reconstruction_error:.3e}",
+            exchange_reconstruction_error <= 2.0e-12,
+            "paper MFX+OFX oriented A/B blocks do not reconstruct the restricted symmetric response: {exchange_reconstruction_error:.3e}",
         );
         assert!(
             paper.a.iter().any(|value| value.abs() > 1.0e-7),

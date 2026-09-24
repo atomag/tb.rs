@@ -504,6 +504,71 @@ impl ShellCoulombCache {
         }
     }
 
+    /// Geometry-only Cartesian derivative of each offsite shell-kernel element.
+    /// Uses the identical Wigner-Seitz, direct and reciprocal owners as the
+    /// fixed-charge response below, but has no electronic-state input.
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    pub(crate) fn for_each_periodic_cartesian_pair_response(
+        &mut self,
+        model: &EffectiveCoulomb,
+        structure: &Structure,
+        basis: &BasisSet,
+        mut emit: impl FnMut(usize, usize, [f64; 3]) -> crate::error::Result<()>,
+    ) -> crate::error::Result<()> {
+        let hubbard = model.charge.hubbard.as_ref().ok_or_else(|| {
+            Error::InvalidInput("effective Coulomb response has no Hubbard tensor".into())
+        })?;
+        let atom_types = model.charge.atom_types.as_deref();
+        let geometry = self.periodic_geometry(structure)?.ok_or_else(|| {
+            Error::InvalidInput("resident shell response requires a periodic lattice".into())
+        })?;
+        let volume = structure.lattice.as_ref().ok_or_else(|| {
+            Error::InvalidInput("resident shell response requires a lattice".into())
+        })?.vectors.determinant().abs();
+        if !volume.is_finite() || volume <= EWD_TOL {
+            return Err(Error::InvalidInput("resident shell response lattice has invalid volume".into()));
+        }
+        let ws = &geometry.ws;
+        for iat in 0..structure.natoms {
+            for jat in 0..iat {
+                let nimg = ws.nimg[[iat, jat]];
+                if nimg == 0 { continue; }
+                let ni = basis.nsh_at[iat];
+                let nj = basis.nsh_at[jat];
+                let mut pair = vec![[0.0; 3]; ni * nj];
+                for img in 0..nimg {
+                    let tr = ws.tridx[[img, iat, jat]];
+                    let vec = [
+                        structure.positions[iat].x - structure.positions[jat].x - ws.trans[[0, tr]],
+                        structure.positions[iat].y - structure.positions[jat].y - ws.trans[[1, tr]],
+                        structure.positions[iat].z - structure.positions[jat].z - ws.trans[[2, tr]],
+                    ];
+                    let (reciprocal, _) = damat_rec_3d(vec, volume, geometry.alpha, &geometry.rtrans);
+                    for li in 0..ni {
+                        for lj in 0..nj {
+                            let gamma = shell_pair_hubbard(hubbard, atom_types, basis, structure, iat, jat, li, lj);
+                            let (direct, _) = damat_dir_3d(
+                                vec, gamma, model.charge.gexp, model.charge.hubbard_screening,
+                                model.charge.rcut, geometry.alpha, &geometry.dtrans,
+                            );
+                            for axis in 0..3 {
+                                pair[li * nj + lj][axis] += (direct[axis] + reciprocal[axis]) / nimg as f64;
+                            }
+                        }
+                    }
+                }
+                for li in 0..ni {
+                    for lj in 0..nj {
+                        emit(basis.ish_at[iat] + li, basis.ish_at[jat] + lj, pair[li * nj + lj])?;
+                    }
+                }
+            }
+        }
+        // Folded same-atom images have zero Cartesian response. Their CN
+        // response is retained by gamma_derivative_matrix, not dropped here.
+        Ok(())
+    }
+
     pub fn clear_state_cache(&mut self) {
         self.work_valid = false;
         self.work_n = 0;

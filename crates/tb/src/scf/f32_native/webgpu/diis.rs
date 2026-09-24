@@ -336,7 +336,7 @@ fn packed_gpu_diis_matches_dense_history_bitwise_through_rollover_and_reset() {
     let context = WebGpuContext::request_blocking().expect("native WebGPU required");
     for n in [5usize, 17, 33, 65] {
         let square = n * n;
-        let settings = FockDiisSettings::from_policy(&GxtbScfPolicy::recovered_default());
+        let settings = FockDiisSettings::from_policy(&GxtbScfPolicy::production_defaults());
         let current = context
             .create_mutable_readback_storage("packed parity current", &vec![0.0_f32; square])
             .unwrap();
@@ -431,7 +431,7 @@ impl WebGpuContext {
                     .to_string(),
             ));
         }
-        let settings = FockDiisSettings::from_policy(&GxtbScfPolicy::recovered_default());
+        let settings = FockDiisSettings::from_policy(&GxtbScfPolicy::production_defaults());
         let graph = ResidentFockDiisGraph::new(self, vector_len, settings)?;
         let mut output = Vec::with_capacity(raw_focks.len());
         for raw in raw_focks {

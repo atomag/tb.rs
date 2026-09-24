@@ -2547,6 +2547,9 @@ mod gxtb_resident_repulsion;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_resident_response.rs"]
 mod gxtb_resident_response;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../../xtb/gxtb/backend/webgpu/gxtb_direct_resident_response.rs"]
+mod gxtb_direct_resident_response;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_resident_scf.rs"]
 mod gxtb_resident_scf;
 pub(crate) use gxtb_resident_scf::{
@@ -2842,7 +2845,7 @@ mod resident_stage_composition_tests {
             &context,
             &raw_fock,
             square,
-            FockDiisSettings::from_policy(&GxtbScfPolicy::recovered_default()),
+            FockDiisSettings::from_policy(&GxtbScfPolicy::production_defaults()),
         )
         .expect("prepare resident DIIS graph");
         let spectral = eigensolver::ScfSpectralResident::new_with_fock_buffers(

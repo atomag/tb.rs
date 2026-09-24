@@ -960,7 +960,7 @@ impl GxtbResidentCanonicalMacrocycle {
             ));
         }
 
-        let settings = FockDiisSettings::from_policy(&GxtbScfPolicy::recovered_default());
+        let settings = FockDiisSettings::from_policy(&GxtbScfPolicy::production_defaults());
         let cached_diis = context
             .resident_fock_diis
             .lock()
@@ -2094,7 +2094,7 @@ impl WebGpuContext {
             let owners = prepared.acp_basis.sh2at.iter().map(|&a| to_u32(a, "response shell owner"))
                 .collect::<Result<Vec<_>>>()?;
             let exchange = ResidentExchangeResponse::new(self, graph.n, graph.final_density(),
-                &fock.overlap_buffer, &graph.kfock.cluster1_scales,
+                &fock.overlap_buffer, &graph.kfock.local_correction_scale_fields,
                 &graph.kfock.onsite_lambda, 1.0)?;
             let sources = ResidentSources::new(self, geometry.sources, &owners, &charge_laws,
                 &d4.charge_parameters, switch, ResidentSourceInputs {
@@ -3721,7 +3721,7 @@ mod tests {
                 density: &expected_spectral.densities[0],
                 overlap: &overlap,
                 invariant_scale: &expected_coefficients.invariant_scale,
-                cluster1_scales: &expected_coefficients.cluster1_scales,
+                local_correction_scale_fields: &expected_coefficients.local_correction_scale_fields,
                 onsite_lambda: &expected_coefficients.onsite_lambda,
                 shell_meta: &shell_meta,
                 charge_derivative: &charge_derivative,

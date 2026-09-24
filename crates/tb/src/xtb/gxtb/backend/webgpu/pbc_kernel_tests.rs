@@ -32,7 +32,7 @@ fn periodic_resident_ewald_matches_independent_f64_nonzero_multipoles() {
         let model = Electrostatics::from_reference_distances_with_dipole_response_scales(
             array![[0.0, 1.1], [1.1, 0.0]],
             DampingParameters::gxtb_2025_defaults(),
-            TermWeights::all_paper_terms(),
+            TermWeights::all_multipole_terms(),
             vec![0.73, 1.24],
         )
         .unwrap();

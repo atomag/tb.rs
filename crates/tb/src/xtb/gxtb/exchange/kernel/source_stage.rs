@@ -29,10 +29,10 @@ pub struct GxtbKfockOnsiteFxInputVectors {
 /// `iStack_920` product workspace, and the three onsite-FX source vectors
 /// together so downstream source-field wiring can consume one ordered state.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GxtbKfockRecoveredSourceStage {
+pub struct GxtbKfockSourceStage {
     pub source_column_count: usize,
     pub one_based_column: usize,
-    pub density_overlap_after_line1468: Array2<Real>,
+    pub density_overlap_workspace: Array2<Real>,
     pub density_overlap_product: Array2<Real>,
     pub onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors,
     pub onsite_fx_vectors: GxtbKfockOnsiteFxSourceVectors,
@@ -45,10 +45,10 @@ pub struct GxtbKfockRecoveredSourceStage {
 /// the shell-helper `arg5` sources; the onsite-FX and onsite-RI late sources
 /// remain separate producer targets until their callsites are captured.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GxtbKfockShellCallsiteSourceArg5Matrices {
-    pub cluster1_overlap_density: Array2<Real>,
-    pub cluster2_overlap_density_overlap: Array2<Real>,
-    pub cluster3_density: Array2<Real>,
+pub struct GxtbKfockSourceMatrices {
+    pub overlap_density_source: Array2<Real>,
+    pub half_overlap_density_overlap_source: Array2<Real>,
+    pub untransformed_density_source: Array2<Real>,
 }
 
 /// Binary-observed source matrices shared by shell, atom, onsite-FX, and onsite-RI helpers.
@@ -57,14 +57,14 @@ pub struct GxtbKfockShellCallsiteSourceArg5Matrices {
 /// descriptor labels that first exposed them stay in the callsite comments;
 /// later ARM64 captures show the atom and onsite helpers read the same payload
 /// families via visible `x7` source descriptors.
-pub type GxtbKfockHadamardCallsiteSourceMatrices = GxtbKfockShellCallsiteSourceArg5Matrices;
+pub type GxtbKfockHadamardSources = GxtbKfockSourceMatrices;
 
 /// Build the three recovered single-column inputs to the onsite-FX source calls.
 ///
 /// This ports the source producers visible before x64 calls 1529, 1582, and
 /// 2505 without applying the onsite-FX tensor. These vectors are the explicit
 /// descriptor sources that later feed the outlined worker fan-in.
-pub fn gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
+pub fn gxtb_kfock_onsite_fx_input_vectors(
     density_source_matrix: ArrayView2<'_, Real>,
     _one_based_column: usize,
     density_overlap_source_matrix: ArrayView2<'_, Real>,
@@ -142,20 +142,20 @@ pub fn gxtb_kfock_stage_matrices_onecenter(
     density_overlap_product_factor: ArrayView2<'_, Real>,
     basis: &BasisSet,
     onecenter_shell_tensor: ArrayView3<'_, Real>,
-) -> Result<GxtbKfockRecoveredSourceStage> {
-    let density_overlap_after_line1468 = gxtb_get_kfock_apply_density_overlap_dsymm_update(
+) -> Result<GxtbKfockSourceStage> {
+    let density_overlap_workspace = gxtb_get_kfock_apply_density_overlap_dsymm_update(
         symmetric_source_matrix,
         right_source_matrix,
         density_overlap_scratch,
     )?;
     let density_overlap_product = gxtb_get_kfock_density_overlap_product_source(
-        density_overlap_after_line1468.view(),
+        density_overlap_workspace.view(),
         density_overlap_product_factor,
     )?;
-    let onsite_fx_inputs = gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
+    let onsite_fx_inputs = gxtb_kfock_onsite_fx_input_vectors(
         density_source_matrix,
         one_based_column,
-        density_overlap_after_line1468.view(),
+        density_overlap_workspace.view(),
         density_overlap_product.view(),
     )?;
     let onsite_fx_vectors = gxtb_kfock_onsite_fx_vectors_from_inputs_onecenter_all_atoms(
@@ -164,10 +164,10 @@ pub fn gxtb_kfock_stage_matrices_onecenter(
         onecenter_shell_tensor,
     )?;
 
-    Ok(GxtbKfockRecoveredSourceStage {
+    Ok(GxtbKfockSourceStage {
         source_column_count: density_source_matrix.ncols(),
         one_based_column,
-        density_overlap_after_line1468,
+        density_overlap_workspace,
         density_overlap_product,
         onsite_fx_inputs,
         onsite_fx_vectors,
@@ -182,7 +182,7 @@ pub fn gxtb_kfock_stage_density_overlap_s_onecenter(
     one_based_density_column: usize,
     basis: &BasisSet,
     onecenter_shell_tensor: ArrayView3<'_, Real>,
-) -> Result<GxtbKfockRecoveredSourceStage> {
+) -> Result<GxtbKfockSourceStage> {
     validate_gxtb_get_kfock_density_overlap_spin_slice(
         density_spin_slice,
         overlap,
@@ -216,31 +216,25 @@ pub fn gxtb_kfock_stage_density_overlap_s_onecenter(
 pub fn gxtb_kfock_shell_sources_from_density_overlap(
     density_spin_slice: ArrayView2<'_, Real>,
     overlap: ArrayView2<'_, Real>,
-) -> Result<GxtbKfockShellCallsiteSourceArg5Matrices> {
-    validate_gxtb_get_kfock_shell_callsite_source_inputs(density_spin_slice, overlap)?;
+) -> Result<GxtbKfockSourceMatrices> {
+    validate_gxtb_kfock_source_inputs(density_spin_slice, overlap)?;
 
-    let cluster1_overlap_density = overlap.dot(&density_spin_slice);
+    let overlap_density_source = overlap.dot(&density_spin_slice);
     let overlap_density = overlap.dot(&density_spin_slice);
-    let cluster2_overlap_density_overlap = overlap_density.dot(&overlap) * 0.5;
-    let cluster3_density = density_spin_slice.to_owned();
+    let half_overlap_density_overlap_source = overlap_density.dot(&overlap) * 0.5;
+    let untransformed_density_source = density_spin_slice.to_owned();
 
-    validate_gxtb_get_kfock_shell_callsite_source_output(
-        "cluster1 var_760",
-        cluster1_overlap_density.view(),
-    )?;
-    validate_gxtb_get_kfock_shell_callsite_source_output(
+    validate_gxtb_kfock_source_output("cluster1 var_760", overlap_density_source.view())?;
+    validate_gxtb_kfock_source_output(
         "cluster2 iStack_b00",
-        cluster2_overlap_density_overlap.view(),
+        half_overlap_density_overlap_source.view(),
     )?;
-    validate_gxtb_get_kfock_shell_callsite_source_output(
-        "cluster3 iStack_aa0",
-        cluster3_density.view(),
-    )?;
+    validate_gxtb_kfock_source_output("cluster3 iStack_aa0", untransformed_density_source.view())?;
 
-    Ok(GxtbKfockShellCallsiteSourceArg5Matrices {
-        cluster1_overlap_density,
-        cluster2_overlap_density_overlap,
-        cluster3_density,
+    Ok(GxtbKfockSourceMatrices {
+        overlap_density_source,
+        half_overlap_density_overlap_source,
+        untransformed_density_source,
     })
 }
 
@@ -249,14 +243,14 @@ pub fn gxtb_kfock_shell_sources_from_density_overlap(
 /// This is the generalized source-family boundary for the finite `get_kfock`
 /// helper clusters. Shell callsites expose these matrices as visible arg5, and
 /// the atom/onsite callsites expose the same cluster families as visible `x7`.
-pub fn gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
+pub fn gxtb_kfock_hadamard_sources_from_density_overlap(
     density_spin_slice: ArrayView2<'_, Real>,
     overlap: ArrayView2<'_, Real>,
-) -> Result<GxtbKfockHadamardCallsiteSourceMatrices> {
+) -> Result<GxtbKfockHadamardSources> {
     gxtb_kfock_shell_sources_from_density_overlap(density_spin_slice, overlap)
 }
 
-fn validate_gxtb_get_kfock_shell_callsite_source_inputs(
+fn validate_gxtb_kfock_source_inputs(
     density_spin_slice: ArrayView2<'_, Real>,
     overlap: ArrayView2<'_, Real>,
 ) -> Result<()> {
@@ -285,10 +279,7 @@ fn validate_gxtb_get_kfock_shell_callsite_source_inputs(
     Ok(())
 }
 
-fn validate_gxtb_get_kfock_shell_callsite_source_output(
-    label: &str,
-    source: ArrayView2<'_, Real>,
-) -> Result<()> {
+fn validate_gxtb_kfock_source_output(label: &str, source: ArrayView2<'_, Real>) -> Result<()> {
     for ((row, col), &value) in source.indexed_iter() {
         if !value.is_finite() {
             return Err(Error::Numerical(format!(

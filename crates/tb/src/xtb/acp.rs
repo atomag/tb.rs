@@ -441,7 +441,7 @@ impl AcpFixedDensityGradientComponents {
 /// The paper-level ACP expression is an auxiliary-overlap product, SI Eq. 78c.
 /// For periodic systems the paper does not specify how a finite image set is
 /// contracted at Gamma, so the recovery harness keeps the plausible contractions
-/// switchable.  `Binary3dStubZero` is intentionally not a theory variant; it is
+/// switchable.  `ZeroPeriodicContribution` is intentionally not a theory variant; it is
 /// the Fe3O4/PBC behavior recovered from the Linux x86_64 xtb --gxtb binary,
 /// where the 3D ACP overlap producer returns a zero buffer before the DGEMM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -453,7 +453,7 @@ pub enum GxtbPbcAcpContraction {
     /// Form `H = 1/2 (S_0 W S_Gamma^T + S_Gamma W S_0^T)`.
     CentralImageSymmetric,
     /// Recovered binary-parity behavior for Fe3O4/PBC: no ACP addend.
-    Binary3dStubZero,
+    ZeroPeriodicContribution,
     /// Form `H = S_0 W S_0^T`.
     CentralOnly,
 }
@@ -470,16 +470,16 @@ impl GxtbPbcAcpContraction {
     /// Finite molecules use the SI Eq. 78c finite projector product. Periodic
     /// systems use the recovered xTB `--gxtb` 3D ACP behavior, where the ACP
     /// producer returns an all-zero contribution before the H0 add.
-    pub fn binary_for_structure(structure: &Structure) -> Self {
+    pub fn for_structure(structure: &Structure) -> Self {
         if structure.periodic == PeriodicBoundary::None {
             Self::SumOverlapThenContract
         } else {
-            Self::Binary3dStubZero
+            Self::ZeroPeriodicContribution
         }
     }
 
     /// Paper-aligned finite/Gamma-point extension of SI Eq. 78c.
-    pub fn paper_gamma_default() -> Self {
+    pub fn screened_gamma_default() -> Self {
         Self::SumOverlapThenContract
     }
 }
@@ -872,7 +872,7 @@ impl AcpModel {
 
     /// Build the periodic ACP Hamiltonian with an explicit contraction policy.
     ///
-    /// `Binary3dStubZero` is retained only as a binary-parity switch for the
+    /// `ZeroPeriodicContribution` is retained only as a binary-parity switch for the
     /// recovered xtb --gxtb Fe3O4/PBC behavior.  The other variants are the
     /// plausible lattice contractions of SI Eq. 78c for theory-aligned work.
     pub fn hamiltonian_with_translations_and_contraction(
@@ -906,7 +906,9 @@ impl AcpModel {
                     translations,
                     &weights,
                 ),
-            GxtbPbcAcpContraction::Binary3dStubZero => Ok(Array2::zeros((basis.nao, basis.nao))),
+            GxtbPbcAcpContraction::ZeroPeriodicContribution => {
+                Ok(Array2::zeros((basis.nao, basis.nao)))
+            }
             GxtbPbcAcpContraction::CentralOnly => {
                 self.hamiltonian(structure, basis, coordination_numbers)
             }

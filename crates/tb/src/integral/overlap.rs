@@ -10,7 +10,7 @@
 //! - Osamura-Yoshida recurrence relations
 
 use crate::basis::r#type::Cgto;
-use crate::integral::recurrence::form_product_released_gxtb;
+use crate::integral::recurrence::form_product_gxtb_ordered;
 pub use crate::integral::recurrence::{form_product, horizontal_shift, overlap_1d};
 use mctc::env::{Error, Real, Result};
 use mctc::io::{Lattice, Structure};
@@ -620,7 +620,7 @@ pub fn overlap_grad_3d(
 }
 
 #[inline(always)]
-fn overlap_grad_3d_with_convention<const RELEASED_GXTB: bool>(
+fn overlap_grad_3d_with_convention<const GXTB_ORDERED_ACCUMULATION: bool>(
     rpj: &[Real; 3],
     rpi: &[Real; 3],
     ai: Real,
@@ -649,9 +649,9 @@ fn overlap_grad_3d_with_convention<const RELEASED_GXTB: bool>(
         horizontal_shift(rpi[k], li[k] + 1, &mut gi);
         horizontal_shift(rpi[k], li[k], &mut vi);
         horizontal_shift(rpj[k], lj[k], &mut vj);
-        if RELEASED_GXTB {
-            form_product_released_gxtb(&vi, &vj, li[k], lj[k], &mut vv);
-            form_product_released_gxtb(&gi, &vj, li[k] + 1, lj[k], &mut gg);
+        if GXTB_ORDERED_ACCUMULATION {
+            form_product_gxtb_ordered(&vi, &vj, li[k], lj[k], &mut vv);
+            form_product_gxtb_ordered(&gi, &vj, li[k] + 1, lj[k], &mut gg);
         } else {
             form_product(&vi, &vj, li[k], lj[k], &mut vv);
             form_product(&gi, &vj, li[k] + 1, lj[k], &mut gg);
@@ -1054,12 +1054,12 @@ pub fn overlap_left_and_right_coefficient_derivatives_cgto(
 /// contraction-coefficient derivatives in one primitive-pair traversal.
 ///
 /// The Cartesian-motion owner retains the released degree-five convention used
-/// by [`overlap_grad_cgto_released_gxtb`].  The coefficient owners retain the
+/// by [`overlap_grad_cgto_gxtb_ordered`].  The coefficient owners retain the
 /// ordinary overlap recurrence used by
 /// [`overlap_left_and_right_coefficient_derivatives_cgto`].  Sharing only the
 /// primitive setup is therefore an execution optimization, not a change to
 /// either recovered formula.
-pub fn overlap_grad_and_both_coefficient_derivatives_cgto_released_gxtb(
+pub fn overlap_grad_and_both_coefficient_derivatives_cgto_gxtb_ordered(
     cgto_j: &Cgto,
     cgto_i: &Cgto,
     derivative_cgto_j: &Cgto,
@@ -1136,17 +1136,17 @@ pub fn overlap_grad_and_both_coefficient_derivatives_cgto_released_gxtb(
                         LX[1][mlj + LMAP[cgto_j.angular]],
                         LX[2][mlj + LMAP[cgto_j.angular]],
                     ];
-                    let (released_value, gradient) =
+                    let (ordered_contraction_value, gradient) =
                         overlap_grad_3d_with_convention::<true>(&rpj, &rpi, ai, &lj, &li, &s1d);
-                    // `released_value` is also the ordinary overlap value.
+                    // `ordered_contraction_value` is also the ordinary overlap value.
                     // The released/source distinction is activated only for
                     // the gradient polynomial, whose center-i degree is
                     // `li + 1`; the overlap polynomial itself has degrees
                     // `li <= 3` and `lj <= 3`, where both conventions are
                     // identical.  Reusing it removes a complete second
                     // Osamura--Yoshida recurrence per Cartesian pair.
-                    let coefficient_value = released_value;
-                    cart_overlap[[mlj, mli]] += overlap_cc * released_value;
+                    let coefficient_value = ordered_contraction_value;
+                    cart_overlap[[mlj, mli]] += overlap_cc * ordered_contraction_value;
                     cart_left[[mlj, mli]] += left_cc * coefficient_value;
                     cart_right[[mlj, mli]] += right_cc * coefficient_value;
                     for direction in 0..3 {
@@ -1183,7 +1183,7 @@ pub fn overlap_grad_and_both_coefficient_derivatives_cgto_released_gxtb(
 /// convention pinned by `released_f_derivative_form_product.json`; keeping it
 /// here avoids computing unused dipole and quadrupole tensors in overlap-only
 /// H0 work.
-pub fn overlap_grad_cgto_released_gxtb(
+pub fn overlap_grad_cgto_gxtb_ordered(
     cgto_j: &Cgto,
     cgto_i: &Cgto,
     r2: Real,
@@ -1198,7 +1198,7 @@ pub fn overlap_grad_cgto_released_gxtb(
     overlap_grad_cgto_with_convention::<true>(cgto_j, cgto_i, r2, vec, intcut)
 }
 
-fn overlap_grad_cgto_with_convention<const RELEASED_GXTB: bool>(
+fn overlap_grad_cgto_with_convention<const GXTB_ORDERED_ACCUMULATION: bool>(
     cgto_j: &Cgto,
     cgto_i: &Cgto,
     r2: Real,
@@ -1254,13 +1254,10 @@ fn overlap_grad_cgto_with_convention<const RELEASED_GXTB: bool>(
                         LX[1][mlj + LMAP[cgto_j.angular]],
                         LX[2][mlj + LMAP[cgto_j.angular]],
                     ];
-                    let (value, gradient) = overlap_grad_3d_with_convention::<RELEASED_GXTB>(
-                        &rpj,
-                        &rpi,
-                        cgto_i.exponents[ip],
-                        &lj,
-                        &li,
-                        &s1d,
+                    let (value, gradient) = overlap_grad_3d_with_convention::<
+                        GXTB_ORDERED_ACCUMULATION,
+                    >(
+                        &rpj, &rpi, cgto_i.exponents[ip], &lj, &li, &s1d
                     );
                     cart_overlap[[mlj, mli]] += cc * value;
                     for direction in 0..3 {
@@ -1903,7 +1900,7 @@ pub trait Basis {
 mod tests {
     use super::*;
     use crate::basis::r#type::Cgto;
-    use crate::integral::multipole_grad::{multipole_grad_cgto, multipole_grad_cgto_released_gxtb};
+    use crate::integral::multipole_grad::{multipole_grad_cgto, multipole_grad_cgto_gxtb_ordered};
     use mctc::io::Element;
     use nalgebra::Point3;
 
@@ -2254,7 +2251,7 @@ mod tests {
                     ..cgto_i.clone()
                 };
                 let (expected_overlap, expected_gradient) =
-                    overlap_grad_cgto_released_gxtb(&cgto_j, &cgto_i, r2, &vector, 40.0);
+                    overlap_grad_cgto_gxtb_ordered(&cgto_j, &cgto_i, r2, &vector, 40.0);
                 let (expected_left, expected_right) =
                     overlap_left_and_right_coefficient_derivatives_cgto(
                         &cgto_j,
@@ -2267,7 +2264,7 @@ mod tests {
                     )
                     .unwrap();
                 let (overlap, gradient, left, right) =
-                    overlap_grad_and_both_coefficient_derivatives_cgto_released_gxtb(
+                    overlap_grad_and_both_coefficient_derivatives_cgto_gxtb_ordered(
                         &cgto_j,
                         &cgto_i,
                         &derivative_cgto_j,
@@ -2318,9 +2315,9 @@ mod tests {
                 let cgto_j = cgto(angular_j);
                 let cgto_i = cgto(angular_i);
                 let (expected_overlap, _, _, expected_gradient, _, _, _, _) =
-                    multipole_grad_cgto_released_gxtb(&cgto_j, &cgto_i, r2, &vector, 40.0);
+                    multipole_grad_cgto_gxtb_ordered(&cgto_j, &cgto_i, r2, &vector, 40.0);
                 let (actual_overlap, actual_gradient) =
-                    overlap_grad_cgto_released_gxtb(&cgto_j, &cgto_i, r2, &vector, 40.0);
+                    overlap_grad_cgto_gxtb_ordered(&cgto_j, &cgto_i, r2, &vector, 40.0);
 
                 let overlap_error = actual_overlap
                     .iter()

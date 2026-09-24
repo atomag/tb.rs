@@ -952,7 +952,7 @@ fn model_builds_aes_from_pre_scf_state_with_gxtb_defaults() {
     assert!((aes.dipole_response_scales()[1] - o_expected).abs() < 1.0e-15);
     assert_eq!(
         aes.term_weights(),
-        crate::xtb::gxtb::multipole::electrostatics::GxtbAesTermWeights::all_paper_terms()
+        crate::xtb::gxtb::multipole::electrostatics::GxtbAesTermWeights::all_multipole_terms()
     );
     assert_eq!(aes.fock_term_weights().dipole_quadrupole, 1.0);
     assert_eq!(aes.fock_term_weights().quadrupole_quadrupole, 1.0);
@@ -1021,7 +1021,7 @@ fn model_repulsion_uses_explicit_charge_state() {
     let mut direct_energy: [Real; 2] = [1.0, -2.0];
     repulsion_energy_atomwise(
         model.atomic_numbers(),
-        GxtbRepulsionChargeLaw::decompiled_linear(
+        GxtbRepulsionChargeLaw::linear(
             model.repulsion().element.rep_zeff.as_slice(),
             model.repulsion().element.rep_q.as_slice(),
         ),
@@ -1044,7 +1044,7 @@ fn model_repulsion_uses_explicit_charge_state() {
     let mut direct_potential = [10.0, 20.0];
     repulsion_charge_potential(
         model.atomic_numbers(),
-        GxtbRepulsionChargeLaw::decompiled_linear(
+        GxtbRepulsionChargeLaw::linear(
             model.repulsion().element.rep_zeff.as_slice(),
             model.repulsion().element.rep_q.as_slice(),
         ),
@@ -1317,14 +1317,19 @@ fn model_prepares_finite_prescf_component_bundle_without_gfn_fallbacks() {
         "prepared bundle should carry the SI Eq. 15 atomic increment"
     );
     assert_eq!(prepared.atomic_increment_energies.len(), structure.natoms);
-    assert_eq!(prepared.repulsion_energies.as_ref().unwrap().len(), structure.natoms);
+    assert_eq!(
+        prepared.repulsion_energies.as_ref().unwrap().len(),
+        structure.natoms
+    );
     assert!(
         (prepared.atomic_increment_energies.sum() - prepared.atomic_increment_energy).abs()
             < 1.0e-14,
         "prepared bundle atomwise increment should sum to the scalar increment"
     );
     assert!(
-        (prepared.repulsion_energies.as_ref().unwrap().sum() - prepared.repulsion_energy.unwrap()).abs() < 1.0e-14,
+        (prepared.repulsion_energies.as_ref().unwrap().sum() - prepared.repulsion_energy.unwrap())
+            .abs()
+            < 1.0e-14,
         "prepared bundle atomwise repulsion should sum to the scalar repulsion"
     );
 
@@ -1489,7 +1494,10 @@ fn model_prepares_periodic_unrestricted_prescf_component_bundle_for_fe3o4() {
         .all(|value| value.is_finite() && *value >= 0.0));
     assert!(prepared.repulsion_energy.unwrap().is_finite());
     assert_eq!(prepared.atomic_increment_energies.len(), structure.natoms);
-    assert_eq!(prepared.repulsion_energies.as_ref().unwrap().len(), structure.natoms);
+    assert_eq!(
+        prepared.repulsion_energies.as_ref().unwrap().len(),
+        structure.natoms
+    );
     assert!(
         !prepared.integrals.multipole_blocks.is_empty(),
         "full-ledger periodic preparation must retain H0 multipoles"
@@ -1543,7 +1551,7 @@ fn model_prepares_periodic_unrestricted_prescf_component_bundle_for_fe3o4() {
             &prepared.acp_basis,
             &prepared.state,
             prepared.state.translations(),
-            GxtbPbcAcpContraction::Binary3dStubZero,
+            GxtbPbcAcpContraction::ZeroPeriodicContribution,
         )
         .expect("replay former periodic one-electron fallback");
     for (label, actual, expected) in [
@@ -1937,7 +1945,7 @@ fn binary_observed_pbc_acp_stub_zero_for_fe3o4() {
             &prepared.acp_basis,
             &prepared.state,
             translations.view(),
-            GxtbPbcAcpContraction::Binary3dStubZero,
+            GxtbPbcAcpContraction::ZeroPeriodicContribution,
         )
         .expect("build binary-stub ACP");
     assert!(
@@ -1968,7 +1976,7 @@ fn binary_observed_pbc_acp_stub_zero_for_fe3o4() {
             &prepared.acp_basis,
             &prepared.state,
             translations.view(),
-            GxtbPbcAcpContraction::Binary3dStubZero,
+            GxtbPbcAcpContraction::ZeroPeriodicContribution,
         )
         .expect("build one-electron bundle with binary-stub ACP");
     assert!(

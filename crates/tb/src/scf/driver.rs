@@ -25,7 +25,7 @@ use crate::scf::fock::{
     prepare_shell_potential_for_fock,
 };
 use crate::scf::fock_diis::{
-    gxtb_convergence_status_for_cycle, FockDiisMixer, GxtbReleasedConvergenceLatch, GxtbScfPolicy,
+    gxtb_convergence_status_for_cycle, FockDiisMixer, GxtbConvergenceLatch, GxtbScfPolicy,
     GXTB_DEFAULT_DENSITY_CONVERGENCE, GXTB_DEFAULT_ENERGY_CONVERGENCE,
 };
 use crate::scf::geometry::{build_scf_geometry_cache, compute_wavefunction_dipole};

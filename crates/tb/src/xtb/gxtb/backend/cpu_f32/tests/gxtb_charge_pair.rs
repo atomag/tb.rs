@@ -293,7 +293,7 @@ fn native_f32_repulsion_matches_the_maintained_f64_pair_helpers() {
         atom_a.charge_quadratic as f64,
         atom_b.charge_quadratic as f64,
     ];
-    let charge_law = GxtbRepulsionChargeLaw::eq53_quadratic(&zeff, &qscale, &q2scale);
+    let charge_law = GxtbRepulsionChargeLaw::quadratic(&zeff, &qscale, &q2scale);
     let scaled_a = charge_law.scaled_effective_charge(0, atom_a.charge as f64);
     let scaled_b = charge_law.scaled_effective_charge(1, atom_b.charge as f64);
     let pair_actual = actual.pair_outputs[0];

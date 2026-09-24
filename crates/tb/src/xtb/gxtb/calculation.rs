@@ -38,8 +38,8 @@ use ndarray::{Array2, ArrayView2};
 use std::sync::{Mutex, OnceLock};
 
 use super::method::Gxtb;
+use super::model::GxtbClassicalEnergyComponents;
 use super::system::{GxtbD4SummarySource, GxtbSystem};
-use super::GxtbClassicalEnergyComponents;
 
 /// Recovery-only output from one concrete g-xTB session execution.
 #[cfg(feature = "gxtb-audit")]
@@ -74,13 +74,22 @@ impl GxtbCalculation {
     pub(crate) fn from_system(
         method: Gxtb,
         system: GxtbSystem,
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-        context: Option<crate::scf::f32_native::WebGpuContext>,
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))] context: Option<
+            crate::scf::f32_native::WebGpuContext,
+        >,
     ) -> Self {
         let mut work = SinglepointExecutionRuntime::for_session();
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-        { work.webgpu = context; }
-        Self { method, system, state: OnceLock::new(), pending_state: Mutex::new(None), work }
+        {
+            work.webgpu = context;
+        }
+        Self {
+            method,
+            system,
+            state: OnceLock::new(),
+            pending_state: Mutex::new(None),
+            work,
+        }
     }
 
     /// Read cumulative WebGPU counters owned by this calculation's work context.
@@ -184,19 +193,29 @@ impl GxtbCalculation {
     /// An `Ok` result can report nonconvergence when the iteration budget is exhausted.
     pub fn energy(&mut self, options: &ScfOptions) -> Result<EnergyResult> {
         let options = self.options(options);
-        let pending = self.pending_state.get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let pending = self
+            .pending_state
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         let resident_restart = pending.is_some();
         let mut state = self.state.take().or(pending);
         self.work.defer_resident_state = true;
         self.work.resident_restart = resident_restart;
         let result = run_energy(
-            &self.system, &self.system.structure, &mut state, &mut self.work, &options,
+            &self.system,
+            &self.system.structure,
+            &mut state,
+            &mut self.work,
+            &options,
         );
         self.work.defer_resident_state = false;
         self.work.resident_restart = false;
         if result.is_ok() && self.work.resident_state_pending() {
-            *self.pending_state.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = state;
+            *self
+                .pending_state
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
         } else if result.is_ok() || !resident_restart {
             self.state = state.map(OnceLock::from).unwrap_or_default();
         }
@@ -245,7 +264,11 @@ impl GxtbCalculation {
         self.state()?;
         let mut state = self.state.take();
         let result = run_atomic_energies(
-            &self.system, &self.system.structure, &mut state, &mut self.work, &options,
+            &self.system,
+            &self.system.structure,
+            &mut state,
+            &mut self.work,
+            &options,
         );
         self.state = state.map(OnceLock::from).unwrap_or_default();
         result
@@ -337,14 +360,19 @@ impl GxtbCalculation {
         self.state()?;
         if self.state.get().is_none() {
             self.state = OnceLock::from(ElectronicState::new(
-                self.system.basis(), &self.system.structure,
+                self.system.basis(),
+                &self.system.structure,
             )?);
         }
         let state = self.state.get_mut().expect("audit state initialized above");
         validate_state(state, self.system.basis(), &self.system.structure)?;
         let (mut raw, matrices) = xtb_singlepoint_with_runtime_impl(
-            &self.system.structure, &self.system, state, options,
-            &mut self.work, capture_hamiltonian,
+            &self.system.structure,
+            &self.system,
+            state,
+            options,
+            &mut self.work,
+            capture_hamiltonian,
         )?;
         let gradient = raw.gradient.take();
         let stress = raw.stress.take();
@@ -358,9 +386,9 @@ impl GxtbCalculation {
 
     /// Replay the captured periodic derivative inputs through this prepared system.
     #[cfg(feature = "gxtb-audit")]
-    pub fn replay_periodic_derivatives(
+    pub fn evaluate_periodic_derivatives(
         &self,
-        input: &crate::xtb::singlepoint::GxtbPeriodicDerivativeReplayInput,
+        input: &crate::xtb::singlepoint::GxtbPeriodicDerivativeInput,
         options: &ScfOptions,
     ) -> Result<crate::xtb::singlepoint::GxtbPeriodicDerivativeTrace> {
         crate::xtb::singlepoint::xtb_gxtb_replay_periodic_derivative_ledger(
@@ -486,7 +514,9 @@ impl GxtbCalculation {
         if let Some(state) = self.state.get() {
             return Ok(Some(state));
         }
-        let mut pending = self.pending_state.lock()
+        let mut pending = self
+            .pending_state
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(state) = pending.as_mut() {
             #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
@@ -494,42 +524,67 @@ impl GxtbCalculation {
                 let context = self.work.gxtb_preparation_context().ok_or_else(|| {
                     Error::InvalidInput("pending electronic state has no device owner".into())
                 })?;
-                context.read_gxtb_resident_orbitals(|density, coefficients, canonical_levels| {
-                    let bytes = state.density[0].len() * std::mem::size_of::<f32>();
-                    if density.len() != bytes || coefficients.len() != bytes {
-                        return Err(Error::InvalidInput("resident orbital readback extent changed".into()));
-                    }
-                    for data in [density, coefficients] {
-                        if !data.chunks_exact(4).all(|value| bytemuck::pod_read_unaligned::<f32>(value).is_finite()) {
-                            return Err(Error::Numerical("resident orbital readback is non-finite".into()));
+                context.read_gxtb_resident_orbitals(
+                    |density, coefficients, canonical_levels| {
+                        let bytes = state.density[0].len() * std::mem::size_of::<f32>();
+                        if density.len() != bytes || coefficients.len() != bytes {
+                            return Err(Error::InvalidInput(
+                                "resident orbital readback extent changed".into(),
+                            ));
                         }
-                    }
-                    if let Some(levels) = canonical_levels {
-                        if levels.len() != state.emo[0].len() * std::mem::size_of::<f32>()
-                            || !levels.chunks_exact(4).all(|v|bytemuck::pod_read_unaligned::<f32>(v).is_finite()) {
-                            return Err(Error::Numerical("canonical orbital energies have invalid extent or values".into()));
+                        for data in [density, coefficients] {
+                            if !data
+                                .chunks_exact(4)
+                                .all(|value| bytemuck::pod_read_unaligned::<f32>(value).is_finite())
+                            {
+                                return Err(Error::Numerical(
+                                    "resident orbital readback is non-finite".into(),
+                                ));
+                            }
                         }
-                        for (target,value) in state.emo[0].iter_mut().zip(levels.chunks_exact(4)) {
-                            *target=Real::from(bytemuck::pod_read_unaligned::<f32>(value));
+                        if let Some(levels) = canonical_levels {
+                            if levels.len() != state.emo[0].len() * std::mem::size_of::<f32>()
+                                || !levels
+                                    .chunks_exact(4)
+                                    .all(|v| bytemuck::pod_read_unaligned::<f32>(v).is_finite())
+                            {
+                                return Err(Error::Numerical(
+                                    "canonical orbital energies have invalid extent or values"
+                                        .into(),
+                                ));
+                            }
+                            for (target, value) in
+                                state.emo[0].iter_mut().zip(levels.chunks_exact(4))
+                            {
+                                *target = Real::from(bytemuck::pod_read_unaligned::<f32>(value));
+                            }
                         }
-                    }
-                    for (matrix, data) in [(&mut state.density[0], density), (&mut state.coeff[0], coefficients)] {
-                        for (target, value) in matrix.iter_mut().zip(data.chunks_exact(4)) {
-                            *target = Real::from(bytemuck::pod_read_unaligned::<f32>(value));
+                        for (matrix, data) in [
+                            (&mut state.density[0], density),
+                            (&mut state.coeff[0], coefficients),
+                        ] {
+                            for (target, value) in matrix.iter_mut().zip(data.chunks_exact(4)) {
+                                *target = Real::from(bytemuck::pod_read_unaligned::<f32>(value));
+                            }
                         }
-                    }
-                    Ok(())
-                })?;
+                        Ok(())
+                    },
+                )?;
             }
             #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
             {
                 let _ = state;
-                return Err(Error::InvalidInput("resident state is unavailable on this target".into()));
+                return Err(Error::InvalidInput(
+                    "resident state is unavailable on this target".into(),
+                ));
             }
             #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
             {
                 let state = pending.take().expect("pending state held under its lock");
-                assert!(self.state.set(state).is_ok(), "one materializer owns the pending state");
+                assert!(
+                    self.state.set(state).is_ok(),
+                    "one materializer owns the pending state"
+                );
             }
         }
         Ok(self.state.get())
@@ -552,7 +607,10 @@ impl GxtbCalculation {
     pub fn replace_state(&mut self, state: ElectronicState) -> Result<()> {
         validate_state(&state, self.system.basis(), &self.system.structure)?;
         self.state = OnceLock::from(state);
-        *self.pending_state.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .pending_state
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         Ok(())
     }
 
@@ -570,7 +628,10 @@ impl GxtbCalculation {
     /// Drop the restart state and retain prepared geometry and reusable work.
     pub fn reset_state(&mut self) {
         self.state = OnceLock::new();
-        *self.pending_state.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .pending_state
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     /// Install an auxiliary interaction and invalidate interaction-dependent caches.
