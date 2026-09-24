@@ -1,0 +1,1625 @@
+{
+  "date": "2026-09-23",
+  "scope": "Runtime identifier migration, audit/test consumers, and WGSL source assets",
+  "identifier_names_renamed": 259,
+  "code_occurrences_renamed": 2331,
+  "migrated_source_files": 90,
+  "file_types": {
+    ".rs": 80,
+    ".wgsl": 10
+  },
+  "renames": {
+    "Binary3dStubZero": "ZeroPeriodicContribution",
+    "DecompiledLinear": "Linear",
+    "Eq53Quadratic": "Quadratic",
+    "GXTB_H0_BINARY_ANISOTROPY_CUTOFF": "GXTB_H0_ANISOTROPY_CUTOFF",
+    "GXTB_H0_BINARY_ANISOTROPY_STEEPNESS": "GXTB_H0_ANISOTROPY_STEEPNESS",
+    "GXTB_KFOCK_HADAMARD_GATE": "GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT",
+    "GXTB_KFOCK_LINE_3283_SCATTER_PREFACTOR": "GXTB_KFOCK_DIAGONAL_SCATTER_PREFACTOR",
+    "GXTB_MFX_EQ153_DENSE_ASSEMBLY_TERM_MAPPINGS": "GXTB_MFX_TERM_REFERENCES",
+    "GXTB_REPULSION_EQ53_BINARY_INACTIVE_QUADRATIC_SCALE": "GXTB_REPULSION_LINEAR_QUADRATIC_SCALE",
+    "GxtbGetGonsCompletedSourceFields": "GxtbOnsiteExchangeNormalizedFields",
+    "GxtbGetGonsReleasedCacheFields": "GxtbOnsiteExchangeCache",
+    "GxtbGetGonsSourceProducts": "GxtbOnsiteExchangeSourceProducts",
+    "GxtbKfockCluster1ScaleFields": "GxtbKfockLocalCorrectionScales",
+    "GxtbKfockCompactGradientReplay": "GxtbKfockGradientIntermediates",
+    "GxtbKfockDenseReplayForDensity": "GxtbKfockDensityEvaluation",
+    "GxtbKfockDsymmDgemmSourceFields": "GxtbKfockOverlapTransform",
+    "GxtbKfockEq153Eq159SourceProducerSourceFamily": "GxtbKfockDensityProducts",
+    "GxtbKfockGeneralSourceProducerShellPairCoefficients": "GxtbKfockShellPairCoefficients",
+    "GxtbKfockGeneralSourceProducerSourceFamily": "GxtbKfockProductSources",
+    "GxtbKfockHadamardCallsiteSourceMatrices": "GxtbKfockHadamardSources",
+    "GxtbKfockHadamardClusterLiteralPrefactorSet": "GxtbKfockTermPrefactors",
+    "GxtbKfockHadamardLiteralPrefactors": "GxtbKfockHadamardPrefactors",
+    "GxtbKfockOnsiteRiBoReplaySources": "GxtbKfockLocalCorrectionSources",
+    "GxtbKfockPostCluster3AoCacheMutation": "GxtbKfockCacheAssembly",
+    "GxtbKfockPostCluster3LateScaleVectors": "GxtbKfockCacheScaleVectors",
+    "GxtbKfockRecoveredSourceStage": "GxtbKfockSourceStage",
+    "GxtbKfockShellCallsiteSourceArg5Matrices": "GxtbKfockSourceMatrices",
+    "GxtbMfxEq153DenseAssembly": "GxtbMfxFockComponents",
+    "GxtbMfxEq153DenseAssemblyTermMapping": "GxtbMfxTermReference",
+    "GxtbMfxEq153FockCoordinateDerivative": "GxtbMfxFockCoordinateDerivative",
+    "GxtbMfxEq153FockGammaDerivative": "GxtbMfxFockGammaDerivative",
+    "GxtbMfxEq153FockOverlapDerivative": "GxtbMfxFockOverlapDerivative",
+    "GxtbOfxEq155ChargeScaledLambdaFields": "GxtbOnsiteExchangeColumnFields",
+    "GxtbOfxEq155EnergyAssembly": "GxtbOfxEnergyComponents",
+    "GxtbOfxEq155Eq159TermMapping": "GxtbOfxTermReference",
+    "GxtbOfxEq155GetGonsOnecenterTensorDerivative": "GxtbOnsiteExchangeSourceTensorDerivative",
+    "GxtbOfxEq155GetGonsOnecenterTensors": "GxtbOnsiteExchangeSourceTensors",
+    "GxtbOfxEq156DualDensityChargeSourceWindow": "GxtbOfxDualDensityChargeWindow",
+    "GxtbOfxEq156DualDensityChargeSourceWindowOverlapDerivative": "GxtbOfxDualDensityChargeWindowOverlapDerivative",
+    "GxtbOfxEq159FockAssembly": "GxtbOfxFockComponents",
+    "GxtbPeriodicDerivativeReplayInput": "GxtbPeriodicDerivativeInput",
+    "GxtbReleasedConvergenceLatch": "GxtbConvergenceLatch",
+    "GxtbReleasedExchangeFixedDensityResponse": "GxtbExchangeFixedDensityResponse",
+    "GxtbReleasedExchangeRuntimeDerivative": "GxtbExchangeRuntimeDerivative",
+    "GxtbReleasedExternalGeneration": "GxtbExchangeGenerationResult",
+    "GxtbReleasedKfockDerivativeSplit": "GxtbKfockDerivativeComponents",
+    "GxtbReleasedKfockRuntimeDerivative": "GxtbKfockRuntimeDerivative",
+    "GxtbReleasedNextFockCache": "GxtbNextFockCache",
+    "PaperExchangeTdaBlocks": "ExchangeTdaBlocks",
+    "PaperExchangeTdaBuild": "ExchangeTdaBuild",
+    "PaperMfxOfx": "SeparateMfxOfx",
+    "PaperScreenedCoulombCache": "ScreenedCoulombCache",
+    "PaperVariational": "Variational",
+    "RELEASED_GXTB": "GXTB_ORDERED_ACCUMULATION",
+    "RecoveredKfockHadamard": "CombinedFockExchange",
+    "ReleasedBinary": "UnscaledFirstDipoleNoTrace",
+    "ReleasedDftd4Source": "UnitCartesianWeight",
+    "ReleasedExchange": "CombinedExchange",
+    "ReleasedKfock": "CombinedMfxOfx",
+    "ReleasedHalfSelfImages": "HalfWeightedSelfImages",
+    "ReleasedProduction": "Combined",
+    "SETVSDQ_SHAPE_TO_BINARY_QPAT_INDEX": "SETVSDQ_SHAPE_TO_PACKED_QPAT_INDEX",
+    "_cluster1": "_overlap_density_terms",
+    "_cluster2": "_sandwiched_density_terms",
+    "add_recovered_kfock_hadamard_gradient_sigma_for_input": "add_kfock_hadamard_gradient_sigma_for_input",
+    "add_scaled_recovered_kfock_hadamard_contribution": "add_scaled_kfock_hadamard_contribution",
+    "aes_pair_paper_terms": "aes_pair_energy_terms",
+    "all_paper_terms": "all_multipole_terms",
+    "apply_gxtb_h0_binary_anisotropy_field": "apply_gxtb_h0_anisotropy_field",
+    "apply_gxtb_released_periodic_exchange_3d_sigma_assignment": "assign_gxtb_periodic_exchange_sigma",
+    "binary_electronic_trace_ao_energies": "columnwise_electronic_trace_ao_energies",
+    "binary_for_structure": "for_structure",
+    "binary_parameter_source": "parameter_source",
+    "binary_parity_defaults": "production_defaults",
+    "binary_parity_fock_defaults": "production_fock_defaults",
+    "binary_reduce_ao_energies_to_atoms": "reduce_ao_energies_to_atoms_ordered",
+    "build_paper_exchange_tda_blocks": "build_exchange_tda_blocks",
+    "build_released_gxtb_transform": "build_gxtb_ordered_transform",
+    "cache_1a0": "lambda_cache",
+    "cache_1a0_charge_scaled_lambda": "charge_scaled_lambda",
+    "cache_1a0_derivative": "lambda_cache_derivative",
+    "cache_218_charge_derivative": "lambda_charge_derivative",
+    "cache_290": "rotational_cache",
+    "cache_290_derivative": "rotational_cache_derivative",
+    "cache_290_rotational_same_shell_scale": "rotational_same_shell_scale",
+    "cache_2f0_rotational_same_shell_charge_derivative": "rotational_same_shell_charge_derivative",
+    "cluster1": "overlap_density_terms",
+    "cluster1_adjoint": "overlap_density_term_adjoint",
+    "cluster1_derivative": "overlap_density_term_derivative",
+    "cluster1_elapsed": "overlap_density_term_elapsed",
+    "cluster1_hadamard_source": "overlap_density_hadamard_source",
+    "cluster1_overlap_density": "overlap_density_source",
+    "cluster1_scale_fields": "local_correction_scales",
+    "cluster1_scale_inputs_from_recovered_literals": "scale_inputs_with_prefactors",
+    "cluster1_scale_views": "scale_views",
+    "cluster1_scales": "local_correction_scale_fields",
+    "cluster1_started": "overlap_density_term_started",
+    "cluster1_weight": "overlap_density_term_weight",
+    "cluster2": "sandwiched_density_terms",
+    "cluster2_density": "sandwiched_density_source",
+    "cluster2_density_derivative": "sandwiched_density_source_derivative",
+    "cluster2_derivative": "sandwiched_density_term_derivative",
+    "cluster2_elapsed": "sandwiched_density_term_elapsed",
+    "cluster2_hadamard_source": "sandwiched_density_hadamard_source",
+    "cluster2_overlap_density_overlap": "half_overlap_density_overlap_source",
+    "cluster2_started": "sandwiched_density_term_started",
+    "cluster3": "density_terms",
+    "cluster3_density": "untransformed_density_source",
+    "cluster3_hadamard_source": "density_hadamard_source",
+    "decompiled_linear": "linear",
+    "dense_exchange_product_after_line_3244": "two_sided_overlap_product",
+    "density_overlap_after_line1468": "density_overlap_workspace",
+    "diat_trafo_released_gxtb": "diat_trafo_gxtb_ordered",
+    "dispatch_gxtb_h1_binary_field": "dispatch_gxtb_h1_anisotropy_field",
+    "e_recovered": "e_combined",
+    "eq155_charge_scaled_lambda": "source_charge_scaled_lambda",
+    "eq155_charge_scaled_lambda_derivative": "source_charge_scaled_lambda_derivative",
+    "eq159_negative_charge_derivative_lambda": "negative_lambda_charge_derivative",
+    "eq159_negative_charge_derivative_lambda_derivative": "negative_lambda_charge_derivative_differential",
+    "eq159_normalized_charge_scaled_lambda": "normalized_charge_scaled_lambda",
+    "eq159_normalized_charge_scaled_lambda_derivative": "normalized_charge_scaled_lambda_derivative",
+    "eq159_normalized_negative_charge_derivative_lambda": "normalized_negative_lambda_charge_derivative",
+    "eq159_normalized_negative_charge_derivative_lambda_derivative": "normalized_negative_lambda_charge_derivative_differential",
+    "eq53_quadratic": "quadratic",
+    "explicit_eq152_fock": "unsymmetrized_mfx_fock",
+    "explicit_eq153_symmetric_fock": "symmetrized_mfx_fock",
+    "fixed_density_released_exchange_component_from_spin_densities_pre_scf_state": "fixed_density_exchange_component_from_spin_densities_pre_scf_state",
+    "form_product_released_gxtb": "form_product_gxtb_ordered",
+    "from_gxtb_tables_with_eq156_dual_density_charge_source": "from_gxtb_tables_with_dual_density_charge_source",
+    "get_gons": "onsite_cache",
+    "get_gons_shell_pair_charge_source_window": "shell_pair_charge_window",
+    "get_gons_shell_pair_charge_source_window_derivative": "shell_pair_charge_window_derivative",
+    "get_mayer_bond_order_channels_released_gxtb": "get_mayer_bond_order_channels_gxtb_ordered",
+    "gxtb_bocorr_periodic_kmatrix_binary": "gxtb_bocorr_periodic_kmatrix",
+    "gxtb_get_gons_angular_normalization": "gxtb_onsite_exchange_angular_normalization",
+    "gxtb_get_gons_cache290_shell_scales": "gxtb_onsite_rotational_shell_scales",
+    "gxtb_get_gons_completed_source_fields": "gxtb_onsite_exchange_normalized_fields",
+    "gxtb_get_gons_released_cache_fields_from_shell_charges": "gxtb_onsite_exchange_cache_from_shell_charges",
+    "gxtb_get_gons_released_cache_fields_from_shell_charges_with_exchange_fraction": "gxtb_onsite_exchange_cache_from_shell_charges_with_exchange_fraction",
+    "gxtb_get_gons_source_products": "gxtb_onsite_exchange_source_products",
+    "gxtb_get_kfock_apply_post_cluster3_ao_cache_row_daxpy_update": "gxtb_kfock_add_row_scaled_overlap",
+    "gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment": "gxtb_kfock_apply_two_sided_overlap_transform",
+    "gxtb_get_kfock_apply_recovered_quarter_scatter_add": "gxtb_kfock_add_diagonal_scatter",
+    "gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update": "gxtb_kfock_add_symmetric_onsite_source",
+    "gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap": "gxtb_kfock_hadamard_sources_from_density_overlap",
+    "gxtb_get_kfock_hadamard_recovered_literal_prefactors": "gxtb_kfock_hadamard_prefactors",
+    "gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers": "gxtb_kfock_onsite_fx_input_vectors",
+    "gxtb_get_kfock_scalar_response_replay": "gxtb_kfock_shell_charge_response",
+    "gxtb_get_kfock_scalar_response_replay_with_blocks": "gxtb_kfock_shell_charge_response_with_blocks",
+    "gxtb_h0_binary_anisotropy_field": "gxtb_h0_anisotropy_field",
+    "gxtb_h0_binary_anisotropy_pair_scale": "gxtb_h0_anisotropy_pair_scale",
+    "gxtb_h0_binary_anisotropy_reference_distance": "gxtb_h0_anisotropy_reference_distance",
+    "gxtb_h1_binary_field_buffer_f32": "gxtb_h1_anisotropy_field_buffer_f32",
+    "gxtb_h1_binary_field_f32": "gxtb_h1_anisotropy_field_f32",
+    "gxtb_h1_binary_field_indexed_buffer_f32": "gxtb_h1_anisotropy_field_indexed_buffer_f32",
+    "gxtb_h1_binary_field_main": "gxtb_h1_anisotropy_field_main",
+    "gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density": "gxtb_kfock_charge_scaled_onecenter_tensor_from_dual_density",
+    "gxtb_kfock_cluster1_main": "gxtb_kfock_overlap_density_main",
+    "gxtb_kfock_cluster1_product_source_directional_derivative": "gxtb_kfock_overlap_density_source_directional_derivative",
+    "gxtb_kfock_cluster1_product_source_from_prepared_fields": "gxtb_kfock_overlap_density_source_from_prepared_fields",
+    "gxtb_kfock_cluster1_product_source_from_prepared_fields_in_blocks": "gxtb_kfock_overlap_density_source_from_prepared_fields_in_blocks",
+    "gxtb_kfock_eq153_eq159_source_producer_source_family": "gxtb_kfock_density_products",
+    "gxtb_kfock_general_source_producer_source_family": "gxtb_kfock_product_sources",
+    "gxtb_kfock_post3_cache_update_from_late_scales_sym": "gxtb_kfock_assemble_cache_from_scale_vectors_sym",
+    "gxtb_kfock_post3_cache_update_from_stage_sym": "gxtb_kfock_assemble_cache_from_source_stage_sym",
+    "gxtb_kfock_post3_cache_update_sym": "gxtb_kfock_assemble_cache_sym",
+    "gxtb_kfock_post3_late_scales": "gxtb_kfock_cache_scale_vectors",
+    "gxtb_mfx_eq153_dense_assembly_term_mappings": "gxtb_mfx_dense_assembly_term_mappings",
+    "gxtb_ofx_eq155_charge_scaled_lambda_fields": "gxtb_onsite_exchange_column_fields",
+    "gxtb_ofx_eq155_eq159_term_mappings": "gxtb_ofx_term_mappings",
+    "gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_window_derivative": "gxtb_onsite_source_tensor_derivative_from_charge_window_derivative",
+    "gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window": "gxtb_onsite_source_tensors_from_charge_window",
+    "gxtb_ofx_eq156_dual_density_charge_source_window": "gxtb_ofx_dual_density_charge_source_window",
+    "gxtb_ofx_eq156_dual_density_charge_source_window_overlap_derivative": "gxtb_ofx_dual_density_charge_source_window_overlap_derivative",
+    "gxtb_released_exchange_fixed_density_lagrangian": "gxtb_exchange_fixed_density_lagrangian",
+    "gxtb_released_exchange_fixed_density_response": "gxtb_exchange_fixed_density_response",
+    "gxtb_released_exchange_fixed_density_response_split": "gxtb_exchange_fixed_density_response_split",
+    "gxtb_released_exchange_fixed_density_response_split_with_shell_charges": "gxtb_exchange_fixed_density_response_split_with_shell_charges",
+    "gxtb_released_exchange_runtime_derivative_split_with_shell_charges": "gxtb_exchange_runtime_derivative_split_with_shell_charges",
+    "harmtr_released_gxtb_accumulation": "harmtr_gxtb_ordered_accumulation",
+    "has_recovered_kfock_runtime": "has_kfock_runtime",
+    "line_3220_symmetric": "left_symmetric_matrix",
+    "line_3244_rhs": "right_product_matrix",
+    "mfx_fock_matrix_eq153_assembly": "mfx_fock_matrix_assembly",
+    "mfx_fock_matrix_eq153_coordinate_derivative": "mfx_fock_matrix_coordinate_derivative",
+    "mfx_fock_matrix_eq153_gamma_derivative": "mfx_fock_matrix_gamma_derivative",
+    "mfx_fock_matrix_eq153_lambda_kappa_handoff": "mfx_fock_matrix_lambda_kappa_handoff",
+    "mfx_fock_matrix_eq153_lambda_kappa_product_source": "mfx_fock_matrix_lambda_kappa_product_source",
+    "mfx_fock_matrix_eq153_overlap_derivative": "mfx_fock_matrix_overlap_derivative",
+    "multipole_grad_cgto_h0_released_gxtb_into": "multipole_grad_cgto_h0_gxtb_ordered_into",
+    "multipole_grad_cgto_released_gxtb": "multipole_grad_cgto_gxtb_ordered",
+    "ofx_energy_eq155_assembly": "ofx_energy_assembly",
+    "ofx_energy_eq155_directional_derivative": "ofx_energy_directional_derivative",
+    "ofx_fock_from_oriented_dual_density_eq155": "ofx_fock_from_oriented_dual_density",
+    "ofx_fock_matrix_eq159_assembly": "ofx_fock_matrix_assembly",
+    "overlap_grad_and_both_coefficient_derivatives_cgto_released_gxtb": "overlap_grad_and_both_coefficient_derivatives_cgto_gxtb_ordered",
+    "overlap_grad_cgto_released_gxtb": "overlap_grad_cgto_gxtb_ordered",
+    "owned_replay": "owned_density_evaluation",
+    "paper_a_asymmetry": "exchange_a_asymmetry",
+    "paper_active": "separate_active",
+    "paper_apb_asymmetry": "exchange_apb_asymmetry",
+    "paper_boundary": "reference_description",
+    "paper_energy_terms": "variational_energy_terms",
+    "paper_exchange_tda_blocks": "exchange_tda_blocks",
+    "paper_gamma_default": "screened_gamma_default",
+    "paper_reconstruction_error": "exchange_reconstruction_error",
+    "paper_source_family": "density_products",
+    "paper_symbol": "reference_symbol",
+    "post_cluster3": "cache_assembly",
+    "post_cluster3_handoff_role": "cache_assembly_role",
+    "prepared_replay": "prepared_density_evaluation",
+    "prepared_replays": "prepared_density_evaluations",
+    "recovered": "assembled_result",
+    "recovered_default": "production_defaults",
+    "recovered_kfock_compact_gradient_replays_for_input": "kfock_gradient_intermediates_for_input",
+    "recovered_kfock_dense_replays_for_input": "kfock_density_evaluations_for_input",
+    "recovered_kfock_explicit_adjoint_gradient_sigma_for_compact_input": "kfock_explicit_adjoint_gradient_sigma_for_compact_input",
+    "recovered_kfock_explicit_adjoint_gradient_sigma_from_source_adjoints": "kfock_explicit_adjoint_gradient_sigma_from_source_adjoints",
+    "recovered_kfock_explicit_source_adjoints_for_compact_input": "kfock_explicit_source_adjoints_for_compact_input",
+    "recovered_kfock_hadamard": "combined_exchange",
+    "recovered_kfock_hadamard_directional_fock_derivative_with_prepared_replay": "kfock_hadamard_directional_fock_derivative_with_prepared_evaluation",
+    "recovered_kfock_hadamard_energy": "kfock_hadamard_energy",
+    "recovered_kfock_hadamard_gradient_sigma_for_input_channel": "kfock_hadamard_gradient_sigma_for_input_channel",
+    "recovered_kfock_hadamard_gradient_sigma_for_prepared_input_channel": "kfock_hadamard_gradient_sigma_for_prepared_input_channel",
+    "recovered_kfock_overlap_handoff_adjoint_for_compact_input": "kfock_overlap_handoff_adjoint_for_compact_input",
+    "recovered_kfock_overlap_handoff_adjoint_for_input": "kfock_overlap_handoff_adjoint_for_input",
+    "recovered_kfock_product_source_directional_derivative_from_parameter_tables": "kfock_product_source_directional_derivative_from_parameter_tables",
+    "recovered_kfock_source_ownership": "kfock_runtime_status",
+    "recovered_kfock_source_stage_overlap_derivative": "kfock_source_stage_overlap_derivative",
+    "recovered_live_qsh_kfock_directional_fock_derivative": "live_qsh_kfock_directional_fock_derivative",
+    "recovered_overlap_adjoint": "combined_overlap_adjoint",
+    "recovered_weight": "combined_weight",
+    "released_accepted": "convergence_latched",
+    "released_active": "combined_active",
+    "released_exchange": "combined_exchange_response",
+    "released_external_generation": "exchange_generation_result",
+    "released_gxtb_transform_f32": "gxtb_ordered_transform_f32",
+    "released_kfock_derivative_split_for_density_with_shell_charges": "kfock_derivative_split_for_density_with_shell_charges",
+    "released_kfock_runtime_derivative_for_density_with_shell_charges": "kfock_runtime_derivative_for_density_with_shell_charges",
+    "released_next_fock_cache": "next_fock_cache",
+    "released_periodic_owner": "periodic_exchange_owner",
+    "released_scale_adjoint": "exchange_scale_adjoint",
+    "released_value": "ordered_contraction_value",
+    "replay": "density_evaluation",
+    "replay_exchange_shell_potential_handoff": "exchange_shell_potential_handoff",
+    "replay_for_density": "evaluate_density",
+    "replay_for_density_with_nspin": "evaluate_density_with_nspin",
+    "replay_periodic_derivatives": "evaluate_periodic_derivatives",
+    "replays": "density_evaluations",
+    "si_eq153_expression": "mfx_fock_expression",
+    "source_accumulator_after_line_3220": "left_overlap_product",
+    "total_energy_without_recovered_kfock": "total_energy_without_combined_exchange",
+    "total_without_recovered_kfock": "separate_exchange_total",
+    "uses_released_default_topology": "uses_combined_exchange_topology",
+    "validate_gxtb_get_kfock_shell_callsite_source_inputs": "validate_gxtb_kfock_source_inputs",
+    "validate_gxtb_get_kfock_shell_callsite_source_output": "validate_gxtb_kfock_source_output",
+    "validate_gxtb_ofx_eq156_density_overlap_inputs": "validate_gxtb_ofx_density_overlap_inputs",
+    "validate_gxtb_periodic_derivative_replay_input": "validate_gxtb_periodic_derivative_input",
+    "with_recovered_kfock_runtime": "with_kfock_runtime",
+    "with_released_binary_periodic_boundary": "with_unscaled_dipole_no_trace_periodic_derivatives"
+  },
+  "file_moves": {
+    "crates/tb/src/xtb/gxtb/exchange/get_gons.rs": "crates/tb/src/xtb/gxtb/exchange/onsite_cache.rs",
+    "crates/tb/shaders/native_f32/wgsl/gxtb_h1_binary_field_main.wgsl": "crates/tb/shaders/native_f32/wgsl/gxtb_h1_anisotropy_field_main.wgsl",
+    "crates/tb/shaders/native_f32/wgsl/gxtb_kfock_cluster1_main.wgsl": "crates/tb/shaders/native_f32/wgsl/gxtb_kfock_overlap_density_main.wgsl"
+  },
+  "files": [
+    {
+      "before_path": "app/examples/recovery/gxtb_dump_one_electron.rs",
+      "path": "app/examples/recovery/gxtb_dump_one_electron.rs",
+      "renamed_occurrences": {
+        "Binary3dStubZero": 1,
+        "apply_gxtb_h0_binary_anisotropy_field": 2,
+        "gxtb_h0_binary_anisotropy_field": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "app/examples/recovery/gxtb_parity_probe.rs",
+      "path": "app/examples/recovery/gxtb_parity_probe.rs",
+      "renamed_occurrences": {
+        "Binary3dStubZero": 1,
+        "GxtbKfockCluster1ScaleFields": 2,
+        "cluster1_scale_inputs_from_recovered_literals": 1,
+        "density_overlap_after_line1468": 1,
+        "get_mayer_bond_order_channels_released_gxtb": 2,
+        "paper_symbol": 1,
+        "recovered_kfock_hadamard": 1,
+        "total_without_recovered_kfock": 1,
+        "recovered_kfock_source_ownership": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/stda/src/gxtb_kernel.rs",
+      "path": "crates/stda/src/gxtb_kernel.rs",
+      "renamed_occurrences": {
+        "PaperExchangeTdaBlocks": 3,
+        "PaperExchangeTdaBuild": 3,
+        "build_paper_exchange_tda_blocks": 2,
+        "explicit_eq152_fock": 3,
+        "explicit_eq153_symmetric_fock": 2,
+        "ofx_fock_from_oriented_dual_density_eq155": 3,
+        "paper_a_asymmetry": 3,
+        "paper_apb_asymmetry": 3,
+        "paper_exchange_tda_blocks": 3,
+        "paper_reconstruction_error": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/shaders/native_f32/wgsl/gxtb_diatomic_scaled_overlap_main.wgsl",
+      "path": "crates/tb/shaders/native_f32/wgsl/gxtb_diatomic_scaled_overlap_main.wgsl",
+      "renamed_occurrences": {
+        "build_released_gxtb_transform": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/shaders/native_f32/wgsl/gxtb_h1_binary_field_main.wgsl",
+      "path": "crates/tb/shaders/native_f32/wgsl/gxtb_h1_anisotropy_field_main.wgsl",
+      "renamed_occurrences": {
+        "gxtb_h1_binary_field_main": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/shaders/native_f32/wgsl/gxtb_kfock_cluster1_main.wgsl",
+      "path": "crates/tb/shaders/native_f32/wgsl/gxtb_kfock_overlap_density_main.wgsl",
+      "renamed_occurrences": {
+        "cluster1": 2,
+        "gxtb_kfock_cluster1_main": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/shaders/native_f32/wgsl/gxtb_kfock_coefficients_resident_main.wgsl",
+      "path": "crates/tb/shaders/native_f32/wgsl/gxtb_kfock_coefficients_resident_main.wgsl",
+      "renamed_occurrences": {
+        "cluster1_scales": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/shaders/native_f32/wgsl/gxtb_kfock_finalize_main.wgsl",
+      "path": "crates/tb/shaders/native_f32/wgsl/gxtb_kfock_finalize_main.wgsl",
+      "renamed_occurrences": {
+        "cluster2": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/shaders/native_f32/wgsl/gxtb_kfock_hadamard_direct_main.wgsl",
+      "path": "crates/tb/shaders/native_f32/wgsl/gxtb_kfock_hadamard_direct_main.wgsl",
+      "renamed_occurrences": {
+        "cluster1": 2,
+        "cluster1_scales": 2,
+        "cluster2": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/shaders/native_f32/wgsl/gxtb_kfock_invariant_main.wgsl",
+      "path": "crates/tb/shaders/native_f32/wgsl/gxtb_kfock_invariant_main.wgsl",
+      "renamed_occurrences": {
+        "cluster2": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/shaders/native_f32/wgsl/gxtb_kfock_source_combine_main.wgsl",
+      "path": "crates/tb/shaders/native_f32/wgsl/gxtb_kfock_source_combine_main.wgsl",
+      "renamed_occurrences": {
+        "cluster1": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/shaders/native_f32/wgsl/gxtb_kfock_source_matmul_main.wgsl",
+      "path": "crates/tb/shaders/native_f32/wgsl/gxtb_kfock_source_matmul_main.wgsl",
+      "renamed_occurrences": {
+        "cluster1": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/shaders/native_f32/wgsl/gxtb_periodic_h0_accumulate_main.wgsl",
+      "path": "crates/tb/shaders/native_f32/wgsl/gxtb_periodic_h0_accumulate_main.wgsl",
+      "renamed_occurrences": {
+        "build_released_gxtb_transform": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/ceh/diat_trafo.rs",
+      "path": "crates/tb/src/ceh/diat_trafo.rs",
+      "renamed_occurrences": {
+        "diat_trafo_released_gxtb": 3,
+        "harmtr_released_gxtb_accumulation": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/coulomb/multipole.rs",
+      "path": "crates/tb/src/coulomb/multipole.rs",
+      "renamed_occurrences": {
+        "PaperVariational": 5,
+        "ReleasedBinary": 5
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/disp/d4/mod.rs",
+      "path": "crates/tb/src/disp/d4/mod.rs",
+      "renamed_occurrences": {
+        "PaperVariational": 5,
+        "ReleasedDftd4Source": 5
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/electronic/bondorder.rs",
+      "path": "crates/tb/src/electronic/bondorder.rs",
+      "renamed_occurrences": {
+        "get_mayer_bond_order_channels_released_gxtb": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/electronic/mod.rs",
+      "path": "crates/tb/src/electronic/mod.rs",
+      "renamed_occurrences": {
+        "get_mayer_bond_order_channels_released_gxtb": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/electronic/state.rs",
+      "path": "crates/tb/src/electronic/state.rs",
+      "renamed_occurrences": {
+        "replay": 12
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/electronic/tests.rs",
+      "path": "crates/tb/src/electronic/tests.rs",
+      "renamed_occurrences": {
+        "get_mayer_bond_order_channels_released_gxtb": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/integral/multipole_grad.rs",
+      "path": "crates/tb/src/integral/multipole_grad.rs",
+      "renamed_occurrences": {
+        "RELEASED_GXTB": 12,
+        "form_product_released_gxtb": 2,
+        "multipole_grad_cgto_h0_released_gxtb_into": 3,
+        "multipole_grad_cgto_released_gxtb": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/integral/overlap.rs",
+      "path": "crates/tb/src/integral/overlap.rs",
+      "renamed_occurrences": {
+        "RELEASED_GXTB": 4,
+        "form_product_released_gxtb": 3,
+        "multipole_grad_cgto_released_gxtb": 2,
+        "overlap_grad_and_both_coefficient_derivatives_cgto_released_gxtb": 2,
+        "overlap_grad_cgto_released_gxtb": 3,
+        "released_value": 3
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/integral/recurrence.rs",
+      "path": "crates/tb/src/integral/recurrence.rs",
+      "renamed_occurrences": {
+        "RELEASED_GXTB": 2,
+        "form_product_released_gxtb": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/repulsion/gxtb.rs",
+      "path": "crates/tb/src/repulsion/gxtb.rs",
+      "renamed_occurrences": {
+        "DecompiledLinear": 3,
+        "Eq53Quadratic": 3,
+        "GXTB_REPULSION_EQ53_BINARY_INACTIVE_QUADRATIC_SCALE": 7,
+        "decompiled_linear": 13,
+        "eq53_quadratic": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/scf/driver.rs",
+      "path": "crates/tb/src/scf/driver.rs",
+      "renamed_occurrences": {
+        "GxtbReleasedConvergenceLatch": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/scf/driver/iteration_policy.rs",
+      "path": "crates/tb/src/scf/driver/iteration_policy.rs",
+      "renamed_occurrences": {
+        "GxtbReleasedConvergenceLatch": 5,
+        "recovered_default": 1,
+        "released_accepted": 4
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/scf/driver/state_machine.rs",
+      "path": "crates/tb/src/scf/driver/state_machine.rs",
+      "renamed_occurrences": {
+        "GxtbReleasedConvergenceLatch": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/scf/energy.rs",
+      "path": "crates/tb/src/scf/energy.rs",
+      "renamed_occurrences": {
+        "RecoveredKfockHadamard": 9,
+        "binary_electronic_trace_ao_energies": 3,
+        "binary_reduce_ao_energies_to_atoms": 2,
+        "paper_boundary": 2,
+        "paper_symbol": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/scf/f32_native/mod.rs",
+      "path": "crates/tb/src/scf/f32_native/mod.rs",
+      "renamed_occurrences": {},
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/scf/f32_native/tests.rs",
+      "path": "crates/tb/src/scf/f32_native/tests.rs",
+      "renamed_occurrences": {
+        "cluster1_scales": 2,
+        "recovered_default": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/scf/f32_native/webgpu.rs",
+      "path": "crates/tb/src/scf/f32_native/webgpu.rs",
+      "renamed_occurrences": {
+        "recovered_default": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/scf/f32_native/webgpu/diis.rs",
+      "path": "crates/tb/src/scf/f32_native/webgpu/diis.rs",
+      "renamed_occurrences": {
+        "recovered_default": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/scf/fock_diis.rs",
+      "path": "crates/tb/src/scf/fock_diis.rs",
+      "renamed_occurrences": {
+        "GxtbReleasedConvergenceLatch": 5,
+        "recovered_default": 7
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/acp.rs",
+      "path": "crates/tb/src/xtb/acp.rs",
+      "renamed_occurrences": {
+        "Binary3dStubZero": 3,
+        "binary_for_structure": 1,
+        "paper_gamma_default": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/audit/binary/exchange/get_gons.rs",
+      "path": "crates/tb/src/xtb/gxtb/audit/binary/exchange/get_gons.rs",
+      "renamed_occurrences": {
+        "GxtbGetGonsCompletedSourceFields": 3,
+        "GxtbOfxEq155GetGonsOnecenterTensorDerivative": 2,
+        "GxtbOfxEq155GetGonsOnecenterTensors": 3,
+        "eq155_charge_scaled_lambda": 4,
+        "eq155_charge_scaled_lambda_derivative": 3,
+        "eq159_negative_charge_derivative_lambda_derivative": 3,
+        "eq159_normalized_charge_scaled_lambda_derivative": 3,
+        "eq159_normalized_negative_charge_derivative_lambda_derivative": 3,
+        "gxtb_get_gons_angular_normalization": 1,
+        "gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window": 3
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/audit/binary/exchange/hadamard.rs",
+      "path": "crates/tb/src/xtb/gxtb/audit/binary/exchange/hadamard.rs",
+      "renamed_occurrences": {
+        "GxtbKfockHadamardCallsiteSourceMatrices": 1,
+        "cluster1": 12,
+        "cluster1_overlap_density": 3,
+        "cluster2": 12,
+        "cluster2_overlap_density_overlap": 5,
+        "cluster3": 12,
+        "cluster3_density": 5,
+        "density_overlap_after_line1468": 12,
+        "gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap": 4,
+        "gxtb_get_kfock_hadamard_recovered_literal_prefactors": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/audit/binary/exchange/handoff.rs",
+      "path": "crates/tb/src/xtb/gxtb/audit/binary/exchange/handoff.rs",
+      "renamed_occurrences": {
+        "GXTB_KFOCK_LINE_3283_SCATTER_PREFACTOR": 1,
+        "GxtbKfockGeneralSourceProducerShellPairCoefficients": 4,
+        "GxtbKfockGeneralSourceProducerSourceFamily": 4,
+        "GxtbKfockPostCluster3AoCacheMutation": 7,
+        "GxtbKfockRecoveredSourceStage": 13,
+        "cache_290": 6,
+        "cache_290_rotational_same_shell_scale": 1,
+        "dense_exchange_product_after_line_3244": 7,
+        "density_overlap_after_line1468": 2,
+        "gxtb_get_gons_cache290_shell_scales": 1,
+        "gxtb_get_gons_released_cache_fields_from_shell_charges": 1,
+        "gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update": 4,
+        "gxtb_kfock_eq153_eq159_source_producer_source_family": 1,
+        "gxtb_kfock_general_source_producer_source_family": 2,
+        "gxtb_kfock_post3_cache_update_from_stage_sym": 1,
+        "gxtb_kfock_post3_cache_update_sym": 1,
+        "source_accumulator_after_line_3220": 3
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/audit/binary/exchange/source_stage.rs",
+      "path": "crates/tb/src/xtb/gxtb/audit/binary/exchange/source_stage.rs",
+      "renamed_occurrences": {
+        "GxtbKfockHadamardCallsiteSourceMatrices": 1,
+        "GxtbKfockRecoveredSourceStage": 7,
+        "cluster1": 1,
+        "cluster1_overlap_density": 5,
+        "cluster2_overlap_density_overlap": 1,
+        "cluster3_density": 1,
+        "density_overlap_after_line1468": 9,
+        "gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap": 5,
+        "gxtb_get_kfock_hadamard_recovered_literal_prefactors": 1,
+        "gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers": 3
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/audit/exchange_recovery.rs",
+      "path": "crates/tb/src/xtb/gxtb/audit/exchange_recovery.rs",
+      "renamed_occurrences": {
+        "GXTB_KFOCK_HADAMARD_GATE": 1,
+        "GxtbKfockCluster1ScaleFields": 1,
+        "GxtbKfockPostCluster3AoCacheMutation": 1,
+        "GxtbKfockRecoveredSourceStage": 1,
+        "gxtb_bocorr_periodic_kmatrix_binary": 1,
+        "gxtb_get_gons_angular_normalization": 1,
+        "gxtb_get_gons_cache290_shell_scales": 1,
+        "gxtb_get_gons_completed_source_fields": 1,
+        "gxtb_get_gons_released_cache_fields_from_shell_charges": 1,
+        "gxtb_get_gons_source_products": 1,
+        "gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment": 1,
+        "gxtb_get_kfock_apply_recovered_quarter_scatter_add": 1,
+        "gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update": 1,
+        "gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap": 1,
+        "gxtb_get_kfock_hadamard_recovered_literal_prefactors": 1,
+        "gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers": 1,
+        "gxtb_get_kfock_scalar_response_replay": 1,
+        "gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density": 1,
+        "gxtb_kfock_eq153_eq159_source_producer_source_family": 1,
+        "gxtb_kfock_general_source_producer_source_family": 1,
+        "gxtb_kfock_post3_cache_update_from_late_scales_sym": 1,
+        "gxtb_kfock_post3_cache_update_from_stage_sym": 1,
+        "gxtb_kfock_post3_cache_update_sym": 1,
+        "gxtb_kfock_post3_late_scales": 1,
+        "gxtb_ofx_eq155_charge_scaled_lambda_fields": 1,
+        "gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_window_derivative": 1,
+        "gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window": 1,
+        "gxtb_ofx_eq156_dual_density_charge_source_window": 1,
+        "gxtb_ofx_eq156_dual_density_charge_source_window_overlap_derivative": 1,
+        "mfx_fock_matrix_eq153_assembly": 1,
+        "mfx_fock_matrix_eq153_coordinate_derivative": 1,
+        "mfx_fock_matrix_eq153_gamma_derivative": 1,
+        "mfx_fock_matrix_eq153_overlap_derivative": 1,
+        "ofx_energy_eq155_directional_derivative": 1,
+        "ofx_fock_matrix_eq159_assembly": 1,
+        "get_gons": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/backend/cpu_f32/gxtb_diatomic.rs",
+      "path": "crates/tb/src/xtb/gxtb/backend/cpu_f32/gxtb_diatomic.rs",
+      "renamed_occurrences": {
+        "released_gxtb_transform_f32": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/backend/cpu_f32/gxtb_h1_field.rs",
+      "path": "crates/tb/src/xtb/gxtb/backend/cpu_f32/gxtb_h1_field.rs",
+      "renamed_occurrences": {
+        "gxtb_h1_binary_field_f32": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/backend/cpu_f32/gxtb_prepared.rs",
+      "path": "crates/tb/src/xtb/gxtb/backend/cpu_f32/gxtb_prepared.rs",
+      "renamed_occurrences": {
+        "GXTB_H0_BINARY_ANISOTROPY_CUTOFF": 3,
+        "GXTB_H0_BINARY_ANISOTROPY_STEEPNESS": 2,
+        "gxtb_h0_binary_anisotropy_pair_scale": 2,
+        "gxtb_h0_binary_anisotropy_reference_distance": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/backend/cpu_f32/tests/gxtb_charge_pair.rs",
+      "path": "crates/tb/src/xtb/gxtb/backend/cpu_f32/tests/gxtb_charge_pair.rs",
+      "renamed_occurrences": {
+        "eq53_quadratic": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/backend/cpu_f32/tests/gxtb_diatomic.rs",
+      "path": "crates/tb/src/xtb/gxtb/backend/cpu_f32/tests/gxtb_diatomic.rs",
+      "renamed_occurrences": {
+        "diat_trafo_released_gxtb": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/backend/cpu_f32/tests/gxtb_h1.rs",
+      "path": "crates/tb/src/xtb/gxtb/backend/cpu_f32/tests/gxtb_h1.rs",
+      "renamed_occurrences": {
+        "gxtb_h0_binary_anisotropy_field": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/backend/cpu_f32/tests/gxtb_h1_field.rs",
+      "path": "crates/tb/src/xtb/gxtb/backend/cpu_f32/tests/gxtb_h1_field.rs",
+      "renamed_occurrences": {
+        "gxtb_h0_binary_anisotropy_field": 2,
+        "gxtb_h0_binary_anisotropy_pair_scale": 2,
+        "gxtb_h0_binary_anisotropy_reference_distance": 2,
+        "gxtb_h1_binary_field_f32": 6
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/backend/cpu_f32/tests/gxtb_scf.rs",
+      "path": "crates/tb/src/xtb/gxtb/backend/cpu_f32/tests/gxtb_scf.rs",
+      "renamed_occurrences": {
+        "cluster1": 3,
+        "cluster1_scales": 5,
+        "cluster2": 3
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/backend/webgpu/gxtb_h1_field.rs",
+      "path": "crates/tb/src/xtb/gxtb/backend/webgpu/gxtb_h1_field.rs",
+      "renamed_occurrences": {
+        "dispatch_gxtb_h1_binary_field": 3,
+        "gxtb_h1_binary_field_buffer_f32": 2,
+        "gxtb_h1_binary_field_f32": 1,
+        "gxtb_h1_binary_field_indexed_buffer_f32": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/backend/webgpu/gxtb_kfock.rs",
+      "path": "crates/tb/src/xtb/gxtb/backend/webgpu/gxtb_kfock.rs",
+      "renamed_occurrences": {
+        "_cluster1": 3,
+        "_cluster2": 3,
+        "cluster1": 12,
+        "cluster1_scales": 17,
+        "cluster2": 7
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/backend/webgpu/gxtb_periodic.rs",
+      "path": "crates/tb/src/xtb/gxtb/backend/webgpu/gxtb_periodic.rs",
+      "renamed_occurrences": {
+        "gxtb_h0_binary_anisotropy_field": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/backend/webgpu/gxtb_prepared.rs",
+      "path": "crates/tb/src/xtb/gxtb/backend/webgpu/gxtb_prepared.rs",
+      "renamed_occurrences": {
+        "gxtb_h1_binary_field_indexed_buffer_f32": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/backend/webgpu/gxtb_resident_scf.rs",
+      "path": "crates/tb/src/xtb/gxtb/backend/webgpu/gxtb_resident_scf.rs",
+      "renamed_occurrences": {
+        "cluster1_scales": 2,
+        "recovered_default": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/backend/webgpu/pbc_kernel_tests.rs",
+      "path": "crates/tb/src/xtb/gxtb/backend/webgpu/pbc_kernel_tests.rs",
+      "renamed_occurrences": {
+        "all_paper_terms": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/calculation.rs",
+      "path": "crates/tb/src/xtb/gxtb/calculation.rs",
+      "renamed_occurrences": {
+        "GxtbPeriodicDerivativeReplayInput": 1,
+        "replay_periodic_derivatives": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/charge/mod.rs",
+      "path": "crates/tb/src/xtb/gxtb/charge/mod.rs",
+      "renamed_occurrences": {
+        "PaperScreenedCoulombCache": 14,
+        "recovered": 3
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/exchange/dense_fock.rs",
+      "path": "crates/tb/src/xtb/gxtb/exchange/dense_fock.rs",
+      "renamed_occurrences": {
+        "GXTB_KFOCK_HADAMARD_GATE": 1,
+        "GxtbGetGonsReleasedCacheFields": 4,
+        "GxtbKfockCluster1ScaleFields": 1,
+        "GxtbKfockCompactGradientReplay": 7,
+        "GxtbKfockDenseReplayForDensity": 5,
+        "GxtbKfockGeneralSourceProducerSourceFamily": 4,
+        "GxtbKfockRecoveredSourceStage": 2,
+        "GxtbMfxEq153DenseAssembly": 1,
+        "GxtbOfxEq159FockAssembly": 1,
+        "GxtbReleasedExternalGeneration": 3,
+        "GxtbReleasedKfockDerivativeSplit": 4,
+        "GxtbReleasedKfockRuntimeDerivative": 3,
+        "GxtbReleasedNextFockCache": 4,
+        "PaperMfxOfx": 2,
+        "ReleasedKfock": 2,
+        "ReleasedProduction": 8,
+        "add_recovered_kfock_hadamard_gradient_sigma_for_input": 2,
+        "add_scaled_recovered_kfock_hadamard_contribution": 2,
+        "binary_parity_defaults": 4,
+        "cache_1a0": 6,
+        "cache_1a0_charge_scaled_lambda": 6,
+        "cache_1a0_derivative": 3,
+        "cache_218_charge_derivative": 1,
+        "cache_290": 2,
+        "cache_290_derivative": 3,
+        "cache_290_rotational_same_shell_scale": 1,
+        "cache_2f0_rotational_same_shell_charge_derivative": 1,
+        "cluster1_adjoint": 2,
+        "cluster1_derivative": 2,
+        "cluster1_hadamard_source": 5,
+        "cluster1_overlap_density": 1,
+        "cluster1_scale_fields": 4,
+        "cluster1_scales": 2,
+        "cluster1_weight": 3,
+        "cluster2_density": 2,
+        "cluster2_density_derivative": 2,
+        "cluster2_derivative": 2,
+        "cluster2_overlap_density_overlap": 1,
+        "cluster3_hadamard_source": 5,
+        "density_overlap_after_line1468": 5,
+        "e_recovered": 6,
+        "eq155_charge_scaled_lambda_derivative": 1,
+        "get_gons_shell_pair_charge_source_window_derivative": 1,
+        "gxtb_get_gons_cache290_shell_scales": 2,
+        "gxtb_get_gons_released_cache_fields_from_shell_charges": 2,
+        "gxtb_get_kfock_apply_recovered_quarter_scatter_add": 1,
+        "gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update": 2,
+        "gxtb_get_kfock_scalar_response_replay": 1,
+        "gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density": 1,
+        "gxtb_kfock_cluster1_product_source_directional_derivative": 2,
+        "gxtb_kfock_cluster1_product_source_from_prepared_fields_in_blocks": 1,
+        "gxtb_kfock_post3_cache_update_sym": 2,
+        "gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_window_derivative": 1,
+        "gxtb_ofx_eq156_dual_density_charge_source_window_overlap_derivative": 1,
+        "has_recovered_kfock_runtime": 2,
+        "mfx_fock_matrix_eq153_assembly": 1,
+        "mfx_fock_matrix_eq153_coordinate_derivative": 2,
+        "ofx_energy_eq155_assembly": 1,
+        "ofx_energy_eq155_directional_derivative": 2,
+        "ofx_fock_matrix_eq159_assembly": 1,
+        "owned_replay": 9,
+        "paper_active": 3,
+        "prepared_replay": 5,
+        "prepared_replays": 23,
+        "recovered": 4,
+        "recovered_kfock_compact_gradient_replays_for_input": 2,
+        "recovered_kfock_dense_replays_for_input": 3,
+        "recovered_kfock_explicit_adjoint_gradient_sigma_for_compact_input": 2,
+        "recovered_kfock_explicit_adjoint_gradient_sigma_from_source_adjoints": 2,
+        "recovered_kfock_explicit_source_adjoints_for_compact_input": 2,
+        "recovered_kfock_hadamard": 39,
+        "recovered_kfock_hadamard_directional_fock_derivative_with_prepared_replay": 3,
+        "recovered_kfock_hadamard_energy": 3,
+        "recovered_kfock_hadamard_gradient_sigma_for_input_channel": 2,
+        "recovered_kfock_hadamard_gradient_sigma_for_prepared_input_channel": 4,
+        "recovered_kfock_overlap_handoff_adjoint_for_compact_input": 2,
+        "recovered_kfock_overlap_handoff_adjoint_for_input": 3,
+        "recovered_kfock_product_source_directional_derivative_from_parameter_tables": 2,
+        "recovered_kfock_source_stage_overlap_derivative": 3,
+        "recovered_live_qsh_kfock_directional_fock_derivative": 3,
+        "recovered_overlap_adjoint": 2,
+        "recovered_weight": 10,
+        "released_active": 3,
+        "released_external_generation": 7,
+        "released_kfock_derivative_split_for_density_with_shell_charges": 1,
+        "released_kfock_runtime_derivative_for_density_with_shell_charges": 1,
+        "released_next_fock_cache": 12,
+        "replay": 51,
+        "replay_for_density_with_nspin": 4,
+        "replays": 10,
+        "total_without_recovered_kfock": 7,
+        "uses_released_default_topology": 5,
+        "with_recovered_kfock_runtime": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/exchange/get_gons.rs",
+      "path": "crates/tb/src/xtb/gxtb/exchange/onsite_cache.rs",
+      "renamed_occurrences": {
+        "GxtbGetGonsCompletedSourceFields": 3,
+        "GxtbGetGonsReleasedCacheFields": 4,
+        "GxtbGetGonsSourceProducts": 5,
+        "GxtbOfxEq155ChargeScaledLambdaFields": 3,
+        "GxtbOfxEq155GetGonsOnecenterTensorDerivative": 3,
+        "GxtbOfxEq155GetGonsOnecenterTensors": 3,
+        "cache_1a0_charge_scaled_lambda": 4,
+        "cache_218_charge_derivative": 5,
+        "cache_290": 4,
+        "cache_290_rotational_same_shell_scale": 4,
+        "cache_2f0_rotational_same_shell_charge_derivative": 4,
+        "eq155_charge_scaled_lambda": 7,
+        "eq155_charge_scaled_lambda_derivative": 4,
+        "eq159_negative_charge_derivative_lambda": 7,
+        "eq159_negative_charge_derivative_lambda_derivative": 3,
+        "eq159_normalized_charge_scaled_lambda": 7,
+        "eq159_normalized_charge_scaled_lambda_derivative": 4,
+        "eq159_normalized_negative_charge_derivative_lambda": 7,
+        "eq159_normalized_negative_charge_derivative_lambda_derivative": 3,
+        "gxtb_get_gons_angular_normalization": 3,
+        "gxtb_get_gons_cache290_shell_scales": 1,
+        "gxtb_get_gons_completed_source_fields": 2,
+        "gxtb_get_gons_released_cache_fields_from_shell_charges": 1,
+        "gxtb_get_gons_released_cache_fields_from_shell_charges_with_exchange_fraction": 2,
+        "gxtb_get_gons_source_products": 2,
+        "gxtb_ofx_eq155_charge_scaled_lambda_fields": 2,
+        "gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_window_derivative": 1,
+        "gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/exchange/kernel/dense_fock.rs",
+      "path": "crates/tb/src/xtb/gxtb/exchange/kernel/dense_fock.rs",
+      "renamed_occurrences": {
+        "GxtbGetGonsReleasedCacheFields": 13,
+        "GxtbKfockCluster1ScaleFields": 8,
+        "GxtbKfockDenseReplayForDensity": 4,
+        "GxtbKfockGeneralSourceProducerSourceFamily": 1,
+        "GxtbKfockHadamardCallsiteSourceMatrices": 1,
+        "GxtbKfockOnsiteRiBoReplaySources": 5,
+        "GxtbKfockPostCluster3AoCacheMutation": 1,
+        "GxtbKfockRecoveredSourceStage": 1,
+        "GxtbOfxEq156DualDensityChargeSourceWindow": 1,
+        "cache_1a0_charge_scaled_lambda": 20,
+        "cache_218_charge_derivative": 2,
+        "cache_290_rotational_same_shell_scale": 4,
+        "cache_2f0_rotational_same_shell_charge_derivative": 1,
+        "cluster1": 5,
+        "cluster1_elapsed": 2,
+        "cluster1_hadamard_source": 4,
+        "cluster1_overlap_density": 1,
+        "cluster1_scale_fields": 16,
+        "cluster1_scales": 13,
+        "cluster1_started": 2,
+        "cluster2": 3,
+        "cluster2_density": 3,
+        "cluster2_elapsed": 2,
+        "cluster2_hadamard_source": 4,
+        "cluster2_overlap_density_overlap": 1,
+        "cluster2_started": 2,
+        "cluster3": 3,
+        "cluster3_hadamard_source": 4,
+        "density_overlap_after_line1468": 1,
+        "eq155_charge_scaled_lambda": 3,
+        "from_gxtb_tables_with_eq156_dual_density_charge_source": 2,
+        "get_gons_shell_pair_charge_source_window": 2,
+        "gxtb_get_gons_cache290_shell_scales": 4,
+        "gxtb_get_gons_released_cache_fields_from_shell_charges": 4,
+        "gxtb_get_kfock_apply_recovered_quarter_scatter_add": 1,
+        "gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update": 1,
+        "gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap": 2,
+        "gxtb_get_kfock_scalar_response_replay_with_blocks": 2,
+        "gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density": 4,
+        "gxtb_kfock_cluster1_product_source_from_prepared_fields": 3,
+        "gxtb_kfock_cluster1_product_source_from_prepared_fields_in_blocks": 2,
+        "gxtb_kfock_general_source_producer_source_family": 1,
+        "gxtb_kfock_post3_cache_update_from_stage_sym": 1,
+        "gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window": 2,
+        "gxtb_ofx_eq156_dual_density_charge_source_window": 2,
+        "post_cluster3": 3,
+        "replay_for_density": 1,
+        "replay_for_density_with_nspin": 3,
+        "get_gons": 42
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/exchange/kernel/dense_fock_memory_tests.rs",
+      "path": "crates/tb/src/xtb/gxtb/exchange/kernel/dense_fock_memory_tests.rs",
+      "renamed_occurrences": {
+        "gxtb_get_kfock_scalar_response_replay_with_blocks": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/exchange/kernel/hadamard.rs",
+      "path": "crates/tb/src/xtb/gxtb/exchange/kernel/hadamard.rs",
+      "renamed_occurrences": {
+        "GxtbKfockCluster1ScaleFields": 2,
+        "GxtbKfockHadamardClusterLiteralPrefactorSet": 3,
+        "GxtbKfockHadamardLiteralPrefactors": 8,
+        "cluster1": 3,
+        "cluster1_scale_inputs_from_recovered_literals": 1,
+        "cluster1_scale_views": 2,
+        "cluster2": 2,
+        "cluster3": 2,
+        "gxtb_get_kfock_hadamard_recovered_literal_prefactors": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/exchange/kernel/handoff.rs",
+      "path": "crates/tb/src/xtb/gxtb/exchange/kernel/handoff.rs",
+      "renamed_occurrences": {
+        "GxtbGetGonsReleasedCacheFields": 3,
+        "GxtbKfockDsymmDgemmSourceFields": 4,
+        "GxtbKfockEq153Eq159SourceProducerSourceFamily": 3,
+        "GxtbKfockGeneralSourceProducerShellPairCoefficients": 6,
+        "GxtbKfockGeneralSourceProducerSourceFamily": 6,
+        "GxtbKfockPostCluster3AoCacheMutation": 5,
+        "GxtbKfockPostCluster3LateScaleVectors": 4,
+        "GxtbKfockRecoveredSourceStage": 2,
+        "cache_218_charge_derivative": 3,
+        "cache_2f0_rotational_same_shell_charge_derivative": 3,
+        "dense_exchange_product_after_line_3244": 4,
+        "density_overlap_after_line1468": 1,
+        "gxtb_get_kfock_apply_post_cluster3_ao_cache_row_daxpy_update": 1,
+        "gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment": 2,
+        "gxtb_get_kfock_apply_recovered_quarter_scatter_add": 1,
+        "gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update": 1,
+        "gxtb_get_kfock_scalar_response_replay": 1,
+        "gxtb_get_kfock_scalar_response_replay_with_blocks": 2,
+        "gxtb_kfock_eq153_eq159_source_producer_source_family": 2,
+        "gxtb_kfock_general_source_producer_source_family": 1,
+        "gxtb_kfock_post3_cache_update_from_late_scales_sym": 2,
+        "gxtb_kfock_post3_cache_update_from_stage_sym": 1,
+        "gxtb_kfock_post3_cache_update_sym": 2,
+        "gxtb_kfock_post3_late_scales": 2,
+        "line_3220_symmetric": 2,
+        "line_3244_rhs": 2,
+        "paper_source_family": 2,
+        "source_accumulator_after_line_3220": 4
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/exchange/kernel/mod.rs",
+      "path": "crates/tb/src/xtb/gxtb/exchange/kernel/mod.rs",
+      "renamed_occurrences": {
+        "GxtbKfockCluster1ScaleFields": 1,
+        "GxtbKfockDenseReplayForDensity": 1,
+        "GxtbKfockDsymmDgemmSourceFields": 1,
+        "GxtbKfockEq153Eq159SourceProducerSourceFamily": 1,
+        "GxtbKfockGeneralSourceProducerShellPairCoefficients": 1,
+        "GxtbKfockGeneralSourceProducerSourceFamily": 1,
+        "GxtbKfockHadamardCallsiteSourceMatrices": 1,
+        "GxtbKfockHadamardClusterLiteralPrefactorSet": 1,
+        "GxtbKfockHadamardLiteralPrefactors": 1,
+        "GxtbKfockOnsiteRiBoReplaySources": 1,
+        "GxtbKfockPostCluster3AoCacheMutation": 1,
+        "GxtbKfockPostCluster3LateScaleVectors": 1,
+        "GxtbKfockRecoveredSourceStage": 1,
+        "GxtbKfockShellCallsiteSourceArg5Matrices": 1,
+        "gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment": 1,
+        "gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap": 1,
+        "gxtb_get_kfock_hadamard_recovered_literal_prefactors": 1,
+        "gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers": 1,
+        "gxtb_get_kfock_scalar_response_replay": 1,
+        "gxtb_get_kfock_scalar_response_replay_with_blocks": 1,
+        "gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density": 1,
+        "gxtb_kfock_cluster1_product_source_from_prepared_fields_in_blocks": 1,
+        "gxtb_kfock_eq153_eq159_source_producer_source_family": 1,
+        "gxtb_kfock_general_source_producer_source_family": 1,
+        "gxtb_kfock_post3_cache_update_from_late_scales_sym": 1,
+        "gxtb_kfock_post3_cache_update_from_stage_sym": 1,
+        "gxtb_kfock_post3_cache_update_sym": 1,
+        "gxtb_kfock_post3_late_scales": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/exchange/kernel/source_stage.rs",
+      "path": "crates/tb/src/xtb/gxtb/exchange/kernel/source_stage.rs",
+      "renamed_occurrences": {
+        "GxtbKfockHadamardCallsiteSourceMatrices": 2,
+        "GxtbKfockRecoveredSourceStage": 4,
+        "GxtbKfockShellCallsiteSourceArg5Matrices": 4,
+        "cluster1_overlap_density": 4,
+        "cluster2_overlap_density_overlap": 4,
+        "cluster3_density": 4,
+        "density_overlap_after_line1468": 5,
+        "gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap": 1,
+        "gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers": 2,
+        "validate_gxtb_get_kfock_shell_callsite_source_inputs": 2,
+        "validate_gxtb_get_kfock_shell_callsite_source_output": 4
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/exchange/mod.rs",
+      "path": "crates/tb/src/xtb/gxtb/exchange/mod.rs",
+      "renamed_occurrences": {
+        "GXTB_KFOCK_HADAMARD_GATE": 1,
+        "GXTB_KFOCK_LINE_3283_SCATTER_PREFACTOR": 1,
+        "get_gons": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/exchange/mulliken.rs",
+      "path": "crates/tb/src/xtb/gxtb/exchange/mulliken.rs",
+      "renamed_occurrences": {
+        "GXTB_MFX_EQ153_DENSE_ASSEMBLY_TERM_MAPPINGS": 2,
+        "GxtbMfxEq153DenseAssembly": 3,
+        "GxtbMfxEq153DenseAssemblyTermMapping": 7,
+        "GxtbMfxEq153FockCoordinateDerivative": 3,
+        "GxtbMfxEq153FockGammaDerivative": 4,
+        "GxtbMfxEq153FockOverlapDerivative": 4,
+        "dense_exchange_product_after_line_3244": 1,
+        "gxtb_bocorr_periodic_kmatrix_binary": 1,
+        "gxtb_mfx_eq153_dense_assembly_term_mappings": 1,
+        "mfx_fock_matrix_eq153_assembly": 2,
+        "mfx_fock_matrix_eq153_coordinate_derivative": 1,
+        "mfx_fock_matrix_eq153_gamma_derivative": 2,
+        "mfx_fock_matrix_eq153_lambda_kappa_handoff": 1,
+        "mfx_fock_matrix_eq153_lambda_kappa_product_source": 2,
+        "mfx_fock_matrix_eq153_overlap_derivative": 2,
+        "post_cluster3_handoff_role": 5,
+        "si_eq153_expression": 5
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/exchange/onsite.rs",
+      "path": "crates/tb/src/xtb/gxtb/exchange/onsite.rs",
+      "renamed_occurrences": {
+        "GxtbOfxEq155EnergyAssembly": 3,
+        "GxtbOfxEq155Eq159TermMapping": 9,
+        "GxtbOfxEq159FockAssembly": 3,
+        "binary_parameter_source": 7,
+        "gxtb_ofx_eq155_eq159_term_mappings": 1,
+        "ofx_energy_eq155_assembly": 2,
+        "ofx_energy_eq155_directional_derivative": 1,
+        "ofx_fock_from_oriented_dual_density_eq155": 1,
+        "ofx_fock_matrix_eq159_assembly": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/exchange/source_field.rs",
+      "path": "crates/tb/src/xtb/gxtb/exchange/source_field.rs",
+      "renamed_occurrences": {
+        "GXTB_KFOCK_LINE_3283_SCATTER_PREFACTOR": 1,
+        "GxtbOfxEq156DualDensityChargeSourceWindow": 7,
+        "GxtbOfxEq156DualDensityChargeSourceWindowOverlapDerivative": 3,
+        "get_gons_shell_pair_charge_source_window": 4,
+        "get_gons_shell_pair_charge_source_window_derivative": 4,
+        "gxtb_get_kfock_apply_post_cluster3_ao_cache_row_daxpy_update": 1,
+        "gxtb_get_kfock_apply_recovered_quarter_scatter_add": 2,
+        "gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update": 1,
+        "gxtb_ofx_eq156_dual_density_charge_source_window": 5,
+        "gxtb_ofx_eq156_dual_density_charge_source_window_overlap_derivative": 1,
+        "recovered": 8,
+        "validate_gxtb_ofx_eq156_density_overlap_inputs": 3
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/exchange/tests.rs",
+      "path": "crates/tb/src/xtb/gxtb/exchange/tests.rs",
+      "renamed_occurrences": {
+        "GXTB_KFOCK_HADAMARD_GATE": 2,
+        "PaperMfxOfx": 1,
+        "ReleasedKfock": 3,
+        "binary_parity_defaults": 4,
+        "cluster1_scales": 2,
+        "gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update": 1,
+        "ofx_energy_eq155_assembly": 3,
+        "ofx_fock_from_oriented_dual_density_eq155": 3,
+        "post_cluster3": 2,
+        "recovered_kfock_hadamard": 12,
+        "recovered_live_qsh_kfock_directional_fock_derivative": 3,
+        "released_kfock_derivative_split_for_density_with_shell_charges": 1,
+        "released_kfock_runtime_derivative_for_density_with_shell_charges": 1,
+        "replay_for_density_with_nspin": 4,
+        "total_without_recovered_kfock": 3,
+        "with_recovered_kfock_runtime": 4
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/model.rs",
+      "path": "crates/tb/src/xtb/gxtb/model.rs",
+      "renamed_occurrences": {
+        "Binary3dStubZero": 1,
+        "binary_for_structure": 3,
+        "decompiled_linear": 1,
+        "fixed_density_released_exchange_component_from_spin_densities_pre_scf_state": 1,
+        "gxtb_h0_binary_anisotropy_field": 4,
+        "recovered_kfock_hadamard": 2,
+        "released_periodic_owner": 5,
+        "total_energy_without_recovered_kfock": 4
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/model/tests.rs",
+      "path": "crates/tb/src/xtb/gxtb/model/tests.rs",
+      "renamed_occurrences": {
+        "Binary3dStubZero": 3,
+        "all_paper_terms": 1,
+        "decompiled_linear": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/gxtb/multipole/electrostatics.rs",
+      "path": "crates/tb/src/xtb/gxtb/multipole/electrostatics.rs",
+      "renamed_occurrences": {
+        "PaperVariational": 7,
+        "ReleasedBinary": 7,
+        "SETVSDQ_SHAPE_TO_BINARY_QPAT_INDEX": 3,
+        "aes_pair_paper_terms": 2,
+        "all_paper_terms": 11,
+        "binary_parity_defaults": 5,
+        "binary_parity_fock_defaults": 4,
+        "paper_energy_terms": 4,
+        "released_scale_adjoint": 2,
+        "with_released_binary_periodic_boundary": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/h0.rs",
+      "path": "crates/tb/src/xtb/h0.rs",
+      "renamed_occurrences": {
+        "diat_trafo_released_gxtb": 1,
+        "multipole_grad_cgto_released_gxtb": 1,
+        "overlap_grad_and_both_coefficient_derivatives_cgto_released_gxtb": 1,
+        "overlap_grad_cgto_released_gxtb": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/h0/anisotropy.rs",
+      "path": "crates/tb/src/xtb/h0/anisotropy.rs",
+      "renamed_occurrences": {
+        "GXTB_H0_BINARY_ANISOTROPY_CUTOFF": 7,
+        "GXTB_H0_BINARY_ANISOTROPY_STEEPNESS": 4,
+        "apply_gxtb_h0_binary_anisotropy_field": 1,
+        "gxtb_h0_binary_anisotropy_field": 1,
+        "gxtb_h0_binary_anisotropy_pair_scale": 3,
+        "gxtb_h0_binary_anisotropy_reference_distance": 3,
+        "multipole_grad_cgto_released_gxtb": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/h0/derivatives.rs",
+      "path": "crates/tb/src/xtb/h0/derivatives.rs",
+      "renamed_occurrences": {
+        "diat_trafo_released_gxtb": 4,
+        "gxtb_h0_binary_anisotropy_field": 1,
+        "overlap_grad_and_both_coefficient_derivatives_cgto_released_gxtb": 1,
+        "overlap_grad_cgto_released_gxtb": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/h0/tests.rs",
+      "path": "crates/tb/src/xtb/h0/tests.rs",
+      "renamed_occurrences": {
+        "all_paper_terms": 1,
+        "apply_gxtb_h0_binary_anisotropy_field": 6,
+        "binary_parity_fock_defaults": 2,
+        "gxtb_h0_binary_anisotropy_field": 4
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/singlepoint.rs",
+      "path": "crates/tb/src/xtb/singlepoint.rs",
+      "renamed_occurrences": {
+        "GxtbPeriodicDerivativeReplayInput": 3,
+        "GxtbReleasedExchangeFixedDensityResponse": 5,
+        "GxtbReleasedExchangeRuntimeDerivative": 3,
+        "ReleasedExchange": 1,
+        "apply_gxtb_released_periodic_exchange_3d_sigma_assignment": 1,
+        "gxtb_h0_binary_anisotropy_field": 7,
+        "gxtb_released_exchange_fixed_density_lagrangian": 2,
+        "gxtb_released_exchange_fixed_density_response": 1,
+        "gxtb_released_exchange_fixed_density_response_split": 3,
+        "gxtb_released_exchange_fixed_density_response_split_with_shell_charges": 5,
+        "gxtb_released_exchange_runtime_derivative_split_with_shell_charges": 2,
+        "released_exchange": 2,
+        "released_kfock_derivative_split_for_density_with_shell_charges": 1,
+        "released_kfock_runtime_derivative_for_density_with_shell_charges": 1,
+        "validate_gxtb_periodic_derivative_replay_input": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/singlepoint/final_derivatives.rs",
+      "path": "crates/tb/src/xtb/singlepoint/final_derivatives.rs",
+      "renamed_occurrences": {
+        "Binary3dStubZero": 1,
+        "apply_gxtb_released_periodic_exchange_3d_sigma_assignment": 1,
+        "binary_for_structure": 1,
+        "gxtb_h0_binary_anisotropy_field": 1,
+        "gxtb_released_exchange_runtime_derivative_split_with_shell_charges": 1,
+        "replay_exchange_shell_potential_handoff": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/src/xtb/singlepoint/fixed_density.rs",
+      "path": "crates/tb/src/xtb/singlepoint/fixed_density.rs",
+      "renamed_occurrences": {
+        "ReleasedExchange": 10
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/tests/gxtb_acp.rs",
+      "path": "crates/tb/tests/gxtb_acp.rs",
+      "renamed_occurrences": {
+        "Binary3dStubZero": 1,
+        "binary_for_structure": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/tests/gxtb_aes.rs",
+      "path": "crates/tb/tests/gxtb_aes.rs",
+      "renamed_occurrences": {
+        "all_paper_terms": 2,
+        "paper_energy_terms": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/tests/gxtb_aes_per_term_gradient_parity.rs",
+      "path": "crates/tb/tests/gxtb_aes_per_term_gradient_parity.rs",
+      "renamed_occurrences": {
+        "all_paper_terms": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/tests/gxtb_component_boundary.rs",
+      "path": "crates/tb/tests/gxtb_component_boundary.rs",
+      "renamed_occurrences": {
+        "ReleasedExchange": 2,
+        "cache_218_charge_derivative": 1,
+        "cache_2f0_rotational_same_shell_charge_derivative": 1,
+        "fixed_density_released_exchange_component_from_spin_densities_pre_scf_state": 3,
+        "gxtb_get_gons_released_cache_fields_from_shell_charges": 4,
+        "gxtb_get_kfock_scalar_response_replay": 2,
+        "recovered_kfock_hadamard": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/tests/gxtb_dual_exchange_ledger.rs",
+      "path": "crates/tb/tests/gxtb_dual_exchange_ledger.rs",
+      "renamed_occurrences": {
+        "GxtbKfockCluster1ScaleFields": 2,
+        "PaperMfxOfx": 2,
+        "ReleasedKfock": 3,
+        "binary_parity_defaults": 2,
+        "cache_1a0_charge_scaled_lambda": 6,
+        "cache_290_rotational_same_shell_scale": 3,
+        "cluster1_scales": 6,
+        "from_gxtb_tables_with_eq156_dual_density_charge_source": 1,
+        "gxtb_get_gons_cache290_shell_scales": 4,
+        "gxtb_get_gons_released_cache_fields_from_shell_charges": 4,
+        "gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update": 2,
+        "gxtb_kfock_general_source_producer_source_family": 2,
+        "recovered_kfock_hadamard": 10,
+        "replay_for_density_with_nspin": 4,
+        "with_recovered_kfock_runtime": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/tests/gxtb_exchange_recovery.rs",
+      "path": "crates/tb/tests/gxtb_exchange_recovery.rs",
+      "renamed_occurrences": {
+        "GXTB_KFOCK_HADAMARD_GATE": 7,
+        "GxtbKfockCluster1ScaleFields": 3,
+        "GxtbKfockPostCluster3AoCacheMutation": 4,
+        "GxtbKfockRecoveredSourceStage": 18,
+        "cache_1a0_charge_scaled_lambda": 7,
+        "cache_218_charge_derivative": 5,
+        "cache_290": 3,
+        "cache_290_rotational_same_shell_scale": 10,
+        "cache_2f0_rotational_same_shell_charge_derivative": 4,
+        "cluster1": 45,
+        "cluster1_overlap_density": 12,
+        "cluster1_scale_fields": 3,
+        "cluster1_scale_inputs_from_recovered_literals": 3,
+        "cluster2": 22,
+        "cluster2_overlap_density_overlap": 12,
+        "cluster3": 25,
+        "cluster3_density": 12,
+        "dense_exchange_product_after_line_3244": 24,
+        "density_overlap_after_line1468": 52,
+        "eq155_charge_scaled_lambda": 14,
+        "eq155_charge_scaled_lambda_derivative": 2,
+        "eq159_negative_charge_derivative_lambda": 3,
+        "eq159_normalized_charge_scaled_lambda": 5,
+        "eq159_normalized_negative_charge_derivative_lambda": 3,
+        "from_gxtb_tables_with_eq156_dual_density_charge_source": 1,
+        "get_gons_shell_pair_charge_source_window": 14,
+        "get_gons_shell_pair_charge_source_window_derivative": 2,
+        "gxtb_bocorr_periodic_kmatrix_binary": 2,
+        "gxtb_get_gons_angular_normalization": 4,
+        "gxtb_get_gons_completed_source_fields": 5,
+        "gxtb_get_gons_released_cache_fields_from_shell_charges": 8,
+        "gxtb_get_gons_source_products": 2,
+        "gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment": 2,
+        "gxtb_get_kfock_apply_recovered_quarter_scatter_add": 4,
+        "gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update": 6,
+        "gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap": 8,
+        "gxtb_get_kfock_hadamard_recovered_literal_prefactors": 2,
+        "gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers": 4,
+        "gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density": 4,
+        "gxtb_kfock_eq153_eq159_source_producer_source_family": 2,
+        "gxtb_kfock_general_source_producer_source_family": 5,
+        "gxtb_kfock_post3_cache_update_from_late_scales_sym": 2,
+        "gxtb_kfock_post3_cache_update_from_stage_sym": 3,
+        "gxtb_kfock_post3_cache_update_sym": 3,
+        "gxtb_kfock_post3_late_scales": 4,
+        "gxtb_ofx_eq155_charge_scaled_lambda_fields": 2,
+        "gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_window_derivative": 2,
+        "gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window": 6,
+        "gxtb_ofx_eq156_dual_density_charge_source_window": 11,
+        "gxtb_ofx_eq156_dual_density_charge_source_window_overlap_derivative": 3,
+        "mfx_fock_matrix_eq153_assembly": 2,
+        "mfx_fock_matrix_eq153_coordinate_derivative": 2,
+        "mfx_fock_matrix_eq153_gamma_derivative": 2,
+        "mfx_fock_matrix_eq153_overlap_derivative": 2,
+        "ofx_energy_eq155_directional_derivative": 2,
+        "ofx_fock_matrix_eq159_assembly": 2,
+        "post_cluster3": 4,
+        "recovered_kfock_hadamard": 5,
+        "released_kfock_derivative_split_for_density_with_shell_charges": 1,
+        "replay_for_density": 2,
+        "source_accumulator_after_line_3220": 13,
+        "total_without_recovered_kfock": 1,
+        "with_recovered_kfock_runtime": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/tests/gxtb_gradient.rs",
+      "path": "crates/tb/tests/gxtb_gradient.rs",
+      "renamed_occurrences": {
+        "gxtb_released_exchange_fixed_density_lagrangian": 5,
+        "gxtb_released_exchange_fixed_density_response": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/tests/gxtb_heavy_final_products.rs",
+      "path": "crates/tb/tests/gxtb_heavy_final_products.rs",
+      "renamed_occurrences": {
+        "get_mayer_bond_order_channels_released_gxtb": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/tests/gxtb_pbc.rs",
+      "path": "crates/tb/tests/gxtb_pbc.rs",
+      "renamed_occurrences": {
+        "GxtbPeriodicDerivativeReplayInput": 6,
+        "apply_gxtb_released_periodic_exchange_3d_sigma_assignment": 4,
+        "gxtb_h0_binary_anisotropy_field": 3,
+        "gxtb_released_exchange_fixed_density_response_split_with_shell_charges": 3,
+        "multipole_grad_cgto_released_gxtb": 2,
+        "replay_periodic_derivatives": 5,
+        "with_released_binary_periodic_boundary": 1
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/tests/gxtb_properties.rs",
+      "path": "crates/tb/tests/gxtb_properties.rs",
+      "renamed_occurrences": {
+        "get_mayer_bond_order_channels_released_gxtb": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/tests/gxtb_qvszp.rs",
+      "path": "crates/tb/tests/gxtb_qvszp.rs",
+      "renamed_occurrences": {
+        "multipole_grad_cgto_released_gxtb": 3,
+        "overlap_grad_cgto_released_gxtb": 2
+      },
+      "code_tokens_verified": true
+    },
+    {
+      "before_path": "crates/tb/tests/gxtb_reference_fixtures.rs",
+      "path": "crates/tb/tests/gxtb_reference_fixtures.rs",
+      "renamed_occurrences": {
+        "total_energy_without_recovered_kfock": 1
+      },
+      "code_tokens_verified": true
+    }
+  ],
+  "audit_only_items_gated": [
+    "GXTB_ADD_VMP_TO_H1_CALL_DIPOLE",
+    "GXTB_ADD_VMP_TO_H1_CALL_QUADRUPOLE",
+    "GxtbAddVmpToH1Rank",
+    "GxtbAddVmpToH1CallSite",
+    "gxtb_add_vmp_to_h1_recovered_rank_call_sites"
+  ],
+  "verification": {
+    "planned_token_changes_verified": true,
+    "numeric_literals_unchanged": 48462,
+    "vocabulary_source_inputs": 96,
+    "vocabulary_identifiers_checked": 33852,
+    "tests": {
+      "Runtime components (exchange, repulsion, SCF energy, H0, multipoles, dispersion)": {
+        "passed": 186,
+        "failed": 0,
+        "ignored": 1,
+        "log": "var/runtime-name-cleanup/test-runtime-components.log"
+      },
+      "sTDA library": {
+        "passed": 82,
+        "failed": 0,
+        "ignored": 2,
+        "log": "var/runtime-name-cleanup/test-stda.log"
+      },
+      "Exchange ownership/shell-charge integration": {
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0,
+        "log": "var/runtime-name-cleanup/test-exchange-ledger.log"
+      },
+      "WGSL registry, entry-point and f32 validation": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "log": "var/runtime-name-cleanup/test-shader-registry.log"
+      },
+      "Architecture-audit and vocabulary guard": {
+        "passed": 8,
+        "failed": 0,
+        "ignored": 0,
+        "log": "var/runtime-name-cleanup/test-architecture-audit.log"
+      }
+    },
+    "audit_integration_targets_compiled": 4,
+    "broad_test_compile_blocker": "crates/tb/tests/gxtb_public_api.rs:219: calculation.state().is_none() is called on Result; this file was outside the cleanup."
+  },
+  "audit_reporting_adapter": "The audit probe keeps its historical output field key and prints the semantic typed runtime status."
+}

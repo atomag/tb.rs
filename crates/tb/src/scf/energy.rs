@@ -76,10 +76,10 @@ impl ScfElectronicSubtotalAssembly {
         basis: &BasisSet,
         entropy: f64,
     ) -> Result<Self> {
-        let ao_trace_energies = binary_electronic_trace_ao_energies(h0, density, basis.nao)?;
+        let ao_trace_energies = columnwise_electronic_trace_ao_energies(h0, density, basis.nao)?;
         let trace_total = ao_trace_energies.sum();
         let mut atom_trace_energies =
-            binary_reduce_ao_energies_to_atoms(&ao_trace_energies, structure, basis)?;
+            reduce_ao_energies_to_atoms_ordered(&ao_trace_energies, structure, basis)?;
         let entropy_per_atom = if structure.natoms == 0 {
             if entropy.abs() > f64::EPSILON {
                 return Err(Error::InvalidInput(format!(
@@ -106,7 +106,7 @@ impl ScfElectronicSubtotalAssembly {
     }
 }
 
-pub(crate) fn binary_electronic_trace_ao_energies(
+pub(crate) fn columnwise_electronic_trace_ao_energies(
     h0: &Array2<f64>,
     density: &[Array2<f64>],
     nao: usize,
@@ -149,7 +149,7 @@ pub(crate) fn binary_electronic_trace_ao_energies(
     Ok(eao)
 }
 
-pub(crate) fn binary_reduce_ao_energies_to_atoms(
+pub(crate) fn reduce_ao_energies_to_atoms_ordered(
     ao_energies: &Array1<f64>,
     structure: &Structure,
     basis: &BasisSet,
@@ -301,7 +301,7 @@ pub enum ScfTheoryStateClass {
 }
 
 impl ScfTheoryStateClass {
-    pub const fn paper_symbol(self) -> &'static str {
+    pub const fn reference_symbol(self) -> &'static str {
         match self {
             Self::ReferenceDensityRho0 => "rho0",
             Self::DensityFluctuationDeltaRho => "delta-rho",
@@ -423,8 +423,8 @@ pub enum ScfDynamicScalarContent {
     MullikenFockExchange,
     /// Onsite correction for missing same-center Mulliken exchange integrals.
     OnsiteFockExchange,
-    /// Recovered dense KFOCK Hadamard branch in the binary exchange object.
-    RecoveredKfockHadamard,
+    /// Combined density-matrix exchange operator with onsite charge corrections.
+    CombinedFockExchange,
     /// Charge-dependent semi-classical g-xTB repulsion, SI Sec. 1.6.
     GxtbChargeDependentRepulsion,
 }
@@ -436,18 +436,18 @@ impl ScfDynamicScalarContent {
             Self::D4SRevAtmThreeBody => "d4srev_atm_three_body",
             Self::MullikenFockExchange => "mfx",
             Self::OnsiteFockExchange => "ofx",
-            Self::RecoveredKfockHadamard => "recovered_kfock_hadamard",
+            Self::CombinedFockExchange => "combined_exchange",
             Self::GxtbChargeDependentRepulsion => "gxtb_charge_dependent_repulsion",
         }
     }
 
-    pub const fn paper_boundary(self) -> &'static str {
+    pub const fn reference_description(self) -> &'static str {
         match self {
             Self::D4SRevTwoBodyPair => "SI Eq. 161 pairwise DFT-revD4",
             Self::D4SRevAtmThreeBody => "SI Eq. 161 ATM DFT-revD4",
             Self::MullikenFockExchange => "SI Eqs. 151-153 range-separated MFX",
             Self::OnsiteFockExchange => "SI Sec. 1.16 onsite OFX",
-            Self::RecoveredKfockHadamard => "binary get_kfock Hadamard branch",
+            Self::CombinedFockExchange => "combined MFX/OFX density-matrix exchange",
             Self::GxtbChargeDependentRepulsion => "SI Sec. 1.6 charge-dependent repulsion",
         }
     }
@@ -456,7 +456,7 @@ impl ScfDynamicScalarContent {
         match self {
             Self::D4SRevTwoBodyPair | Self::D4SRevAtmThreeBody => STATE_RHO,
             Self::MullikenFockExchange | Self::OnsiteFockExchange => STATE_PSI,
-            Self::RecoveredKfockHadamard => STATE_PSI_DELTA_RHO,
+            Self::CombinedFockExchange => STATE_PSI_DELTA_RHO,
             Self::GxtbChargeDependentRepulsion => STATE_RHO0_DELTA_RHO,
         }
     }
@@ -485,7 +485,7 @@ const DYNAMIC_CONTENT_DISPERSION_OBJECT: &[ScfDynamicScalarContent] = &[
 const DYNAMIC_CONTENT_EXCHANGE: &[ScfDynamicScalarContent] = &[
     ScfDynamicScalarContent::MullikenFockExchange,
     ScfDynamicScalarContent::OnsiteFockExchange,
-    ScfDynamicScalarContent::RecoveredKfockHadamard,
+    ScfDynamicScalarContent::CombinedFockExchange,
 ];
 const DYNAMIC_CONTENT_REPULSION: &[ScfDynamicScalarContent] =
     &[ScfDynamicScalarContent::GxtbChargeDependentRepulsion];
@@ -563,7 +563,7 @@ const PRINTED_LAYER_D4_OBJECT_CONTENTS: &[ScfDynamicScalarContent] = &[
 const PRINTED_LAYER_EXCHANGE_CONTENTS: &[ScfDynamicScalarContent] = &[
     ScfDynamicScalarContent::MullikenFockExchange,
     ScfDynamicScalarContent::OnsiteFockExchange,
-    ScfDynamicScalarContent::RecoveredKfockHadamard,
+    ScfDynamicScalarContent::CombinedFockExchange,
 ];
 
 /// Recovered printed g-xTB component layer ordering and source-state ownership.
@@ -1563,7 +1563,7 @@ mod tests {
         let density_alpha = array![[0.5, 0.25], [0.75, 1.25]];
         let density_beta = array![[1.5, -0.5], [2.0, 0.125]];
 
-        let ao = binary_electronic_trace_ao_energies(
+        let ao = columnwise_electronic_trace_ao_energies(
             &h0,
             &[density_alpha.clone(), density_beta.clone()],
             basis.nao,
@@ -1736,7 +1736,7 @@ mod tests {
             &[
                 ScfDynamicScalarContent::MullikenFockExchange,
                 ScfDynamicScalarContent::OnsiteFockExchange,
-                ScfDynamicScalarContent::RecoveredKfockHadamard,
+                ScfDynamicScalarContent::CombinedFockExchange,
             ]
         );
         assert_eq!(
@@ -1760,9 +1760,9 @@ mod tests {
             .iter()
             .map(|content| content.label())
             .collect::<Vec<_>>();
-        assert_eq!(labels, ["mfx", "ofx", "recovered_kfock_hadamard"]);
+        assert_eq!(labels, ["mfx", "ofx", "combined_exchange"]);
         assert!(contents[2].object_contents[0]
-            .paper_boundary()
+            .reference_description()
             .contains("charge-dependent repulsion"));
     }
 
@@ -1785,7 +1785,7 @@ mod tests {
             &[ScfTheoryStateClass::OrbitalWavefunctionPsi]
         );
         assert_eq!(
-            ScfDynamicScalarContent::RecoveredKfockHadamard.state_classes(),
+            ScfDynamicScalarContent::CombinedFockExchange.state_classes(),
             &[
                 ScfTheoryStateClass::OrbitalWavefunctionPsi,
                 ScfTheoryStateClass::DensityFluctuationDeltaRho,
@@ -1848,7 +1848,7 @@ mod tests {
             &[
                 ScfDynamicScalarContent::MullikenFockExchange,
                 ScfDynamicScalarContent::OnsiteFockExchange,
-                ScfDynamicScalarContent::RecoveredKfockHadamard,
+                ScfDynamicScalarContent::CombinedFockExchange,
             ]
         );
         assert_eq!(
@@ -1886,7 +1886,7 @@ mod tests {
         );
 
         assert_eq!(
-            ScfTheoryStateClass::ReferenceDensityRho0.paper_symbol(),
+            ScfTheoryStateClass::ReferenceDensityRho0.reference_symbol(),
             "rho0"
         );
         assert_eq!(

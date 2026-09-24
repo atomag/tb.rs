@@ -7,21 +7,21 @@
 
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
-use crate::ceh::diat_trafo::{diat_trafo_grad_tblite_source, diat_trafo_released_gxtb};
+use crate::ceh::diat_trafo::{diat_trafo_grad_tblite_source, diat_trafo_gxtb_ordered};
 use crate::integral::multipole::{
     multipole_cgto_into, shift_operator_values as shift_multipole_operator_values,
     MultipoleCgtoWorkspace,
 };
 use crate::integral::multipole_grad::{
-    multipole_coefficient_derivative_h0_weighted_contract_spd,
+    multipole_coefficient_derivative_h0_weighted_contract_spd, multipole_grad_cgto_gxtb_ordered,
     multipole_grad_cgto_h0_weighted_contract_generic_into,
-    multipole_grad_cgto_h0_weighted_contract_spd_into, multipole_grad_cgto_released_gxtb,
-    MultipoleGradH0DirectWorkspace, MultipoleGradH0Workspace,
+    multipole_grad_cgto_h0_weighted_contract_spd_into, MultipoleGradH0DirectWorkspace,
+    MultipoleGradH0Workspace,
 };
 use crate::integral::overlap::{
     form_product, horizontal_shift, overlap_1d, overlap_cgto,
-    overlap_grad_and_both_coefficient_derivatives_cgto_released_gxtb,
-    overlap_grad_cgto_released_gxtb, overlap_left_and_right_coefficient_derivatives_cgto, LMAP, LX,
+    overlap_grad_and_both_coefficient_derivatives_cgto_gxtb_ordered,
+    overlap_grad_cgto_gxtb_ordered, overlap_left_and_right_coefficient_derivatives_cgto, LMAP, LX,
     MAXL, MAXL2, MLAO, MSAO, SMAP, SQRT_PI3,
 };
 use crate::parallel::{balanced_ranges, thread_count};
@@ -195,6 +195,8 @@ include!("h0/assembly.rs");
 include!("h0/derivative_methods.rs");
 
 include!("h0/derivatives.rs");
+#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+include!("h0/resident_response.rs");
 
 impl HamiltonianSpec for CoreHamiltonian {
     fn get_selfenergy(&self, element: Element, shell: usize) -> f64 {

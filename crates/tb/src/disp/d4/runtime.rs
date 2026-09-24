@@ -112,7 +112,7 @@ impl D4Dispersion {
         energy: &mut Real,
     ) -> Result<()> {
         let nat = structure.natoms;
-        if nat < 2 {
+        if nat == 0 || (nat < 2 && structure.periodic == mctc::io::PeriodicBoundary::None) {
             return Ok(());
         }
 
@@ -215,7 +215,7 @@ impl D4Dispersion {
         wavefunction: &ElectronicState,
     ) -> Result<Array1<Real>> {
         let nat = structure.natoms;
-        if nat < 2 {
+        if nat == 0 || (nat < 2 && structure.periodic == mctc::io::PeriodicBoundary::None) {
             return Ok(Array1::zeros(nat));
         }
         let d4_cache = self.require_cache(cache)?;
@@ -307,7 +307,7 @@ impl D4Dispersion {
         sigma: &mut Array2<Real>,
     ) -> Result<()> {
         let nat = structure.natoms;
-        if nat < 2 {
+        if nat == 0 || (nat < 2 && structure.periodic == mctc::io::PeriodicBoundary::None) {
             return Ok(());
         }
 
@@ -456,7 +456,9 @@ impl D4Dispersion {
     ) -> Result<()> {
         let nat = structure.natoms;
         let active_nat = nat.min(potential.len());
-        if active_nat < 2 {
+        if active_nat == 0
+            || (active_nat < 2 && structure.periodic == mctc::io::PeriodicBoundary::None)
+        {
             return Ok(());
         }
 
@@ -563,7 +565,7 @@ impl D4Dispersion {
         potential: &mut Array1<Real>,
     ) -> Result<()> {
         let nat = structure.natoms.min(potential.len());
-        if nat < 2 {
+        if nat == 0 || (nat < 2 && structure.periodic == mctc::io::PeriodicBoundary::None) {
             return Ok(());
         }
 

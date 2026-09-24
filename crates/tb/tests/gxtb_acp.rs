@@ -878,8 +878,8 @@ fn pbc_acp_default_is_binary_zero_gate_while_paper_gamma_contraction_remains_ava
     );
 
     assert_eq!(
-        GxtbPbcAcpContraction::binary_for_structure(&structure),
-        GxtbPbcAcpContraction::Binary3dStubZero
+        GxtbPbcAcpContraction::for_structure(&structure),
+        GxtbPbcAcpContraction::ZeroPeriodicContribution
     );
 
     let binary_default = model

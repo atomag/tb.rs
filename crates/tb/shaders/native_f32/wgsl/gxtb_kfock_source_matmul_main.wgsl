@@ -7,7 +7,7 @@ struct MatrixParams {
 @group(0) @binding(0) var<uniform> params: MatrixParams;
 @group(0) @binding(1) var<storage, read> left: array<f32>;
 @group(0) @binding(2) var<storage, read> right: array<f32>;
-@group(0) @binding(3) var<storage, read> cluster1: array<f32>;
+@group(0) @binding(3) var<storage, read> overlap_density_terms: array<f32>;
 @group(0) @binding(4) var<storage, read> onsite: array<vec4<f32>>;
 @group(0) @binding(7) var<storage, read_write> output: array<f32>;
 var<workgroup> left_tile: array<f32, 256>;
@@ -18,7 +18,7 @@ fn epilogue(value: f32, row: u32, col: u32) -> f32 {
     // Opaque uniform zero forbids folding the final dot-product FMA into
     // the epilogue across the original storage-rounding boundary.
     let rounded = bitcast<f32>(bitcast<u32>(value) ^ bitcast<u32>(params.reserved0));
-    return cluster1[index] + 0.5 * rounded + 0.25 * onsite[col].x * left[index];
+    return overlap_density_terms[index] + 0.5 * rounded + 0.25 * onsite[col].x * left[index];
 }
 
 @compute @workgroup_size(8, 8, 1)

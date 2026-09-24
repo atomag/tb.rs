@@ -2104,21 +2104,21 @@ mod tests {
         expected.density[0] = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
         expected.density[1] = Array2::from_shape_vec((2, 2), vec![0.5, -1.0, 1.5, 2.0]).unwrap();
 
-        let mut replay = expected.clone();
-        replay.qsh[0] = Array1::from_vec(vec![0.25, -0.40]);
-        replay.qsh[1] = Array1::from_vec(vec![0.05, 0.15]);
-        replay.qat[0] = Array1::from_vec(vec![0.25, -0.40]);
-        replay.qat[1] = Array1::from_vec(vec![0.05, 0.15]);
-        let live_qsh = replay.qsh.clone();
-        let live_qat = replay.qat.clone();
+        let mut density_evaluation = expected.clone();
+        density_evaluation.qsh[0] = Array1::from_vec(vec![0.25, -0.40]);
+        density_evaluation.qsh[1] = Array1::from_vec(vec![0.05, 0.15]);
+        density_evaluation.qat[0] = Array1::from_vec(vec![0.25, -0.40]);
+        density_evaluation.qat[1] = Array1::from_vec(vec![0.05, 0.15]);
+        let live_qsh = density_evaluation.qsh.clone();
+        let live_qat = density_evaluation.qat.clone();
 
         expected.refresh_mulliken_channels(&overlap, &dipole_integrals, &quadrupole_integrals);
-        replay.refresh_mulliken_atomic_multipoles_from_integrals(&integrals);
+        density_evaluation.refresh_mulliken_atomic_multipoles_from_integrals(&integrals);
 
-        assert_eq!(replay.qsh, live_qsh);
-        assert_eq!(replay.qat, live_qat);
-        assert_eq!(replay.dpat, expected.dpat);
-        assert_eq!(replay.qpat, expected.qpat);
+        assert_eq!(density_evaluation.qsh, live_qsh);
+        assert_eq!(density_evaluation.qat, live_qat);
+        assert_eq!(density_evaluation.dpat, expected.dpat);
+        assert_eq!(density_evaluation.qpat, expected.qpat);
     }
 
     #[test]

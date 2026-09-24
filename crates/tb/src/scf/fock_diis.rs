@@ -88,12 +88,12 @@ pub(crate) fn gxtb_convergence_status_for_cycle(
 /// Both live under
 /// `var/gxtb_recovery/o13_alignment/f_element_eo2cl2_release_panel/`.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct GxtbReleasedConvergenceLatch {
+pub(crate) struct GxtbConvergenceLatch {
     energy_passed: bool,
     density_passed: bool,
 }
 
-impl GxtbReleasedConvergenceLatch {
+impl GxtbConvergenceLatch {
     pub(crate) fn observe(&mut self, one_based_cycle: usize, status: ConvergenceStatus) -> bool {
         self.energy_passed |= matches!(
             status,
@@ -119,7 +119,7 @@ pub(crate) struct GxtbScfPolicy {
 }
 
 impl GxtbScfPolicy {
-    pub(crate) fn recovered_default() -> Self {
+    pub(crate) fn production_defaults() -> Self {
         Self {
             // x86 runtime dispatch and six released trajectories establish the
             // invariant stage sequence: cycle 1 identity, cycles 2--3 simple
@@ -596,7 +596,8 @@ mod tests {
             .expect("Fe3O4 spin extent") as usize;
         assert_eq!((nao, nspin), (43, 2));
 
-        let mut mixer = FockDiisMixer::from_policy(nao, nspin, &GxtbScfPolicy::recovered_default());
+        let mut mixer =
+            FockDiisMixer::from_policy(nao, nspin, &GxtbScfPolicy::production_defaults());
         let mut cycle10_fock_error = 0.0_f64;
         for cycle in 1..=10 {
             let mut actual =
@@ -728,18 +729,18 @@ mod tests {
         //   var/gxtb_recovery/o13_alignment/f_element_eo2cl2_release_panel/
         //   z065_tbo2cl2/released/stdout.txt
         //   sha256 fa8b793084fc94381c036439dc548a84ba4dff02d8b9c855e350191046e0c2f5
-        let mut er = GxtbReleasedConvergenceLatch::default();
+        let mut er = GxtbConvergenceLatch::default();
         assert!(!er.observe(1, ConvergenceStatus::DensityConverged));
         assert!(!er.observe(30, ConvergenceStatus::DensityConverged));
         assert!(!er.observe(47, ConvergenceStatus::NotConverged));
         assert!(er.observe(48, ConvergenceStatus::EnergyConverged));
 
-        let mut tb = GxtbReleasedConvergenceLatch::default();
+        let mut tb = GxtbConvergenceLatch::default();
         assert!(!tb.observe(53, ConvergenceStatus::EnergyConverged));
         assert!(!tb.observe(73, ConvergenceStatus::NotConverged));
         assert!(tb.observe(74, ConvergenceStatus::DensityConverged));
 
-        let mut simultaneous = GxtbReleasedConvergenceLatch::default();
+        let mut simultaneous = GxtbConvergenceLatch::default();
         assert!(simultaneous.observe(10, ConvergenceStatus::FullyConverged));
     }
 
@@ -767,7 +768,7 @@ mod tests {
 
     #[test]
     fn released_fock_mixer_defaults_are_simple_then_seven_vector_diis() {
-        let policy = GxtbScfPolicy::recovered_default();
+        let policy = GxtbScfPolicy::production_defaults();
         assert_eq!(policy.fock_diis_max_vectors, 7);
         assert_eq!(policy.fock_simple_damping, 0.2);
         assert_eq!(policy.fock_diis_first_history_cycle, 3);
@@ -776,7 +777,7 @@ mod tests {
 
     #[test]
     fn released_fock_mixer_uses_previous_mixed_residual_and_exact_stage_schedule() {
-        let policy = GxtbScfPolicy::recovered_default();
+        let policy = GxtbScfPolicy::production_defaults();
         let mut mixer = FockDiisMixer::from_policy(1, 1, &policy);
 
         let mut cycle1 = vec![Array2::from_elem((1, 1), 0.0)];
@@ -844,7 +845,8 @@ mod tests {
             .as_u64()
             .expect("NaCoO2 AO extent") as usize;
         let nspin = 1;
-        let mut mixer = FockDiisMixer::from_policy(nao, nspin, &GxtbScfPolicy::recovered_default());
+        let mut mixer =
+            FockDiisMixer::from_policy(nao, nspin, &GxtbScfPolicy::production_defaults());
         let mut worst = 0.0_f64;
 
         for checkpoint in &checkpoints[..4] {
@@ -915,7 +917,7 @@ mod tests {
                 "{owner} terminal cycle marker"
             );
 
-            let policy = GxtbScfPolicy::recovered_default();
+            let policy = GxtbScfPolicy::production_defaults();
             let mut mixer = FockDiisMixer::from_policy(nao, nspin, &policy);
             for (index, cycle) in cycles.iter().enumerate() {
                 let iteration = cycle["iteration"].as_u64().unwrap() as usize;
@@ -975,7 +977,7 @@ mod tests {
         let policy = GxtbScfPolicy {
             automatic_level_shift: Some(0.25),
             small_gap_trigger: 0.02 * HARTREE_PER_EV,
-            ..GxtbScfPolicy::recovered_default()
+            ..GxtbScfPolicy::production_defaults()
         };
         assert_eq!(policy.level_shift_for_cycle(0, Some(0.0), None), None);
         assert_eq!(policy.level_shift_for_cycle(1, Some(0.10), None), None);

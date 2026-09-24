@@ -8,8 +8,8 @@ use mctc::io::{read_structure, CoordinateUnit};
 use ndarray::Array2;
 use tb::xtb::acp::GxtbPbcAcpContraction;
 use tb::xtb::h0::{
-    apply_gxtb_h0_binary_anisotropy_field, gxtb_h0_binary_anisotropy_field,
-    gxtb_h0_pair_block_contributions, CoreHamiltonian, GxtbH0PairBlockContribution,
+    apply_gxtb_h0_anisotropy_field, gxtb_h0_anisotropy_field, gxtb_h0_pair_block_contributions,
+    CoreHamiltonian, GxtbH0PairBlockContribution,
 };
 use tb::xtb::GxtbModel;
 
@@ -98,7 +98,7 @@ fn run() -> Result<()> {
         ("central_only", GxtbPbcAcpContraction::CentralOnly),
         (
             "binary_3d_stub_zero",
-            GxtbPbcAcpContraction::Binary3dStubZero,
+            GxtbPbcAcpContraction::ZeroPeriodicContribution,
         ),
     ];
 
@@ -116,13 +116,13 @@ fn run() -> Result<()> {
         write_matrix(&out_dir.join(format!("rust_h_total_{label}.txt")), &h_total)?;
     }
 
-    let anisotropy_field = gxtb_h0_binary_anisotropy_field(&structure)?;
+    let anisotropy_field = gxtb_h0_anisotropy_field(&structure)?;
     write_matrix(
         &out_dir.join("rust_h0_binary_anisotropy_field.txt"),
         &anisotropy_field,
     )?;
     let mut h_eht_with_anisotropy = prepared.one_electron.h_eht.clone();
-    apply_gxtb_h0_binary_anisotropy_field(
+    apply_gxtb_h0_anisotropy_field(
         &mut h_eht_with_anisotropy,
         &prepared.h0_basis,
         anisotropy_field.view(),

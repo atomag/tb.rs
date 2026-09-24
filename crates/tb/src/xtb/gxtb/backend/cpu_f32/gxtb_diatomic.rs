@@ -85,7 +85,7 @@ fn transform_index(row: usize, col: usize) -> usize {
 /// The formulas are g-xTB SI Sec. 1.3, Eqs. 29-38. The d-column swap preserves
 /// the separately named released g-xTB accumulation boundary pinned by
 /// `component_boundary/mno2_diat_trafo_dd.json` in the production f64 path.
-fn released_gxtb_transform_f32(
+fn gxtb_ordered_transform_f32(
     shell_count: u32,
     displacement: [f32; 3],
 ) -> [f32; GXTB_DIATOMIC_MAX_VALUES] {
@@ -237,7 +237,7 @@ fn transform_block_f32(block: &GxtbDiatomicOverlapBlockF32) -> Vec<f32> {
     let rows = (block.row_shell_count as usize) * (block.row_shell_count as usize);
     let cols = (block.col_shell_count as usize) * (block.col_shell_count as usize);
     let max_shell_count = block.row_shell_count.max(block.col_shell_count);
-    let transform = released_gxtb_transform_f32(max_shell_count, block.displacement);
+    let transform = gxtb_ordered_transform_f32(max_shell_count, block.displacement);
     let mut stage0 = [0.0_f32; GXTB_DIATOMIC_MAX_VALUES];
     let mut stage1 = [0.0_f32; GXTB_DIATOMIC_MAX_VALUES];
 

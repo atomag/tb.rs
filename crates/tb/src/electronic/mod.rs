@@ -22,7 +22,7 @@ mod tests;
 
 pub use crate::scf::potential::{FinalizedScfPotential, Potential, ScfPotentialScratch};
 pub use bondorder::{
-    get_mayer_bond_order_channels_released_gxtb, get_mayer_bond_orders,
+    get_mayer_bond_order_channels_gxtb_ordered, get_mayer_bond_orders,
     get_mayer_bond_orders_by_spin, get_mayer_bond_orders_uhf,
 };
 pub use charge::{compute_charges, AtomicCharges, ShellCharges};

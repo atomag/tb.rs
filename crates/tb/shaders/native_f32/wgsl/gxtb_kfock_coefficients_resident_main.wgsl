@@ -19,7 +19,7 @@ struct AoStatic {
 @group(0) @binding(3) var<storage, read> pair_prefactor: array<f32>;
 @group(0) @binding(4) var<storage, read> ao_static: array<AoStatic>;
 @group(0) @binding(5) var<storage, read_write> invariant_scale: array<f32>;
-@group(0) @binding(6) var<storage, read_write> cluster1_scales: array<vec2<f32>>;
+@group(0) @binding(6) var<storage, read_write> local_correction_scale_fields: array<vec2<f32>>;
 @group(0) @binding(7) var<storage, read_write> onsite_lambda: array<f32>;
 
 @compute @workgroup_size(64, 1, 1)
@@ -56,6 +56,6 @@ fn gxtb_kfock_coefficients_resident_main(
         sp_scale = sp_scale - 2.0 * rotational;
     }
     invariant_scale[index] = invariant;
-    cluster1_scales[index] = vec2<f32>(sp_scale, ps_scale);
+    local_correction_scale_fields[index] = vec2<f32>(sp_scale, ps_scale);
     onsite_lambda[index] = lambda;
 }

@@ -905,7 +905,8 @@ fn gxtb_public_water_scf_convergence_follows_binary_full_fock_policy_without_dup
         .energy(&ScfOptions::default())
         .expect("run public g-xTB water singlepoint");
     let charges = public
-        .state().unwrap()
+        .state()
+        .unwrap()
         .expect("public g-xTB result should retain the final electronic state")
         .qat
         .first()
@@ -960,7 +961,8 @@ fn gxtb_public_water_total_parity_regresses_scf_d4_reactivation() {
         .energy(&ScfOptions::default())
         .expect("run public g-xTB water singlepoint");
     let charges = public
-        .state().unwrap()
+        .state()
+        .unwrap()
         .expect("public g-xTB result should retain the final electronic state")
         .qat
         .first()
@@ -2140,7 +2142,8 @@ fn gxtb_public_water_cation_enables_open_shell_runtime_from_fixture_state() {
         })
         .expect("open-shell g-xTB water cation should run one prepared SCF iteration");
     let wfn = direct
-        .state().unwrap()
+        .state()
+        .unwrap()
         .expect("water-cation fixture requires the accepted electronic state");
 
     assert_eq!(result.convergence.iterations, 1);
@@ -2199,7 +2202,8 @@ fn gxtb_public_hydroxyl_radical_enables_open_shell_runtime_from_fixture_state() 
         })
         .expect("open-shell g-xTB hydroxyl radical should run one prepared SCF iteration");
     let wfn = direct
-        .state().unwrap()
+        .state()
+        .unwrap()
         .expect("hydroxyl fixture requires the accepted electronic state");
 
     assert_eq!(result.convergence.iterations, 1);
@@ -2253,7 +2257,8 @@ fn gxtb_public_gxtb_infers_unrestricted_runtime_for_odd_electron_systems() {
         })
         .expect("inferred open-shell g-xTB hydroxyl radical should run one prepared SCF iteration");
     let wfn = direct
-        .state().unwrap()
+        .state()
+        .unwrap()
         .expect("inferred radical fixture requires the accepted electronic state");
 
     assert_eq!(result.convergence.iterations, 1);
@@ -2928,7 +2933,7 @@ fn gxtb_fixed_density_electronic_component_set_reassembles_named_surface() {
         + components.emfx.energy
         + components.eofx.energy;
     assert_close(
-        components.total_energy_without_recovered_kfock,
+        components.total_energy_without_combined_exchange,
         expected_energy_without_kfock,
         2.0e-12,
         "g-xTB fixed-density paper-owned electronic energy sum",

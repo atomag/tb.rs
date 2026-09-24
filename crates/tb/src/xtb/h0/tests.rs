@@ -3094,9 +3094,8 @@ fn fe3o4_binary_anisotropy_field_reduces_h0_matrix_residual() {
 
     let (before_frob, before_max, before_imax) = residual_stats(fused.view(), binary.view());
     let dipole = prepared.integrals.materialize_dipole_dense(fused.nrows());
-    let field = gxtb_h0_binary_anisotropy_field(&structure).unwrap();
-    apply_gxtb_h0_binary_anisotropy_field(&mut fused, &prepared.h0_basis, field.view(), &dipole)
-        .unwrap();
+    let field = gxtb_h0_anisotropy_field(&structure).unwrap();
+    apply_gxtb_h0_anisotropy_field(&mut fused, &prepared.h0_basis, field.view(), &dipole).unwrap();
     let (after_frob, after_max, after_imax) = residual_stats(fused.view(), binary.view());
 
     println!(
@@ -3191,9 +3190,8 @@ fn fe3o4_h0_pair_block_accumulation_rejects_central_only_shortcut() {
         .hamiltonian;
     let binary = read_fortran_f64_square_matrix(std::path::Path::new(&binary_path), fused.nrows());
     let dipole = prepared.integrals.materialize_dipole_dense(fused.nrows());
-    let field = gxtb_h0_binary_anisotropy_field(&structure).unwrap();
-    apply_gxtb_h0_binary_anisotropy_field(&mut fused, &prepared.h0_basis, field.view(), &dipole)
-        .unwrap();
+    let field = gxtb_h0_anisotropy_field(&structure).unwrap();
+    apply_gxtb_h0_anisotropy_field(&mut fused, &prepared.h0_basis, field.view(), &dipole).unwrap();
     let (fused_frob, fused_max, _) = residual_stats(fused.view(), binary.view());
 
     let contributions =
@@ -3243,7 +3241,7 @@ fn field_operator_from_dense_dipole(
     dipole: &[Array2<Real>; 3],
 ) -> Array2<Real> {
     let mut matrix = Array2::<Real>::zeros(dipole[0].dim());
-    apply_gxtb_h0_binary_anisotropy_field(&mut matrix, basis, field, dipole).unwrap();
+    apply_gxtb_h0_anisotropy_field(&mut matrix, basis, field, dipole).unwrap();
     matrix
 }
 
@@ -3364,14 +3362,9 @@ fn fe3o4_binary_mode_h0_overlap() -> (Structure, BasisSet, Array2<Real>, Array2<
     let dipole = prepared
         .integrals
         .materialize_dipole_dense(hamiltonian.nrows());
-    let field = gxtb_h0_binary_anisotropy_field(&structure).unwrap();
-    apply_gxtb_h0_binary_anisotropy_field(
-        &mut hamiltonian,
-        &prepared.h0_basis,
-        field.view(),
-        &dipole,
-    )
-    .unwrap();
+    let field = gxtb_h0_anisotropy_field(&structure).unwrap();
+    apply_gxtb_h0_anisotropy_field(&mut hamiltonian, &prepared.h0_basis, field.view(), &dipole)
+        .unwrap();
     (
         structure,
         prepared.h0_basis,
@@ -3658,14 +3651,9 @@ fn fe3o4_fixed_density_fock_fixture() -> Fe3o4FixedDensityFockFixture {
     let dipole = prepared
         .integrals
         .materialize_dipole_dense(hamiltonian.nrows());
-    let field = gxtb_h0_binary_anisotropy_field(&structure).unwrap();
-    apply_gxtb_h0_binary_anisotropy_field(
-        &mut hamiltonian,
-        &prepared.h0_basis,
-        field.view(),
-        &dipole,
-    )
-    .unwrap();
+    let field = gxtb_h0_anisotropy_field(&structure).unwrap();
+    apply_gxtb_h0_anisotropy_field(&mut hamiltonian, &prepared.h0_basis, field.view(), &dipole)
+        .unwrap();
 
     let mut solver = crate::scf::solver::GeneralizedEigenSolver::with_algorithm(
         hamiltonian.nrows(),
@@ -3899,18 +3887,23 @@ fn charge_component_energy_and_fock(
             runtime
                 .fourth_order()
                 .accumulate_shell_resolved_potential_into(
-                    &fixture.basis, qsh.view(), potential.vsh.column_mut(0),
+                    &fixture.basis,
+                    qsh.view(),
+                    potential.vsh.column_mut(0),
                 )
                 .unwrap();
-            runtime.fourth_order().shell_resolved_energy(&fixture.basis, qsh.view()).unwrap()
+            runtime
+                .fourth_order()
+                .shell_resolved_energy(&fixture.basis, qsh.view())
+                .unwrap()
         }
         ChargeFockComponent::AesBinaryActive | ChargeFockComponent::AesPaperAll => {
             let weights = match component {
                 ChargeFockComponent::AesBinaryActive => {
-                    crate::xtb::gxtb::multipole::electrostatics::GxtbAesTermWeights::binary_parity_fock_defaults()
+                    crate::xtb::gxtb::multipole::electrostatics::GxtbAesTermWeights::production_fock_defaults()
                 }
                 ChargeFockComponent::AesPaperAll => {
-                    crate::xtb::gxtb::multipole::electrostatics::GxtbAesTermWeights::all_paper_terms()
+                    crate::xtb::gxtb::multipole::electrostatics::GxtbAesTermWeights::all_multipole_terms()
                 }
                 _ => unreachable!(),
             };
@@ -4175,7 +4168,8 @@ fn fe3o4_fixed_density_component_focks_reassemble_selected_runtime_fock() {
             &mut total_potential,
         )
         .unwrap();
-    let aes_weights = crate::xtb::gxtb::multipole::electrostatics::GxtbAesTermWeights::binary_parity_fock_defaults();
+    let aes_weights =
+        crate::xtb::gxtb::multipole::electrostatics::GxtbAesTermWeights::production_fock_defaults();
     let aes =
         crate::xtb::gxtb::multipole::electrostatics::GxtbAnisotropicElectrostatics::from_gxtb_tables(&fixture.structure)
             .unwrap()
@@ -5595,7 +5589,7 @@ fn gxtb_h0_binary_anisotropy_wrapper_is_the_vector_addanisotropich1_loop() {
     ];
 
     let mut wrapper = Array2::zeros((basis.nao(), basis.nao()));
-    apply_gxtb_h0_binary_anisotropy_field(&mut wrapper, &basis, field.view(), &dipole).unwrap();
+    apply_gxtb_h0_anisotropy_field(&mut wrapper, &basis, field.view(), &dipole).unwrap();
 
     let mut generic = Array2::zeros((basis.nao(), basis.nao()));
     apply_gxtb_addanisotropich1_matrix(

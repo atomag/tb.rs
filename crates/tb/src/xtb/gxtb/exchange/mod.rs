@@ -55,7 +55,7 @@ const GXTB_BOCORR_DAMPING_STEEPNESS: Real = MCTC_BOHR_PER_ANGSTROM;
 /// Recovered `onsite_ri_hadamard_add` absolute-value skip threshold.
 pub(crate) const GXTB_ONSITE_RI_HADAMARD_ADD_THRESHOLD: Real = f64::EPSILON;
 /// Recovered x64 `get_kfock` line-3283 scalar scatter-add literal.
-pub(crate) const GXTB_KFOCK_LINE_3283_SCATTER_PREFACTOR: Real = 0.25;
+pub(crate) const GXTB_KFOCK_DIAGONAL_SCATTER_PREFACTOR: Real = 0.25;
 
 /// Default finite same-center MFX tensor replay scale.
 ///
@@ -76,27 +76,27 @@ pub const GXTB_OPEN_SHELL_SAME_CENTER_MFX_SCALE_DEFAULT: Real = 1.0;
 ///
 /// The released dense cache is the final owner of the combined MFX/OFX exchange
 /// surface. Paper MFX+OFX remains available as an exclusive diagnostic owner.
-pub const GXTB_KFOCK_HADAMARD_GATE: Real = 1.0;
+pub const GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT: Real = 1.0;
 /// Environment flag used by the parity probe to emit MFX/OFX scalar splits.
 #[cfg(feature = "runtime-diagnostics")]
 pub const GXTB_EXCHANGE_TRACE_ENV: &str = "TB_DEBUG_GXTB_EXCHANGE";
 pub(crate) mod dense_fock;
-pub(crate) mod get_gons;
 pub(crate) mod helpers;
 pub(crate) mod kernel;
 pub mod mulliken;
 pub mod onsite;
+pub(crate) mod onsite_cache;
 pub(crate) mod source_field;
 
 #[cfg(all(test, feature = "gxtb-audit"))]
 mod tests;
 
 pub(crate) use dense_fock::*;
-pub(crate) use get_gons::*;
 pub(crate) use helpers::*;
 pub(crate) use kernel::*;
 pub(crate) use mulliken::*;
 pub(crate) use onsite::*;
+pub(crate) use onsite_cache::*;
 pub(crate) use source_field::*;
 
 #[cfg(feature = "gxtb-audit")]
@@ -105,7 +105,9 @@ pub use dense_fock::SourceGeneratorOutput;
 pub use dense_fock::{Energy, Fock};
 
 #[doc(hidden)]
-pub use dense_fock::{GxtbMfxDenseFock, GxtbMfxOfxDenseFock};
+pub use dense_fock::{GxtbKfockRuntimeStatus, GxtbMfxDenseFock, GxtbMfxOfxDenseFock};
+#[doc(hidden)]
+pub use kernel::GxtbKfockOnecenterSource;
 #[doc(hidden)]
 pub use mulliken::GxtbMfxKernelParameters;
 #[doc(hidden)]

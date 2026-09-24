@@ -7,6 +7,7 @@ use ndarray::Array2;
 use std::path::{Path, PathBuf};
 use tb::xtb::singlepoint::{
     gxtb_d4srev_fixed_density_lagrangian, gxtb_d4srev_fixed_density_response,
+    gxtb_exchange_fixed_density_lagrangian, gxtb_exchange_fixed_density_response,
     gxtb_final_overlap_lagrangian_response, gxtb_final_overlap_lagrangian_scalar,
     gxtb_h0_acp_fixed_density_component_lagrangian, gxtb_h0_acp_fixed_density_lagrangian,
     gxtb_h0_acp_fixed_density_response, gxtb_h0_anisotropy_fixed_density_field_lagrangian,
@@ -15,7 +16,6 @@ use tb::xtb::singlepoint::{
     gxtb_h0_anisotropy_fixed_field_integral_response,
     gxtb_o11_fixed_density_owner_panel_lagrangian, gxtb_o11_fixed_density_owner_panel_response,
     gxtb_qvszp_eeqbc_fixed_density_descriptor_lagrangian, gxtb_qvszp_eeqbc_fixed_density_response,
-    gxtb_released_exchange_fixed_density_lagrangian, gxtb_released_exchange_fixed_density_response,
     gxtb_repulsion_fixed_density_lagrangian, gxtb_repulsion_fixed_density_response,
     gxtb_spin_fixed_density_lagrangian, gxtb_spin_fixed_density_response,
     gxtb_tb_aes_fixed_density_lagrangian, gxtb_tb_aes_fixed_density_response,
@@ -266,7 +266,7 @@ fn o11_5_owner_panel_total_matches_once_only_component_sum_and_central_differenc
         "tb3",
         "tb4",
         "aes",
-        "released_exchange",
+        "combined_exchange",
         "spin",
         "d4srev_pair_cn_charge",
         "d4srev_atm",
@@ -1169,13 +1169,9 @@ fn o11_3_released_exchange_matches_component_central_difference() {
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap();
-        let analytic = gxtb_released_exchange_fixed_density_response(
-            &structure,
-            &model,
-            &components,
-            &density,
-        )
-        .unwrap();
+        let analytic =
+            gxtb_exchange_fixed_density_response(&structure, &model, &components, &density)
+                .unwrap();
 
         for atom in 0..structure.natoms {
             for cart in 0..3 {
@@ -1183,7 +1179,7 @@ fn o11_3_released_exchange_matches_component_central_difference() {
                 let mut minus = structure.clone();
                 plus.positions[atom][cart] += STEP;
                 minus.positions[atom][cart] -= STEP;
-                let plus_value = gxtb_released_exchange_fixed_density_lagrangian(
+                let plus_value = gxtb_exchange_fixed_density_lagrangian(
                     &plus,
                     &structure,
                     &model,
@@ -1191,7 +1187,7 @@ fn o11_3_released_exchange_matches_component_central_difference() {
                     &density,
                 )
                 .unwrap();
-                let minus_value = gxtb_released_exchange_fixed_density_lagrangian(
+                let minus_value = gxtb_exchange_fixed_density_lagrangian(
                     &minus,
                     &structure,
                     &model,
@@ -1223,7 +1219,7 @@ fn o11_3_released_exchange_matches_component_central_difference() {
                     plus.positions[atom][row] += displacement;
                     minus.positions[atom][row] -= displacement;
                 }
-                let plus_value = gxtb_released_exchange_fixed_density_lagrangian(
+                let plus_value = gxtb_exchange_fixed_density_lagrangian(
                     &plus,
                     &structure,
                     &model,
@@ -1231,7 +1227,7 @@ fn o11_3_released_exchange_matches_component_central_difference() {
                     &density,
                 )
                 .unwrap();
-                let minus_value = gxtb_released_exchange_fixed_density_lagrangian(
+                let minus_value = gxtb_exchange_fixed_density_lagrangian(
                     &minus,
                     &structure,
                     &model,

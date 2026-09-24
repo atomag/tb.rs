@@ -961,7 +961,7 @@ pub fn gxtb_source_field_scaled_column_daxpy(
     )
 }
 
-pub(crate) fn gxtb_get_kfock_apply_post_cluster3_ao_cache_row_daxpy_update(
+pub(crate) fn gxtb_kfock_add_row_scaled_overlap(
     target: &mut Array2<Real>,
     source: ArrayView2<'_, Real>,
     row_scales: ArrayView1<'_, Real>,
@@ -1015,7 +1015,7 @@ pub fn gxtb_get_kfock_apply_recovered_daxpy_updates(
 /// with a `var_4a0h` source descriptor and `var_760h` destination column. This
 /// wrapper names that exact recovered source-field update while leaving the
 /// final BO/onsite-RI chemistry label explicit.
-pub fn gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+pub fn gxtb_kfock_add_symmetric_onsite_source(
     density_overlap_source_matrix: &mut Array2<Real>,
     symmetric_source_matrix: ArrayView2<'_, Real>,
     onsite_fx_density_column_scales: ArrayView1<'_, Real>,
@@ -1070,11 +1070,7 @@ pub fn gxtb_get_kfock_apply_symmetric_source_line3283_daxpy_and_scatter(
         symmetric_source_matrix,
         onsite_fx_density_overlap_diagonal_scales,
     )?;
-    gxtb_get_kfock_apply_recovered_quarter_scatter_add(
-        scatter_target,
-        onsite_fx_product_row_sum,
-        target_indices,
-    )
+    gxtb_kfock_add_diagonal_scatter(scatter_target, onsite_fx_product_row_sum, target_indices)
 }
 
 /// Build the recovered `iStack_800` source vector from the current `var_4a8` column.
@@ -1197,13 +1193,13 @@ pub fn gxtb_get_kfock_product_row_sum_source(
 /// and therefore covers all `s`, `p`, `d`, and `f` shell topologies exposed by
 /// the basis object.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GxtbOfxEq156DualDensityChargeSourceWindow {
+pub struct GxtbOfxDualDensityChargeWindow {
     pub density_overlap: Array2<Real>,
     pub dual_density: Array2<Real>,
     pub dual_density_diagonal_source: Array1<Real>,
     pub overlap_weighted_density_overlap: Array2<Real>,
     pub overlap_weighted_column_sum_source: Array1<Real>,
-    pub get_gons_shell_pair_charge_source_window: Array3<Real>,
+    pub shell_pair_charge_window: Array3<Real>,
 }
 
 /// SI Eq.156 source-window differential with respect to an overlap-matrix perturbation.
@@ -1215,12 +1211,12 @@ pub struct GxtbOfxEq156DualDensityChargeSourceWindow {
 /// Eq.156.  This type stores the exact first differential of every Eq.156 field
 /// already used by the binary source setup.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GxtbOfxEq156DualDensityChargeSourceWindowOverlapDerivative {
+pub struct GxtbOfxDualDensityChargeWindowOverlapDerivative {
     pub density_overlap_derivative: Array2<Real>,
     pub dual_density_derivative: Array2<Real>,
     pub overlap_weighted_density_overlap_derivative: Array2<Real>,
     pub overlap_weighted_column_sum_source_derivative: Array1<Real>,
-    pub get_gons_shell_pair_charge_source_window_derivative: Array3<Real>,
+    pub shell_pair_charge_window_derivative: Array3<Real>,
 }
 
 /// q-vSZP chain-rule contribution to an AO overlap coordinate derivative.
@@ -1247,10 +1243,10 @@ pub struct GxtbQvszpOverlapDerivativeDescriptor {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg(feature = "gxtb-audit")]
 pub struct GxtbOfxEq156SpinResolvedDualDensityChargeSourceWindows {
-    pub alpha: GxtbOfxEq156DualDensityChargeSourceWindow,
-    pub beta: GxtbOfxEq156DualDensityChargeSourceWindow,
-    pub charge: GxtbOfxEq156DualDensityChargeSourceWindow,
-    pub magnetization: GxtbOfxEq156DualDensityChargeSourceWindow,
+    pub alpha: GxtbOfxDualDensityChargeWindow,
+    pub beta: GxtbOfxDualDensityChargeWindow,
+    pub charge: GxtbOfxDualDensityChargeWindow,
+    pub magnetization: GxtbOfxDualDensityChargeWindow,
 }
 
 /// Apply the q-vSZP effective-charge chain rule from paper Eqs. 9-11.
@@ -1309,7 +1305,7 @@ pub fn gxtb_qvszp_overlap_derivative_from_effective_charge_direction(
     })
 }
 
-fn validate_gxtb_ofx_eq156_density_overlap_inputs(
+fn validate_gxtb_ofx_density_overlap_inputs(
     basis: &BasisSet,
     overlap: ArrayView2<'_, Real>,
     density: ArrayView2<'_, Real>,
@@ -1367,14 +1363,14 @@ fn validate_gxtb_ofx_eq156_density_overlap_inputs(
 /// - `dual_density_diagonal_source[i] = (P*S)[i,i]`, equal to `P_tilde[i,i]`
 ///   for symmetric `P` and `S`;
 /// - `overlap_weighted_column_sum_source[j] = sum_i ((P*S)[i,j] * S[i,j])`;
-/// - `get_gons_shell_pair_charge_source_window[t,s,A]` is the AO-block average
+/// - `shell_pair_charge_window[t,s,A]` is the AO-block average
 ///   of `P_tilde` over target shell `t` and source shell `s` on atom `A`.
-pub fn gxtb_ofx_eq156_dual_density_charge_source_window(
+pub fn gxtb_ofx_dual_density_charge_source_window(
     basis: &BasisSet,
     overlap: ArrayView2<'_, Real>,
     density: ArrayView2<'_, Real>,
-) -> Result<GxtbOfxEq156DualDensityChargeSourceWindow> {
-    validate_gxtb_ofx_eq156_density_overlap_inputs(basis, overlap, density)?;
+) -> Result<GxtbOfxDualDensityChargeWindow> {
+    validate_gxtb_ofx_density_overlap_inputs(basis, overlap, density)?;
 
     let density_overlap = density.dot(&overlap);
     let overlap_density = overlap.dot(&density);
@@ -1407,8 +1403,7 @@ pub fn gxtb_ofx_eq156_dual_density_charge_source_window(
         ));
     }
 
-    let mut get_gons_shell_pair_charge_source_window =
-        Array3::<Real>::zeros((max_shells, max_shells, nat));
+    let mut shell_pair_charge_window = Array3::<Real>::zeros((max_shells, max_shells, nat));
     for atom in 0..nat {
         let shell_start = basis.ish_at[atom];
         let nlocal = basis.nsh_at[atom];
@@ -1458,19 +1453,18 @@ pub fn gxtb_ofx_eq156_dual_density_charge_source_window(
                         "g-xTB SI Eq.156 shell-pair source ({local_target},{local_source},{atom}) is invalid: {averaged}"
                     )));
                 }
-                get_gons_shell_pair_charge_source_window[[local_target, local_source, atom]] =
-                    averaged;
+                shell_pair_charge_window[[local_target, local_source, atom]] = averaged;
             }
         }
     }
 
-    Ok(GxtbOfxEq156DualDensityChargeSourceWindow {
+    Ok(GxtbOfxDualDensityChargeWindow {
         density_overlap,
         dual_density,
         dual_density_diagonal_source,
         overlap_weighted_density_overlap,
         overlap_weighted_column_sum_source,
-        get_gons_shell_pair_charge_source_window,
+        shell_pair_charge_window,
     })
 }
 
@@ -1485,17 +1479,17 @@ pub fn gxtb_ofx_eq156_dual_density_charge_source_window(
 /// `d((P*S) o S) = (P*dS) o S + (P*S) o dS`.
 ///
 /// This is the gradient-side counterpart of
-/// [`gxtb_ofx_eq156_dual_density_charge_source_window`].  It does not claim the
+/// [`gxtb_ofx_dual_density_charge_source_window`].  It does not claim the
 /// complete coordinate gradient; it supplies the descriptor derivative that is
 /// contracted with the actual overlap derivatives in the SI Lagrangian
 /// framework.
-pub fn gxtb_ofx_eq156_dual_density_charge_source_window_overlap_derivative(
+pub fn gxtb_ofx_dual_density_charge_source_window_overlap_derivative(
     basis: &BasisSet,
     overlap: ArrayView2<'_, Real>,
     density: ArrayView2<'_, Real>,
     overlap_derivative: ArrayView2<'_, Real>,
-) -> Result<GxtbOfxEq156DualDensityChargeSourceWindowOverlapDerivative> {
-    validate_gxtb_ofx_eq156_density_overlap_inputs(basis, overlap, density)?;
+) -> Result<GxtbOfxDualDensityChargeWindowOverlapDerivative> {
+    validate_gxtb_ofx_density_overlap_inputs(basis, overlap, density)?;
     if overlap_derivative.dim() != (basis.nao, basis.nao) {
         return Err(Error::InvalidInput(format!(
             "g-xTB SI Eq.156 overlap derivative shape {:?} does not match AO shape ({}, {})",
@@ -1547,7 +1541,7 @@ pub fn gxtb_ofx_eq156_dual_density_charge_source_window_overlap_derivative(
         ));
     }
 
-    let mut get_gons_shell_pair_charge_source_window_derivative =
+    let mut shell_pair_charge_window_derivative =
         Array3::<Real>::zeros((max_shells, max_shells, nat));
     for atom in 0..nat {
         let shell_start = basis.ish_at[atom];
@@ -1591,18 +1585,17 @@ pub fn gxtb_ofx_eq156_dual_density_charge_source_window_overlap_derivative(
                         "g-xTB SI Eq.156 derivative shell-pair source ({local_target},{local_source},{atom}) is invalid: {averaged}"
                     )));
                 }
-                get_gons_shell_pair_charge_source_window_derivative
-                    [[local_target, local_source, atom]] = averaged;
+                shell_pair_charge_window_derivative[[local_target, local_source, atom]] = averaged;
             }
         }
     }
 
-    Ok(GxtbOfxEq156DualDensityChargeSourceWindowOverlapDerivative {
+    Ok(GxtbOfxDualDensityChargeWindowOverlapDerivative {
         density_overlap_derivative,
         dual_density_derivative,
         overlap_weighted_density_overlap_derivative,
         overlap_weighted_column_sum_source_derivative,
-        get_gons_shell_pair_charge_source_window_derivative,
+        shell_pair_charge_window_derivative,
     })
 }
 
@@ -1622,17 +1615,13 @@ pub fn gxtb_ofx_eq156_spin_resolved_dual_density_charge_source_windows(
         )));
     }
 
-    let alpha = gxtb_ofx_eq156_dual_density_charge_source_window(basis, overlap, alpha_density)?;
-    let beta = gxtb_ofx_eq156_dual_density_charge_source_window(basis, overlap, beta_density)?;
+    let alpha = gxtb_ofx_dual_density_charge_source_window(basis, overlap, alpha_density)?;
+    let beta = gxtb_ofx_dual_density_charge_source_window(basis, overlap, beta_density)?;
     let charge_density = &alpha_density + &beta_density;
     let magnetization_density = &alpha_density - &beta_density;
-    let charge =
-        gxtb_ofx_eq156_dual_density_charge_source_window(basis, overlap, charge_density.view())?;
-    let magnetization = gxtb_ofx_eq156_dual_density_charge_source_window(
-        basis,
-        overlap,
-        magnetization_density.view(),
-    )?;
+    let charge = gxtb_ofx_dual_density_charge_source_window(basis, overlap, charge_density.view())?;
+    let magnetization =
+        gxtb_ofx_dual_density_charge_source_window(basis, overlap, magnetization_density.view())?;
 
     Ok(GxtbOfxEq156SpinResolvedDualDensityChargeSourceWindows {
         alpha,
@@ -2211,7 +2200,7 @@ pub fn gxtb_ofx_eq156_eq155_molecular_onecenter_tensor_from_onsite_fx_symv_sampl
             .iter()
             .map(|sample| sample.view())
             .collect::<Vec<_>>();
-        let recovered = gxtb_ofx_eq156_eq155_onecenter_tensor_from_onsite_fx_symv_samples(
+        let assembled_result = gxtb_ofx_eq156_eq155_onecenter_tensor_from_onsite_fx_symv_samples(
             basis,
             current_atom,
             &source_views,
@@ -2221,11 +2210,13 @@ pub fn gxtb_ofx_eq156_eq155_molecular_onecenter_tensor_from_onsite_fx_symv_sampl
         for local_target in 0..basis.nsh_at[current_atom] {
             for local_source in 0..basis.nsh_at[current_atom] {
                 onecenter_shell_tensor[[local_target, local_source, current_atom]] =
-                    recovered.onecenter_shell_tensor[[local_target, local_source, current_atom]];
+                    assembled_result.onecenter_shell_tensor
+                        [[local_target, local_source, current_atom]];
             }
         }
-        max_abs_residual = max_abs_residual.max(recovered.max_abs_residual);
-        max_target_shell_spread = max_target_shell_spread.max(recovered.max_target_shell_spread);
+        max_abs_residual = max_abs_residual.max(assembled_result.max_abs_residual);
+        max_target_shell_spread =
+            max_target_shell_spread.max(assembled_result.max_target_shell_spread);
         seen_atoms[current_atom] = true;
         recovered_atoms.push(current_atom);
     }
@@ -2244,19 +2235,19 @@ pub fn gxtb_ofx_eq156_eq155_complete_molecular_onecenter_tensor_from_onsite_fx_s
     basis: &BasisSet,
     atom_sample_sets: &[GxtbOfxEq156Eq155SymvAtomSampleSet],
 ) -> Result<GxtbOfxEq156Eq155SymvRecoveredMoleculeOnecenterTensor> {
-    let recovered =
+    let assembled_result =
         gxtb_ofx_eq156_eq155_molecular_onecenter_tensor_from_onsite_fx_symv_sample_sets(
             basis,
             atom_sample_sets,
         )?;
-    if recovered.recovered_atoms.len() != basis.nsh_at.len() {
+    if assembled_result.recovered_atoms.len() != basis.nsh_at.len() {
         return Err(Error::InvalidInput(format!(
             "g-xTB Eq.156/Eq.155 complete molecule-level onsite-FX symv inversion recovered {} atoms but basis has {} atoms",
-            recovered.recovered_atoms.len(),
+            assembled_result.recovered_atoms.len(),
             basis.nsh_at.len()
         )));
     }
-    Ok(recovered)
+    Ok(assembled_result)
 }
 
 /// Apply the recovered x64 `get_kfock` line-3283 scalar scatter update.
@@ -2267,7 +2258,7 @@ pub fn gxtb_ofx_eq156_eq155_complete_molecular_onecenter_tensor_from_onsite_fx_s
 /// `old + 0.25 * iStack_5e0[k]` using `vfmadd213sd`. The descriptor arithmetic
 /// is still caller-owned; this helper ports only the safe explicit-index
 /// scatter-add and keeps the recovered `0.25` literal named.
-pub fn gxtb_get_kfock_apply_recovered_quarter_scatter_add(
+pub fn gxtb_kfock_add_diagonal_scatter(
     mut target: ArrayViewMut1<'_, Real>,
     onsite_fx_product_row_sum: ArrayView1<'_, Real>,
     target_indices: &[usize],
@@ -2302,7 +2293,7 @@ pub fn gxtb_get_kfock_apply_recovered_quarter_scatter_add(
                 "g-xTB get_kfock line-3283 target scalar {target_index} must start finite, got {previous}"
             )));
         }
-        let updated = source_value.mul_add(GXTB_KFOCK_LINE_3283_SCATTER_PREFACTOR, previous);
+        let updated = source_value.mul_add(GXTB_KFOCK_DIAGONAL_SCATTER_PREFACTOR, previous);
         if !updated.is_finite() {
             return Err(Error::Numerical(format!(
                 "g-xTB get_kfock line-3283 scatter result for slot {slot} is invalid: {updated}"
@@ -2344,7 +2335,7 @@ pub struct GxtbKfockLine3297ScatterIndexInput {
 /// + 8 + 8*(slot-diagonal_lower)`. This helper takes the two byte strides after
 /// division by `sizeof(Real)` and returns element indices relative to the target
 /// base so the caller can feed them to
-/// [`gxtb_get_kfock_apply_recovered_quarter_scatter_add`].
+/// [`gxtb_kfock_add_diagonal_scatter`].
 #[cfg(feature = "gxtb-audit")]
 pub fn gxtb_get_kfock_line_3297_scatter_indices(
     input: GxtbKfockLine3297ScatterIndexInput,

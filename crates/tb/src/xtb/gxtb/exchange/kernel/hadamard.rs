@@ -40,13 +40,13 @@ pub struct GxtbKfockHadamardScaleViews<'a> {
 /// visible arg1 `iVar47 + 0x4c` is only the shell extent descriptor for
 /// `fcn.08031839`.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GxtbKfockCluster1ScaleFields {
+pub struct GxtbKfockLocalCorrectionScales {
     pub atom_bond_order_damping_matrix: Array2<Real>,
     pub onsite_fock_exchange_tensor: Array4<Real>,
     pub onsite_rotational_invariance_tensor: Array4<Real>,
 }
 
-impl GxtbKfockCluster1ScaleFields {
+impl GxtbKfockLocalCorrectionScales {
     /// Build known cluster-1 scale slots from recovered g-xTB tables.
     pub fn from_gxtb_tables(structure: &Structure, basis: &BasisSet) -> Result<Self> {
         let fields = Self {
@@ -63,7 +63,7 @@ impl GxtbKfockCluster1ScaleFields {
     }
 
     /// Return cluster-1 scale views, keeping shell-pair scale arg4 `0x140` explicit.
-    pub fn cluster1_scale_views<'a>(
+    pub fn scale_views<'a>(
         &'a self,
         basis: &BasisSet,
         shell_pair_scale: ArrayView2<'a, Real>,
@@ -86,14 +86,14 @@ impl GxtbKfockCluster1ScaleFields {
     }
 
     /// Attach recovered cluster-1 x64 literal prefactors to the known scale slots.
-    pub fn cluster1_scale_inputs_from_recovered_literals<'a>(
+    pub fn scale_inputs_with_prefactors<'a>(
         &'a self,
         basis: &BasisSet,
         shell_pair_scale: ArrayView2<'a, Real>,
     ) -> Result<GxtbKfockHadamardScaleInputs<'a>> {
-        let views = self.cluster1_scale_views(basis, shell_pair_scale)?;
-        Ok(gxtb_get_kfock_hadamard_recovered_literal_prefactors()
-            .cluster1
+        let views = self.scale_views(basis, shell_pair_scale)?;
+        Ok(gxtb_kfock_hadamard_prefactors()
+            .overlap_density_terms
             .with_scale_views(views))
     }
 
@@ -135,7 +135,7 @@ impl GxtbKfockCluster1ScaleFields {
 /// integer selector; it is tracked here as selector metadata, not as a `Real`
 /// multiplier for the safe AO helper.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GxtbKfockHadamardLiteralPrefactors {
+pub struct GxtbKfockHadamardPrefactors {
     pub shell_prefactor: Real,
     pub atom_prefactor: Option<Real>,
     pub onsite_fx_prefactor: Real,
@@ -143,7 +143,7 @@ pub struct GxtbKfockHadamardLiteralPrefactors {
     pub onsite_fx_aux_selector: Option<i32>,
 }
 
-impl GxtbKfockHadamardLiteralPrefactors {
+impl GxtbKfockHadamardPrefactors {
     pub(crate) fn with_scale_views<'a>(
         self,
         views: GxtbKfockHadamardScaleViews<'a>,
@@ -163,10 +163,10 @@ impl GxtbKfockHadamardLiteralPrefactors {
 
 /// Recovered literal-prefactor set for the three finite `get_kfock` clusters.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GxtbKfockHadamardClusterLiteralPrefactorSet {
-    pub cluster1: GxtbKfockHadamardLiteralPrefactors,
-    pub cluster2: GxtbKfockHadamardLiteralPrefactors,
-    pub cluster3: GxtbKfockHadamardLiteralPrefactors,
+pub struct GxtbKfockTermPrefactors {
+    pub overlap_density_terms: GxtbKfockHadamardPrefactors,
+    pub sandwiched_density_terms: GxtbKfockHadamardPrefactors,
+    pub density_terms: GxtbKfockHadamardPrefactors,
 }
 
 /// Return x64 literal Hadamard prefactors recovered from `get_kfock`.
@@ -176,24 +176,23 @@ pub struct GxtbKfockHadamardClusterLiteralPrefactorSet {
 ///   `0x08015453`, and `0x080154a0`.
 /// - cluster 2: `0x08015998`, `0x080159d9`, and `0x08015b28`.
 /// - cluster 3: `0x08015fea`, `0x0801607c`, and `0x080160dd`.
-pub fn gxtb_get_kfock_hadamard_recovered_literal_prefactors(
-) -> GxtbKfockHadamardClusterLiteralPrefactorSet {
-    GxtbKfockHadamardClusterLiteralPrefactorSet {
-        cluster1: GxtbKfockHadamardLiteralPrefactors {
+pub fn gxtb_kfock_hadamard_prefactors() -> GxtbKfockTermPrefactors {
+    GxtbKfockTermPrefactors {
+        overlap_density_terms: GxtbKfockHadamardPrefactors {
             shell_prefactor: 1.0,
             atom_prefactor: Some(-4.0),
             onsite_fx_prefactor: 0.5,
             onsite_ri_prefactor: -2.0,
             onsite_fx_aux_selector: Some(-1),
         },
-        cluster2: GxtbKfockHadamardLiteralPrefactors {
+        sandwiched_density_terms: GxtbKfockHadamardPrefactors {
             shell_prefactor: 1.0,
             atom_prefactor: None,
             onsite_fx_prefactor: 0.5,
             onsite_ri_prefactor: -2.0,
             onsite_fx_aux_selector: None,
         },
-        cluster3: GxtbKfockHadamardLiteralPrefactors {
+        density_terms: GxtbKfockHadamardPrefactors {
             shell_prefactor: 1.0,
             atom_prefactor: None,
             onsite_fx_prefactor: 0.5,

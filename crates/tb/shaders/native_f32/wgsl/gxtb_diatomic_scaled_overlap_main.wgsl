@@ -40,7 +40,7 @@ fn set_transform(row: u32, col: u32, value: f32) {
     transform[transform_index(row, col)] = value;
 }
 
-fn build_released_gxtb_transform(
+fn build_gxtb_ordered_transform(
     shell_count: u32,
     maximum_dimension: u32,
     displacement: vec3<f32>,
@@ -218,7 +218,7 @@ fn gxtb_diatomic_scaled_overlap_main(
     workgroupBarrier();
 
     if local_index == 0u {
-        build_released_gxtb_transform(
+        build_gxtb_ordered_transform(
             max(block.shell_counts.x, block.shell_counts.y),
             maximum_dimension,
             block_geometry[block_index].xyz,

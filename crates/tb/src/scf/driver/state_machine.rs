@@ -503,7 +503,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     let mut energy_prev = 0.0;
     let mut previous_delta_p: Option<f64> = None;
     let mut previous_gap: Option<f64> = None;
-    let mut gxtb_convergence_latch = GxtbReleasedConvergenceLatch::default();
+    let mut gxtb_convergence_latch = GxtbConvergenceLatch::default();
     let mut range_i_last_limits: Vec<Option<usize>> = vec![None; wfn.nspin.max(1)];
     let mut next_dense_fock_generation: Option<DenseFockStateGeneration> = None;
     let generation_pipeline_enabled = method_hooks.uses_generation_fock_pipeline(basis);
@@ -521,7 +521,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 .as_mut()
                 .expect("iteration-limit audit requires translation solver state")
                 .begin_iteration_limit_audit();
-            gxtb_convergence_latch = GxtbReleasedConvergenceLatch::default();
+            gxtb_convergence_latch = GxtbConvergenceLatch::default();
         }
         let translation_block_cycle = translation_block_solver
             .as_ref()

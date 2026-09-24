@@ -68,7 +68,7 @@ pub fn get_mayer_bond_orders_uhf(
 /// `wavefunction/mulliken.f90` has no such factor, so callers requesting source
 /// theory must continue to use [`get_mayer_bond_orders`] or
 /// [`get_mayer_bond_orders_by_spin`].
-pub fn get_mayer_bond_order_channels_released_gxtb(
+pub fn get_mayer_bond_order_channels_gxtb_ordered(
     densities: &[&Array2<f64>],
     overlap: &Array2<f64>,
     ao_to_atom: &[usize],

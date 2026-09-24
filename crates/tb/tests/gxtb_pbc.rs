@@ -10,7 +10,7 @@ use tb::coulomb::shell::shell_coulomb_gradient_sigma;
 use tb::disp::d4::D4Dispersion;
 use tb::electronic::density::compute_density;
 use tb::electronic::ElectronicState;
-use tb::integral::multipole_grad::multipole_grad_cgto_released_gxtb;
+use tb::integral::multipole_grad::multipole_grad_cgto_gxtb_ordered;
 use tb::scf::potential::Potential;
 use tb::scf::potential::ScfPotentialScratch;
 use tb::scf::solve_generalized_eigenvalue;
@@ -21,18 +21,16 @@ use tb::xtb::gxtb::multipole::electrostatics::{
     gxtb_aes_dipole_response_scale_cn_derivatives, GxtbAnisotropicElectrostatics,
 };
 use tb::xtb::gxtb::Model;
-use tb::xtb::h0::{
-    gxtb_h0_binary_anisotropy_field, gxtb_h0_pair_block_contributions, CoreHamiltonian,
-};
+use tb::xtb::h0::{gxtb_h0_anisotropy_field, gxtb_h0_pair_block_contributions, CoreHamiltonian};
 use tb::xtb::singlepoint::{
-    apply_gxtb_released_periodic_exchange_3d_sigma_assignment, gxtb_fused_h0_fixed_state_response,
-    gxtb_h0_anisotropy_fixed_density_field_adjoint,
+    assign_gxtb_periodic_exchange_sigma,
+    gxtb_exchange_fixed_density_response_split_with_shell_charges,
+    gxtb_fused_h0_fixed_state_response, gxtb_h0_anisotropy_fixed_density_field_adjoint,
     gxtb_h0_anisotropy_fixed_density_field_response,
     gxtb_h0_anisotropy_fixed_field_integral_pair_response,
     gxtb_h0_anisotropy_fixed_field_integral_response,
     gxtb_periodic_fused_h0_fixed_state_pair_response, gxtb_periodic_fused_h0_fixed_state_response,
-    gxtb_released_exchange_fixed_density_response_split_with_shell_charges,
-    gxtb_tb_aes_response_from_accepted_moments, GxtbPeriodicDerivativeReplayInput,
+    gxtb_tb_aes_response_from_accepted_moments, GxtbPeriodicDerivativeInput,
     GxtbPeriodicDerivativeWriter, ScfOptions,
 };
 use tb::xtb::stress::sigma_to_lattice_gradient;
@@ -198,14 +196,14 @@ fn o12_r0_periodic_derivative_replay_rejects_missing_energy_weighted_density() {
     wavefunction.initialize_occupation(structure.nelectrons(), 1);
     wavefunction.xmat.clear();
     let potential = Potential::new(&structure, calculator.basis(), 1, false);
-    let input = GxtbPeriodicDerivativeReplayInput {
+    let input = GxtbPeriodicDerivativeInput {
         wavefunction,
         final_potential: potential,
         exchange_shell_potential_handoff: Array1::zeros(calculator.basis().nsh),
     };
 
     let error = calculator
-        .replay_periodic_derivatives(&input, &ScfOptions::default())
+        .evaluate_periodic_derivatives(&input, &ScfOptions::default())
         .expect_err("incomplete derivative capsule must be rejected");
     assert!(
         error
@@ -247,13 +245,13 @@ fn o12_r0_periodic_derivative_replay_records_the_complete_production_writer_orde
         "NaCl replay state must converge"
     );
     wavefunction.update_energy_weighted_density();
-    let input = GxtbPeriodicDerivativeReplayInput {
+    let input = GxtbPeriodicDerivativeInput {
         wavefunction,
         final_potential: Potential::new(&structure, calculator.basis(), 1, false),
         exchange_shell_potential_handoff: Array1::zeros(calculator.basis().nsh),
     };
     let trace = calculator
-        .replay_periodic_derivatives(&input, &ScfOptions::default())
+        .evaluate_periodic_derivatives(&input, &ScfOptions::default())
         .expect("replay NaCl periodic derivative ledger");
 
     let expected = [
@@ -724,7 +722,7 @@ fn o12_3c_triclinic_h0_exchange_handoffs_distinguish_final_fock_from_postsolve_s
         prepared.acp_basis.nsh,
         "accepted qsh",
     ));
-    let split = gxtb_released_exchange_fixed_density_response_split_with_shell_charges(
+    let split = gxtb_exchange_fixed_density_response_split_with_shell_charges(
         &structure,
         &model,
         &prepared,
@@ -866,7 +864,7 @@ fn o12_3c_triclinic_capsule_replay_matches_complete_periodic_writer_ledger() {
         1,
         "replay vqp",
     );
-    let input = GxtbPeriodicDerivativeReplayInput {
+    let input = GxtbPeriodicDerivativeInput {
         wavefunction,
         final_potential: potential,
         exchange_shell_potential_handoff: Array1::from(descriptor_vector(
@@ -876,7 +874,7 @@ fn o12_3c_triclinic_capsule_replay_matches_complete_periodic_writer_ledger() {
         )),
     };
     let trace = calculator
-        .replay_periodic_derivatives(&input, &ScfOptions::default())
+        .evaluate_periodic_derivatives(&input, &ScfOptions::default())
         .expect("replay complete triclinic derivative capsule");
 
     let x86_boundary = |name: &str| -> &Value {
@@ -1121,7 +1119,7 @@ fn o12_6b_nacoo2_complete_derivative_capsule_matches_released_x86() {
         1,
         "NaCoO2 replay vqp",
     );
-    let input = GxtbPeriodicDerivativeReplayInput {
+    let input = GxtbPeriodicDerivativeInput {
         wavefunction,
         final_potential: potential,
         exchange_shell_potential_handoff: Array1::from(descriptor_vector(
@@ -1131,7 +1129,7 @@ fn o12_6b_nacoo2_complete_derivative_capsule_matches_released_x86() {
         )),
     };
     let trace = calculator
-        .replay_periodic_derivatives(&input, &ScfOptions::default())
+        .evaluate_periodic_derivatives(&input, &ScfOptions::default())
         .expect("replay complete NaCoO2 derivative capsule");
 
     let x86_boundary = |name: &str| -> &Value {
@@ -2182,7 +2180,7 @@ fn nacl_cycle15_aes_boundary() -> (
     let aes = model
         .aes_from_pre_scf_state_with_gxtb_defaults(&structure, &prepared.state)
         .unwrap()
-        .with_released_binary_periodic_boundary();
+        .with_unscaled_dipole_no_trace_periodic_derivatives();
     let accepted = &fixture["accepted_cycle_15"];
     let charges = finite_array(&accepted["qat"]["values"], structure.natoms, "qat");
     let dipoles = fortran_matrix_from_fixture(&accepted["dpat"], "dpat");
@@ -3200,8 +3198,8 @@ fn o12_3c_10f_4_ce2o3_h0_static_field_entry_matches_released_x86() {
     }
 
     let structure = periodic_structure_from_oracle(&oracle, "ce2o3_a_type");
-    let actual = gxtb_h0_binary_anisotropy_field(&structure)
-        .expect("build Ce2O3 released-binary H0 vector input");
+    let actual =
+        gxtb_h0_anisotropy_field(&structure).expect("build Ce2O3 released-binary H0 vector input");
     let expected = finite_array(
         &fixture["entry"]["values"],
         structure.natoms * 3,
@@ -4260,7 +4258,7 @@ fn o12_3c_10f_2c_x86_h0_f_s_caller_pair_reduction_parity() {
     let pair_r2 = pair_vector.iter().map(|value| value * value).sum::<f64>();
     let pair_vec = [pair_vector[0], pair_vector[1], pair_vector[2]];
     let (raw_p_p_overlap, _, _, raw_p_p_gradient, _, _, _, _) =
-        multipole_grad_cgto_released_gxtb(row_p, col_p, pair_r2, &pair_vec, h0_basis.intcut);
+        multipole_grad_cgto_gxtb_ordered(row_p, col_p, pair_r2, &pair_vec, h0_basis.intcut);
     let replay_pair = |density: &[Array2<f64>], xmat: &[Array2<f64>], potential: &Potential| {
         gxtb_periodic_fused_h0_fixed_state_pair_response(
             &structure,
@@ -4590,7 +4588,7 @@ fn o12_6d_ce2o3_fixed_state_derivative_writers_match_released_x86() {
         nspin,
         "Ce2O3 replay vqp",
     );
-    let input = GxtbPeriodicDerivativeReplayInput {
+    let input = GxtbPeriodicDerivativeInput {
         wavefunction,
         final_potential: potential,
         exchange_shell_potential_handoff: descriptor_vector(
@@ -4600,7 +4598,7 @@ fn o12_6d_ce2o3_fixed_state_derivative_writers_match_released_x86() {
         ),
     };
     let trace = calculator
-        .replay_periodic_derivatives(&input, &ScfOptions::default())
+        .evaluate_periodic_derivatives(&input, &ScfOptions::default())
         .expect("replay complete Ce2O3 derivative capsule");
 
     let x86_boundary = |name: &str| -> &Value {
@@ -4888,8 +4886,8 @@ fn o12_6a_nacoo2_h0_vector_input_matches_released_x86() {
     let root = fixture_root().join("nacoo2_layered");
     let oracle = read_json(&root.join("released.json"));
     let structure = periodic_structure_from_oracle(&oracle, "nacoo2_layered");
-    let actual = gxtb_h0_binary_anisotropy_field(&structure)
-        .expect("build NaCoO2 released-binary H0 vector input");
+    let actual =
+        gxtb_h0_anisotropy_field(&structure).expect("build NaCoO2 released-binary H0 vector input");
 
     // Released x86 argument 8 at tblite_xtb_h0::get_hamiltonian entry.
     // The descriptor is Fortran (3,nat), recorded atom-major here.
@@ -4978,7 +4976,7 @@ fn o12_2_released_periodic_exchange_writer_assignment_is_exact() {
     let gradient_before = gradient.clone();
     let mut sigma = Array2::from_elem((3, 3), 123.0);
 
-    apply_gxtb_released_periodic_exchange_3d_sigma_assignment(&gradient, &mut sigma).unwrap();
+    assign_gxtb_periodic_exchange_sigma(&gradient, &mut sigma).unwrap();
 
     assert_eq!(
         gradient, gradient_before,
@@ -4995,7 +4993,7 @@ fn o12_2_released_periodic_exchange_writer_assignment_is_exact() {
     assert_eq!(sigma, expected);
 
     let once = sigma.clone();
-    apply_gxtb_released_periodic_exchange_3d_sigma_assignment(&gradient, &mut sigma).unwrap();
+    assign_gxtb_periodic_exchange_sigma(&gradient, &mut sigma).unwrap();
     assert_eq!(sigma, once, "the bond-order 3D repeat must be idempotent");
 }
 
@@ -5752,11 +5750,7 @@ fn o12_3c_9_nacl_d4_exchange_repulsion_ledger_matches_released_x86() {
 
     let mut actual_exchange_sigma = post_d4_sigma.clone();
     let accumulated_gradient = post_d4_gradient.t().to_owned();
-    apply_gxtb_released_periodic_exchange_3d_sigma_assignment(
-        &accumulated_gradient,
-        &mut actual_exchange_sigma,
-    )
-    .unwrap();
+    assign_gxtb_periodic_exchange_sigma(&accumulated_gradient, &mut actual_exchange_sigma).unwrap();
     let expected_post_exchange_sigma = fortran_matrix_from_fixture(
         &fixture["post_exchange"]["raw_sigma"],
         "post-exchange sigma",
@@ -5864,7 +5858,7 @@ fn o12_3c_10d_1_nacl_exchange_wdensity_seed_matches_released_x86() {
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
     let qsh = wfn.qsh.first().expect("accepted charge-channel qsh");
-    let split = gxtb_released_exchange_fixed_density_response_split_with_shell_charges(
+    let split = gxtb_exchange_fixed_density_response_split_with_shell_charges(
         &structure,
         &model,
         &prepared,

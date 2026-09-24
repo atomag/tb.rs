@@ -18,7 +18,7 @@ use tb::audit::binary::exchange::{
     gxtb_kfock_hadamard_add_aliases, gxtb_kfock_pre_stage_symmetric_factor,
 };
 use tb::audit::exchange_recovery::{
-    gxtb_fock_charge_exchange_scaling_by_atom_shell, GxtbKfockCluster1ScaleFields,
+    gxtb_fock_charge_exchange_scaling_by_atom_shell, GxtbKfockLocalCorrectionScales,
     GxtbMfxOfxDenseFock,
 };
 use tb::audit::OneElectronResponseSource as GxtbOneElectronResponseReplaySource;
@@ -27,7 +27,7 @@ use tb::container::ContainerCache;
 use tb::disp::D4Dispersion;
 use tb::electronic::mulliken::get_mulliken_shell_charges;
 use tb::electronic::HamiltonianIntegrals;
-use tb::electronic::{get_mayer_bond_order_channels_released_gxtb, ElectronicState};
+use tb::electronic::{get_mayer_bond_order_channels_gxtb_ordered, ElectronicState};
 use tb::scf::{
     gxtb_printed_component_layers, scf_dynamic_slot_source_fingerprints,
     scf_next_scf_dynamic_scalar_content_ownership, scf_next_scf_dynamic_scalar_slots, InitialGuess,
@@ -600,7 +600,7 @@ fn run() -> Result<()> {
     );
     if let Some(matrices) = electronic_matrices.as_ref() {
         let densities = wfn.density.iter().take(wfn.nspin).collect::<Vec<_>>();
-        let mayer = get_mayer_bond_order_channels_released_gxtb(
+        let mayer = get_mayer_bond_order_channels_gxtb_ordered(
             &densities,
             &matrices.overlap,
             &wfn.ao_to_atom,
@@ -1677,7 +1677,7 @@ fn print_gxtb_pbc_acp_variant_audit(
         ("central_only", GxtbPbcAcpContraction::CentralOnly),
         (
             "binary_3d_stub_zero",
-            GxtbPbcAcpContraction::Binary3dStubZero,
+            GxtbPbcAcpContraction::ZeroPeriodicContribution,
         ),
     ];
 
@@ -2492,7 +2492,9 @@ fn compute_xtbrestart_component_values(
         dynamic_dispersion_atm_nonscf: 0.0,
         dynamic_dispersion_object_total: 0.0,
         dynamic_repulsion_current_charge: 0.0,
-        dynamic_repulsion_prescf_eeqbc: prepared_components.repulsion_energy.expect("host-prepared repulsion"),
+        dynamic_repulsion_prescf_eeqbc: prepared_components
+            .repulsion_energy
+            .expect("host-prepared repulsion"),
     };
 
     let d4_dispersion = D4Dispersion::from_inactive_released_binary_audit(structure);
@@ -2545,14 +2547,11 @@ fn compute_xtbrestart_component_values(
         values.exchange_ofx_offdiagonal_pair = exchange_energy.ofx_offdiagonal_pair;
         values.exchange_ofx_rotational_shell = exchange_energy.ofx_rotational_shell;
         values.exchange_same_center_onsite_handoff = exchange_energy.same_center_onsite_handoff;
-        values.exchange_recovered_kfock_hadamard = exchange_energy.recovered_kfock_hadamard;
+        values.exchange_recovered_kfock_hadamard = exchange_energy.combined_exchange;
         values.exchange_total = exchange_energy.total;
-        values.exchange_total_without_recovered_kfock =
-            exchange_energy.total_without_recovered_kfock;
-        values.exchange_kfock_source_ownership = dense_exchange
-            .recovered_kfock_source_ownership()
-            .label()
-            .to_string();
+        values.exchange_total_without_recovered_kfock = exchange_energy.separate_exchange_total;
+        values.exchange_kfock_source_ownership =
+            format!("{:?}", dense_exchange.kfock_runtime_status());
         values.exchange_available = true;
     }
 
@@ -2637,7 +2636,7 @@ fn print_xtbrestart_dynamic_slot_source_audit(
         let state_classes = layer
             .state_classes
             .iter()
-            .map(|state| state.paper_symbol())
+            .map(|state| state.reference_symbol())
             .collect::<Vec<_>>()
             .join(",");
         let dynamic_contents = layer
@@ -4443,7 +4442,7 @@ fn print_xtbrestart_recovered_kfock_audit(
         ));
     }
 
-    let scale_fields = GxtbKfockCluster1ScaleFields::from_gxtb_tables(structure, basis)?;
+    let scale_fields = GxtbKfockLocalCorrectionScales::from_gxtb_tables(structure, basis)?;
     let atom_shell_charge_exchange = gxtb_fock_charge_exchange_scaling_by_atom_shell(basis)?;
     let shell_scale =
         shell_pair_geometric_scale_from_atom_shell_descriptor(basis, &atom_shell_charge_exchange)?;
@@ -4479,7 +4478,7 @@ fn print_xtbrestart_recovered_kfock_audit(
 
         print_matrix_stats(
             &format!("xtbrestart_recovered_kfock_spin{ispin}_density_overlap_line1468"),
-            &stage.source_stage.density_overlap_after_line1468,
+            &stage.source_stage.density_overlap_workspace,
         );
         print_matrix_stats(
             &format!("xtbrestart_recovered_kfock_spin{ispin}_density_overlap_product"),
@@ -4517,8 +4516,7 @@ fn print_xtbrestart_recovered_kfock_audit(
                 .copied(),
         );
 
-        let scale_inputs = scale_fields
-            .cluster1_scale_inputs_from_recovered_literals(basis, shell_scale.view())?;
+        let scale_inputs = scale_fields.scale_inputs_with_prefactors(basis, shell_scale.view())?;
         let aliases = gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage(
             &stage,
             stage.source_stage.density_overlap_product.view(),

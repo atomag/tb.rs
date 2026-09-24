@@ -44,7 +44,7 @@ E_{\mathrm{self},i}=Z_i^2\sum_T K_{iT}.
 
 Consequently, each self image has unit derivative weight. The former derivative used half weight for the strain and CN response. This explained the residual Ti/O finite-difference error after the H1 correction.
 
-Production CPU and WGSL derivatives now use the energy-consistent unit weight. `GxtbRepulsionDerivativeConvention::ReleasedHalfSelfImages`, selected through `repulsion_gradient_sigma_with_convention`, retains the historical geometry-derivative convention explicitly. The WGSL pair kernel exposes the corresponding mode 1. Mode 0 is the production energy-consistent route. The one-atom periodic regression checks all nine strain components with CN response and separately pins the historical half-weight result. Energy values are unchanged by selecting the CPU derivative convention.
+Production CPU and WGSL derivatives now use the energy-consistent unit weight. `GxtbRepulsionDerivativeConvention::HalfWeightedSelfImages`, selected through `repulsion_gradient_sigma_with_convention`, retains the historical geometry-derivative convention explicitly. The WGSL pair kernel exposes the corresponding mode 1. Mode 0 is the production energy-consistent route. The one-atom periodic regression checks all nine strain components with CN response and separately pins the historical half-weight result. Energy values are unchanged by selecting the CPU derivative convention.
 
 ### Precompiled shader compatibility
 

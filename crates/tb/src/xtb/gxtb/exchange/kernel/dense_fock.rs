@@ -12,7 +12,7 @@ use crate::xtb::gxtb::audit::binary::exchange::gxtb_ofx_eq155_get_gons_onecenter
 /// Recovered shared `get_kfock` dense AO-cache contribution.
 ///
 /// This source-tensor backed runtime wrapper runs the recovered source stage,
-/// decoded global source producer, post-cluster3 AO-cache mutation, and final
+/// decoded global source producer, post-density_terms AO-cache mutation, and final
 /// symmetrization. It produces the full `get_kfock` AO cache for one density
 /// channel when supplied the binary-aligned one-center source tensor. Periodic
 /// ownership enters through accepted overlap/density/charge state and the
@@ -20,12 +20,12 @@ use crate::xtb::gxtb::audit::binary::exchange::gxtb_ofx_eq155_get_gons_onecenter
 #[derive(Debug, Clone)]
 pub struct GxtbKfockDenseFock {
     pub(crate) onecenter_shell_tensor: Array3<Real>,
-    pub(crate) onecenter_shell_tensor_source: GxtbKfockOnecenterShellTensorSource,
+    pub(crate) onecenter_shell_tensor_source: GxtbKfockOnecenterSource,
     pub(crate) live_shell_charges: Option<Array1<Real>>,
-    pub(crate) live_cache_fields: Option<GxtbGetGonsReleasedCacheFields>,
+    pub(crate) live_cache_fields: Option<GxtbOnsiteExchangeCache>,
     pub(crate) live_rotational_shell_scales: Option<Array1<Real>>,
     pub(crate) parameter_table: Option<GxtbParameterTable>,
-    pub(crate) cluster1_scale_fields: Option<GxtbKfockCluster1ScaleFields>,
+    pub(crate) local_correction_scales: Option<GxtbKfockLocalCorrectionScales>,
     periodic_translation_blocks_active: bool,
     /// Monotone exact AO support shared by SCF energy/Fock and final KFOCK
     /// reverse replay. New density couplings merge blocks but never split
@@ -33,18 +33,25 @@ pub struct GxtbKfockDenseFock {
     exact_ao_support: Option<Arc<GxtbExactAoBlocks>>,
 }
 
+/// Source policy for the one-center exchange tensor used by the dense K-Fock runtime.
+///
+/// The variants describe runtime data semantics. Equation-number and binary-recovery
+/// provenance belongs in the audit layer rather than in the production type system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GxtbKfockOnecenterShellTensorSource {
-    Fixed,
-    Eq155ChargeScaledLiveShellCharges,
-    Eq156DualDensityChargeSourceWindow,
+pub enum GxtbKfockOnecenterSource {
+    /// Use an already materialized one-center tensor without live state refresh.
+    FixedTensor,
+    /// Refresh the one-center tensor from the current SCC shell charges.
+    LiveShellCharges,
+    /// Rebuild the one-center tensor from the current dual-density charge window.
+    DualDensityChargeWindow,
 }
 
 #[cfg(feature = "webgpu")]
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct GxtbKfockDirectPreparedF32 {
     pub(crate) invariant_scale: Vec<f32>,
-    pub(crate) cluster1_scales: Vec<[f32; 2]>,
+    pub(crate) local_correction_scale_fields: Vec<[f32; 2]>,
     pub(crate) onsite_lambda: Vec<f32>,
     pub(crate) resident_pair_base_sp: Vec<[f32; 2]>,
     pub(crate) resident_pair_prefactor: Vec<f32>,
@@ -78,41 +85,41 @@ pub struct GxtbKfockSpinResolvedAoCache {
 /// cluster 3 uses `P`. The scale fields keep the SI Sec. 1.16 local correction
 /// objects together: finite atom BO damping plus onsite-FX and onsite-RI tensors.
 /// This is a replay/source contract; the table-backed combined exchange runtime
-/// activates it through `GXTB_KFOCK_HADAMARD_GATE` when live shell charges are
+/// activates it through `GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT` when live shell charges are
 /// available.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GxtbKfockOnsiteRiBoReplaySources {
-    pub source_families: GxtbKfockHadamardCallsiteSourceMatrices,
-    pub cluster1_scale_fields: GxtbKfockCluster1ScaleFields,
+pub struct GxtbKfockLocalCorrectionSources {
+    pub source_families: GxtbKfockHadamardSources,
+    pub local_correction_scales: GxtbKfockLocalCorrectionScales,
 }
 
 /// Recovered dense replay state for one density channel.
 ///
 /// This keeps the onsite-RI/BO source bundle, Eq.153/159 source-producer planes,
 /// pre-line-3220 source stage, dense product source, line-3220/3244 loop entry,
-/// and post-cluster3 AO-cache mutation inspectable as separate paper/binary
+/// and post-density_terms AO-cache mutation inspectable as separate paper/binary
 /// boundaries. The final Fock cache is
-/// `post_cluster3.final_cache`.
+/// `cache_assembly.final_cache`.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GxtbKfockDenseReplayForDensity {
-    pub onsite_ri_bo_sources: GxtbKfockOnsiteRiBoReplaySources,
+pub struct GxtbKfockDensityEvaluation {
+    pub onsite_ri_bo_sources: GxtbKfockLocalCorrectionSources,
     /// Invariant shell-pair coefficients reused by every directional
     /// derivative of this density channel.
     pub parameter_table: GxtbParameterTable,
     /// Accepted-shell `get_gons` fields.  These depend on the converged qsh,
     /// not on the Cartesian direction, so rebuilding them in every kgrad
     /// callback was pure duplicate work.
-    pub live_cache_fields: Option<GxtbGetGonsReleasedCacheFields>,
+    pub live_cache_fields: Option<GxtbOnsiteExchangeCache>,
     pub live_rotational_shell_scales: Option<Array1<Real>>,
-    pub source_producer_source_family: GxtbKfockGeneralSourceProducerSourceFamily,
-    pub source_stage: GxtbKfockRecoveredSourceStage,
+    pub source_producer_source_family: GxtbKfockProductSources,
+    pub source_stage: GxtbKfockSourceStage,
     pub dense_exchange_product_source: Array2<Real>,
-    pub cluster1_hadamard_source: Array2<Real>,
-    pub cluster2_hadamard_source: Array2<Real>,
-    pub cluster3_hadamard_source: Array2<Real>,
+    pub overlap_density_hadamard_source: Array2<Real>,
+    pub sandwiched_density_hadamard_source: Array2<Real>,
+    pub density_hadamard_source: Array2<Real>,
     pub source_accumulator_before_final_overlap: Array2<Real>,
     pub dense_exchange_loop_entry: Array2<Real>,
-    pub post_cluster3: GxtbKfockPostCluster3AoCacheMutation,
+    pub cache_assembly: GxtbKfockCacheAssembly,
 }
 
 #[cfg(feature = "gxtb-audit")]
@@ -198,17 +205,17 @@ pub fn gxtb_kfock_invariant_product_source_from_shell_charges(
     #[cfg(feature = "gxtb-audit")]
     note_gxtb_kfock_unprepared_live_source_build();
     let parameter_table = gxtb_kfock_default_parameter_table(structure, basis)?;
-    let get_gons =
-        gxtb_get_gons_released_cache_fields_from_shell_charges(structure, basis, shell_charges)?;
-    let rotational_shell_scales = gxtb_get_gons_cache290_shell_scales(
+    let onsite_cache =
+        gxtb_onsite_exchange_cache_from_shell_charges(structure, basis, shell_charges)?;
+    let rotational_shell_scales = gxtb_onsite_rotational_shell_scales(
         basis,
-        get_gons.cache_290_rotational_same_shell_scale.view(),
+        onsite_cache.rotational_same_shell_scale.view(),
     )?;
     gxtb_kfock_invariant_product_source_from_prepared_fields(
         basis,
         density,
         &parameter_table,
-        &get_gons,
+        &onsite_cache,
         rotational_shell_scales.view(),
     )
 }
@@ -217,7 +224,7 @@ fn gxtb_kfock_invariant_product_source_from_prepared_fields(
     basis: &BasisSet,
     density: ArrayView2<'_, Real>,
     parameter_table: &GxtbParameterTable,
-    get_gons: &GxtbGetGonsReleasedCacheFields,
+    onsite_cache: &GxtbOnsiteExchangeCache,
     rotational_shell_scales: ArrayView1<'_, Real>,
 ) -> Result<Array2<Real>> {
     validate_ofx_matrix_inputs(
@@ -238,7 +245,7 @@ fn gxtb_kfock_invariant_product_source_from_prepared_fields(
         &mut product_source,
         density,
         basis,
-        get_gons.cache_1a0_charge_scaled_lambda.view(),
+        onsite_cache.charge_scaled_lambda.view(),
         0.5,
     )?;
     gxtb_onsite_ri_hadamard_add(
@@ -265,7 +272,7 @@ pub(crate) fn gxtb_kfock_invariant_product_source_from_prepared_fields_in_blocks
     basis: &BasisSet,
     source: ArrayView2<'_, Real>,
     parameter_table: &GxtbParameterTable,
-    get_gons: &GxtbGetGonsReleasedCacheFields,
+    onsite_cache: &GxtbOnsiteExchangeCache,
     rotational_shell_scales: ArrayView1<'_, Real>,
     blocks: &GxtbExactAoBlocks,
 ) -> Result<Array2<Real>> {
@@ -280,7 +287,7 @@ pub(crate) fn gxtb_kfock_invariant_product_source_from_prepared_fields_in_blocks
         &mut product_source,
         basis,
         parameter_table,
-        get_gons,
+        onsite_cache,
         rotational_shell_scales,
         blocks,
         |mu, nu, _| source[[mu, nu]],
@@ -297,7 +304,7 @@ fn gxtb_kfock_write_invariant_source_in_blocks(
     product_source: &mut Array2<Real>,
     basis: &BasisSet,
     parameter_table: &GxtbParameterTable,
-    get_gons: &GxtbGetGonsReleasedCacheFields,
+    onsite_cache: &GxtbOnsiteExchangeCache,
     rotational_shell_scales: ArrayView1<'_, Real>,
     blocks: &GxtbExactAoBlocks,
     source_value: impl Fn(usize, usize, Real) -> Real,
@@ -313,13 +320,13 @@ fn gxtb_kfock_write_invariant_source_in_blocks(
         basis.nsh_at.len(),
     );
     if parameter_table.density.dim() != (basis.nsh, basis.nsh)
-        || get_gons.cache_1a0_charge_scaled_lambda.dim() != expected_tensor
+        || onsite_cache.charge_scaled_lambda.dim() != expected_tensor
         || rotational_shell_scales.len() != basis.nsh
     {
         return Err(Error::InvalidInput(format!(
             "g-xTB blocked invariant source has parameter/cache shapes {:?}, {:?}, and {}, expected ({}, {}), {:?}, and {}",
             parameter_table.density.dim(),
-            get_gons.cache_1a0_charge_scaled_lambda.dim(),
+            onsite_cache.charge_scaled_lambda.dim(),
             rotational_shell_scales.len(),
             basis.nsh,
             basis.nsh,
@@ -344,7 +351,7 @@ fn gxtb_kfock_write_invariant_source_in_blocks(
             let local_row = row_shell - basis.ish_at[row_atom];
             let local_col = col_shell - basis.ish_at[col_atom];
             value += 0.5
-                * get_gons.cache_1a0_charge_scaled_lambda[[local_row, local_col, row_atom]]
+                * onsite_cache.charge_scaled_lambda[[local_row, local_col, row_atom]]
                 * source_value;
         }
         if row_shell == col_shell {
@@ -371,7 +378,7 @@ fn gxtb_kfock_write_invariant_source_in_blocks(
 pub(crate) fn gxtb_kfock_local_product_source_from_prepared_fields(
     basis: &BasisSet,
     density: ArrayView2<'_, Real>,
-    get_gons: &GxtbGetGonsReleasedCacheFields,
+    onsite_cache: &GxtbOnsiteExchangeCache,
     rotational_shell_scales: ArrayView1<'_, Real>,
 ) -> Result<Array2<Real>> {
     validate_ofx_matrix_inputs(basis, "g-xTB local KFOCK Hadamard source", density, density)?;
@@ -380,7 +387,7 @@ pub(crate) fn gxtb_kfock_local_product_source_from_prepared_fields(
         &mut product_source,
         density,
         basis,
-        get_gons.cache_1a0_charge_scaled_lambda.view(),
+        onsite_cache.charge_scaled_lambda.view(),
         0.5,
     )?;
     gxtb_onsite_ri_hadamard_add(
@@ -407,7 +414,7 @@ pub(crate) fn gxtb_kfock_local_product_source_from_prepared_fields(
 pub(crate) fn gxtb_kfock_local_product_source_from_prepared_fields_in_blocks(
     basis: &BasisSet,
     source: ArrayView2<'_, Real>,
-    get_gons: &GxtbGetGonsReleasedCacheFields,
+    onsite_cache: &GxtbOnsiteExchangeCache,
     rotational_shell_scales: ArrayView1<'_, Real>,
     blocks: &GxtbExactAoBlocks,
 ) -> Result<Array2<Real>> {
@@ -429,10 +436,10 @@ pub(crate) fn gxtb_kfock_local_product_source_from_prepared_fields_in_blocks(
         basis.nsh_at.iter().copied().max().unwrap_or(0),
         basis.nsh_at.len(),
     );
-    if get_gons.cache_1a0_charge_scaled_lambda.dim() != expected_tensor {
+    if onsite_cache.charge_scaled_lambda.dim() != expected_tensor {
         return Err(Error::InvalidInput(format!(
             "g-xTB blocked local KFOCK onsite tensor shape {:?} does not match {:?}",
-            get_gons.cache_1a0_charge_scaled_lambda.dim(),
+            onsite_cache.charge_scaled_lambda.dim(),
             expected_tensor,
         )));
     }
@@ -452,7 +459,7 @@ pub(crate) fn gxtb_kfock_local_product_source_from_prepared_fields_in_blocks(
             let local_row = row_shell - basis.ish_at[row_atom];
             let local_col = col_shell - basis.ish_at[col_atom];
             value += 0.5
-                * get_gons.cache_1a0_charge_scaled_lambda[[local_row, local_col, row_atom]]
+                * onsite_cache.charge_scaled_lambda[[local_row, local_col, row_atom]]
                 * source_value;
         }
         if row_shell == col_shell {
@@ -494,7 +501,7 @@ fn gxtb_kfock_atom_ao_range(basis: &BasisSet, atom: usize) -> Result<(usize, usi
 fn validate_gxtb_kfock_local_product_fields(
     basis: &BasisSet,
     source: ArrayView2<'_, Real>,
-    get_gons: &GxtbGetGonsReleasedCacheFields,
+    onsite_cache: &GxtbOnsiteExchangeCache,
     rotational_shell_scales: ArrayView1<'_, Real>,
 ) -> Result<()> {
     validate_ofx_matrix_inputs(basis, "g-xTB local KFOCK Hadamard source", source, source)?;
@@ -507,10 +514,10 @@ fn validate_gxtb_kfock_local_product_fields(
     }
     let max_shells = basis.nsh_at.iter().copied().max().unwrap_or(0);
     let expected_tensor = (max_shells, max_shells, basis.nsh_at.len());
-    if get_gons.cache_1a0_charge_scaled_lambda.dim() != expected_tensor {
+    if onsite_cache.charge_scaled_lambda.dim() != expected_tensor {
         return Err(Error::InvalidInput(format!(
             "g-xTB local KFOCK onsite tensor shape {:?} does not match {:?}",
-            get_gons.cache_1a0_charge_scaled_lambda.dim(),
+            onsite_cache.charge_scaled_lambda.dim(),
             expected_tensor,
         )));
     }
@@ -523,7 +530,7 @@ fn fill_gxtb_kfock_local_product_atom_block(
     atom: usize,
     start: usize,
     source: ArrayView2<'_, Real>,
-    get_gons: &GxtbGetGonsReleasedCacheFields,
+    onsite_cache: &GxtbOnsiteExchangeCache,
     rotational_shell_scales: ArrayView1<'_, Real>,
 ) -> Result<()> {
     let size = target.nrows();
@@ -543,7 +550,7 @@ fn fill_gxtb_kfock_local_product_atom_block(
             let col_shell = basis.ao2sh[nu];
             let local_col_shell = col_shell - first_shell;
             let mut value = 0.5
-                * get_gons.cache_1a0_charge_scaled_lambda[[local_row_shell, local_col_shell, atom]]
+                * onsite_cache.charge_scaled_lambda[[local_row_shell, local_col_shell, atom]]
                 * source_value;
             if row_shell == col_shell {
                 value += -2.0 * rotational_shell_scales[row_shell] * source_value;
@@ -566,13 +573,13 @@ fn fill_gxtb_kfock_local_product_atom_block(
 pub(crate) fn gxtb_kfock_transform_to_local_product_source_in_place(
     target: &mut Array2<Real>,
     basis: &BasisSet,
-    get_gons: &GxtbGetGonsReleasedCacheFields,
+    onsite_cache: &GxtbOnsiteExchangeCache,
     rotational_shell_scales: ArrayView1<'_, Real>,
 ) -> Result<()> {
     validate_gxtb_kfock_local_product_fields(
         basis,
         target.view(),
-        get_gons,
+        onsite_cache,
         rotational_shell_scales,
     )?;
     for mu in 0..basis.nao {
@@ -589,8 +596,7 @@ pub(crate) fn gxtb_kfock_transform_to_local_product_source_in_place(
             }
             let local_col_shell = col_shell - basis.ish_at[row_atom];
             let mut value = 0.5
-                * get_gons.cache_1a0_charge_scaled_lambda
-                    [[local_row_shell, local_col_shell, row_atom]]
+                * onsite_cache.charge_scaled_lambda[[local_row_shell, local_col_shell, row_atom]]
                 * source_value;
             if row_shell == col_shell {
                 value += -2.0 * rotational_shell_scales[row_shell] * source_value;
@@ -623,11 +629,11 @@ pub(crate) fn gxtb_kfock_accumulate_overlap_local_product_source(
     overlap: ArrayView2<'_, Real>,
     basis: &BasisSet,
     source: ArrayView2<'_, Real>,
-    get_gons: &GxtbGetGonsReleasedCacheFields,
+    onsite_cache: &GxtbOnsiteExchangeCache,
     rotational_shell_scales: ArrayView1<'_, Real>,
     prefactor: Real,
 ) -> Result<()> {
-    validate_gxtb_kfock_local_product_fields(basis, source, get_gons, rotational_shell_scales)?;
+    validate_gxtb_kfock_local_product_fields(basis, source, onsite_cache, rotational_shell_scales)?;
     if overlap.dim() != (basis.nao, basis.nao) || target.dim() != (basis.nao, basis.nao) {
         return Err(Error::InvalidInput(
             "g-xTB local KFOCK overlap product has inconsistent dimensions".to_string(),
@@ -656,7 +662,7 @@ pub(crate) fn gxtb_kfock_accumulate_overlap_local_product_source(
             atom,
             start,
             source,
-            get_gons,
+            onsite_cache,
             rotational_shell_scales,
         )?;
         crate::blas::gemm_update_into(
@@ -695,33 +701,34 @@ pub fn gxtb_kfock_cluster1_product_source_from_shell_charges(
     let overlap_density = overlap.dot(&density);
     let density_overlap = density.dot(&overlap);
     let parameter_table = gxtb_kfock_default_parameter_table(structure, basis)?;
-    let cluster1_scales = GxtbKfockCluster1ScaleFields::from_gxtb_tables(structure, basis)?;
-    let get_gons =
-        gxtb_get_gons_released_cache_fields_from_shell_charges(structure, basis, shell_charges)?;
-    let rotational_shell_scales = gxtb_get_gons_cache290_shell_scales(
+    let local_correction_scale_fields =
+        GxtbKfockLocalCorrectionScales::from_gxtb_tables(structure, basis)?;
+    let onsite_cache =
+        gxtb_onsite_exchange_cache_from_shell_charges(structure, basis, shell_charges)?;
+    let rotational_shell_scales = gxtb_onsite_rotational_shell_scales(
         basis,
-        get_gons.cache_290_rotational_same_shell_scale.view(),
+        onsite_cache.rotational_same_shell_scale.view(),
     )?;
-    gxtb_kfock_cluster1_product_source_from_prepared_fields(
+    gxtb_kfock_overlap_density_source_from_prepared_fields(
         basis,
         overlap_density.view(),
         density_overlap.view(),
         &parameter_table,
-        &cluster1_scales,
-        &get_gons,
+        &local_correction_scale_fields,
+        &onsite_cache,
         rotational_shell_scales.view(),
         structure.periodic,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn gxtb_kfock_cluster1_product_source_from_prepared_fields(
+fn gxtb_kfock_overlap_density_source_from_prepared_fields(
     basis: &BasisSet,
     overlap_density: ArrayView2<'_, Real>,
     density_overlap: ArrayView2<'_, Real>,
     parameter_table: &GxtbParameterTable,
-    cluster1_scales: &GxtbKfockCluster1ScaleFields,
-    get_gons: &GxtbGetGonsReleasedCacheFields,
+    local_correction_scale_fields: &GxtbKfockLocalCorrectionScales,
+    onsite_cache: &GxtbOnsiteExchangeCache,
     rotational_shell_scales: ArrayView1<'_, Real>,
     periodic: PeriodicBoundary,
 ) -> Result<Array2<Real>> {
@@ -744,7 +751,9 @@ fn gxtb_kfock_cluster1_product_source_from_prepared_fields(
             &mut product_source,
             overlap_density,
             basis,
-            cluster1_scales.atom_bond_order_damping_matrix.view(),
+            local_correction_scale_fields
+                .atom_bond_order_damping_matrix
+                .view(),
             -4.0,
         )?;
     }
@@ -752,7 +761,7 @@ fn gxtb_kfock_cluster1_product_source_from_prepared_fields(
         &mut product_source,
         density_overlap,
         basis,
-        get_gons.cache_1a0_charge_scaled_lambda.view(),
+        onsite_cache.charge_scaled_lambda.view(),
         0.5,
     )?;
     gxtb_onsite_ri_hadamard_add(
@@ -775,13 +784,13 @@ fn gxtb_kfock_cluster1_product_source_from_prepared_fields(
 /// matching the four independently tested helpers used by the diagnostic
 /// replay while avoiding four full target/source validation traversals.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn gxtb_kfock_cluster1_product_source_from_prepared_fields_in_blocks(
+pub(crate) fn gxtb_kfock_overlap_density_source_from_prepared_fields_in_blocks(
     basis: &BasisSet,
     overlap_density: ArrayView2<'_, Real>,
     density_overlap: ArrayView2<'_, Real>,
     parameter_table: &GxtbParameterTable,
-    cluster1_scales: &GxtbKfockCluster1ScaleFields,
-    get_gons: &GxtbGetGonsReleasedCacheFields,
+    local_correction_scale_fields: &GxtbKfockLocalCorrectionScales,
+    onsite_cache: &GxtbOnsiteExchangeCache,
     rotational_shell_scales: ArrayView1<'_, Real>,
     periodic: PeriodicBoundary,
     blocks: &GxtbExactAoBlocks,
@@ -807,14 +816,15 @@ pub(crate) fn gxtb_kfock_cluster1_product_source_from_prepared_fields_in_blocks(
         if periodic == PeriodicBoundary::None {
             value += parameter_table.density[[row_shell, col_shell]] * sp_value;
             value += -4.0
-                * cluster1_scales.atom_bond_order_damping_matrix[[row_atom, col_atom]]
+                * local_correction_scale_fields.atom_bond_order_damping_matrix
+                    [[row_atom, col_atom]]
                 * sp_value;
         }
         if row_atom == col_atom {
             let local_row = row_shell - basis.ish_at[row_atom];
             let local_col = col_shell - basis.ish_at[col_atom];
             value += 0.5
-                * get_gons.cache_1a0_charge_scaled_lambda[[local_row, local_col, row_atom]]
+                * onsite_cache.charge_scaled_lambda[[local_row, local_col, row_atom]]
                 * ps_value;
         }
         if row_shell == col_shell {
@@ -838,15 +848,14 @@ pub fn gxtb_kfock_onsite_ri_bo_replay_sources_from_density_overlap(
     basis: &BasisSet,
     density_spin_slice: ArrayView2<'_, Real>,
     overlap: ArrayView2<'_, Real>,
-) -> Result<GxtbKfockOnsiteRiBoReplaySources> {
-    let source_families = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density_spin_slice,
-        overlap,
-    )?;
-    let cluster1_scale_fields = GxtbKfockCluster1ScaleFields::from_gxtb_tables(structure, basis)?;
-    Ok(GxtbKfockOnsiteRiBoReplaySources {
+) -> Result<GxtbKfockLocalCorrectionSources> {
+    let source_families =
+        gxtb_kfock_hadamard_sources_from_density_overlap(density_spin_slice, overlap)?;
+    let local_correction_scales =
+        GxtbKfockLocalCorrectionScales::from_gxtb_tables(structure, basis)?;
+    Ok(GxtbKfockLocalCorrectionSources {
         source_families,
-        cluster1_scale_fields,
+        local_correction_scales,
     })
 }
 
@@ -867,7 +876,7 @@ pub fn gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges(
         basis,
         shell_charges,
     )?;
-    Ok(tensors.eq155_charge_scaled_lambda)
+    Ok(tensors.source_charge_scaled_lambda)
 }
 
 /// Build the recovered SI Eq.155/159 one-center source tensor from an Eq.156 source window.
@@ -877,21 +886,19 @@ pub fn gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges(
 /// it onto all atom-local target/source shell pairs, and then feeds that
 /// target-shell-resolved window into the recovered `get_gons` Eq.155/159
 /// producer.
-pub fn gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density(
+pub fn gxtb_kfock_charge_scaled_onecenter_tensor_from_dual_density(
     structure: &Structure,
     basis: &BasisSet,
     overlap: ArrayView2<'_, Real>,
     density: ArrayView2<'_, Real>,
 ) -> Result<Array3<Real>> {
-    let source_window = gxtb_ofx_eq156_dual_density_charge_source_window(basis, overlap, density)?;
-    let tensors = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
+    let source_window = gxtb_ofx_dual_density_charge_source_window(basis, overlap, density)?;
+    let tensors = gxtb_onsite_source_tensors_from_charge_window(
         structure,
         basis,
-        source_window
-            .get_gons_shell_pair_charge_source_window
-            .view(),
+        source_window.shell_pair_charge_window.view(),
     )?;
-    Ok(tensors.eq155_charge_scaled_lambda)
+    Ok(tensors.source_charge_scaled_lambda)
 }
 
 /// Build the recovered Eq.155/159 tensors and keep the Eq.156 producer diagnostics visible.
@@ -901,16 +908,14 @@ pub fn gxtb_kfock_eq156_get_gons_source_window_and_onecenter_tensor(
     basis: &BasisSet,
     overlap: ArrayView2<'_, Real>,
     density: ArrayView2<'_, Real>,
-) -> Result<(GxtbOfxEq156DualDensityChargeSourceWindow, Array3<Real>)> {
-    let source_window = gxtb_ofx_eq156_dual_density_charge_source_window(basis, overlap, density)?;
-    let tensors = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
+) -> Result<(GxtbOfxDualDensityChargeWindow, Array3<Real>)> {
+    let source_window = gxtb_ofx_dual_density_charge_source_window(basis, overlap, density)?;
+    let tensors = gxtb_onsite_source_tensors_from_charge_window(
         structure,
         basis,
-        source_window
-            .get_gons_shell_pair_charge_source_window
-            .view(),
+        source_window.shell_pair_charge_window.view(),
     )?;
-    Ok((source_window, tensors.eq155_charge_scaled_lambda))
+    Ok((source_window, tensors.source_charge_scaled_lambda))
 }
 
 impl GxtbKfockDenseFock {
@@ -930,12 +935,12 @@ impl GxtbKfockDenseFock {
         }
         Ok(Self {
             onecenter_shell_tensor,
-            onecenter_shell_tensor_source: GxtbKfockOnecenterShellTensorSource::Fixed,
+            onecenter_shell_tensor_source: GxtbKfockOnecenterSource::FixedTensor,
             live_shell_charges: None,
             live_cache_fields: None,
             live_rotational_shell_scales: None,
             parameter_table: None,
-            cluster1_scale_fields: None,
+            local_correction_scales: None,
             periodic_translation_blocks_active: false,
             exact_ao_support: None,
         })
@@ -953,7 +958,7 @@ impl GxtbKfockDenseFock {
         onecenter_shell_tensor.mapv_inplace(|value| GXTB_MFX_FOCK_EXCHANGE_FRACTION * value);
         let mut runtime = Self::from_onecenter_shell_tensor(onecenter_shell_tensor)?
             .with_parameter_table(gxtb_kfock_default_parameter_table(structure, basis)?);
-        runtime.cluster1_scale_fields = Some(GxtbKfockCluster1ScaleFields::from_gxtb_tables(
+        runtime.local_correction_scales = Some(GxtbKfockLocalCorrectionScales::from_gxtb_tables(
             structure, basis,
         )?);
         Ok(runtime)
@@ -970,8 +975,7 @@ impl GxtbKfockDenseFock {
         basis: &BasisSet,
     ) -> Result<Self> {
         let mut runtime = Self::from_gxtb_tables(structure, basis)?;
-        runtime.onecenter_shell_tensor_source =
-            GxtbKfockOnecenterShellTensorSource::Eq155ChargeScaledLiveShellCharges;
+        runtime.onecenter_shell_tensor_source = GxtbKfockOnecenterSource::LiveShellCharges;
         Ok(runtime)
     }
 
@@ -981,13 +985,12 @@ impl GxtbKfockDenseFock {
     /// each density-channel replay, the runtime constructs `P_tilde = 0.5(PS+SP)`,
     /// projects it to the all-shell target/source `get_gons` window, and then
     /// applies the Eq.155/159 charge scaling.
-    pub fn from_gxtb_tables_with_eq156_dual_density_charge_source(
+    pub fn from_gxtb_tables_with_dual_density_charge_source(
         structure: &Structure,
         basis: &BasisSet,
     ) -> Result<Self> {
         let mut runtime = Self::from_gxtb_tables(structure, basis)?;
-        runtime.onecenter_shell_tensor_source =
-            GxtbKfockOnecenterShellTensorSource::Eq156DualDensityChargeSourceWindow;
+        runtime.onecenter_shell_tensor_source = GxtbKfockOnecenterSource::DualDensityChargeWindow;
         Ok(runtime)
     }
 
@@ -1003,8 +1006,7 @@ impl GxtbKfockDenseFock {
         shell_charges: ArrayView1<'_, Real>,
     ) -> Result<Self> {
         let mut runtime = Self::from_gxtb_tables(structure, basis)?;
-        runtime.onecenter_shell_tensor_source =
-            GxtbKfockOnecenterShellTensorSource::Eq155ChargeScaledLiveShellCharges;
+        runtime.onecenter_shell_tensor_source = GxtbKfockOnecenterSource::LiveShellCharges;
         runtime.install_live_shell_charge_source(structure, basis, shell_charges)?;
         Ok(runtime)
     }
@@ -1036,16 +1038,9 @@ impl GxtbKfockDenseFock {
         Ok(blocks)
     }
 
-    pub fn onecenter_shell_tensor_source_label(&self) -> &'static str {
-        match self.onecenter_shell_tensor_source {
-            GxtbKfockOnecenterShellTensorSource::Fixed => "fixed_onecenter_tensor",
-            GxtbKfockOnecenterShellTensorSource::Eq155ChargeScaledLiveShellCharges => {
-                "eq155_live_shell_charge_scaled"
-            }
-            GxtbKfockOnecenterShellTensorSource::Eq156DualDensityChargeSourceWindow => {
-                "eq156_dual_density_charge_source_window"
-            }
-        }
+    /// Semantic source policy used by the one-center exchange tensor.
+    pub const fn onecenter_source(&self) -> GxtbKfockOnecenterSource {
+        self.onecenter_shell_tensor_source
     }
 
     pub(crate) fn refresh_live_shell_charge_source_from_input(
@@ -1053,9 +1048,7 @@ impl GxtbKfockDenseFock {
         input: DenseFockInput<'_>,
         require_shell_charges: bool,
     ) -> Result<()> {
-        if self.onecenter_shell_tensor_source
-            != GxtbKfockOnecenterShellTensorSource::Eq155ChargeScaledLiveShellCharges
-        {
+        if self.onecenter_shell_tensor_source != GxtbKfockOnecenterSource::LiveShellCharges {
             return Ok(());
         }
         let Some(shell_charges) = input.charge_shell_charges else {
@@ -1087,16 +1080,11 @@ impl GxtbKfockDenseFock {
         basis: &BasisSet,
         shell_charges: ArrayView1<'_, Real>,
     ) -> Result<()> {
-        let fields = gxtb_get_gons_released_cache_fields_from_shell_charges(
-            structure,
-            basis,
-            shell_charges,
-        )?;
-        let rotational_shell_scales = gxtb_get_gons_cache290_shell_scales(
-            basis,
-            fields.cache_290_rotational_same_shell_scale.view(),
-        )?;
-        self.onecenter_shell_tensor = fields.cache_1a0_charge_scaled_lambda.clone();
+        let fields =
+            gxtb_onsite_exchange_cache_from_shell_charges(structure, basis, shell_charges)?;
+        let rotational_shell_scales =
+            gxtb_onsite_rotational_shell_scales(basis, fields.rotational_same_shell_scale.view())?;
+        self.onecenter_shell_tensor = fields.charge_scaled_lambda.clone();
         self.live_shell_charges = Some(shell_charges.to_owned());
         self.live_cache_fields = Some(fields);
         self.live_rotational_shell_scales = Some(rotational_shell_scales);
@@ -1146,8 +1134,7 @@ impl GxtbKfockDenseFock {
         if !matches!(
             structure.periodic,
             PeriodicBoundary::None | PeriodicBoundary::Bulk
-        ) || self.onecenter_shell_tensor_source
-            != GxtbKfockOnecenterShellTensorSource::Eq155ChargeScaledLiveShellCharges
+        ) || self.onecenter_shell_tensor_source != GxtbKfockOnecenterSource::LiveShellCharges
         {
             return Err(Error::InvalidInput("resident KFOCK requires the released live shell-charge owner and finite or bulk geometry".into()));
         }
@@ -1168,7 +1155,7 @@ impl GxtbKfockDenseFock {
         let parameter_table = self.parameter_table.as_ref().ok_or_else(|| {
             Error::InvalidInput("resident KFOCK requires the shell parameter table".into())
         })?;
-        let scales = self.cluster1_scale_fields.as_ref().ok_or_else(|| {
+        let scales = self.local_correction_scales.as_ref().ok_or_else(|| {
             Error::InvalidInput("resident KFOCK requires the cluster-1 scale fields".into())
         })?;
         let lambda0 = gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;
@@ -1237,7 +1224,7 @@ impl GxtbKfockDenseFock {
             for source in 0..nsh {
                 let source_atom = basis.sh2at[source];
                 let local_source = source - basis.ish_at[source_atom];
-                // Match the maintained periodic cluster1/local cluster2/3
+                // Match the maintained periodic overlap_density_terms/local sandwiched_density_terms/3
                 // producers: finite interatomic density/BO terms are absent.
                 // Onsite lambda, rotational terms and live derivatives remain.
                 let base = if periodic {
@@ -1300,9 +1287,10 @@ impl GxtbKfockDenseFock {
         let parameter_table = self.parameter_table.as_ref().ok_or_else(|| {
             Error::InvalidInput("direct WebGPU KFOCK needs the parameter table".to_string())
         })?;
-        let cluster1_scales = self.cluster1_scale_fields.as_ref().ok_or_else(|| {
-            Error::InvalidInput("direct WebGPU KFOCK needs cluster-1 scale fields".to_string())
-        })?;
+        let local_correction_scale_fields =
+            self.local_correction_scales.as_ref().ok_or_else(|| {
+                Error::InvalidInput("direct WebGPU KFOCK needs cluster-1 scale fields".to_string())
+            })?;
         let fields = self.live_cache_fields.as_ref().ok_or_else(|| {
             Error::InvalidInput("direct WebGPU KFOCK needs live get_gons fields".to_string())
         })?;
@@ -1318,10 +1306,12 @@ impl GxtbKfockDenseFock {
         let square = n.checked_mul(n).ok_or_else(|| {
             Error::InvalidInput("direct WebGPU KFOCK AO-square overflows usize".to_string())
         })?;
-        let max_local_shells = fields.cache_218_charge_derivative.dim().0;
+        let max_local_shells = fields.lambda_charge_derivative.dim().0;
         let shell_count = basis.nsh;
         output.invariant_scale.resize(square, 0.0);
-        output.cluster1_scales.resize(square, [0.0; 2]);
+        output
+            .local_correction_scale_fields
+            .resize(square, [0.0; 2]);
         output.onsite_lambda.resize(square, 0.0);
         output.onsite_lambda.fill(0.0);
         let shell_square = shell_count.checked_mul(shell_count).ok_or_else(|| {
@@ -1338,7 +1328,9 @@ impl GxtbKfockDenseFock {
                 let local_col = col_shell - basis.ish_at[col_atom];
                 let base = parameter_table.density[[row_shell, col_shell]];
                 let base_sp = base
-                    - 4.0 * cluster1_scales.atom_bond_order_damping_matrix[[row_atom, col_atom]];
+                    - 4.0
+                        * local_correction_scale_fields.atom_bond_order_damping_matrix
+                            [[row_atom, col_atom]];
                 let lambda_prefactor = if row_atom == col_atom {
                     GXTB_MFX_FOCK_EXCHANGE_FRACTION * lambda0[[local_row, local_col, row_atom]]
                 } else {
@@ -1374,13 +1366,14 @@ impl GxtbKfockDenseFock {
                 let local_col = col_shell - basis.ish_at[col_atom];
                 let base = parameter_table.density[[row_shell, col_shell]];
                 let base_sp = base
-                    - 4.0 * cluster1_scales.atom_bond_order_damping_matrix[[row_atom, col_atom]];
+                    - 4.0
+                        * local_correction_scale_fields.atom_bond_order_damping_matrix
+                            [[row_atom, col_atom]];
                 let mut invariant = base;
                 let mut sp_scale = base_sp;
                 let mut ps_scale = 0.0;
                 if row_atom == col_atom {
-                    let lambda =
-                        fields.cache_1a0_charge_scaled_lambda[[local_row, local_col, row_atom]];
+                    let lambda = fields.charge_scaled_lambda[[local_row, local_col, row_atom]];
                     invariant += 0.5 * lambda;
                     ps_scale += 0.5 * lambda;
                     output.onsite_lambda[index] = lambda as f32;
@@ -1391,7 +1384,7 @@ impl GxtbKfockDenseFock {
                     sp_scale -= 2.0 * rotational;
                 }
                 output.invariant_scale[index] = invariant as f32;
-                output.cluster1_scales[index] = [sp_scale as f32, ps_scale as f32];
+                output.local_correction_scale_fields[index] = [sp_scale as f32, ps_scale as f32];
             }
         }
         output.shell_owner_local.resize(shell_count, [0; 2]);
@@ -1428,7 +1421,7 @@ impl GxtbKfockDenseFock {
             for source in 0..max_local_shells {
                 for differentiated in 0..shell_count {
                     output.charge_derivative[index] =
-                        fields.cache_218_charge_derivative[[target, source, differentiated]] as f32;
+                        fields.lambda_charge_derivative[[target, source, differentiated]] as f32;
                     index += 1;
                 }
             }
@@ -1442,9 +1435,8 @@ impl GxtbKfockDenseFock {
         let mut index = 0;
         for target in 0..max_local_shells {
             for differentiated in 0..shell_count {
-                output.rotational_derivative[index] = fields
-                    .cache_2f0_rotational_same_shell_charge_derivative[[target, differentiated]]
-                    as f32;
+                output.rotational_derivative[index] =
+                    fields.rotational_same_shell_charge_derivative[[target, differentiated]] as f32;
                 index += 1;
             }
         }
@@ -1528,48 +1520,43 @@ impl GxtbKfockDenseFock {
     /// Replay one restricted spin channel of the recovered shared dense `get_kfock` path.
     ///
     /// This compatibility wrapper uses the released one-channel normalization.
-    pub fn replay_for_density(
+    pub fn evaluate_density(
         &self,
         structure: &Structure,
         basis: &BasisSet,
         overlap: ArrayView2<'_, Real>,
         density: ArrayView2<'_, Real>,
-    ) -> Result<GxtbKfockDenseReplayForDensity> {
-        self.replay_for_density_with_nspin(structure, basis, overlap, density, 1)
+    ) -> Result<GxtbKfockDensityEvaluation> {
+        self.evaluate_density_with_nspin(structure, basis, overlap, density, 1)
     }
 
     /// Replay one spin channel with the released restricted/unrestricted normalization.
-    pub fn replay_for_density_with_nspin(
+    pub fn evaluate_density_with_nspin(
         &self,
         structure: &Structure,
         basis: &BasisSet,
         overlap: ArrayView2<'_, Real>,
         density: ArrayView2<'_, Real>,
         nspin: usize,
-    ) -> Result<GxtbKfockDenseReplayForDensity> {
+    ) -> Result<GxtbKfockDensityEvaluation> {
         let spin_scale = gxtb_get_kfock_spin_scale(nspin)?;
         let nao = basis.nao();
-        let source_families =
-            gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-                density, overlap,
-            )?;
-        let cluster1_scale_fields = if let Some(fields) = self.cluster1_scale_fields.as_ref() {
+        let source_families = gxtb_kfock_hadamard_sources_from_density_overlap(density, overlap)?;
+        let local_correction_scales = if let Some(fields) = self.local_correction_scales.as_ref() {
             fields.clone()
         } else {
-            GxtbKfockCluster1ScaleFields::from_gxtb_tables(structure, basis)?
+            GxtbKfockLocalCorrectionScales::from_gxtb_tables(structure, basis)?
         };
-        let onsite_ri_bo_sources = GxtbKfockOnsiteRiBoReplaySources {
+        let onsite_ri_bo_sources = GxtbKfockLocalCorrectionSources {
             source_families,
-            cluster1_scale_fields,
+            local_correction_scales,
         };
         let dynamic_onecenter_shell_tensor = if self.onecenter_shell_tensor_source
-            == GxtbKfockOnecenterShellTensorSource::Eq156DualDensityChargeSourceWindow
+            == GxtbKfockOnecenterSource::DualDensityChargeWindow
         {
-            Some(
-                gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density(
-                    structure, basis, overlap, density,
-                )?,
-            )
+            Some(gxtb_kfock_charge_scaled_onecenter_tensor_from_dual_density(
+                structure, basis, overlap, density,
+            )?)
         } else {
             None
         };
@@ -1579,7 +1566,7 @@ impl GxtbKfockDenseFock {
             self.live_shell_charges
                 .as_ref()
                 .map(|shell_charges| {
-                    gxtb_get_gons_released_cache_fields_from_shell_charges(
+                    gxtb_onsite_exchange_cache_from_shell_charges(
                         structure,
                         basis,
                         shell_charges.view(),
@@ -1594,16 +1581,16 @@ impl GxtbKfockDenseFock {
                 live_cache_fields
                     .as_ref()
                     .map(|fields| {
-                        gxtb_get_gons_cache290_shell_scales(
+                        gxtb_onsite_rotational_shell_scales(
                             basis,
-                            fields.cache_290_rotational_same_shell_scale.view(),
+                            fields.rotational_same_shell_scale.view(),
                         )
                     })
                     .transpose()?
             };
         let onecenter_shell_tensor = live_cache_fields
             .as_ref()
-            .map(|fields| &fields.cache_1a0_charge_scaled_lambda)
+            .map(|fields| &fields.charge_scaled_lambda)
             .or(dynamic_onecenter_shell_tensor.as_ref())
             .map(|tensor| tensor.view())
             .unwrap_or_else(|| self.onecenter_shell_tensor.view());
@@ -1620,9 +1607,8 @@ impl GxtbKfockDenseFock {
         } else {
             gxtb_kfock_default_parameter_table(structure, basis)?
         };
-        let source_producer_source_family =
-            gxtb_kfock_general_source_producer_source_family(basis, density, overlap)?;
-        let dense_exchange_product_source = if let (Some(get_gons), Some(rotational_scales)) = (
+        let source_producer_source_family = gxtb_kfock_product_sources(basis, density, overlap)?;
+        let dense_exchange_product_source = if let (Some(onsite_cache), Some(rotational_scales)) = (
             live_cache_fields.as_ref(),
             live_rotational_shell_scales.as_ref(),
         ) {
@@ -1630,7 +1616,7 @@ impl GxtbKfockDenseFock {
                 basis,
                 density,
                 &parameter_table,
-                get_gons,
+                onsite_cache,
                 rotational_scales.view(),
             )?
         } else {
@@ -1640,67 +1626,67 @@ impl GxtbKfockDenseFock {
                 &parameter_table,
             )?
         };
-        let mut cluster1_hadamard_source = Array2::<Real>::zeros((nao, nao));
-        let mut cluster2_hadamard_source = Array2::<Real>::zeros((nao, nao));
-        let mut cluster3_hadamard_source = Array2::<Real>::zeros((nao, nao));
+        let mut overlap_density_hadamard_source = Array2::<Real>::zeros((nao, nao));
+        let mut sandwiched_density_hadamard_source = Array2::<Real>::zeros((nao, nao));
+        let mut density_hadamard_source = Array2::<Real>::zeros((nao, nao));
         let mut source_accumulator_before_final_overlap = Array2::<Real>::zeros((nao, nao));
-        let loop_entry = if let (Some(get_gons), Some(rotational_scales)) = (
+        let loop_entry = if let (Some(onsite_cache), Some(rotational_scales)) = (
             live_cache_fields.as_ref(),
             live_rotational_shell_scales.as_ref(),
         ) {
-            let cluster1 = gxtb_kfock_cluster1_product_source_from_prepared_fields(
+            let overlap_density_terms = gxtb_kfock_overlap_density_source_from_prepared_fields(
                 basis,
                 onsite_ri_bo_sources
                     .source_families
-                    .cluster1_overlap_density
+                    .overlap_density_source
                     .view(),
-                source_stage.density_overlap_after_line1468.view(),
+                source_stage.density_overlap_workspace.view(),
                 &parameter_table,
-                &onsite_ri_bo_sources.cluster1_scale_fields,
-                get_gons,
+                &onsite_ri_bo_sources.local_correction_scales,
+                onsite_cache,
                 rotational_scales.view(),
                 structure.periodic,
             )?;
-            let cluster2_density = onsite_ri_bo_sources
+            let sandwiched_density_source = onsite_ri_bo_sources
                 .source_families
-                .cluster2_overlap_density_overlap
+                .half_overlap_density_overlap_source
                 .view();
-            let cluster2 = if structure.periodic == PeriodicBoundary::None {
+            let sandwiched_density_terms = if structure.periodic == PeriodicBoundary::None {
                 gxtb_kfock_invariant_product_source_from_prepared_fields(
                     basis,
-                    cluster2_density,
+                    sandwiched_density_source,
                     &parameter_table,
-                    get_gons,
+                    onsite_cache,
                     rotational_scales.view(),
                 )?
             } else {
                 gxtb_kfock_local_product_source_from_prepared_fields(
                     basis,
-                    cluster2_density,
-                    get_gons,
+                    sandwiched_density_source,
+                    onsite_cache,
                     rotational_scales.view(),
                 )?
             };
-            cluster1_hadamard_source.assign(&cluster1);
-            cluster2_hadamard_source.assign(&cluster2);
-            let cluster3 = if structure.periodic == PeriodicBoundary::None {
+            overlap_density_hadamard_source.assign(&overlap_density_terms);
+            sandwiched_density_hadamard_source.assign(&sandwiched_density_terms);
+            let density_terms = if structure.periodic == PeriodicBoundary::None {
                 dense_exchange_product_source.clone()
             } else {
                 gxtb_kfock_local_product_source_from_prepared_fields(
                     basis,
                     density,
-                    get_gons,
+                    onsite_cache,
                     rotational_scales.view(),
                 )?
             };
-            cluster3_hadamard_source.assign(&cluster3);
+            density_hadamard_source.assign(&density_terms);
 
             // x86 before/after captures at the DSYMM and DGEMM callsites prove
             // beta=1 accumulation at both outputs. Preserve the already-built
             // cluster-1 workspace and cluster-2 cache rather than overwriting
             // zero scratch matrices as the earlier replay did.
-            let mut source_accumulator = cluster1;
-            gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+            let mut source_accumulator = overlap_density_terms;
+            gxtb_kfock_add_symmetric_onsite_source(
                 &mut source_accumulator,
                 overlap,
                 source_stage
@@ -1708,14 +1694,14 @@ impl GxtbKfockDenseFock {
                     .onsite_fx_density_column
                     .view(),
             )?;
-            source_accumulator += &(overlap.dot(&cluster3) * 0.5);
+            source_accumulator += &(overlap.dot(&density_terms) * 0.5);
             source_accumulator_before_final_overlap.assign(&source_accumulator);
             // The cluster-2 local cache remains in cache+0x3b0 while the
             // cluster-3 DSYMM/DGEMM product is assembled in its late scratch.
             // The final AO-cache handoff adds that product to the retained
             // cluster-2 cache.  In the frozen periodic NaCl capture, omitting
-            // cluster2 predicts every final off-diagonal residual exactly.
-            cluster2 + source_accumulator.dot(&overlap)
+            // sandwiched_density_terms predicts every final off-diagonal residual exactly.
+            sandwiched_density_terms + source_accumulator.dot(&overlap)
         } else {
             gxtb_kfock_dense_loop_entry_stage_product_sym(
                 overlap,
@@ -1725,14 +1711,14 @@ impl GxtbKfockDenseFock {
             )?
         };
         let scatter_indices = gxtb_kfock_default_ao_cache_scatter_indices(nao)?;
-        let mutation = gxtb_kfock_post3_cache_update_from_stage_sym(
+        let mutation = gxtb_kfock_assemble_cache_from_source_stage_sym(
             loop_entry.view(),
             overlap,
             &source_stage,
             &scatter_indices,
             spin_scale,
         )?;
-        Ok(GxtbKfockDenseReplayForDensity {
+        Ok(GxtbKfockDensityEvaluation {
             onsite_ri_bo_sources,
             parameter_table,
             live_cache_fields,
@@ -1740,12 +1726,12 @@ impl GxtbKfockDenseFock {
             source_producer_source_family,
             source_stage,
             dense_exchange_product_source,
-            cluster1_hadamard_source,
-            cluster2_hadamard_source,
-            cluster3_hadamard_source,
+            overlap_density_hadamard_source,
+            sandwiched_density_hadamard_source,
+            density_hadamard_source,
             source_accumulator_before_final_overlap,
             dense_exchange_loop_entry: loop_entry,
-            post_cluster3: mutation,
+            cache_assembly: mutation,
         })
     }
 
@@ -1755,7 +1741,7 @@ impl GxtbKfockDenseFock {
     /// plane and independently rebuilds the same `P*S`, `S*P`, and
     /// `0.5*S*P*S` products for several consumers. This compact path forms
     /// those three canonical products once, feeds the captured live-cache
-    /// cluster topology, and returns only the final post-cluster3 cache.
+    /// cluster topology, and returns only the final post-density_terms cache.
     pub(crate) fn production_cache_for_density_with_nspin(
         &self,
         structure: &Structure,
@@ -1812,12 +1798,12 @@ impl GxtbKfockDenseFock {
             || self.live_cache_fields.is_none()
             || self.live_rotational_shell_scales.is_none()
             || self.parameter_table.is_none()
-            || self.cluster1_scale_fields.is_none()
+            || self.local_correction_scales.is_none()
         {
             let cache =
                 self.fock_matrix_for_density_with_nspin(structure, basis, overlap, density, nspin)?;
             let scalar_response = if let Some(fields) = self.live_cache_fields.as_ref() {
-                gxtb_get_kfock_scalar_response_replay_with_blocks(
+                gxtb_kfock_shell_charge_response_with_blocks(
                     basis,
                     density,
                     overlap,
@@ -1843,7 +1829,10 @@ impl GxtbKfockDenseFock {
             .live_rotational_shell_scales
             .as_ref()
             .expect("checked above");
-        let cluster1_scale_fields = self.cluster1_scale_fields.as_ref().expect("checked above");
+        let local_correction_scales = self
+            .local_correction_scales
+            .as_ref()
+            .expect("checked above");
 
         // x64 line 1468: P*S.  The accepted SCF density is symmetric, so the
         // pure-Rust GEMM is the same upper-triangle DSYMM product used by the
@@ -1898,7 +1887,7 @@ impl GxtbKfockDenseFock {
                 .as_slice()
                 .expect("owned KFOCK source vector is contiguous"),
             basis,
-            live_cache_fields.cache_1a0_charge_scaled_lambda.view(),
+            live_cache_fields.charge_scaled_lambda.view(),
         )?;
         gxtb_onsite_fx_onecenter_shell_tensor_symv(
             onsite_fx_density_overlap_diagonal
@@ -1908,7 +1897,7 @@ impl GxtbKfockDenseFock {
                 .as_slice()
                 .expect("owned KFOCK source vector is contiguous"),
             basis,
-            live_cache_fields.cache_1a0_charge_scaled_lambda.view(),
+            live_cache_fields.charge_scaled_lambda.view(),
         )?;
         gxtb_onsite_fx_onecenter_shell_tensor_symv(
             onsite_fx_product_row_sum
@@ -1918,7 +1907,7 @@ impl GxtbKfockDenseFock {
                 .as_slice()
                 .expect("owned KFOCK source vector is contiguous"),
             basis,
-            live_cache_fields.cache_1a0_charge_scaled_lambda.view(),
+            live_cache_fields.charge_scaled_lambda.view(),
         )?;
         let onsite_elapsed = onsite_started.elapsed();
         // The scalar handoff consumes the three canonical products but not the
@@ -1934,19 +1923,20 @@ impl GxtbKfockDenseFock {
         )?;
 
         let periodic_compact = structure.periodic != PeriodicBoundary::None;
-        let cluster1_started = crate::time::Instant::now();
-        let cluster1 = gxtb_kfock_cluster1_product_source_from_prepared_fields_in_blocks(
-            basis,
-            overlap_density.view(),
-            density_overlap.view(),
-            parameter_table,
-            cluster1_scale_fields,
-            live_cache_fields,
-            rotational_shell_scales.view(),
-            structure.periodic,
-            blocks,
-        )?;
-        let cluster1_elapsed = cluster1_started.elapsed();
+        let overlap_density_term_started = crate::time::Instant::now();
+        let overlap_density_terms =
+            gxtb_kfock_overlap_density_source_from_prepared_fields_in_blocks(
+                basis,
+                overlap_density.view(),
+                density_overlap.view(),
+                parameter_table,
+                local_correction_scales,
+                live_cache_fields,
+                rotational_shell_scales.view(),
+                structure.periodic,
+                blocks,
+            )?;
+        let overlap_density_term_elapsed = overlap_density_term_started.elapsed();
         // Scalar response and cluster 1 were the last consumers of PS/SP.
         // Reuse PS for the density-based source, and release an independently
         // owned SP for nonsymmetric callers. No additional matrix copy occurs.
@@ -1969,7 +1959,7 @@ impl GxtbKfockDenseFock {
             Some(source)
         };
         let product_source_elapsed = product_source_started.elapsed();
-        let cluster2_started = crate::time::Instant::now();
+        let sandwiched_density_term_started = crate::time::Instant::now();
         if periodic_compact {
             // The periodic cluster-2 source is atom-block diagonal. Its input
             // is no longer needed after the scalar handoff.
@@ -1996,12 +1986,12 @@ impl GxtbKfockDenseFock {
                 |_, _, value| value,
             )?;
         }
-        let cluster2_elapsed = cluster2_started.elapsed();
+        let sandwiched_density_term_elapsed = sandwiched_density_term_started.elapsed();
         // Captured live-cache topology: cluster 1 is retained, line 3211
         // adds the onsite column source, cluster 3 adds 0.5*S*X, and the
         // final DGEMM accumulates that product into retained cluster 2.
         let lowering_started = crate::time::Instant::now();
-        let mut source_accumulator = cluster1;
+        let mut source_accumulator = overlap_density_terms;
         blocks.scaled_column_daxpy(
             &mut source_accumulator,
             overlap,
@@ -2051,7 +2041,7 @@ impl GxtbKfockDenseFock {
                         "compact g-xTB post-cluster3 scatter view failed: {err}"
                     ))
                 })?;
-            gxtb_get_kfock_apply_recovered_quarter_scatter_add(
+            gxtb_kfock_add_diagonal_scatter(
                 scatter_target,
                 onsite_fx_product_row_sum.view(),
                 &scatter_indices,
@@ -2067,8 +2057,8 @@ impl GxtbKfockDenseFock {
                 products_elapsed.as_secs_f64() * 1.0e3,
                 onsite_elapsed.as_secs_f64() * 1.0e3,
                 product_source_elapsed.as_secs_f64() * 1.0e3,
-                cluster1_elapsed.as_secs_f64() * 1.0e3,
-                cluster2_elapsed.as_secs_f64() * 1.0e3,
+                overlap_density_term_elapsed.as_secs_f64() * 1.0e3,
+                sandwiched_density_term_elapsed.as_secs_f64() * 1.0e3,
                 lowering_elapsed.as_secs_f64() * 1.0e3,
                 total_started.elapsed().as_secs_f64() * 1.0e3,
             );
@@ -2079,7 +2069,7 @@ impl GxtbKfockDenseFock {
         {
             let reference =
                 self.fock_matrix_for_density_with_nspin(structure, basis, overlap, density, nspin)?;
-            let reference_scalar = gxtb_get_kfock_scalar_response_replay_with_blocks(
+            let reference_scalar = gxtb_kfock_shell_charge_response_with_blocks(
                 basis,
                 density,
                 overlap,
@@ -2147,8 +2137,8 @@ impl GxtbKfockDenseFock {
         nspin: usize,
     ) -> Result<Array2<Real>> {
         Ok(self
-            .replay_for_density_with_nspin(structure, basis, overlap, density, nspin)?
-            .post_cluster3
+            .evaluate_density_with_nspin(structure, basis, overlap, density, nspin)?
+            .cache_assembly
             .final_cache)
     }
 }
@@ -2158,7 +2148,7 @@ impl GxtbKfockDenseFock {
 ///
 /// This is intentionally not the compact SI Eq. 153 MFX expression. It includes
 /// the density-overlap source staging, decoded upstream product-source production,
-/// the line-3220/3244 `S_sym * X * S` handoff, post-cluster3 cache mutation,
+/// the line-3220/3244 `S_sym * X * S` handoff, post-density_terms cache mutation,
 /// and final symmetrization. The caller supplies the one-center source tensor
 /// explicitly because the default table-derived tensor is not yet a proven
 /// substitute for the binary object slot on all systems.
@@ -2187,9 +2177,8 @@ pub fn gxtb_kfock_ao_cache_from_eq156_dual_density_charge_source(
     overlap: ArrayView2<'_, Real>,
     density: ArrayView2<'_, Real>,
 ) -> Result<Array2<Real>> {
-    let runtime = GxtbKfockDenseFock::from_gxtb_tables_with_eq156_dual_density_charge_source(
-        structure, basis,
-    )?;
+    let runtime =
+        GxtbKfockDenseFock::from_gxtb_tables_with_dual_density_charge_source(structure, basis)?;
     runtime.fock_matrix_for_density(structure, basis, overlap, density)
 }
 
@@ -2240,13 +2229,13 @@ pub fn gxtb_kfock_spin_resolved_ao_cache_from_eq156_dual_density_charge_source_a
         )));
     }
 
-    let alpha_onecenter = gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density(
+    let alpha_onecenter = gxtb_kfock_charge_scaled_onecenter_tensor_from_dual_density(
         structure,
         basis,
         overlap,
         alpha_density,
     )?;
-    let beta_onecenter = gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density(
+    let beta_onecenter = gxtb_kfock_charge_scaled_onecenter_tensor_from_dual_density(
         structure,
         basis,
         overlap,
@@ -2439,7 +2428,7 @@ mod resident_metadata_tests {
             assert!(owner.live_cache_fields.is_none());
             assert!(owner.live_shell_charges.is_none());
             assert!(actual.invariant_scale.is_empty());
-            assert!(actual.cluster1_scales.is_empty());
+            assert!(actual.local_correction_scale_fields.is_empty());
             assert!(actual.onsite_lambda.is_empty());
             assert_eq!(actual.resident_pair_base_sp.len(), basis.nsh * basis.nsh);
             assert_eq!(actual.resident_pair_prefactor.len(), basis.nsh * basis.nsh);

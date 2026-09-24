@@ -12,6 +12,9 @@
 //! shell-resolved fourth-order source remains separately selectable because the
 //! released executable writes that shell potential directly.
 
+#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+mod resident_response;
+
 use super::support::{
     shell_hardness_from_table, xtb_element_index as gxtb_element_index,
     xtb_shell_index as gxtb_shell_index,
@@ -27,11 +30,6 @@ use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, ArrayView3, ArrayViewMut1};
-
-pub mod first;
-pub mod fourth;
-pub mod second;
-pub mod third;
 
 #[doc(hidden)]
 pub use self::{
@@ -217,11 +215,11 @@ pub struct GxtbFirstOrderFockContribution {
 ///
 /// The same cached matrix supplies SI Eqs. 100b/101 energy, charge potential,
 /// fixed-charge Cartesian/lattice derivatives, and the Eq. 102 CN adjoint.
-pub struct PaperScreenedCoulombCache {
+pub struct ScreenedCoulombCache {
     inner: ShellCoulombCache,
 }
 
-impl PaperScreenedCoulombCache {
+impl ScreenedCoulombCache {
     pub fn new(
         model: &GxtbSecondOrderShellTb,
         structure: &Structure,
@@ -358,7 +356,7 @@ pub struct Expansion {
     /// One shared SI Eq. 101 kernel cache serves sequential CPU TB1/TB2 paths.
     /// Resident periodic WebGPU preparation defers this dense CPU producer until
     /// a CPU energy/potential/derivative owner actually requests it.
-    second_order_cache: Option<PaperScreenedCoulombCache>,
+    second_order_cache: Option<ScreenedCoulombCache>,
     second_order_structure: Structure,
     third_order: GxtbThirdOrderShellTb,
     fourth_order: GxtbFourthOrderShellTb,
@@ -435,11 +433,7 @@ impl GxtbShellTbRuntime {
         let second_order_cache = if defer_second_order_cache {
             None
         } else {
-            Some(PaperScreenedCoulombCache::new(
-                &second_order,
-                structure,
-                basis,
-            )?)
+            Some(ScreenedCoulombCache::new(&second_order, structure, basis)?)
         };
 
         let third_order = if defer_second_order_cache {
@@ -502,13 +496,13 @@ impl GxtbShellTbRuntime {
         self.second_order_cache.is_some()
     }
 
-    pub fn second_order_cache(&self) -> &PaperScreenedCoulombCache {
+    pub fn second_order_cache(&self) -> &ScreenedCoulombCache {
         self.second_order_cache
             .as_ref()
             .expect("g-xTB Eq.101 CPU cache has not been materialized")
     }
 
-    pub fn second_order_cache_mut(&mut self) -> &mut PaperScreenedCoulombCache {
+    pub fn second_order_cache_mut(&mut self) -> &mut ScreenedCoulombCache {
         // Handing out mutable access to the Eq. 101 kernel owner may rebuild
         // `amat`, which is one of the two producers of the retained Eq. 86
         // offsite potential. Drop the derived value rather than let it go
@@ -521,7 +515,7 @@ impl GxtbShellTbRuntime {
 
     fn ensure_second_order_cache(&mut self, basis: &BasisSet) -> Result<()> {
         if self.second_order_cache.is_none() {
-            self.second_order_cache = Some(PaperScreenedCoulombCache::new(
+            self.second_order_cache = Some(ScreenedCoulombCache::new(
                 &self.second_order,
                 &self.second_order_structure,
                 basis,
@@ -2356,7 +2350,7 @@ pub fn gxtb_tb2_shell_hardness_cn_derivative(
     )
 }
 
-fn required_gxtb_tb2_shell_hardness_cn_derivative(
+pub(crate) fn required_gxtb_tb2_shell_hardness_cn_derivative(
     atomic_number: usize,
     shell: usize,
     coordination_number: Real,
@@ -3195,8 +3189,7 @@ mod tests {
         let cn = [0.25, 0.30];
         let model =
             GxtbSecondOrderShellTb::from_gxtb_tables(structure, &basis, &cn).expect("TB2 model");
-        let mut cache =
-            PaperScreenedCoulombCache::new(&model, structure, &basis).expect("TB2 cache");
+        let mut cache = ScreenedCoulombCache::new(&model, structure, &basis).expect("TB2 cache");
         let q = array![0.21, -0.17];
         let direction = array![0.31, -0.23];
         let eps = 1.0e-6;
@@ -3238,8 +3231,7 @@ mod tests {
         let model =
             GxtbSecondOrderShellTb::from_gxtb_tables(structure, &basis, &cn).expect("TB2 model");
         let q = array![0.21, -0.17];
-        let mut cache =
-            PaperScreenedCoulombCache::new(&model, structure, &basis).expect("TB2 cache");
+        let mut cache = ScreenedCoulombCache::new(&model, structure, &basis).expect("TB2 cache");
         let (gradient, _) = cache
             .fixed_charge_gradient_sigma(&model, structure, &basis, &q)
             .expect("analytic TB2 gradient");
@@ -3249,10 +3241,9 @@ mod tests {
         let mut minus = structure.clone();
         plus.positions[1].x += step;
         minus.positions[1].x -= step;
-        let mut plus_cache =
-            PaperScreenedCoulombCache::new(&model, &plus, &basis).expect("plus cache");
+        let mut plus_cache = ScreenedCoulombCache::new(&model, &plus, &basis).expect("plus cache");
         let mut minus_cache =
-            PaperScreenedCoulombCache::new(&model, &minus, &basis).expect("minus cache");
+            ScreenedCoulombCache::new(&model, &minus, &basis).expect("minus cache");
         let e_plus = plus_cache.energy(&q).expect("plus energy");
         let e_minus = minus_cache.energy(&q).expect("minus energy");
         let finite_difference = (e_plus - e_minus) / (2.0 * step);
@@ -3279,8 +3270,7 @@ mod tests {
         let model =
             GxtbSecondOrderShellTb::from_gxtb_tables(structure, &basis, &cn).expect("TB2 model");
         let q = array![0.21, -0.17];
-        let mut cache =
-            PaperScreenedCoulombCache::new(&model, structure, &basis).expect("TB2 cache");
+        let mut cache = ScreenedCoulombCache::new(&model, structure, &basis).expect("TB2 cache");
         let adjoint = cache
             .coordination_number_adjoint(&model, structure, &basis, &cn, &q)
             .expect("CN adjoint");
@@ -3295,9 +3285,9 @@ mod tests {
         let minus_model = GxtbSecondOrderShellTb::from_gxtb_tables(structure, &basis, &cn_minus)
             .expect("minus model");
         let mut plus_cache =
-            PaperScreenedCoulombCache::new(&plus_model, structure, &basis).expect("plus cache");
+            ScreenedCoulombCache::new(&plus_model, structure, &basis).expect("plus cache");
         let mut minus_cache =
-            PaperScreenedCoulombCache::new(&minus_model, structure, &basis).expect("minus cache");
+            ScreenedCoulombCache::new(&minus_model, structure, &basis).expect("minus cache");
         let finite_difference = (plus_cache.energy(&q).expect("plus energy")
             - minus_cache.energy(&q).expect("minus energy"))
             / (2.0 * step);
@@ -3478,12 +3468,12 @@ mod tests {
             .first_order
             .offsite_potential_from_kernel(&basis, runtime.first_order_offsite_cache().amat())
             .expect("legacy finite offsite potential");
-        let recovered = runtime
+        let assembled_result = runtime
             .first_order_offsite_potential(&basis)
             .expect("recovered periodic-capable offsite potential");
 
-        assert_eq!(legacy.len(), recovered.len());
-        for (actual, expected) in recovered.iter().zip(legacy.iter()) {
+        assert_eq!(legacy.len(), assembled_result.len());
+        for (actual, expected) in assembled_result.iter().zip(legacy.iter()) {
             assert!(
                 (actual - expected).abs() < 1.0e-14,
                 "zero-image periodic-capable TB1 offsite potential must replay the finite Eq. 86 path: actual={actual}, expected={expected}"

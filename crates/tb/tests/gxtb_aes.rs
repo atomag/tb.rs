@@ -646,7 +646,7 @@ fn gxtb_aes_eq116_terms_match_independent_reference_for_all_five_channels() {
     let model = GxtbAnisotropicElectrostatics::from_reference_distances(
         reference_distances.clone(),
         damping_params,
-        GxtbAesTermWeights::all_paper_terms(),
+        GxtbAesTermWeights::all_multipole_terms(),
     )
     .unwrap();
     let charges = charges();
@@ -654,7 +654,7 @@ fn gxtb_aes_eq116_terms_match_independent_reference_for_all_five_channels() {
     let quadrupoles = quadrupoles();
 
     let actual = model
-        .paper_energy_terms(&structure, &charges, &dipoles, &quadrupoles)
+        .variational_energy_terms(&structure, &charges, &dipoles, &quadrupoles)
         .unwrap();
     let expected = independent_eq116_terms(
         &structure,
@@ -698,7 +698,7 @@ fn gxtb_aes_default_fock_is_full_eq116_derivative_with_binary_quadrupole_trace_g
     let model = GxtbAnisotropicElectrostatics::from_reference_distances(
         reference_distances,
         GxtbAesDampingParameters::gxtb_2025_defaults(),
-        GxtbAesTermWeights::all_paper_terms(),
+        GxtbAesTermWeights::all_multipole_terms(),
     )
     .unwrap();
 

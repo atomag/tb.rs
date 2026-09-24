@@ -12,7 +12,7 @@ use nalgebra::Point3;
 use serde::Deserialize;
 use std::fs;
 use std::path::PathBuf;
-use tb::electronic::{get_mayer_bond_order_channels_released_gxtb, ElectronicState};
+use tb::electronic::{get_mayer_bond_order_channels_gxtb_ordered, ElectronicState};
 use tb::xtb::h0::gxtb_h0_reference_occ;
 use tb::xtb::{Gxtb, GxtbCalculation, ScfOptions};
 
@@ -229,7 +229,10 @@ fn check_case(case: &Case, oracle: &Oracle, failures: &mut Vec<String>) {
         .gradient(&ScfOptions::default())
         .unwrap_or_else(|error| panic!("Z={} final product: {error}", case.atomic_number));
     let overlap = calculator.overlap().expect("prepared overlap");
-    let wavefunction = calculator.state().unwrap().expect("accepted heavy-element state");
+    let wavefunction = calculator
+        .state()
+        .unwrap()
+        .expect("accepted heavy-element state");
     if !result.energy.convergence.converged {
         failures.push(format!(
             "Z={} {} did not converge",
@@ -353,7 +356,7 @@ fn check_case(case: &Case, oracle: &Oracle, failures: &mut Vec<String>) {
         .iter()
         .take(wavefunction.nspin)
         .collect::<Vec<_>>();
-    let mayer = get_mayer_bond_order_channels_released_gxtb(
+    let mayer = get_mayer_bond_order_channels_gxtb_ordered(
         &densities,
         &overlap,
         &wavefunction.ao_to_atom,

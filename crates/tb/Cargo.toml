@@ -8,6 +8,11 @@ repository.workspace = true
 description = "Light-weight tight-binding framework for extended tight-binding Hamiltonians"
 autobenches = false
 
+[[bin]]
+name = "memory-phases-bench"
+path = "src/bin/memory-phases-bench.rs"
+required-features = ["serde_json"]
+
 [lints]
 workspace = true
 

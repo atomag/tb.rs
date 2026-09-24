@@ -59,7 +59,7 @@ pub fn ofx_dual_density_derivative(
 /// `((2l+1) delta[kappa,lambda] - 1)/(2l+1)`
 /// `* P_tilde[kappa,kappa] * Lambda[kappa,lambda] * P_tilde[lambda,lambda]`.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GxtbOfxEq155EnergyAssembly {
+pub struct GxtbOfxEnergyComponents {
     pub offdiagonal_pair_energy_density: Array2<Real>,
     pub rotational_shell_energy_density: Array2<Real>,
     pub offdiagonal_pair_energy: Real,
@@ -75,7 +75,7 @@ pub struct GxtbOfxEq155EnergyAssembly {
 /// the first Eq. 159 bracket are combined. The four rotational fields keep the
 /// printed `1/4` bracket split explicit for auditability.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GxtbOfxEq159FockAssembly {
+pub struct GxtbOfxFockComponents {
     pub offdiagonal_mu_center_term: Array2<Real>,
     pub offdiagonal_nu_center_term: Array2<Real>,
     pub rotational_mu_lambda_term: Array2<Real>,
@@ -89,11 +89,11 @@ pub struct GxtbOfxEq159FockAssembly {
 
 /// Static paper-to-code map for SI Eqs. 155-159.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GxtbOfxEq155Eq159TermMapping {
+pub struct GxtbOfxTermReference {
     pub equation: &'static str,
     pub si_expression: &'static str,
     pub rust_field_or_function: &'static str,
-    pub binary_parameter_source: &'static str,
+    pub parameter_source: &'static str,
 }
 
 /// Recovered OFX parameter metadata from the closed g-xTB binary.
@@ -132,54 +132,54 @@ pub fn gxtb_ofx_onecenter_channel_index(lhs_angular: usize, rhs_angular: usize) 
     Some(gxtb_onecxints_data::LIDX[lower + gxtb_onecxints_data::MAX_ANGULAR * upper])
 }
 
-pub fn gxtb_ofx_eq155_eq159_term_mappings() -> &'static [GxtbOfxEq155Eq159TermMapping] {
-    const MAPPINGS: [GxtbOfxEq155Eq159TermMapping; 6] = [
-        GxtbOfxEq155Eq159TermMapping {
+pub fn gxtb_ofx_term_mappings() -> &'static [GxtbOfxTermReference] {
+    const MAPPINGS: [GxtbOfxTermReference; 6] = [
+        GxtbOfxTermReference {
             equation: "SI Eq. 155",
             si_expression: "P_tilde[kappa,lambda] Lambda[kappa,lambda] P_tilde[kappa,lambda], kappa != lambda, kappa/lambda on same atom",
-            rust_field_or_function: "GxtbOfxEq155EnergyAssembly::offdiagonal_pair_energy_density",
-            binary_parameter_source: "Lambda = alpha * onecxints[lidx(l_kappa,l_lambda), Z]",
+            rust_field_or_function: "GxtbOfxEnergyComponents::offdiagonal_pair_energy_density",
+            parameter_source: "Lambda = alpha * onecxints[lidx(l_kappa,l_lambda), Z]",
         },
-        GxtbOfxEq155Eq159TermMapping {
+        GxtbOfxTermReference {
             equation: "SI Eq. 155",
             si_expression: "((2l+1) delta[kappa,lambda] - 1)/(2l+1) P_tilde[kappa,kappa] Lambda[kappa,lambda] P_tilde[lambda,lambda]",
-            rust_field_or_function: "GxtbOfxEq155EnergyAssembly::rotational_shell_energy_density",
-            binary_parameter_source: "same one-center Lambda table; only p/d/f same-shell blocks contribute",
+            rust_field_or_function: "GxtbOfxEnergyComponents::rotational_shell_energy_density",
+            parameter_source: "same one-center Lambda table; only p/d/f same-shell blocks contribute",
         },
-        GxtbOfxEq155Eq159TermMapping {
+        GxtbOfxTermReference {
             equation: "SI Eq. 156",
             si_expression: "P_tilde = 1/2 * (P S + S P)",
             rust_field_or_function: "ofx_dual_density",
-            binary_parameter_source: "runtime density and AO overlap",
+            parameter_source: "runtime density and AO overlap",
         },
-        GxtbOfxEq155Eq159TermMapping {
+        GxtbOfxTermReference {
             equation: "SI Eq. 159",
             si_expression: "same-atom off-diagonal mu-center contraction",
-            rust_field_or_function: "GxtbOfxEq159FockAssembly::offdiagonal_mu_center_term",
-            binary_parameter_source: "Lambda AO matrix expanded from onecxints and scaled by alpha",
+            rust_field_or_function: "GxtbOfxFockComponents::offdiagonal_mu_center_term",
+            parameter_source: "Lambda AO matrix expanded from onecxints and scaled by alpha",
         },
-        GxtbOfxEq155Eq159TermMapping {
+        GxtbOfxTermReference {
             equation: "SI Eq. 159",
             si_expression: "same-atom off-diagonal nu-center contraction",
-            rust_field_or_function: "GxtbOfxEq159FockAssembly::offdiagonal_nu_center_term",
-            binary_parameter_source: "Lambda AO matrix expanded from onecxints and scaled by alpha",
+            rust_field_or_function: "GxtbOfxFockComponents::offdiagonal_nu_center_term",
+            parameter_source: "Lambda AO matrix expanded from onecxints and scaled by alpha",
         },
-        GxtbOfxEq155Eq159TermMapping {
+        GxtbOfxTermReference {
             equation: "SI Eq. 159",
             si_expression: "rotational-invariance p/d/f shell bracket",
-            rust_field_or_function: "GxtbOfxEq159FockAssembly::{rotational_mu_lambda_term, rotational_mu_kappa_term, rotational_nu_lambda_term, rotational_nu_kappa_term}",
-            binary_parameter_source: "same one-center Lambda table; shell degeneracy 2l+1",
+            rust_field_or_function: "GxtbOfxFockComponents::{rotational_mu_lambda_term, rotational_mu_kappa_term, rotational_nu_lambda_term, rotational_nu_kappa_term}",
+            parameter_source: "same one-center Lambda table; shell degeneracy 2l+1",
         },
     ];
     &MAPPINGS
 }
 
 /// Assemble the g-xTB OFX onsite energy from SI Eq. 155.
-pub fn ofx_energy_eq155_assembly(
+pub fn ofx_energy_assembly(
     basis: &BasisSet,
     dual_density: ArrayView2<'_, Real>,
     lambda: ArrayView2<'_, Real>,
-) -> Result<GxtbOfxEq155EnergyAssembly> {
+) -> Result<GxtbOfxEnergyComponents> {
     validate_ofx_matrix_inputs(basis, "OFX Eq. 155 energy", dual_density, lambda)?;
 
     let shape = (basis.nao, basis.nao);
@@ -227,7 +227,7 @@ pub fn ofx_energy_eq155_assembly(
         }
     }
 
-    Ok(GxtbOfxEq155EnergyAssembly {
+    Ok(GxtbOfxEnergyComponents {
         offdiagonal_pair_energy_density,
         rotational_shell_energy_density,
         offdiagonal_pair_energy,
@@ -243,7 +243,7 @@ pub fn ofx_energy_eq155_assembly(
 /// descriptor derivative, and `lambda_derivative` contains the coordinate
 /// derivative of the one-center exchange integrals, including q-vSZP contraction
 /// effects when present.
-pub fn ofx_energy_eq155_directional_derivative(
+pub fn ofx_energy_directional_derivative(
     basis: &BasisSet,
     dual_density: ArrayView2<'_, Real>,
     dual_density_derivative: ArrayView2<'_, Real>,
@@ -338,7 +338,7 @@ pub fn ofx_energy_from_dual_density(
     dual_density: ArrayView2<'_, Real>,
     lambda: ArrayView2<'_, Real>,
 ) -> Result<Real> {
-    Ok(ofx_energy_eq155_assembly(basis, dual_density, lambda)?.total)
+    Ok(ofx_energy_assembly(basis, dual_density, lambda)?.total)
 }
 
 /// One-center exchange integral `Lambda0` from the recovered x64 table.
@@ -461,12 +461,12 @@ pub fn gxtb_ofx_lambda_from_onecenter_table(
 }
 
 /// Assemble the g-xTB OFX Fock matrix from SI Eq. 159.
-pub fn ofx_fock_matrix_eq159_assembly(
+pub fn ofx_fock_matrix_assembly(
     basis: &BasisSet,
     overlap: ArrayView2<'_, Real>,
     dual_density: ArrayView2<'_, Real>,
     lambda: ArrayView2<'_, Real>,
-) -> Result<GxtbOfxEq159FockAssembly> {
+) -> Result<GxtbOfxFockComponents> {
     validate_ofx_matrix_inputs(basis, "OFX Eq. 159 Fock", dual_density, lambda)?;
     let shape = (basis.nao, basis.nao);
     if overlap.dim() != shape {
@@ -557,7 +557,7 @@ pub fn ofx_fock_matrix_eq159_assembly(
         + &(&rotational_nu_lambda_term + &rotational_nu_kappa_term);
     let fock = &offdiagonal_sum + &rotational_sum;
 
-    Ok(GxtbOfxEq159FockAssembly {
+    Ok(GxtbOfxFockComponents {
         offdiagonal_mu_center_term,
         offdiagonal_nu_center_term,
         rotational_mu_lambda_term,
@@ -583,7 +583,7 @@ pub fn ofx_fock_from_dual_density(
     dual_density: ArrayView2<'_, Real>,
     lambda: ArrayView2<'_, Real>,
 ) -> Result<Array2<Real>> {
-    Ok(ofx_fock_matrix_eq159_assembly(basis, overlap, dual_density, lambda)?.fock)
+    Ok(ofx_fock_matrix_assembly(basis, overlap, dual_density, lambda)?.fock)
 }
 
 /// Build the exchange-oriented OFX Fock response implied by SI Eq. 155.
@@ -600,7 +600,7 @@ pub fn ofx_fock_from_dual_density(
 /// Appendix A, Eqs. A5-A9. This separately named helper pins the response
 /// interpretation; it deliberately shares the Eq. 159 assembly because the
 /// latter is the algebraic derivative of Eq. 155 before imposing symmetry.
-pub fn ofx_fock_from_oriented_dual_density_eq155(
+pub fn ofx_fock_from_oriented_dual_density(
     basis: &BasisSet,
     overlap: ArrayView2<'_, Real>,
     dual_density: ArrayView2<'_, Real>,

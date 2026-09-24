@@ -46,9 +46,15 @@ use crate::spin::SpinPolarization;
 use crate::xtb::acp::{AcpModel, AcpParameters};
 use crate::xtb::common::{PreparedXtbSystem, XtbFamily};
 use crate::xtb::gxtb::charge::Expansion;
-use crate::xtb::gxtb::environment::{ChargeEquilibrationInput, CoordinationView};
+use crate::xtb::gxtb::environment::{
+    gxtb_internal_coordination_numbers_with_derivatives, ChargeEquilibrationInput, CoordinationView,
+};
 use crate::xtb::gxtb::exchange::{
     fixed_basis_overlap_derivative_pair_matrix, Fock as ExchangeFock,
+};
+use crate::xtb::gxtb::model::{
+    gxtb_h0_shell_selfenergy_from_internal_cn, gxtb_lattice_matrix, gxtb_periodic_flags,
+    GxtbFixedDensityAoComponent,
 };
 use crate::xtb::gxtb::multipole::electrostatics::{
     gxtb_aes_dipole_response_scale_cn_derivatives, RankDerivatives,
@@ -57,14 +63,10 @@ use crate::xtb::gxtb::multipole::Electrostatics;
 use crate::xtb::gxtb::repulsion::Input as RepulsionInput;
 use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, RuntimeCache, ScfGxtbOneElectronPolicy};
 use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
-use crate::xtb::gxtb::{
-    gxtb_h0_shell_selfenergy_from_internal_cn, gxtb_internal_coordination_numbers_with_derivatives,
-    gxtb_lattice_matrix, gxtb_periodic_flags, GxtbFixedDensityAoComponent, Model, PreparedSystem,
-    ResponseLevel,
-};
+use crate::xtb::gxtb::{Model, PreparedSystem, ResponseLevel};
 use crate::xtb::h0::{
     apply_gxtb_h0_local_centered_anisotropy_field, build_hamiltonian_derivative_context,
-    gxtb_h0_anisotropy_field_gradient, gxtb_h0_binary_anisotropy_field,
+    gxtb_h0_anisotropy_field, gxtb_h0_anisotropy_field_gradient,
     gxtb_h0_local_centered_anisotropy_field_adjoint,
     gxtb_h0_local_centered_anisotropy_fixed_field_derivative,
     gxtb_h0_qvszp_basis_derivative_adjoint, gxtb_h0_qvszp_basis_derivative_hamiltonian,
@@ -412,7 +414,7 @@ pub struct GxtbPeriodicDerivativeTrace {
 /// Complete external state required to replay the production periodic
 /// derivative ladder without running SCF.
 #[derive(Debug, Clone)]
-pub struct GxtbPeriodicDerivativeReplayInput {
+pub struct GxtbPeriodicDerivativeInput {
     pub wavefunction: ElectronicState,
     pub final_potential: Potential,
     /// Exact final-Fock exchange shell source consumed by H0 and q-vSZP.
@@ -423,10 +425,10 @@ pub struct GxtbPeriodicDerivativeReplayInput {
 }
 
 #[cfg(feature = "gxtb-audit")]
-fn validate_gxtb_periodic_derivative_replay_input(
+fn validate_gxtb_periodic_derivative_input(
     mol: &Structure,
     calc: &impl PreparedXtbSystem,
-    input: &GxtbPeriodicDerivativeReplayInput,
+    input: &GxtbPeriodicDerivativeInput,
 ) -> Result<()> {
     if mol.periodic == PeriodicBoundary::None {
         return Err(Error::InvalidInput(
@@ -567,10 +569,10 @@ fn validate_gxtb_periodic_derivative_replay_input(
 pub(crate) fn xtb_gxtb_replay_periodic_derivative_ledger(
     mol: &Structure,
     calc: &impl PreparedXtbSystem,
-    input: &GxtbPeriodicDerivativeReplayInput,
+    input: &GxtbPeriodicDerivativeInput,
     accuracy: ScfOptions,
 ) -> Result<GxtbPeriodicDerivativeTrace> {
-    validate_gxtb_periodic_derivative_replay_input(mol, calc, input)?;
+    validate_gxtb_periodic_derivative_input(mol, calc, input)?;
     let mut runtime = SinglepointExecutionRuntime::default();
     prepare_singlepoint_runtime(
         &mut runtime,
@@ -1700,7 +1702,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
             ("E4", &component_set.e4),
             ("EAES", &component_set.eaes),
         ];
-        let h1_field = gxtb_h0_binary_anisotropy_field(mol)?;
+        let h1_field = gxtb_h0_anisotropy_field(mol)?;
 
         for atom in 0..mol.natoms {
             let mut value = acp_model.projected_overlap_basis_derivative_energy_for_atom(
@@ -2553,7 +2555,7 @@ fn gxtb_h0_anisotropy_fixed_field_integral_response_from_charge_density(
     charge_density: ArrayView2<'_, Real>,
     isolated_pair: Option<(usize, usize, [Real; 3])>,
 ) -> Result<GxtbCartesianDerivativeComponent> {
-    let field = gxtb_h0_binary_anisotropy_field(mol)?;
+    let field = gxtb_h0_anisotropy_field(mol)?;
     let context = build_hamiltonian_derivative_context(mol, &components.acp_basis, 1.0e-12)?;
     let context = if let Some((iat, jat, vector)) = isolated_pair {
         context.isolated_pair_matching_vector(mol, &components.acp_basis, iat, jat, vector)?
@@ -2797,7 +2799,7 @@ pub fn gxtb_h0_anisotropy_fixed_field_integral_lagrangian(
     let spin_inputs =
         gxtb_fixed_density_hamiltonian_spin_inputs(reference_mol, components, density, &zero_xmat)?;
     let charge_density = materialize_hamiltonian_matrix_input(spin_inputs.charge_density);
-    let field = gxtb_h0_binary_anisotropy_field(reference_mol)?;
+    let field = gxtb_h0_anisotropy_field(reference_mol)?;
     let integrals = build_integral_bundle_for_structure(&components.acp_basis, source_structure)?;
     let mut hamiltonian = Array2::<Real>::zeros(charge_density.dim());
     apply_gxtb_h0_local_centered_anisotropy_field(
@@ -2836,7 +2838,7 @@ pub fn gxtb_h0_anisotropy_fixed_density_field_lagrangian(
         reference_mol.lattice.as_ref(),
         charge_density.view(),
     )?;
-    let field = gxtb_h0_binary_anisotropy_field(source_structure)?;
+    let field = gxtb_h0_anisotropy_field(source_structure)?;
     Ok(field
         .iter()
         .zip(field_adjoint.iter())
@@ -3275,7 +3277,7 @@ pub fn gxtb_tb_aes_fixed_density_lagrangian(
 
 /// Released `get_kgrad` fixed-density derivative destinations.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GxtbReleasedExchangeFixedDensityResponse {
+pub struct GxtbExchangeFixedDensityResponse {
     /// Direct x86 exchange-gradient writer: shell-gamma/Mulliken plus BO.
     pub explicit_mulliken_bocorr: GxtbCartesianDerivativeComponent,
     /// AO-overlap response handed downstream to the final Pulay owner.
@@ -3297,12 +3299,12 @@ pub struct GxtbReleasedExchangeFixedDensityResponse {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct GxtbReleasedExchangeRuntimeDerivative {
+struct GxtbExchangeRuntimeDerivative {
     explicit_mulliken_bocorr: GxtbCartesianDerivativeComponent,
     overlap_handoff_adjoint: Array2<Real>,
 }
 
-impl GxtbReleasedExchangeFixedDensityResponse {
+impl GxtbExchangeFixedDensityResponse {
     pub fn total(&self) -> GxtbCartesianDerivativeComponent {
         sum_gxtb_cartesian_components(
             self.explicit_mulliken_bocorr.gradient.nrows(),
@@ -3329,7 +3331,7 @@ impl GxtbReleasedExchangeFixedDensityResponse {
 /// physical owner.  Rust preserves every defined source value and explicitly
 /// zeroes unavailable columns; the two-atom raw-lattice tail remains an O12.5
 /// portability/parity obligation rather than unsafe memory access.
-pub fn apply_gxtb_released_periodic_exchange_3d_sigma_assignment(
+pub fn assign_gxtb_periodic_exchange_sigma(
     gradient: &Array2<Real>,
     sigma: &mut Array2<Real>,
 ) -> Result<()> {
@@ -3441,12 +3443,12 @@ fn fixed_density_shell_potential_overlap_response(
 /// `get_kfock` source constructor. The returned split preserves the x86
 /// `get_kgrad` destinations instead of collapsing its overlap handoff into the
 /// explicit Mulliken/bond-order writer.
-pub fn gxtb_released_exchange_fixed_density_response_split(
+pub fn gxtb_exchange_fixed_density_response_split(
     mol: &Structure,
     model: &Model,
     components: &PreparedSystem,
     density: &[Array2<Real>],
-) -> Result<GxtbReleasedExchangeFixedDensityResponse> {
+) -> Result<GxtbExchangeFixedDensityResponse> {
     let wfn = model.fixed_density_wavefunction_from_density_channels(
         mol,
         &components.acp_basis,
@@ -3458,7 +3460,7 @@ pub fn gxtb_released_exchange_fixed_density_response_split(
             "g-xTB released-exchange response is missing live charge shell charges".to_string(),
         )
     })?;
-    gxtb_released_exchange_fixed_density_response_split_with_shell_charges(
+    gxtb_exchange_fixed_density_response_split_with_shell_charges(
         mol,
         model,
         components,
@@ -3467,13 +3469,13 @@ pub fn gxtb_released_exchange_fixed_density_response_split(
     )
 }
 
-pub fn gxtb_released_exchange_fixed_density_response_split_with_shell_charges(
+pub fn gxtb_exchange_fixed_density_response_split_with_shell_charges(
     mol: &Structure,
     model: &Model,
     components: &PreparedSystem,
     density: &[Array2<Real>],
     charge_shell_charges: &Array1<Real>,
-) -> Result<GxtbReleasedExchangeFixedDensityResponse> {
+) -> Result<GxtbExchangeFixedDensityResponse> {
     if charge_shell_charges.len() != components.acp_basis.nsh {
         return Err(Error::InvalidInput(format!(
             "g-xTB released-exchange handoff needs {} live charge shell values, got {}",
@@ -3494,7 +3496,7 @@ pub fn gxtb_released_exchange_fixed_density_response_split_with_shell_charges(
         density.len(),
         Some(charge_shell_charges.view()),
     )?;
-    let split = exchange.released_kfock_derivative_split_for_density_with_shell_charges(
+    let split = exchange.kfock_derivative_split_for_density_with_shell_charges(
         mol,
         &components.acp_basis,
         &components.scf_integrals.overlap,
@@ -3519,7 +3521,7 @@ pub fn gxtb_released_exchange_fixed_density_response_split_with_shell_charges(
             sigma: Array2::zeros((3, 3)),
         }
     };
-    Ok(GxtbReleasedExchangeFixedDensityResponse {
+    Ok(GxtbExchangeFixedDensityResponse {
         explicit_mulliken_bocorr: GxtbCartesianDerivativeComponent {
             gradient: split.explicit_mulliken_bocorr_gradient,
             sigma: split.explicit_mulliken_bocorr_sigma,
@@ -3566,13 +3568,13 @@ fn grad_stage<T>(name: &str, f: impl FnOnce() -> T) -> T {
     }
 }
 
-fn gxtb_released_exchange_runtime_derivative_split_with_shell_charges(
+fn gxtb_exchange_runtime_derivative_split_with_shell_charges(
     mol: &Structure,
     components: &PreparedSystem,
     exchange: &mut ExchangeFock,
     density: &[Array2<Real>],
     charge_shell_charges: &Array1<Real>,
-) -> Result<GxtbReleasedExchangeRuntimeDerivative> {
+) -> Result<GxtbExchangeRuntimeDerivative> {
     if charge_shell_charges.len() != components.acp_basis.nsh {
         return Err(Error::InvalidInput(format!(
             "g-xTB released-exchange runtime handoff needs {} live charge shell values, got {}",
@@ -3581,7 +3583,7 @@ fn gxtb_released_exchange_runtime_derivative_split_with_shell_charges(
         )));
     }
     let runtime = grad_stage("exchange.kfock_runtime_derivative", || {
-        exchange.released_kfock_runtime_derivative_for_density_with_shell_charges(
+        exchange.kfock_runtime_derivative_for_density_with_shell_charges(
             mol,
             &components.acp_basis,
             &components.scf_integrals.overlap,
@@ -3590,7 +3592,7 @@ fn gxtb_released_exchange_runtime_derivative_split_with_shell_charges(
             Some(charge_shell_charges.view()),
         )
     })?;
-    Ok(GxtbReleasedExchangeRuntimeDerivative {
+    Ok(GxtbExchangeRuntimeDerivative {
         explicit_mulliken_bocorr: GxtbCartesianDerivativeComponent {
             gradient: runtime.explicit_mulliken_bocorr_gradient,
             sigma: runtime.explicit_mulliken_bocorr_sigma,
@@ -3602,16 +3604,13 @@ fn gxtb_released_exchange_runtime_derivative_split_with_shell_charges(
 /// Total fixed-density exchange derivative, retained for the six-case scalar
 /// equation gate. Normal runtime uses the split API above so each destination
 /// has exactly one owner.
-pub fn gxtb_released_exchange_fixed_density_response(
+pub fn gxtb_exchange_fixed_density_response(
     mol: &Structure,
     model: &Model,
     components: &PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<GxtbCartesianDerivativeComponent> {
-    Ok(
-        gxtb_released_exchange_fixed_density_response_split(mol, model, components, density)?
-            .total(),
-    )
+    Ok(gxtb_exchange_fixed_density_response_split(mol, model, components, density)?.total())
 }
 
 /// Displaced scalar for the released exchange fixed-density component gate.
@@ -3620,7 +3619,7 @@ pub fn gxtb_released_exchange_fixed_density_response(
 /// by O11.2b. AO overlap, the MFX distance kernel, and the live shell charges
 /// derived from the displaced overlap are rebuilt, so the scalar exercises the
 /// complete `gamma/cache1a0/cache290` response owned by `get_kgrad`.
-pub fn gxtb_released_exchange_fixed_density_lagrangian(
+pub fn gxtb_exchange_fixed_density_lagrangian(
     source_structure: &Structure,
     reference_mol: &Structure,
     model: &Model,
@@ -4336,9 +4335,8 @@ pub fn gxtb_o11_fixed_density_owner_panel_response(
             &tb_aes.aes_quadrupole_quadrupole,
         ],
     );
-    let exchange =
-        gxtb_released_exchange_fixed_density_response_split(mol, model, components, density)?;
-    let released_exchange = sum_gxtb_cartesian_components(
+    let exchange = gxtb_exchange_fixed_density_response_split(mol, model, components, density)?;
+    let combined_exchange_response = sum_gxtb_cartesian_components(
         natoms,
         &[
             &exchange.explicit_mulliken_bocorr,
@@ -4409,8 +4407,8 @@ pub fn gxtb_o11_fixed_density_owner_panel_response(
                 response: aes,
             },
             GxtbO11FixedDensityOwner {
-                name: "released_exchange",
-                response: released_exchange,
+                name: "combined_exchange",
+                response: combined_exchange_response,
             },
             GxtbO11FixedDensityOwner {
                 name: "spin",
@@ -4475,7 +4473,7 @@ pub fn gxtb_o11_fixed_density_owner_panel_lagrangian(
         "tb3",
         "tb4",
         "aes",
-        "released_exchange",
+        "combined_exchange",
         "spin",
         "d4srev_pair_cn_charge",
         "d4srev_atm",
@@ -4522,7 +4520,7 @@ pub fn gxtb_o11_fixed_density_owner_panel_lagrangian(
         components,
         density,
     )?;
-    let exchange = gxtb_released_exchange_fixed_density_lagrangian(
+    let exchange = gxtb_exchange_fixed_density_lagrangian(
         source_structure,
         reference_mol,
         model,
@@ -5140,7 +5138,7 @@ mod runtime_guard_tests {
             "cached finite local-field adjoint mismatch: {field_adjoint_error:.16e}"
         );
 
-        let field = gxtb_h0_binary_anisotropy_field(&structure).unwrap();
+        let field = gxtb_h0_anisotropy_field(&structure).unwrap();
         let mut vdp = Array3::<Real>::zeros((3, structure.natoms, 1));
         for atom in 0..structure.natoms {
             for dir in 0..3 {
@@ -5240,7 +5238,7 @@ mod runtime_guard_tests {
             .expect("prepared g-xTB components");
         let model = &gxtb.model;
         let charge_qsh = wfn.qsh.first().expect("accepted shell charges");
-        let diagnostic = gxtb_released_exchange_fixed_density_response_split_with_shell_charges(
+        let diagnostic = gxtb_exchange_fixed_density_response_split_with_shell_charges(
             &structure,
             model,
             components,
@@ -5255,7 +5253,7 @@ mod runtime_guard_tests {
             .as_any_mut()
             .downcast_mut::<ExchangeFock>()
             .expect("g-xTB dense exchange type");
-        let runtime_split = gxtb_released_exchange_runtime_derivative_split_with_shell_charges(
+        let runtime_split = gxtb_exchange_runtime_derivative_split_with_shell_charges(
             &structure,
             components,
             live_exchange,
@@ -5537,7 +5535,7 @@ mod runtime_guard_tests {
         assert!(scf_result.converged, "MgO g-xTB SCF must converge");
 
         // The anisotropy field itself must vanish on this lattice.
-        let field = gxtb_h0_binary_anisotropy_field(&structure).unwrap();
+        let field = gxtb_h0_anisotropy_field(&structure).unwrap();
         for atom in 0..structure.natoms {
             for cart in 0..3 {
                 assert!(
@@ -5632,7 +5630,7 @@ mod runtime_guard_tests {
                 .qsh
                 .first()
                 .expect("NaCl H0 writer gate needs shell charges");
-            let exchange = gxtb_released_exchange_fixed_density_response_split_with_shell_charges(
+            let exchange = gxtb_exchange_fixed_density_response_split_with_shell_charges(
                 &structure,
                 model,
                 components,
@@ -5730,8 +5728,7 @@ mod runtime_guard_tests {
             gradient += &fixed_field_integral.gradient;
             sigma += &fixed_field_integral.sigma;
         } else {
-            let orbital_w =
-                materialize_hamiltonian_matrix_input(h0_inputs.spin_inputs.charge_xmat);
+            let orbital_w = materialize_hamiltonian_matrix_input(h0_inputs.spin_inputs.charge_xmat);
             let adjusted_w = orbital_w + exchange_seed;
             let zero_density = Array2::zeros(adjusted_w.dim());
             let spin_inputs = HamiltonianSpinInputs::restricted(&zero_density, &adjusted_w);
@@ -7447,7 +7444,7 @@ mod runtime_guard_tests {
             .qsh
             .first()
             .expect("runtime q-vSZP vector gate needs accepted charge-channel qsh");
-        let exchange = gxtb_released_exchange_fixed_density_response_split_with_shell_charges(
+        let exchange = gxtb_exchange_fixed_density_response_split_with_shell_charges(
             &structure,
             model,
             components,
@@ -8172,7 +8169,7 @@ mod tests {
                 GxtbFixedDensityOwnerComponent::Tb3,
                 GxtbFixedDensityOwnerComponent::Tb4,
                 GxtbFixedDensityOwnerComponent::Aes,
-                GxtbFixedDensityOwnerComponent::ReleasedExchange,
+                GxtbFixedDensityOwnerComponent::CombinedExchange,
                 GxtbFixedDensityOwnerComponent::Spin,
             ],
             "every O8 electronic owner must map to exactly one O11 derivative row"
@@ -8542,9 +8539,7 @@ mod tests {
         use mctc::io::{Lattice, PeriodicBoundary};
         use nalgebra::Matrix3;
 
-        let lattice = Lattice::new(Matrix3::new(
-            12.0, 0.0, 0.0, 0.0, 12.0, 0.0, 0.0, 0.0, 12.0,
-        ));
+        let lattice = Lattice::new(Matrix3::new(12.0, 0.0, 0.0, 0.0, 12.0, 0.0, 0.0, 0.0, 12.0));
         let mut structure = Structure::new(
             vec![Element::Manganese, Element::Oxygen],
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.2, 0.4, -0.2)],

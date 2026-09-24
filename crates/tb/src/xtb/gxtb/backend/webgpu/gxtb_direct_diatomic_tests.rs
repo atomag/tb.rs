@@ -141,7 +141,7 @@ fn scaled_reference(
 ) -> Vec<f64> {
     let row = f.cgto(p.indices[0] as usize, derivative == Some(false));
     let col = f.cgto(p.indices[1] as usize, derivative == Some(true));
-    let s = multipole_grad_cgto_released_gxtb(
+    let s = multipole_grad_cgto_gxtb_ordered(
         &row,
         &col,
         r.iter().map(|v| v * v).sum(),
@@ -161,7 +161,7 @@ fn scaled_reference(
     let ri = scale_values(f.shells[p.indices[0] as usize][0]).map(f64::from);
     let ci = scale_values(f.shells[p.indices[1] as usize][0]).map(f64::from);
     let scale = std::array::from_fn::<_, 3, _>(|a| 2.0 * ri[a] * ci[a] / (ri[a] + ci[a]));
-    crate::ceh::diat_trafo::diat_trafo_released_gxtb(
+    crate::ceh::diat_trafo::diat_trafo_gxtb_ordered(
         &mut block,
         &r,
         scale[0],

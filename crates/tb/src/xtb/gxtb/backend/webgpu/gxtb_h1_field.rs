@@ -18,7 +18,7 @@ struct GxtbH1FieldParamsGpu {
 
 impl WebGpuContext {
     #[cfg(not(target_arch = "wasm32"))]
-    fn dispatch_gxtb_h1_binary_field(
+    fn dispatch_gxtb_h1_anisotropy_field(
         &self,
         params: GxtbH1FieldParamsGpu,
         offsets: &wgpu::Buffer,
@@ -32,7 +32,7 @@ impl WebGpuContext {
             params.atom_count as usize,
         )?;
         self.dispatch(
-            find_kernel("gxtb_h1_binary_field_main")?,
+            find_kernel("gxtb_h1_anisotropy_field_main")?,
             &[
                 (0, &params_buffer),
                 (1, offsets),
@@ -48,7 +48,7 @@ impl WebGpuContext {
 
     /// Evaluate the released static-H1 atom field and retain its vec4 buffer.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn gxtb_h1_binary_field_buffer_f32(
+    pub(super) fn gxtb_h1_anisotropy_field_buffer_f32(
         &self,
         input: &GxtbH1FieldInputF32,
     ) -> Result<wgpu::Buffer> {
@@ -105,7 +105,7 @@ impl WebGpuContext {
         let pairs_buffer = self.create_storage("g-xTB static H1 field pairs", &pairs)?;
         let pair_geometry_buffer =
             self.create_storage("g-xTB static H1 field pair geometry", &pair_geometry)?;
-        self.dispatch_gxtb_h1_binary_field(
+        self.dispatch_gxtb_h1_anisotropy_field(
             params,
             &offsets_buffer,
             &term_pairs_buffer,
@@ -115,7 +115,7 @@ impl WebGpuContext {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn gxtb_h1_binary_field_indexed_buffer_f32(
+    pub(super) fn gxtb_h1_anisotropy_field_indexed_buffer_f32(
         &self,
         input: &GxtbH1FieldInputF32,
         pair_indices: &[u32],
@@ -196,7 +196,7 @@ impl WebGpuContext {
         )?;
         let pair_geometry_buffer =
             self.create_storage("g-xTB static H1 indexed pair geometry", pair_displacements)?;
-        self.dispatch_gxtb_h1_binary_field(
+        self.dispatch_gxtb_h1_anisotropy_field(
             params,
             &offsets_buffer,
             &term_pairs_buffer,
@@ -207,11 +207,11 @@ impl WebGpuContext {
 
     /// Evaluate the separately named released static-H1 atom field on WebGPU.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn gxtb_h1_binary_field_f32(
+    pub(crate) fn gxtb_h1_anisotropy_field_f32(
         &self,
         input: &GxtbH1FieldInputF32,
     ) -> Result<Vec<[f32; 3]>> {
-        let output_buffer = self.gxtb_h1_binary_field_buffer_f32(input)?;
+        let output_buffer = self.gxtb_h1_anisotropy_field_buffer_f32(input)?;
         Ok(self
             .readback::<[f32; 4]>(
                 &output_buffer,

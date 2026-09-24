@@ -1,13 +1,13 @@
 // Canonical direct WGSL source: gxtb_kfock_finalize_main.wgsl
 struct KfockParams { n: u32, shell_count: u32, atom_count: u32, nspin: u32, spin_scale: f32, r0: f32, r1: f32, r2: f32 };
 @group(0) @binding(0) var<uniform> params: KfockParams;
-@group(0) @binding(1) var<storage, read> cluster2: array<f32>;
+@group(0) @binding(1) var<storage, read> sandwiched_density_terms: array<f32>;
 @group(0) @binding(2) var<storage, read> source_overlap: array<f32>;
 @group(0) @binding(3) var<storage, read> overlap: array<f32>;
 @group(0) @binding(4) var<storage, read> onsite_vectors: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read_write> kfock: array<f32>;
 fn raw_value(row:u32,col:u32)->f32 {
- let i=row*params.n+col; var v=cluster2[i]+source_overlap[i]+0.5*onsite_vectors[row].y*overlap[i];
+ let i=row*params.n+col; var v=sandwiched_density_terms[i]+source_overlap[i]+0.5*onsite_vectors[row].y*overlap[i];
  if row==col { v=v+0.25*onsite_vectors[row].z; }
  return v;
 }

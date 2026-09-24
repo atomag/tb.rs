@@ -1,7 +1,6 @@
 use super::super::*;
 use crate::xtb::h0::{
-    gxtb_h0_binary_anisotropy_field, gxtb_h0_binary_anisotropy_pair_scale,
-    gxtb_h0_binary_anisotropy_reference_distance,
+    gxtb_h0_anisotropy_field, gxtb_h0_anisotropy_pair_scale, gxtb_h0_anisotropy_reference_distance,
 };
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
@@ -72,12 +71,12 @@ fn finite_structure_adjacency(structure: &Structure) -> GxtbH1FieldInputF32 {
     let mut per_atom = vec![Vec::new(); structure.natoms];
     for iat in 0..structure.natoms {
         for jat in 0..iat {
-            let pair_scale = gxtb_h0_binary_anisotropy_pair_scale(
+            let pair_scale = gxtb_h0_anisotropy_pair_scale(
                 structure.elements[iat].atomic_number() as usize,
                 structure.elements[jat].atomic_number() as usize,
             )
             .unwrap() as f32;
-            let reference_distance = gxtb_h0_binary_anisotropy_reference_distance(
+            let reference_distance = gxtb_h0_anisotropy_reference_distance(
                 structure.elements[iat].atomic_number() as usize,
                 structure.elements[jat].atomic_number() as usize,
             )
@@ -119,7 +118,7 @@ fn finite_structure_adjacency(structure: &Structure) -> GxtbH1FieldInputF32 {
 #[test]
 fn released_gxtb_static_h1_field_conserves_pair_sum() {
     let input = synthetic_fixture();
-    let field = gxtb_h1_binary_field_f32(&input).unwrap();
+    let field = gxtb_h1_anisotropy_field_f32(&input).unwrap();
     for component in 0..3 {
         let total = field.iter().map(|value| value[component]).sum::<f32>();
         close(
@@ -152,7 +151,7 @@ fn released_gxtb_static_h1_field_cancels_opposite_image_terms() {
         ],
         steepness: 1.5,
     };
-    let field = gxtb_h1_binary_field_f32(&input).unwrap();
+    let field = gxtb_h1_anisotropy_field_f32(&input).unwrap();
     for component in 0..3 {
         close(
             &format!("opposite image component {component}"),
@@ -167,8 +166,8 @@ fn released_gxtb_static_h1_field_cancels_opposite_image_terms() {
 fn released_gxtb_static_h1_field_matches_production_water() {
     let structure = water_structure();
     let input = finite_structure_adjacency(&structure);
-    let actual = gxtb_h1_binary_field_f32(&input).unwrap();
-    let expected = gxtb_h0_binary_anisotropy_field(&structure).unwrap();
+    let actual = gxtb_h1_anisotropy_field_f32(&input).unwrap();
+    let expected = gxtb_h0_anisotropy_field(&structure).unwrap();
     for atom in 0..structure.natoms {
         for component in 0..3 {
             close(
@@ -186,7 +185,7 @@ fn released_gxtb_static_h1_field_rejects_nonmonotone_offsets() {
     let mut input = synthetic_fixture();
     input.offsets[1] = 5;
     input.offsets[2] = 3;
-    assert!(gxtb_h1_binary_field_f32(&input).is_err());
+    assert!(gxtb_h1_anisotropy_field_f32(&input).is_err());
 }
 
 #[test]
@@ -204,8 +203,8 @@ fn webgpu_released_gxtb_static_h1_field_matches_cpu_f32_on_metal() {
     context.validate_all_pipelines_blocking().unwrap();
 
     let input = synthetic_fixture();
-    let cpu = gxtb_h1_binary_field_f32(&input).unwrap();
-    let gpu = context.gxtb_h1_binary_field_f32(&input).unwrap();
+    let cpu = gxtb_h1_anisotropy_field_f32(&input).unwrap();
+    let gpu = context.gxtb_h1_anisotropy_field_f32(&input).unwrap();
     for atom in 0..input.atom_count as usize {
         for component in 0..3 {
             close(

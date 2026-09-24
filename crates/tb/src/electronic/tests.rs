@@ -1502,7 +1502,7 @@ fn test_released_gxtb_mayer_channels_keep_binary_two_spin_factor_separate() {
 
     let alpha = get_mayer_bond_orders_by_spin(&[&density_alpha], &overlap, &ao_to_atom, 2).unwrap();
     let beta = get_mayer_bond_orders_by_spin(&[&density_beta], &overlap, &ao_to_atom, 2).unwrap();
-    let released = get_mayer_bond_order_channels_released_gxtb(
+    let released = get_mayer_bond_order_channels_gxtb_ordered(
         &[&density_alpha, &density_beta],
         &overlap,
         &ao_to_atom,

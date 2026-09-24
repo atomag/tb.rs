@@ -180,74 +180,68 @@ use tb::audit::exchange_recovery::{
     gxtb_bocorr_damping_matrix_from_tables, gxtb_bocorr_damping_matrix_periodic_images,
     gxtb_bocorr_damping_matrix_periodic_images_from_tables,
     gxtb_bocorr_pair_radius_from_atom_parameters, gxtb_bocorr_pair_strength_from_atom_parameters,
-    gxtb_bocorr_periodic_kmatrix_binary, gxtb_exchange_source_generator_from_gxtb_tables,
+    gxtb_bocorr_periodic_kmatrix, gxtb_exchange_source_generator_from_gxtb_tables,
     gxtb_fock_charge_exchange_scaling_by_atom_shell, gxtb_fock_offdiagonal_scaling_by_atom_shell,
     gxtb_fock_onecenter_exchange_tensor_from_tables,
     gxtb_fock_onsite_fx_scaling_tensor_from_tables, gxtb_fock_onsite_ri_scaling_tensor_from_tables,
-    gxtb_get_gons_angular_normalization, gxtb_get_gons_completed_source_fields,
-    gxtb_get_gons_released_cache_fields_from_shell_charges, gxtb_get_gons_source_products,
     gxtb_get_kfock_apply_density_overlap_dsymm_update,
     gxtb_get_kfock_apply_line2524_zero_dgemm_update, gxtb_get_kfock_apply_recovered_daxpy_updates,
-    gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment,
-    gxtb_get_kfock_apply_recovered_quarter_scatter_add,
     gxtb_get_kfock_apply_symmetric_source_dsymm_dgemm_segment,
-    gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update,
     gxtb_get_kfock_apply_symmetric_source_line3283_daxpy_and_scatter,
     gxtb_get_kfock_apply_symmetric_source_line3283_daxpy_update,
     gxtb_get_kfock_density_current_column_source, gxtb_get_kfock_density_overlap_diagonal_source,
     gxtb_get_kfock_density_overlap_product_factor_view,
     gxtb_get_kfock_density_overlap_product_source,
     gxtb_get_kfock_density_overlap_product_source_from_factor_descriptor,
-    gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap,
-    gxtb_get_kfock_hadamard_recovered_literal_prefactors, gxtb_get_kfock_line_3297_scatter_indices,
-    gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers,
-    gxtb_get_kfock_product_row_sum_source, gxtb_get_kfock_spin_scale,
+    gxtb_get_kfock_line_3297_scatter_indices, gxtb_get_kfock_product_row_sum_source,
+    gxtb_get_kfock_spin_scale, gxtb_kfock_add_diagonal_scatter,
+    gxtb_kfock_add_symmetric_onsite_source,
     gxtb_kfock_ao_cache_from_eq156_dual_density_charge_source,
     gxtb_kfock_ao_cache_from_onecenter_tensor_and_parameter_table,
-    gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density,
-    gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges,
-    gxtb_kfock_eq153_eq159_source_producer_source_family,
-    gxtb_kfock_eq156_get_gons_source_window_and_onecenter_tensor,
-    gxtb_kfock_general_source_producer_source_family,
+    gxtb_kfock_apply_two_sided_overlap_transform, gxtb_kfock_assemble_cache_from_scale_vectors_sym,
+    gxtb_kfock_assemble_cache_from_source_stage_sym, gxtb_kfock_assemble_cache_sym,
+    gxtb_kfock_cache_scale_vectors, gxtb_kfock_charge_scaled_onecenter_tensor_from_dual_density,
+    gxtb_kfock_charge_scaled_onecenter_tensor_from_shell_charges, gxtb_kfock_density_products,
+    gxtb_kfock_eq156_get_gons_source_window_and_onecenter_tensor, gxtb_kfock_hadamard_prefactors,
+    gxtb_kfock_hadamard_sources_from_density_overlap, gxtb_kfock_onsite_fx_input_vectors,
     gxtb_kfock_onsite_ri_bo_replay_sources_from_density_overlap,
-    gxtb_kfock_parameter_table_from_ao_gamma, gxtb_kfock_post3_cache_update_from_late_scales_sym,
-    gxtb_kfock_post3_cache_update_from_stage_sym, gxtb_kfock_post3_cache_update_sym,
-    gxtb_kfock_post3_late_scales, gxtb_kfock_product_source_from_parameter_table,
-    gxtb_kfock_shell_sources_from_density_overlap,
+    gxtb_kfock_parameter_table_from_ao_gamma, gxtb_kfock_product_source_from_parameter_table,
+    gxtb_kfock_product_sources, gxtb_kfock_shell_sources_from_density_overlap,
     gxtb_kfock_spin_resolved_ao_cache_from_eq156_dual_density_charge_source_and_parameter_table,
     gxtb_kfock_spin_resolved_ao_cache_from_onecenter_tensor_and_parameter_table,
     gxtb_kfock_stage_density_overlap_s_onecenter, gxtb_mfx_ao_gamma_from_tables,
     gxtb_mfx_ao_gamma_from_tables_periodic_images, gxtb_mfx_atom_parameters_from_tables,
     gxtb_mfx_average_exponent, gxtb_mfx_coefficient_radius, gxtb_mfx_coefficient_scale,
     gxtb_mfx_effective_pair_hardness, gxtb_mfx_reference_distances_from_tables,
-    gxtb_mfx_shell_hardness, gxtb_ofx_eq155_charge_scaled_lambda_fields,
+    gxtb_mfx_shell_hardness, gxtb_ofx_dual_density_charge_source_window,
+    gxtb_ofx_dual_density_charge_source_window_overlap_derivative,
     gxtb_ofx_eq155_eq159_onecenter_tensor_from_direct_s_row_and_symv_samples,
-    gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_window_derivative,
-    gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window,
-    gxtb_ofx_eq156_dual_density_charge_source_window,
-    gxtb_ofx_eq156_dual_density_charge_source_window_overlap_derivative,
     gxtb_ofx_eq156_eq155_complete_molecular_onecenter_tensor_from_onsite_fx_symv_sample_sets,
     gxtb_ofx_eq156_eq155_molecular_onecenter_tensor_from_onsite_fx_symv_sample_sets,
     gxtb_ofx_eq156_eq155_onecenter_tensor_from_onsite_fx_symv_samples,
     gxtb_ofx_eq156_spin_resolved_dual_density_charge_source_windows,
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral,
-    gxtb_onsite_ri_hadamard_add, gxtb_qvszp_overlap_derivative_from_effective_charge_direction,
-    gxtb_shell_hadamard_add, gxtb_source_field_daxpy, gxtb_source_field_dgemm,
-    gxtb_source_field_dsymm, gxtb_source_field_elementwise_product,
-    gxtb_source_field_onsite_fx_symv_columns, gxtb_source_field_scaled_column_daxpy, mfx_average,
-    mfx_energy_from_fock, mfx_fock_matrix_compact, mfx_fock_matrix_eq153_assembly,
-    mfx_fock_matrix_eq153_coordinate_derivative, mfx_fock_matrix_eq153_gamma_derivative,
-    mfx_fock_matrix_eq153_overlap_derivative, mfx_screened_gamma,
+    gxtb_onsite_exchange_angular_normalization, gxtb_onsite_exchange_cache_from_shell_charges,
+    gxtb_onsite_exchange_column_fields, gxtb_onsite_exchange_normalized_fields,
+    gxtb_onsite_exchange_source_products, gxtb_onsite_ri_hadamard_add,
+    gxtb_onsite_source_tensor_derivative_from_charge_window_derivative,
+    gxtb_onsite_source_tensors_from_charge_window,
+    gxtb_qvszp_overlap_derivative_from_effective_charge_direction, gxtb_shell_hadamard_add,
+    gxtb_source_field_daxpy, gxtb_source_field_dgemm, gxtb_source_field_dsymm,
+    gxtb_source_field_elementwise_product, gxtb_source_field_onsite_fx_symv_columns,
+    gxtb_source_field_scaled_column_daxpy, mfx_average, mfx_energy_from_fock,
+    mfx_fock_matrix_assembly, mfx_fock_matrix_compact, mfx_fock_matrix_coordinate_derivative,
+    mfx_fock_matrix_gamma_derivative, mfx_fock_matrix_overlap_derivative, mfx_screened_gamma,
     mfx_screened_gamma_from_effective_hardness, mfx_screened_gamma_radial_derivative,
-    ofx_dual_density, ofx_energy_eq155_directional_derivative, ofx_energy_from_dual_density,
-    ofx_fock_from_dual_density, ofx_fock_matrix_eq159_assembly, GxtbExchangeTermWeights,
-    GxtbKfockCluster1ScaleFields, GxtbKfockDenseFock, GxtbKfockHadamardScaleInputs,
-    GxtbKfockHadamardScaleViews, GxtbKfockLine3297ScatterIndexInput, GxtbKfockOnsiteFxInputVectors,
-    GxtbKfockOnsiteFxSourceVectors, GxtbKfockPostCluster3AoCacheMutation,
-    GxtbKfockRecoveredSourceStage, GxtbKfockSourceFactorDescriptorInput, GxtbMfxDenseFock,
+    ofx_dual_density, ofx_energy_directional_derivative, ofx_energy_from_dual_density,
+    ofx_fock_from_dual_density, ofx_fock_matrix_assembly, GxtbExchangeTermWeights,
+    GxtbKfockCacheAssembly, GxtbKfockDenseFock, GxtbKfockHadamardScaleInputs,
+    GxtbKfockHadamardScaleViews, GxtbKfockLine3297ScatterIndexInput,
+    GxtbKfockLocalCorrectionScales, GxtbKfockOnsiteFxInputVectors, GxtbKfockOnsiteFxSourceVectors,
+    GxtbKfockSourceFactorDescriptorInput, GxtbKfockSourceStage, GxtbMfxDenseFock,
     GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
     GxtbOfxEq156Eq155SymvAtomSampleSet, GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose,
-    GxtbSourceFieldTriangle, GXTB_KFOCK_HADAMARD_GATE,
+    GxtbSourceFieldTriangle, GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT,
 };
 use tb::basis::r#type::Cgto;
 use tb::basis::BasisSet;
@@ -2532,9 +2526,7 @@ fn kfock_parameter_table_replay_gamma_density_source() {
     .unwrap();
 
     let density = synthetic_symmetric_matrix(basis.nao(), 0.42, 0.006);
-    let source_family =
-        gxtb_kfock_general_source_producer_source_family(&basis, density.view(), density.view())
-            .unwrap();
+    let source_family = gxtb_kfock_product_sources(&basis, density.view(), density.view()).unwrap();
     let parameter_table = gxtb_kfock_parameter_table_from_ao_gamma(&basis, gamma.view()).unwrap();
 
     let produced =
@@ -2556,12 +2548,8 @@ fn kfock_source_producer_exposes_eq153_eq159_paper_planes() {
     let density = synthetic_symmetric_matrix(basis.nao(), 0.37, 0.011);
     let overlap = synthetic_symmetric_matrix(basis.nao(), 0.91, 0.004);
 
-    let source_family = gxtb_kfock_eq153_eq159_source_producer_source_family(
-        &basis,
-        density.view(),
-        overlap.view(),
-    )
-    .unwrap();
+    let source_family =
+        gxtb_kfock_density_products(&basis, density.view(), overlap.view()).unwrap();
 
     let density_overlap_product = density.dot(&overlap);
     let overlap_density_product = overlap.dot(&density);
@@ -2691,7 +2679,7 @@ fn kfock_onsite_fx_x6_is_live_descriptor_not_eq155_lambda0_table() {
         "O-local s/p x6 value should not be reassigned to Eq. 155 Lambda0"
     );
     assert_close(
-        GXTB_KFOCK_HADAMARD_GATE,
+        GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT,
         1.0,
         0.0,
         "released get_kfock replay is the default exclusive whole-SCF exchange owner",
@@ -2949,28 +2937,28 @@ fn kfock_hadamard_complete_scaled_matches_manual_block_formula_for_synthetic_cec
         &var760,
         &basis,
         &shell1,
-        scales.cluster1.shell_prefactor,
+        scales.overlap_density_terms.shell_prefactor,
     );
     manual_atom_hadamard_update(
         &mut expected,
         &var760,
         &basis,
         &atom1,
-        scales.cluster1.atom_prefactor,
+        scales.overlap_density_terms.atom_prefactor,
     );
     manual_rank4_atom_shell_hadamard_update(
         &mut expected,
         &var760,
         &basis,
         &fx1,
-        scales.cluster1.onsite_fx_prefactor,
+        scales.overlap_density_terms.onsite_fx_prefactor,
     );
     manual_rank4_atom_shell_hadamard_update(
         &mut expected,
         &var760,
         &basis,
         &ri1,
-        scales.cluster1.onsite_ri_prefactor,
+        scales.overlap_density_terms.onsite_ri_prefactor,
     );
 
     manual_rank4_atom_shell_hadamard_update(
@@ -2978,21 +2966,21 @@ fn kfock_hadamard_complete_scaled_matches_manual_block_formula_for_synthetic_cec
         &c2_shell,
         &basis,
         &fx2,
-        scales.cluster2.onsite_fx_prefactor,
+        scales.sandwiched_density_terms.onsite_fx_prefactor,
     );
     manual_rank4_atom_shell_hadamard_update(
         &mut expected,
         &c2_atom,
         &basis,
         &ri2,
-        scales.cluster2.onsite_ri_prefactor,
+        scales.sandwiched_density_terms.onsite_ri_prefactor,
     );
     manual_shell_hadamard_update(
         &mut expected,
         &c2_onsite,
         &basis,
         &shell2,
-        scales.cluster2.shell_prefactor,
+        scales.sandwiched_density_terms.shell_prefactor,
     );
 
     manual_shell_hadamard_update(
@@ -3000,21 +2988,21 @@ fn kfock_hadamard_complete_scaled_matches_manual_block_formula_for_synthetic_cec
         &c3_shell,
         &basis,
         &shell3,
-        scales.cluster3.shell_prefactor,
+        scales.density_terms.shell_prefactor,
     );
     manual_rank4_atom_shell_hadamard_update(
         &mut expected,
         &c3_atom,
         &basis,
         &fx3,
-        scales.cluster3.onsite_fx_prefactor,
+        scales.density_terms.onsite_fx_prefactor,
     );
     manual_rank4_atom_shell_hadamard_update(
         &mut expected,
         &c3_onsite,
         &basis,
         &ri3,
-        scales.cluster3.onsite_ri_prefactor,
+        scales.density_terms.onsite_ri_prefactor,
     );
 
     assert_matrix_close(
@@ -3082,14 +3070,14 @@ fn kfock_runtime_weighted_energy_matches_spin_pbc_fe3o4_cache_branch() {
         parameter_table,
     )
     .unwrap();
-    let mut contribution = GxtbMfxOfxDenseFock::with_recovered_kfock_runtime(
+    let mut contribution = GxtbMfxOfxDenseFock::with_kfock_runtime(
         GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
         GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
         kfock,
         GxtbExchangeTermWeights {
             mfx: 0.0,
             ofx: 0.0,
-            recovered_kfock_hadamard: 1.0,
+            combined_exchange: 1.0,
             same_center_mfx: 1.0,
             open_shell_same_center_mfx: 1.0,
         },
@@ -3102,13 +3090,13 @@ fn kfock_runtime_weighted_energy_matches_spin_pbc_fe3o4_cache_branch() {
         .unwrap();
 
     assert_close(
-        energy.recovered_kfock_hadamard,
+        energy.combined_exchange,
         expected_recovered,
         1.0e-10,
         "weighted recovered get_kfock energy equals explicit Fe3O4 spin/PBC cache contraction",
     );
     assert_close(
-        energy.total_without_recovered_kfock,
+        energy.separate_exchange_total,
         0.0,
         1.0e-14,
         "zero MFX/OFX weights leave no paper-owned dense-exchange scalar",
@@ -3159,7 +3147,7 @@ fn mfx_eq153_overlap_gradient_descriptor_matches_central_difference() {
     ];
     let epsilon = 1.0e-6;
 
-    let analytic = mfx_fock_matrix_eq153_overlap_derivative(
+    let analytic = mfx_fock_matrix_overlap_derivative(
         overlap.view(),
         density.view(),
         gamma.view(),
@@ -3194,7 +3182,7 @@ fn mfx_eq153_gamma_gradient_descriptor_matches_central_difference() {
     ];
     let epsilon = 1.0e-6;
 
-    let analytic = mfx_fock_matrix_eq153_gamma_derivative(
+    let analytic = mfx_fock_matrix_gamma_derivative(
         overlap.view(),
         density.view(),
         gamma.view(),
@@ -3274,9 +3262,8 @@ fn ofx_eq155_lambda0_gradient_descriptor_matches_central_difference() {
     let basis = water_qvszp_shell_shape_basis(&structure);
     let overlap = synthetic_symmetric_matrix(basis.nao(), 1.0, 0.004);
     let density = synthetic_symmetric_matrix(basis.nao(), 0.64, -0.006);
-    let eq156 =
-        gxtb_ofx_eq156_dual_density_charge_source_window(&basis, overlap.view(), density.view())
-            .expect("build SI Eq.156 source window");
+    let eq156 = gxtb_ofx_dual_density_charge_source_window(&basis, overlap.view(), density.view())
+        .expect("build SI Eq.156 source window");
     let lambda0 =
         gxtb_fock_onecenter_exchange_tensor_from_tables(&structure, &basis).expect("Lambda0 table");
     let charge_exchange_scale =
@@ -3300,7 +3287,7 @@ fn ofx_eq155_lambda0_gradient_descriptor_matches_central_difference() {
         gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_and_lambda0_derivatives(
             &structure,
             &basis,
-            eq156.get_gons_shell_pair_charge_source_window.view(),
+            eq156.shell_pair_charge_window.view(),
             charge_source_window_derivative.view(),
             lambda0_derivative.view(),
         )
@@ -3311,8 +3298,7 @@ fn ofx_eq155_lambda0_gradient_descriptor_matches_central_difference() {
         for local_source in 0..basis.nsh_at[atom] {
             let kq = charge_exchange_scale[[local_source, atom]];
             for local_target in 0..basis.nsh_at[atom] {
-                let q = eq156.get_gons_shell_pair_charge_source_window
-                    [[local_target, local_source, atom]];
+                let q = eq156.shell_pair_charge_window[[local_target, local_source, atom]];
                 let dq = charge_source_window_derivative[[local_target, local_source, atom]];
                 let lam0 = lambda0[[local_target, local_source, atom]];
                 let dlam0 = lambda0_derivative[[local_target, local_source, atom]];
@@ -3325,7 +3311,7 @@ fn ofx_eq155_lambda0_gradient_descriptor_matches_central_difference() {
     }
 
     assert_tensor3_close(
-        analytic.eq155_charge_scaled_lambda_derivative.view(),
+        analytic.source_charge_scaled_lambda_derivative.view(),
         finite_difference.view(),
         2.0e-10,
         "SI Eq.155/159 Lambda0 plus charge-source derivative",
@@ -3341,56 +3327,46 @@ fn ofx_eq156_eq155_overlap_gradient_descriptor_matches_central_difference() {
     let overlap_derivative = synthetic_symmetric_matrix(basis.nao(), 0.015, 0.002);
     let epsilon = 1.0e-6;
 
-    let analytic_eq156 = gxtb_ofx_eq156_dual_density_charge_source_window_overlap_derivative(
+    let analytic_eq156 = gxtb_ofx_dual_density_charge_source_window_overlap_derivative(
         &basis,
         overlap.view(),
         density.view(),
         overlap_derivative.view(),
     )
     .expect("differentiate SI Eq.156 overlap descriptor");
-    let analytic_lambda =
-        gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_window_derivative(
-            &structure,
-            &basis,
-            analytic_eq156
-                .get_gons_shell_pair_charge_source_window_derivative
-                .view(),
-        )
-        .expect("differentiate SI Eq.155 Lambda descriptor");
+    let analytic_lambda = gxtb_onsite_source_tensor_derivative_from_charge_window_derivative(
+        &structure,
+        &basis,
+        analytic_eq156.shell_pair_charge_window_derivative.view(),
+    )
+    .expect("differentiate SI Eq.155 Lambda descriptor");
 
     let plus_overlap = &overlap + &(overlap_derivative.mapv(|value| epsilon * value));
     let minus_overlap = &overlap - &(overlap_derivative.mapv(|value| epsilon * value));
-    let plus_eq156 = gxtb_ofx_eq156_dual_density_charge_source_window(
-        &basis,
-        plus_overlap.view(),
-        density.view(),
-    )
-    .unwrap();
-    let minus_eq156 = gxtb_ofx_eq156_dual_density_charge_source_window(
-        &basis,
-        minus_overlap.view(),
-        density.view(),
-    )
-    .unwrap();
+    let plus_eq156 =
+        gxtb_ofx_dual_density_charge_source_window(&basis, plus_overlap.view(), density.view())
+            .unwrap();
+    let minus_eq156 =
+        gxtb_ofx_dual_density_charge_source_window(&basis, minus_overlap.view(), density.view())
+            .unwrap();
     let fd_dual = (&plus_eq156.dual_density - &minus_eq156.dual_density)
         .mapv(|value| value / (2.0 * epsilon));
-    let fd_window = (&plus_eq156.get_gons_shell_pair_charge_source_window
-        - &minus_eq156.get_gons_shell_pair_charge_source_window)
+    let fd_window = (&plus_eq156.shell_pair_charge_window - &minus_eq156.shell_pair_charge_window)
         .mapv(|value| value / (2.0 * epsilon));
-    let plus_lambda = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
+    let plus_lambda = gxtb_onsite_source_tensors_from_charge_window(
         &structure,
         &basis,
-        plus_eq156.get_gons_shell_pair_charge_source_window.view(),
+        plus_eq156.shell_pair_charge_window.view(),
     )
     .unwrap();
-    let minus_lambda = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
+    let minus_lambda = gxtb_onsite_source_tensors_from_charge_window(
         &structure,
         &basis,
-        minus_eq156.get_gons_shell_pair_charge_source_window.view(),
+        minus_eq156.shell_pair_charge_window.view(),
     )
     .unwrap();
-    let fd_lambda = (&plus_lambda.eq155_charge_scaled_lambda
-        - &minus_lambda.eq155_charge_scaled_lambda)
+    let fd_lambda = (&plus_lambda.source_charge_scaled_lambda
+        - &minus_lambda.source_charge_scaled_lambda)
         .mapv(|value| value / (2.0 * epsilon));
 
     assert_matrix_close(
@@ -3400,15 +3376,15 @@ fn ofx_eq156_eq155_overlap_gradient_descriptor_matches_central_difference() {
         "SI Eq.156 dual-density overlap derivative",
     );
     assert_tensor3_close(
-        analytic_eq156
-            .get_gons_shell_pair_charge_source_window_derivative
-            .view(),
+        analytic_eq156.shell_pair_charge_window_derivative.view(),
         fd_window.view(),
         2.0e-9,
         "SI Eq.156 get_gons source-window overlap derivative",
     );
     assert_tensor3_close(
-        analytic_lambda.eq155_charge_scaled_lambda_derivative.view(),
+        analytic_lambda
+            .source_charge_scaled_lambda_derivative
+            .view(),
         fd_lambda.view(),
         2.0e-9,
         "SI Eq.155 Lambda overlap derivative through Eq.156",
@@ -3433,13 +3409,10 @@ fn ofx_eq156_spin_resolved_windows_follow_charge_magnetization_variables() {
 
     let charge_density = &alpha_density + &beta_density;
     let magnetization_density = &alpha_density - &beta_density;
-    let charge_expected = gxtb_ofx_eq156_dual_density_charge_source_window(
-        &basis,
-        overlap.view(),
-        charge_density.view(),
-    )
-    .unwrap();
-    let magnetization_expected = gxtb_ofx_eq156_dual_density_charge_source_window(
+    let charge_expected =
+        gxtb_ofx_dual_density_charge_source_window(&basis, overlap.view(), charge_density.view())
+            .unwrap();
+    let magnetization_expected = gxtb_ofx_dual_density_charge_source_window(
         &basis,
         overlap.view(),
         magnetization_density.view(),
@@ -3453,13 +3426,8 @@ fn ofx_eq156_spin_resolved_windows_follow_charge_magnetization_variables() {
         "SI Eq.119 charge dual-density descriptor",
     );
     assert_tensor3_close(
-        spin_windows
-            .magnetization
-            .get_gons_shell_pair_charge_source_window
-            .view(),
-        magnetization_expected
-            .get_gons_shell_pair_charge_source_window
-            .view(),
+        spin_windows.magnetization.shell_pair_charge_window.view(),
+        magnetization_expected.shell_pair_charge_window.view(),
         1.0e-12,
         "SI Eq.119 shell-pair magnetization descriptor",
     );
@@ -3494,39 +3462,33 @@ fn get_gons_eq155_spin_resolved_windows_keep_same_spin_channels_separate() {
         beta_source.view(),
     )
     .expect("build spin-resolved SI Eq.155/159 one-center tensors");
-    let alpha = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
-        &structure,
-        &basis,
-        alpha_source.view(),
-    )
-    .unwrap();
-    let beta = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
-        &structure,
-        &basis,
-        beta_source.view(),
-    )
-    .unwrap();
+    let alpha =
+        gxtb_onsite_source_tensors_from_charge_window(&structure, &basis, alpha_source.view())
+            .unwrap();
+    let beta =
+        gxtb_onsite_source_tensors_from_charge_window(&structure, &basis, beta_source.view())
+            .unwrap();
 
     assert_tensor3_close(
-        spin.alpha.eq155_charge_scaled_lambda.view(),
-        alpha.eq155_charge_scaled_lambda.view(),
+        spin.alpha.source_charge_scaled_lambda.view(),
+        alpha.source_charge_scaled_lambda.view(),
         1.0e-14,
         "spin-resolved alpha Eq.155 live tensor",
     );
     assert_tensor3_close(
-        spin.beta.eq155_charge_scaled_lambda.view(),
-        beta.eq155_charge_scaled_lambda.view(),
+        spin.beta.source_charge_scaled_lambda.view(),
+        beta.source_charge_scaled_lambda.view(),
         1.0e-14,
         "spin-resolved beta Eq.155 live tensor",
     );
     assert_tensor3_close(
         spin.charge_eq155_lambda.view(),
-        (&alpha.eq155_charge_scaled_lambda + &beta.eq155_charge_scaled_lambda).view(),
+        (&alpha.source_charge_scaled_lambda + &beta.source_charge_scaled_lambda).view(),
         1.0e-14,
         "SI Eq.119 charge Eq.155 tensor",
     );
     assert!(
-        (&spin.alpha.eq155_charge_scaled_lambda - &spin.beta.eq155_charge_scaled_lambda)
+        (&spin.alpha.source_charge_scaled_lambda - &spin.beta.source_charge_scaled_lambda)
             .iter()
             .fold(0.0 as Real, |acc, value| acc.max(value.abs()))
             > 1.0e-10,
@@ -3554,14 +3516,14 @@ fn kfock_spin_resolved_eq156_replay_matches_channelwise_d4_off_replay() {
     )
     .expect("replay unrestricted Eq.156 -> Eq.155/159 -> get_kfock cache");
 
-    let alpha_onecenter = gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density(
+    let alpha_onecenter = gxtb_kfock_charge_scaled_onecenter_tensor_from_dual_density(
         &structure,
         &basis,
         overlap.view(),
         alpha_density.view(),
     )
     .unwrap();
-    let beta_onecenter = gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density(
+    let beta_onecenter = gxtb_kfock_charge_scaled_onecenter_tensor_from_dual_density(
         &structure,
         &basis,
         overlap.view(),
@@ -3996,19 +3958,14 @@ fn get_gons_eq155_onecenter_tensors_recover_live_shell_charge_outputs() {
         .expect("build pg_fock_kq atom-shell descriptor");
     let alpha = GxtbMfxKernelParameters::gxtb_2025_defaults().fock_exchange_fraction;
 
-    assert_eq!(tensors.eq155_charge_scaled_lambda.dim(), lambda0.dim());
+    assert_eq!(tensors.source_charge_scaled_lambda.dim(), lambda0.dim());
     assert_eq!(
-        tensors.eq159_negative_charge_derivative_lambda.dim(),
+        tensors.negative_lambda_charge_derivative.dim(),
         lambda0.dim()
     );
+    assert_eq!(tensors.normalized_charge_scaled_lambda.dim(), lambda0.dim());
     assert_eq!(
-        tensors.eq159_normalized_charge_scaled_lambda.dim(),
-        lambda0.dim()
-    );
-    assert_eq!(
-        tensors
-            .eq159_normalized_negative_charge_derivative_lambda
-            .dim(),
+        tensors.normalized_negative_lambda_charge_derivative.dim(),
         lambda0.dim()
     );
 
@@ -4017,7 +3974,7 @@ fn get_gons_eq155_onecenter_tensors_recover_live_shell_charge_outputs() {
         for local_source in 0..basis.nsh_at[atom] {
             let source_shell = shell_start + local_source;
             let angular = (basis.nao_sh[source_shell] - 1) / 2;
-            let normalization = gxtb_get_gons_angular_normalization(angular).unwrap_or(0.0);
+            let normalization = gxtb_onsite_exchange_angular_normalization(angular).unwrap_or(0.0);
             let q_shell = shell_charges[source_shell];
             let kq = charge_exchange[[local_source, atom]];
             for local_target in 0..basis.nsh_at[atom] {
@@ -4026,7 +3983,7 @@ fn get_gons_eq155_onecenter_tensors_recover_live_shell_charge_outputs() {
                 let expected_derivative = -alpha * lambda0_value * kq;
 
                 assert_close(
-                    tensors.eq155_charge_scaled_lambda[[local_target, local_source, atom]],
+                    tensors.source_charge_scaled_lambda[[local_target, local_source, atom]],
                     expected_lambda,
                     1.0e-15,
                     &format!(
@@ -4034,7 +3991,7 @@ fn get_gons_eq155_onecenter_tensors_recover_live_shell_charge_outputs() {
                     ),
                 );
                 assert_close(
-                    tensors.eq159_negative_charge_derivative_lambda
+                    tensors.negative_lambda_charge_derivative
                         [[local_target, local_source, atom]],
                     expected_derivative,
                     1.0e-15,
@@ -4043,7 +4000,7 @@ fn get_gons_eq155_onecenter_tensors_recover_live_shell_charge_outputs() {
                     ),
                 );
                 assert_close(
-                    tensors.eq159_normalized_charge_scaled_lambda
+                    tensors.normalized_charge_scaled_lambda
                         [[local_target, local_source, atom]],
                     expected_lambda * normalization,
                     1.0e-15,
@@ -4053,7 +4010,7 @@ fn get_gons_eq155_onecenter_tensors_recover_live_shell_charge_outputs() {
                 );
                 assert_close(
                     tensors
-                        .eq159_normalized_negative_charge_derivative_lambda
+                        .normalized_negative_lambda_charge_derivative
                         [[local_target, local_source, atom]],
                     expected_derivative * normalization,
                     1.0e-15,
@@ -4066,13 +4023,13 @@ fn get_gons_eq155_onecenter_tensors_recover_live_shell_charge_outputs() {
     }
 
     assert_close(
-        tensors.eq159_normalized_charge_scaled_lambda[[0, 0, 0]],
+        tensors.normalized_charge_scaled_lambda[[0, 0, 0]],
         0.0,
         0.0,
         "s-shell get_gons normalized output stays zero after wrapper zeroing",
     );
     assert!(
-        tensors.eq159_normalized_charge_scaled_lambda[[0, 1, 0]].abs() > 1.0e-6,
+        tensors.normalized_charge_scaled_lambda[[0, 1, 0]].abs() > 1.0e-6,
         "p-shell get_gons normalized output must be recovered"
     );
 }
@@ -4086,9 +4043,8 @@ fn ofx_eq156_dual_density_charge_source_window_matches_binary_water_source_setup
     let density = matrix_from_rows(&fixture.density, "binary Eq.156 density");
     let overlap = matrix_from_rows(&fixture.overlap, "binary Eq.156 overlap");
 
-    let window =
-        gxtb_ofx_eq156_dual_density_charge_source_window(&basis, overlap.view(), density.view())
-            .expect("build paper SI Eq.156 dual-density source window");
+    let window = gxtb_ofx_dual_density_charge_source_window(&basis, overlap.view(), density.view())
+        .expect("build paper SI Eq.156 dual-density source window");
 
     let snapshots = fixture
         .cache_scan
@@ -4173,7 +4129,7 @@ fn ofx_eq156_dual_density_charge_source_window_matches_binary_water_source_setup
                 }
                 expected /= ((target_end - target_start) * (source_end - source_start)) as Real;
                 assert_close(
-                    window.get_gons_shell_pair_charge_source_window
+                    window.shell_pair_charge_window
                         [[local_target, local_source, atom]],
                     expected,
                     1.0e-14,
@@ -4202,7 +4158,7 @@ fn ofx_eq156_dual_density_get_gons_window_covers_spdf_shell_topologies() {
     .expect("build universal Eq.156 -> Eq.155/159 all-shell handoff");
 
     assert_eq!(
-        window.get_gons_shell_pair_charge_source_window.dim(),
+        window.shell_pair_charge_window.dim(),
         onecenter_tensor.dim(),
         "Eq.156 source window and Eq.155 one-center tensor share target/source/atom layout",
     );
@@ -4228,10 +4184,8 @@ fn ofx_eq156_dual_density_get_gons_window_covers_spdf_shell_topologies() {
     for atom in 0..structure.natoms {
         for local_target in 0..basis.nsh_at[atom] {
             for local_source in 0..basis.nsh_at[atom] {
-                let q_ts = window.get_gons_shell_pair_charge_source_window
-                    [[local_target, local_source, atom]];
-                let q_st = window.get_gons_shell_pair_charge_source_window
-                    [[local_source, local_target, atom]];
+                let q_ts = window.shell_pair_charge_window[[local_target, local_source, atom]];
+                let q_st = window.shell_pair_charge_window[[local_source, local_target, atom]];
                 assert_close(
                     q_ts,
                     q_st,
@@ -4259,14 +4213,13 @@ fn get_gons_eq156_charge_source_window_round_trips_eq155_formula() {
     let basis = water_qvszp_shell_shape_basis(&structure);
     let density = synthetic_symmetric_matrix(basis.nao(), 0.33, 0.006);
     let overlap = synthetic_symmetric_matrix(basis.nao(), 0.88, 0.004);
-    let window =
-        gxtb_ofx_eq156_dual_density_charge_source_window(&basis, overlap.view(), density.view())
-            .expect("build SI Eq.156 source window");
+    let window = gxtb_ofx_dual_density_charge_source_window(&basis, overlap.view(), density.view())
+        .expect("build SI Eq.156 source window");
 
-    let tensors = gxtb_ofx_eq155_get_gons_onecenter_tensors_from_charge_source_window(
+    let tensors = gxtb_onsite_source_tensors_from_charge_window(
         &structure,
         &basis,
-        window.get_gons_shell_pair_charge_source_window.view(),
+        window.shell_pair_charge_window.view(),
     )
     .expect("feed Eq.156 source window into get_gons Eq.155/159 producer");
     let lambda0 = gxtb_fock_onecenter_exchange_tensor_from_tables(&structure, &basis)
@@ -4279,12 +4232,11 @@ fn get_gons_eq156_charge_source_window_round_trips_eq155_formula() {
         for local_source in 0..basis.nsh_at[atom] {
             let kq = charge_exchange[[local_source, atom]];
             for local_target in 0..basis.nsh_at[atom] {
-                let q_source = window.get_gons_shell_pair_charge_source_window
-                    [[local_target, local_source, atom]];
+                let q_source = window.shell_pair_charge_window[[local_target, local_source, atom]];
                 let expected =
                     alpha * lambda0[[local_target, local_source, atom]] * (1.0 - kq * q_source);
                 assert_close(
-                    tensors.eq155_charge_scaled_lambda[[local_target, local_source, atom]],
+                    tensors.source_charge_scaled_lambda[[local_target, local_source, atom]],
                     expected,
                     1.0e-14,
                     &format!(
@@ -4305,7 +4257,7 @@ fn kfock_eq156_dual_density_source_replay_runs_with_d4_off() {
     let density = matrix_from_rows(&fixture.density, "binary Eq.156 density");
     let overlap = matrix_from_rows(&fixture.overlap, "binary Eq.156 overlap");
 
-    let onecenter_tensor = gxtb_kfock_charge_scaled_onecenter_tensor_from_eq156_dual_density(
+    let onecenter_tensor = gxtb_kfock_charge_scaled_onecenter_tensor_from_dual_density(
         &structure,
         &basis,
         overlap.view(),
@@ -4468,7 +4420,7 @@ fn kfock_eq156_eq155_symv_inverted_live_x6_replays_water_fixture_with_d4_off() {
         "D4-off Eq.156 -> onsite-FX symv inversion -> recovered get_kfock AO-cache parity",
     );
     assert_close(
-        GXTB_KFOCK_HADAMARD_GATE,
+        GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT,
         1.0,
         0.0,
         "symv inversion closes the released KFOCK owner while paper OFX remains mutually exclusive",
@@ -5131,14 +5083,14 @@ fn recovered_kfock_only_exchange(structure: &Structure, basis: &BasisSet) -> Gxt
         .with_parameter_table(parameter_table);
     let ofx = GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)
         .expect("OFX table object");
-    GxtbMfxOfxDenseFock::with_recovered_kfock_runtime(
+    GxtbMfxOfxDenseFock::with_kfock_runtime(
         mfx,
         ofx,
         kfock,
         GxtbExchangeTermWeights {
             mfx: 0.0,
             ofx: 0.0,
-            recovered_kfock_hadamard: 1.0,
+            combined_exchange: 1.0,
             same_center_mfx: 1.0,
             open_shell_same_center_mfx: 1.0,
         },
@@ -5268,7 +5220,7 @@ fn recovered_get_kfock_hadamard_gradient_matches_frozen_and_live_qsh_differences
 
     let mut split_exchange = recovered_kfock_only_exchange(&structure, &basis);
     let split = split_exchange
-        .released_kfock_derivative_split_for_density_with_shell_charges(
+        .kfock_derivative_split_for_density_with_shell_charges(
             &structure,
             &basis,
             &overlap,
@@ -5504,7 +5456,7 @@ fn kfock_mfx_ofx_coordinate_gradient_assembly_matches_energy_central_difference(
     }
     let epsilon = 1.0e-6;
 
-    let mfx_derivative = mfx_fock_matrix_eq153_coordinate_derivative(
+    let mfx_derivative = mfx_fock_matrix_coordinate_derivative(
         overlap.view(),
         density.view(),
         gamma.view(),
@@ -5533,17 +5485,16 @@ fn kfock_mfx_ofx_coordinate_gradient_assembly_matches_energy_central_difference(
         "SI Eq.23/24 MFX coordinate-gradient assembly from dS + dq-vSZP + dgamma",
     );
 
-    let ofx_derivative = gxtb_ofx_eq156_dual_density_charge_source_window_overlap_derivative(
+    let ofx_derivative = gxtb_ofx_dual_density_charge_source_window_overlap_derivative(
         &basis,
         overlap.view(),
         density.view(),
         overlap_derivative.view(),
     )
     .expect("differentiate SI Eq.156 OFX source window along full coordinate descriptor direction");
-    let eq156 =
-        gxtb_ofx_eq156_dual_density_charge_source_window(&basis, overlap.view(), density.view())
-            .expect("build SI Eq.156 OFX source window");
-    let ofx_energy_direction = ofx_energy_eq155_directional_derivative(
+    let eq156 = gxtb_ofx_dual_density_charge_source_window(&basis, overlap.view(), density.view())
+        .expect("build SI Eq.156 OFX source window");
+    let ofx_energy_direction = ofx_energy_directional_derivative(
         &basis,
         eq156.dual_density.view(),
         ofx_derivative.dual_density_derivative.view(),
@@ -5552,18 +5503,12 @@ fn kfock_mfx_ofx_coordinate_gradient_assembly_matches_energy_central_difference(
     )
     .expect("assemble SI Eq.23/24 OFX directional energy derivative");
 
-    let plus_eq156 = gxtb_ofx_eq156_dual_density_charge_source_window(
-        &basis,
-        plus_overlap.view(),
-        density.view(),
-    )
-    .unwrap();
-    let minus_eq156 = gxtb_ofx_eq156_dual_density_charge_source_window(
-        &basis,
-        minus_overlap.view(),
-        density.view(),
-    )
-    .unwrap();
+    let plus_eq156 =
+        gxtb_ofx_dual_density_charge_source_window(&basis, plus_overlap.view(), density.view())
+            .unwrap();
+    let minus_eq156 =
+        gxtb_ofx_dual_density_charge_source_window(&basis, minus_overlap.view(), density.view())
+            .unwrap();
     let plus_lambda = &lambda + &(lambda_derivative.mapv(|value| epsilon * value));
     let minus_lambda = &lambda - &(lambda_derivative.mapv(|value| epsilon * value));
     let plus_ofx_energy =
@@ -5598,7 +5543,7 @@ fn kfock_diagnostic_gate_review_has_no_d4_off_descriptor_blockers() {
         "revD4 remains visible but excluded from this D4-off production-gate proof"
     );
     assert_close(
-        GXTB_KFOCK_HADAMARD_GATE,
+        GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT,
         1.0,
         0.0,
         "descriptor recovery is closed for the default released KFOCK exchange owner",
@@ -5689,7 +5634,7 @@ fn kfock_descriptor_producer_tracklist_has_no_hidden_diagnostic_gap() {
         "revD4 must stay visible but excluded from the D4-off exchange parity track"
     );
     assert_close(
-        GXTB_KFOCK_HADAMARD_GATE,
+        GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT,
         1.0,
         0.0,
         "tracklist documents that D4-off descriptors are closed and the released KFOCK owner is enabled",
@@ -5836,13 +5781,12 @@ fn kfock_eq156_projection_records_live_x6_residual_as_diagnostic_not_gate_blocke
         gxtb_kfock_global_upstream_element_shell_source_producer_rules(),
     )
     .expect("materialize explicit historical water source table");
-    let actual_cache = GxtbKfockDenseFock::from_gxtb_tables_with_eq156_dual_density_charge_source(
-        &structure, &basis,
-    )
-    .expect("build Eq.156-projected K-Fock replay")
-    .with_parameter_table(parameter_table)
-    .fock_matrix_for_density(&structure, &basis, overlap.view(), density.view())
-    .expect("run Eq.156-projected K-Fock replay");
+    let actual_cache =
+        GxtbKfockDenseFock::from_gxtb_tables_with_dual_density_charge_source(&structure, &basis)
+            .expect("build Eq.156-projected K-Fock replay")
+            .with_parameter_table(parameter_table)
+            .fock_matrix_for_density(&structure, &basis, overlap.view(), density.view())
+            .expect("run Eq.156-projected K-Fock replay");
     let expected_cache = matrix_from_rows(&fixture.ao_fock_cache, "binary get_kfock AO cache");
     let mut max_cache_delta: Real = 0.0;
     for ((row, col), &actual) in actual_cache.indexed_iter() {
@@ -5855,7 +5799,7 @@ fn kfock_eq156_projection_records_live_x6_residual_as_diagnostic_not_gate_blocke
         "remaining water binary AO-cache delta after universal Eq.156 shell-pair projection",
     );
     assert_close(
-        GXTB_KFOCK_HADAMARD_GATE,
+        GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT,
         1.0,
         0.0,
         "the live-shell-charge released KFOCK owner is enabled; the remaining projection residual stays explicitly tested",
@@ -5875,13 +5819,10 @@ fn kfock_default_replay_path_accepts_eq155_159_shell_charge_source() {
         shell_charges.view(),
     )
     .expect("wire SI Eq.155/159 charge-channel shell source into get_kfock replay");
-    let expected_fields = gxtb_get_gons_released_cache_fields_from_shell_charges(
-        &structure,
-        &basis,
-        shell_charges.view(),
-    )
-    .expect("build expected released get_gons charge-scaled source fields");
-    let expected_tensor = expected_fields.cache_1a0_charge_scaled_lambda;
+    let expected_fields =
+        gxtb_onsite_exchange_cache_from_shell_charges(&structure, &basis, shell_charges.view())
+            .expect("build expected released get_gons charge-scaled source fields");
+    let expected_tensor = expected_fields.charge_scaled_lambda;
 
     assert_eq!(
         runtime.onecenter_shell_tensor().dim(),
@@ -5947,7 +5888,7 @@ fn kfock_live_onsite_ri_bo_sources_feed_post_cluster3_replay() {
     .expect("build live Eq.155/159 dense get_kfock replay");
 
     let replay = runtime
-        .replay_for_density(&structure, &basis, overlap.view(), density.view())
+        .evaluate_density(&structure, &basis, overlap.view(), density.view())
         .expect("recover onsite-RI/BO sources through post-cluster3 replay");
     let expected_sources = gxtb_kfock_onsite_ri_bo_replay_sources_from_density_overlap(
         &structure,
@@ -5961,11 +5902,11 @@ fn kfock_live_onsite_ri_bo_sources_feed_post_cluster3_replay() {
         replay
             .onsite_ri_bo_sources
             .source_families
-            .cluster1_overlap_density
+            .overlap_density_source
             .view(),
         expected_sources
             .source_families
-            .cluster1_overlap_density
+            .overlap_density_source
             .view(),
         0.0,
         "cluster-1 onsite-RI/BO S*P source",
@@ -5974,11 +5915,11 @@ fn kfock_live_onsite_ri_bo_sources_feed_post_cluster3_replay() {
         replay
             .onsite_ri_bo_sources
             .source_families
-            .cluster2_overlap_density_overlap
+            .half_overlap_density_overlap_source
             .view(),
         expected_sources
             .source_families
-            .cluster2_overlap_density_overlap
+            .half_overlap_density_overlap_source
             .view(),
         0.0,
         "cluster-2 onsite-RI source family 0.5*S*P*S",
@@ -5987,16 +5928,19 @@ fn kfock_live_onsite_ri_bo_sources_feed_post_cluster3_replay() {
         replay
             .onsite_ri_bo_sources
             .source_families
-            .cluster3_density
+            .untransformed_density_source
             .view(),
-        expected_sources.source_families.cluster3_density.view(),
+        expected_sources
+            .source_families
+            .untransformed_density_source
+            .view(),
         0.0,
         "cluster-3 onsite-RI source family P",
     );
     assert_matrix_close(
         replay
             .onsite_ri_bo_sources
-            .cluster1_scale_fields
+            .local_correction_scales
             .atom_bond_order_damping_matrix
             .view(),
         gxtb_bocorr_damping_matrix_from_tables(&structure)
@@ -6008,7 +5952,7 @@ fn kfock_live_onsite_ri_bo_sources_feed_post_cluster3_replay() {
     assert_rank4_close(
         replay
             .onsite_ri_bo_sources
-            .cluster1_scale_fields
+            .local_correction_scales
             .onsite_rotational_invariance_tensor
             .view(),
         gxtb_fock_onsite_ri_scaling_tensor_from_tables(&basis)
@@ -6020,7 +5964,7 @@ fn kfock_live_onsite_ri_bo_sources_feed_post_cluster3_replay() {
     assert_rank4_close(
         replay
             .onsite_ri_bo_sources
-            .cluster1_scale_fields
+            .local_correction_scales
             .onsite_fock_exchange_tensor
             .view(),
         gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis)
@@ -6033,7 +5977,7 @@ fn kfock_live_onsite_ri_bo_sources_feed_post_cluster3_replay() {
     let scatter_indices = (0..basis.nao())
         .map(|slot| slot * (basis.nao() + 1))
         .collect::<Vec<_>>();
-    let expected_post_cluster3 = gxtb_kfock_post3_cache_update_from_stage_sym(
+    let expected_post_cluster3 = gxtb_kfock_assemble_cache_from_source_stage_sym(
         replay.dense_exchange_loop_entry.view(),
         overlap.view(),
         &replay.source_stage,
@@ -6042,13 +5986,13 @@ fn kfock_live_onsite_ri_bo_sources_feed_post_cluster3_replay() {
     )
     .expect("replay post-cluster3 AO-cache mutation from recovered source stage");
     assert_matrix_close(
-        replay.post_cluster3.before_final_symmetrization.view(),
+        replay.cache_assembly.before_final_symmetrization.view(),
         expected_post_cluster3.before_final_symmetrization.view(),
         0.0,
         "post-cluster3 AO cache before final symmetrization",
     );
     assert_matrix_close(
-        replay.post_cluster3.final_cache.view(),
+        replay.cache_assembly.final_cache.view(),
         expected_post_cluster3.final_cache.view(),
         0.0,
         "post-cluster3 final AO cache",
@@ -6058,7 +6002,7 @@ fn kfock_live_onsite_ri_bo_sources_feed_post_cluster3_replay() {
         .fock_matrix_for_density(&structure, &basis, overlap.view(), density.view())
         .expect("run direct final-cache replay");
     assert_matrix_close(
-        replay.post_cluster3.final_cache.view(),
+        replay.cache_assembly.final_cache.view(),
         direct_cache.view(),
         0.0,
         "dense replay final cache uses post-cluster3 replay output",
@@ -7371,14 +7315,12 @@ fn recovered_x64_cluster1_sources_are_sp_and_reject_ps_orientation() {
         let density = matrix_from_rows(&case.density, "released KFOCK density");
         let overlap = matrix_from_rows(&case.overlap, "released KFOCK overlap");
         let expected = matrix_from_rows(&case.cluster1_source, "released cluster-1 source");
-        let sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-            density.view(),
-            overlap.view(),
-        )
-        .unwrap();
+        let sources =
+            gxtb_kfock_hadamard_sources_from_density_overlap(density.view(), overlap.view())
+                .unwrap();
 
         assert_matrix_close(
-            sources.cluster1_overlap_density.view(),
+            sources.overlap_density_source.view(),
             expected.view(),
             2.0e-15,
             &format!(
@@ -7425,19 +7367,19 @@ fn kfock_shell_sources_density_overlap_match_snapshots() {
     let expected_cluster1 = overlap.dot(&density);
     let expected_cluster2 = overlap.dot(&density).dot(&overlap) * 0.5;
     assert_matrix_close(
-        sources.cluster1_overlap_density.view(),
+        sources.overlap_density_source.view(),
         expected_cluster1.view(),
         1.0e-14,
         "cluster1 shell source is S*D",
     );
     assert_matrix_close(
-        sources.cluster2_overlap_density_overlap.view(),
+        sources.half_overlap_density_overlap_source.view(),
         expected_cluster2.view(),
         1.0e-14,
         "cluster2 shell source is 0.5*S*D*S",
     );
     assert_matrix_close(
-        sources.cluster3_density.view(),
+        sources.untransformed_density_source.view(),
         density.view(),
         0.0,
         "cluster3 shell source is D",
@@ -7450,9 +7392,9 @@ fn kfock_shell_sources_density_overlap_match_snapshots() {
         .expect("curated fixture should preserve shell-helper callsite snapshots");
     for snapshot in snapshots {
         let expected = match snapshot.cluster.as_str() {
-            "cluster1" => sources.cluster1_overlap_density.view(),
-            "cluster2" => sources.cluster2_overlap_density_overlap.view(),
-            "cluster3" => sources.cluster3_density.view(),
+            "cluster1" => sources.overlap_density_source.view(),
+            "cluster2" => sources.half_overlap_density_overlap_source.view(),
+            "cluster3" => sources.untransformed_density_source.view(),
             other => panic!("unexpected shell callsite cluster {other}"),
         };
         let actual = logical_matrix_from_fortran_callsite_descriptor_prefix(
@@ -7545,9 +7487,9 @@ fn kfock_onsite_hadamard_callsite_source_x7_matches_density_overlap_producers() 
         );
 
         let expected = match cluster {
-            "cluster1" => sources.cluster1_overlap_density.view(),
-            "cluster2" => sources.cluster2_overlap_density_overlap.view(),
-            "cluster3" => sources.cluster3_density.view(),
+            "cluster1" => sources.overlap_density_source.view(),
+            "cluster2" => sources.half_overlap_density_overlap_source.view(),
+            "cluster3" => sources.untransformed_density_source.view(),
             other => panic!("unexpected onsite callsite cluster {other}"),
         };
         let actual = logical_matrix_from_fortran_callsite_descriptor_prefix(
@@ -7623,47 +7565,44 @@ fn kfock_hadamard_complete_sources_from_callsite_sources_use_binary_sources() {
     let density = matrix_from_rows(&fixture.density, "MFX binary density");
     let overlap = matrix_from_rows(&fixture.overlap, "MFX binary overlap");
 
-    let sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density.view(),
-        overlap.view(),
-    )
-    .expect("build binary-observed Hadamard source families");
+    let sources = gxtb_kfock_hadamard_sources_from_density_overlap(density.view(), overlap.view())
+        .expect("build binary-observed Hadamard source families");
     let complete_sources = gxtb_kfock_complete_sources_from_callsite(&sources)
         .expect("build descriptor-complete sources from callsite source families");
 
     assert_matrix_close(
         complete_sources.cluster2_shell_source,
-        sources.cluster2_overlap_density_overlap.view(),
+        sources.half_overlap_density_overlap_source.view(),
         1.0e-14,
         "cluster-2 complete source iStack_bc0 from binary source family",
     );
     assert_matrix_close(
         complete_sources.cluster2_atom_source,
-        sources.cluster2_overlap_density_overlap.view(),
+        sources.half_overlap_density_overlap_source.view(),
         1.0e-14,
         "cluster-2 complete source iStack_b60 from binary source family",
     );
     assert_matrix_close(
         complete_sources.cluster2_onsite_source,
-        sources.cluster2_overlap_density_overlap.view(),
+        sources.half_overlap_density_overlap_source.view(),
         1.0e-14,
         "cluster-2 complete source iStack_b00 from binary source family",
     );
     assert_matrix_close(
         complete_sources.cluster3_shell_source,
-        sources.cluster3_density.view(),
+        sources.untransformed_density_source.view(),
         0.0,
         "cluster-3 complete source iStack_aa0 from binary source family",
     );
     assert_matrix_close(
         complete_sources.cluster3_atom_source,
-        sources.cluster3_density.view(),
+        sources.untransformed_density_source.view(),
         0.0,
         "cluster-3 complete source iStack_a40 from binary source family",
     );
     assert_matrix_close(
         complete_sources.cluster3_onsite_source,
-        sources.cluster3_density.view(),
+        sources.untransformed_density_source.view(),
         0.0,
         "cluster-3 complete source iStack_9e0 from binary source family",
     );
@@ -7678,11 +7617,8 @@ fn kfock_atom_source_x7_fortran_payload_matches_cluster1_overlap_density() {
     let overlap = matrix_from_rows(&fixture.overlap, "MFX binary overlap");
     let nao = fixture.nao;
 
-    let sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density.view(),
-        overlap.view(),
-    )
-    .expect("build binary-observed get_kfock Hadamard callsite source matrices");
+    let sources = gxtb_kfock_hadamard_sources_from_density_overlap(density.view(), overlap.view())
+        .expect("build binary-observed get_kfock Hadamard callsite source matrices");
 
     let atom_snapshots = fixture
         .cache_scan
@@ -7722,7 +7658,7 @@ fn kfock_atom_source_x7_fortran_payload_matches_cluster1_overlap_density() {
     // that previously made the binary SP source appear as PS.
     assert_matrix_close(
         actual.view(),
-        sources.cluster1_overlap_density.t(),
+        sources.overlap_density_source.t(),
         1.0e-13,
         "cluster1 atom binary source x7 Fortran descriptor",
     );
@@ -9613,7 +9549,7 @@ fn kfock_density_overlap_source_stage_matches_source_setup_producer_matrices() {
     .unwrap();
 
     let expected_density_overlap_source = density.dot(&overlap);
-    for ((row, col), &value) in stage.density_overlap_after_line1468.indexed_iter() {
+    for ((row, col), &value) in stage.density_overlap_workspace.indexed_iter() {
         assert_close(
             value,
             expected_density_overlap_source[[row, col]],
@@ -10763,7 +10699,7 @@ fn kfock_post3_ao_cache_update_and_final_symmetrization_matches_binary() {
         .map(|snapshot| snapshot.target_value_offset)
         .collect::<Vec<_>>();
 
-    let actual = gxtb_kfock_post3_cache_update_sym(
+    let actual = gxtb_kfock_assemble_cache_sym(
         loop_entry.view(),
         overlap.view(),
         onsite_fx_density_overlap_diagonal.view(),
@@ -10832,7 +10768,7 @@ fn kfock_post3_ao_cache_update_consumes_late_scale_vectors() {
 
     assert_eq!(line_1582.target_after_vector.len(), nao);
     assert_eq!(line_2505.target_after_vector.len(), nao);
-    let late_scales = gxtb_kfock_post3_late_scales(
+    let late_scales = gxtb_kfock_cache_scale_vectors(
         ArrayView1::from(&line_1582.target_after_vector),
         ArrayView1::from(&line_2505.target_after_vector),
     )
@@ -10852,7 +10788,7 @@ fn kfock_post3_ao_cache_update_consumes_late_scale_vectors() {
         );
     }
 
-    let actual = gxtb_kfock_post3_cache_update_from_late_scales_sym(
+    let actual = gxtb_kfock_assemble_cache_from_scale_vectors_sym(
         loop_entry.view(),
         overlap.view(),
         &late_scales,
@@ -10919,7 +10855,7 @@ fn kfock_post3_ao_cache_update_consumes_onecenter_source_stage() {
     )
     .expect("build recovered one-center source stage");
 
-    let actual = gxtb_kfock_post3_cache_update_from_stage_sym(
+    let actual = gxtb_kfock_assemble_cache_from_source_stage_sym(
         loop_entry.view(),
         overlap.view(),
         &source_stage,
@@ -11020,13 +10956,13 @@ fn kfock_dense_handoff_with_recovered_product_source_replays_binary_cache() {
 #[cfg(feature = "recovery-tests")]
 fn kfock_post3_late_scale_vectors_reject_invalid_source_setup_outputs() {
     assert!(
-        gxtb_kfock_post3_late_scales(ArrayView1::from(&[1.0, 2.0]), ArrayView1::from(&[3.0]),)
+        gxtb_kfock_cache_scale_vectors(ArrayView1::from(&[1.0, 2.0]), ArrayView1::from(&[3.0]),)
             .is_err(),
         "source-setup output vectors must have matching AO length"
     );
 
     assert!(
-        gxtb_kfock_post3_late_scales(
+        gxtb_kfock_cache_scale_vectors(
             ArrayView1::from(&[1.0, Real::NAN]),
             ArrayView1::from(&[3.0, 4.0]),
         )
@@ -11042,9 +10978,10 @@ fn kfock_hadamard_complete_sources_stay_distinct() {
     let basis = water_qvszp_shell_shape_basis(&structure);
     let nao = basis.nao;
     let shell_scale = Array2::<Real>::ones((basis.nsh, basis.nsh));
-    let scale_fields = GxtbKfockCluster1ScaleFields::from_gxtb_tables(&structure, &basis).unwrap();
+    let scale_fields =
+        GxtbKfockLocalCorrectionScales::from_gxtb_tables(&structure, &basis).unwrap();
     let scales = scale_fields
-        .cluster1_scale_inputs_from_recovered_literals(&basis, shell_scale.view())
+        .scale_inputs_with_prefactors(&basis, shell_scale.view())
         .unwrap();
 
     let density_overlap_source_matrix = Array2::<Real>::from_elem((nao, nao), 1.0);
@@ -11064,51 +11001,51 @@ fn kfock_hadamard_complete_sources_stay_distinct() {
         cluster3_onsite_source: Some(cluster3_onsite_source.view()),
     };
 
-    let cluster2 = gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(
+    let sandwiched_density_terms = gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(
         GxtbKfockHadamardClusterKind::Cluster2,
         &descriptor_sources,
         &scales,
     )
     .unwrap();
     assert_close(
-        cluster2.onsite_fx.as_ref().unwrap().source[[0, 0]],
+        sandwiched_density_terms.onsite_fx.as_ref().unwrap().source[[0, 0]],
         2.0,
         0.0,
         "cluster2 onsite-FX uses iStack_bc0, not collapsed iStack_d0",
     );
     assert_close(
-        cluster2.onsite_ri.as_ref().unwrap().source[[0, 0]],
+        sandwiched_density_terms.onsite_ri.as_ref().unwrap().source[[0, 0]],
         3.0,
         0.0,
         "cluster2 onsite-RI uses iStack_b60, not collapsed iStack_d0",
     );
     assert_close(
-        cluster2.shell.as_ref().unwrap().source[[0, 0]],
+        sandwiched_density_terms.shell.as_ref().unwrap().source[[0, 0]],
         4.0,
         0.0,
         "cluster2 shell uses iStack_b00, not collapsed iStack_d0",
     );
 
-    let cluster3 = gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(
+    let density_terms = gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(
         GxtbKfockHadamardClusterKind::Cluster3,
         &descriptor_sources,
         &scales,
     )
     .unwrap();
     assert_close(
-        cluster3.shell.as_ref().unwrap().source[[0, 0]],
+        density_terms.shell.as_ref().unwrap().source[[0, 0]],
         5.0,
         0.0,
         "cluster3 shell uses iStack_aa0, not collapsed var_4a8",
     );
     assert_close(
-        cluster3.onsite_fx.as_ref().unwrap().source[[0, 0]],
+        density_terms.onsite_fx.as_ref().unwrap().source[[0, 0]],
         6.0,
         0.0,
         "cluster3 onsite-FX uses iStack_a40, not collapsed var_4a8",
     );
     assert_close(
-        cluster3.onsite_ri.as_ref().unwrap().source[[0, 0]],
+        density_terms.onsite_ri.as_ref().unwrap().source[[0, 0]],
         7.0,
         0.0,
         "cluster3 onsite-RI uses iStack_9e0, not collapsed var_4a8",
@@ -11185,7 +11122,7 @@ fn kfock_hadamard_descriptor_sources_from_pre_stage_preserve_complete_sources() 
 
     assert_close(
         sources.density_overlap_source_matrix.unwrap()[[0, 1]],
-        stage.source_stage.density_overlap_after_line1468[[0, 1]],
+        stage.source_stage.density_overlap_workspace[[0, 1]],
         0.0,
         "cluster-1 var_760 comes from the recovered pre-worker stage",
     );
@@ -11301,10 +11238,10 @@ fn kfock_density_overlap_fixture_maps_binary_roles_to_source_stage() {
         0.0,
         "binary register x3 density feeds recovered var_4a8 diagonal source",
     );
-    for ((row, col), &value) in actual.density_overlap_after_line1468.indexed_iter() {
+    for ((row, col), &value) in actual.density_overlap_workspace.indexed_iter() {
         assert_close(
             value,
-            expected.density_overlap_after_line1468[[row, col]],
+            expected.density_overlap_workspace[[row, col]],
             1.0e-14,
             &format!("density/overlap source-stage var_760({row},{col})"),
         );
@@ -11446,10 +11383,10 @@ fn kfock_density_overlap_source_stage_uses_s_factor() {
 
     assert_eq!(actual.source_column_count, density.ncols());
     assert_eq!(actual.one_based_column, one_based_density_column);
-    for ((row, col), &value) in actual.density_overlap_after_line1468.indexed_iter() {
+    for ((row, col), &value) in actual.density_overlap_workspace.indexed_iter() {
         assert_close(
             value,
-            expected.density_overlap_after_line1468[[row, col]],
+            expected.density_overlap_workspace[[row, col]],
             1.0e-14,
             &format!("overlap-source density/overlap source-stage var_760({row},{col})"),
         );
@@ -11521,14 +11458,10 @@ fn kfock_density_overlap_fixture_maps_binary_roles_to_pre_stage() {
     )
     .unwrap();
 
-    for ((row, col), &value) in actual
-        .source_stage
-        .density_overlap_after_line1468
-        .indexed_iter()
-    {
+    for ((row, col), &value) in actual.source_stage.density_overlap_workspace.indexed_iter() {
         assert_close(
             value,
-            expected.source_stage.density_overlap_after_line1468[[row, col]],
+            expected.source_stage.density_overlap_workspace[[row, col]],
             1.0e-14,
             &format!("density/overlap pre-worker var_760({row},{col})"),
         );
@@ -11590,14 +11523,10 @@ fn kfock_density_overlap_pre_worker_uses_s_factor() {
     )
     .unwrap();
 
-    for ((row, col), &value) in actual
-        .source_stage
-        .density_overlap_after_line1468
-        .indexed_iter()
-    {
+    for ((row, col), &value) in actual.source_stage.density_overlap_workspace.indexed_iter() {
         assert_close(
             value,
-            expected.source_stage.density_overlap_after_line1468[[row, col]],
+            expected.source_stage.density_overlap_workspace[[row, col]],
             1.0e-14,
             &format!("overlap-source density/overlap pre-worker var_760({row},{col})"),
         );
@@ -11820,7 +11749,7 @@ fn kfock_line2541_work_fock_rewrite_density_overlap_matches_pre_worker_bridge() 
         &stage,
         density.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views.clone(),
         &slot_inputs,
@@ -12001,7 +11930,7 @@ fn kfock_line2541_work_fock_rewrite_density_overlap_uses_s_factor() {
         &stage,
         density.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views.clone(),
         &slot_inputs,
@@ -12036,7 +11965,7 @@ fn kfock_line2541_work_fock_rewrite_density_overlap_uses_s_factor() {
         );
         assert_close(
             stage.source_stage.density_overlap_product[[row, col]],
-            stage.source_stage.density_overlap_after_line1468[[row, col]] * overlap[[row, col]],
+            stage.source_stage.density_overlap_workspace[[row, col]] * overlap[[row, col]],
             1.0e-14,
             &format!("overlap-source iStack_920 product({row},{col})"),
         );
@@ -12243,7 +12172,7 @@ fn kfock_fold3_post_density_overlap_matches_bridge() {
         &stage,
         density.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views.clone(),
         &slot_inputs,
@@ -12507,7 +12436,7 @@ fn kfock_fold3_density_overlap_matches_bridge() {
         &stage,
         density.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views.clone(),
         &slot_inputs,
@@ -12698,7 +12627,7 @@ fn kfock_fold3_density_overlap_uses_s_factor() {
         &stage,
         density.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views.clone(),
         &slot_inputs,
@@ -12758,7 +12687,7 @@ fn kfock_fold3_density_overlap_uses_s_factor() {
     for ((row, col), &value) in stage.source_stage.density_overlap_product.indexed_iter() {
         assert_close(
             value,
-            stage.source_stage.density_overlap_after_line1468[[row, col]] * overlap[[row, col]],
+            stage.source_stage.density_overlap_workspace[[row, col]] * overlap[[row, col]],
             1.0e-14,
             &format!("overlap-backed iStack_920({row},{col})"),
         );
@@ -12921,7 +12850,7 @@ fn kfock_fold3_density_overlap_complete_uses_s_factor() {
         &stage,
         density.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views.clone(),
         &slot_inputs,
@@ -12983,7 +12912,7 @@ fn kfock_fold3_density_overlap_complete_uses_s_factor() {
     for ((row, col), &value) in stage.source_stage.density_overlap_product.indexed_iter() {
         assert_close(
             value,
-            stage.source_stage.density_overlap_after_line1468[[row, col]] * overlap[[row, col]],
+            stage.source_stage.density_overlap_workspace[[row, col]] * overlap[[row, col]],
             1.0e-14,
             &format!("complete-late overlap-backed iStack_920({row},{col})"),
         );
@@ -13085,11 +13014,8 @@ fn kfock_fold3_density_overlap_callsite_sources_match_complete_path() {
     let scatter_target = Array1::from_shape_fn(nao + 2, |index| -0.3 + index as Real * 0.31);
     let scatter_indices: Vec<usize> = (0..nao).map(|index| index + 1).collect();
 
-    let callsite_sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density.view(),
-        overlap.view(),
-    )
-    .unwrap();
+    let callsite_sources =
+        gxtb_kfock_hadamard_sources_from_density_overlap(density.view(), overlap.view()).unwrap();
     let complete_sources = gxtb_kfock_complete_sources_from_callsite(&callsite_sources).unwrap();
     let expected = gxtb_kfock_fold3_density_overlap_s_complete(
         &basis,
@@ -13259,11 +13185,8 @@ fn kfock_fold3_post_density_overlap_callsite_sources_match_complete_path() {
         }
     }
 
-    let callsite_sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density.view(),
-        overlap.view(),
-    )
-    .unwrap();
+    let callsite_sources =
+        gxtb_kfock_hadamard_sources_from_density_overlap(density.view(), overlap.view()).unwrap();
     let complete_sources = gxtb_kfock_complete_sources_from_callsite(&callsite_sources).unwrap();
     let expected = gxtb_kfock_fold3_post_density_overlap_s_complete(
         &basis,
@@ -13498,7 +13421,7 @@ fn kfock_fold3_post_density_overlap_complete_uses_s_factor() {
         &stage,
         density.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views.clone(),
         &slot_inputs,
@@ -13568,7 +13491,7 @@ fn kfock_fold3_post_density_overlap_complete_uses_s_factor() {
     for ((row, col), &value) in stage.source_stage.density_overlap_product.indexed_iter() {
         assert_close(
             value,
-            stage.source_stage.density_overlap_after_line1468[[row, col]] * overlap[[row, col]],
+            stage.source_stage.density_overlap_workspace[[row, col]] * overlap[[row, col]],
             1.0e-14,
             &format!("complete-late post-worker overlap-backed iStack_920({row},{col})"),
         );
@@ -13749,7 +13672,7 @@ fn kfock_fold3_post_density_overlap_complete_x64_uses_s_factor() {
         &stage,
         density.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views.clone(),
         &slot_inputs,
@@ -13826,7 +13749,7 @@ fn kfock_fold3_post_density_overlap_complete_x64_uses_s_factor() {
     for ((row, col), &value) in stage.source_stage.density_overlap_product.indexed_iter() {
         assert_close(
             value,
-            stage.source_stage.density_overlap_after_line1468[[row, col]] * overlap[[row, col]],
+            stage.source_stage.density_overlap_workspace[[row, col]] * overlap[[row, col]],
             1.0e-14,
             &format!("complete-late full-x64 overlap-backed iStack_920({row},{col})"),
         );
@@ -13945,11 +13868,8 @@ fn kfock_fold3_post_density_overlap_callsite_sources_x64_match_complete_path() {
         }
     }
 
-    let callsite_sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density.view(),
-        overlap.view(),
-    )
-    .unwrap();
+    let callsite_sources =
+        gxtb_kfock_hadamard_sources_from_density_overlap(density.view(), overlap.view()).unwrap();
     let complete_sources = gxtb_kfock_complete_sources_from_callsite(&callsite_sources).unwrap();
     let expected = gxtb_kfock_fold3_post_density_overlap_s_complete_x64(
         &basis,
@@ -14226,7 +14146,7 @@ fn kfock_dense_handoff_density_overlap_callsite_sources_x64_matches_two_step_pat
             .post_worker_fold
             .descriptor_fold
             .cluster3_post
-            .dense_exchange_product_after_line_3244,
+            .two_sided_overlap_product,
         "dense-exchange handoff must apply the reviewed late AO-cache mutation after the product-source owner"
     );
 }
@@ -14377,7 +14297,7 @@ fn kfock_fold3_post_density_overlap_uses_s_factor() {
         &stage,
         density.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views.clone(),
         &slot_inputs,
@@ -14599,7 +14519,7 @@ fn kfock_fold3_post_density_overlap_s_factor_x64_matches_bridge() {
         &stage,
         density.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views.clone(),
         &slot_inputs,
@@ -14832,7 +14752,7 @@ fn kfock_fold3_post_density_overlap_x64_matches_bridge() {
         &stage,
         density.view(),
         current_exchange_source.view(),
-        stage.source_stage.density_overlap_after_line1468.view(),
+        stage.source_stage.density_overlap_workspace.view(),
         loop_input,
         tail_weight_views.clone(),
         &slot_inputs,
@@ -15720,7 +15640,7 @@ fn kfock_recovered_input_vectors_match_worker_fan_in_sources() {
         -0.7 + row as Real * 0.12 - col as Real * 0.09
     });
 
-    let inputs = gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
+    let inputs = gxtb_kfock_onsite_fx_input_vectors(
         density_source_matrix.view(),
         3,
         density_overlap_source_matrix.view(),
@@ -15756,7 +15676,7 @@ fn kfock_recovered_input_vectors_match_worker_fan_in_sources() {
         );
     }
 
-    let zero_column_inputs = gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
+    let zero_column_inputs = gxtb_kfock_onsite_fx_input_vectors(
         density_source_matrix.view(),
         0,
         density_overlap_source_matrix.view(),
@@ -15982,7 +15902,7 @@ fn get_gons_source_products_match_recovered_worker_literals() {
     let rhs = array![[0.25, -1.5, 2.0], [0.125, 3.0, -4.0]];
     let scale: Real = 1.75;
 
-    let products = gxtb_get_gons_source_products(lhs.view(), rhs.view(), scale).unwrap();
+    let products = gxtb_onsite_exchange_source_products(lhs.view(), rhs.view(), scale).unwrap();
 
     assert_close(
         products.positive_half_scale,
@@ -16017,14 +15937,14 @@ fn get_gons_source_products_match_recovered_worker_literals() {
 #[cfg(feature = "recovery-tests")]
 fn get_gons_angular_normalization_matches_recovered_worker_branch() {
     assert_eq!(
-        gxtb_get_gons_angular_normalization(0),
+        gxtb_onsite_exchange_angular_normalization(0),
         None,
         "x64 get_gons jumps over the angular-normalization stores for l=0"
     );
 
     for (angular, expected) in [(1, 1.0 / 6.0), (2, 1.0 / 10.0), (3, 1.0 / 14.0)] {
         assert_close(
-            gxtb_get_gons_angular_normalization(angular).unwrap(),
+            gxtb_onsite_exchange_angular_normalization(angular).unwrap(),
             expected,
             1.0e-15,
             &format!("x64 get_gons angular normalization for l={angular}"),
@@ -16041,7 +15961,7 @@ fn get_gons_completed_source_fields_match_recovered_scalar_store_sequence() {
     let scale = 1.75;
     let angular = 2;
 
-    let fields = gxtb_get_gons_completed_source_fields(
+    let fields = gxtb_onsite_exchange_normalized_fields(
         lhs.view(),
         rhs.view(),
         auxiliary.view(),
@@ -16094,7 +16014,7 @@ fn get_gons_completed_source_fields_match_recovered_scalar_store_sequence() {
     }
 
     let s_fields =
-        gxtb_get_gons_completed_source_fields(lhs.view(), rhs.view(), auxiliary.view(), 0, scale)
+        gxtb_onsite_exchange_normalized_fields(lhs.view(), rhs.view(), auxiliary.view(), 0, scale)
             .unwrap();
     assert!(s_fields.normalized_scaled_auxiliary_complement.is_none());
     assert!(s_fields.normalized_negative_scaled_lhs_auxiliary.is_none());
@@ -16109,7 +16029,7 @@ fn ofx_eq155_charge_scaled_lambda_fields_match_runtime_shell_charge_transform() 
     let exchange_fraction = 0.15;
     let angular = 1;
 
-    let fields = gxtb_ofx_eq155_charge_scaled_lambda_fields(
+    let fields = gxtb_onsite_exchange_column_fields(
         charge_exchange_scale.view(),
         onsite_shell_charge_source.view(),
         lambda0.view(),
@@ -16118,12 +16038,9 @@ fn ofx_eq155_charge_scaled_lambda_fields_match_runtime_shell_charge_transform() 
     )
     .unwrap();
 
-    let normalized = fields
-        .eq159_normalized_charge_scaled_lambda
-        .as_ref()
-        .unwrap();
+    let normalized = fields.normalized_charge_scaled_lambda.as_ref().unwrap();
     let normalized_derivative = fields
-        .eq159_normalized_negative_charge_derivative_lambda
+        .normalized_negative_lambda_charge_derivative
         .as_ref()
         .unwrap();
     let normalization = 1.0 / 6.0;
@@ -16135,13 +16052,13 @@ fn ofx_eq155_charge_scaled_lambda_fields_match_runtime_shell_charge_transform() 
         let expected_derivative = -exchange_fraction * lambda0_value * kq;
 
         assert_close(
-            fields.eq155_charge_scaled_lambda[[row, col]],
+            fields.source_charge_scaled_lambda[[row, col]],
             expected_lambda,
             1.0e-15,
             &format!("SI Eq.155 charge-scaled onsite-FX Lambda field ({row},{col})"),
         );
         assert_close(
-            fields.eq159_negative_charge_derivative_lambda[[row, col]],
+            fields.negative_lambda_charge_derivative[[row, col]],
             expected_derivative,
             1.0e-15,
             &format!("SI Eq.159 negative shell-charge derivative Lambda field ({row},{col})"),
@@ -16170,7 +16087,7 @@ fn get_gons_write_completed_source_fields_updates_explicit_output_descriptors() 
     let rhs = array![[0.4, -0.2], [0.125, 1.5]];
     let auxiliary = array![[1.2, -0.75], [0.5, 2.0]];
     let fields =
-        gxtb_get_gons_completed_source_fields(lhs.view(), rhs.view(), auxiliary.view(), 1, 1.75)
+        gxtb_onsite_exchange_normalized_fields(lhs.view(), rhs.view(), auxiliary.view(), 1, 1.75)
             .unwrap();
 
     let mut scaled_auxiliary_complement = Array2::from_elem(lhs.dim(), -99.0);
@@ -16224,7 +16141,7 @@ fn get_gons_zero_and_write_preserves_wrapper_zeroing_for_skipped_normalized_bran
     let rhs = array![[0.4, -0.2], [0.125, 1.5]];
     let auxiliary = array![[1.2, -0.75], [0.5, 2.0]];
     let fields =
-        gxtb_get_gons_completed_source_fields(lhs.view(), rhs.view(), auxiliary.view(), 0, 1.75)
+        gxtb_onsite_exchange_normalized_fields(lhs.view(), rhs.view(), auxiliary.view(), 0, 1.75)
             .unwrap();
 
     let mut scaled_auxiliary_complement = Array2::from_elem(lhs.dim(), -99.0);
@@ -16716,7 +16633,7 @@ fn kfock_symmetric_source_line3211_daxpy_update_uses_density_column_scale() {
     )
     .unwrap();
 
-    gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+    gxtb_kfock_add_symmetric_onsite_source(
         &mut density_overlap_source_matrix,
         symmetric_source_matrix.view(),
         onsite_fx_density_column.view(),
@@ -16733,7 +16650,7 @@ fn kfock_symmetric_source_line3211_daxpy_update_uses_density_column_scale() {
     }
 
     let wrong_symmetric_source_matrix = array![[1.0, 2.0]];
-    assert!(gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+    assert!(gxtb_kfock_add_symmetric_onsite_source(
         &mut density_overlap_source_matrix,
         wrong_symmetric_source_matrix.view(),
         onsite_fx_density_column.view(),
@@ -16989,7 +16906,7 @@ fn kfock_recovered_dsymm_dgemm_segment_applies_line_3220_3244_defaults() {
     let dense_exchange_product_scratch =
         array![[3.0, 4.0, 5.0], [6.0, 7.0, 8.0], [9.0, 10.0, 11.0]];
 
-    let actual = gxtb_get_kfock_apply_recovered_dsymm_dgemm_segment(
+    let actual = gxtb_kfock_apply_two_sided_overlap_transform(
         symmetric_upper.view(),
         density_overlap_product.view(),
         density_overlap_scratch.view(),
@@ -17002,7 +16919,7 @@ fn kfock_recovered_dsymm_dgemm_segment_applies_line_3220_3244_defaults() {
     let expected_density_overlap_source = symmetric.dot(&density_overlap_product);
     let expected_dense_exchange_product = expected_density_overlap_source.dot(&dgemm_rhs);
 
-    for ((row, col), &value) in actual.source_accumulator_after_line_3220.indexed_iter() {
+    for ((row, col), &value) in actual.left_overlap_product.indexed_iter() {
         assert_close(
             value,
             expected_density_overlap_source[[row, col]],
@@ -17010,7 +16927,7 @@ fn kfock_recovered_dsymm_dgemm_segment_applies_line_3220_3244_defaults() {
             &format!("x64 get_kfock line 3220 DSYMM var_760({row},{col})"),
         );
     }
-    for ((row, col), &value) in actual.dense_exchange_product_after_line_3244.indexed_iter() {
+    for ((row, col), &value) in actual.two_sided_overlap_product.indexed_iter() {
         assert_close(
             value,
             expected_dense_exchange_product[[row, col]],
@@ -17042,7 +16959,7 @@ fn kfock_symmetric_source_dsymm_dgemm_segment_uses_same_recovered_descriptor() {
     let expected_dense_exchange_product =
         expected_density_overlap_source.dot(&symmetric_source_matrix);
 
-    for ((row, col), &value) in actual.source_accumulator_after_line_3220.indexed_iter() {
+    for ((row, col), &value) in actual.left_overlap_product.indexed_iter() {
         assert_close(
             value,
             expected_density_overlap_source[[row, col]],
@@ -17050,7 +16967,7 @@ fn kfock_symmetric_source_dsymm_dgemm_segment_uses_same_recovered_descriptor() {
             &format!("x64 get_kfock var_4a0 line 3220 DSYMM ({row},{col})"),
         );
     }
-    for ((row, col), &value) in actual.dense_exchange_product_after_line_3244.indexed_iter() {
+    for ((row, col), &value) in actual.two_sided_overlap_product.indexed_iter() {
         assert_close(
             value,
             expected_dense_exchange_product[[row, col]],
@@ -17076,7 +16993,7 @@ fn kfock_recovered_quarter_scatter_add_matches_line_3283_scalar_fma() {
     let onsite_fx_product_row_sum = array![8.0, -4.0, 0.25];
     let target_indices = [2usize, 0, 3];
 
-    gxtb_get_kfock_apply_recovered_quarter_scatter_add(
+    gxtb_kfock_add_diagonal_scatter(
         target.view_mut(),
         onsite_fx_product_row_sum.view(),
         &target_indices,
@@ -17112,7 +17029,7 @@ fn kfock_line3283_symmetric_source_daxpy_and_scatter_preserves_recovered_order()
         onsite_fx_density_overlap_diagonal.view(),
     )
     .unwrap();
-    gxtb_get_kfock_apply_recovered_quarter_scatter_add(
+    gxtb_kfock_add_diagonal_scatter(
         expected_scatter.view_mut(),
         onsite_fx_product_row_sum.view(),
         &target_indices,
@@ -17194,7 +17111,7 @@ fn kfock_cluster3_post_symmetric_sequence_order() {
     .unwrap();
 
     let mut expected_line3211 = density_overlap_source_matrix.clone();
-    gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+    gxtb_kfock_add_symmetric_onsite_source(
         &mut expected_line3211,
         symmetric_source_matrix.view(),
         onsite_fx_density_column.view(),
@@ -17227,18 +17144,18 @@ fn kfock_cluster3_post_symmetric_sequence_order() {
             &format!("post-cluster3 line 3211 var_760({row},{col})"),
         );
     }
-    for ((row, col), &value) in actual.source_accumulator_after_line_3220.indexed_iter() {
+    for ((row, col), &value) in actual.left_overlap_product.indexed_iter() {
         assert_close(
             value,
-            expected_segment.source_accumulator_after_line_3220[[row, col]],
+            expected_segment.left_overlap_product[[row, col]],
             1.0e-15,
             &format!("post-cluster3 line 3220 var_760({row},{col})"),
         );
     }
-    for ((row, col), &value) in actual.dense_exchange_product_after_line_3244.indexed_iter() {
+    for ((row, col), &value) in actual.two_sided_overlap_product.indexed_iter() {
         assert_close(
             value,
-            expected_segment.dense_exchange_product_after_line_3244[[row, col]],
+            expected_segment.two_sided_overlap_product[[row, col]],
             1.0e-12,
             &format!("post-cluster3 line 3244 iStack_980({row},{col})"),
         );
@@ -17312,7 +17229,7 @@ fn kfock_dense_exchange_ao_cache_handoff_updates_final_symmetric_cache() {
     // Binary evidence: line 3211 updates `var_760` from `var_4a0h` using
     // `iStack_520`; line 3244 then provides the AO-cache loop entry.
     let mut expected_line3211 = dense_exchange_workspace.clone();
-    gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+    gxtb_kfock_add_symmetric_onsite_source(
         &mut expected_line3211,
         overlap.view(),
         source_setup_column_scales.view(),
@@ -17325,10 +17242,8 @@ fn kfock_dense_exchange_ao_cache_handoff_updates_final_symmetric_cache() {
         dense_exchange_product_scratch.view(),
     )
     .unwrap();
-    let expected = gxtb_kfock_post3_cache_update_sym(
-        expected_segment
-            .dense_exchange_product_after_line_3244
-            .view(),
+    let expected = gxtb_kfock_assemble_cache_sym(
+        expected_segment.two_sided_overlap_product.view(),
         overlap.view(),
         late_ao_cache_row_scales.view(),
         late_ao_cache_scatter_source.view(),
@@ -17350,7 +17265,7 @@ fn kfock_dense_exchange_ao_cache_handoff_updates_final_symmetric_cache() {
         "linked line-3244 AO-cache loop-entry after final symmetrization",
     );
     assert_ne!(
-        actual.before_final_symmetrization, expected_segment.dense_exchange_product_after_line_3244,
+        actual.before_final_symmetrization, expected_segment.two_sided_overlap_product,
         "line-3283/3297 must mutate the line-3244 AO-cache loop-entry"
     );
 }
@@ -17364,10 +17279,10 @@ fn kfock_dense_exchange_ao_cache_loop_entry_consumes_recovered_source_stage() {
     let onsite_fx_density_column = array![0.5, -1.0, 0.25];
     let dense_exchange_product_scratch = Array2::<Real>::from_elem((3, 3), -8.0);
 
-    let source_stage = GxtbKfockRecoveredSourceStage {
+    let source_stage = GxtbKfockSourceStage {
         source_column_count: 1,
         one_based_column: 1,
-        density_overlap_after_line1468: dense_exchange_workspace.clone(),
+        density_overlap_workspace: dense_exchange_workspace.clone(),
         density_overlap_product: density_overlap_source.clone(),
         onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors {
             density_column_source: Array1::zeros(3),
@@ -17389,7 +17304,7 @@ fn kfock_dense_exchange_ao_cache_loop_entry_consumes_recovered_source_stage() {
     .unwrap();
 
     let mut expected_line3211 = dense_exchange_workspace.clone();
-    gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+    gxtb_kfock_add_symmetric_onsite_source(
         &mut expected_line3211,
         overlap.view(),
         onsite_fx_density_column.view(),
@@ -17405,9 +17320,7 @@ fn kfock_dense_exchange_ao_cache_loop_entry_consumes_recovered_source_stage() {
 
     assert_matrix_close(
         actual.view(),
-        expected_segment
-            .dense_exchange_product_after_line_3244
-            .view(),
+        expected_segment.two_sided_overlap_product.view(),
         1.0e-14,
         "source-stage dense-exchange line-3244 AO-cache loop-entry candidate",
     );
@@ -17508,7 +17421,7 @@ fn kfock_dense_exchange_loop_entry_recovers_required_product_source() {
     .expect("replay recovered line-3220 source through line-3244");
 
     assert_matrix_close(
-        replayed.dense_exchange_product_after_line_3244.view(),
+        replayed.two_sided_overlap_product.view(),
         loop_entry.view(),
         1.0e-12,
         "binary loop-entry recovered product source replay",
@@ -17652,11 +17565,11 @@ fn kfock_product_source_candidate_and_residual_accept_recovered_source_stage() {
         Array2::<Real>::zeros((2, 2)).view(),
     )
     .unwrap()
-    .dense_exchange_product_after_line_3244;
-    let source_stage = GxtbKfockRecoveredSourceStage {
+    .two_sided_overlap_product;
+    let source_stage = GxtbKfockSourceStage {
         source_column_count: 1,
         one_based_column: 1,
-        density_overlap_after_line1468: Array2::<Real>::zeros((2, 2)),
+        density_overlap_workspace: Array2::<Real>::zeros((2, 2)),
         density_overlap_product: source_stage_candidate.clone(),
         onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors {
             density_column_source: Array1::zeros(2),
@@ -17728,11 +17641,11 @@ fn kfock_product_source_residual_cmp_reports_candidate_progress() {
         Array2::<Real>::zeros((2, 2)).view(),
     )
     .unwrap()
-    .dense_exchange_product_after_line_3244;
-    let source_stage = GxtbKfockRecoveredSourceStage {
+    .two_sided_overlap_product;
+    let source_stage = GxtbKfockSourceStage {
         source_column_count: 1,
         one_based_column: 1,
-        density_overlap_after_line1468: Array2::<Real>::zeros((2, 2)),
+        density_overlap_workspace: Array2::<Real>::zeros((2, 2)),
         density_overlap_product: source_stage_candidate.clone(),
         onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors {
             density_column_source: Array1::zeros(2),
@@ -18088,9 +18001,8 @@ fn kfock_global_upstream_source_producer_recovers_more_of_water_loop_entry() {
         onecenter_shell_tensor.view(),
     )
     .expect("build recovered one-center source stage");
-    let source_family =
-        gxtb_kfock_general_source_producer_source_family(&basis, density.view(), overlap.view())
-            .expect("build source families for decoded producer");
+    let source_family = gxtb_kfock_product_sources(&basis, density.view(), overlap.view())
+        .expect("build source families for decoded producer");
     let produced_product_source =
         gxtb_kfock_global_upstream_element_shell_source_producer_product_source(
             &structure,
@@ -18200,9 +18112,8 @@ fn kfock_pre_line3220_product_source_has_ao_cache_parity_boundary() {
         onecenter_shell_tensor.view(),
     )
     .expect("build recovered one-center source stage");
-    let source_family =
-        gxtb_kfock_general_source_producer_source_family(&basis, density.view(), overlap.view())
-            .expect("build source families for decoded producer");
+    let source_family = gxtb_kfock_product_sources(&basis, density.view(), overlap.view())
+        .expect("build source families for decoded producer");
     let product_source = gxtb_kfock_global_upstream_element_shell_source_producer_product_source(
         &structure,
         &basis,
@@ -18294,11 +18205,10 @@ fn kfock_dense_runtime_replay_wires_full_source_producer_ao_cache_parity() {
         .with_parameter_table(historical_water_parameter_table);
 
     let replay = runtime
-        .replay_for_density(&structure, &basis, overlap.view(), density.view())
+        .evaluate_density(&structure, &basis, overlap.view(), density.view())
         .expect("runtime replay should wire source producer through AO-cache handoff");
-    let expected_source_family =
-        gxtb_kfock_general_source_producer_source_family(&basis, density.view(), overlap.view())
-            .expect("build expected SI Eq.153/159 source-family");
+    let expected_source_family = gxtb_kfock_product_sources(&basis, density.view(), overlap.view())
+        .expect("build expected SI Eq.153/159 source-family");
     let expected_product_source =
         gxtb_kfock_global_upstream_element_shell_source_producer_product_source(
             &structure,
@@ -18358,7 +18268,7 @@ fn kfock_dense_runtime_replay_wires_full_source_producer_ao_cache_parity() {
         "runtime replay source producer reaches binary line-3220/3244 AO-cache entry",
     );
     assert_matrix_close(
-        replay.post_cluster3.final_cache.view(),
+        replay.cache_assembly.final_cache.view(),
         expected_ao_cache.view(),
         1.0e-8,
         "runtime replay post-cluster3 AO-cache parity",
@@ -18378,7 +18288,7 @@ fn kfock_product_source_residual_accepts_three_cluster_hadamard_fold() {
         Array2::<Real>::zeros((2, 2)).view(),
     )
     .unwrap()
-    .dense_exchange_product_after_line_3244;
+    .two_sided_overlap_product;
     let zero_matrix = Array2::<Real>::zeros((2, 2));
     let zero_vector = Array1::<Real>::zeros(2);
     let three_cluster_fold = GxtbKfockThreeClusterDescriptorFoldOutput {
@@ -18391,8 +18301,8 @@ fn kfock_product_source_residual_accepts_three_cluster_hadamard_fold() {
             .clone(),
         cluster3_post: GxtbKfockPostCluster3SymmetricSourceFields {
             source_accumulator_after_line_3211: zero_matrix.clone(),
-            source_accumulator_after_line_3220: zero_matrix.clone(),
-            dense_exchange_product_after_line_3244: zero_matrix.clone(),
+            left_overlap_product: zero_matrix.clone(),
+            two_sided_overlap_product: zero_matrix.clone(),
             half_daxpy_workspace_after_line_3283: zero_matrix,
             scatter_target_after_line_3297: zero_vector,
         },
@@ -18455,7 +18365,7 @@ fn kfock_product_source_residual_accepts_fold3_post() {
         Array2::<Real>::zeros((2, 2)).view(),
     )
     .unwrap()
-    .dense_exchange_product_after_line_3244;
+    .two_sided_overlap_product;
     let zero_matrix = Array2::<Real>::zeros((2, 2));
     let zero_vector = Array1::<Real>::zeros(2);
     let descriptor_fold = GxtbKfockThreeClusterDescriptorFoldOutput {
@@ -18468,8 +18378,8 @@ fn kfock_product_source_residual_accepts_fold3_post() {
             .clone(),
         cluster3_post: GxtbKfockPostCluster3SymmetricSourceFields {
             source_accumulator_after_line_3211: zero_matrix.clone(),
-            source_accumulator_after_line_3220: zero_matrix.clone(),
-            dense_exchange_product_after_line_3244: zero_matrix.clone(),
+            left_overlap_product: zero_matrix.clone(),
+            two_sided_overlap_product: zero_matrix.clone(),
             half_daxpy_workspace_after_line_3283: zero_matrix.clone(),
             scatter_target_after_line_3297: zero_vector,
         },
@@ -18545,8 +18455,8 @@ fn kfock_product_source_candidate_accepts_three_cluster_hadamard_fold() {
             .clone(),
         cluster3_post: GxtbKfockPostCluster3SymmetricSourceFields {
             source_accumulator_after_line_3211: zero_matrix.clone(),
-            source_accumulator_after_line_3220: zero_matrix.clone(),
-            dense_exchange_product_after_line_3244: zero_matrix.clone(),
+            left_overlap_product: zero_matrix.clone(),
+            two_sided_overlap_product: zero_matrix.clone(),
             half_daxpy_workspace_after_line_3283: zero_matrix,
             scatter_target_after_line_3297: zero_vector,
         },
@@ -18578,8 +18488,8 @@ fn kfock_product_source_candidate_accepts_fold3_post() {
             .clone(),
         cluster3_post: GxtbKfockPostCluster3SymmetricSourceFields {
             source_accumulator_after_line_3211: zero_matrix.clone(),
-            source_accumulator_after_line_3220: zero_matrix.clone(),
-            dense_exchange_product_after_line_3244: zero_matrix.clone(),
+            left_overlap_product: zero_matrix.clone(),
+            two_sided_overlap_product: zero_matrix.clone(),
             half_daxpy_workspace_after_line_3283: zero_matrix,
             scatter_target_after_line_3297: zero_vector,
         },
@@ -18624,8 +18534,8 @@ fn kfock_product_source_candidate_accepts_callsite_sources_handoff_output() {
             .clone(),
         cluster3_post: GxtbKfockPostCluster3SymmetricSourceFields {
             source_accumulator_after_line_3211: zero_matrix.clone(),
-            source_accumulator_after_line_3220: zero_matrix.clone(),
-            dense_exchange_product_after_line_3244: zero_matrix.clone(),
+            left_overlap_product: zero_matrix.clone(),
+            two_sided_overlap_product: zero_matrix.clone(),
             half_daxpy_workspace_after_line_3283: zero_matrix,
             scatter_target_after_line_3297: zero_vector,
         },
@@ -18644,7 +18554,7 @@ fn kfock_product_source_candidate_accepts_callsite_sources_handoff_output() {
             },
             post_cluster3_worker_data_after_update: vec![7.0, 8.0, 9.0, 10.0],
         },
-        ao_cache_handoff: GxtbKfockPostCluster3AoCacheMutation {
+        ao_cache_handoff: GxtbKfockCacheAssembly {
             before_final_symmetrization: Array2::<Real>::from_elem((2, 2), 3.0),
             final_cache: Array2::<Real>::from_elem((2, 2), 4.0),
         },
@@ -18673,7 +18583,7 @@ fn kfock_product_source_residual_accepts_callsite_sources_handoff_output() {
         Array2::<Real>::zeros((2, 2)).view(),
     )
     .unwrap()
-    .dense_exchange_product_after_line_3244;
+    .two_sided_overlap_product;
     let zero_matrix = Array2::<Real>::zeros((2, 2));
     let zero_vector = Array1::<Real>::zeros(2);
     let descriptor_fold = GxtbKfockThreeClusterDescriptorFoldOutput {
@@ -18686,8 +18596,8 @@ fn kfock_product_source_residual_accepts_callsite_sources_handoff_output() {
             .clone(),
         cluster3_post: GxtbKfockPostCluster3SymmetricSourceFields {
             source_accumulator_after_line_3211: zero_matrix.clone(),
-            source_accumulator_after_line_3220: zero_matrix.clone(),
-            dense_exchange_product_after_line_3244: zero_matrix.clone(),
+            left_overlap_product: zero_matrix.clone(),
+            two_sided_overlap_product: zero_matrix.clone(),
             half_daxpy_workspace_after_line_3283: zero_matrix.clone(),
             scatter_target_after_line_3297: zero_vector,
         },
@@ -18707,7 +18617,7 @@ fn kfock_product_source_residual_accepts_callsite_sources_handoff_output() {
     };
     let handoff_output = GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput {
         post_worker_fold: post_worker_fold.clone(),
-        ao_cache_handoff: GxtbKfockPostCluster3AoCacheMutation {
+        ao_cache_handoff: GxtbKfockCacheAssembly {
             before_final_symmetrization: Array2::<Real>::from_elem((2, 2), 3.0),
             final_cache: Array2::<Real>::from_elem((2, 2), 4.0),
         },
@@ -18766,11 +18676,11 @@ fn kfock_product_source_residual_cmp_accepts_callsite_sources_handoff_output() {
         Array2::<Real>::zeros((2, 2)).view(),
     )
     .unwrap()
-    .dense_exchange_product_after_line_3244;
-    let source_stage = GxtbKfockRecoveredSourceStage {
+    .two_sided_overlap_product;
+    let source_stage = GxtbKfockSourceStage {
         source_column_count: 1,
         one_based_column: 1,
-        density_overlap_after_line1468: Array2::<Real>::zeros((2, 2)),
+        density_overlap_workspace: Array2::<Real>::zeros((2, 2)),
         density_overlap_product: source_stage_candidate.clone(),
         onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors {
             density_column_source: Array1::zeros(2),
@@ -18795,8 +18705,8 @@ fn kfock_product_source_residual_cmp_accepts_callsite_sources_handoff_output() {
             .clone(),
         cluster3_post: GxtbKfockPostCluster3SymmetricSourceFields {
             source_accumulator_after_line_3211: zero_matrix.clone(),
-            source_accumulator_after_line_3220: zero_matrix.clone(),
-            dense_exchange_product_after_line_3244: zero_matrix.clone(),
+            left_overlap_product: zero_matrix.clone(),
+            two_sided_overlap_product: zero_matrix.clone(),
             half_daxpy_workspace_after_line_3283: zero_matrix.clone(),
             scatter_target_after_line_3297: zero_vector,
         },
@@ -18815,7 +18725,7 @@ fn kfock_product_source_residual_cmp_accepts_callsite_sources_handoff_output() {
             },
             post_cluster3_worker_data_after_update: vec![7.0, 8.0, 9.0, 10.0],
         },
-        ao_cache_handoff: GxtbKfockPostCluster3AoCacheMutation {
+        ao_cache_handoff: GxtbKfockCacheAssembly {
             before_final_symmetrization: Array2::<Real>::from_elem((2, 2), 3.0),
             final_cache: Array2::<Real>::from_elem((2, 2), 4.0),
         },
@@ -18921,10 +18831,10 @@ fn kfock_dense_exchange_ao_cache_handoff_consumes_recovered_source_stage() {
     let target_indices = [0usize, 4, 8];
     let final_worker_scale = 0.5;
 
-    let source_stage = GxtbKfockRecoveredSourceStage {
+    let source_stage = GxtbKfockSourceStage {
         source_column_count: 1,
         one_based_column: 1,
-        density_overlap_after_line1468: dense_exchange_workspace.clone(),
+        density_overlap_workspace: dense_exchange_workspace.clone(),
         density_overlap_product: density_overlap_source.clone(),
         onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors {
             density_column_source: Array1::zeros(3),
@@ -18988,10 +18898,10 @@ fn kfock_dense_exchange_ao_cache_handoff_accepts_recovered_product_source() {
     let target_indices = [0usize, 4, 8];
     let final_worker_scale = 0.5;
 
-    let source_stage = GxtbKfockRecoveredSourceStage {
+    let source_stage = GxtbKfockSourceStage {
         source_column_count: 1,
         one_based_column: 1,
-        density_overlap_after_line1468: dense_exchange_workspace.clone(),
+        density_overlap_workspace: dense_exchange_workspace.clone(),
         density_overlap_product: source_stage_product,
         onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors {
             density_column_source: Array1::zeros(3),
@@ -19056,10 +18966,10 @@ fn kfock_dense_handoff_accepts_three_cluster_hadamard_product_source() {
     let target_indices = [0usize, 4, 8];
     let final_worker_scale = 0.5;
 
-    let source_stage = GxtbKfockRecoveredSourceStage {
+    let source_stage = GxtbKfockSourceStage {
         source_column_count: 1,
         one_based_column: 1,
-        density_overlap_after_line1468: dense_exchange_workspace.clone(),
+        density_overlap_workspace: dense_exchange_workspace.clone(),
         density_overlap_product: source_stage_product,
         onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors {
             density_column_source: Array1::zeros(3),
@@ -19083,8 +18993,8 @@ fn kfock_dense_handoff_accepts_three_cluster_hadamard_product_source() {
         dense_exchange_product_after_cluster3_hadamard: three_cluster_product_source.clone(),
         cluster3_post: GxtbKfockPostCluster3SymmetricSourceFields {
             source_accumulator_after_line_3211: zero_matrix.clone(),
-            source_accumulator_after_line_3220: zero_matrix.clone(),
-            dense_exchange_product_after_line_3244: zero_matrix.clone(),
+            left_overlap_product: zero_matrix.clone(),
+            two_sided_overlap_product: zero_matrix.clone(),
             half_daxpy_workspace_after_line_3283: zero_matrix,
             scatter_target_after_line_3297: zero_vector,
         },
@@ -19138,10 +19048,10 @@ fn kfock_dense_handoff_accepts_fold3_post() {
     let target_indices = [0usize, 4, 8];
     let final_worker_scale = 0.5;
 
-    let source_stage = GxtbKfockRecoveredSourceStage {
+    let source_stage = GxtbKfockSourceStage {
         source_column_count: 1,
         one_based_column: 1,
-        density_overlap_after_line1468: dense_exchange_workspace,
+        density_overlap_workspace: dense_exchange_workspace,
         density_overlap_product: source_stage_product,
         onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors {
             density_column_source: Array1::zeros(3),
@@ -19165,8 +19075,8 @@ fn kfock_dense_handoff_accepts_fold3_post() {
         dense_exchange_product_after_cluster3_hadamard: three_cluster_product_source,
         cluster3_post: GxtbKfockPostCluster3SymmetricSourceFields {
             source_accumulator_after_line_3211: zero_matrix.clone(),
-            source_accumulator_after_line_3220: zero_matrix.clone(),
-            dense_exchange_product_after_line_3244: zero_matrix.clone(),
+            left_overlap_product: zero_matrix.clone(),
+            two_sided_overlap_product: zero_matrix.clone(),
             half_daxpy_workspace_after_line_3283: zero_matrix,
             scatter_target_after_line_3297: zero_vector,
         },
@@ -19749,10 +19659,10 @@ fn kfock_fold3_from_matrices_with_complete_sources_matches_slots() {
         mirror_cursor_start: 0,
     };
     let stage = GxtbKfockRecoveredPreWorkerStage {
-        source_stage: GxtbKfockRecoveredSourceStage {
+        source_stage: GxtbKfockSourceStage {
             source_column_count: 1,
             one_based_column: 1,
-            density_overlap_after_line1468: Array2::from_shape_fn((nao, nao), |(row, col)| {
+            density_overlap_workspace: Array2::from_shape_fn((nao, nao), |(row, col)| {
                 0.4 + 0.03 * row as Real - 0.02 * col as Real
             }),
             density_overlap_product: Array2::zeros((nao, nao)),
@@ -20047,10 +19957,10 @@ fn kfock_fold3_post_from_matrices_with_complete_sources_matches_slots() {
         mirror_cursor_start: 0,
     };
     let stage = GxtbKfockRecoveredPreWorkerStage {
-        source_stage: GxtbKfockRecoveredSourceStage {
+        source_stage: GxtbKfockSourceStage {
             source_column_count: 1,
             one_based_column: 1,
-            density_overlap_after_line1468: Array2::from_shape_fn((nao, nao), |(row, col)| {
+            density_overlap_workspace: Array2::from_shape_fn((nao, nao), |(row, col)| {
                 -0.35 + 0.024 * row as Real + 0.017 * col as Real
             }),
             density_overlap_product: Array2::zeros((nao, nao)),
@@ -20340,10 +20250,10 @@ fn kfock_fold3_post_from_matrices_complete_x64_matches_slots() {
         mirror_cursor_start: 0,
     };
     let stage = GxtbKfockRecoveredPreWorkerStage {
-        source_stage: GxtbKfockRecoveredSourceStage {
+        source_stage: GxtbKfockSourceStage {
             source_column_count: 1,
             one_based_column: 1,
-            density_overlap_after_line1468: Array2::from_shape_fn((nao, nao), |(row, col)| {
+            density_overlap_workspace: Array2::from_shape_fn((nao, nao), |(row, col)| {
                 0.22 - 0.021 * row as Real + 0.018 * col as Real
             }),
             density_overlap_product: Array2::zeros((nao, nao)),
@@ -20914,7 +20824,7 @@ fn kfock_line_3297_scatter_indices_follow_recovered_descriptor_formula() {
 
     let mut target = Array2::from_shape_fn((6, 8), |(row, col)| (row * 8 + col) as Real);
     let onsite_fx_product_row_sum = array![8.0, -4.0, 0.25];
-    gxtb_get_kfock_apply_recovered_quarter_scatter_add(
+    gxtb_kfock_add_diagonal_scatter(
         target.as_slice_mut().expect("contiguous fixture").into(),
         onsite_fx_product_row_sum.view(),
         &indices,
@@ -21250,65 +21160,83 @@ fn kfock_hadamard_cluster_builder_uses_recovered_descriptor_sources() {
 #[test]
 #[cfg(feature = "recovery-tests")]
 fn kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
-    let cluster1 = GxtbKfockHadamardClusterKind::Cluster1.recovered_call_contract();
-    assert_eq!(cluster1.len(), 4);
+    let overlap_density_terms = GxtbKfockHadamardClusterKind::Cluster1.recovered_call_contract();
+    assert_eq!(overlap_density_terms.len(), 4);
     assert_eq!(
-        cluster1
+        overlap_density_terms
             .iter()
             .map(|call| call.evidence_line)
             .collect::<Vec<_>>(),
         vec![2648, 2662, 2672, 2682],
         "x64 lines 2648-2682 cluster-1 helper calls"
     );
-    assert_eq!(cluster1[0].op, GxtbKfockHadamardOp::Shell);
+    assert_eq!(overlap_density_terms[0].op, GxtbKfockHadamardOp::Shell);
     assert_eq!(
-        cluster1[0].source,
+        overlap_density_terms[0].source,
         Some(GxtbKfockRecoveredDescriptor::Var760)
     );
     assert_eq!(
-        cluster1[0].target,
+        overlap_density_terms[0].target,
         Some(GxtbKfockRecoveredDescriptor::IStack920)
     );
     assert_eq!(
-        cluster1[0].object_slot,
+        overlap_density_terms[0].object_slot,
         Some(GxtbKfockRecoveredObjectSlot::ShellExtentDescriptor)
     );
-    assert_eq!(cluster1[0].object_expression, Some("iVar47 + 0x4c"));
-
-    assert_eq!(cluster1[1].op, GxtbKfockHadamardOp::Atom);
     assert_eq!(
-        cluster1[1].source,
+        overlap_density_terms[0].object_expression,
+        Some("iVar47 + 0x4c")
+    );
+
+    assert_eq!(overlap_density_terms[1].op, GxtbKfockHadamardOp::Atom);
+    assert_eq!(
+        overlap_density_terms[1].source,
         Some(GxtbKfockRecoveredDescriptor::Var760)
     );
     assert_eq!(
-        cluster1[1].object_slot,
+        overlap_density_terms[1].object_slot,
         Some(GxtbKfockRecoveredObjectSlot::AtomBondOrderCorrectionScaleDescriptor)
     );
-    assert_eq!(cluster1[1].literal_selectors, &["obj.__NLITPACK_2.0.3.a"]);
-    assert_eq!(cluster1[1].object_expression, Some("iVar43 + 0x350"));
-
-    assert_eq!(cluster1[2].op, GxtbKfockHadamardOp::OnsiteFx);
     assert_eq!(
-        cluster1[2].object_slot,
+        overlap_density_terms[1].literal_selectors,
+        &["obj.__NLITPACK_2.0.3.a"]
+    );
+    assert_eq!(
+        overlap_density_terms[1].object_expression,
+        Some("iVar43 + 0x350")
+    );
+
+    assert_eq!(overlap_density_terms[2].op, GxtbKfockHadamardOp::OnsiteFx);
+    assert_eq!(
+        overlap_density_terms[2].object_slot,
         Some(GxtbKfockRecoveredObjectSlot::OnsiteFockExchangeTensor)
     );
     assert_eq!(
-        cluster1[2].literal_selectors,
+        overlap_density_terms[2].literal_selectors,
         &["obj.__NLITPACK_0.0.3.a", "obj.__NLITPACK_3.0.3.a"]
     );
-    assert_eq!(cluster1[2].object_expression, Some("iVar43 + 0x1a0"));
-
-    assert_eq!(cluster1[3].op, GxtbKfockHadamardOp::OnsiteRi);
     assert_eq!(
-        cluster1[3].object_slot,
+        overlap_density_terms[2].object_expression,
+        Some("iVar43 + 0x1a0")
+    );
+
+    assert_eq!(overlap_density_terms[3].op, GxtbKfockHadamardOp::OnsiteRi);
+    assert_eq!(
+        overlap_density_terms[3].object_slot,
         Some(GxtbKfockRecoveredObjectSlot::OnsiteRotationalInvarianceTensor)
     );
-    assert_eq!(cluster1[3].literal_selectors, &["obj.__NLITPACK_4.0.3.a"]);
-    assert_eq!(cluster1[3].object_expression, Some("iVar43 + 0x290"));
-
-    let cluster2 = GxtbKfockHadamardClusterKind::Cluster2.recovered_call_contract();
     assert_eq!(
-        cluster2
+        overlap_density_terms[3].literal_selectors,
+        &["obj.__NLITPACK_4.0.3.a"]
+    );
+    assert_eq!(
+        overlap_density_terms[3].object_expression,
+        Some("iVar43 + 0x290")
+    );
+
+    let sandwiched_density_terms = GxtbKfockHadamardClusterKind::Cluster2.recovered_call_contract();
+    assert_eq!(
+        sandwiched_density_terms
             .iter()
             .map(|call| call.evidence_line)
             .collect::<Vec<_>>(),
@@ -21316,7 +21244,10 @@ fn kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
         "x64 lines 2882-2932 cluster-2 helper calls"
     );
     assert_eq!(
-        cluster2.iter().map(|call| call.source).collect::<Vec<_>>(),
+        sandwiched_density_terms
+            .iter()
+            .map(|call| call.source)
+            .collect::<Vec<_>>(),
         vec![
             Some(GxtbKfockRecoveredDescriptor::IStackBc0),
             Some(GxtbKfockRecoveredDescriptor::IStackB60),
@@ -21325,7 +21256,7 @@ fn kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
         "x64 lines 2882-2932 source descriptors"
     );
     assert_eq!(
-        cluster2
+        sandwiched_density_terms
             .iter()
             .map(|call| call.object_expression)
             .collect::<Vec<_>>(),
@@ -21337,9 +21268,9 @@ fn kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
         "x64 cluster-2 helper object expressions"
     );
 
-    let cluster3 = GxtbKfockHadamardClusterKind::Cluster3.recovered_call_contract();
+    let density_terms = GxtbKfockHadamardClusterKind::Cluster3.recovered_call_contract();
     assert_eq!(
-        cluster3
+        density_terms
             .iter()
             .map(|call| call.evidence_line)
             .collect::<Vec<_>>(),
@@ -21347,7 +21278,10 @@ fn kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
         "x64 lines 3120-3175 cluster-3 helper calls"
     );
     assert_eq!(
-        cluster3.iter().map(|call| call.source).collect::<Vec<_>>(),
+        density_terms
+            .iter()
+            .map(|call| call.source)
+            .collect::<Vec<_>>(),
         vec![
             Some(GxtbKfockRecoveredDescriptor::IStackAa0),
             Some(GxtbKfockRecoveredDescriptor::IStackA40),
@@ -21356,7 +21290,7 @@ fn kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
         "x64 lines 3120-3175 source descriptors"
     );
     assert_eq!(
-        cluster3
+        density_terms
             .iter()
             .map(|call| call.object_expression)
             .collect::<Vec<_>>(),
@@ -21372,41 +21306,41 @@ fn kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
 #[test]
 #[cfg(feature = "recovery-tests")]
 fn kfock_hadamard_literal_prefactors_match_x64_nlitpack_values() {
-    let literals = gxtb_get_kfock_hadamard_recovered_literal_prefactors();
+    let literals = gxtb_kfock_hadamard_prefactors();
 
     assert_close(
-        literals.cluster1.shell_prefactor,
+        literals.overlap_density_terms.shell_prefactor,
         1.0,
         0.0,
         "cluster1 shell __NLITPACK_1.0.3.a",
     );
     assert_close(
-        literals.cluster1.atom_prefactor.unwrap(),
+        literals.overlap_density_terms.atom_prefactor.unwrap(),
         -4.0,
         0.0,
         "cluster1 atom __NLITPACK_2.0.3.a",
     );
     assert_close(
-        literals.cluster1.onsite_fx_prefactor,
+        literals.overlap_density_terms.onsite_fx_prefactor,
         0.5,
         0.0,
         "cluster1 onsite-FX __NLITPACK_0.0.3.a",
     );
     assert_close(
-        literals.cluster1.onsite_ri_prefactor,
+        literals.overlap_density_terms.onsite_ri_prefactor,
         -2.0,
         0.0,
         "cluster1 onsite-RI __NLITPACK_4.0.3.a",
     );
     assert_eq!(
-        literals.cluster1.onsite_fx_aux_selector,
+        literals.overlap_density_terms.onsite_fx_aux_selector,
         Some(-1),
         "cluster1 onsite-FX __NLITPACK_3.0.3.a is an i32 selector, not a Real prefactor"
     );
 
     for (label, cluster) in [
-        ("cluster2", literals.cluster2),
-        ("cluster3", literals.cluster3),
+        ("cluster2", literals.sandwiched_density_terms),
+        ("cluster3", literals.density_terms),
     ] {
         assert_close(
             cluster.shell_prefactor,
@@ -21442,55 +21376,61 @@ fn kfock_hadamard_literal_prefactors_match_x64_nlitpack_values() {
 fn kfock_shell_hadamard_worker_contract_identifies_real_scale_arg4() {
     let contracts = gxtb_get_kfock_shell_hadamard_worker_argument_contracts();
 
-    assert_eq!(contracts.cluster1.evidence_line, 2648);
-    assert_eq!(contracts.cluster1.worker_symbol, "fcn.08031839");
+    assert_eq!(contracts.overlap_density_terms.evidence_line, 2648);
     assert_eq!(
-        contracts.cluster1.shell_extent_arg1, "iVar47 + 0x4c",
+        contracts.overlap_density_terms.worker_symbol,
+        "fcn.08031839"
+    );
+    assert_eq!(
+        contracts.overlap_density_terms.shell_extent_arg1, "iVar47 + 0x4c",
         "cluster1 visible arg1 is the shell loop extent descriptor"
     );
     assert_eq!(
-        contracts.cluster1.shell_scale_arg4, "iStack_d0 + 0x140",
+        contracts.overlap_density_terms.shell_scale_arg4, "iStack_d0 + 0x140",
         "cluster1 real shell-pair scale is loaded from wrapper arg4"
     );
     assert_eq!(
-        contracts.cluster1.source_arg5,
+        contracts.overlap_density_terms.source_arg5,
         GxtbKfockRecoveredDescriptor::Var760
     );
     assert_eq!(
-        contracts.cluster1.target_hidden_arg,
+        contracts.overlap_density_terms.target_hidden_arg,
         GxtbKfockRecoveredDescriptor::IStack920
     );
     assert_eq!(
-        contracts.cluster1.prefactor_arg6_literal,
+        contracts.overlap_density_terms.prefactor_arg6_literal,
         "obj.__NLITPACK_1.0.3.a"
     );
-    assert_eq!(contracts.cluster1.mode_hidden_arg, Some(0));
+    assert_eq!(contracts.overlap_density_terms.mode_hidden_arg, Some(0));
 
     assert_eq!(
-        contracts.cluster2.shell_extent_arg1, "iVar23 + 0x4c",
+        contracts.sandwiched_density_terms.shell_extent_arg1, "iVar23 + 0x4c",
         "cluster2 visible arg1 remains the extent descriptor"
     );
     assert_eq!(
-        contracts.cluster2.shell_scale_arg4, "iVar55 + 0x140",
+        contracts.sandwiched_density_terms.shell_scale_arg4, "iVar55 + 0x140",
         "cluster2 real shell scale comes from the current secondary object"
     );
     assert_eq!(
-        contracts.cluster3.shell_extent_arg1, "iVar53 + 0x4c",
+        contracts.density_terms.shell_extent_arg1, "iVar53 + 0x4c",
         "cluster3 visible arg1 remains the extent descriptor"
     );
     assert_eq!(
-        contracts.cluster3.shell_scale_arg4, "iStack_d0 + 0x140",
+        contracts.density_terms.shell_scale_arg4, "iStack_d0 + 0x140",
         "cluster3 real shell scale comes from current iStack_d0 slot 0x140"
     );
 
     let labels = gxtb_get_kfock_hadamard_recovered_scale_source_labels();
     assert_eq!(
-        labels.cluster1.shell_scale,
+        labels.overlap_density_terms.shell_scale,
         Some("iStack_d0 + 0x140"),
         "scale labels must name the real arg4 scale descriptor, not arg1 +0x4c"
     );
-    assert_eq!(labels.cluster2.shell_scale, Some("iVar55 + 0x140"));
-    assert_eq!(labels.cluster3.shell_scale, Some("iStack_d0 + 0x140"));
+    assert_eq!(
+        labels.sandwiched_density_terms.shell_scale,
+        Some("iVar55 + 0x140")
+    );
+    assert_eq!(labels.density_terms.shell_scale, Some("iStack_d0 + 0x140"));
 
     let roles = gxtb_get_kfock_shell_scale_arg4_roles();
     assert_eq!(roles.len(), 3);
@@ -21601,49 +21541,49 @@ fn kfock_hadamard_recovered_literals_build_cluster_scale_set() {
     );
 
     assert_close(
-        scales.cluster1.shell_prefactor,
+        scales.overlap_density_terms.shell_prefactor,
         1.0,
         0.0,
         "cluster1 shell prefactor",
     );
     assert_close(
-        scales.cluster1.atom_prefactor,
+        scales.overlap_density_terms.atom_prefactor,
         -4.0,
         0.0,
         "cluster1 atom prefactor",
     );
     assert_close(
-        scales.cluster1.onsite_fx_prefactor,
+        scales.overlap_density_terms.onsite_fx_prefactor,
         0.5,
         0.0,
         "cluster1 onsite-FX prefactor",
     );
     assert_close(
-        scales.cluster1.onsite_ri_prefactor,
+        scales.overlap_density_terms.onsite_ri_prefactor,
         -2.0,
         0.0,
         "cluster1 onsite-RI prefactor",
     );
     assert_close(
-        scales.cluster2.atom_prefactor,
+        scales.sandwiched_density_terms.atom_prefactor,
         0.0,
         0.0,
         "cluster2 inactive atom prefactor",
     );
     assert_close(
-        scales.cluster3.atom_prefactor,
+        scales.density_terms.atom_prefactor,
         0.0,
         0.0,
         "cluster3 inactive atom prefactor",
     );
     assert_close(
-        scales.cluster2.shell_scale[[0, 0]],
+        scales.sandwiched_density_terms.shell_scale[[0, 0]],
         -0.17,
         0.0,
         "cluster2 shell scale view",
     );
     assert_close(
-        scales.cluster3.onsite_ri_tensor[[0, 0, 0, 0]],
+        scales.density_terms.onsite_ri_tensor[[0, 0, 0, 0]],
         -0.61,
         0.0,
         "cluster3 onsite-RI tensor view",
@@ -21655,7 +21595,7 @@ fn kfock_hadamard_recovered_literals_build_cluster_scale_set() {
 fn kfock_cluster1_scale_fields_from_tables_map_table_backed_candidate_slots() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
-    let fields = GxtbKfockCluster1ScaleFields::from_gxtb_tables(&structure, &basis).unwrap();
+    let fields = GxtbKfockLocalCorrectionScales::from_gxtb_tables(&structure, &basis).unwrap();
     let expected_bocorr = gxtb_bocorr_damping_matrix_from_tables(&structure).unwrap();
     let expected_fx = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
     let expected_ri = gxtb_fock_onsite_ri_scaling_tensor_from_tables(&basis).unwrap();
@@ -21690,7 +21630,7 @@ fn kfock_cluster1_scale_fields_from_tables_map_table_backed_candidate_slots() {
 
     let shell_scale = Array2::from_elem((basis.nsh, basis.nsh), 0.07);
     let inputs = fields
-        .cluster1_scale_inputs_from_recovered_literals(&basis, shell_scale.view())
+        .scale_inputs_with_prefactors(&basis, shell_scale.view())
         .unwrap();
     assert_close(
         inputs.shell_scale[[0, 0]],
@@ -21725,7 +21665,7 @@ fn kfock_cluster1_scale_fields_from_tables_map_table_backed_candidate_slots() {
 
     let wrong_shell_scale = Array2::zeros((basis.nsh - 1, basis.nsh));
     let err = fields
-        .cluster1_scale_inputs_from_recovered_literals(&basis, wrong_shell_scale.view())
+        .scale_inputs_with_prefactors(&basis, wrong_shell_scale.view())
         .expect_err("wrong shell-scale shape must be rejected before cluster assembly");
     assert!(
         err.to_string().contains("shell scale arg4 slot 0x140"),
@@ -21787,7 +21727,7 @@ fn kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
     assert!(
         log.contains(&format!(
             "cluster3 onsite_ri_tensor source remains `{}`",
-            labels.cluster3.onsite_ri_tensor.unwrap()
+            labels.density_terms.onsite_ri_tensor.unwrap()
         )),
         "decision log must explicitly preserve the special cluster-3 onsite-RI object source"
     );
@@ -21922,7 +21862,7 @@ fn kfock_recovered_source_stage_composes_line1468_product_and_onsite_sources() {
         density_overlap_product_factor.view(),
     )
     .unwrap();
-    let expected_inputs = gxtb_get_kfock_onsite_fx_input_vectors_from_recovered_producers(
+    let expected_inputs = gxtb_kfock_onsite_fx_input_vectors(
         density_source_matrix.view(),
         2,
         expected_density_overlap_source.view(),
@@ -21939,7 +21879,7 @@ fn kfock_recovered_source_stage_composes_line1468_product_and_onsite_sources() {
     )
     .unwrap();
 
-    for ((row, col), &value) in actual.density_overlap_after_line1468.indexed_iter() {
+    for ((row, col), &value) in actual.density_overlap_workspace.indexed_iter() {
         assert_close(
             value,
             expected_density_overlap_source[[row, col]],
@@ -22128,20 +22068,16 @@ fn kfock_recovered_pre_stage_adds_line2524_zero_dgemm() {
     )
     .unwrap();
     let expected_zero_dgemm_workspace = gxtb_get_kfock_apply_line2524_zero_dgemm_update(
-        expected_source_stage.density_overlap_after_line1468.view(),
+        expected_source_stage.density_overlap_workspace.view(),
         symmetric_source_matrix.view(),
         zero_dgemm_workspace_scratch.view(),
     )
     .unwrap();
 
-    for ((row, col), &value) in actual
-        .source_stage
-        .density_overlap_after_line1468
-        .indexed_iter()
-    {
+    for ((row, col), &value) in actual.source_stage.density_overlap_workspace.indexed_iter() {
         assert_close(
             value,
-            expected_source_stage.density_overlap_after_line1468[[row, col]],
+            expected_source_stage.density_overlap_workspace[[row, col]],
             1.0e-14,
             &format!("pre-worker source stage var_760({row},{col})"),
         );
@@ -22312,7 +22248,7 @@ fn kfock_pre_stage_maps_line2541_worker_fan_in() {
     for ((row, col), &value) in fan_in.density_overlap_source_matrix.indexed_iter() {
         assert_close(
             value,
-            stage.source_stage.density_overlap_after_line1468[[row, col]],
+            stage.source_stage.density_overlap_workspace[[row, col]],
             0.0,
             &format!("line 2541 fan-in var_760({row},{col})"),
         );
@@ -22395,7 +22331,7 @@ fn kfock_hadamard_alias_inputs_from_pre_stage_keeps_late_sources_explicit() {
     let sources = gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases(aliases);
     assert_close(
         sources.density_overlap_source_matrix.unwrap()[[0, 1]],
-        stage.source_stage.density_overlap_after_line1468[[0, 1]],
+        stage.source_stage.density_overlap_workspace[[0, 1]],
         0.0,
         "cluster-1 var_760 comes from recovered pre-worker source stage",
     );
@@ -22501,7 +22437,7 @@ fn kfock_hadamard_alias_inputs_from_recovered_current_descriptors_select_views()
 
     assert_close(
         sources.density_overlap_source_matrix.unwrap()[[0, 0]],
-        stage.source_stage.density_overlap_after_line1468[[0, 0]],
+        stage.source_stage.density_overlap_workspace[[0, 0]],
         0.0,
         "cluster-1 source still comes from the recovered pre-worker stage",
     );
@@ -22671,7 +22607,7 @@ fn kfock_hadamard_complete_sources_from_recovered_aliases_reuses_current_views()
         &stage,
         GxtbKfockHadamardAliasInputs {
             density_overlap_source_matrix: Some(
-                stage.source_stage.density_overlap_after_line1468.view(),
+                stage.source_stage.density_overlap_workspace.view(),
             ),
             cluster2_current_exchange_source: Some(wrong_shape.view()),
             cluster3_current_density_source: Some(complete_sources.cluster3_shell_source),
@@ -22687,7 +22623,7 @@ fn kfock_hadamard_complete_sources_from_recovered_aliases_reuses_current_views()
         &stage,
         GxtbKfockHadamardAliasInputs {
             density_overlap_source_matrix: Some(
-                stage.source_stage.density_overlap_after_line1468.view(),
+                stage.source_stage.density_overlap_workspace.view(),
             ),
             cluster2_current_exchange_source: Some(complete_sources.cluster2_shell_source),
             cluster3_current_density_source: None,
@@ -22857,7 +22793,7 @@ fn kfock_hadamard_current_views_follow_recovered_pointer_arithmetic() {
     let cluster2_data = (0..48)
         .map(|index| 10.0 + index as Real)
         .collect::<Vec<_>>();
-    let cluster2 = gxtb_get_kfock_hadamard_cluster2_current_exchange_source_view(
+    let sandwiched_density_terms = gxtb_get_kfock_hadamard_cluster2_current_exchange_source_view(
         &cluster2_data,
         GxtbKfockHadamardCluster2SourceDescriptorInput {
             outer_index: 5,
@@ -22870,9 +22806,9 @@ fn kfock_hadamard_current_views_follow_recovered_pointer_arithmetic() {
         },
     )
     .unwrap();
-    assert_eq!(cluster2.shape(), &[3, 4]);
+    assert_eq!(sandwiched_density_terms.shape(), &[3, 4]);
     assert_close(
-        cluster2[[2, 3]],
+        sandwiched_density_terms[[2, 3]],
         cluster2_data[24 + 2 + 3 * 3],
         0.0,
         "cluster-2 iStack_d0 current source uses (outer-lower)*stride + base",
@@ -22881,7 +22817,7 @@ fn kfock_hadamard_current_views_follow_recovered_pointer_arithmetic() {
     let cluster3_data = (0..64)
         .map(|index| -20.0 + index as Real * 0.5)
         .collect::<Vec<_>>();
-    let cluster3 = gxtb_get_kfock_hadamard_cluster3_current_density_source_view(
+    let density_terms = gxtb_get_kfock_hadamard_cluster3_current_density_source_view(
         &cluster3_data,
         GxtbKfockHadamardCluster3SourceDescriptorInput {
             one_based_column: 3,
@@ -22893,9 +22829,9 @@ fn kfock_hadamard_current_views_follow_recovered_pointer_arithmetic() {
         },
     )
     .unwrap();
-    assert_eq!(cluster3.shape(), &[4, 4]);
+    assert_eq!(density_terms.shape(), &[4, 4]);
     assert_close(
-        cluster3[[1, 2]],
+        density_terms[[1, 2]],
         cluster3_data[32 + 1 + 2 * 4],
         0.0,
         "cluster-3 var_4a8 current source uses (one_based_column - 1)*stride + base",
@@ -23168,18 +23104,16 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
     let closure =
         gxtb_get_kfock_hadamard_alias_closure_from_density_overlap(density.view(), overlap.view())
             .expect("build density/overlap-owned Hadamard alias closure");
-    let callsite_sources = gxtb_get_kfock_hadamard_callsite_source_matrices_from_density_overlap(
-        density.view(),
-        overlap.view(),
-    )
-    .expect("build expected callsite source matrices");
+    let callsite_sources =
+        gxtb_kfock_hadamard_sources_from_density_overlap(density.view(), overlap.view())
+            .expect("build expected callsite source matrices");
 
     let alias_inputs = closure.as_alias_inputs();
     assert_matrix_close(
         alias_inputs
             .density_overlap_source_matrix
             .expect("cluster1 alias source"),
-        callsite_sources.cluster1_overlap_density.view(),
+        callsite_sources.overlap_density_source.view(),
         0.0,
         "cluster1 BO/onsite alias closure source",
     );
@@ -23187,7 +23121,7 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
         alias_inputs
             .cluster2_current_exchange_source
             .expect("cluster2 alias source"),
-        callsite_sources.cluster2_overlap_density_overlap.view(),
+        callsite_sources.half_overlap_density_overlap_source.view(),
         0.0,
         "cluster2 onsite alias closure source",
     );
@@ -23195,7 +23129,7 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
         alias_inputs
             .cluster3_current_density_source
             .expect("cluster3 alias source"),
-        callsite_sources.cluster3_density.view(),
+        callsite_sources.untransformed_density_source.view(),
         0.0,
         "cluster3 onsite alias closure source",
     );
@@ -23245,7 +23179,7 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
     let mut expected = Array2::zeros((basis.nao, basis.nao));
     gxtb_shell_hadamard_add(
         &mut expected,
-        callsite_sources.cluster1_overlap_density.view(),
+        callsite_sources.overlap_density_source.view(),
         &basis,
         shell_scale.view(),
         0.17,
@@ -23253,7 +23187,7 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
     .unwrap();
     gxtb_atom_hadamard_add(
         &mut expected,
-        callsite_sources.cluster1_overlap_density.view(),
+        callsite_sources.overlap_density_source.view(),
         &basis,
         atom_scale.view(),
         -0.19,
@@ -23261,7 +23195,7 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
     .unwrap();
     gxtb_onsite_fx_tensor_hadamard_add(
         &mut expected,
-        callsite_sources.cluster1_overlap_density.view(),
+        callsite_sources.overlap_density_source.view(),
         &basis,
         fx_tensor.view(),
         0.23,
@@ -23269,7 +23203,7 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
     .unwrap();
     gxtb_onsite_ri_tensor_hadamard_add(
         &mut expected,
-        callsite_sources.cluster1_overlap_density.view(),
+        callsite_sources.overlap_density_source.view(),
         &basis,
         ri_tensor.view(),
         -0.29,
@@ -23277,7 +23211,7 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
     .unwrap();
     gxtb_onsite_fx_tensor_hadamard_add(
         &mut expected,
-        callsite_sources.cluster2_overlap_density_overlap.view(),
+        callsite_sources.half_overlap_density_overlap_source.view(),
         &basis,
         fx_tensor.view(),
         0.23,
@@ -23285,7 +23219,7 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
     .unwrap();
     gxtb_onsite_ri_tensor_hadamard_add(
         &mut expected,
-        callsite_sources.cluster2_overlap_density_overlap.view(),
+        callsite_sources.half_overlap_density_overlap_source.view(),
         &basis,
         ri_tensor.view(),
         -0.29,
@@ -23293,7 +23227,7 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
     .unwrap();
     gxtb_shell_hadamard_add(
         &mut expected,
-        callsite_sources.cluster2_overlap_density_overlap.view(),
+        callsite_sources.half_overlap_density_overlap_source.view(),
         &basis,
         shell_scale.view(),
         0.17,
@@ -23301,7 +23235,7 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
     .unwrap();
     gxtb_shell_hadamard_add(
         &mut expected,
-        callsite_sources.cluster3_density.view(),
+        callsite_sources.untransformed_density_source.view(),
         &basis,
         shell_scale.view(),
         0.17,
@@ -23309,7 +23243,7 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
     .unwrap();
     gxtb_onsite_fx_tensor_hadamard_add(
         &mut expected,
-        callsite_sources.cluster3_density.view(),
+        callsite_sources.untransformed_density_source.view(),
         &basis,
         fx_tensor.view(),
         0.23,
@@ -23317,7 +23251,7 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
     .unwrap();
     gxtb_onsite_ri_tensor_hadamard_add(
         &mut expected,
-        callsite_sources.cluster3_density.view(),
+        callsite_sources.untransformed_density_source.view(),
         &basis,
         ri_tensor.view(),
         -0.29,
@@ -23395,7 +23329,7 @@ fn kfock_hadamard_alias_sequence_accepts_cluster_specific_scale_sources() {
     let ri_tensor_3 = make_tensor(-0.37);
 
     let scales = GxtbKfockHadamardClusterScaleSet {
-        cluster1: GxtbKfockHadamardScaleInputs {
+        overlap_density_terms: GxtbKfockHadamardScaleInputs {
             shell_scale: shell_scale_1.view(),
             atom_scale: atom_scale_1.view(),
             onsite_fx_tensor: fx_tensor_1.view(),
@@ -23405,7 +23339,7 @@ fn kfock_hadamard_alias_sequence_accepts_cluster_specific_scale_sources() {
             onsite_fx_prefactor: 0.19,
             onsite_ri_prefactor: -0.23,
         },
-        cluster2: GxtbKfockHadamardScaleInputs {
+        sandwiched_density_terms: GxtbKfockHadamardScaleInputs {
             shell_scale: shell_scale_2.view(),
             atom_scale: atom_scale_2.view(),
             onsite_fx_tensor: fx_tensor_2.view(),
@@ -23415,7 +23349,7 @@ fn kfock_hadamard_alias_sequence_accepts_cluster_specific_scale_sources() {
             onsite_fx_prefactor: 0.37,
             onsite_ri_prefactor: -0.41,
         },
-        cluster3: GxtbKfockHadamardScaleInputs {
+        density_terms: GxtbKfockHadamardScaleInputs {
             shell_scale: shell_scale_3.view(),
             atom_scale: atom_scale_3.view(),
             onsite_fx_tensor: fx_tensor_3.view(),
@@ -23557,7 +23491,7 @@ fn kfock_hadamard_alias_validates_scale_labels() {
         -0.13,
     );
     let scales = GxtbKfockHadamardClusterScaleSet {
-        cluster1: GxtbKfockHadamardScaleInputs {
+        overlap_density_terms: GxtbKfockHadamardScaleInputs {
             shell_scale: shell_scale.view(),
             atom_scale: atom_scale.view(),
             onsite_fx_tensor: fx_tensor.view(),
@@ -23567,7 +23501,7 @@ fn kfock_hadamard_alias_validates_scale_labels() {
             onsite_fx_prefactor: 0.23,
             onsite_ri_prefactor: -0.29,
         },
-        cluster2: GxtbKfockHadamardScaleInputs {
+        sandwiched_density_terms: GxtbKfockHadamardScaleInputs {
             shell_scale: shell_scale.view(),
             atom_scale: atom_scale.view(),
             onsite_fx_tensor: fx_tensor.view(),
@@ -23577,7 +23511,7 @@ fn kfock_hadamard_alias_validates_scale_labels() {
             onsite_fx_prefactor: -0.37,
             onsite_ri_prefactor: 0.41,
         },
-        cluster3: GxtbKfockHadamardScaleInputs {
+        density_terms: GxtbKfockHadamardScaleInputs {
             shell_scale: shell_scale.view(),
             atom_scale: atom_scale.view(),
             onsite_fx_tensor: fx_tensor.view(),
@@ -23595,7 +23529,7 @@ fn kfock_hadamard_alias_validates_scale_labels() {
     };
     let recovered_labels = gxtb_get_kfock_hadamard_recovered_scale_source_labels();
     assert_eq!(
-        recovered_labels.cluster3.onsite_ri_tensor,
+        recovered_labels.density_terms.onsite_ri_tensor,
         Some("iVar28"),
         "x64 cluster-3 onsite-RI helper uses a bare iVar28 object expression, not slot 0x290"
     );
@@ -23611,7 +23545,7 @@ fn kfock_hadamard_alias_validates_scale_labels() {
     .unwrap();
 
     let mut wrong_labels = recovered_labels;
-    wrong_labels.cluster3.onsite_ri_tensor = Some("iStack_3c0 + 0x290");
+    wrong_labels.density_terms.onsite_ri_tensor = Some("iStack_3c0 + 0x290");
     let mut rejected = Array2::from_elem((basis.nao, basis.nao), 7.0);
     let before = rejected.clone();
     let err = gxtb_kfock_hadamard_add_aliases_labeled_scales(
@@ -25398,10 +25332,10 @@ fn kfock_worker_view_descriptor_roles_merge_base_and_seed_ancestry() {
 #[cfg(feature = "recovery-tests")]
 fn kfock_worker_fan_in_view_cache_uses_pre_worker_vectors() {
     let stage = GxtbKfockRecoveredPreWorkerStage {
-        source_stage: GxtbKfockRecoveredSourceStage {
+        source_stage: GxtbKfockSourceStage {
             source_column_count: 1,
             one_based_column: 1,
-            density_overlap_after_line1468: Array2::zeros((2, 2)),
+            density_overlap_workspace: Array2::zeros((2, 2)),
             density_overlap_product: Array2::zeros((2, 2)),
             onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors {
                 density_column_source: array![10.0, 11.0, 12.0, 13.0, 14.0],
@@ -25736,10 +25670,10 @@ fn kfock_worker_view_slots_from_matrices_match_explicit_caches() {
         mirror_cursor_start: 4,
     };
     let stage = GxtbKfockRecoveredPreWorkerStage {
-        source_stage: GxtbKfockRecoveredSourceStage {
+        source_stage: GxtbKfockSourceStage {
             source_column_count: 2,
             one_based_column: 1,
-            density_overlap_after_line1468: Array2::zeros((2, 2)),
+            density_overlap_workspace: Array2::zeros((2, 2)),
             density_overlap_product: Array2::zeros((2, 2)),
             onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors {
                 density_column_source: array![10.0, 11.0, 12.0, 13.0],
@@ -25999,10 +25933,10 @@ fn kfock_line2541_work_fock_rewrite_from_matrices_matches_slots() {
         mirror_cursor_start: 4,
     };
     let stage = GxtbKfockRecoveredPreWorkerStage {
-        source_stage: GxtbKfockRecoveredSourceStage {
+        source_stage: GxtbKfockSourceStage {
             source_column_count: 2,
             one_based_column: 1,
-            density_overlap_after_line1468: Array2::zeros((2, 2)),
+            density_overlap_workspace: Array2::zeros((2, 2)),
             density_overlap_product: Array2::zeros((2, 2)),
             onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors {
                 density_column_source: array![10.0, 11.0, 12.0, 13.0],
@@ -26177,10 +26111,10 @@ fn kfock_fold3_from_matrices_matches_slots() {
         mirror_cursor_start: 4,
     };
     let stage = GxtbKfockRecoveredPreWorkerStage {
-        source_stage: GxtbKfockRecoveredSourceStage {
+        source_stage: GxtbKfockSourceStage {
             source_column_count: 2,
             one_based_column: 1,
-            density_overlap_after_line1468: Array2::zeros((2, 2)),
+            density_overlap_workspace: Array2::zeros((2, 2)),
             density_overlap_product: Array2::zeros((2, 2)),
             onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors {
                 density_column_source: array![10.0, 11.0, 12.0, 13.0],
@@ -26725,10 +26659,10 @@ fn kfock_fold3_post_from_matrices_matches_slots() {
         mirror_cursor_start: 4,
     };
     let stage = GxtbKfockRecoveredPreWorkerStage {
-        source_stage: GxtbKfockRecoveredSourceStage {
+        source_stage: GxtbKfockSourceStage {
             source_column_count: 2,
             one_based_column: 1,
-            density_overlap_after_line1468: Array2::zeros((2, 2)),
+            density_overlap_workspace: Array2::zeros((2, 2)),
             density_overlap_product: Array2::zeros((2, 2)),
             onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors {
                 density_column_source: array![0.8, 0.9, 1.0, 1.1],
@@ -27017,10 +26951,10 @@ fn kfock_fold3_post_from_matrices_x64_matches_slots() {
         mirror_cursor_start: 0,
     };
     let stage = GxtbKfockRecoveredPreWorkerStage {
-        source_stage: GxtbKfockRecoveredSourceStage {
+        source_stage: GxtbKfockSourceStage {
             source_column_count: 1,
             one_based_column: 1,
-            density_overlap_after_line1468: Array2::zeros((1, 1)),
+            density_overlap_workspace: Array2::zeros((1, 1)),
             density_overlap_product: Array2::zeros((1, 1)),
             onsite_fx_inputs: GxtbKfockOnsiteFxInputVectors {
                 density_column_source: array![0.8],
@@ -29616,10 +29550,10 @@ fn exchange_source_generator_produces_zero_vsh_and_dense_kao_from_mfx_ofx_tables
     }
 
     let expected_mfx =
-        mfx_fock_matrix_eq153_assembly(overlap.view(), density.view(), contribution.mfx().gamma())
+        mfx_fock_matrix_assembly(overlap.view(), density.view(), contribution.mfx().gamma())
             .unwrap();
     let expected_dual_density = ofx_dual_density(overlap.view(), density.view()).unwrap();
-    let expected_ofx = ofx_fock_matrix_eq159_assembly(
+    let expected_ofx = ofx_fock_matrix_assembly(
         &basis,
         overlap.view(),
         expected_dual_density.view(),
@@ -29653,7 +29587,7 @@ fn exchange_source_generator_produces_zero_vsh_and_dense_kao_from_mfx_ofx_tables
         "source generator dense K_AO exchange equals MFX plus OFX",
     );
     assert!(
-        sources.recovered_kfock_hadamard[0]
+        sources.combined_exchange[0]
             .iter()
             .all(|value| *value == 0.0),
         "MFX/OFX table source helper should not synthesize recovered get_kfock source without live shell charges",
@@ -29739,8 +29673,8 @@ fn mfx_ofx_dense_fock_default_constructor_uses_recovered_exchange_tables() {
         "released get_kfock owner excludes the paper OFX runtime path",
     );
     assert_close(
-        direct.term_weights().recovered_kfock_hadamard,
-        GXTB_KFOCK_HADAMARD_GATE,
+        direct.term_weights().combined_exchange,
+        GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT,
         1.0,
         "recovered get_kfock exchange follows the released-owner default in the table-backed constructor",
     );
@@ -29879,7 +29813,7 @@ fn periodic_bond_order_correction_kmatrix_uses_x64_zero_stub_not_image_kernel() 
     let structure = water_structure();
     let translations = array![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0]];
 
-    let binary_periodic = gxtb_bocorr_periodic_kmatrix_binary(&structure).unwrap();
+    let binary_periodic = gxtb_bocorr_periodic_kmatrix(&structure).unwrap();
     assert_eq!(binary_periodic.dim(), (structure.natoms, structure.natoms));
     assert!(
         binary_periodic.iter().all(|value| *value == 0.0),
@@ -30192,61 +30126,53 @@ fn get_gons_released_cache_fields_match_live_water_capture() {
         0.0
     ];
 
-    let fields = gxtb_get_gons_released_cache_fields_from_shell_charges(
-        &structure,
-        &basis,
-        shell_charges.view(),
-    )
-    .unwrap();
+    let fields =
+        gxtb_onsite_exchange_cache_from_shell_charges(&structure, &basis, shell_charges.view())
+            .unwrap();
 
-    assert_eq!(fields.cache_1a0_charge_scaled_lambda.dim(), (2, 2, 3));
-    assert_eq!(fields.cache_290_rotational_same_shell_scale.dim(), (2, 3));
-    assert_eq!(fields.cache_218_charge_derivative.dim(), (2, 2, 4));
-    assert_eq!(
-        fields
-            .cache_2f0_rotational_same_shell_charge_derivative
-            .dim(),
-        (2, 4)
-    );
+    assert_eq!(fields.charge_scaled_lambda.dim(), (2, 2, 3));
+    assert_eq!(fields.rotational_same_shell_scale.dim(), (2, 3));
+    assert_eq!(fields.lambda_charge_derivative.dim(), (2, 2, 4));
+    assert_eq!(fields.rotational_same_shell_charge_derivative.dim(), (2, 4));
 
     for (actual, expected, label) in [
         (
-            fields.cache_1a0_charge_scaled_lambda[[0, 1, 0]],
+            fields.charge_scaled_lambda[[0, 1, 0]],
             0.029_692_426_157_670_378,
             "cache+0x1a0 O(s,p)",
         ),
         (
-            fields.cache_1a0_charge_scaled_lambda[[1, 0, 0]],
+            fields.charge_scaled_lambda[[1, 0, 0]],
             0.029_692_426_157_670_378,
             "cache+0x1a0 O(p,s)",
         ),
         (
-            fields.cache_1a0_charge_scaled_lambda[[1, 1, 0]],
+            fields.charge_scaled_lambda[[1, 1, 0]],
             0.007_775_434_387_249_949_5,
             "cache+0x1a0 O(p,p)",
         ),
         (
-            fields.cache_290_rotational_same_shell_scale[[1, 0]],
+            fields.rotational_same_shell_scale[[1, 0]],
             0.001_295_905_731_208_324_8,
             "cache+0x290 O(p)",
         ),
         (
-            fields.cache_218_charge_derivative[[0, 1, 0]],
+            fields.lambda_charge_derivative[[0, 1, 0]],
             -0.013_455_741_75,
             "cache+0x218 d O(s,p)/d q_s",
         ),
         (
-            fields.cache_218_charge_derivative[[0, 1, 1]],
+            fields.lambda_charge_derivative[[0, 1, 1]],
             -0.006_727_870_875,
             "cache+0x218 d O(s,p)/d q_p",
         ),
         (
-            fields.cache_218_charge_derivative[[1, 1, 1]],
+            fields.lambda_charge_derivative[[1, 1, 1]],
             -0.003_299_265_750_000_000_5,
             "cache+0x218 d O(p,p)/d q_p",
         ),
         (
-            fields.cache_2f0_rotational_same_shell_charge_derivative[[1, 1]],
+            fields.rotational_same_shell_charge_derivative[[1, 1]],
             -0.000_549_877_625,
             "cache+0x2f0 d G_p/d q_p",
         ),
@@ -30255,13 +30181,13 @@ fn get_gons_released_cache_fields_match_live_water_capture() {
     }
 
     assert_close(
-        fields.cache_290_rotational_same_shell_scale[[0, 0]],
+        fields.rotational_same_shell_scale[[0, 0]],
         0.0,
         0.0,
         "cache+0x290 keeps s-shell slot wrapper-zeroed",
     );
     assert_close(
-        fields.cache_2f0_rotational_same_shell_charge_derivative[[0, 0]],
+        fields.rotational_same_shell_charge_derivative[[0, 0]],
         0.0,
         0.0,
         "cache+0x2f0 keeps s-shell slot wrapper-zeroed",
@@ -30280,36 +30206,25 @@ fn get_gons_released_cache_derivatives_match_finite_differences() {
         let mut minus_charges = shell_charges.clone();
         plus_charges[differentiated_shell] += step;
         minus_charges[differentiated_shell] -= step;
-        let plus = gxtb_get_gons_released_cache_fields_from_shell_charges(
-            &structure,
-            &basis,
-            plus_charges.view(),
-        )
-        .unwrap();
-        let minus = gxtb_get_gons_released_cache_fields_from_shell_charges(
-            &structure,
-            &basis,
-            minus_charges.view(),
-        )
-        .unwrap();
-        let analytic = gxtb_get_gons_released_cache_fields_from_shell_charges(
-            &structure,
-            &basis,
-            shell_charges.view(),
-        )
-        .unwrap();
+        let plus =
+            gxtb_onsite_exchange_cache_from_shell_charges(&structure, &basis, plus_charges.view())
+                .unwrap();
+        let minus =
+            gxtb_onsite_exchange_cache_from_shell_charges(&structure, &basis, minus_charges.view())
+                .unwrap();
+        let analytic =
+            gxtb_onsite_exchange_cache_from_shell_charges(&structure, &basis, shell_charges.view())
+                .unwrap();
 
         for atom in 0..structure.natoms {
             for target in 0..basis.nsh_at[atom] {
                 for source in 0..basis.nsh_at[atom] {
-                    let finite_difference = (plus.cache_1a0_charge_scaled_lambda
-                        [[target, source, atom]]
-                        - minus.cache_1a0_charge_scaled_lambda[[target, source, atom]])
+                    let finite_difference = (plus.charge_scaled_lambda[[target, source, atom]]
+                        - minus.charge_scaled_lambda[[target, source, atom]])
                         / (2.0 * step);
                     assert_close(
                         finite_difference,
-                        analytic.cache_218_charge_derivative
-                            [[target, source, differentiated_shell]],
+                        analytic.lambda_charge_derivative[[target, source, differentiated_shell]],
                         2.0e-11,
                         "cache+0x218 finite difference",
                     );
@@ -30319,13 +30234,12 @@ fn get_gons_released_cache_derivatives_match_finite_differences() {
 
         for atom in 0..structure.natoms {
             for local_shell in 0..basis.nsh_at[atom] {
-                let finite_difference = (plus.cache_290_rotational_same_shell_scale
-                    [[local_shell, atom]]
-                    - minus.cache_290_rotational_same_shell_scale[[local_shell, atom]])
+                let finite_difference = (plus.rotational_same_shell_scale[[local_shell, atom]]
+                    - minus.rotational_same_shell_scale[[local_shell, atom]])
                     / (2.0 * step);
                 assert_close(
                     finite_difference,
-                    analytic.cache_2f0_rotational_same_shell_charge_derivative
+                    analytic.rotational_same_shell_charge_derivative
                         [[local_shell, differentiated_shell]],
                     2.0e-12,
                     "cache+0x2f0 finite difference",
@@ -30348,22 +30262,19 @@ fn cache290_third_onsite_ri_expands_only_same_shell_blocks_and_propagates() {
         }
     }
 
-    let fields = gxtb_get_gons_released_cache_fields_from_shell_charges(
-        &structure,
-        &basis,
-        shell_charges.view(),
-    )
-    .unwrap();
+    let fields =
+        gxtb_onsite_exchange_cache_from_shell_charges(&structure, &basis, shell_charges.view())
+            .unwrap();
     let propagated = gxtb_get_kfock_third_onsite_ri_propagation_from_cache290(
         &basis,
         overlap.view(),
         density.view(),
-        fields.cache_290_rotational_same_shell_scale.view(),
+        fields.rotational_same_shell_scale.view(),
     )
     .unwrap();
 
     let mut expected_delta = Array2::<Real>::zeros((basis.nao, basis.nao));
-    let g_p = fields.cache_290_rotational_same_shell_scale[[1, 0]];
+    let g_p = fields.rotational_same_shell_scale[[1, 0]];
     for mu in 1..4 {
         for nu in 1..4 {
             expected_delta[[mu, nu]] = -2.0 * g_p * density[[mu, nu]];
@@ -30499,13 +30410,13 @@ fn post_third_onsite_ri_sequence_matches_released_binary_capture() {
         &fixture.matrices.density_source_cluster3,
         "captured cluster-3 density",
     );
-    let mut cache_290 = Array2::<Real>::zeros((2, 3));
-    cache_290[[1, 0]] = fixture.scalars.onsite_ri_pp_tensor_coefficient;
+    let mut rotational_cache = Array2::<Real>::zeros((2, 3));
+    rotational_cache[[1, 0]] = fixture.scalars.onsite_ri_pp_tensor_coefficient;
     let isolated = gxtb_get_kfock_third_onsite_ri_propagation_from_cache290(
         &basis,
         overlap.view(),
         density.view(),
-        cache_290.view(),
+        rotational_cache.view(),
     )
     .unwrap();
     let observed_delta_b = &b_after - &b_before;
@@ -30709,12 +30620,9 @@ fn get_kfock_spin_scale_preserves_restricted_open_shell_density_representation()
     let basis = water_qvszp_shell_shape_basis(&structure);
     let overlap = compute_overlap(&basis, &structure, None).unwrap();
     let shell_charges = array![-0.12, -0.54, 0.01, -0.02];
-    let fields = gxtb_get_gons_released_cache_fields_from_shell_charges(
-        &structure,
-        &basis,
-        shell_charges.view(),
-    )
-    .unwrap();
+    let fields =
+        gxtb_onsite_exchange_cache_from_shell_charges(&structure, &basis, shell_charges.view())
+            .unwrap();
 
     let mut restricted_total_density = Array2::<Real>::zeros((basis.nao, basis.nao));
     for mu in 0..basis.nao {
@@ -30729,7 +30637,7 @@ fn get_kfock_spin_scale_preserves_restricted_open_shell_density_representation()
         &basis,
         overlap.view(),
         restricted_total_density.view(),
-        fields.cache_290_rotational_same_shell_scale.view(),
+        fields.rotational_same_shell_scale.view(),
         1,
     )
     .unwrap();
@@ -30737,7 +30645,7 @@ fn get_kfock_spin_scale_preserves_restricted_open_shell_density_representation()
         &basis,
         overlap.view(),
         same_spin_density.view(),
-        fields.cache_290_rotational_same_shell_scale.view(),
+        fields.rotational_same_shell_scale.view(),
         2,
     )
     .unwrap();
@@ -30759,7 +30667,7 @@ fn get_kfock_spin_scale_preserves_restricted_open_shell_density_representation()
         &basis,
         overlap.view(),
         restricted_total_density.view(),
-        fields.cache_290_rotational_same_shell_scale.view(),
+        fields.rotational_same_shell_scale.view(),
         2,
     )
     .unwrap();

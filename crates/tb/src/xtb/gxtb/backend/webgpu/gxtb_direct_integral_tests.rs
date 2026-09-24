@@ -3,7 +3,7 @@ use super::*;
 #[path = "gxtb_direct_diatomic_tests.rs"]
 mod diatomic_tests;
 use crate::basis::r#type::Cgto;
-use crate::integral::multipole_grad::multipole_grad_cgto_released_gxtb;
+use crate::integral::multipole_grad::multipole_grad_cgto_gxtb_ordered;
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct IntegralParams {
@@ -278,7 +278,7 @@ fn reference_values(
     let col = f.cgto(p.indices[1] as usize, derivative == Some(true));
     let r2 = r.iter().map(|v| v * v).sum::<f64>();
     let (s, dj, qj, _, _, _, _, _) =
-        multipole_grad_cgto_released_gxtb(&row, &col, r2, &r, f64::from(f.params.values[0]));
+        multipole_grad_cgto_gxtb_ordered(&row, &col, r2, &r, f64::from(f.params.values[0]));
     let mut out = vec![0.0; s.len() * 19];
     for a in 0..s.nrows() {
         for b in 0..s.ncols() {
@@ -328,7 +328,7 @@ fn direct_wgsl_integral_jets_match_spdf_cpu_values_gradients_and_basis_derivativ
         let col = f.cgto(pair.indices[1] as usize, false);
         let r2 = r.iter().map(|v| v * v).sum::<f64>();
         let (_, _, _, ds, ddi, ddj, dqi, dqj) =
-            multipole_grad_cgto_released_gxtb(&row, &col, r2, &r, f64::from(f.params.values[0]));
+            multipole_grad_cgto_gxtb_ordered(&row, &col, r2, &r, f64::from(f.params.values[0]));
         for c in 0..values.len() {
             let jet = actual[offset + c];
             let e = (f64::from(jet.g[0]) - values[c]).abs();

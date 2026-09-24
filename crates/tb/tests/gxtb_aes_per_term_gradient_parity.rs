@@ -113,7 +113,7 @@ fn model(structure: &Structure) -> GxtbAnisotropicElectrostatics {
     GxtbAnisotropicElectrostatics::from_reference_distances_with_dipole_response_scales(
         reference_distances,
         GxtbAesDampingParameters::gxtb_2025_defaults(),
-        GxtbAesTermWeights::all_paper_terms(),
+        GxtbAesTermWeights::all_multipole_terms(),
         scales,
     )
     .unwrap()

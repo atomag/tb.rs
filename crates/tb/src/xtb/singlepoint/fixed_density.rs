@@ -25,7 +25,7 @@ pub enum GxtbFixedDensityOwnerComponent {
     Tb3,
     Tb4,
     Aes,
-    ReleasedExchange,
+    CombinedExchange,
     Spin,
 }
 
@@ -40,7 +40,7 @@ impl GxtbFixedDensityOwnerComponent {
             Self::Tb3 => 3,
             Self::Tb4 => 4,
             Self::Aes => 5,
-            Self::ReleasedExchange => 6,
+            Self::CombinedExchange => 6,
             Self::Spin => 7,
         }
     }
@@ -49,7 +49,7 @@ impl GxtbFixedDensityOwnerComponent {
 /// Exactly-one production ownership record for one fixed-density electronic
 /// family.
 ///
-/// `ReleasedExchange` deliberately owns both its scalar-overlap response and
+/// `CombinedExchange` deliberately owns both its scalar-overlap response and
 /// dense KFOCK cache through one energy/Fock producer. Treating those two
 /// writeback channels as independent energy owners would double-count the
 /// released `get_kfock` surface.
@@ -90,7 +90,8 @@ const GXTB_FIXED_DENSITY_RUNTIME_OWNER_INVENTORY: [GxtbFixedDensityRuntimeOwner;
     GxtbFixedDensityRuntimeOwner {
         component: GxtbFixedDensityOwnerComponent::Tb2,
         energy_producer: "GxtbShellTbRuntime::energy::first_order_offsite_plus_second_order",
-        fock_producer: "GxtbShellTbRuntime::accumulate_potential_into::first_order_offsite_plus_second_order",
+        fock_producer:
+            "GxtbShellTbRuntime::accumulate_potential_into::first_order_offsite_plus_second_order",
         normal_runtime_route: "update_scc_potential_for_fock::gxtb_shell_tb_runtime",
         runtime_weight: 1.0,
         fock_channels: &["shell_scalar_fixed_reference_plus_charge_response"],
@@ -128,7 +129,7 @@ const GXTB_FIXED_DENSITY_RUNTIME_OWNER_INVENTORY: [GxtbFixedDensityRuntimeOwner;
         diagnostic_fallback_enabled: false,
     },
     GxtbFixedDensityRuntimeOwner {
-        component: GxtbFixedDensityOwnerComponent::ReleasedExchange,
+        component: GxtbFixedDensityOwnerComponent::CombinedExchange,
         energy_producer: "GxtbMfxOfxDenseFock::energy::released_kfock",
         fock_producer: "GxtbMfxOfxDenseFock::add_fock::released_kfock",
         normal_runtime_route: "ScfRuntime::dense_fock_auto_gxtb",
@@ -220,8 +221,8 @@ pub fn validate_gxtb_fixed_density_runtime_owner_inventory(
 }
 
 /// Return the complete validated O8 fixed-density runtime owner inventory.
-pub fn gxtb_fixed_density_runtime_owner_inventory()
--> Result<&'static [GxtbFixedDensityRuntimeOwner]> {
+pub fn gxtb_fixed_density_runtime_owner_inventory(
+) -> Result<&'static [GxtbFixedDensityRuntimeOwner]> {
     validate_gxtb_fixed_density_runtime_owner_inventory(
         &GXTB_FIXED_DENSITY_RUNTIME_OWNER_INVENTORY,
     )?;
@@ -244,7 +245,7 @@ pub enum GxtbFiniteDerivativeOwnerComponent {
     Tb3,
     Tb4,
     Aes,
-    ReleasedExchange,
+    CombinedExchange,
     Spin,
     D4SRevPair,
     D4SRevAtm,
@@ -265,7 +266,7 @@ impl GxtbFiniteDerivativeOwnerComponent {
             Self::Tb3 => 5,
             Self::Tb4 => 6,
             Self::Aes => 7,
-            Self::ReleasedExchange => 8,
+            Self::CombinedExchange => 8,
             Self::Spin => 9,
             Self::D4SRevPair => 10,
             Self::D4SRevAtm => 11,
@@ -284,7 +285,7 @@ impl GxtbFiniteDerivativeOwnerComponent {
             Self::Tb3 => "tb3",
             Self::Tb4 => "tb4",
             Self::Aes => "aes",
-            Self::ReleasedExchange => "released_exchange",
+            Self::CombinedExchange => "combined_exchange",
             Self::Spin => "spin",
             Self::D4SRevPair => "d4srev_pair",
             Self::D4SRevAtm => "d4srev_atm",
@@ -406,8 +407,8 @@ const GXTB_FINITE_DERIVATIVE_OWNER_INVENTORY: [GxtbFiniteDerivativeOwner;
         active_in_normal_runtime: true,
     },
     GxtbFiniteDerivativeOwner {
-        component: GxtbFiniteDerivativeOwnerComponent::ReleasedExchange,
-        fixed_density_owner: Some(GxtbFixedDensityOwnerComponent::ReleasedExchange),
+        component: GxtbFiniteDerivativeOwnerComponent::CombinedExchange,
+        fixed_density_owner: Some(GxtbFixedDensityOwnerComponent::CombinedExchange),
         derivative_producer: "released get_kgrad explicit/overlap destinations + KFOCK shell-potential H0 handoff",
         normal_runtime_route: "compute_final_derivatives::dense_exchange",
         component_gate: "o11_3_released_exchange_matches_component_central_difference",
@@ -477,8 +478,8 @@ const fn expected_fixed_density_owner(
         GxtbFiniteDerivativeOwnerComponent::Tb3 => Some(GxtbFixedDensityOwnerComponent::Tb3),
         GxtbFiniteDerivativeOwnerComponent::Tb4 => Some(GxtbFixedDensityOwnerComponent::Tb4),
         GxtbFiniteDerivativeOwnerComponent::Aes => Some(GxtbFixedDensityOwnerComponent::Aes),
-        GxtbFiniteDerivativeOwnerComponent::ReleasedExchange => {
-            Some(GxtbFixedDensityOwnerComponent::ReleasedExchange)
+        GxtbFiniteDerivativeOwnerComponent::CombinedExchange => {
+            Some(GxtbFixedDensityOwnerComponent::CombinedExchange)
         }
         GxtbFiniteDerivativeOwnerComponent::Spin => Some(GxtbFixedDensityOwnerComponent::Spin),
         _ => None,
@@ -605,20 +606,28 @@ pub fn gxtb_finite_derivative_owner_inventory() -> &'static [GxtbFiniteDerivativ
     &GXTB_FINITE_DERIVATIVE_OWNER_INVENTORY
 }
 
-pub(crate) fn xtb_gxtb_fixed_density_electronic_ledger(mol: &Structure,
-calc: &impl PreparedXtbSystem,
-wfn: &ElectronicState,
-accuracy: ScfOptions,) -> Result<GxtbFixedDensityElectronicLedger> { xtb_gxtb_fixed_density_ledger_impl(mol, calc, wfn, accuracy, false) }
+pub(crate) fn xtb_gxtb_fixed_density_electronic_ledger(
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    wfn: &ElectronicState,
+    accuracy: ScfOptions,
+) -> Result<GxtbFixedDensityElectronicLedger> {
+    xtb_gxtb_fixed_density_ledger_impl(mol, calc, wfn, accuracy, false)
+}
 
 /// Build the complete normal-runtime fixed-density g-xTB Fock ledger.
 ///
 /// Unlike the electronic-only recovery surface, this explicitly includes the
 /// classical atom-potential tail that participates in the released SCF Fock.
 /// The choice is an API boundary rather than an environment-selected route.
-pub(crate) fn xtb_gxtb_fixed_density_full_ledger(mol: &Structure,
-calc: &impl PreparedXtbSystem,
-wfn: &ElectronicState,
-accuracy: ScfOptions,) -> Result<GxtbFixedDensityElectronicLedger> { xtb_gxtb_fixed_density_ledger_impl(mol, calc, wfn, accuracy, true) }
+pub(crate) fn xtb_gxtb_fixed_density_full_ledger(
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    wfn: &ElectronicState,
+    accuracy: ScfOptions,
+) -> Result<GxtbFixedDensityElectronicLedger> {
+    xtb_gxtb_fixed_density_ledger_impl(mol, calc, wfn, accuracy, true)
+}
 
 /// Rebuild every density-derived g-xTB source and evaluate the complete
 /// normal-runtime fixed-density Fock for an explicit restricted AO density.
@@ -628,31 +637,35 @@ accuracy: ScfOptions,) -> Result<GxtbFixedDensityElectronicLedger> { xtb_gxtb_fi
 /// multipoles from the same normal q-vSZP overlap/multipole integrals before
 /// invoking the released Fock owners. No SCF macro-iteration or TRAH machinery
 /// is entered.
-pub(crate) fn xtb_gxtb_fixed_density_full_ledger_from_density(mol: &Structure,
-calc: &impl PreparedXtbSystem,
-density: ArrayView2<'_, Real>,
-accuracy: ScfOptions,) -> Result<GxtbFixedDensityElectronicLedger> { if !calc.h0.is_gxtb() || calc.family() != XtbFamily::Gxtb {
-    return Err(Error::UnsupportedProperty(format!(
-        "fixed-density g-xTB response requires an exact g-xTB calculator, got {}",
-        calc.family()
-    )));
-}
-let prepared = calc.prepared_gxtb_components(mol, ResponseLevel::Energy)?
+pub(crate) fn xtb_gxtb_fixed_density_full_ledger_from_density(
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    density: ArrayView2<'_, Real>,
+    accuracy: ScfOptions,
+) -> Result<GxtbFixedDensityElectronicLedger> {
+    if !calc.h0.is_gxtb() || calc.family() != XtbFamily::Gxtb {
+        return Err(Error::UnsupportedProperty(format!(
+            "fixed-density g-xTB response requires an exact g-xTB calculator, got {}",
+            calc.family()
+        )));
+    }
+    let prepared = calc.prepared_gxtb_components(mol, ResponseLevel::Energy)?
     .ok_or_else(|| {
         Error::InvalidInput(
             "fixed-density g-xTB response requires calculator pre-SCF components for the same structure"
                 .to_string(),
         )
     })?;
-let model = Model::from_gxtb_tables(mol)?;
-let density_channels = [density.to_owned()];
-let wfn = model.fixed_density_wavefunction_from_density_channels(
-    mol,
-    &calc.basis,
-    &prepared.scf_integrals,
-    &density_channels,
-)?;
-xtb_gxtb_fixed_density_full_ledger(mol, calc, &wfn, accuracy) }
+    let model = Model::from_gxtb_tables(mol)?;
+    let density_channels = [density.to_owned()];
+    let wfn = model.fixed_density_wavefunction_from_density_channels(
+        mol,
+        &calc.basis,
+        &prepared.scf_integrals,
+        &density_channels,
+    )?;
+    xtb_gxtb_fixed_density_full_ledger(mol, calc, &wfn, accuracy)
+}
 
 fn xtb_gxtb_fixed_density_ledger_impl(
     mol: &Structure,

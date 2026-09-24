@@ -1,4 +1,6 @@
 //! Periodic resident acceptance: CPU physical oracle and device-owned recurrence.
+#[path = "pbc_response_fd_tests.rs"]
+mod fd_convergence_tests;
 use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
 use crate::xtb::{Gxtb, GxtbCalculation, ScfOptions, StateReuse};
 use crate::xtb::gxtb::ResponseLevel;

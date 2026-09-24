@@ -1423,7 +1423,7 @@ fn gxtb_diatomic_overlap_blocks(
 
     let raw_overlap = retain_raw.then(|| block_overlap.clone());
     let transform_vec = *rvec;
-    diat_trafo_released_gxtb(
+    diat_trafo_gxtb_ordered(
         &mut block_overlap,
         &transform_vec,
         h0.get_diatomic_scale(type_j, type_i, BondType::Sigma),
@@ -1540,7 +1540,7 @@ fn gxtb_diatomic_scaled_overlap_basis_derivative_block(
     }
 
     let transform_vec = *rvec;
-    diat_trafo_released_gxtb(
+    diat_trafo_gxtb_ordered(
         &mut block_derivative,
         &transform_vec,
         h0.get_diatomic_scale(type_j, type_i, BondType::Sigma),
@@ -1642,7 +1642,7 @@ fn gxtb_diatomic_scaled_overlap_both_basis_derivative_blocks(
 
     let transform_vec = *rvec;
     for block in [&mut derivative_i_block, &mut derivative_j_block] {
-        diat_trafo_released_gxtb(
+        diat_trafo_gxtb_ordered(
             block,
             &transform_vec,
             h0.get_diatomic_scale(type_j, type_i, BondType::Sigma),
@@ -2209,7 +2209,7 @@ fn gxtb_diatomic_scaled_overlap_block_with_raw_gradient_and_basis_derivatives(
                         ))
                     })?;
                 Some(
-                    overlap_grad_and_both_coefficient_derivatives_cgto_released_gxtb(
+                    overlap_grad_and_both_coefficient_derivatives_cgto_gxtb_ordered(
                         cgto_j,
                         cgto_i,
                         derivative_j,
@@ -2227,7 +2227,7 @@ fn gxtb_diatomic_scaled_overlap_block_with_raw_gradient_and_basis_derivatives(
                     (stmp, dstmp, Some(derivative_j), Some(derivative_i))
                 } else {
                     let (stmp, dstmp) =
-                        overlap_grad_cgto_released_gxtb(cgto_j, cgto_i, r2, rvec, basis.intcut);
+                        overlap_grad_cgto_gxtb_ordered(cgto_j, cgto_i, r2, rvec, basis.intcut);
                     (stmp, dstmp, None, None)
                 };
             if stmp.nrows() != nao_j || stmp.ncols() != nao_i {
@@ -2273,7 +2273,7 @@ fn gxtb_diatomic_scaled_overlap_block_with_raw_gradient_and_basis_derivatives(
     );
     for block in [&mut derivative_i_block, &mut derivative_j_block] {
         if let Some(block) = block.as_mut() {
-            diat_trafo_released_gxtb(
+            diat_trafo_gxtb_ordered(
                 block,
                 &transform_vec,
                 h0.get_diatomic_scale(type_j, type_i, BondType::Sigma),
@@ -2791,7 +2791,7 @@ pub(crate) fn gxtb_h0_qvszp_normal_effective_charge_adjoint(
     // omits this term; restoring it accounts for the entire tail delta.  The
     // contraction below uses the same recovered local-origin dipole operator
     // as the forward H0 field, with no fitted scale or residual correction.
-    let anisotropy_field = gxtb_h0_binary_anisotropy_field(structure)?;
+    let anisotropy_field = gxtb_h0_anisotropy_field(structure)?;
     let vao_charge = potential.vao.column(0).to_vec();
     let vao_magnet = if potential.nspin > 1 {
         spin_inputs

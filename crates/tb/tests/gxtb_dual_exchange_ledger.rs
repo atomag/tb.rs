@@ -17,14 +17,14 @@ use tb::audit::binary::exchange::{
 };
 use tb::audit::exchange_recovery::{
     gxtb_apply_exchange_sources_to_fock, gxtb_apply_exchange_sources_to_spin_fock,
-    gxtb_atom_hadamard_add, gxtb_get_gons_cache290_shell_scales,
-    gxtb_get_gons_released_cache_fields_from_shell_charges, gxtb_get_kfock_spin_scale,
-    gxtb_kfock_default_parameter_table, gxtb_kfock_general_source_producer_source_family,
+    gxtb_atom_hadamard_add, gxtb_get_kfock_spin_scale, gxtb_kfock_default_parameter_table,
     gxtb_kfock_invariant_product_source_from_shell_charges,
     gxtb_kfock_parameter_table_from_ao_gamma, gxtb_kfock_product_source_from_parameter_table,
+    gxtb_kfock_product_sources, gxtb_onsite_exchange_cache_from_shell_charges,
     gxtb_onsite_fx_onecenter_tensor_hadamard_add, gxtb_onsite_ri_hadamard_add,
-    gxtb_shell_hadamard_add, GxtbExchangeOwner, GxtbExchangeTermWeights,
-    GxtbKfockCluster1ScaleFields, GxtbKfockDenseFock, GxtbMfxDenseFock, GxtbMfxOfxDenseFock,
+    gxtb_onsite_rotational_shell_scales, gxtb_shell_hadamard_add, GxtbExchangeOwner,
+    GxtbExchangeTermWeights, GxtbKfockDenseFock, GxtbKfockLocalCorrectionScales,
+    GxtbKfockOnecenterSource, GxtbKfockRuntimeStatus, GxtbMfxDenseFock, GxtbMfxOfxDenseFock,
     GxtbOfxDenseFock,
 };
 use tb::xtb::gxtb::spin::{gxtb_spin_channel, GxtbSpinPolarization};
@@ -177,18 +177,21 @@ fn vector_after_x86_marker(path: &str, marker: &str, len: usize) -> Array1<Real>
 
 #[test]
 fn released_and_paper_exchange_owners_are_exclusive() {
-    let released = GxtbExchangeTermWeights::binary_parity_defaults();
+    let released = GxtbExchangeTermWeights::production_defaults();
     assert_eq!(
         released.owner().unwrap(),
-        Some(GxtbExchangeOwner::ReleasedKfock)
+        Some(GxtbExchangeOwner::CombinedMfxOfx)
     );
     let paper = GxtbExchangeTermWeights::mfx_ofx_only();
-    assert_eq!(paper.owner().unwrap(), Some(GxtbExchangeOwner::PaperMfxOfx));
+    assert_eq!(
+        paper.owner().unwrap(),
+        Some(GxtbExchangeOwner::SeparateMfxOfx)
+    );
 
     let mixed = GxtbExchangeTermWeights {
         mfx: 1.0,
         ofx: 0.0,
-        recovered_kfock_hadamard: 1.0,
+        combined_exchange: 1.0,
         same_center_mfx: 1.0,
         open_shell_same_center_mfx: 1.0,
     };
@@ -225,7 +228,7 @@ fn dual_exchange_constructors_build_for_so2() {
         GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, basis).unwrap();
     assert_eq!(
         released.term_weights().owner().unwrap(),
-        Some(GxtbExchangeOwner::ReleasedKfock)
+        Some(GxtbExchangeOwner::CombinedMfxOfx)
     );
 
     // Build paper diagnostic owner from the same table-backed MFX/OFX objects.
@@ -237,9 +240,9 @@ fn dual_exchange_constructors_build_for_so2() {
     .unwrap();
     assert_eq!(
         paper.term_weights().owner().unwrap(),
-        Some(GxtbExchangeOwner::PaperMfxOfx)
+        Some(GxtbExchangeOwner::SeparateMfxOfx)
     );
-    assert_eq!(paper.term_weights().recovered_kfock_hadamard, 0.0);
+    assert_eq!(paper.term_weights().combined_exchange, 0.0);
     assert_eq!(paper.term_weights().mfx, 1.0);
     assert_eq!(paper.term_weights().ofx, 1.0);
 }
@@ -345,12 +348,12 @@ fn owner_panel_released_exchange_scalar_cache_matches_production_source() {
                     )
                     .unwrap()
                     .with_parameter_table(parameter_table);
-                    let mut owner = GxtbMfxOfxDenseFock::with_recovered_kfock_runtime(
+                    let mut owner = GxtbMfxOfxDenseFock::with_kfock_runtime(
                         mfx,
                         GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
                             .unwrap(),
                         kfock,
-                        GxtbExchangeTermWeights::binary_parity_defaults(),
+                        GxtbExchangeTermWeights::production_defaults(),
                     )
                     .unwrap();
                     owner
@@ -523,7 +526,7 @@ fn o6_4_released_product_source_rejects_current_shared_route_candidate() {
             "{name} product-source spin extent"
         );
         for spin in 0..nspin {
-            let source_family = gxtb_kfock_general_source_producer_source_family(
+            let source_family = gxtb_kfock_product_sources(
                 basis,
                 route_densities[spin].view(),
                 prepared.scf_integrals.overlap.view(),
@@ -816,17 +819,15 @@ fn o6_4_writer_sequence_is_exact_on_ten_matrices() {
                 &densities,
             )
             .unwrap_or_else(|err| panic!("build {name} fixed-density wavefunction: {err}"));
-        let get_gons = gxtb_get_gons_released_cache_fields_from_shell_charges(
+        let get_gons = gxtb_onsite_exchange_cache_from_shell_charges(
             &structure,
             basis,
             fixed_wfn.qsh[0].view(),
         )
         .unwrap_or_else(|err| panic!("build {name} released get_gons fields: {err}"));
-        let ri_shell_scales = gxtb_get_gons_cache290_shell_scales(
-            basis,
-            get_gons.cache_290_rotational_same_shell_scale.view(),
-        )
-        .unwrap_or_else(|err| panic!("flatten {name} cache+0x290: {err}"));
+        let ri_shell_scales =
+            gxtb_onsite_rotational_shell_scales(basis, get_gons.rotational_same_shell_scale.view())
+                .unwrap_or_else(|err| panic!("flatten {name} cache+0x290: {err}"));
 
         for spin in 0..nspin {
             matrix_count += 1;
@@ -845,7 +846,7 @@ fn o6_4_writer_sequence_is_exact_on_ten_matrices() {
                 &mut onsite_fx_stage,
                 density.view(),
                 basis,
-                get_gons.cache_1a0_charge_scaled_lambda.view(),
+                get_gons.charge_scaled_lambda.view(),
                 0.5,
             )
             .unwrap_or_else(|err| panic!("build {name} spin {spin} onsite-FX stage: {err}"));
@@ -985,18 +986,21 @@ fn o6_5b_normal_runtime_has_one_dense_exchange_owner() {
 
     assert_eq!(
         contribution.exchange_owner().expect("exchange owner"),
-        Some(GxtbExchangeOwner::ReleasedKfock)
+        Some(GxtbExchangeOwner::CombinedMfxOfx)
     );
     assert_eq!(
-        contribution.recovered_kfock_source_ownership().label(),
-        "active_eq155_live_shell_charge_replay"
+        contribution.kfock_runtime_status(),
+        GxtbKfockRuntimeStatus {
+            enabled: true,
+            source: Some(GxtbKfockOnecenterSource::LiveShellCharges),
+        }
     );
     assert_eq!(
         contribution.term_weights(),
         GxtbExchangeTermWeights {
             mfx: 0.0,
             ofx: 0.0,
-            recovered_kfock_hadamard: 1.0,
+            combined_exchange: 1.0,
             same_center_mfx: 1.0,
             open_shell_same_center_mfx: 1.0,
         }
@@ -1158,15 +1162,15 @@ fn o6_5a_runtime_qsh_is_density_bound_spin_shared_and_fresh() {
     };
     assert!(
         max_channel_difference(
-            &output_qsh1.recovered_kfock_hadamard,
-            &output_qsh2.recovered_kfock_hadamard,
+            &output_qsh1.combined_exchange,
+            &output_qsh2.combined_exchange,
         ) > 1.0e-8,
         "changed accepted density/qsh did not change the runtime output"
     );
     assert!(
         max_channel_difference(
-            &output_qsh1.recovered_kfock_hadamard,
-            &output_qsh1_again.recovered_kfock_hadamard,
+            &output_qsh1.combined_exchange,
+            &output_qsh1_again.combined_exchange,
         ) <= 1.0e-12,
         "stale qsh survived between normal-runtime calls"
     );
@@ -1175,19 +1179,20 @@ fn o6_5a_runtime_qsh_is_density_bound_spin_shared_and_fresh() {
     let fixed_diagnostic = GxtbKfockDenseFock::from_gxtb_tables(&structure, basis)
         .expect("construct fixed diagnostic");
     fixed_diagnostic
-        .replay_for_density_with_nspin(&structure, basis, overlap.view(), densities[0].view(), 2)
+        .evaluate_density_with_nspin(&structure, basis, overlap.view(), densities[0].view(), 2)
         .expect("call fixed diagnostic replay");
     let eq156_diagnostic =
-        GxtbKfockDenseFock::from_gxtb_tables_with_eq156_dual_density_charge_source(
-            &structure, basis,
-        )
-        .expect("construct Eq.156 diagnostic");
+        GxtbKfockDenseFock::from_gxtb_tables_with_dual_density_charge_source(&structure, basis)
+            .expect("construct Eq.156 diagnostic");
     eq156_diagnostic
-        .replay_for_density_with_nspin(&structure, basis, overlap.view(), densities[0].view(), 2)
+        .evaluate_density_with_nspin(&structure, basis, overlap.view(), densities[0].view(), 2)
         .expect("call Eq.156 diagnostic replay");
     assert_eq!(
-        contribution.recovered_kfock_source_ownership().label(),
-        "active_eq155_live_shell_charge_replay"
+        contribution.kfock_runtime_status(),
+        GxtbKfockRuntimeStatus {
+            enabled: true,
+            source: Some(GxtbKfockOnecenterSource::LiveShellCharges),
+        }
     );
 }
 
@@ -1267,7 +1272,7 @@ fn o6_6_owner_panel_isolated_dense_kfock_matches_released() {
             let rows = fixture["kfock_delta"].as_array().unwrap();
             let released =
                 Array2::from_shape_fn((nao, nao), |(row, col)| rows[row][col].as_f64().unwrap());
-            let actual = &sources.recovered_kfock_hadamard[spin];
+            let actual = &sources.combined_exchange[spin];
             let mut max_abs = 0.0_f64;
             let mut symmetry = 0.0_f64;
             let mut delta_norm_sq = 0.0_f64;
@@ -1397,7 +1402,7 @@ fn o6_7_owner_panel_exchange_assembly_matches_released() {
             let binary_final = Array2::from_shape_fn((nao, nao), |(row, col)| {
                 fixture["final_solve_fock"][row][col].as_f64().unwrap()
             });
-            let kfock = &exchange_sources.recovered_kfock_hadamard[spin];
+            let kfock = &exchange_sources.combined_exchange[spin];
             let binary_recomposed = &binary_pre + kfock;
             let production_recomposed =
                 &ledger.fock_before_dense_exchange[spin] + &production_exchange[spin];
@@ -1704,7 +1709,7 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
             let rows = fixture["kfock_delta"].as_array().unwrap();
             let released =
                 Array2::from_shape_fn((nao, nao), |(row, col)| rows[row][col].as_f64().unwrap());
-            let actual = &sources.recovered_kfock_hadamard[spin];
+            let actual = &sources.combined_exchange[spin];
             let assembled_dense_actual = &sources.kao_exchange[spin];
             let density = &densities[spin];
             let sp = prepared.scf_integrals.overlap.dot(density);
@@ -1718,8 +1723,9 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
             )
             .unwrap_or_else(|err| panic!("build {name} spin {spin} cluster-1 product: {err}"));
             let mut c_sp_with_bo = c_sp.clone();
-            let cluster1_scales = GxtbKfockCluster1ScaleFields::from_gxtb_tables(&structure, basis)
-                .unwrap_or_else(|err| panic!("build {name} cluster-1 scales: {err}"));
+            let local_correction_scale_fields =
+                GxtbKfockLocalCorrectionScales::from_gxtb_tables(&structure, basis)
+                    .unwrap_or_else(|err| panic!("build {name} cluster-1 scales: {err}"));
             let parameter_table = gxtb_kfock_default_parameter_table(&structure, basis)
                 .unwrap_or_else(|err| panic!("build {name} shell-pair scale table: {err}"));
             let mut cluster1_exact = Array2::<Real>::zeros((nao, nao));
@@ -1735,11 +1741,13 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                 &mut cluster1_exact,
                 sp.view(),
                 basis,
-                cluster1_scales.atom_bond_order_damping_matrix.view(),
+                local_correction_scale_fields
+                    .atom_bond_order_damping_matrix
+                    .view(),
                 -4.0,
             )
             .unwrap_or_else(|err| panic!("replay {name} spin {spin} cluster-1 BO: {err}"));
-            let get_gons = gxtb_get_gons_released_cache_fields_from_shell_charges(
+            let get_gons = gxtb_onsite_exchange_cache_from_shell_charges(
                 &structure,
                 basis,
                 fixed_wfn.qsh[0].view(),
@@ -1749,13 +1757,13 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                 &mut cluster1_exact,
                 ps.view(),
                 basis,
-                get_gons.cache_1a0_charge_scaled_lambda.view(),
+                get_gons.charge_scaled_lambda.view(),
                 0.5,
             )
             .unwrap_or_else(|err| panic!("replay {name} spin {spin} cluster-1 onsite-FX: {err}"));
-            let cluster1_ri_scales = gxtb_get_gons_cache290_shell_scales(
+            let cluster1_ri_scales = gxtb_onsite_rotational_shell_scales(
                 basis,
-                get_gons.cache_290_rotational_same_shell_scale.view(),
+                get_gons.rotational_same_shell_scale.view(),
             )
             .unwrap_or_else(|err| panic!("build {name} spin {spin} cluster-1 RI scales: {err}"));
             gxtb_onsite_ri_hadamard_add(
@@ -1770,7 +1778,9 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                 &mut c_sp_with_bo,
                 sp.view(),
                 basis,
-                cluster1_scales.atom_bond_order_damping_matrix.view(),
+                local_correction_scale_fields
+                    .atom_bond_order_damping_matrix
+                    .view(),
                 -4.0,
             )
             .unwrap_or_else(|err| panic!("apply {name} spin {spin} cluster-1 BO: {err}"));
@@ -1800,7 +1810,9 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                 &mut c_ps_with_bo,
                 ps.view(),
                 basis,
-                cluster1_scales.atom_bond_order_damping_matrix.view(),
+                local_correction_scale_fields
+                    .atom_bond_order_damping_matrix
+                    .view(),
                 -4.0,
             )
             .unwrap_or_else(|err| {
@@ -1890,7 +1902,7 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                 )
                 .unwrap();
                 let direct_replay = direct_runtime
-                    .replay_for_density_with_nspin(
+                    .evaluate_density_with_nspin(
                         &structure,
                         basis,
                         prepared.scf_integrals.overlap.view(),
@@ -1925,11 +1937,16 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                         .fold(0.0_f64, f64::max)
                 };
                 let mut rust_before_dsymm = cluster1_exact.clone();
-                tb::audit::exchange_recovery::gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+                tb::audit::exchange_recovery::gxtb_kfock_add_symmetric_onsite_source(
                     &mut rust_before_dsymm,
                     prepared.scf_integrals.overlap.view(),
-                    direct_replay.source_stage.onsite_fx_vectors.onsite_fx_density_column.view(),
-                ).unwrap();
+                    direct_replay
+                        .source_stage
+                        .onsite_fx_vectors
+                        .onsite_fx_density_column
+                        .view(),
+                )
+                .unwrap();
                 let dsymm_delta_x86 = &after_dsymm_x86 - &before_dsymm_x86;
                 let dgemm_delta_x86 = &after_dgemm_x86 - &before_dgemm_x86;
                 let dsymm_left = prepared.scf_integrals.overlap.dot(&c_p);
@@ -1950,11 +1967,13 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                     &mut cluster1_atom_rust,
                     sp.view(),
                     basis,
-                    cluster1_scales.atom_bond_order_damping_matrix.view(),
+                    local_correction_scale_fields
+                        .atom_bond_order_damping_matrix
+                        .view(),
                     -4.0,
                 )
                 .unwrap();
-                let get_gons = gxtb_get_gons_released_cache_fields_from_shell_charges(
+                let get_gons = gxtb_onsite_exchange_cache_from_shell_charges(
                     &structure,
                     basis,
                     fixed_wfn.qsh[0].view(),
@@ -1965,7 +1984,7 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                     &mut cluster1_fx_rust,
                     sp.view(),
                     basis,
-                    get_gons.cache_1a0_charge_scaled_lambda.view(),
+                    get_gons.charge_scaled_lambda.view(),
                     0.5,
                 )
                 .unwrap();
@@ -1974,13 +1993,13 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                     &mut cluster1_fx_transposed_rust,
                     ps.view(),
                     basis,
-                    get_gons.cache_1a0_charge_scaled_lambda.view(),
+                    get_gons.charge_scaled_lambda.view(),
                     0.5,
                 )
                 .unwrap();
-                let cluster1_ri_scales = gxtb_get_gons_cache290_shell_scales(
+                let cluster1_ri_scales = gxtb_onsite_rotational_shell_scales(
                     basis,
-                    get_gons.cache_290_rotational_same_shell_scale.view(),
+                    get_gons.rotational_same_shell_scale.view(),
                 )
                 .unwrap();
                 let mut cluster1_ri_rust = cluster1_fx_rust.clone();
@@ -2077,7 +2096,7 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                 )
                 .unwrap();
                 let direct_replay = direct_runtime
-                    .replay_for_density_with_nspin(
+                    .evaluate_density_with_nspin(
                         &structure,
                         basis,
                         prepared.scf_integrals.overlap.view(),
@@ -2106,7 +2125,9 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                     &mut cluster1_atom_rust,
                     sp.view(),
                     basis,
-                    cluster1_scales.atom_bond_order_damping_matrix.view(),
+                    local_correction_scale_fields
+                        .atom_bond_order_damping_matrix
+                        .view(),
                     -4.0,
                 )
                 .unwrap();
@@ -2115,7 +2136,7 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                     &mut cluster1_fx_rust,
                     ps.view(),
                     basis,
-                    get_gons.cache_1a0_charge_scaled_lambda.view(),
+                    get_gons.charge_scaled_lambda.view(),
                     0.5,
                 )
                 .unwrap();
@@ -2125,7 +2146,7 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                     ps.view(),
                     basis,
                     get_gons
-                        .cache_1a0_charge_scaled_lambda
+                        .charge_scaled_lambda
                         .view()
                         .permuted_axes([1, 0, 2]),
                     0.5,
@@ -2158,11 +2179,16 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                     .map(|(actual, expected)| (actual - expected).abs())
                     .fold(0.0_f64, f64::max);
                 let mut rust_before_dsymm = cluster1_exact.clone();
-                tb::audit::exchange_recovery::gxtb_get_kfock_apply_symmetric_source_line3211_daxpy_update(
+                tb::audit::exchange_recovery::gxtb_kfock_add_symmetric_onsite_source(
                     &mut rust_before_dsymm,
                     prepared.scf_integrals.overlap.view(),
-                    direct_replay.source_stage.onsite_fx_vectors.onsite_fx_density_column.view(),
-                ).unwrap();
+                    direct_replay
+                        .source_stage
+                        .onsite_fx_vectors
+                        .onsite_fx_density_column
+                        .view(),
+                )
+                .unwrap();
                 eprintln!(
                     "O6.6 SO2 x86 first-boundary: shell={:.16e} atom={:.16e} fx={:.16e} fx_tensor_t={:.16e} ri_ps={:.16e} ri_sp={:.16e} cluster1={:.16e} cluster2={:.16e} iStack520={vector_error:.16e} before_DSYMM={:.16e} after_DGEMM={:.16e}",
                     candidate_error(&cluster1_shell_rust, &so2_cluster1_shell),

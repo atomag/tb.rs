@@ -10,6 +10,9 @@ mod d4_response;
 mod descriptor_response;
 #[path = "gxtb_direct_h0_response.rs"]
 mod h0_response;
+#[cfg(test)]
+#[path = "gxtb_direct_wiring_tests.rs"]
+mod tests;
 use super::*;
 use crate::xtb::gxtb::response::resident::{Rows, Sources};
 use crate::xtb::gxtb::{Model, PreparedSystem};

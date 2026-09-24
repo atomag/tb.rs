@@ -962,12 +962,12 @@ const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
         workgroup_size: [64, 1, 1],
     },
     WgslKernelSource {
-        source_name: "gxtb_h1_binary_field_main.wgsl",
-        canonical_source_name: "gxtb_h1_binary_field_main.wgsl",
-        entry_point: "gxtb_h1_binary_field_main",
+        source_name: "gxtb_h1_anisotropy_field_main.wgsl",
+        canonical_source_name: "gxtb_h1_anisotropy_field_main.wgsl",
+        entry_point: "gxtb_h1_anisotropy_field_main",
         source: include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/shaders/native_f32/wgsl/gxtb_h1_binary_field_main.wgsl"
+            "/shaders/native_f32/wgsl/gxtb_h1_anisotropy_field_main.wgsl"
         )),
         workgroup_size: [64, 1, 1],
     },
@@ -1272,12 +1272,12 @@ const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
         workgroup_size: [64, 1, 1],
     },
     WgslKernelSource {
-        source_name: "gxtb_kfock_cluster1_main.wgsl",
-        canonical_source_name: "gxtb_kfock_cluster1_main.wgsl",
-        entry_point: "gxtb_kfock_cluster1_main",
+        source_name: "gxtb_kfock_overlap_density_main.wgsl",
+        canonical_source_name: "gxtb_kfock_overlap_density_main.wgsl",
+        entry_point: "gxtb_kfock_overlap_density_main",
         source: include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/shaders/native_f32/wgsl/gxtb_kfock_cluster1_main.wgsl"
+            "/shaders/native_f32/wgsl/gxtb_kfock_overlap_density_main.wgsl"
         )),
         workgroup_size: [64, 1, 1],
     },

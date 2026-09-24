@@ -2,11 +2,11 @@
 #[cfg(test)]
 #[path = "pbc_kernel_tests.rs"]
 mod tests;
-use super::gxtb_prepared::{GxtbOneElectronResident, integral_tiles::IntegralTiles};
-use std::sync::Arc;
+use super::gxtb_prepared::{integral_tiles::IntegralTiles, GxtbOneElectronResident};
 use super::*;
 use crate::error::{Error, Result};
 use crate::xtb::gxtb::{Model, PreparedSystem};
+use std::sync::Arc;
 
 fn narrow(values: impl IntoIterator<Item = f64>, label: &str) -> Result<Vec<f32>> {
     values
@@ -102,7 +102,7 @@ fn periodic_atom_ao_dimension(basis: &crate::basis::BasisSet, atom: usize) -> Re
 
 fn periodic_h0_inputs_f32(
     structure: &mctc::io::Structure,
-    state: &crate::xtb::gxtb::AtomicEnvironment,
+    state: &crate::xtb::gxtb::environment::AtomicEnvironment,
     basis: &crate::basis::BasisSet,
 ) -> Result<PeriodicH0Inputs> {
     use crate::xtb::h0::CoreHamiltonian;
@@ -370,7 +370,9 @@ fn periodic_geometry_packed_f32(
         let shift = pair.cartesian_translation(structure);
         let a = structure.positions[pair.iat];
         let b = structure.positions[pair.jat];
-        let r2 = (a.x-b.x-shift[0]).powi(2) + (a.y-b.y-shift[1]).powi(2) + (a.z-b.z-shift[2]).powi(2);
+        let r2 = (a.x - b.x - shift[0]).powi(2)
+            + (a.y - b.y - shift[1]).powi(2)
+            + (a.z - b.z - shift[2]).powi(2);
         let i = pair.iat * nat + pair.jat;
         minimum_distance_squared[i] = minimum_distance_squared[i].min(r2);
         minimum_distance_squared[pair.jat * nat + pair.iat] = minimum_distance_squared[i];
@@ -389,7 +391,11 @@ fn periodic_geometry_packed_f32(
         )?);
         ranges[owner + 1] = to_u32(ranges.len(), "periodic image end")?;
     }
-    Ok(PeriodicGeometryPacked { data, ranges, minimum_distance_squared })
+    Ok(PeriodicGeometryPacked {
+        data,
+        ranges,
+        minimum_distance_squared,
+    })
 }
 
 #[inline]
@@ -407,7 +413,12 @@ impl WebGpuContext {
         structure: &mctc::io::Structure,
         basis: &crate::basis::BasisSet,
         geometry: &PeriodicGeometryResident,
-    ) -> Result<(wgpu::Buffer, wgpu::Buffer, wgpu::Buffer, Option<Arc<IntegralTiles>>)> {
+    ) -> Result<(
+        wgpu::Buffer,
+        wgpu::Buffer,
+        wgpu::Buffer,
+        Option<Arc<IntegralTiles>>,
+    )> {
         let nat = structure.natoms;
         let n = basis.nao();
         if nat == 0
@@ -462,7 +473,12 @@ impl WebGpuContext {
                 cgto.angular as u32,
                 atom as u32,
             ]);
-            minimum.push(cgto.exponents[..cgto.nprim].iter().copied().fold(f64::INFINITY, f64::min));
+            minimum.push(
+                cgto.exponents[..cgto.nprim]
+                    .iter()
+                    .copied()
+                    .fold(f64::INFINITY, f64::min),
+            );
             starts.push(to_u32(next_ao, "periodic AO start")?);
             next_ao += basis.nao_sh[shell];
             for primitive in 0..cgto.nprim {
@@ -503,16 +519,27 @@ impl WebGpuContext {
                 to_u32(n, "periodic AO count")?,
             ],
         );
-        let integral_tiles = IntegralTiles::from_shells(n, &basis.iao_sh, &basis.nao_sh,
-            &minimum, basis.intcut, |r,c| geometry.minimum_distance_squared[basis.sh2at[r]*nat+basis.sh2at[c]])?.map(Arc::new);
-        let records = integral_tiles.as_ref().map_or(n*n, |tiles| tiles.record_count);
+        let integral_tiles = IntegralTiles::from_shells(
+            n,
+            &basis.iao_sh,
+            &basis.nao_sh,
+            &minimum,
+            basis.intcut,
+            |r, c| geometry.minimum_distance_squared[basis.sh2at[r] * nat + basis.sh2at[c]],
+        )?
+        .map(Arc::new);
+        let records = integral_tiles
+            .as_ref()
+            .map_or(n * n, |tiles| tiles.record_count);
         let shells = self.create_storage("periodic CGTO shell metadata", &shells)?;
         let primitives = self.create_storage("periodic CGTO primitives", &primitives)?;
         let starts = self.create_storage("periodic AO starts", &starts)?;
         let overlap = self.create_output::<f32>("device periodic overlap", n * n)?;
         let integrals = self.create_output::<[f32; 10]>("device periodic multipoles", records)?;
         let h1 = self.create_output::<f32>("device periodic H1", n * n)?;
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         if let Some(tiles) = integral_tiles.as_ref() {
             self.write_buffer(&integrals, 0, bytemuck::cast_slice(&tiles.prefix()));
             encoder.clear_buffer(&integrals, (tiles.header_records * 40) as u64, None);
@@ -597,18 +624,18 @@ impl WebGpuContext {
     pub(super) fn prepare_periodic_one_electron_f32(
         &self,
         structure: &mctc::io::Structure,
-        state: &crate::xtb::gxtb::AtomicEnvironment,
+        state: &crate::xtb::gxtb::environment::AtomicEnvironment,
         h0_basis: &crate::basis::BasisSet,
         basis: &crate::basis::BasisSet,
     ) -> Result<GxtbOneElectronResident> {
-        use crate::xtb::h0::gxtb_h0_binary_anisotropy_field;
+        use crate::xtb::h0::gxtb_h0_anisotropy_field;
         let n = basis.nao();
         if n == 0 || h0_basis.nao() != n {
             return Err(Error::InvalidInput(
                 "periodic H0 and SCF AO extents disagree".into(),
             ));
         }
-        let field = gxtb_h0_binary_anisotropy_field(structure)?;
+        let field = gxtb_h0_anisotropy_field(structure)?;
         let packed_geometry =
             periodic_geometry_packed_f32(structure, field.view(), basis.realspace_cutoff(None))?;
         let geometry = PeriodicGeometryResident {
@@ -621,7 +648,8 @@ impl WebGpuContext {
         let dense_eht = self.gxtb_h0_onsite_f32(n, &h0_inputs.onsite)?;
         self.periodic_h0_f32(h0_basis, &h0_inputs, &geometry, &dense_eht)?;
 
-        let (overlap, integrals, h1, integral_tiles) = self.periodic_integrals_f32(structure, basis, &geometry)?;
+        let (overlap, integrals, h1, integral_tiles) =
+            self.periodic_integrals_f32(structure, basis, &geometry)?;
         let params = self.create_uniform(
             "periodic Hamiltonian sum",
             &[0_u32, 0, 0, to_u32(n, "AO extent")?],

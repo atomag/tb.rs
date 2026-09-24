@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::fs::File;
 use std::path::PathBuf;
-use tb::electronic::{get_mayer_bond_order_channels_released_gxtb, ElectronicState};
+use tb::electronic::{get_mayer_bond_order_channels_gxtb_ordered, ElectronicState};
 use tb::xtb::stress::sigma_to_lattice_gradient;
 use tb::xtb::{EnergyResult, Gxtb, ScfOptions};
 
@@ -228,7 +228,7 @@ fn mayer_channels(replay: &CaseReplay) -> Vec<Array2<f64>> {
     let wfn = &replay.wavefunction;
     let nat = replay.structure.natoms;
     let densities = wfn.density.iter().take(wfn.nspin).collect::<Vec<_>>();
-    get_mayer_bond_order_channels_released_gxtb(&densities, &replay.overlap, &wfn.ao_to_atom, nat)
+    get_mayer_bond_order_channels_gxtb_ordered(&densities, &replay.overlap, &wfn.ao_to_atom, nat)
         .expect("released g-xTB Mayer channels should evaluate")
 }
 

@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tb::basis::r#type::Cgto;
 use tb::ceh::diat_trafo::diat_trafo_grad;
-use tb::integral::multipole_grad::{multipole_grad_cgto, multipole_grad_cgto_released_gxtb};
-use tb::integral::overlap::overlap_grad_cgto_released_gxtb;
+use tb::integral::multipole_grad::{multipole_grad_cgto, multipole_grad_cgto_gxtb_ordered};
+use tb::integral::overlap::overlap_grad_cgto_gxtb_ordered;
 use tb::multicharge::eeqbc2025::{Eeqbc2025Model, Eeqbc2025Parameters, Eeqbc2025SolveInput};
 use tb::xtb::gxtb::environment::{
     gxtb_internal_coordination_numbers_with_derivatives, ChargeEquilibrationInput,
@@ -397,9 +397,9 @@ fn o12_3c_10f_4_all_29_f_elements_have_generic_coefficient_and_integral_response
                     (&cgtos[partner], &cgtos[f_index], "f-col"),
                 ] {
                     let (expected_overlap, _, _, expected_gradient, _, _, _, _) =
-                        multipole_grad_cgto_released_gxtb(row, col, r2, &vector, 40.0);
+                        multipole_grad_cgto_gxtb_ordered(row, col, r2, &vector, 40.0);
                     let (actual_overlap, actual_gradient) =
-                        overlap_grad_cgto_released_gxtb(row, col, r2, &vector, 40.0);
+                        overlap_grad_cgto_gxtb_ordered(row, col, r2, &vector, 40.0);
                     let signal = expected_overlap
                         .iter()
                         .chain(expected_gradient.iter().flat_map(|matrix| matrix.iter()))
@@ -1007,7 +1007,7 @@ fn o12_3c_10f_3_x86_normal_f_multipole_grad_cgto_primitive_parity() {
             ddipole_row,
             dquadrupole_col,
             dquadrupole_row,
-        ) = multipole_grad_cgto_released_gxtb(
+        ) = multipole_grad_cgto_gxtb_ordered(
             &row,
             &col,
             fixture["call"]["r2"].as_f64().expect("squared distance"),
@@ -1712,7 +1712,9 @@ fn gxtb_repulsion_eeqbc_gradient_and_sigma_match_central_difference_water() {
         .unwrap();
     assert_close(
         analytic_energy,
-        components.repulsion_energy.expect("host-prepared repulsion"),
+        components
+            .repulsion_energy
+            .expect("host-prepared repulsion"),
         1.0e-10,
         "g-xTB repulsion derivative scalar",
     );
@@ -1734,8 +1736,12 @@ fn gxtb_repulsion_eeqbc_gradient_and_sigma_match_central_difference_water() {
                 .prepare_finite_pre_scf_components_with_gxtb_defaults(&minus, 0.0)
                 .unwrap();
 
-            let numerical = (plus_components.repulsion_energy.expect("host-prepared repulsion")
-                - minus_components.repulsion_energy.expect("host-prepared repulsion"))
+            let numerical = (plus_components
+                .repulsion_energy
+                .expect("host-prepared repulsion")
+                - minus_components
+                    .repulsion_energy
+                    .expect("host-prepared repulsion"))
                 / (2.0 * step);
             let actual = gradient[[atom, cart]];
             assert!(
@@ -1764,8 +1770,12 @@ fn gxtb_repulsion_eeqbc_gradient_and_sigma_match_central_difference_water() {
                 .prepare_finite_pre_scf_components_with_gxtb_defaults(&minus, 0.0)
                 .unwrap();
 
-            let numerical = (plus_components.repulsion_energy.expect("host-prepared repulsion")
-                - minus_components.repulsion_energy.expect("host-prepared repulsion"))
+            let numerical = (plus_components
+                .repulsion_energy
+                .expect("host-prepared repulsion")
+                - minus_components
+                    .repulsion_energy
+                    .expect("host-prepared repulsion"))
                 / (2.0 * strain_step);
             let actual = sigma[[row, col]];
             assert!(
@@ -1916,7 +1926,9 @@ fn gxtb_periodic_repulsion_source_half_weight_stress_matches_central_difference(
         .unwrap();
     assert_close(
         analytic,
-        components.repulsion_energy.expect("host-prepared repulsion"),
+        components
+            .repulsion_energy
+            .expect("host-prepared repulsion"),
         1.0e-10,
         "periodic fixed-charge repulsion scalar",
     );

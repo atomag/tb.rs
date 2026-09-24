@@ -1,4 +1,4 @@
-// Canonical direct WGSL source: gxtb_h1_binary_field_main.wgsl
+// Canonical direct WGSL source: gxtb_h1_anisotropy_field_main.wgsl
 // Separately named released-binary g-xTB static-H1 field kernel.
 // Host-prepared CSR adjacency preserves pair/image ownership and reduction order.
 
@@ -49,7 +49,7 @@ fn portable_erf(value: f32) -> f32 {
 }
 
 @compute @workgroup_size(64, 1, 1)
-fn gxtb_h1_binary_field_main(@builtin(global_invocation_id) invocation: vec3<u32>) {
+fn gxtb_h1_anisotropy_field_main(@builtin(global_invocation_id) invocation: vec3<u32>) {
     let atom = invocation.x;
     if atom >= params.atom_count {
         return;

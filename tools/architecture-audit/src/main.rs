@@ -6,6 +6,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod runtime_vocabulary;
+
 const REPORT_PATH: &str = "docs/architecture-audit.md";
 const BASELINE_PATH: &str = "tools/architecture-audit/baseline.txt";
 
@@ -87,10 +89,15 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let [flag, paths @ ..] = args.as_slice() {
+        if flag == "--check-runtime-vocabulary" {
+            return runtime_vocabulary::check_expanded_files(paths);
+        }
+    }
     let root = workspace_root()?;
     let audit = audit_workspace(&root)?;
     let report = render_report(&audit);
-    let args: Vec<String> = env::args().skip(1).collect();
 
     match args.as_slice() {
         [] => {
@@ -116,7 +123,7 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         [flag] if flag == "--check" => check(&root, &audit, &report),
-        _ => Err("usage: architecture-audit [--check|--write|--write-baseline]".into()),
+        _ => Err("usage: architecture-audit [--check|--write|--write-baseline|--check-runtime-vocabulary EXPANDED_RS...]".into()),
     }
 }
 

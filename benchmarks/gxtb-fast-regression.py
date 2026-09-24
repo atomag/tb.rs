@@ -52,11 +52,15 @@ def run(command, timeout, env=None):
     }
 
 
-def test_executable(build_timeout):
+def test_executable(build_timeout, cargo_config=(), profile=None):
     command = [
         "cargo", "test", "--offline", "-p", "tb", "--lib", "--features", "webgpu",
         "--no-run", "--message-format=json",
     ]
+    for config in cargo_config:
+        command.extend(["--config", config])
+    if profile is not None:
+        command.extend(["--profile", profile])
     build = run(command, build_timeout)
     if build["timed_out"] or build["exit_code"] != 0:
         return None, build
@@ -95,9 +99,11 @@ def main():
     parser.add_argument("--cpu-timeout", type=float, default=30.0)
     parser.add_argument("--critical-ms", type=int, default=8000)
     parser.add_argument("--evidence", type=Path)
+    parser.add_argument("--cargo-config", action="append", default=[], help="Cargo configuration override")
+    parser.add_argument("--profile", help="Cargo build profile; the default remains the test profile")
     args = parser.parse_args()
 
-    executable, build = test_executable(args.build_timeout)
+    executable, build = test_executable(args.build_timeout, args.cargo_config, args.profile)
     record = {"build": build}
     if not executable:
         print(json.dumps({"stage": "build", "passed": False, "record": record}, indent=2))

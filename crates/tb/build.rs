@@ -222,9 +222,13 @@ fn write_spirv(spv_dir: &Path, index: usize, source: &str, entry: &str, path: &P
     let mut writer = naga::back::spv::Writer::new(&options)
         .unwrap_or_else(|error| panic!("SPIR-V writer {}::{entry}: {error}", path.display()));
     let mut words = Vec::new();
-    writer
-        .write(&module, &info, Some(&pipeline), &None, &mut words)
-        .unwrap_or_else(|error| panic!("SPIR-V write {}::{entry}: {error}", path.display()));
+    // Backend panics otherwise lose the catalog entry that triggered them.
+    // Report that identity and fail the build; never emit a partial module.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        writer.write(&module, &info, Some(&pipeline), &None, &mut words)
+    }))
+    .unwrap_or_else(|_| panic!("SPIR-V backend panicked for {}::{entry}", path.display()))
+    .unwrap_or_else(|error| panic!("SPIR-V write {}::{entry}: {error}", path.display()));
     let file = format!("kernel_{index:04}.spv");
     let mut bytes = Vec::with_capacity(words.len() * 4);
     for word in words {

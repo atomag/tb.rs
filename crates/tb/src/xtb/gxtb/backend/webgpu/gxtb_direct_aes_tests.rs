@@ -493,13 +493,19 @@ fn direct_wgsl_aes_matches_maintained_cpu_gradient_sigma_and_scale_owners() {
     let model = Electrostatics::from_reference_distances_with_dipole_response_scales(
         Array2::from_elem((3, 3), f64::from(1.9_f32)),
         damping,
-        TermWeights::all_paper_terms(),
+        TermWeights::all_multipole_terms(),
         scales,
     )
     .unwrap();
-    for mode in [1] {
+    for mode in [1, 2] {
         f.params.counts[3] = mode;
-        let owner = model.clone();
+        let owner = if mode == 2 {
+            model
+                .clone()
+                .with_unscaled_dipole_no_trace_periodic_derivatives()
+        } else {
+            model.clone()
+        };
         let expected = owner
             .periodic_rank_gradient_sigma_and_scale_adjoints(&structure, &charges, &dipoles, &quads)
             .unwrap();

@@ -1197,7 +1197,7 @@ fn water_exchange_scalar_cache_is_dense_kfock_owned_and_matches_writer_delta() {
 
 #[test]
 fn water_exchange_scalar_worker_store_map_is_complete() {
-    use tb::audit::exchange_recovery::gxtb_get_gons_released_cache_fields_from_shell_charges;
+    use tb::audit::exchange_recovery::gxtb_onsite_exchange_cache_from_shell_charges;
     use tb::xtb::GxtbModel;
 
     let worker_path = fixture_root().join("water/exchange_scalar_worker.json");
@@ -1318,7 +1318,7 @@ fn water_exchange_scalar_worker_store_map_is_complete() {
     );
 
     let exchange_qsh = values(&chain["cycles"][0]["writers"][6]["qsh"]);
-    let fields = gxtb_get_gons_released_cache_fields_from_shell_charges(
+    let fields = gxtb_onsite_exchange_cache_from_shell_charges(
         &structure,
         basis,
         ndarray::ArrayView1::from(&exchange_qsh),
@@ -1339,7 +1339,7 @@ fn water_exchange_scalar_worker_store_map_is_complete() {
             for target_local in 0..2 {
                 let fortran_slot = target_local + 2 * (source_local + 2 * differentiated_shell);
                 assert_close(
-                    fields.cache_218_charge_derivative
+                    fields.lambda_charge_derivative
                         [[target_local, source_local, differentiated_shell]],
                     captured_218[fortran_slot],
                     3.0e-16,
@@ -1350,8 +1350,7 @@ fn water_exchange_scalar_worker_store_map_is_complete() {
         for local_shell in 0..2 {
             let fortran_slot = local_shell + 2 * differentiated_shell;
             assert_close(
-                fields.cache_2f0_rotational_same_shell_charge_derivative
-                    [[local_shell, differentiated_shell]],
+                fields.rotational_same_shell_charge_derivative[[local_shell, differentiated_shell]],
                 captured_2f0[fortran_slot],
                 3.0e-16,
                 &format!("cache+0x2f0 ({local_shell},{differentiated_shell})"),
@@ -1475,8 +1474,7 @@ fn water_exchange_scalar_worker_causal_mutations_recompose() {
 #[test]
 fn water_exchange_scalar_worker_replay_matches_released_cache() {
     use tb::audit::exchange_recovery::{
-        gxtb_get_gons_released_cache_fields_from_shell_charges,
-        gxtb_get_kfock_scalar_response_replay,
+        gxtb_kfock_shell_charge_response, gxtb_onsite_exchange_cache_from_shell_charges,
     };
     use tb::xtb::GxtbModel;
 
@@ -1516,13 +1514,13 @@ fn water_exchange_scalar_worker_replay_matches_released_cache() {
         }
     }
     let qsh = values(&chain["cycles"][0]["writers"][6]["qsh"]);
-    let fields = gxtb_get_gons_released_cache_fields_from_shell_charges(
+    let fields = gxtb_onsite_exchange_cache_from_shell_charges(
         &structure,
         basis,
         ndarray::ArrayView1::from(&qsh),
     )
     .unwrap();
-    let actual = gxtb_get_kfock_scalar_response_replay(
+    let actual = gxtb_kfock_shell_charge_response(
         basis,
         density.view(),
         overlap.view(),
@@ -1732,7 +1730,7 @@ fn o8_1_fixed_density_runtime_owner_inventory_is_explicit() {
         GxtbFixedDensityOwnerComponent::Tb3,
         GxtbFixedDensityOwnerComponent::Tb4,
         GxtbFixedDensityOwnerComponent::Aes,
-        GxtbFixedDensityOwnerComponent::ReleasedExchange,
+        GxtbFixedDensityOwnerComponent::CombinedExchange,
         GxtbFixedDensityOwnerComponent::Spin,
     ];
     assert_eq!(owners.len(), expected.len(), "O8.1 inventory row count");
@@ -1753,7 +1751,7 @@ fn o8_1_fixed_density_runtime_owner_inventory_is_explicit() {
 
     let released = owners
         .iter()
-        .find(|owner| owner.component == GxtbFixedDensityOwnerComponent::ReleasedExchange)
+        .find(|owner| owner.component == GxtbFixedDensityOwnerComponent::CombinedExchange)
         .unwrap();
     assert_eq!(
         released.fock_channels,
@@ -2371,7 +2369,7 @@ fn o8_2_owner_panel_released_exchange_energy_is_exactly_owned_and_dual() {
             .qvszp_h0_source_generator_with_gxtb_defaults(&structure, charge)
             .unwrap();
         let baseline = model
-            .fixed_density_released_exchange_component_from_spin_densities_pre_scf_state(
+            .fixed_density_exchange_component_from_spin_densities_pre_scf_state(
                 &structure,
                 &source.acp_basis,
                 &source.scf_integrals,
@@ -2431,7 +2429,7 @@ fn o8_2_owner_panel_released_exchange_energy_is_exactly_owned_and_dual() {
                         minus[spin][[col, row]] -= epsilon;
                     }
                     let plus_energy = model
-                        .fixed_density_released_exchange_component_from_spin_densities_pre_scf_state(
+                        .fixed_density_exchange_component_from_spin_densities_pre_scf_state(
                             &structure,
                             &source.acp_basis,
                             &source.scf_integrals,
@@ -2442,7 +2440,7 @@ fn o8_2_owner_panel_released_exchange_energy_is_exactly_owned_and_dual() {
                         .ekfock
                         .energy;
                     let minus_energy = model
-                        .fixed_density_released_exchange_component_from_spin_densities_pre_scf_state(
+                        .fixed_density_exchange_component_from_spin_densities_pre_scf_state(
                             &structure,
                             &source.acp_basis,
                             &source.scf_integrals,
@@ -2462,7 +2460,7 @@ fn o8_2_owner_panel_released_exchange_energy_is_exactly_owned_and_dual() {
                     let error = (finite_difference - analytic).abs();
                     if error > worst_duality {
                         worst_duality = error;
-                        let dense = exchange_sources.recovered_kfock_hadamard[spin][[row, col]];
+                        let dense = exchange_sources.combined_exchange[spin][[row, col]];
                         worst_case = Some((
                             owner,
                             spin,
@@ -2476,7 +2474,7 @@ fn o8_2_owner_panel_released_exchange_energy_is_exactly_owned_and_dual() {
                     }
                     if error > owner_worst {
                         owner_worst = error;
-                        let dense = exchange_sources.recovered_kfock_hadamard[spin][[row, col]];
+                        let dense = exchange_sources.combined_exchange[spin][[row, col]];
                         owner_worst_case = Some((
                             spin,
                             row,

@@ -1,8 +1,8 @@
 //! Reverse the image-local anisotropy field using device integral adjoints.
 use super::*;
 use crate::xtb::h0::{
-    gxtb_h0_binary_anisotropy_pair_scale, gxtb_h0_binary_anisotropy_reference_distance,
-    GXTB_H0_BINARY_ANISOTROPY_CUTOFF, GXTB_H0_BINARY_ANISOTROPY_STEEPNESS,
+    gxtb_h0_anisotropy_pair_scale, gxtb_h0_anisotropy_reference_distance,
+    GXTB_H0_ANISOTROPY_CUTOFF, GXTB_H0_ANISOTROPY_STEEPNESS,
 };
 
 pub(super) fn append(
@@ -36,18 +36,18 @@ pub(super) fn append(
     )?;
     let images = crate::periodic_pair::lattice_images_for_structure_cutoff(
         structure,
-        GXTB_H0_BINARY_ANISOTROPY_CUTOFF,
+        GXTB_H0_ANISOTROPY_CUTOFF,
     )?;
     let mut tasks = Vec::new();
     for i in 0..nat {
         for j in 0..i {
             let zi = usize::from(structure.elements[i].atomic_number());
             let zj = usize::from(structure.elements[j].atomic_number());
-            let scale = gxtb_h0_binary_anisotropy_pair_scale(zi, zj)?;
-            let reference = gxtb_h0_binary_anisotropy_reference_distance(zi, zj)?;
+            let scale = gxtb_h0_anisotropy_pair_scale(zi, zj)?;
+            let reference = gxtb_h0_anisotropy_reference_distance(zi, zj)?;
             for image in &images {
                 let image = [image[0], image[1], image[2], 0];
-                if !within(structure, i, j, image, GXTB_H0_BINARY_ANISOTROPY_CUTOFF) {
+                if !within(structure, i, j, image, GXTB_H0_ANISOTROPY_CUTOFF) {
                     continue;
                 }
                 tasks.push(GeometryTask {
@@ -58,12 +58,12 @@ pub(super) fn append(
                         [
                             scale as f32,
                             reference as f32,
-                            GXTB_H0_BINARY_ANISOTROPY_STEEPNESS as f32,
+                            GXTB_H0_ANISOTROPY_STEEPNESS as f32,
                             0.0,
                         ],
                         [0.0; 4],
                         [0.0; 4],
-                        [GXTB_H0_BINARY_ANISOTROPY_CUTOFF as f32, 0.0, 0.0, 0.0],
+                        [GXTB_H0_ANISOTROPY_CUTOFF as f32, 0.0, 0.0, 0.0],
                     ],
                 });
             }

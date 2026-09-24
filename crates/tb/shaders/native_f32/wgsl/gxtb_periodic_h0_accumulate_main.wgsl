@@ -314,7 +314,7 @@ fn set_h0_transform(row: u32, col: u32, value: f32) {
     h0_transform[transform_index(row, col)] = value;
 }
 
-fn build_released_gxtb_transform(shell_count: u32, displacement: vec3<f32>) {
+fn build_gxtb_ordered_transform(shell_count: u32, displacement: vec3<f32>) {
     set_h0_transform(0u, 0u, 1.0);
     if shell_count == 1u { return; }
     let length = sqrt(dot(displacement, displacement));
@@ -501,7 +501,7 @@ fn gxtb_periodic_h0_accumulate_main(
         }
 
         if lane == 0u {
-            build_released_gxtb_transform(max(row_shell_count, col_shell_count), displacement);
+            build_gxtb_ordered_transform(max(row_shell_count, col_shell_count), displacement);
         }
         workgroupBarrier();
 

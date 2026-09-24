@@ -193,6 +193,11 @@ impl RevD4Factors {
         }
     }
 
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    pub(super) fn response_coefficients(&self) -> (&Array2<Real>, &Array2<Real>) {
+        (&self.c6, &self.dc6dcn)
+    }
+
     pub(super) fn payload_bytes(&self) -> usize {
         8 * (self.kernel.len() + self.c6.len() + self.dc6dcn.len()) + 32 * self.parameters.len()
     }
