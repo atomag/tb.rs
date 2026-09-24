@@ -454,6 +454,16 @@ fn add_atomic_adjoint_strain(
     }
 }
 
+/// Self-image convention for the repulsion derivative.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbRepulsionDerivativeConvention {
+    /// Differentiate the maintained energy matrix, including both diagonal writes.
+    EnergyConsistent,
+    /// Preserve the released derivative worker's half-weight self-image response.
+    /// Its geometry derivative differs from the maintained scalar energy.
+    ReleasedHalfSelfImages,
+}
+
 /// Add the analytical coordinate and strain derivative of the g-xTB
 /// charge-dependent repulsion scalar.
 ///
@@ -485,6 +495,37 @@ pub fn repulsion_gradient_sigma(
     cache: &mut GxtbRepulsionCache,
     gradient: &mut Array2<Real>,
     sigma: &mut Array2<Real>,
+) -> Real {
+    repulsion_gradient_sigma_with_convention(
+        positions, element_ids, atomic_numbers, coordination_numbers,
+        coordination_derivatives, coordination_strain_derivatives, charges,
+        charge_derivatives, charge_strain_derivatives, rep_alpha, rep_cn,
+        charge_law, translations, parameters, cache, gradient, sigma,
+        GxtbRepulsionDerivativeConvention::EnergyConsistent,
+    )
+}
+
+/// Evaluate an explicitly selected repulsion derivative convention.
+#[allow(clippy::too_many_arguments)]
+pub fn repulsion_gradient_sigma_with_convention(
+    positions: ArrayView2<'_, Real>,
+    element_ids: &[usize],
+    atomic_numbers: &[usize],
+    coordination_numbers: &[Real],
+    coordination_derivatives: ArrayView3<'_, Real>,
+    coordination_strain_derivatives: ArrayView3<'_, Real>,
+    charges: &[Real],
+    charge_derivatives: ArrayView3<'_, Real>,
+    charge_strain_derivatives: ArrayView3<'_, Real>,
+    rep_alpha: &[Real],
+    rep_cn: &[Real],
+    charge_law: GxtbRepulsionChargeLaw<'_>,
+    translations: ArrayView2<'_, Real>,
+    parameters: &GxtbRepulsionParameters,
+    cache: &mut GxtbRepulsionCache,
+    gradient: &mut Array2<Real>,
+    sigma: &mut Array2<Real>,
+    convention: GxtbRepulsionDerivativeConvention,
 ) -> Real {
     let natoms = positions.nrows();
     assert_eq!(positions.ncols(), 3, "g-xTB positions must be natoms x 3");
@@ -563,17 +604,14 @@ pub fn repulsion_gradient_sigma(
                 let (_, d_kernel_dr, d_kernel_dalpha) =
                     repulsion_pair_kernel_derivatives(distance, pair);
                 let charge_factor = cache.scaled_zeff[iat] * cache.scaled_zeff[jat];
-                // `jat <= iat` visits an unlike-atom pair once, while a
-                // same-atom periodic image is present in both ±T directions.
-                // The checked-in tblite source (`repulsion/effective.f90`) and
-                // released x86 `get_repulsion_derivs_.a` equal-index branch at
-                // 0x1d49af6 both multiply the strain/scalar-adjoint response
-                // by the literal 0.5 at 0x4dcc2c0.  Keep this source/released
-                // derivative contract distinct from the released scalar
-                // matrix's doubled same-index write below.  Ghidra derivative
-                // worker C artifact SHA256:
-                // 03bec1f986f0a9b7e70ebcfdad458ddc48bd424919da2a5a372ac4561f28e43d.
-                let pair_weight = if iat == jat { 0.5 } else { 1.0 };
+                // The energy matrix writes both symmetric destinations even
+                // for diagonal images. Its 1/2 quadratic contraction leaves
+                // unit weight for each self image and its CN/strain response.
+                // Retain the released derivative worker's distinct half weight
+                // only through an explicit audit convention.
+                let pair_weight = if iat == jat
+                    && convention == GxtbRepulsionDerivativeConvention::ReleasedHalfSelfImages
+                { 0.5 } else { 1.0 };
 
                 let prefactor = pair_weight * charge_factor * d_kernel_dr / distance;
                 let direction = [prefactor * rij[0], prefactor * rij[1], prefactor * rij[2]];

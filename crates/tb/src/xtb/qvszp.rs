@@ -1372,7 +1372,7 @@ pub fn qvszp_coordination_numbers_with_translations(
     Ok(coordination_numbers)
 }
 
-fn qvszp_coordination_covalent_radius(atomic_number: usize) -> Option<Real> {
+pub(crate) fn qvszp_coordination_covalent_radius(atomic_number: usize) -> Option<Real> {
     qvszp_ncoord_data::COVALENT_RADII_ANGSTROM
         .get(atomic_number.checked_sub(1)?)
         .map(|radius| radius * qvszp_ncoord_data::AATOAU)

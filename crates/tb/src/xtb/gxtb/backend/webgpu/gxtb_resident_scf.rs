@@ -512,12 +512,16 @@ pub(super) struct TerminalRefinementGraph {
     eigenvalues: wgpu::Buffer,
     shape: [usize; 2],
     max_steps: usize,
+    multisecant: bool,
     schedule: Vec<ResidentDispatchIndirectArgs>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl TerminalRefinementGraph {
     const MAX_STEPS: usize = 4;
+    // Four history slots learn multiple response modes. Actual corrections
+    // stop on device as soon as the unchanged physical gate passes.
+    const MAX_PERIODIC_STEPS: usize = 16;
     // Each occupation-block AO-row 2-norm of S C H_off is invariant under
     // within-block rotations and bounds every corresponding output component.
     // Reserve rounding margin below the independent full AO residual gate.
@@ -529,6 +533,7 @@ impl TerminalRefinementGraph {
         eigenvalues: &wgpu::Buffer,
         schedule: &[ResidentDispatchIndirectArgs],
         max_steps: usize,
+        multisecant: bool,
     ) -> Result<Self> {
         let matrix_tiles = n.div_ceil(16);
         let full_tiles = matrix_tiles.pow(2);
@@ -564,10 +569,13 @@ impl TerminalRefinementGraph {
                 "terminal certificate",
                 &[TerminalCertificateGpu::zeroed()],
             )?,
-            secant: context.create_mutable_readback_storage(
-                "terminal scalar secant state",
-                &[[1.0_f32, 0.0, 0.0, 0.0]],
-            )?,
+            secant: if multisecant {
+                context.create_output::<f32>("terminal multisecant history",
+                    ScfSpectralResident::multisecant_state_len(n)?)?
+            } else {
+                context.create_mutable_readback_storage("terminal scalar secant state",
+                    &[[1.0_f32, 0.0, 0.0, 0.0]])?
+            },
             partials: context
                 .create_output::<f32>("terminal residual and invariant tiles", 4 * full_tiles)?,
             template: context.create_storage("terminal immutable dispatch template", schedule)?,
@@ -582,6 +590,7 @@ impl TerminalRefinementGraph {
             eigenvalues: eigenvalues.clone(),
             shape: [n, occupied],
             max_steps,
+            multisecant,
             schedule: schedule.to_vec(),
         })
     }
@@ -592,8 +601,9 @@ impl TerminalRefinementGraph {
         eigenvalues: &wgpu::Buffer,
         schedule: &[ResidentDispatchIndirectArgs],
         max_steps: usize,
+        multisecant: bool,
     ) -> bool {
-        if self.max_steps != max_steps
+        if self.multisecant != multisecant || self.max_steps != max_steps
             || self.shape != [n, occupied]
             || bytemuck::cast_slice::<_, u8>(&self.schedule)
                 != bytemuck::cast_slice::<_, u8>(schedule)
@@ -650,6 +660,7 @@ fn terminal_certificate_obeys_failure_exhaustion_and_generation_reset() {
         &levels,
         &schedule,
         TerminalRefinementGraph::MAX_STEPS,
+        false,
     )
     .unwrap();
     let control = context
@@ -859,6 +870,7 @@ pub(super) struct GxtbResidentCanonicalMacrocycle {
     classical: Option<GxtbResidentClassicalGraph>,
     terminal: Option<TerminalRefinementGraph>,
     canonical_orbitals_valid: bool,
+    nuclear_response: Option<super::gxtb_resident_response::ResidentNuclearResponse>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1160,8 +1172,9 @@ impl GxtbResidentCanonicalMacrocycle {
             // Collective periodic response can contain several stiff modes.
             // Device residual checks stop early; the physical limits and the
             // SCF macrocycle budget stay unchanged.
-            let max_steps = if potential.periodic_aes.is_some() {
-                8
+            let multisecant = potential.periodic_aes.is_some();
+            let max_steps = if multisecant {
+                TerminalRefinementGraph::MAX_PERIODIC_STEPS
             } else {
                 TerminalRefinementGraph::MAX_STEPS
             };
@@ -1173,6 +1186,7 @@ impl GxtbResidentCanonicalMacrocycle {
                     spectral.eigenvalues(0).unwrap(),
                     &stages,
                     max_steps,
+                    multisecant,
                 )
             }) {
                 cached
@@ -1184,6 +1198,7 @@ impl GxtbResidentCanonicalMacrocycle {
                     spectral.eigenvalues(0).unwrap(),
                     &stages,
                     max_steps,
+                    multisecant,
                 )?)
             }
         } else {
@@ -1218,6 +1233,7 @@ impl GxtbResidentCanonicalMacrocycle {
             classical: None,
             terminal,
             canonical_orbitals_valid: false,
+            nuclear_response: None,
         })
     }
 
@@ -1737,14 +1753,17 @@ impl GxtbResidentCanonicalMacrocycle {
                 &terminal.work,
                 skipped as u64 * DISPATCH_INDIRECT_ARGUMENT_BYTES,
             );
-            self.spectral.encode_terminal_secant_with_cursor(
-                context,
-                encoder,
-                (step == 0).then_some(self.diis.current_fock()),
-                &terminal.secant,
-                &terminal.partials,
-                &mut cursor,
-            )?;
+            if terminal.multisecant {
+                self.spectral.encode_terminal_multisecant_with_cursor(
+                    context, encoder, (step == 0).then_some(self.diis.current_fock()),
+                    &terminal.secant, &terminal.partials, &mut cursor,
+                )?;
+            } else {
+                self.spectral.encode_terminal_secant_with_cursor(
+                    context, encoder, (step == 0).then_some(self.diis.current_fock()),
+                    &terminal.secant, &terminal.partials, &mut cursor,
+                )?;
+            }
             {
                 let guard = context
                     .gxtb_scf_fock
@@ -1794,6 +1813,20 @@ impl GxtbResidentCanonicalMacrocycle {
                 "spectral_terminal_check_main",
                 1,
             )?;
+            #[cfg(test)]
+            if std::env::var_os("CTB_TEST_TERMINAL_STEPS").is_some() {
+                let replacement = context.device.create_command_encoder(&Default::default());
+                let pending = std::mem::replace(encoder, replacement);
+                let (certificate, secant) = context.begin_readback_many(pending, &[
+                    (&terminal.state, size_of::<TerminalCertificateGpu>()),
+                    (&terminal.secant, size_of::<[f32; 4]>()),
+                ], "explicit terminal correction diagnostic")?.wait_decode(|s| {
+                    Ok((pod_slice_from_bytes::<TerminalCertificateGpu>(s[0],1,"certificate")?[0],
+                        pod_slice_from_bytes::<[f32;4]>(s[1],1,"secant")?[0]))
+                })?;
+                eprintln!("TERMINAL_STEP n={} step={step} flags={:?} residual={:?} secant={secant:?}",
+                    self.n, certificate.flags, certificate.residuals);
+            }
         }
         terminal.dispatch(
             context,
@@ -2009,6 +2042,111 @@ pub(crate) struct GxtbResidentScfExecutionOutputF32 {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl WebGpuContext {
+    pub(crate) fn gxtb_resident_response_storage_bytes(&self) -> Option<u64> {
+        let retained = self.gxtb_resident_scf.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let graph = retained.as_ref()?;
+        let response = graph.nuclear_response.as_ref()?;
+        Some(response.storage_bytes + graph.final_weighted_density().size())
+    }
+
+    /// Evaluate the complete periodic response without mapping electronic matrices.
+    /// The cached graph dies with its SCF owner, including geometry replacement.
+    pub(crate) fn gxtb_resident_nuclear_response(
+        &self,
+        model: &crate::xtb::gxtb::Model,
+        prepared: &crate::xtb::gxtb::PreparedSystem,
+        structure: &mctc::io::Structure,
+        cutoff: f64,
+        d4: &crate::disp::d4::GxtbD4SRevResidentF32,
+    ) -> Result<(ndarray::Array2<f64>, ndarray::Array2<f64>)> {
+        use super::gxtb_resident_response::{
+            ResidentExchangeResponse, ResidentNuclearResponse, ResidentSourceInputs, ResidentSources,
+        };
+        if structure.periodic != mctc::io::PeriodicBoundary::Bulk {
+            return Err(Error::InvalidInput("resident nuclear response requires bulk Gamma-point geometry".into()));
+        }
+        let mut retained = self.gxtb_resident_scf.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let graph = retained.as_mut().ok_or_else(|| Error::InvalidInput(
+            "resident nuclear response has no accepted SCF graph".into()))?;
+        graph.spectral.prepare_weighted_density(self)?;
+        if graph.nuclear_response.as_ref().is_none_or(|r| r.cutoff != cutoff) {
+            let geometry = crate::xtb::gxtb::response::geometry::GeometryResponse::prepare(
+                model, prepared, structure, cutoff,
+            )?;
+            if geometry.sources.nao != graph.n {
+                return Err(Error::InvalidInput("resident response and accepted AO layouts differ".into()));
+            }
+            let fock_guard = self.gxtb_scf_fock.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let fock = fock_guard.as_ref().ok_or_else(|| Error::InvalidInput(
+                "resident response lost its geometry Fock buffers".into()))?;
+            let switch = self.gxtb_potential.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref().ok_or_else(|| Error::InvalidInput(
+                    "resident response lost its potential parameters".into()))?.first_order_switch;
+            let repulsion = &model.repulsion().element;
+            let charge_laws = model.atomic_numbers().iter().map(|&z| {
+                let i = z - 1;
+                [repulsion.rep_zeff[i] as f32, repulsion.rep_q[i] as f32, 0.0, 0.0]
+            }).collect::<Vec<_>>();
+            let owners = prepared.acp_basis.sh2at.iter().map(|&a| to_u32(a, "response shell owner"))
+                .collect::<Result<Vec<_>>>()?;
+            let exchange = ResidentExchangeResponse::new(self, graph.n, graph.final_density(),
+                &fock.overlap_buffer, &graph.kfock.cluster1_scales,
+                &graph.kfock.onsite_lambda, 1.0)?;
+            let sources = ResidentSources::new(self, geometry.sources, &owners, &charge_laws,
+                &d4.charge_parameters, switch, ResidentSourceInputs {
+                    density: graph.final_density(), weighted_density: graph.final_weighted_density(),
+                    overlap_adjoint: &exchange.adjoint,
+                    shell_state: graph.final_shell_state(), atom_state: graph.final_atom_state(),
+                    shell_potential: &fock.shell_buffer, atom_potential: &fock.atom_buffer,
+                    exchange_scalar: graph.final_exchange_scalar_response(),
+                })?;
+            graph.nuclear_response = Some(ResidentNuclearResponse::new(self, &geometry, cutoff, exchange, sources,
+                model, prepared, structure, d4)?);
+        }
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("periodic resident nuclear response"),
+        });
+        if !graph.canonical_orbitals_valid { graph.encode_canonical_orbitals(self, &mut encoder)?; }
+        graph.spectral.encode_weighted_density(self, &mut encoder)?;
+        let response = graph.nuclear_response.as_ref().expect("prepared response graph");
+        let encoder = response.encode(self, encoder);
+        let count = 1 + 3 * structure.natoms + 9;
+        let result = self.begin_readback_many(encoder, &[
+            (&response.output, count * size_of::<[f32; 2]>()),
+            (&response.exchange.status, size_of::<u32>()),
+            (&response.sources.status, size_of::<u32>()),
+            (graph.final_control(), size_of::<GxtbResidentScfControlGpu>()),
+            (&response.status, size_of::<u32>()),
+        ], "periodic gradient and sigma observables")?.wait_decode(|slices| {
+            let control = pod_slice_from_bytes::<GxtbResidentScfControlGpu>(slices[3], 1, "response SCF control")?[0];
+            let exchange_status = pod_slice_from_bytes::<u32>(slices[1], 1, "response exchange status")?[0];
+            let source_status = pod_slice_from_bytes::<u32>(slices[2], 1, "response source status")?[0];
+            let physical_status = pod_slice_from_bytes::<u32>(slices[4], 1, "direct response status")?[0];
+            if control.flags[2] == 0 || control.flags[3] != 0 || exchange_status | source_status | physical_status != 0 {
+                return Err(Error::Numerical(format!(
+                    "resident response rejected SCF/status: converged={} scf={} exchange={} sources={} physical={}",
+                    control.flags[2], control.flags[3], exchange_status, source_status, physical_status)));
+            }
+            let values = pod_slice_from_bytes::<[f32; 2]>(slices[0], count, "response observables")?;
+            if values[0] != [1.0, 0.0] || values.iter().flatten().any(|v| !v.is_finite()) {
+                return Err(Error::Numerical("resident response is nonfinite or lost its source sentinel".into()));
+            }
+            let value = |i: usize| f64::from(values[i][0]) + f64::from(values[i][1]);
+            let gradient = ndarray::Array2::from_shape_fn((structure.natoms, 3), |(a,c)| value(1+3*a+c));
+            let sigma = ndarray::Array2::from_shape_fn((3,3), |(r,c)| value(1+3*structure.natoms+3*r+c));
+            Ok((gradient, sigma))
+        });
+        if result.is_ok() {
+            graph.canonical_orbitals_valid = true;
+            graph.nuclear_response.as_mut().expect("validated response graph").mark_accepted();
+        }
+        result
+    }
+
     pub(crate) fn read_gxtb_resident_orbitals<R>(
         &self,
         decode: impl FnOnce(&[u8], &[u8], Option<&[u8]>) -> Result<R>,
@@ -2899,6 +3037,19 @@ impl WebGpuContext {
                 "resident g-xTB SCF eigensolver failed after {} cycles: Jacobi flags={:?} norms={:?}",
                 output.cycles, state.flags, state.norms,
             )));
+        }
+        if output.error_code == 5 {
+            if let Some(terminal) = graph.terminal.as_ref() {
+                let certificate = self.readback_many(
+                    &[(&terminal.state, size_of::<TerminalCertificateGpu>())],
+                    "failed resident terminal certificate",
+                    |s| Ok(pod_slice_from_bytes::<TerminalCertificateGpu>(s[0],1,"certificate")?[0]),
+                )?;
+                return Err(Error::Numerical(format!(
+                    "resident g-xTB SCF terminal certificate failed after {} cycles: flags={:?} residuals={:?} quality={:?}",
+                    output.cycles, certificate.flags, certificate.residuals, certificate.quality,
+                )));
+            }
         }
         if output.error_code != 0 {
             return Err(Error::Numerical(format!(

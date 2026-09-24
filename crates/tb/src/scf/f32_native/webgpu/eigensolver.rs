@@ -1043,6 +1043,78 @@ fn terminal_secant_resolves_stiff_density_response_in_three_updates() {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
+fn terminal_multisecant_resolves_signed_modes_and_resets_history() {
+    use ndarray::{s, Array2, ArrayView2};
+    let context = WebGpuContext::request_blocking().expect("native GPU required");
+    let n = 17;
+    let occupied = 6;
+    let identity = Array2::<f64>::eye(n);
+    let diagonal = Array2::from_diag(&ndarray::Array1::from_iter(
+        (0..n).map(|i| -1.0 + 0.15 * i as f64)));
+    let fock = context.create_mutable_storage("multimode F", diagonal.mapv(|v| v as f32).as_slice().unwrap()).unwrap();
+    let overlap = context.create_storage("multimode S", identity.mapv(|v| v as f32).as_slice().unwrap()).unwrap();
+    let mut graph = ScfSpectralResident::new_with_fock_buffers(
+        &context, &[&fock], identity.mapv(|v| v as f32).as_slice().unwrap(),
+        [occupied as f32; 2], 1, n, 12, 1e-6,
+    ).unwrap();
+    graph.enable_metric_repair(&context, &overlap).unwrap();
+    let history = context.create_output::<f32>("multimode inverse history",
+        ScfSpectralResident::multisecant_state_len(n).unwrap()).unwrap();
+    let partials = context.create_output::<[f32;4]>("multimode scratch", n.div_ceil(16).pow(2)).unwrap();
+    let mut encoder = context.device.create_command_encoder(&Default::default());
+    graph.encode(&context, &mut encoder).unwrap();
+    context.queue.submit([encoder.finish()]);
+    // Independent quadratic models have the known root P_ov=0. Slopes
+    // 1+2*r include stiff, soft and negative-curvature response modes.
+    let responses = [5.0, -0.7, 0.3, 12.0];
+    let raw_fock = |p: &Array2<f64>| {
+        let mut raw = diagonal.clone();
+        for (i, &response) in responses.iter().enumerate() {
+            let j = 10 + i;
+            raw[[i,j]] = response * (diagonal[[j,j]] - diagonal[[i,i]]) * p[[i,j]];
+            raw[[j,i]] = raw[[i,j]];
+        }
+        raw
+    };
+    for epoch in 0..2 {
+        let mut c = identity.clone();
+        for i in 0..4 {
+            let j = 10 + i;
+            let angle = (i as f64 + 1.0) * if epoch == 0 { 1e-5 } else { -1.7e-5 };
+            c[[i,i]] = angle.cos(); c[[j,j]] = angle.cos();
+            c[[i,j]] = -angle.sin(); c[[j,i]] = angle.sin();
+        }
+        context.write_buffer(graph.coefficients(0).unwrap(), 0, bytemuck::cast_slice(c.mapv(|v| v as f32).as_slice().unwrap()));
+        // The previous solve's ring remains allocated. Resetting the header
+        // alone must exclude its stale steps from the next solve.
+        context.write_buffer(&history, 0, bytemuck::cast_slice(&[1.0_f32,0.0,0.0,0.0]));
+        let occ = c.slice(s![..,..occupied]);
+        let mut p = 2.0 * occ.dot(&occ.t());
+        for _ in 0..8 {
+            let raw = raw_fock(&p);
+            context.write_buffer(&fock,0,bytemuck::cast_slice(raw.mapv(|v| v as f32).as_slice().unwrap()));
+            let mut encoder = context.device.create_command_encoder(&Default::default());
+            graph.encode_terminal_multisecant_with_cursor(&context, &mut encoder,
+                Some(&fock), &history, &partials, &mut ResidentDispatchCursor::direct()).unwrap();
+            let density = context.begin_readback_many(encoder,
+                &[(graph.density(0).unwrap(),n*n*4)], "independent quadratic response")
+                .unwrap().wait_decode(|b| pod_vec_from_bytes::<f32>(b[0],n*n,"P")).unwrap();
+            p = ArrayView2::from_shape((n,n), &density).unwrap().mapv(f64::from);
+        }
+        let raw = raw_fock(&p);
+        let c = context.readback::<f32>(graph.coefficients(0).unwrap(),n*n,"multimode coefficients").unwrap();
+        let c = ArrayView2::from_shape((n,n),&c).unwrap().mapv(f64::from);
+        let h = c.t().dot(&raw).dot(&c);
+        let residual = h.slice(s![..occupied,occupied..]).iter().fold(0.0_f64,|a,v| a.max(v.abs()));
+        assert!(residual < 2e-5, "multimode residual epoch={epoch}: {residual:e}");
+        assert!((c.t().dot(&c)-&identity).iter().all(|v| v.abs()<5e-7));
+        assert!((p.diag().sum()-2.0*occupied as f64).abs()<5e-5);
+        eprintln!("MULTISECANT_ORACLE epoch={epoch} residual={residual:e}");
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
 fn terminal_stationarity_ignores_equal_occupation_gauge_and_detects_ov_coupling() {
     use ndarray::Array2;
     let context = WebGpuContext::request_blocking().expect("native GPU required");
@@ -1564,7 +1636,24 @@ impl ScfSpectralResident {
             .encode(context, encoder, self, fock, control)
     }
 
-    /// Near-stationary secant/Newton correction, not another SCF macrocycle.
+    pub(super) fn multisecant_state_len(n: usize) -> Result<usize> {
+        n.checked_mul(n).and_then(|square| square.checked_mul(9))
+            .and_then(|values| values.checked_add(12))
+            .ok_or_else(|| Error::InvalidInput("terminal multisecant history extent overflow".into()))
+    }
+
+    pub(super) fn encode_terminal_multisecant_with_cursor(
+        &self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder,
+        raw_fock: Option<&wgpu::Buffer>, history: &wgpu::Buffer,
+        partials: &wgpu::Buffer, cursor: &mut ResidentDispatchCursor<'_>,
+    ) -> Result<()> {
+        if history.size() < (Self::multisecant_state_len(self.n)? as u64) * 4 {
+            return Err(Error::InvalidInput("terminal multisecant history buffer is too small".into()));
+        }
+        self.encode_terminal_correction_with_cursor(context, encoder, raw_fock, history, partials, cursor, true)
+    }
+
+    /// Near-stationary scalar secant correction retained as a reference algorithm.
     /// None reuses the preceding full stationarity projection; its Fock and
     /// coefficients must be unchanged and the quality check preserves it.
     pub(super) fn encode_terminal_secant_with_cursor(
@@ -1575,6 +1664,14 @@ impl ScfSpectralResident {
         secant: &wgpu::Buffer,
         partials: &wgpu::Buffer,
         cursor: &mut ResidentDispatchCursor<'_>,
+    ) -> Result<()> {
+        self.encode_terminal_correction_with_cursor(context, encoder, raw_fock, secant, partials, cursor, false)
+    }
+
+    fn encode_terminal_correction_with_cursor(
+        &self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder,
+        raw_fock: Option<&wgpu::Buffer>, secant: &wgpu::Buffer,
+        partials: &wgpu::Buffer, cursor: &mut ResidentDispatchCursor<'_>, multisecant: bool,
     ) -> Result<()> {
         let repair = self
             .metric_repair
@@ -1600,29 +1697,30 @@ impl ScfSpectralResident {
                 &channel.projected,
             )?;
         }
+        if multisecant {
+            context.encode_dispatch_in_pass_with_cursor(
+                &mut pass, find_kernel("spectral_terminal_multisecant_tangent_main")?,
+                &[(0, &self.matrix_params), (1, &channel.projected), (2, &channel.sorted_vectors), (4, secant)],
+                [div_ceil(n * n, 256), 1, 1], cursor,
+            );
+            context.encode_dispatch_in_pass_with_cursor(
+                &mut pass, find_kernel("spectral_terminal_multisecant_reduce_main")?,
+                &[(0, &self.matrix_params), (4, secant)], [1, 1, 1], cursor,
+            );
+        } else {
+            context.encode_dispatch_in_pass_with_cursor(
+                &mut pass, find_kernel("spectral_terminal_secant_tangent_main")?,
+                &[(0, &self.matrix_params), (1, &channel.projected), (2, &channel.sorted_vectors), (3, partials), (4, secant)],
+                [div_ceil(n * n, 256), 1, 1], cursor,
+            );
+            context.encode_dispatch_in_pass_with_cursor(
+                &mut pass, find_kernel("spectral_terminal_secant_reduce_main")?,
+                &[(0, &self.matrix_params), (3, partials), (4, secant)], [1, 1, 1], cursor,
+            );
+        }
         context.encode_dispatch_in_pass_with_cursor(
             &mut pass,
-            find_kernel("spectral_terminal_secant_tangent_main")?,
-            &[
-                (0, &self.matrix_params),
-                (1, &channel.projected),
-                (2, &channel.sorted_vectors),
-                (3, partials),
-                (4, secant),
-            ],
-            [div_ceil(n * n, 256), 1, 1],
-            cursor,
-        );
-        context.encode_dispatch_in_pass_with_cursor(
-            &mut pass,
-            find_kernel("spectral_terminal_secant_reduce_main")?,
-            &[(0, &self.matrix_params), (3, partials), (4, secant)],
-            [1, 1, 1],
-            cursor,
-        );
-        context.encode_dispatch_in_pass_with_cursor(
-            &mut pass,
-            find_kernel("spectral_terminal_secant_scale_main")?,
+            find_kernel(if multisecant { "spectral_terminal_multisecant_scale_main" } else { "spectral_terminal_secant_scale_main" })?,
             &[
                 (0, &self.matrix_params),
                 (2, &channel.sorted_vectors),

@@ -146,9 +146,11 @@ pub(super) fn prepare_singlepoint_runtime(
         .one_electron
         .resolve_for_geometry(calc.basis.nao(), mol.periodic);
     let gxtb_scf_policy = gxtb_execution.scf.resolve_for_geometry(calc.basis.nao(), mol.periodic);
-    if compute_derivatives && mol.periodic != PeriodicBoundary::None && gxtb_scf_policy.uses_resident_scf() {
+    if compute_derivatives && mol.periodic != PeriodicBoundary::None
+        && mol.periodic != PeriodicBoundary::Bulk && gxtb_scf_policy.uses_resident_scf()
+    {
         return Err(Error::InvalidInput(
-            "periodic resident nuclear gradients and stress are not yet supported".into(),
+            "resident periodic nuclear gradients require bulk Gamma-point geometry".into(),
         ));
     }
     let key = PreparationKey {
