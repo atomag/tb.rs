@@ -95,6 +95,21 @@ impl GxtbCalculation {
         self.work.gpu_telemetry()
     }
 
+    /// Logical bytes in the cached periodic response buffers, including W.
+    ///
+    /// This excludes borrowed SCF inputs, allocator overhead and readback staging.
+    /// It is an allocation footprint, distinct from process RSS or physical VRAM.
+    /// Reading it performs no GPU synchronization. `None` means no resident
+    /// periodic response has been prepared for the current geometry.
+    pub fn gpu_response_storage_bytes(&self) -> Option<u64> {
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        {
+            self.work.gxtb_preparation_context()?.gxtb_resident_response_storage_bytes()
+        }
+        #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
+        { None }
+    }
+
     /// Resolve the final electronic temperature as kT in Hartree.
     ///
     /// The native g-xTB default is zero. Explicit kT must be finite and nonnegative.
@@ -197,12 +212,27 @@ impl GxtbCalculation {
     /// in Hartree. Required response products are prepared according to method capability.
     pub fn gradient(&mut self, options: &ScfOptions) -> Result<GradientResult> {
         let options = self.options(options);
-        self.state()?;
-        let mut state = self.state.take();
+        let pending = self.pending_state.get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let resident_restart = pending.is_some();
+        let mut state = self.state.take().or(pending);
+        self.work.defer_resident_state = true;
+        self.work.resident_restart = resident_restart;
         let result = run_gradient(
-            &self.system, &self.system.structure, &mut state, &mut self.work, &options,
+            &self.system,
+            &self.system.structure,
+            &mut state,
+            &mut self.work,
+            &options,
         );
-        self.state = state.map(OnceLock::from).unwrap_or_default();
+        self.work.defer_resident_state = false;
+        self.work.resident_restart = false;
+        if result.is_ok() && self.work.resident_state_pending() {
+            *self.pending_state.get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
+        } else if result.is_ok() || !resident_restart {
+            self.state = state.map(OnceLock::from).unwrap_or_default();
+        }
         result
     }
 

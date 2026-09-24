@@ -2544,6 +2544,9 @@ mod gxtb_resident_d4;
 mod gxtb_resident_fock;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_resident_repulsion.rs"]
 mod gxtb_resident_repulsion;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../../xtb/gxtb/backend/webgpu/gxtb_resident_response.rs"]
+mod gxtb_resident_response;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_resident_scf.rs"]
 mod gxtb_resident_scf;
 pub(crate) use gxtb_resident_scf::{

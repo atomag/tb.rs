@@ -1026,33 +1026,37 @@ fn compute_multipole_fused_impl(
                                     }
                                 }
 
-                                if iat != jat {
-                                    if let (Some(density), Some(adjoint)) = (
-                                        local_centered_vector_density,
-                                        local_centered_vector_adjoint.as_mut(),
-                                    ) {
-                                        let di = [
-                                            d_block[0][[jao, iao]],
-                                            d_block[1][[jao, iao]],
-                                            d_block[2][[jao, iao]],
-                                        ];
-                                        let qi = [
-                                            q_block[0][[jao, iao]],
-                                            q_block[1][[jao, iao]],
-                                            q_block[2][[jao, iao]],
-                                            q_block[3][[jao, iao]],
-                                            q_block[4][[jao, iao]],
-                                            q_block[5][[jao, iao]],
-                                        ];
-                                        let (dj, _) = shift_operator_values(&vec, s, &di, &qi);
-                                        let mut weight = density[[row, col]];
+                                if let (Some(density), Some(adjoint)) = (
+                                    local_centered_vector_density,
+                                    local_centered_vector_adjoint.as_mut(),
+                                ) {
+                                    let di = [
+                                        d_block[0][[jao, iao]],
+                                        d_block[1][[jao, iao]],
+                                        d_block[2][[jao, iao]],
+                                    ];
+                                    let qi = [
+                                        q_block[0][[jao, iao]],
+                                        q_block[1][[jao, iao]],
+                                        q_block[2][[jao, iao]],
+                                        q_block[3][[jao, iao]],
+                                        q_block[4][[jao, iao]],
+                                        q_block[5][[jao, iao]],
+                                    ];
+                                    let (dj, _) = shift_operator_values(&vec, s, &di, &qi);
+                                    // Match the H1 matrix writer above: translated self
+                                    // images contribute once; distinct atoms also write
+                                    // the transposed AO block. Both local field endpoints
+                                    // remain active even when they refer to the same atom.
+                                    let mut weight = density[[row, col]];
+                                    if iat != jat {
                                         weight += density[[col, row]];
-                                        for component in 0..3 {
-                                            adjoint[[iat, component]] -=
-                                                0.5 * weight * di[component];
-                                            adjoint[[jat, component]] -=
-                                                0.5 * weight * dj[component];
-                                        }
+                                    }
+                                    for component in 0..3 {
+                                        adjoint[[iat, component]] -=
+                                            0.5 * weight * di[component];
+                                        adjoint[[jat, component]] -=
+                                            0.5 * weight * dj[component];
                                     }
                                 }
 

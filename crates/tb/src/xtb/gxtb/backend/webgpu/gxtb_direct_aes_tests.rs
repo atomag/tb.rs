@@ -1,0 +1,572 @@
+//! Direct AES shader acceptance against energy FD and maintained CPU owners.
+use super::*;
+use crate::xtb::gxtb::multipole::electrostatics::{DampingParameters, Electrostatics, TermWeights};
+use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
+use nalgebra::{Matrix3, Point3, Vector3};
+use ndarray::Array2;
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct AesParams {
+    counts: [u32; 4],
+    ewald: [u32; 4],
+    damping: [f32; 4],
+    weights: [f32; 4],
+    cell: [[f32; 4]; 3],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct AesMoment {
+    dipole: [f32; 4],
+    q0: [f32; 4],
+    q1: [f32; 4],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct AesTask {
+    atom_ws: [u32; 4],
+    parameters: [f32; 4],
+}
+struct AesFixture {
+    params: AesParams,
+    atoms: Vec<GeometryAtom>,
+    moments: Vec<AesMoment>,
+    images: Vec<[i32; 4]>,
+    tasks: Vec<AesTask>,
+}
+impl AesFixture {
+    fn synthetic(count: usize) -> Self {
+        let (p, mut atoms, _) = geometry_fixture(count);
+        for (i, a) in atoms.iter_mut().enumerate() {
+            a.coefficients[0] = 0.31 - 0.47 * i as f32;
+            a.position[1] += 0.21 * (i * i) as f32;
+        }
+        let moments = (0..atoms.len())
+            .map(|i| AesMoment {
+                dipole: [0.13 - 0.07 * i as f32, 0.09 + 0.011 * i as f32, -0.05, 0.0],
+                q0: [
+                    0.17 - 0.021 * i as f32,
+                    0.037,
+                    0.14,
+                    -0.051 + 0.013 * i as f32,
+                ],
+                q1: [0.071, -0.11, 0.0, 0.0],
+            })
+            .collect();
+        let mut images = Vec::new();
+        for i in -1..=1 {
+            for j in -1..=1 {
+                for k in -1..=1 {
+                    images.push([i, j, k, 0]);
+                }
+            }
+        }
+        images.extend_from_slice(&[[0, 0, 0, 0], [1, 0, 0, 0]]);
+        let tasks = (0..count)
+            .map(|k| {
+                let i = k % 4;
+                let j = (k / 4) % 4;
+                AesTask {
+                    atom_ws: [
+                        i.max(j) as u32,
+                        i.min(j) as u32,
+                        27,
+                        if i == j { 1 } else { 1 + (k % 2) as u32 },
+                    ],
+                    parameters: [1.9, 0.0, 0.0, 0.0],
+                }
+            })
+            .collect();
+        Self {
+            params: AesParams {
+                counts: [count as u32, 4, 29, 0],
+                ewald: [0, 27, 0, 27],
+                damping: [0.3405910191, 0.055, 0.79, 0.43],
+                weights: [0.73, 1.1, 0.81, 0.41],
+                cell: p.cell,
+            },
+            atoms,
+            moments,
+            images,
+            tasks,
+        }
+    }
+}
+struct AesHarness<'a> {
+    context: &'a WebGpuContext,
+    output: wgpu::Buffer,
+    status: wgpu::Buffer,
+    step: Step,
+    params: wgpu::Buffer,
+    atoms: wgpu::Buffer,
+    tasks: wgpu::Buffer,
+    _keep: Vec<wgpu::Buffer>,
+    count: usize,
+}
+impl<'a> AesHarness<'a> {
+    fn new(context: &'a WebGpuContext, f: &AesFixture) -> Self {
+        assert_eq!(size_of::<AesParams>(), 112);
+        assert_eq!(size_of::<AesMoment>(), 48);
+        assert_eq!(size_of::<AesTask>(), 32);
+        let params = context.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("AES mutable params"),
+            size: 112,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        context.write_buffer(&params, 0, bytemuck::bytes_of(&f.params));
+        let atoms = context
+            .create_output::<GeometryAtom>("AES device geometry", f.atoms.len())
+            .unwrap();
+        context.write_buffer(&atoms, 0, bytemuck::cast_slice(&f.atoms));
+        let moments = context
+            .create_storage("AES accepted multipoles", &f.moments)
+            .unwrap();
+        let tasks = context
+            .create_output::<AesTask>("AES topology", f.tasks.len())
+            .unwrap();
+        context.write_buffer(&tasks, 0, bytemuck::cast_slice(&f.tasks));
+        let images = context
+            .create_storage("AES integer images", &f.images)
+            .unwrap();
+        let output = context
+            .create_output::<[f32; 32]>("AES response records", f.tasks.len() + 1)
+            .unwrap();
+        let mut poison = vec![[f32::NAN; 32]; f.tasks.len() + 1];
+        poison[f.tasks.len()] = [123.25; 32];
+        context.write_buffer(&output, 0, bytemuck::cast_slice(&poison));
+        let status = context.create_output::<u32>("AES status", 1).unwrap();
+        let step = shader_step(
+            context,
+            "gxtb_response_aes_main",
+            &[
+                (0, &params),
+                (1, &atoms),
+                (2, &moments),
+                (3, &tasks),
+                (4, &images),
+                (5, &output),
+                (6, &status),
+            ],
+            [2, f.tasks.len().div_ceil(128) as u32, 1],
+        );
+        Self {
+            context,
+            output,
+            status,
+            step,
+            params,
+            atoms,
+            tasks,
+            _keep: vec![moments, images],
+            count: f.tasks.len(),
+        }
+    }
+    fn run(&self) -> (Vec<[f32; 32]>, u32) {
+        let mut encoder = self
+            .context
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.clear_buffer(&self.status, 0, None);
+        self.step.encode(self.context, &mut encoder);
+        self.context
+            .begin_readback_many(
+                encoder,
+                &[(&self.output, (self.count + 1) * 128), (&self.status, 4)],
+                "AES shader test",
+            )
+            .unwrap()
+            .wait_decode(|s| {
+                Ok((
+                    pod_slice_from_bytes::<[f32; 32]>(s[0], self.count + 1, "AES response")?
+                        .to_vec(),
+                    pod_slice_from_bytes::<u32>(s[1], 1, "AES status")?[0],
+                ))
+            })
+            .unwrap()
+    }
+}
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.into_iter().zip(b).map(|(a, b)| a * b).sum()
+}
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn translate(cell: [[f64; 3]; 3], image: [i32; 4]) -> [f64; 3] {
+    std::array::from_fn(|c| (0..3).map(|a| cell[a][c] * f64::from(image[a])).sum())
+}
+fn qmul(m: AesMoment, v: [f64; 3]) -> [f64; 3] {
+    let q = m.q0.map(f64::from);
+    let t = m.q1.map(f64::from);
+    [
+        q[0] * v[0] + q[1] * v[1] + q[3] * v[2],
+        q[1] * v[0] + q[2] * v[1] + t[0] * v[2],
+        q[3] * v[0] + t[0] * v[1] + t[1] * v[2],
+    ]
+}
+fn qtrace(m: AesMoment) -> f64 {
+    f64::from(m.q0[0]) + f64::from(m.q0[2]) + f64::from(m.q1[1])
+}
+fn energy(f: &AesFixture, t: AesTask, cell: [[f64; 3]; 3], r: [f64; 3], cn: [f64; 2]) -> f64 {
+    let [i, j, ws, nws] = t.atom_ws;
+    let i = i as usize;
+    let j = j as usize;
+    let qi = f64::from(f.atoms[i].descriptor[1]);
+    let qj = f64::from(f.atoms[j].descriptor[1]);
+    let si = 1.0 + f64::from(f.atoms[i].coefficients[0]) * ((cn[0] + 1e-12).sqrt() - 1e-6);
+    let sj = 1.0 + f64::from(f.atoms[j].coefficients[0]) * ((cn[1] + 1e-12).sqrt() - 1e-6);
+    let ti = f.moments[i];
+    let tj = f.moments[j];
+    let mi = std::array::from_fn(|a| si * f64::from(ti.dipole[a]));
+    let mj = std::array::from_fn(|a| sj * f64::from(tj.dipole[a]));
+    let qa = std::array::from_fn(|a| qj * mi[a] - qi * mj[a]);
+    let trace = qj * qtrace(ti) + qi * qtrace(tj);
+    let mm = dot(mi, mj);
+    let qv = |v: [f64; 3]| {
+        let ti = qmul(ti, v);
+        let tj = qmul(tj, v);
+        std::array::from_fn(|a| qj * ti[a] + qi * tj[a])
+    };
+    let d = f.params.damping.map(f64::from);
+    let w = f.params.weights.map(f64::from);
+    let alpha = w[3];
+    let determinant = dot(cell[0], cross(cell[1], cell[2]));
+    let fac = 4.0 * std::f64::consts::PI / determinant.abs();
+    let recip = [
+        cross(cell[1], cell[2]),
+        cross(cell[2], cell[0]),
+        cross(cell[0], cell[1]),
+    ]
+    .map(|v| v.map(|x| 2.0 * std::f64::consts::PI / determinant * x));
+    let mut sum = 0.0;
+    let asym = if f.params.counts[3] == 2 {
+        [1.0; 2]
+    } else {
+        [d[0], d[1]]
+    };
+    for ws in &f.images[ws as usize..(ws + nws) as usize] {
+        let shift = translate(cell, *ws);
+        let rij = std::array::from_fn::<_, 3, _>(|a| r[a] + shift[a]);
+        for img in
+            &f.images[f.params.ewald[0] as usize..(f.params.ewald[0] + f.params.ewald[1]) as usize]
+        {
+            let shift = translate(cell, *img);
+            let v = std::array::from_fn(|a| rij[a] + shift[a]);
+            let r2 = dot(v, v);
+            if r2 < 1.4901161193847656e-8_f64.powi(2) {
+                continue;
+            }
+            let r = r2.sqrt();
+            let expt = (-alpha * alpha * r2).exp() / std::f64::consts::PI.sqrt();
+            let e1 = (-libm::erf(alpha * r) / r + 2.0 * alpha * expt) / r2;
+            let e2 = (e1 + 4.0 * alpha.powi(3) * expt / 3.0) / r2;
+            let f3 = 0.5 * d[0] * (1.0 + libm::erf(d[2] * (r - f64::from(t.parameters[0]))));
+            let f5 = 0.5 * d[1] * (1.0 + libm::erf(d[3] * (r - f64::from(t.parameters[0]))));
+            let sd = f3 / r.powi(3) + asym[0] * e1;
+            let diag = f5 / r.powi(3) + asym[1] * e1;
+            let rank = f5 / r.powi(5) + asym[1] * e2;
+            sum += (w[0] * dot(qa, v) * sd
+                + w[1] * (mm * diag - 3.0 * dot(mi, v) * dot(mj, v) * rank)
+                + w[2] * (dot(v, qv(v)) * rank - trace * diag / 3.0))
+                / f64::from(nws);
+        }
+        for img in
+            &f.images[f.params.ewald[2] as usize..(f.params.ewald[2] + f.params.ewald[3]) as usize]
+        {
+            let g = translate(recip, *img);
+            let g2 = dot(g, g);
+            if g2 < 1.4901161193847656e-8 {
+                continue;
+            }
+            let pref = fac * (-0.25 * g2 / (alpha * alpha)).exp() / g2;
+            let phase = dot(rij, g);
+            sum += pref
+                * (2.0 * w[0] * asym[0] * phase.sin() * dot(qa, g)
+                    + asym[1]
+                        * phase.cos()
+                        * (w[1] * dot(mi, g) * dot(mj, g) + w[2] * dot(g, qv(g))))
+                / f64::from(nws);
+        }
+    }
+    sum += asym[1] * fac * (0.5 * w[1] * mm - w[2] * trace / 9.0);
+    if i == j {
+        sum += asym[1] * alpha.powi(3) / std::f64::consts::PI.sqrt()
+            * (-4.0 / 3.0 * w[1] * mm + 4.0 / 9.0 * w[2] * trace);
+        sum *= 0.5;
+    }
+    sum
+}
+fn expected(f: &AesFixture, t: AesTask) -> [f64; 32] {
+    let i = t.atom_ws[0] as usize;
+    let j = t.atom_ws[1] as usize;
+    let r = std::array::from_fn(|c| {
+        if i == j {
+            0.0
+        } else {
+            f64::from(f.atoms[j].position[c]) - f64::from(f.atoms[i].position[c])
+        }
+    });
+    let cell = f
+        .params
+        .cell
+        .map(|c| [f64::from(c[0]), f64::from(c[1]), f64::from(c[2])]);
+    let cn = [
+        f64::from(f.atoms[i].descriptor[0]),
+        f64::from(f.atoms[j].descriptor[0]),
+    ];
+    let mut out = [0.0; 32];
+    out[3] = energy(f, t, cell, r, cn);
+    let h = 2e-5;
+    for a in 0..3 {
+        if i != j {
+            let mut plus = r;
+            let mut minus = r;
+            plus[a] += h;
+            minus[a] -= h;
+            out[a] = -(energy(f, t, cell, plus, cn) - energy(f, t, cell, minus, cn)) / (2.0 * h);
+            out[4 + a] = -out[a];
+        }
+        for b in 0..3 {
+            let mut plus = cell;
+            let mut minus = cell;
+            for c in 0..3 {
+                plus[c][a] += h * cell[c][b];
+                minus[c][a] -= h * cell[c][b];
+            }
+            let mut rp = r;
+            let mut rm = r;
+            rp[a] += h * r[b];
+            rm[a] -= h * r[b];
+            out[12 + 4 * a + b] =
+                (energy(f, t, plus, rp, cn) - energy(f, t, minus, rm, cn)) / (2.0 * h);
+        }
+    }
+    for e in 0..2 {
+        let mut plus = cn;
+        let mut minus = cn;
+        plus[e] += h;
+        minus[e] -= h;
+        out[24 + e] = (energy(f, t, cell, r, plus) - energy(f, t, cell, r, minus)) / (2.0 * h);
+    }
+    out
+}
+#[test]
+fn direct_wgsl_aes_all_ranks_match_energy_fd_cn_and_nine_strain_components() {
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    let mut f = AesFixture::synthetic(67);
+    for weights in [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.73, 1.1, 0.81],
+    ] {
+        f.params.weights[..3].copy_from_slice(&weights);
+        let graph = AesHarness::new(&context, &f);
+        let expected = f.tasks.iter().map(|&t| expected(&f, t)).collect::<Vec<_>>();
+        let (actual, status) = graph.run();
+        assert_eq!(status, 0);
+        check_records("aes_rank_energy_fd", &actual, &expected, 1.5e-7, 9e-6);
+        let before = context.telemetry.snapshot();
+        assert_eq!(graph.run(), (actual, 0));
+        let io = context.telemetry.snapshot().delta_since(before);
+        assert_eq!(io.upload_bytes, 0);
+        assert_eq!(io.buffer_allocations, 0);
+    }
+}
+#[test]
+fn direct_wgsl_aes_matches_maintained_cpu_gradient_sigma_and_scale_owners() {
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    let mut f = AesFixture::synthetic(1);
+    f.atoms.truncate(3);
+    f.moments.truncate(3);
+    f.params.cell = [
+        [9.0, 0.0, 0.0, 0.0],
+        [1.3, 9.5, 0.0, 0.0],
+        [0.2, -0.7, 10.0, 0.0],
+    ];
+    let columns = f
+        .params
+        .cell
+        .map(|c| Vector3::new(f64::from(c[0]), f64::from(c[1]), f64::from(c[2])));
+    let cell = Matrix3::from_columns(&columns);
+    let structure = Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+        f.atoms
+            .iter()
+            .map(|a| {
+                Point3::new(
+                    f64::from(a.position[0]),
+                    f64::from(a.position[1]),
+                    f64::from(a.position[2]),
+                )
+            })
+            .collect(),
+    )
+    .unwrap()
+    .with_lattice(Lattice::new(cell), PeriodicBoundary::Bulk);
+    let geometry = crate::coulomb::multipole::periodic_multipole_geometry_f32(&structure).unwrap();
+    let to_int = |matrix: Matrix3<f64>, v: [f32; 4]| {
+        let p = matrix * Vector3::new(f64::from(v[0]), f64::from(v[1]), f64::from(v[2]));
+        assert!(p.iter().all(|x| (x - x.round()).abs() < 1e-4));
+        [
+            p[0].round() as i32,
+            p[1].round() as i32,
+            p[2].round() as i32,
+            0,
+        ]
+    };
+    let inverse = cell.try_inverse().unwrap();
+    f.images = geometry
+        .direct_translations
+        .iter()
+        .map(|&v| to_int(inverse, v))
+        .collect();
+    let nd = f.images.len();
+    f.images.extend(
+        geometry
+            .reciprocal_translations
+            .iter()
+            .map(|&v| to_int(cell.transpose() / (2.0 * std::f64::consts::PI), v)),
+    );
+    let nr = f.images.len() - nd;
+    f.tasks.clear();
+    for i in 0..3 {
+        for j in 0..=i {
+            let begin = f.images.len();
+            let pair = i * 3 + j;
+            for slot in geometry.pair_offsets[pair]..geometry.pair_offsets[pair + 1] {
+                f.images.push(to_int(
+                    inverse,
+                    geometry.ws_translations[geometry.image_indices[slot as usize] as usize],
+                ));
+            }
+            f.tasks.push(AesTask {
+                atom_ws: [
+                    i as u32,
+                    j as u32,
+                    begin as u32,
+                    (f.images.len() - begin) as u32,
+                ],
+                parameters: [1.9, 0.0, 0.0, 0.0],
+            });
+        }
+    }
+    f.params.counts = [f.tasks.len() as u32, 3, f.images.len() as u32, 1];
+    f.params.ewald = [0, nd as u32, nd as u32, nr as u32];
+    f.params.weights = [1.0, 1.0, 1.0, geometry.alpha];
+    let damping = DampingParameters {
+        k3: f64::from(f.params.damping[0]),
+        k5: f64::from(f.params.damping[1]),
+        k3s: f64::from(f.params.damping[2]),
+        k5s: f64::from(f.params.damping[3]),
+        ..DampingParameters::gxtb_2025_defaults()
+    };
+    let scales = f
+        .atoms
+        .iter()
+        .map(|a| {
+            1.0 + f64::from(a.coefficients[0])
+                * ((f64::from(a.descriptor[0]) + 1e-12).sqrt() - 1e-6)
+        })
+        .collect::<Vec<_>>();
+    let ds = f
+        .atoms
+        .iter()
+        .map(|a| 0.5 * f64::from(a.coefficients[0]) / (f64::from(a.descriptor[0]) + 1e-12).sqrt())
+        .collect::<Vec<_>>();
+    let charges = f
+        .atoms
+        .iter()
+        .map(|a| f64::from(a.descriptor[1]))
+        .collect::<Vec<_>>();
+    let dipoles = Array2::from_shape_fn((3, 3), |(c, a)| f64::from(f.moments[a].dipole[c]));
+    let quads = Array2::from_shape_fn((6, 3), |(c, a)| {
+        if c < 4 {
+            f64::from(f.moments[a].q0[c])
+        } else {
+            f64::from(f.moments[a].q1[c - 4])
+        }
+    });
+    let model = Electrostatics::from_reference_distances_with_dipole_response_scales(
+        Array2::from_elem((3, 3), f64::from(1.9_f32)),
+        damping,
+        TermWeights::all_paper_terms(),
+        scales,
+    )
+    .unwrap();
+    for mode in [1] {
+        f.params.counts[3] = mode;
+        let owner = model.clone();
+        let expected = owner
+            .periodic_rank_gradient_sigma_and_scale_adjoints(&structure, &charges, &dipoles, &quads)
+            .unwrap();
+        let graph = AesHarness::new(&context, &f);
+        let (actual, status) = graph.run();
+        assert_eq!(status, 0);
+        let mut gradient = Array2::<f64>::zeros((3, 3));
+        let mut sigma = Array2::<f64>::zeros((3, 3));
+        let mut cn = [0.0; 3];
+        for (t, r) in f.tasks.iter().zip(&actual) {
+            let i = t.atom_ws[0] as usize;
+            let j = t.atom_ws[1] as usize;
+            for c in 0..3 {
+                gradient[[i, c]] += f64::from(r[c]);
+                gradient[[j, c]] += f64::from(r[4 + c]);
+                for d in 0..3 {
+                    sigma[[c, d]] += f64::from(r[12 + 4 * c + d]);
+                }
+            }
+            cn[i] += f64::from(r[24]);
+            cn[j] += f64::from(r[25]);
+        }
+        let mut maxg = 0.0_f64;
+        let mut maxs = 0.0_f64;
+        let mut maxcn = 0.0_f64;
+        for a in 0..3 {
+            for c in 0..3 {
+                maxg = maxg.max(
+                    (gradient[[a, c]] - expected.gradient.iter().map(|v| v[[a, c]]).sum::<f64>())
+                        .abs(),
+                );
+                maxs = maxs.max(
+                    (sigma[[a, c]] - expected.sigma.iter().map(|v| v[[a, c]]).sum::<f64>()).abs(),
+                );
+            }
+            maxcn = maxcn.max(
+                (cn[a] - ds[a] * expected.scale_adjoint.iter().map(|v| v[a]).sum::<f64>()).abs(),
+            );
+        }
+        eprintln!(
+            "DIRECT_WGSL aes_cpu_owner mode={mode} gradient={maxg:e} sigma={maxs:e} cn={maxcn:e}"
+        );
+        assert!(maxg < 3e-7 && maxs < 4e-7 && maxcn < 2e-7);
+    }
+}
+#[test]
+fn direct_wgsl_aes_invalid_records_and_cell_update_do_not_reuse_stale_outputs() {
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    let mut f = AesFixture::synthetic(67);
+    let graph = AesHarness::new(&context, &f);
+    let first = graph.run();
+    assert_eq!(first.1, 0);
+    let mut bad = f.tasks.clone();
+    bad[0].atom_ws[2] = u32::MAX;
+    context.write_buffer(&graph.tasks, 0, bytemuck::cast_slice(&bad));
+    let failure = graph.run();
+    assert_eq!(failure.1, 1);
+    assert_eq!(failure.0[0], [0.0; 32]);
+    context.write_buffer(&graph.tasks, 0, bytemuck::cast_slice(&f.tasks));
+    assert_eq!(graph.run(), first);
+    f.params.cell[1][0] += 0.37;
+    context.write_buffer(&graph.params, 0, bytemuck::bytes_of(&f.params));
+    let expected = f.tasks.iter().map(|&t| expected(&f, t)).collect::<Vec<_>>();
+    let (actual, status) = graph.run();
+    assert_eq!(status, 0);
+    check_records("aes_new_cell_fd", &actual, &expected, 1.5e-7, 9e-6);
+    f.atoms[0].descriptor[0] = f32::NAN;
+    context.write_buffer(&graph.atoms, 0, bytemuck::cast_slice(&f.atoms));
+    assert_eq!(graph.run().1, 4);
+}

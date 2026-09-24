@@ -2192,7 +2192,7 @@ fn eeqbc_erf_count(
         ))
 }
 
-fn eeqbc_normalized_pauling(atomic_number: usize) -> Real {
+pub(crate) fn eeqbc_normalized_pauling(atomic_number: usize) -> Real {
     let mut en = if atomic_number < 90 {
         pauling_en(atomic_number)
     } else {
@@ -2218,7 +2218,7 @@ fn pair_vdw_radius(atomic_number_i: usize, atomic_number_j: usize) -> Result<Rea
     })
 }
 
-fn eeqbc_pair_vdw_radius(
+pub(crate) fn eeqbc_pair_vdw_radius(
     atomic_number_i: usize,
     atomic_number_j: usize,
     lhs: Eeqbc2025ElementParameters,
@@ -2309,6 +2309,99 @@ impl WignerSeitzCell {
 
 fn pair_slot(natoms: usize, jat: usize, iat: usize) -> usize {
     jat * natoms + iat
+}
+
+/// Integer-only periodic topology consumed by the resident direct EEQBC graph.
+/// The image lists preserve the exact ordering used by the maintained scalar
+/// owner; no Cartesian derivative or solved response is materialized here.
+#[cfg(feature = "webgpu")]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Eeqbc2025PeriodicImagesF32 {
+    pub(crate) cn_images: Vec<[i32; 4]>,
+    pub(crate) direct_images: Vec<[i32; 4]>,
+    /// Directed pair slots are `iat * natoms + jat`.
+    pub(crate) pair_offsets: Vec<u32>,
+    pub(crate) pair_images: Vec<[i32; 4]>,
+}
+
+#[cfg(feature = "webgpu")]
+fn integer_images_from_repetitions(repetitions: [usize; 3], origin: bool) -> Result<Vec<[i32; 4]>> {
+    let mut images = Vec::new();
+    for ix in 0..=repetitions[0] {
+        for iy in 0..=repetitions[1] {
+            for iz in 0..=repetitions[2] {
+                if !origin && ix == 0 && iy == 0 && iz == 0 {
+                    continue;
+                }
+                for &jx in lattice_signs(ix) {
+                    for &jy in lattice_signs(iy) {
+                        for &jz in lattice_signs(iz) {
+                            images.push([
+                                i32::try_from(ix).map_err(|_| Error::InvalidInput("EEQBC image x exceeds i32".into()))? * jx,
+                                i32::try_from(iy).map_err(|_| Error::InvalidInput("EEQBC image y exceeds i32".into()))? * jy,
+                                i32::try_from(iz).map_err(|_| Error::InvalidInput("EEQBC image z exceeds i32".into()))? * jz,
+                                0,
+                            ]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(images)
+}
+
+#[cfg(feature = "webgpu")]
+impl Eeqbc2025Model {
+    pub(crate) fn resident_periodic_images_f32(
+        &self,
+        structure: &Structure,
+        parameters: &Eeqbc2025Parameters,
+    ) -> Result<Eeqbc2025PeriodicImagesF32> {
+        let nat = self.natoms();
+        if nat == 0 || structure.natoms != nat || structure.periodic != mctc::io::PeriodicBoundary::Bulk {
+            return Err(Error::InvalidInput("resident EEQBC image topology requires nonempty bulk PBC".into()));
+        }
+        let lattice = crate::xtb::gxtb::model::gxtb_lattice_matrix(structure)?;
+        let positions = Array2::from_shape_fn((nat, 3), |(atom, cart)| {
+            let p = structure.positions[atom];
+            [p.x, p.y, p.z][cart]
+        });
+        let periodic = [true; 3];
+        let wigner = WignerSeitzCell::new(positions.view(), lattice.view(), periodic)?;
+        let ws_repetitions = lattice_repetitions(lattice.view(), EEQBC_EPS)?;
+        let ws_images = integer_images_from_repetitions(ws_repetitions, true)?;
+        if ws_images.len() != wigner.trans.len() {
+            return Err(Error::InvalidInput("resident EEQBC WS image ordering disagrees".into()));
+        }
+        let cn_repetitions = lattice_repetitions(
+            lattice.view(),
+            parameters.global.coordination_cutoff,
+        )?;
+        let cn_images = integer_images_from_repetitions(cn_repetitions, true)?;
+        let direct_images = integer_images_from_repetitions([2, 2, 2], true)?;
+        let mut pair_offsets = Vec::with_capacity(nat * nat + 1);
+        let mut pair_images = Vec::new();
+        pair_offsets.push(0);
+        for iat in 0..nat {
+            for jat in 0..nat {
+                for &index in wigner.indices(jat, iat)? {
+                    pair_images.push(*ws_images.get(index).ok_or_else(|| {
+                        Error::InvalidInput("resident EEQBC WS index exceeds image table".into())
+                    })?);
+                }
+                pair_offsets.push(u32::try_from(pair_images.len()).map_err(|_| {
+                    Error::InvalidInput("resident EEQBC pair image list exceeds u32".into())
+                })?);
+            }
+        }
+        Ok(Eeqbc2025PeriodicImagesF32 {
+            cn_images,
+            direct_images,
+            pair_offsets,
+            pair_images,
+        })
+    }
 }
 
 fn wigner_seitz_pairs(trans: &[[Real; 3]], rij: [Real; 3]) -> Vec<usize> {

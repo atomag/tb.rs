@@ -232,6 +232,19 @@ pub(crate) struct GxtbD4SRevResidentF32 {
     pub(crate) kernel_matrix: Vec<f32>,
     /// Per atom `[a, b, c, d]` for `N(q) = a + b*tanh(c*q + d)`.
     pub(crate) charge_parameters: Vec<[f32; 4]>,
+    /// Immutable species-compressed reference owner for direct response WGSL.
+    pub(crate) direct_atom_species: Vec<u32>,
+    pub(crate) direct_atom_r4r2: Vec<f32>,
+    pub(crate) direct_species: Vec<[u32; 4]>,
+    pub(crate) direct_species_charge: Vec<[f32; 4]>,
+    pub(crate) direct_references: Vec<[f32; 4]>,
+    pub(crate) direct_wf: Vec<f32>,
+    pub(crate) direct_reference_c6: Vec<f32>,
+    pub(crate) direct_max_reference_count: u32,
+    /// `[s6,s8,a1,a2]`, `[beta,rs,s9,alp]`, `[disp2,disp3,width2,width3]`.
+    pub(crate) direct_pair_damping: [f32; 4],
+    pub(crate) direct_atm_damping: [f32; 4],
+    pub(crate) direct_cutoffs: [f32; 4],
     pub(crate) atm_c6: Vec<f32>,
     /// Cartesian position in bohr and the element's r4/r2 factor.
     pub(crate) atm_atoms: Vec<[f32; 4]>,
@@ -2080,10 +2093,101 @@ impl D4Dispersion {
         } else {
             None
         };
+
+        // Keep only immutable model tables and integer species ownership for the
+        // direct response graph. Geometry derivatives and expanded response
+        // coefficients remain device-owned.
+        let unique = model.unique_vec.len();
+        let mut direct_species = Vec::with_capacity(unique);
+        let mut direct_species_charge = Vec::with_capacity(unique);
+        let mut direct_references = Vec::new();
+        let mut first_reference = vec![0usize; unique];
+        for species in 0..unique {
+            first_reference[species] = direct_references.len();
+            let count = model.ref_count[species];
+            direct_species.push([
+                u32::try_from(first_reference[species]).map_err(|_| {
+                    Error::InvalidInput("D4 direct reference offset exceeds u32".into())
+                })?,
+                u32::try_from(count).map_err(|_| {
+                    Error::InvalidInput("D4 direct reference count exceeds u32".into())
+                })?,
+                0,
+                0,
+            ]);
+            direct_species_charge.push(model.tanh_params[species].map(|value| value as f32));
+            for reference in 0..count {
+                direct_references.push([
+                    model.cn[reference][species] as f32,
+                    model.q[reference][species] as f32,
+                    model.ngw[species][reference] as f32,
+                    0.0,
+                ]);
+            }
+        }
+        let nref = direct_references.len();
+        let mut direct_reference_c6 = vec![0.0_f32; nref * nref];
+        for lhs in 0..unique {
+            for rhs in 0..unique {
+                for lr in 0..model.ref_count[lhs] {
+                    for rr in 0..model.ref_count[rhs] {
+                        direct_reference_c6[(first_reference[lhs] + lr) * nref
+                            + first_reference[rhs]
+                            + rr] = model.reference_c6(lhs, rhs, lr, rr) as f32;
+                    }
+                }
+            }
+        }
+        let mut direct_wf = Vec::with_capacity(unique * unique);
+        for species in 0..unique {
+            for partner in 0..unique {
+                direct_wf.push(model.wf[species][partner] as f32);
+            }
+        }
+        if direct_references
+            .iter()
+            .flatten()
+            .chain(direct_species_charge.iter().flatten())
+            .chain(direct_wf.iter())
+            .chain(direct_reference_c6.iter())
+            .any(|value| !value.is_finite())
+        {
+            return Err(Error::InvalidInput(
+                "D4 direct reference tables exceed finite f32 range".into(),
+            ));
+        }
         Ok(GxtbD4SRevResidentF32 {
             periodic_atm,
             kernel_matrix,
             charge_parameters,
+            direct_atom_species: element_indices.iter().map(|&value| value as u32).collect(),
+            direct_atom_r4r2: element_indices.iter().map(|&value| model.r4r2()[value] as f32).collect(),
+            direct_species,
+            direct_species_charge,
+            direct_references,
+            direct_wf,
+            direct_reference_c6,
+            direct_max_reference_count: u32::try_from(model.max_reference_count()).map_err(|_| {
+                Error::InvalidInput("D4 direct maximum reference count exceeds u32".into())
+            })?,
+            direct_pair_damping: [
+                self.damping.s6 as f32,
+                self.damping.s8 as f32,
+                self.damping.a1 as f32,
+                self.damping.a2 as f32,
+            ],
+            direct_atm_damping: [
+                self.screened_pair.as_ref().map_or(0.0, |p| p.beta) as f32,
+                self.screened_pair.as_ref().map_or(0.0, |p| p.rs) as f32,
+                self.damping.s9 as f32,
+                self.damping.alp as f32,
+            ],
+            direct_cutoffs: [
+                self.cutoff.disp2 as f32,
+                self.cutoff.disp3 as f32,
+                0.0,
+                0.0,
+            ],
             atm_c6: atm_c6.iter().map(|&value| value as f32).collect(),
             atm_atoms,
             atm_damping,

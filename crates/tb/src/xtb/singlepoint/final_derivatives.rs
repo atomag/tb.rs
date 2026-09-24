@@ -1,5 +1,14 @@
 // Final post-SCF derivative writer sequence. Do not reorder physical owners.
 
+fn resident_periodic_response_requested(
+    mol: &Structure, calc: &impl PreparedXtbSystem, accuracy: &ScfOptions,
+) -> bool {
+    cfg!(all(feature = "webgpu", not(target_arch = "wasm32")))
+        && calc.h0.is_gxtb() && mol.periodic == PeriodicBoundary::Bulk
+        && accuracy.gxtb_execution.scf.resolve_for_geometry(calc.basis.nao(), mol.periodic)
+            .uses_resident_scf()
+}
+
 /// Compute the full post-SCF gradient and stress ladder in tblite order.
 fn compute_final_derivatives(
     mol: &Structure,
@@ -11,6 +20,27 @@ fn compute_final_derivatives(
     capture_periodic_trace: bool,
     replay_exchange_shell_potential_handoff: Option<ArrayView1<'_, Real>>,
 ) -> Result<FinalDerivativeOutput> {
+    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    if resident_periodic_response_requested(mol, calc, accuracy) {
+        if capture_periodic_trace {
+            return Err(Error::InvalidInput("resident response does not materialize the CPU writer trace".into()));
+        }
+        let owner = runtime.scf.gxtb_runtime().ok_or_else(|| Error::InvalidInput(
+            "resident response has no method runtime".into()))?;
+        let context = owner.webgpu.as_ref().ok_or_else(|| Error::InvalidInput(
+            "resident response has no device context".into()))?;
+        let prepared = owner.pre_scf_components.as_deref().ok_or_else(|| Error::InvalidInput(
+            "resident response has no prepared geometry".into()))?;
+        let d4 = owner.resident_d4.as_ref().ok_or_else(|| Error::InvalidInput(
+            "resident response has no prepared revD4 charge law".into()))?;
+        let (gradient, sigma) = context.gxtb_resident_nuclear_response(
+            &owner.model, prepared, mol, accuracy.integral_cutoff, d4,
+        )?;
+        return Ok(FinalDerivativeOutput { gradient, sigma,
+            #[cfg(feature = "gxtb-audit")]
+            periodic_trace: Vec::new(),
+        });
+    }
     let xtb_calc = calc;
 
     let gradient_components = FinalDerivativeComponentMask::all();
