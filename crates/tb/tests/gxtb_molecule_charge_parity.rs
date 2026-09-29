@@ -152,7 +152,7 @@ const CASES: &[MoleculeChargeCase] = &[
 ];
 
 #[test]
-fn o10_six_case_full_finite_scf_matches_released() {
+fn six_case_full_finite_scf_matches_released() {
     let _env_guard = OCCUPIED_PREFIX_ENV_LOCK.lock().unwrap();
     let mut failures = Vec::new();
 

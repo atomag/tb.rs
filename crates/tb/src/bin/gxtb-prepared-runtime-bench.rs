@@ -1,10 +1,11 @@
 use std::path::Path;
 use std::time::Instant;
+use tb::xtb::gxtb;
 
 use anyhow::{bail, Context, Result};
 use mctc::io::{read_structure, CoordinateUnit};
 use tb::scf::{InitialGuess, ScfEigensolver};
-use tb::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
+
 use tb::xtb::Gxtb;
 use tb::ScfOptions;
 
@@ -25,9 +26,9 @@ fn run() -> Result<()> {
     structure.total_charge = args[2].parse::<f64>().context("parse charge")?;
     structure.num_unpaired = args[3].parse::<usize>().context("parse unpaired")?;
     let reps = args[4].parse::<usize>().context("parse reps")?;
-    let execution = GxtbExecutionPolicy {
-        one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
-        scf: ScfGxtbScfPolicy::WebGpuF32Required,
+    let execution = gxtb::scf::ExecutionPolicy {
+        one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
+        scf: gxtb::scf::IterationPolicy::WebGpuF32Required,
     };
     let options = ScfOptions {
         initial_guess: Some(InitialGuess::Sad),

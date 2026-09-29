@@ -4,8 +4,8 @@
 //!
 //! These tests pin the paper equations and a compact set of released-table and
 //! derivative boundaries used by production. Decompiler archaeology and
-//! intermediate recovery probes live in `gxtb_exchange_recovery.rs` behind the
-//! `recovery-tests` feature.
+//! intermediate recovery probes live in `gxtb_exchange_audit.rs` behind the
+//! `diagnostic-tests` feature.
 
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
@@ -13,10 +13,11 @@ use nalgebra::Point3;
 use ndarray::{array, Array2};
 use tb::basis::r#type::Cgto;
 use tb::basis::BasisSet;
+use tb::xtb::gxtb;
 use tb::xtb::gxtb::exchange::mulliken::{
     gxtb_bocorr_damping_matrix, gxtb_bocorr_damping_matrix_periodic_images,
     gxtb_mfx_average_exponent, gxtb_mfx_shell_hardness, mfx_average, mfx_fock_matrix_compact,
-    mfx_screened_gamma, mfx_screened_gamma_radial_derivative, GxtbMfxKernelParameters,
+    mfx_screened_gamma, mfx_screened_gamma_radial_derivative,
 };
 use tb::xtb::gxtb::exchange::onsite::{
     gxtb_ofx_lambda_from_onecenter_table, gxtb_onecenter_exchange_integral, ofx_dual_density,
@@ -84,7 +85,7 @@ fn direct_mfx_fock_eq_153(
 
 #[test]
 fn mfx_screened_gamma_matches_si_eq_149() {
-    let parameters = GxtbMfxKernelParameters {
+    let parameters = gxtb::exchange::mulliken::Kernel {
         fock_exchange_fraction: 0.22,
         range_separation: 0.35,
         screening_intercept: 0.44,
@@ -124,7 +125,7 @@ fn mfx_screened_gamma_matches_si_eq_149() {
 
 #[test]
 fn mfx_screened_gamma_derivative_matches_central_difference() {
-    let parameters = GxtbMfxKernelParameters::gxtb_2025_defaults();
+    let parameters = gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults();
     let distance = 2.15;
     let reference_distance = 3.4;
     let shell_u_i = 0.73;

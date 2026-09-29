@@ -7,9 +7,7 @@
 //! analysis documents and decompiler artifacts.
 
 #[cfg(feature = "gxtb-audit")]
-use super::audit::fixed_density::{
-    ComponentFockAssembly, RecoveredComponentSources, RecoveredFullFockReplay,
-};
+use super::audit::fixed_density::{ComponentFockAssembly, ComponentSources, FockReplay};
 #[cfg(feature = "gxtb-audit")]
 use super::audit::replay::{
     OneElectronResponse, OneElectronResponseSource, QvszpH0GeneratorOutput,
@@ -40,7 +38,7 @@ use crate::repulsion::gxtb::{
     GxtbRepulsionParameters,
 };
 #[cfg(feature = "gxtb-audit")]
-use crate::scf::coulomb_boundary::uses_legacy_shell_coulomb_for_structure;
+use crate::scf::coulomb_boundary::uses_generic_shell_coulomb_for_structure;
 use crate::scf::fock::{
     build_restricted_fock_upper_from_scratch_integrals_cached, prepare_shell_potential_for_fock,
 };
@@ -95,16 +93,6 @@ const INTERNAL_CN_EPSILON: Real = 1.0e-12;
 const D4S_REV_CN_CUTOFF: Real = 30.0;
 const D4S_REV_CN_RADIUS_SCALE: Real = 4.0 / 3.0;
 const D4S_REV_CN_MAX_ATOMIC_NUMBER: usize = 103;
-
-// Compatibility bindings for established downstream names. The nominal types
-// below use the vocabulary of their physical or runtime ownership modules.
-#[doc(hidden)]
-pub use self::{
-    AtomMap as GxtbAtomMap, ElementRepulsionParameters as GxtbElementRepulsionParameters,
-    Hamiltonian as GxtbOneElectronHamiltonian, PreparedSystem as GxtbPreparedPreScfComponents,
-    RepulsionInput as GxtbRepulsionInput, RepulsionModel as GxtbRepulsionModel,
-    ResponseLevel as GxtbDerivativeCapability, RuntimeCache as GxtbModelCache,
-};
 
 /// Atom indexing used by the g-xTB model for a fixed element sequence.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4252,21 +4240,21 @@ impl Model {
         integrals: &HamiltonianIntegrals,
         state: &AtomicEnvironment,
         wfn: &ElectronicState,
-        include_legacy_shell_coulomb_scalar: bool,
+        include_generic_shell_coulomb_scalar: bool,
         include_repulsion_scalar: bool,
         include_aes_scalar: bool,
         include_dispersion_potential: bool,
-    ) -> Result<RecoveredComponentSources> {
+    ) -> Result<ComponentSources> {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
 
         let mut potential = ScfPotentialScratch::new(structure, basis, 1);
-        if include_legacy_shell_coulomb_scalar {
+        if include_generic_shell_coulomb_scalar {
             let h0 = CoreHamiltonian::new_gxtb(structure, basis)?;
-            if uses_legacy_shell_coulomb_for_structure(&h0, structure) {
-                let legacy_shell_coulomb = shell_coulomb_potential(structure, basis, wfn);
-                for ish in 0..basis.nsh.min(legacy_shell_coulomb.len()) {
-                    potential.vsh[[ish, 0]] += legacy_shell_coulomb[ish];
+            if uses_generic_shell_coulomb_for_structure(&h0, structure) {
+                let generic_shell_coulomb = shell_coulomb_potential(structure, basis, wfn);
+                for ish in 0..basis.nsh.min(generic_shell_coulomb.len()) {
+                    potential.vsh[[ish, 0]] += generic_shell_coulomb[ish];
                 }
             }
         }
@@ -4346,7 +4334,7 @@ impl Model {
         prepare_shell_potential_for_fock(&mut prepared, basis, structure);
         let scalar_shell_potential_after_atom_spread = prepared.vsh.column(0).to_owned();
 
-        Ok(RecoveredComponentSources {
+        Ok(ComponentSources {
             atomic_charges: wfn.qat[0].clone(),
             shell_charges: wfn.qsh[0].clone(),
             dipoles: wfn.dpat[0].clone(),
@@ -4369,7 +4357,7 @@ impl Model {
         structure: &Structure,
         basis: &BasisSet,
         state: &AtomicEnvironment,
-    ) -> Result<RecoveredComponentSources> {
+    ) -> Result<ComponentSources> {
         let h0 = CoreHamiltonian::new_gxtb(structure, basis)?;
         let target_electrons = reference_electron_count(&h0, basis, structure);
         let spin = validate_spin_occupation_model(structure, target_electrons, true)?;
@@ -4395,7 +4383,7 @@ impl Model {
         integrals: &HamiltonianIntegrals,
         state: &AtomicEnvironment,
         density: ArrayView2<'_, Real>,
-    ) -> Result<RecoveredComponentSources> {
+    ) -> Result<ComponentSources> {
         let wfn =
             self.fixed_density_wavefunction_from_density(structure, basis, integrals, density)?;
         self.fixed_density_component_sources_from_wavefunction_source_state(
@@ -4415,7 +4403,7 @@ impl Model {
         shell_charges: ArrayView1<'_, Real>,
         dipoles: ArrayView2<'_, Real>,
         quadrupoles_fortran: ArrayView2<'_, Real>,
-    ) -> Result<RecoveredComponentSources> {
+    ) -> Result<ComponentSources> {
         if atomic_charges.len() != structure.natoms {
             return Err(Error::InvalidInput(format!(
                 "g-xTB mixed source atom charges have length {}, expected {}",
@@ -4458,7 +4446,7 @@ impl Model {
     }
 
     #[cfg(feature = "gxtb-audit")]
-    pub fn fixed_density_fock_from_recovered_mixed_source_state(
+    pub fn fixed_density_fock_from_mixed_source_state(
         &self,
         structure: &Structure,
         basis: &BasisSet,
@@ -4470,7 +4458,7 @@ impl Model {
         shell_charges: ArrayView1<'_, Real>,
         dipoles: ArrayView2<'_, Real>,
         quadrupoles_fortran: ArrayView2<'_, Real>,
-    ) -> Result<RecoveredFullFockReplay> {
+    ) -> Result<FockReplay> {
         let sources = self.fixed_density_component_sources_from_pre_scf_mixed_source_state(
             structure,
             basis,
@@ -4542,7 +4530,7 @@ impl Model {
         let exchange_fock = sources.exchange_fock.clone();
         let total = &after_quadrupole + &exchange_fock;
 
-        Ok(RecoveredFullFockReplay {
+        Ok(FockReplay {
             sources,
             assembly: ComponentFockAssembly {
                 one_electron: one_electron.to_owned(),

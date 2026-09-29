@@ -96,14 +96,14 @@ Exhaustive 29-f-element and 103-element table sweeps, the 20-case
 released-property panel, six-case central-difference audits, the five-cell
 periodic aggregate, conditional Ce2O3 full-SCF sentinel, saved binary/LAPACK
 replays, and unfinished TRAH/intermediate-boundary diagnostics are separated
-behind `slow-tests`, `binary-audit-tests`, and `recovery-tests` so normal
+behind `slow-tests`, `binary-audit-tests`, and `diagnostic-tests` so normal
 offline verification remains short and self-contained. Small MnO2 and UO2Cl2
 heavy-element sentinels remain live. Run the relevant opt-in feature when
 changing recovered element tables, shell-domain logic, or derivative owners:
 
 ```sh
 cargo test --locked --offline --release -p tb --features slow-tests \
-  o13_all_29_f_elements_match_released_final_products -- --nocapture
+  all_29_f_elements_match_released_final_products -- --nocapture
 ```
 
 Run the JSON-output CLI tests:

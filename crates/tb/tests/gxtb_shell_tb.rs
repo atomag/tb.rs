@@ -9,12 +9,12 @@ use tb::basis::BasisSet;
 use tb::coulomb::shell::shell_coulomb_cache;
 use tb::electronic::ElectronicState;
 use tb::scf::build_integral_bundle_for_structure;
+use tb::xtb::gxtb;
 use tb::xtb::gxtb::charge::{
     gxtb_atom_shell_overlap_potential_to_fock, gxtb_tb1_discontinuity_derivative,
     gxtb_tb1_discontinuity_switch, gxtb_tb1_onsite_chemical_potential,
     gxtb_tb1_reference_shell_charge, gxtb_tb2_base_shell_hardness, gxtb_tb2_shell_hardness,
-    GxtbFirstOrderShellTb, GxtbFourthOrderShellTb, GxtbSecondOrderShellTb, GxtbShellTbRuntime,
-    GxtbThirdOrderShellTb, GXTB_TB1_CHARGE_OFFSET, GXTB_TB1_CN_SQRT_EPS, GXTB_TB1_CN_SQRT_SHIFT,
+    GXTB_TB1_CHARGE_OFFSET, GXTB_TB1_CN_SQRT_EPS, GXTB_TB1_CN_SQRT_SHIFT,
     GXTB_TB1_DAMPING_STRENGTH, GXTB_TB1_ERF_SCALE, GXTB_TB2_AVERAGE_MODE, GXTB_TB2_CN_SQRT_EPS,
     GXTB_TB2_CN_SQRT_SHIFT, GXTB_TB2_GEXP, GXTB_TB2_SCREENING_KX, GXTB_TB3_CONSTRUCTOR_RANGE,
     GXTB_TB3_KERNEL_STRENGTH, GXTB_TB3_SCREENING_EXPONENT, GXTB_TB4_GLOBAL_SECOND_DERIVATIVE,
@@ -366,7 +366,7 @@ fn atom_charges_from_shell_charges(basis: &BasisSet, shell_charges: &Array1<Real
 }
 
 fn tb1_energy_from_density(
-    tb1: &GxtbFirstOrderShellTb,
+    tb1: &gxtb::charge::FirstOrder,
     structure: &Structure,
     basis: &BasisSet,
     density: &Array2<Real>,
@@ -478,7 +478,7 @@ fn gxtb_tb1_onsite_model_uses_paper_eqs_83_89_and_binary_sqrt_cn_scaling() {
     let atomic_charges = array![0.2, -0.12, -0.08];
     let shell_charges = array![0.08, 0.12, -0.12, -0.08];
 
-    let tb1 = GxtbFirstOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+    let tb1 = gxtb::charge::FirstOrder::from_gxtb_tables(&structure, &basis, &coordination_numbers)
         .expect("build g-xTB TB1 shell model");
 
     let oxygen_p_mu = gxtb_tb1_onsite_chemical_potential(8, 1, coordination_numbers[0]).unwrap();
@@ -587,11 +587,11 @@ fn gxtb_tb1_onsite_model_uses_paper_eqs_83_89_and_binary_sqrt_cn_scaling() {
 }
 
 #[test]
-fn gxtb_tb1_fock_is_density_derivative_of_recovered_first_order_energy() {
+fn gxtb_tb1_fock_is_density_derivative_of_released_first_order_energy() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let coordination_numbers = [1.42, 0.61, 0.74];
-    let tb1 = GxtbFirstOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+    let tb1 = gxtb::charge::FirstOrder::from_gxtb_tables(&structure, &basis, &coordination_numbers)
         .expect("build recovered g-xTB first-order shell TB object");
 
     let overlap = array![
@@ -671,8 +671,9 @@ fn gxtb_tb2_model_builds_cn_scaled_effective_coulomb_matrix() {
     let basis = water_qvszp_shell_shape_basis(&structure);
     let coordination_numbers = [1.75, 0.55, 0.85];
 
-    let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
-        .expect("build g-xTB TB2 shell Coulomb model");
+    let tb2 =
+        gxtb::charge::SecondOrder::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+            .expect("build g-xTB TB2 shell Coulomb model");
 
     assert_eq!(tb2.atom_types(), &[0, 1, 2]);
     assert_eq!(
@@ -768,8 +769,9 @@ fn gxtb_tb2_default_is_paper_screened_and_distinct_from_released_fixture_kernel(
     let basis = water_qvszp_shell_shape_basis(&structure);
     let coordination_numbers = [1.75, 0.55, 0.85];
 
-    let paper = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
-        .expect("build paper-screened TB2 object");
+    let paper =
+        gxtb::charge::SecondOrder::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+            .expect("build paper-screened TB2 object");
     let mut released_fixture_coulomb = paper.effective_coulomb().clone();
     released_fixture_coulomb.charge.hubbard_screening = None;
 
@@ -809,8 +811,9 @@ fn gxtb_tb2_default_is_paper_screened_and_distinct_from_released_fixture_kernel(
         "binary-wired and paper-screened TB2 kernels must be distinguishable"
     );
 
-    let runtime = GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
-        .expect("build default shell-TB runtime");
+    let runtime =
+        gxtb::charge::Expansion::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+            .expect("build default shell-TB runtime");
     assert_eq!(
         runtime
             .second_order()
@@ -848,7 +851,7 @@ fn gxtb_tb3_tau_matrix_follows_released_inverse_hubbard_kernel() {
     let basis = hydrogen_dimer_qvszp_shell_shape_basis(&structure);
     let coordination_numbers = [0.0, 0.0];
 
-    let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+    let tb3 = gxtb::charge::ThirdOrder::from_gxtb_tables(&structure, &basis, &coordination_numbers)
         .expect("build g-xTB third-order shell TB model");
 
     let hydrogen_hardness = gxtb_tb2_shell_hardness(1, 0, 0.0).unwrap();
@@ -897,10 +900,11 @@ fn gxtb_tb3_periodic_tau_zero_image_replays_finite_and_images_add_source_terms()
     let basis = hydrogen_dimer_qvszp_shell_shape_basis(&structure);
     let coordination_numbers = [0.0, 0.0];
 
-    let finite = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
-        .expect("build finite g-xTB third-order shell TB model");
+    let finite =
+        gxtb::charge::ThirdOrder::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+            .expect("build finite g-xTB third-order shell TB model");
     let zero_translations = Array2::from_shape_vec((1, 3), vec![0.0, 0.0, 0.0]).unwrap();
-    let explicit_zero = GxtbThirdOrderShellTb::from_gxtb_tables_with_translations(
+    let explicit_zero = gxtb::charge::ThirdOrder::from_gxtb_tables_with_translations(
         &structure,
         &basis,
         &coordination_numbers,
@@ -921,7 +925,7 @@ fn gxtb_tb3_periodic_tau_zero_image_replays_finite_and_images_add_source_terms()
 
     let image_translations =
         Array2::from_shape_vec((3, 3), vec![0.0, 0.0, 0.0, 5.0, 0.0, 0.0, -5.0, 0.0, 0.0]).unwrap();
-    let image_tb3 = GxtbThirdOrderShellTb::from_gxtb_tables_with_translations(
+    let image_tb3 = gxtb::charge::ThirdOrder::from_gxtb_tables_with_translations(
         &structure,
         &basis,
         &coordination_numbers,
@@ -947,7 +951,7 @@ fn gxtb_tb3_inactive_paper_equations_remain_available_for_audit() {
     let coordination_numbers = [0.0, 0.0];
     let atomic_charges: Array1<Real> = array![0.17, -0.23];
     let shell_charges = array![0.17, -0.23];
-    let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+    let tb3 = gxtb::charge::ThirdOrder::from_gxtb_tables(&structure, &basis, &coordination_numbers)
         .expect("build g-xTB third-order shell TB model");
 
     let expected_energy = (0..basis.nsh)
@@ -1041,7 +1045,7 @@ fn gxtb_tb3_current_release_shell_only_cubic_is_variational() {
     let basis = hydrogen_dimer_qvszp_shell_shape_basis(&structure);
     let coordination_numbers = [0.0, 0.0];
     let shell_charges = array![0.17, -0.23];
-    let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+    let tb3 = gxtb::charge::ThirdOrder::from_gxtb_tables(&structure, &basis, &coordination_numbers)
         .expect("build g-xTB third-order shell TB model");
 
     let expected_energy = (0..basis.nsh)
@@ -1109,7 +1113,7 @@ fn gxtb_tb4_inactive_paper_atom_form_remains_available_for_audit() {
     let structure = hydrogen_dimer_structure(1.7);
     let basis = hydrogen_dimer_qvszp_shell_shape_basis(&structure);
     let atomic_charges: Array1<Real> = array![0.17, -0.23];
-    let tb4 = GxtbFourthOrderShellTb::from_gxtb_tables(&structure, &basis)
+    let tb4 = gxtb::charge::FourthOrder::from_gxtb_tables(&structure, &basis)
         .expect("build g-xTB fourth-order shell TB model");
 
     let expected_hydrogen_parameter =
@@ -1157,7 +1161,7 @@ fn gxtb_tb4_current_release_shell_resolved_path_uses_kshell_scales() {
     let basis = water_qvszp_shell_shape_basis(&structure);
     let shell_charges: Array1<Real> = array![0.09, 0.12, -0.11, -0.10];
     let atomic_charges = atom_charges_from_shell_charges(&basis, &shell_charges);
-    let tb4 = GxtbFourthOrderShellTb::from_gxtb_tables(&structure, &basis)
+    let tb4 = gxtb::charge::FourthOrder::from_gxtb_tables(&structure, &basis)
         .expect("build g-xTB fourth-order shell object");
 
     let expected_energy = (0..basis.nsh)
@@ -1205,14 +1209,15 @@ fn gxtb_tb2_tb3_tb4_potentials_are_charge_derivatives_under_shell_to_atom_handof
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let coordination_numbers = [1.75, 0.55, 0.85];
-    let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
-        .expect("build paper-screened TB2 object");
+    let tb2 =
+        gxtb::charge::SecondOrder::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+            .expect("build paper-screened TB2 object");
     let mut cache = shell_coulomb_cache(tb2.effective_coulomb(), &structure, &basis)
         .expect("build paper-screened TB2 kernel");
-    let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+    let tb3 = gxtb::charge::ThirdOrder::from_gxtb_tables(&structure, &basis, &coordination_numbers)
         .expect("build TB3 object");
     let tb4 =
-        GxtbFourthOrderShellTb::from_gxtb_tables(&structure, &basis).expect("build TB4 object");
+        gxtb::charge::FourthOrder::from_gxtb_tables(&structure, &basis).expect("build TB4 object");
 
     let shell_charges: Array1<Real> = array![0.09, 0.12, -0.11, -0.10];
     let atomic_charges = atom_charges_from_shell_charges(&basis, &shell_charges);
@@ -1278,9 +1283,12 @@ fn gxtb_shell_tb_fixed_charge_explicit_gradient_matches_central_difference_for_w
         gxtb_internal_coordination_numbers_with_derivatives(&structure, translations.view())
             .expect("build g-xTB internal CN derivatives");
 
-    let mut runtime =
-        GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, coordination_numbers.as_slice())
-            .expect("build water g-xTB shell-TB runtime");
+    let mut runtime = gxtb::charge::Expansion::from_gxtb_tables(
+        &structure,
+        &basis,
+        coordination_numbers.as_slice(),
+    )
+    .expect("build water g-xTB shell-TB runtime");
     let atomic_charges: Array1<Real> = array![0.21, -0.11, -0.10];
     let shell_charges: Array1<Real> = array![0.09, 0.12, -0.11, -0.10];
 
@@ -1295,18 +1303,15 @@ fn gxtb_shell_tb_fixed_charge_explicit_gradient_matches_central_difference_for_w
         )
         .expect("build fixed-charge explicit shell-TB gradient");
 
-    let energy_at =
-        |geometry: Structure| -> tb::error::Result<tb::xtb::gxtb::charge::GxtbShellTbEnergy> {
-            let basis = water_qvszp_shell_shape_basis(&geometry);
-            let (cn, _, _) = gxtb_internal_coordination_numbers_with_derivatives(
-                &geometry,
-                translations.view(),
-            )?;
-            let mut runtime =
-                GxtbShellTbRuntime::from_gxtb_tables(&geometry, &basis, cn.as_slice())?;
-            let mut wfn = ElectronicState::default();
-            wfn.qat = vec![atomic_charges.clone()];
-            wfn.qsh = vec![shell_charges.clone()];
+    let energy_at = |geometry: Structure| -> tb::error::Result<gxtb::charge::Energy> {
+        let basis = water_qvszp_shell_shape_basis(&geometry);
+        let (cn, _, _) =
+            gxtb_internal_coordination_numbers_with_derivatives(&geometry, translations.view())?;
+        let mut runtime =
+            gxtb::charge::Expansion::from_gxtb_tables(&geometry, &basis, cn.as_slice())?;
+        let mut wfn = ElectronicState::default();
+        wfn.qat = vec![atomic_charges.clone()];
+        wfn.qsh = vec![shell_charges.clone()];
             runtime.energy(&basis, &wfn)
         };
 
@@ -1390,10 +1395,11 @@ fn gxtb_tb1_fock_contribution_matches_overlap_potential_oracle_for_charged_water
     let atomic_charges: Array1<Real> = array![0.64, 0.18, 0.18];
     let shell_charges: Array1<Real> = array![0.25, 0.39, 0.18, 0.18];
 
-    let tb1 = GxtbFirstOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+    let tb1 = gxtb::charge::FirstOrder::from_gxtb_tables(&structure, &basis, &coordination_numbers)
         .expect("build charged-water TB1 model");
-    let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
-        .expect("build charged-water TB2 model");
+    let tb2 =
+        gxtb::charge::SecondOrder::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+            .expect("build charged-water TB2 model");
     let cache = shell_coulomb_cache(tb2.effective_coulomb(), &structure, &basis)
         .expect("build charged-water TB2 shell kernel");
     let integrals = build_integral_bundle_for_structure(&basis, &structure)
@@ -1525,10 +1531,11 @@ fn gxtb_tb1_prepared_shell_potential_is_numeric_derivative_for_oxide_fragment() 
     let atomic_charges: Array1<Real> = array![0.75, -0.55, -0.50];
     let shell_charges: Array1<Real> = array![0.34, 0.19, 0.22, -0.34, -0.21, -0.30, -0.20];
 
-    let tb1 = GxtbFirstOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+    let tb1 = gxtb::charge::FirstOrder::from_gxtb_tables(&structure, &basis, &coordination_numbers)
         .expect("build FeO2 TB1 model");
-    let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, &basis, &coordination_numbers)
-        .expect("build FeO2 TB2 model");
+    let tb2 =
+        gxtb::charge::SecondOrder::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+            .expect("build FeO2 TB2 model");
     let cache = shell_coulomb_cache(tb2.effective_coulomb(), &structure, &basis)
         .expect("build FeO2 TB2 shell kernel");
     let integrals =
@@ -1589,7 +1596,7 @@ fn gxtb_tb1_pbc_fe3o4_fock_uses_periodic_offsite_source() {
     let basis = fe3o4_qvszp_shell_shape_basis(&structure);
     let coordination_numbers = [1.80, 1.70, 1.60, 1.20, 1.25, 1.15, 1.30];
     let translations = nearest_lattice_translations();
-    let runtime = GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+    let runtime = gxtb::charge::Expansion::from_gxtb_tables_with_translations(
         &structure,
         &basis,
         &coordination_numbers,

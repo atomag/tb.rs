@@ -9,7 +9,7 @@ use nalgebra::Point3;
 use ndarray::{Array1, Array2};
 use std::path::PathBuf;
 use tb::basis::BasisSet;
-use tb::xtb::gxtb::charge::GxtbThirdOrderShellTb;
+use tb::xtb::gxtb;
 
 fn fixture_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb")
@@ -1197,8 +1197,7 @@ fn water_exchange_scalar_cache_is_dense_kfock_owned_and_matches_writer_delta() {
 
 #[test]
 fn water_exchange_scalar_worker_store_map_is_complete() {
-    use tb::audit::exchange_recovery::gxtb_onsite_exchange_cache_from_shell_charges;
-    use tb::xtb::GxtbModel;
+    use tb::audit::exchange::gxtb_onsite_exchange_cache_from_shell_charges;
 
     let worker_path = fixture_root().join("water/exchange_scalar_worker.json");
     let cache_path = fixture_root().join("water/exchange_scalar_cache.json");
@@ -1279,7 +1278,7 @@ fn water_exchange_scalar_worker_store_map_is_complete() {
     );
 
     let structure = water_structure_bohr();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -1473,10 +1472,9 @@ fn water_exchange_scalar_worker_causal_mutations_recompose() {
 
 #[test]
 fn water_exchange_scalar_worker_replay_matches_released_cache() {
-    use tb::audit::exchange_recovery::{
+    use tb::audit::exchange::{
         gxtb_kfock_shell_charge_response, gxtb_onsite_exchange_cache_from_shell_charges,
     };
-    use tb::xtb::GxtbModel;
 
     let fixture_path = fixture_root().join("water/exchange_scalar_worker.json");
     let chain_path = fixture_root().join("water/scalar_writer_chain.json");
@@ -1498,7 +1496,7 @@ fn water_exchange_scalar_worker_replay_matches_released_cache() {
     };
 
     let structure = water_structure_bohr();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -1572,7 +1570,7 @@ fn released_tb3_shell_only_is_element_generic_for_so2_and_sf6_shell_layouts() {
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let cn = vec![2.0_f64; structure.natoms];
         let tb3 =
-            GxtbThirdOrderShellTb::from_gxtb_tables(&structure, &basis, &cn).expect("build TB3");
+            gxtb::charge::ThirdOrder::from_gxtb_tables(&structure, &basis, &cn).expect("build TB3");
         let mut qsh = Array1::<Real>::zeros(basis.nsh);
         for ish in 0..basis.nsh {
             qsh[ish] = shell_seed * (1.0 + 0.1 * (ish as Real));
@@ -1716,7 +1714,7 @@ fn released_scalar_chain_has_no_local_residual_runtime_selector_or_component() {
 }
 
 #[test]
-fn o8_1_fixed_density_runtime_owner_inventory_is_explicit() {
+fn fixed_density_runtime_owner_inventory_is_explicit() {
     use tb::xtb::singlepoint::{
         gxtb_fixed_density_runtime_owner_inventory,
         validate_gxtb_fixed_density_runtime_owner_inventory, GxtbFixedDensityOwnerComponent,
@@ -1801,7 +1799,7 @@ fn o8_1_fixed_density_runtime_owner_inventory_is_explicit() {
 }
 
 #[test]
-fn o8_2_h0_acp_owner_has_one_combined_energy_fock_surface() {
+fn h0_acp_owner_has_one_combined_energy_fock_surface() {
     let model_source = include_str!("../src/xtb/gxtb/model.rs");
     assert!(
         model_source.contains("pub fn h0_acp_energy_for_density_channels("),
@@ -1814,7 +1812,7 @@ fn o8_2_h0_acp_owner_has_one_combined_energy_fock_surface() {
 }
 
 #[test]
-fn o8_2_shell_tb_owners_have_one_isolated_component_surface() {
+fn shell_tb_owners_have_one_isolated_component_surface() {
     let model_source = include_str!("../src/xtb/gxtb/model.rs");
     assert!(
         model_source.contains("pub struct GxtbFixedDensityShellTbComponentSet"),
@@ -1829,7 +1827,7 @@ fn o8_2_shell_tb_owners_have_one_isolated_component_surface() {
 }
 
 #[test]
-fn o8_2_released_exchange_owner_has_one_joint_energy_fock_surface() {
+fn released_exchange_owner_has_one_joint_energy_fock_surface() {
     let model_source = include_str!("../src/xtb/gxtb/model.rs");
     assert!(
         model_source.contains(
@@ -1840,7 +1838,7 @@ fn o8_2_released_exchange_owner_has_one_joint_energy_fock_surface() {
 }
 
 #[test]
-fn o8_3_owner_panel_released_electronic_subtotal_fixtures_are_provenance_bound_and_exact() {
+fn owner_panel_released_electronic_subtotal_fixtures_are_provenance_bound_and_exact() {
     for owner_name in [
         "water",
         "methane",
@@ -1905,9 +1903,7 @@ fn o8_3_owner_panel_released_electronic_subtotal_fixtures_are_provenance_bound_a
 }
 
 #[test]
-fn o8_owner_panel_fixed_density_electronic_energy_is_exactly_owned_and_dual() {
-    use tb::xtb::GxtbModel;
-
+fn owner_panel_fixed_density_electronic_energy_is_exactly_owned_and_dual() {
     let mut owner_count = 0usize;
     let mut component_count = 0usize;
     let mut worst_component_error = 0.0_f64;
@@ -1951,7 +1947,7 @@ fn o8_owner_panel_fixed_density_electronic_energy_is_exactly_owned_and_dual() {
         let mut structure = owner_panel_structure_from_xyz(&root.join(xyz_name), &atomic_numbers);
         structure.total_charge = charge;
         structure.num_unpaired = unpaired;
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let source = model
             .qvszp_h0_source_generator_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -2044,7 +2040,7 @@ fn o8_owner_panel_fixed_density_electronic_energy_is_exactly_owned_and_dual() {
 }
 
 #[test]
-fn o8_4_fixed_density_electronic_and_full_ledgers_have_explicit_exclusive_routes() {
+fn fixed_density_electronic_and_full_ledgers_have_explicit_exclusive_routes() {
     let source = include_str!("../src/xtb/singlepoint/fixed_density.rs");
     assert!(
         !source.contains("TB_GXTB_FIXED_DENSITY_INCLUDE_CLASSICAL_DYNAMIC"),
@@ -2059,9 +2055,7 @@ fn o8_4_fixed_density_electronic_and_full_ledgers_have_explicit_exclusive_routes
 }
 
 #[test]
-fn o8_2_owner_panel_h0_acp_energy_is_exactly_owned_and_dual() {
-    use tb::xtb::GxtbModel;
-
+fn owner_panel_h0_acp_energy_is_exactly_owned_and_dual() {
     let mut worst_duality = 0.0_f64;
     let mut perturbation_count = 0usize;
     let mut owner_count = 0usize;
@@ -2101,7 +2095,7 @@ fn o8_2_owner_panel_h0_acp_energy_is_exactly_owned_and_dual() {
         let mut structure = owner_panel_structure_from_xyz(&root.join(xyz_name), &atomic_numbers);
         structure.total_charge = charge;
         structure.num_unpaired = unpaired;
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let source = model
             .qvszp_h0_source_generator_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -2169,9 +2163,7 @@ fn o8_2_owner_panel_h0_acp_energy_is_exactly_owned_and_dual() {
 }
 
 #[test]
-fn o8_2_owner_panel_tb1_tb4_energies_are_exactly_owned_and_dual() {
-    use tb::xtb::GxtbModel;
-
+fn owner_panel_tb1_tb4_energies_are_exactly_owned_and_dual() {
     let mut worst_duality = [0.0_f64; 4];
     let mut worst_case = [None; 4];
     let mut perturbation_count = 0usize;
@@ -2215,7 +2207,7 @@ fn o8_2_owner_panel_tb1_tb4_energies_are_exactly_owned_and_dual() {
         let mut structure = owner_panel_structure_from_xyz(&root.join(xyz_name), &atomic_numbers);
         structure.total_charge = charge;
         structure.num_unpaired = unpaired;
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let source = model
             .qvszp_h0_source_generator_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -2316,9 +2308,7 @@ fn o8_2_owner_panel_tb1_tb4_energies_are_exactly_owned_and_dual() {
 }
 
 #[test]
-fn o8_2_owner_panel_released_exchange_energy_is_exactly_owned_and_dual() {
-    use tb::xtb::GxtbModel;
-
+fn owner_panel_released_exchange_energy_is_exactly_owned_and_dual() {
     let mut worst_duality = 0.0_f64;
     let mut worst_case = None;
     let mut perturbation_count = 0usize;
@@ -2364,7 +2354,7 @@ fn o8_2_owner_panel_released_exchange_energy_is_exactly_owned_and_dual() {
         let mut structure = owner_panel_structure_from_xyz(&root.join(xyz_name), &atomic_numbers);
         structure.total_charge = charge;
         structure.num_unpaired = unpaired;
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let source = model
             .qvszp_h0_source_generator_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -2512,15 +2502,14 @@ fn o8_2_owner_panel_released_exchange_energy_is_exactly_owned_and_dual() {
 #[test]
 fn water_tb3_constructor_and_potential_match_accepted_density_binary_call1() {
     use ndarray::array;
-    use tb::xtb::GxtbModel;
 
     let structure = water_structure_bohr();
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("g-xTB model");
+    let model = gxtb::Model::from_gxtb_tables(&structure).expect("g-xTB model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .expect("g-xTB pre-SCF state");
     let basis = &prepared.acp_basis;
-    let tb3 = GxtbThirdOrderShellTb::from_gxtb_tables(
+    let tb3 = gxtb::charge::ThirdOrder::from_gxtb_tables(
         &structure,
         basis,
         prepared.state.coordination_numbers().internal(),
@@ -2598,10 +2587,9 @@ fn water_tb3_constructor_and_potential_match_accepted_density_binary_call1() {
 #[test]
 fn g1_water_production_h0_and_normal_qvszp_overlap_split_is_measured() {
     use tb::scf::build_integral_bundle_for_structure;
-    use tb::xtb::GxtbModel;
 
     let structure = water_structure_bohr();
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("gxtb model");
+    let model = gxtb::Model::from_gxtb_tables(&structure).expect("gxtb model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .expect("pre-scf components");
@@ -2676,10 +2664,9 @@ fn g1_water_production_h0_and_normal_qvszp_overlap_split_is_measured() {
 #[test]
 fn g1_water_mulliken_replay_s_vs_binary_export_is_measured() {
     use tb::audit::OneElectronResponseSource;
-    use tb::xtb::GxtbModel;
 
     let structure = water_structure_bohr();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -2743,7 +2730,6 @@ fn g1_water_mulliken_replay_s_vs_binary_export_is_measured() {
 
 #[test]
 fn g1_water_production_s_vs_released_get_kfock_path_overlap() {
-    use tb::xtb::GxtbModel;
     let fixture: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(
             fixture_root().join("component_boundary/water_binary_overlap.json"),
@@ -2759,7 +2745,7 @@ fn g1_water_production_s_vs_released_get_kfock_path_overlap() {
         }
     }
     let structure = water_structure_bohr();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();

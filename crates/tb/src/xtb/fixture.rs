@@ -218,7 +218,7 @@ pub struct SinglepointFixture {
 
 impl SinglepointFixture {
     /// Render the historical key-value output expected by existing parity tooling.
-    pub fn write_legacy_key_values<W: Write>(&self, mut writer: W) -> io::Result<()> {
+    pub fn write_parity_text<W: Write>(&self, mut writer: W) -> io::Result<()> {
         writeln!(writer, "total_energy_ha={:.16}", self.result.energy)?;
         writeln!(writer, "scf_energy_ha={:.16}", self.result.scf_energy)?;
         writeln!(
@@ -228,11 +228,11 @@ impl SinglepointFixture {
         )?;
         writeln!(writer, "converged={}", self.result.converged)?;
         writeln!(writer, "iterations={}", self.result.iterations)?;
-        write_legacy_matrix(&mut writer, "gradient", self.result.gradient.as_ref())?;
-        write_legacy_matrix(&mut writer, "stress", self.result.stress.as_ref())?;
-        write_legacy_final_state(&mut writer, &self.final_state)?;
+        write_parity_matrix(&mut writer, "gradient", self.result.gradient.as_ref())?;
+        write_parity_matrix(&mut writer, "stress", self.result.stress.as_ref())?;
+        write_parity_final_state(&mut writer, &self.final_state)?;
         if let Some(d4_state) = &self.d4_state {
-            write_legacy_d4_state(&mut writer, d4_state)?;
+            write_parity_d4_state(&mut writer, d4_state)?;
         }
         Ok(())
     }
@@ -240,7 +240,7 @@ impl SinglepointFixture {
 
 /// Run a single-point calculation and render the legacy parity key/value output
 /// directly, avoiding full fixture assembly when only the text format is needed.
-pub fn write_singlepoint_legacy_key_values<W: Write>(
+pub fn write_singlepoint_parity_text<W: Write>(
     structure: &Structure,
     request: &SinglepointFixtureRequest,
     mut writer: W,
@@ -273,13 +273,13 @@ pub fn write_singlepoint_legacy_key_values<W: Write>(
     )?;
     writeln!(writer, "converged={}", result.converged)?;
     writeln!(writer, "iterations={}", result.iterations)?;
-    write_legacy_array2(&mut writer, "gradient", result.gradient.as_ref())?;
-    write_legacy_array2(&mut writer, "stress", result.stress.as_ref())?;
-    write_legacy_final_state_from_wfn(&mut writer, structure, &wfn)?;
+    write_parity_array2(&mut writer, "gradient", result.gradient.as_ref())?;
+    write_parity_array2(&mut writer, "stress", result.stress.as_ref())?;
+    write_parity_final_state_from_wfn(&mut writer, structure, &wfn)?;
 
     if request.dump_d4_state {
         let d4_state = build_d4_state_fixture(structure, request, &wfn)?;
-        write_legacy_d4_state(&mut writer, &d4_state)?;
+        write_parity_d4_state(&mut writer, &d4_state)?;
     }
 
     Ok(())
@@ -287,14 +287,14 @@ pub fn write_singlepoint_legacy_key_values<W: Write>(
 
 /// Load a structure from disk and write the legacy parity key/value output
 /// directly without materializing the full fixture payload.
-pub fn write_singlepoint_legacy_key_values_from_file<W: Write>(
+pub fn write_singlepoint_parity_text_from_file<W: Write>(
     path: &Path,
     request: &SinglepointFixtureRequest,
     writer: W,
 ) -> Result<()> {
     let mut structure = read_structure_for_request(path, request)?;
     apply_electronic_state(&mut structure, request.charge, request.unpaired);
-    write_singlepoint_legacy_key_values(&structure, request, writer)
+    write_singlepoint_parity_text(&structure, request, writer)
 }
 
 /// Generate a parity fixture from an in-memory structure.
@@ -434,8 +434,8 @@ impl FixtureSystem {
 
     fn set_max_iterations(&mut self, max_iterations: usize) {
         match self {
-            Self::Gfn2(system) => system.set_max_iterations(max_iterations),
-            Self::Gxtb(system) => system.set_max_iterations(max_iterations),
+            Self::Gfn2(system) => system.max_iter = max_iterations,
+            Self::Gxtb(system) => system.max_iter = max_iterations,
         }
     }
 
@@ -748,7 +748,7 @@ where
     }
 }
 
-fn write_legacy_array2<W: Write>(
+fn write_parity_array2<W: Write>(
     writer: &mut W,
     name: &str,
     matrix: Option<&Array2<Real>>,
@@ -780,7 +780,7 @@ fn periodic_boundary_label(periodic: PeriodicBoundary) -> &'static str {
     }
 }
 
-fn write_legacy_matrix<W: Write>(
+fn write_parity_matrix<W: Write>(
     writer: &mut W,
     name: &str,
     matrix: Option<&MatrixFixture>,
@@ -804,7 +804,7 @@ fn write_legacy_matrix<W: Write>(
     Ok(())
 }
 
-fn write_legacy_final_state<W: Write>(
+fn write_parity_final_state<W: Write>(
     writer: &mut W,
     final_state: &FinalStateFixture,
 ) -> io::Result<()> {
@@ -821,8 +821,8 @@ fn write_legacy_final_state<W: Write>(
         final_state.dipole_bohr_e[1],
         final_state.dipole_bohr_e[2],
     )?;
-    write_legacy_dbg_vector(writer, "DBG_FINAL_QAT", "charge", &final_state.qat_charge)?;
-    write_legacy_dbg_vector(writer, "DBG_FINAL_QAT", "spin", &final_state.qat_spin)?;
+    write_parity_debug_vector(writer, "DBG_FINAL_QAT", "charge", &final_state.qat_charge)?;
+    write_parity_debug_vector(writer, "DBG_FINAL_QAT", "spin", &final_state.qat_spin)?;
 
     for frontier in &final_state.frontiers {
         writeln!(
@@ -842,7 +842,7 @@ fn write_legacy_final_state<W: Write>(
     Ok(())
 }
 
-fn write_legacy_final_state_from_wfn<W: Write>(
+fn write_parity_final_state_from_wfn<W: Write>(
     writer: &mut W,
     structure: &Structure,
     wfn: &ElectronicState,
@@ -897,13 +897,13 @@ fn write_legacy_final_state_from_wfn<W: Write>(
         dipole[1],
         dipole[2],
     )?;
-    write_legacy_dbg_vector(
+    write_parity_debug_vector(
         writer,
         "DBG_FINAL_QAT",
         "charge",
         qat_charge.as_slice().unwrap_or(&[]),
     )?;
-    write_legacy_dbg_vector(
+    write_parity_debug_vector(
         writer,
         "DBG_FINAL_QAT",
         "spin",
@@ -945,7 +945,7 @@ fn write_legacy_final_state_from_wfn<W: Write>(
     Ok(())
 }
 
-fn write_legacy_dbg_vector<W: Write>(
+fn write_parity_debug_vector<W: Write>(
     writer: &mut W,
     prefix: &str,
     label: &str,
@@ -959,7 +959,7 @@ fn write_legacy_dbg_vector<W: Write>(
     writeln!(writer, "{prefix} label={label} n={} {data}", values.len())
 }
 
-fn write_legacy_d4_state<W: Write>(writer: &mut W, d4_state: &D4StateFixture) -> io::Result<()> {
+fn write_parity_d4_state<W: Write>(writer: &mut W, d4_state: &D4StateFixture) -> io::Result<()> {
     writeln!(
         writer,
         "DBG_D4_POT q_norm={:.12e} q1={:.12e} q2={:.12e} gw_norm={:.12e} gw11={:.12e} gw21={:.12e} dq_norm={:.12e} dq11={:.12e} dq21={:.12e} vv_norm={:.12e} vv11={:.12e} vv21={:.12e} vat_norm={:.12e} vat1={:.12e} vat2={:.12e}",
@@ -1140,7 +1140,7 @@ mod tests {
     }
 
     #[test]
-    fn test_direct_legacy_writer_matches_fixture_output() {
+    fn test_direct_parity_writer_matches_fixture_output() {
         let path = parity_system_path("BF3.xyz");
         let request = SinglepointFixtureRequest::default();
         let fixture = generate_singlepoint_fixture_from_file(&path, &request)
@@ -1148,11 +1148,11 @@ mod tests {
 
         let mut fixture_output = Vec::new();
         fixture
-            .write_legacy_key_values(&mut fixture_output)
+            .write_parity_text(&mut fixture_output)
             .expect("fixture output should serialize");
 
         let mut direct_output = Vec::new();
-        write_singlepoint_legacy_key_values_from_file(&path, &request, &mut direct_output)
+        write_singlepoint_parity_text_from_file(&path, &request, &mut direct_output)
             .expect("direct output should serialize");
 
         assert_eq!(direct_output, fixture_output);

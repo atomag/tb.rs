@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use tb::xtb::gxtb;
 
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
@@ -16,10 +17,7 @@ use tb::electronic::integrals::HamiltonianIntegrals;
 use tb::multicharge::Eeqbc2025Parameters;
 use tb::scf::build_integral_bundle_for_structure;
 use tb::xtb::acp::{acp_scaled_projector_coefficient, AcpModel, AcpParameters};
-use tb::xtb::gxtb::charge::{
-    gxtb_atom_shell_overlap_potential_to_fock, GxtbFirstOrderShellTb, GxtbFourthOrderShellTb,
-    GxtbSecondOrderShellTb, GxtbThirdOrderShellTb,
-};
+use tb::xtb::gxtb::charge::gxtb_atom_shell_overlap_potential_to_fock;
 use tb::xtb::gxtb::environment::ChargeEquilibrationInput;
 use tb::xtb::gxtb::Model;
 use tb::xtb::h0::CoreHamiltonian;
@@ -368,7 +366,7 @@ fn water_prescf_model_state_basis_and_integrals() -> (
     water_prescf_model_state_basis_and_integrals_with_eeqbc(Eeqbc2025Parameters::multicharge_2025())
 }
 
-fn legacy_embedded_eeqbc_water_prescf_model_state_basis_and_integrals() -> (
+fn reference_embedded_eeqbc_water_prescf_model_state_basis_and_integrals() -> (
     Structure,
     Model,
     tb::xtb::gxtb::environment::AtomicEnvironment,
@@ -546,12 +544,12 @@ fn gxtb_one_electron_matrix_assembles_eht_h1_anisotropy_plus_acp_from_prescf_sta
 }
 
 #[test]
-fn gxtb_water_eht_matches_legacy_h0_capture_after_static_h1_subtraction() {
+fn gxtb_water_eht_matches_reference_h0_capture_after_static_h1_subtraction() {
     let _env_lock = gxtb_one_electron_env_lock();
 
     let fixture: GxtbH0MatrixFixture = load_json(&water_fixture_root().join("h0_matrix.json"));
     let (structure, model, state, basis, integrals) =
-        legacy_embedded_eeqbc_water_prescf_model_state_basis_and_integrals();
+        reference_embedded_eeqbc_water_prescf_model_state_basis_and_integrals();
     assert_eq!(basis.nao(), fixture.nao);
 
     let table = source_gxtb_qvszp_table();
@@ -659,7 +657,7 @@ fn gxtb_tb1_current_release_derivative_matches_capture_and_differs_from_inactive
         assert_eq!(tb1.vat_delta.len(), structure.natoms * fixture.nspin);
         assert_eq!(tb1.vsh_delta.len(), basis.nsh * fixture.nspin);
 
-        let current_model = GxtbFirstOrderShellTb::from_gxtb_tables(
+        let current_model = gxtb::charge::FirstOrder::from_gxtb_tables(
             &structure,
             &basis,
             state.coordination_numbers().internal(),
@@ -782,13 +780,13 @@ fn gxtb_finite_tb2_paper_screened_route_uniquely_matches_owner_panel() {
             .expect("released TB2 writer");
         let (structure, state, basis) = owner_panel_tb1_state_and_basis(name, 0.0);
         let qsh = Array1::from(cycle.qsh[..basis.nsh].to_vec());
-        let first_order = GxtbFirstOrderShellTb::from_gxtb_tables(
+        let first_order = gxtb::charge::FirstOrder::from_gxtb_tables(
             &structure,
             &basis,
             state.coordination_numbers().internal(),
         )
         .unwrap_or_else(|err| panic!("{name}: build current-release TB1 fixture: {err}"));
-        let paper_model = GxtbSecondOrderShellTb::from_gxtb_tables(
+        let paper_model = gxtb::charge::SecondOrder::from_gxtb_tables(
             &structure,
             &basis,
             state.coordination_numbers().internal(),
@@ -891,7 +889,7 @@ fn gxtb_current_release_tb3_matches_owner_panel_source_and_ao_lowering() {
             .expect("released TB3 writer");
         let (structure, state, basis) = owner_panel_tb1_state_and_basis(name, 0.0);
         let qsh = Array1::from(cycle.qsh[..basis.nsh].to_vec());
-        let model = GxtbThirdOrderShellTb::from_gxtb_tables(
+        let model = gxtb::charge::ThirdOrder::from_gxtb_tables(
             &structure,
             &basis,
             state.coordination_numbers().internal(),
@@ -966,7 +964,7 @@ fn gxtb_tb4_current_release_shell_route_matches_capture_and_differs_from_inactiv
         let (structure, _state, basis) = owner_panel_tb1_state_and_basis(name, 0.0);
         let qat = Array1::from(cycle.qat[..structure.natoms].to_vec());
         let qsh = Array1::from(cycle.qsh[..basis.nsh].to_vec());
-        let model = GxtbFourthOrderShellTb::from_gxtb_tables(&structure, &basis)
+        let model = gxtb::charge::FourthOrder::from_gxtb_tables(&structure, &basis)
             .unwrap_or_else(|err| panic!("{name}: build TB4 candidates: {err}"));
         let current_vsh = model
             .shell_resolved_potential(&basis, qsh.view())
@@ -1086,7 +1084,7 @@ fn gxtb_water_acp_matrix_matches_binary_get_acp_fixture() {
     assert_eq!(fixture.method, "gxtb");
 
     let (structure, model, state, basis, integrals) =
-        legacy_embedded_eeqbc_water_prescf_model_state_basis_and_integrals();
+        reference_embedded_eeqbc_water_prescf_model_state_basis_and_integrals();
     assert_eq!(basis.nao(), fixture.nao);
     let table = source_gxtb_qvszp_table();
     let acp_basis = model
@@ -1183,14 +1181,14 @@ fn gxtb_water_acp_matrix_matches_binary_get_acp_fixture() {
 }
 
 #[test]
-fn gxtb_water_legacy_eht_subtraction_and_acp_relative_norms_are_matrix_clean() {
+fn gxtb_water_reference_eht_subtraction_and_acp_relative_norms_are_matrix_clean() {
     let _env_lock = gxtb_one_electron_env_lock();
 
     let h0_fixture: GxtbH0MatrixFixture = load_json(&water_fixture_root().join("h0_matrix.json"));
     let acp_fixture: GxtbAcpMatrixFixture =
         load_json(&water_fixture_root().join("acp_matrix.json"));
     let (structure, model, state, basis, integrals) =
-        legacy_embedded_eeqbc_water_prescf_model_state_basis_and_integrals();
+        reference_embedded_eeqbc_water_prescf_model_state_basis_and_integrals();
     let table = source_gxtb_qvszp_table();
     let acp_basis = model
         .qvszp_descriptor_basis_set_from_pre_scf_state(&structure, &table, &state)

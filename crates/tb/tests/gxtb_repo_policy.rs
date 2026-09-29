@@ -217,12 +217,12 @@ fn long_recovery_sweeps_are_feature_gated_but_closure_capsules_are_live() {
     let source_path = workspace_root().join("crates/tb/tests/gxtb_pbc.rs");
     let source = fs::read_to_string(&source_path)
         .unwrap_or_else(|err| panic!("read {}: {err}", source_path.display()));
-    let recovery_gate = "#[cfg(feature = \"recovery-tests\")]";
+    let recovery_gate = "#[cfg(feature = \"diagnostic-tests\")]";
 
     for test_name in [
-        "o12_6b_nacoo2_fused_h0_linear_components_localize_first_mismatch",
-        "o12_6d_ce2o3_fused_h0_linear_components_localize_first_mismatch",
-        "o12_3c_10f_3b_ce2o3_density_h0_components_localize_first_mismatch",
+        "nacoo2_fused_h0_linear_components_localize_first_mismatch",
+        "ce2o3_fused_h0_linear_components_localize_first_mismatch",
+        "ce2o3_density_h0_components_localize_first_mismatch",
     ] {
         let attributes = test_attribute_block(&source, test_name);
         assert!(
@@ -232,10 +232,10 @@ fn long_recovery_sweeps_are_feature_gated_but_closure_capsules_are_live() {
     }
 
     for test_name in [
-        "o12_five_cell_energy_force_stress_matches_release",
-        "o12_6d_mno2_heavy_open_shell_energy_force_stress_matches_release",
-        "o12_6d_ce2o3_heavy_open_shell_energy_force_stress_matches_release",
-        "o12_6d_ce2o3_fixed_state_derivative_writers_match_released_x86",
+        "five_cell_energy_force_stress_matches_release",
+        "mno2_heavy_open_shell_energy_force_stress_matches_release",
+        "ce2o3_heavy_open_shell_energy_force_stress_matches_release",
+        "ce2o3_fixed_state_derivative_writers_match_released_x86",
     ] {
         let attributes = test_attribute_block(&source, test_name);
         assert!(
@@ -252,17 +252,17 @@ fn long_recovery_sweeps_are_feature_gated_but_closure_capsules_are_live() {
     // corrected periodic physics guarded by
     // `gxtb_periodic_mgo_scf_is_inversion_symmetric`. Those capsules stay in
     // the tree as opt-in captures instead of live gates:
-    // - o12_3c_triclinic_capsule_replay_matches_complete_periodic_writer_ledger
-    // - o12_6b_nacoo2_complete_derivative_capsule_matches_released_x86
-    // - o12_3c_10f_3b_x86_f_shell_multipole_weighted_pairs_match_rust
+    // - triclinic_capsule_replay_matches_complete_periodic_writer_ledger
+    // - nacoo2_complete_derivative_capsule_matches_released_x86
+    // - x86_f_shell_multipole_weighted_pairs_match_rust
     for test_name in [
-        "o12_r0_triclinic_derivative_capsule_is_complete_and_non_vacuous",
-        "o12_3c_10f_5_uo2cl2_actinide_fixed_state_h0_derivative_matches_x86",
+        "r0_triclinic_derivative_capsule_is_complete_and_non_vacuous",
+        "uo2cl2_actinide_fixed_state_h0_derivative_matches_x86",
     ] {
         let attributes = test_attribute_block(&source, test_name);
         assert!(
             attributes.contains("#[test]")
-                && !attributes.contains("#[cfg(feature = \"recovery-tests\")]")
+                && !attributes.contains("#[cfg(feature = \"diagnostic-tests\")]")
                 && !attributes.contains("#[cfg(feature = \"binary-audit-tests\")]")
                 && !attributes.contains("#[cfg(feature = \"slow-tests\")]"),
             "one-pass closure gate {test_name} must remain live; attributes were {attributes:?}"
@@ -276,42 +276,42 @@ fn exhaustive_element_and_derivative_audits_are_opt_in() {
     for (file, tests) in [
         (
             "gxtb_heavy_final_products.rs",
-            &["o13_all_29_f_elements_match_released_final_products"][..],
+            &["all_29_f_elements_match_released_final_products"][..],
         ),
         (
-            "gxtb_exchange_recovery.rs",
+            "gxtb_exchange_audit.rs",
             &["gxtb_exchange_source_tables_cover_supported_elements"][..],
         ),
         (
             "gxtb_properties.rs",
             &[
-                "o13_mno2_full_product_matches_released_boundary",
-                "o13_ce2o3_property_layout_matches_released_boundary_conditionally",
-                "o13_public_properties_match_frozen_oracles",
+                "mno2_full_product_matches_released_boundary",
+                "ce2o3_property_layout_matches_released_boundary_conditionally",
+                "public_properties_match_frozen_oracles",
             ][..],
         ),
         (
             "gxtb_qvszp.rs",
             &[
-                "o12_3c_10f_0_all_103_h0_descriptors_have_binary_structural_extent",
-                "o12_3c_10f_4_all_29_f_elements_have_generic_coefficient_and_integral_response",
+                "all_103_h0_descriptors_have_binary_structural_extent",
+                "all_29_f_elements_have_generic_coefficient_and_integral_response",
                 "generated_gxtb_qvszp_basis_table_matches_source_for_all_supported_elements",
             ][..],
         ),
         (
             "gxtb_gradient.rs",
             &[
-                "o11_4_repulsion_owners_match_component_central_difference",
-                "o11_5_final_overlap_lagrangian_matches_central_difference",
-                "o11_5_owner_panel_total_matches_once_only_component_sum_and_central_difference",
-                "o11_2_eeqbc_qvszp_geometry_matches_central_difference",
-                "o11_2_h0_acp_matches_component_central_difference",
-                "o11_2_h0_anisotropy_field_writer_matches_central_difference",
-                "o11_6_h0_anisotropy_fixed_field_integral_writer_matches_central_difference",
-                "o11_3_tb_aes_owners_match_component_central_difference",
-                "o11_3_released_exchange_matches_component_central_difference",
-                "o11_3_spin_matches_component_central_difference",
-                "o11_4_d4srev_owners_match_component_central_difference",
+                "repulsion_owners_match_component_central_difference",
+                "final_overlap_lagrangian_matches_central_difference",
+                "owner_panel_total_matches_once_only_component_sum_and_central_difference",
+                "eeqbc_qvszp_geometry_matches_central_difference",
+                "h0_acp_matches_component_central_difference",
+                "h0_anisotropy_field_writer_matches_central_difference",
+                "h0_anisotropy_fixed_field_integral_writer_matches_central_difference",
+                "tb_aes_owners_match_component_central_difference",
+                "released_exchange_matches_component_central_difference",
+                "spin_matches_component_central_difference",
+                "d4srev_owners_match_component_central_difference",
             ][..],
         ),
     ] {
@@ -373,11 +373,11 @@ fn exhaustive_element_and_derivative_audits_are_opt_in() {
                 ),
                 (
                     "gxtb_water_trah_builds_ao_basis_sigma_response",
-                    "recovery-tests",
+                    "diagnostic-tests",
                 ),
                 (
                     "gxtb_fe3o4_pbc_autotrah_orbital_update_smoke",
-                    "recovery-tests",
+                    "diagnostic-tests",
                 ),
             ][..],
         ),
@@ -385,7 +385,7 @@ fn exhaustive_element_and_derivative_audits_are_opt_in() {
             "xtb/gxtb/exchange/tests.rs",
             &[(
                 "default_combined_exchange_keeps_diagnostic_kfock_source_refresh_available",
-                "recovery-tests",
+                "diagnostic-tests",
             )][..],
         ),
         (
@@ -393,19 +393,19 @@ fn exhaustive_element_and_derivative_audits_are_opt_in() {
             &[
                 (
                     "gxtb_h0_qvszp_descriptor_states_reproduce_binary_overlap_source_block",
-                    "recovery-tests",
+                    "diagnostic-tests",
                 ),
                 (
                     "gxtb_h0_basis_set_reproduces_binary_overlap_source_block_from_qeff_state",
-                    "recovery-tests",
+                    "diagnostic-tests",
                 ),
             ][..],
         ),
         (
             "xtb/singlepoint.rs",
             &[(
-                "o11_6_runtime_qvszp_adjoint_vectors_match_x86_water_writer_sequence",
-                "recovery-tests",
+                "runtime_qvszp_adjoint_vectors_match_x86_water_writer_sequence",
+                "diagnostic-tests",
             )][..],
         ),
     ] {
@@ -508,7 +508,7 @@ fn rust_crate_and_offline_archive_use_the_product_tb_layout() {
     for forbidden in [
         "crates/tb/tests/fixtures/gxtb",
         "crates/tb/benches",
-        "app/examples/recovery",
+        "app/examples",
     ] {
         assert!(
             archive.contains(forbidden),
@@ -563,7 +563,7 @@ fn gxtb_h0_gradient_uses_the_source_staged_gemm_boundary() {
         "g-xTB H0 gradient must call the separately named checked-in-source transform"
     );
     assert!(
-        h0.contains("diat_trafo_released_gxtb("),
+        h0.contains("diat_trafo_gxtb_ordered("),
         "g-xTB H0 value path must retain its separately named released accumulation boundary"
     );
 }
@@ -730,7 +730,7 @@ fn generic_scf_interfaces_use_method_neutral_hooks() {
         "Electrostatics",
         "PreparedSystem",
         "RuntimeCache",
-        "GxtbPolarization",
+        "spin::Polarization",
         "Expansion",
         "GxtbScfHooks",
         "GxtbSinglepointScfRuntime",
@@ -797,7 +797,7 @@ fn generic_scf_interfaces_use_method_neutral_hooks() {
             "Electrostatics",
             "PreparedSystem",
             "RuntimeCache",
-            "GxtbPolarization",
+            "spin::Polarization",
             "Expansion",
             "Model",
         ] {
@@ -913,7 +913,7 @@ fn oversized_orchestrators_are_split_by_owner() {
         "fn compute_final_derivatives(",
         "fn scf_iterate_with_model<",
         "fn get_hamiltonian_gradient_into_with_multipole_basis(",
-        "fn gxtb_h0_binary_anisotropy_field(",
+        "fn gxtb_h0_anisotropy_field(",
     ] {
         assert_eq!(
             first_party_source.matches(kernel).count(),
@@ -947,15 +947,14 @@ fn audit_recovery_is_feature_gated_and_tool_owned() {
     let exchange = fs::read_to_string(root.join("crates/tb/src/xtb/gxtb/exchange/mod.rs"))
         .expect("read production exchange module");
     let app_manifest = fs::read_to_string(root.join("app/Cargo.toml")).expect("read app manifest");
-    let audit_tool = fs::read_to_string(root.join("app/examples/recovery/gxtb_parity_probe.rs"))
+    let audit_tool = fs::read_to_string(root.join("app/examples/audit/gxtb_audit.rs"))
         .expect("read explicit audit tool");
-    let cycle_replay =
-        fs::read_to_string(root.join("app/examples/recovery/gxtb_o9_cycle_replay.rs"))
-            .expect("read O9 cycle replay tool");
+    let cycle_replay = fs::read_to_string(root.join("app/examples/audit/gxtb_scf_cycle_replay.rs"))
+        .expect("read O9 cycle replay tool");
 
     assert!(lib.contains("#[cfg(feature = \"gxtb-audit\")]\npub mod audit;"));
-    assert!(audit_mod.contains("pub mod exchange_recovery;"));
-    assert!(audit.contains("pub mod exchange_recovery"));
+    assert!(audit_mod.contains("pub mod exchange;"));
+    assert!(audit.contains("pub mod exchange"));
     assert!(audit.contains("pub mod binary"));
     assert!(!exchange.contains("mod recovery;"));
     assert!(!root
@@ -963,11 +962,11 @@ fn audit_recovery_is_feature_gated_and_tool_owned() {
         .exists());
 
     assert!(app_manifest.contains("name = \"gxtb-audit\""));
-    assert!(app_manifest.contains("path = \"examples/recovery/gxtb_parity_probe.rs\""));
-    assert!(app_manifest.contains("required-features = [\"recovery-tools\"]"));
+    assert!(app_manifest.contains("path = \"examples/audit/gxtb_audit.rs\""));
+    assert!(app_manifest.contains("required-features = [\"audit-tools\"]"));
     assert!(app_manifest.contains("\"tb/gxtb-audit\""));
     assert!(audit_tool.contains("use tb::audit::"));
-    assert!(cycle_replay.contains("use tb::audit::exchange_recovery::"));
+    assert!(cycle_replay.contains("use tb::audit::exchange::"));
     assert!(!cycle_replay.contains("tb::xtb::gxtb_exchange::"));
     for legacy in [
         "gxtb_exchange::recovery",

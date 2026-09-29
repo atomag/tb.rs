@@ -13,8 +13,8 @@ use nalgebra::Point3;
 use ndarray::Array2;
 use std::path::PathBuf;
 use tb::scf::build_integral_bundle_for_structure;
+use tb::xtb::gxtb;
 use tb::xtb::qvszp::gxtb_qvszp_basis_table;
-use tb::xtb::GxtbModel;
 
 fn fixture_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb")
@@ -83,7 +83,7 @@ fn max_abs_diff(a: &Array2<Real>, b: &Array2<Real>) -> (Real, usize, usize) {
 #[test]
 fn g1_production_descriptor_scf_s_matches_binary_get_kfock_s() {
     let structure = water();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -124,7 +124,7 @@ fn g1_production_descriptor_scf_s_matches_binary_get_kfock_s() {
 #[test]
 fn g1_h0_basis_s_is_distinct_from_binary_scf_s_but_finite() {
     let structure = water();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
@@ -188,7 +188,7 @@ fn g1_water_h0_fixture_molden_path_still_matches_binary_s() {
 fn g1_older_multicharge_eeq_is_not_binary_scf_s_owner() {
     use tb::multicharge::Eeqbc2025Parameters;
     let structure = water();
-    let model = GxtbModel::from_gxtb_tables_with_eeqbc_parameters(
+    let model = gxtb::Model::from_gxtb_tables_with_eeqbc_parameters(
         &structure,
         Eeqbc2025Parameters::multicharge_2025(),
     )

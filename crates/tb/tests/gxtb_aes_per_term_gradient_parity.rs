@@ -11,9 +11,9 @@ use mctc::env::Real;
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, Point3};
 use ndarray::Array2;
+use tb::xtb::gxtb;
 use tb::xtb::gxtb::multipole::electrostatics::{
     gxtb_aes_dipole_response_scales_from_tables, gxtb_aes_reference_distances_from_tables,
-    GxtbAesDampingParameters, GxtbAesTermWeights, GxtbAnisotropicElectrostatics,
 };
 
 fn probe() -> Structure {
@@ -67,37 +67,37 @@ fn quadrupoles(nat: usize) -> Array2<Real> {
 /// The five unit selectors used by the finite gradient assembly, in the order
 /// `charge_dipole, dipole_dipole, charge_quadrupole, dipole_quadrupole,
 /// quadrupole_quadrupole`.
-fn unit_selectors() -> [GxtbAesTermWeights; 5] {
+fn unit_selectors() -> [gxtb::multipole::electrostatics::TermWeights; 5] {
     [
-        GxtbAesTermWeights {
+        gxtb::multipole::electrostatics::TermWeights {
             charge_dipole: 1.0,
             dipole_dipole: 0.0,
             charge_quadrupole: 0.0,
             dipole_quadrupole: 0.0,
             quadrupole_quadrupole: 0.0,
         },
-        GxtbAesTermWeights {
+        gxtb::multipole::electrostatics::TermWeights {
             charge_dipole: 0.0,
             dipole_dipole: 1.0,
             charge_quadrupole: 0.0,
             dipole_quadrupole: 0.0,
             quadrupole_quadrupole: 0.0,
         },
-        GxtbAesTermWeights {
+        gxtb::multipole::electrostatics::TermWeights {
             charge_dipole: 0.0,
             dipole_dipole: 0.0,
             charge_quadrupole: 1.0,
             dipole_quadrupole: 0.0,
             quadrupole_quadrupole: 0.0,
         },
-        GxtbAesTermWeights {
+        gxtb::multipole::electrostatics::TermWeights {
             charge_dipole: 0.0,
             dipole_dipole: 0.0,
             charge_quadrupole: 0.0,
             dipole_quadrupole: 1.0,
             quadrupole_quadrupole: 0.0,
         },
-        GxtbAesTermWeights {
+        gxtb::multipole::electrostatics::TermWeights {
             charge_dipole: 0.0,
             dipole_dipole: 0.0,
             charge_quadrupole: 0.0,
@@ -107,13 +107,13 @@ fn unit_selectors() -> [GxtbAesTermWeights; 5] {
     ]
 }
 
-fn model(structure: &Structure) -> GxtbAnisotropicElectrostatics {
+fn model(structure: &Structure) -> gxtb::multipole::electrostatics::Electrostatics {
     let reference_distances = gxtb_aes_reference_distances_from_tables(structure).unwrap();
     let scales = gxtb_aes_dipole_response_scales_from_tables(structure).unwrap();
-    GxtbAnisotropicElectrostatics::from_reference_distances_with_dipole_response_scales(
+    gxtb::multipole::electrostatics::Electrostatics::from_reference_distances_with_dipole_response_scales(
         reference_distances,
-        GxtbAesDampingParameters::gxtb_2025_defaults(),
-        GxtbAesTermWeights::all_multipole_terms(),
+        gxtb::multipole::electrostatics::DampingParameters::gxtb_2025_defaults(),
+        gxtb::multipole::electrostatics::TermWeights::all_multipole_terms(),
         scales,
     )
     .unwrap()

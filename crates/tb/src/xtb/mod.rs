@@ -58,27 +58,8 @@ pub use gfn2::{Gfn2, Gfn2Calculation, Gfn2Dispersion};
 pub use gxtb::{Gxtb, GxtbCalculation, GxtbDispersion};
 pub use session::StateReuse;
 
-// Compatibility type names at the broader xTB namespace. The canonical names
-// live under `xtb::gxtb` and its physical submodules.
-pub use gxtb::charge::{
-    GxtbFirstOrderShellTb, GxtbFourthOrderShellTb, GxtbSecondOrderShellTb, GxtbShellTbEnergy,
-    GxtbShellTbRuntime, GxtbThirdOrderShellTb,
-};
-#[doc(hidden)]
-pub use gxtb::exchange::{
-    GxtbMfxDenseFock, GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
-};
-pub use gxtb::model::{
-    GxtbAtomMap, GxtbDerivativeCapability, GxtbElementRepulsionParameters,
-    GxtbFixedDensityAoComponent, GxtbFixedDensityElectronicComponentSet, GxtbModelCache,
-    GxtbOneElectronHamiltonian, GxtbPreparedPreScfComponents, GxtbRepulsionInput,
-    GxtbRepulsionModel,
-};
-#[doc(hidden)]
-pub use gxtb::multipole::electrostatics::GxtbAnisotropicElectrostatics;
-#[doc(hidden)]
-pub use gxtb::spin::GxtbSpinPolarization;
-pub use gxtb::Model as GxtbModel;
+pub use gxtb::model::{GxtbFixedDensityAoComponent, GxtbFixedDensityElectronicComponentSet};
+
 pub use h0::CoreHamiltonian;
 pub use optimization::{OptimizationResult, OptimizationSettings};
 pub use singlepoint::{

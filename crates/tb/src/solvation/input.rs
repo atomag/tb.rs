@@ -385,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn test_legacy_electrostatic_builder_preserves_reference_born_parameters() {
+    fn test_electrostatic_builder_preserves_reference_born_parameters() {
         let input = SolvationInput::new(MethodFamily::Gfn2)
             .with_electrostatic(ElectrostaticInput::alpb(Solvent::water()));
         let model = new_alpb(

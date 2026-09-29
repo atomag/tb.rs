@@ -1552,7 +1552,7 @@ fn gxtb_spin_polarization_participates_in_driver_potential_and_energy() {
     .expect("run one spin-polarized g-xTB SCF iteration");
 
     let gxtb_spin =
-        GxtbPolarization::from_gxtb_tables(&structure, &basis).expect("build g-xTB spin");
+        spin::Polarization::from_gxtb_tables(&structure, &basis).expect("build g-xTB spin");
     let mut expected_runtime =
         Expansion::from_gxtb_tables(&structure, &basis, &coordination_numbers).unwrap();
     let gxtb_aes = Electrostatics::from_gxtb_tables_with_coordination_numbers(
@@ -2481,7 +2481,7 @@ fn gxtb_restricted_cycle2_fock_does_not_reuse_stale_mo_triangle() {
 }
 
 #[test]
-fn o10_6_live_six_case_driver_matches_raw_diis_state_and_handoff_trajectories() {
+fn live_six_case_driver_matches_raw_diis_state_and_handoff_trajectories() {
     let fixture_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb");
     let mut worst_raw = 0.0_f64;
     let mut worst_solve = 0.0_f64;
@@ -2590,9 +2590,9 @@ fn o10_6_live_six_case_driver_matches_raw_diis_state_and_handoff_trajectories() 
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 // Opt-in: focused O12 discovery gate: runs the complete asymmetric periodic SCF trace
-fn o12_6b_nacoo2_live_trace_reports_first_x86_boundary_divergence() {
+fn nacoo2_live_trace_reports_first_x86_boundary_divergence() {
     let structure = read_periodic_parity_structure_for_scf_driver("NaCoO2_layered.poscar");
     let capture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../var/gxtb_recovery/o12_periodic/nacoo2_scf_cycles_x86_v.jsonl");
@@ -2697,9 +2697,9 @@ fn o12_6b_nacoo2_live_trace_reports_first_x86_boundary_divergence() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 // Opt-in: focused O12 unrestricted ownership gate: runs one Fe3O4 periodic SCF cycle
-fn o12_6c_fe3o4_cycle1_full_unrestricted_fock_matches_x86() {
+fn fe3o4_cycle1_full_unrestricted_fock_matches_x86() {
     let mut input_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     input_path.push("../../app/tests/fixtures/gxtb/fe3o4_pbc/Fe3O4.poscar");
     let mut structure = read_structure(&input_path, None, CoordinateUnit::Angstrom)
@@ -2782,9 +2782,9 @@ fn o12_6c_fe3o4_cycle1_full_unrestricted_fock_matches_x86() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 // Opt-in: focused O12 exact gate: runs one Ce2O3 periodic SCF cycle
-fn o12_6d_ce2o3_cycle1_unrestricted_fock_matches_released_x86() {
+fn ce2o3_cycle1_unrestricted_fock_matches_released_x86() {
     let input_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/parity_systems/Ce2O3_a_type.poscar");
     let mut structure = read_structure(&input_path, None, CoordinateUnit::Angstrom)
@@ -3293,7 +3293,7 @@ fn gxtb_later_cycle_source_handoff_replays_mixed_source_state_and_exposes_fock_r
         assert_eq!(trace.source_atomic_charges.len(), 1);
         assert_eq!(trace.source_shell_charges.len(), 1);
         let replay = model
-            .fixed_density_fock_from_recovered_mixed_source_state(
+            .fixed_density_fock_from_mixed_source_state(
                 &structure,
                 &basis,
                 &geometry.integrals,
@@ -4165,8 +4165,8 @@ fn trah_ao_sigma_includes_active_dense_fock_response() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-// Opt-in: WIP g-xTB TRAH convergence probe; run with --features recovery-tests
+#[cfg(feature = "diagnostic-tests")]
+// Opt-in: WIP g-xTB TRAH convergence probe; run with --features diagnostic-tests
 fn gxtb_water_trah_builds_ao_basis_sigma_response() {
     reset_trah_ao_sigma_response_calls();
     let structure = water_structure_for_gxtb_trace();
@@ -4338,8 +4338,8 @@ fn gfn2_mno2_pbc_trah_sigma_matches_finite_difference_gradient() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-// Opt-in: long WIP Fe3O4 AutoTRAH convergence probe; run with --features recovery-tests --release
+#[cfg(feature = "diagnostic-tests")]
+// Opt-in: long WIP Fe3O4 AutoTRAH convergence probe; run with --features diagnostic-tests --release
 fn gxtb_fe3o4_pbc_autotrah_orbital_update_smoke() {
     let structure = fe3o4_pbc_structure_for_gxtb_trace();
     let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);

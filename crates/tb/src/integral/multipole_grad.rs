@@ -3205,7 +3205,7 @@ mod tests {
     }
 
     #[test]
-    fn test_h0_workspace_kernel_matches_legacy_outputs() {
+    fn test_h0_workspace_kernel_matches_reference_outputs() {
         let (cgto_s, _) = create_test_basis();
         let cgto_d = create_test_d_cgto();
         let vec: [Real; 3] = [0.73, -0.41, 0.29];
@@ -3550,7 +3550,7 @@ mod tests {
     }
 
     #[test]
-    fn test_h0_direct_weighted_contract_matches_legacy_spd_contraction() {
+    fn test_h0_direct_weighted_contract_matches_reference_spd_contraction() {
         let vec: [Real; 3] = [0.73, -0.41, 0.29];
         let r2: Real = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
         let intcut = 1e12;

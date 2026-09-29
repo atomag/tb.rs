@@ -3,7 +3,8 @@
 use anyhow::{bail, Context, Result};
 use mctc::io::{read_structure, CoordinateUnit};
 use std::{path::Path, time::Instant};
-use tb::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
+use tb::xtb::gxtb;
+
 use tb::{
     xtb::{Gfn2, Gxtb, XtbCalculation, XtbModel},
     ScfOptions,
@@ -45,11 +46,11 @@ fn run() -> Result<()> {
         "gfn2" => XtbModel::Gfn2(Gfn2::default()),
         "gfn2-spin" => XtbModel::Gfn2(Gfn2::default().with_spin_polarization()),
         "gxtb-cpu" => {
-            XtbModel::Gxtb(Gxtb::default().with_execution(GxtbExecutionPolicy::cpu_reference()))
+            XtbModel::Gxtb(Gxtb::default().with_execution(gxtb::scf::ExecutionPolicy::cpu_reference()))
         }
-        "gxtb-gpu" => XtbModel::Gxtb(Gxtb::default().with_execution(GxtbExecutionPolicy {
-            one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
-            scf: ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired,
+        "gxtb-gpu" => XtbModel::Gxtb(Gxtb::default().with_execution(gxtb::scf::ExecutionPolicy {
+            one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
+            scf: gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired,
         })),
         _ => bail!("invalid method"),
     };

@@ -1,7 +1,5 @@
 use super::*;
 
-#[doc(hidden)]
-pub use self::OnsiteFock as GxtbOfxDenseFock;
 /// Onsite Fock-exchange contribution.
 pub use self::OnsiteFock as Fock;
 
@@ -620,7 +618,7 @@ pub struct OnsiteFock {
     lambda: Array2<Real>,
 }
 
-impl GxtbOfxDenseFock {
+impl OnsiteFock {
     pub fn from_lambda(lambda: Array2<Real>) -> Result<Self> {
         if lambda.nrows() == 0 || lambda.nrows() != lambda.ncols() {
             return Err(Error::InvalidInput(format!(
@@ -669,7 +667,7 @@ impl GxtbOfxDenseFock {
     }
 }
 
-impl DenseFockContribution for GxtbOfxDenseFock {
+impl DenseFockContribution for OnsiteFock {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }

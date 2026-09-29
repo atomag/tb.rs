@@ -38,7 +38,7 @@ PRODUCTION_CRATES = {"algebra", "dftd4", "hdf5-lite", "mctc", "stda", "tb"}
 FORBIDDEN_ARCHIVE_PREFIXES = (
     "crates/tb/tests/fixtures/gxtb/",
     "crates/tb/benches/",
-    "app/examples/recovery/",
+    "app/examples/",
 )
 REQUIRED_ENTRIES = {
     ".cargo/config.toml",

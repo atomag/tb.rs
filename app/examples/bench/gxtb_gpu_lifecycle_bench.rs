@@ -1,12 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use tb::xtb::gxtb;
 
 use anyhow::{bail, Context, Result};
 use mctc::env::Real;
 use mctc::io::{read_structure, CoordinateUnit, Structure};
 use serde_json::json;
 use tb::scf::ScfEigensolver;
-use tb::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
+
 use tb::xtb::gxtb::ResponseLevel;
 use tb::xtb::{EnergyResult, Gxtb, ScfOptions, StateReuse};
 
@@ -22,7 +23,7 @@ enum Mode {
 #[derive(Debug, Clone, Copy)]
 enum PipelinePolicy {
     Cpu,
-    Legacy,
+    WebGpuBridge,
     Fused,
     Overlap,
     Pipeline,
@@ -34,14 +35,14 @@ impl PipelinePolicy {
     fn parse(value: &str) -> Result<Self> {
         match value {
             "cpu" => Ok(Self::Cpu),
-            "legacy" => Ok(Self::Legacy),
+            "bridge" => Ok(Self::WebGpuBridge),
             "fused" => Ok(Self::Fused),
             "overlap" => Ok(Self::Overlap),
             "pipeline" => Ok(Self::Pipeline),
             "resident" => Ok(Self::Resident),
             "crossover" => Ok(Self::Crossover),
             _ => bail!(
-                "unknown SCF policy {value:?}; expected cpu, legacy, fused, overlap, pipeline, resident, or crossover"
+                "unknown SCF policy {value:?}; expected cpu, bridge, fused, overlap, pipeline, resident, or crossover"
             ),
         }
     }
@@ -49,7 +50,7 @@ impl PipelinePolicy {
     const fn label(self) -> &'static str {
         match self {
             Self::Cpu => "cpu_f64",
-            Self::Legacy => "legacy_bridge",
+            Self::WebGpuBridge => "webgpu_bridge",
             Self::Fused => "fused_hybrid",
             Self::Overlap => "fused_hybrid_overlap",
             Self::Pipeline => "generation_pipeline",
@@ -58,25 +59,25 @@ impl PipelinePolicy {
         }
     }
 
-    const fn one_electron_policy(self) -> ScfGxtbOneElectronPolicy {
+    const fn one_electron_policy(self) -> gxtb::scf::OneElectronPolicy {
         match self {
-            Self::Cpu => ScfGxtbOneElectronPolicy::CpuF64,
-            Self::Legacy | Self::Fused | Self::Overlap | Self::Pipeline | Self::Resident => {
-                ScfGxtbOneElectronPolicy::WebGpuF32Required
+            Self::Cpu => gxtb::scf::OneElectronPolicy::CpuF64,
+            Self::WebGpuBridge | Self::Fused | Self::Overlap | Self::Pipeline | Self::Resident => {
+                gxtb::scf::OneElectronPolicy::WebGpuF32Required
             }
-            Self::Crossover => ScfGxtbOneElectronPolicy::MeasuredCrossover,
+            Self::Crossover => gxtb::scf::OneElectronPolicy::MeasuredCrossover,
         }
     }
 
-    const fn scf_policy(self) -> ScfGxtbScfPolicy {
+    const fn scf_policy(self) -> gxtb::scf::IterationPolicy {
         match self {
-            Self::Cpu => ScfGxtbScfPolicy::CpuF64,
-            Self::Legacy => ScfGxtbScfPolicy::WebGpuF32Required,
-            Self::Fused => ScfGxtbScfPolicy::WebGpuF32FusedHybridRequired,
-            Self::Overlap => ScfGxtbScfPolicy::WebGpuF32FusedHybridOverlapRequired,
-            Self::Pipeline => ScfGxtbScfPolicy::WebGpuF32GenerationPipelineRequired,
-            Self::Resident => ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired,
-            Self::Crossover => ScfGxtbScfPolicy::MeasuredCrossover,
+            Self::Cpu => gxtb::scf::IterationPolicy::CpuF64,
+            Self::WebGpuBridge => gxtb::scf::IterationPolicy::WebGpuF32Required,
+            Self::Fused => gxtb::scf::IterationPolicy::WebGpuF32FusedHybridRequired,
+            Self::Overlap => gxtb::scf::IterationPolicy::WebGpuF32FusedHybridOverlapRequired,
+            Self::Pipeline => gxtb::scf::IterationPolicy::WebGpuF32GenerationPipelineRequired,
+            Self::Resident => gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired,
+            Self::Crossover => gxtb::scf::IterationPolicy::MeasuredCrossover,
         }
     }
 }
@@ -117,7 +118,7 @@ fn run() -> Result<()> {
     let args = std::env::args().collect::<Vec<_>>();
     if args.len() < 3 {
         bail!(
-            "usage: {} <fresh-session|runtime-fresh|runtime-restart|device-restart|geometry-update> <geometry> [charge=0] [unpaired=0] [repeats=5] [geometry-delta-bohr=0.002] [cpu|legacy|fused|overlap|pipeline|resident|crossover] [max-iterations=250]",
+            "usage: {} <fresh-session|runtime-fresh|runtime-restart|device-restart|geometry-update> <geometry> [charge=0] [unpaired=0] [repeats=5] [geometry-delta-bohr=0.002] [cpu|bridge|fused|overlap|pipeline|resident|crossover] [max-iterations=250]",
             args.first()
                 .map(String::as_str)
                 .unwrap_or("gxtb-gpu-lifecycle-bench")
@@ -134,7 +135,7 @@ fn run() -> Result<()> {
         .map(String::as_str)
         .map(PipelinePolicy::parse)
         .transpose()?
-        .unwrap_or(PipelinePolicy::Legacy);
+        .unwrap_or(PipelinePolicy::WebGpuBridge);
     if repeats == 0 {
         bail!("repeats must be positive");
     }
@@ -198,7 +199,7 @@ fn method(pipeline: PipelinePolicy) -> Gxtb {
     // Every mode measures energy; both backends request the same capability.
     Gxtb::default()
         .with_response_level(ResponseLevel::Energy)
-        .with_execution(GxtbExecutionPolicy {
+        .with_execution(gxtb::scf::ExecutionPolicy {
             one_electron: pipeline.one_electron_policy(),
             scf: pipeline.scf_policy(),
         })

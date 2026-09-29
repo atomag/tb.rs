@@ -5,6 +5,7 @@ use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use ndarray::Array2;
 use std::path::{Path, PathBuf};
+use tb::xtb::gxtb;
 use tb::xtb::singlepoint::{
     gxtb_d4srev_fixed_density_lagrangian, gxtb_d4srev_fixed_density_response,
     gxtb_exchange_fixed_density_lagrangian, gxtb_exchange_fixed_density_response,
@@ -20,7 +21,6 @@ use tb::xtb::singlepoint::{
     gxtb_spin_fixed_density_lagrangian, gxtb_spin_fixed_density_response,
     gxtb_tb_aes_fixed_density_lagrangian, gxtb_tb_aes_fixed_density_response,
 };
-use tb::xtb::GxtbModel;
 
 const BOHR_PER_ANGSTROM: Real = 1.889_726_124_620_440_4;
 const STEP: Real = 1.0e-5;
@@ -33,7 +33,7 @@ fn fixture_root() -> PathBuf {
 #[test]
 #[cfg(feature = "slow-tests")]
 // Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
-fn o11_4_repulsion_owners_match_component_central_difference() {
+fn repulsion_owners_match_component_central_difference() {
     let labels = ["distance", "internal_cn", "accepted_charge"];
     let mut owner_count = 0usize;
     let mut worst_gradient = [0.0_f64; 3];
@@ -61,7 +61,7 @@ fn o11_4_repulsion_owners_match_component_central_difference() {
         structure.total_charge = charge;
         structure.num_unpaired = unpaired;
         let density = owner_density_channels(&fixture);
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -173,7 +173,7 @@ fn o11_4_repulsion_owners_match_component_central_difference() {
 #[test]
 #[cfg(feature = "slow-tests")]
 // Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
-fn o11_5_final_overlap_lagrangian_matches_central_difference() {
+fn final_overlap_lagrangian_matches_central_difference() {
     let mut owner_count = 0usize;
     let mut worst_gradient_error = 0.0_f64;
     let mut worst_sigma_error = 0.0_f64;
@@ -201,7 +201,7 @@ fn o11_5_final_overlap_lagrangian_matches_central_difference() {
         structure.num_unpaired = unpaired;
         let density = owner_density_channels(&fixture);
         let xmat = deterministic_xmat_channels(&density);
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -256,7 +256,7 @@ fn o11_5_final_overlap_lagrangian_matches_central_difference() {
 #[test]
 #[cfg(feature = "slow-tests")]
 // Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
-fn o11_5_owner_panel_total_matches_once_only_component_sum_and_central_difference() {
+fn owner_panel_total_matches_once_only_component_sum_and_central_difference() {
     let expected_names = [
         "atomic_increment",
         "qvszp_eeqbc",
@@ -300,7 +300,7 @@ fn o11_5_owner_panel_total_matches_once_only_component_sum_and_central_differenc
         structure.num_unpaired = unpaired;
         let density = owner_density_channels(&fixture);
         let xmat = deterministic_xmat_channels(&density);
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -467,7 +467,7 @@ fn deterministic_xmat_channels(density: &[Array2<Real>]) -> Vec<Array2<Real>> {
 #[test]
 #[cfg(feature = "slow-tests")]
 // Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
-fn o11_2_eeqbc_qvszp_geometry_matches_central_difference() {
+fn eeqbc_qvszp_geometry_matches_central_difference() {
     let mut owner_count = 0usize;
     let mut worst_gradient_error = 0.0_f64;
     let mut worst_sigma_error = 0.0_f64;
@@ -497,7 +497,7 @@ fn o11_2_eeqbc_qvszp_geometry_matches_central_difference() {
         structure.num_unpaired = unpaired;
         let density = owner_density_channels(&fixture);
         let xmat = deterministic_xmat_channels(&density);
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -617,7 +617,7 @@ fn max_abs(matrix: &Array2<Real>) -> Real {
 #[test]
 #[cfg(feature = "slow-tests")]
 // Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
-fn o11_2_h0_acp_matches_component_central_difference() {
+fn h0_acp_matches_component_central_difference() {
     let mut owner_count = 0usize;
     let mut worst_gradient_error = 0.0_f64;
     let mut worst_sigma_error = 0.0_f64;
@@ -648,7 +648,7 @@ fn o11_2_h0_acp_matches_component_central_difference() {
         structure.total_charge = charge;
         structure.num_unpaired = unpaired;
         let density = owner_density_channels(&fixture);
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -770,7 +770,7 @@ fn o11_2_h0_acp_matches_component_central_difference() {
 #[test]
 #[cfg(feature = "slow-tests")]
 // Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
-fn o11_2_h0_anisotropy_field_writer_matches_central_difference() {
+fn h0_anisotropy_field_writer_matches_central_difference() {
     let mut owner_count = 0usize;
     let mut worst_error = 0.0_f64;
     let mut worst_case = None;
@@ -796,7 +796,7 @@ fn o11_2_h0_anisotropy_field_writer_matches_central_difference() {
         structure.total_charge = charge;
         structure.num_unpaired = unpaired;
         let density = owner_density_channels(&fixture);
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -860,7 +860,7 @@ fn o11_2_h0_anisotropy_field_writer_matches_central_difference() {
 #[test]
 #[cfg(feature = "slow-tests")]
 // Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
-fn o11_6_h0_anisotropy_fixed_field_integral_writer_matches_central_difference() {
+fn h0_anisotropy_fixed_field_integral_writer_matches_central_difference() {
     let mut owner_count = 0usize;
     let mut worst_gradient_error = 0.0_f64;
     let mut worst_sigma_error = 0.0_f64;
@@ -888,7 +888,7 @@ fn o11_6_h0_anisotropy_fixed_field_integral_writer_matches_central_difference() 
         structure.total_charge = charge;
         structure.num_unpaired = unpaired;
         let density = owner_density_channels(&fixture);
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -981,7 +981,7 @@ fn o11_6_h0_anisotropy_fixed_field_integral_writer_matches_central_difference() 
 #[test]
 #[cfg(feature = "slow-tests")]
 // Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
-fn o11_3_tb_aes_owners_match_component_central_difference() {
+fn tb_aes_owners_match_component_central_difference() {
     let labels = [
         "tb1",
         "tb2",
@@ -1019,7 +1019,7 @@ fn o11_3_tb_aes_owners_match_component_central_difference() {
         structure.total_charge = charge;
         structure.num_unpaired = unpaired;
         let density = owner_density_channels(&fixture);
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -1136,7 +1136,7 @@ fn o11_3_tb_aes_owners_match_component_central_difference() {
 #[test]
 #[cfg(feature = "slow-tests")]
 // Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
-fn o11_3_released_exchange_matches_component_central_difference() {
+fn released_exchange_matches_component_central_difference() {
     let mut owner_count = 0usize;
     let mut worst_gradient_error = 0.0_f64;
     let mut worst_sigma_error = 0.0_f64;
@@ -1165,7 +1165,7 @@ fn o11_3_released_exchange_matches_component_central_difference() {
         structure.total_charge = charge;
         structure.num_unpaired = unpaired;
         let density = owner_density_channels(&fixture);
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -1264,7 +1264,7 @@ fn o11_3_released_exchange_matches_component_central_difference() {
 #[test]
 #[cfg(feature = "slow-tests")]
 // Opt-in: exhaustive open-shell central-difference recovery audit; run with --features slow-tests --release
-fn o11_3_spin_matches_component_central_difference() {
+fn spin_matches_component_central_difference() {
     let mut owner_count = 0usize;
     let mut worst_gradient_error = 0.0_f64;
     let mut worst_sigma_error = 0.0_f64;
@@ -1290,7 +1290,7 @@ fn o11_3_spin_matches_component_central_difference() {
         structure.num_unpaired = unpaired;
         let density = owner_density_channels(&fixture);
         assert_eq!(density.len(), 2, "O11.3d requires alpha/beta fixtures");
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -1380,7 +1380,7 @@ fn o11_3_spin_matches_component_central_difference() {
 #[test]
 #[cfg(feature = "slow-tests")]
 // Opt-in: exhaustive six-case central-difference recovery audit; run with --features slow-tests --release
-fn o11_4_d4srev_owners_match_component_central_difference() {
+fn d4srev_owners_match_component_central_difference() {
     let labels = ["two_body_pair", "two_body_cn", "accepted_charge", "atm"];
     let mut owner_count = 0usize;
     let mut worst_gradient = [0.0_f64; 4];
@@ -1408,7 +1408,7 @@ fn o11_4_d4srev_owners_match_component_central_difference() {
         structure.total_charge = charge;
         structure.num_unpaired = unpaired;
         let density = owner_density_channels(&fixture);
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let components = model
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap();

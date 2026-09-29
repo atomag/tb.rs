@@ -1,10 +1,5 @@
 use super::*;
-
-#[doc(hidden)]
-pub use self::{
-    Energy as GxtbDenseExchangeEnergy, Fock as GxtbMfxOfxDenseFock,
-    MullikenFock as GxtbMfxDenseFock,
-};
+use crate::xtb::gxtb;
 
 /// Named scalar pieces of the g-xTB exchange boundary.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -30,10 +25,10 @@ pub struct Energy {
 #[derive(Debug, Clone)]
 pub struct MullikenFock {
     gamma: Array2<Real>,
-    gradient_parameters: Option<GxtbMfxKernelParameters>,
+    gradient_parameters: Option<gxtb::exchange::mulliken::Kernel>,
 }
 
-impl GxtbMfxDenseFock {
+impl MullikenFock {
     pub fn from_ao_gamma(gamma: Array2<Real>) -> Result<Self> {
         if gamma.nrows() == 0 || gamma.nrows() != gamma.ncols() {
             return Err(Error::InvalidInput(format!(
@@ -58,7 +53,7 @@ impl GxtbMfxDenseFock {
         structure: &Structure,
         basis: &BasisSet,
         reference_distances: ArrayView2<'_, Real>,
-        parameters: GxtbMfxKernelParameters,
+        parameters: gxtb::exchange::mulliken::Kernel,
     ) -> Result<Self> {
         let gamma =
             gxtb_mfx_ao_gamma_from_tables(structure, basis, reference_distances, parameters)?;
@@ -82,7 +77,7 @@ impl GxtbMfxDenseFock {
             structure,
             basis,
             reference_distances.view(),
-            GxtbMfxKernelParameters::gxtb_2025_defaults(),
+            gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
         )
     }
 
@@ -102,7 +97,7 @@ impl GxtbMfxDenseFock {
     }
 }
 
-impl DenseFockContribution for GxtbMfxDenseFock {
+impl DenseFockContribution for MullikenFock {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -405,12 +400,11 @@ pub struct Fock {
 }
 
 #[derive(Debug, Clone)]
-enum GxtbExchangeStorage {
-    /// Explicit diagnostic/replay state may expose both paper matrices and an
+enum GxtbExchangeStorage {    /// Explicit diagnostic/replay state may expose both paper matrices and an
     /// optional recovered KFOCK owner.
     Diagnostic {
-        mfx: GxtbMfxDenseFock,
-        ofx: GxtbOfxDenseFock,
+        mfx: MullikenFock,
+        ofx: gxtb::exchange::onsite::Fock,
         kfock: Option<GxtbKfockDenseFock>,
     },
     /// Normal released production owns KFOCK exclusively.
@@ -443,7 +437,7 @@ impl GxtbNextFockCache {
     }
 }
 
-impl GxtbMfxOfxDenseFock {
+impl Fock {
     /// Publish the source read from the same resident SCF generation as X/P.
     /// The derivative ladder must consume this value without a host Fock rebuild.
     pub(crate) fn retain_resident_derivative_handoff(
@@ -460,21 +454,21 @@ impl GxtbMfxOfxDenseFock {
         Ok(())
     }
 
-    pub fn new(mfx: GxtbMfxDenseFock, ofx: GxtbOfxDenseFock) -> Result<Self> {
+    pub fn new(mfx: MullikenFock, ofx: gxtb::exchange::onsite::Fock) -> Result<Self> {
         Self::with_term_weights(mfx, ofx, GxtbExchangeTermWeights::mfx_ofx_only())
     }
 
     pub fn with_term_weights(
-        mfx: GxtbMfxDenseFock,
-        ofx: GxtbOfxDenseFock,
+        mfx: MullikenFock,
+        ofx: gxtb::exchange::onsite::Fock,
         term_weights: GxtbExchangeTermWeights,
     ) -> Result<Self> {
         Self::with_optional_kfock(mfx, ofx, None, term_weights)
     }
 
     pub fn with_kfock_runtime(
-        mfx: GxtbMfxDenseFock,
-        ofx: GxtbOfxDenseFock,
+        mfx: MullikenFock,
+        ofx: gxtb::exchange::onsite::Fock,
         kfock: GxtbKfockDenseFock,
         term_weights: GxtbExchangeTermWeights,
     ) -> Result<Self> {
@@ -482,8 +476,8 @@ impl GxtbMfxOfxDenseFock {
     }
 
     fn with_optional_kfock(
-        mfx: GxtbMfxDenseFock,
-        ofx: GxtbOfxDenseFock,
+        mfx: MullikenFock,
+        ofx: gxtb::exchange::onsite::Fock,
         kfock: Option<GxtbKfockDenseFock>,
         term_weights: GxtbExchangeTermWeights,
     ) -> Result<Self> {
@@ -527,15 +521,19 @@ impl GxtbMfxOfxDenseFock {
         structure: &Structure,
         basis: &BasisSet,
         reference_distances: ArrayView2<'_, Real>,
-        parameters: GxtbMfxKernelParameters,
+        parameters: gxtb::exchange::mulliken::Kernel,
         fock_exchange_fraction: Real,
     ) -> Result<Self> {
         let mfx =
-            GxtbMfxDenseFock::from_gxtb_tables(structure, basis, reference_distances, parameters)?;
+            MullikenFock::from_gxtb_tables(structure, basis, reference_distances, parameters)?;
         let kfock = GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(structure, basis)?;
         Self::with_optional_kfock(
             mfx,
-            GxtbOfxDenseFock::from_gxtb_tables(structure, basis, fock_exchange_fraction)?,
+            gxtb::exchange::onsite::Fock::from_gxtb_tables(
+                structure,
+                basis,
+                fock_exchange_fraction,
+            )?,
             Some(kfock),
             GxtbExchangeTermWeights::production_defaults(),
         )
@@ -550,11 +548,11 @@ impl GxtbMfxOfxDenseFock {
         structure: &Structure,
         basis: &BasisSet,
     ) -> Result<Self> {
-        let mfx = GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?;
+        let mfx = MullikenFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?;
         let kfock = GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(structure, basis)?;
         Self::with_optional_kfock(
             mfx,
-            GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?,
+            gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?,
             Some(kfock),
             GxtbExchangeTermWeights::production_defaults(),
         )
@@ -579,7 +577,7 @@ impl GxtbMfxOfxDenseFock {
         })
     }
 
-    pub fn mfx(&self) -> &GxtbMfxDenseFock {
+    pub fn mfx(&self) -> &MullikenFock {
         match &self.storage {
             GxtbExchangeStorage::Diagnostic { mfx, .. } => mfx,
             GxtbExchangeStorage::Combined { .. } => {
@@ -588,7 +586,7 @@ impl GxtbMfxOfxDenseFock {
         }
     }
 
-    pub fn ofx(&self) -> &GxtbOfxDenseFock {
+    pub fn ofx(&self) -> &gxtb::exchange::onsite::Fock {
         match &self.storage {
             GxtbExchangeStorage::Diagnostic { ofx, .. } => ofx,
             GxtbExchangeStorage::Combined { .. } => {
@@ -597,7 +595,7 @@ impl GxtbMfxOfxDenseFock {
         }
     }
 
-    fn ofx_mut(&mut self) -> &mut GxtbOfxDenseFock {
+    fn ofx_mut(&mut self) -> &mut gxtb::exchange::onsite::Fock {
         match &mut self.storage {
             GxtbExchangeStorage::Diagnostic { ofx, .. } => ofx,
             GxtbExchangeStorage::Combined { .. } => {
@@ -686,7 +684,7 @@ impl GxtbMfxOfxDenseFock {
         overlap: &Array2<Real>,
         density: &[Array2<Real>],
         nspin: usize,
-    ) -> Result<GxtbDenseExchangeEnergy> {
+    ) -> Result<Energy> {
         self.component_energy_for_density_with_shell_charges(
             structure, basis, overlap, density, nspin, None,
         )
@@ -705,7 +703,7 @@ impl GxtbMfxOfxDenseFock {
         density: &[Array2<Real>],
         nspin: usize,
         charge_shell_charges: Option<ArrayView1<'_, Real>>,
-    ) -> Result<GxtbDenseExchangeEnergy> {
+    ) -> Result<Energy> {
         let input = DenseFockInput {
             structure,
             basis,
@@ -717,10 +715,7 @@ impl GxtbMfxOfxDenseFock {
         self.component_energy_for_input(input)
     }
 
-    fn component_energy_for_input(
-        &mut self,
-        input: DenseFockInput<'_>,
-    ) -> Result<GxtbDenseExchangeEnergy> {
+    fn component_energy_for_input(&mut self, input: DenseFockInput<'_>) -> Result<Energy> {
         let mut e_mfx = 0.0;
         let mut e_mfx_same_center = 0.0;
         let mut e_mfx_offsite = 0.0;
@@ -763,7 +758,7 @@ impl GxtbMfxOfxDenseFock {
         let e_combined = kfock_hadamard_energy(self.kfock_mut(), input, combined_weight)?;
         let separate_exchange_total = self.term_weights.mfx * e_mfx + self.term_weights.ofx * e_ofx;
         let total = separate_exchange_total + self.term_weights.combined_exchange * e_combined;
-        Ok(GxtbDenseExchangeEnergy {
+        Ok(Energy {
             mfx: e_mfx,
             mfx_same_center: e_mfx_same_center,
             mfx_offsite: e_mfx_offsite,
@@ -1413,8 +1408,8 @@ pub fn gxtb_exchange_source_generator_from_gxtb_tables(
     density: &[Array2<Real>],
     nspin: usize,
 ) -> Result<SourceGeneratorOutput> {
-    let mfx = GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?;
-    let ofx = GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?;
+    let mfx = MullikenFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?;
+    let ofx = gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?;
     gxtb_exchange_source_generator_from_ao_tables(
         structure,
         basis,
@@ -1631,8 +1626,8 @@ pub fn gxtb_apply_exchange_sources_to_spin_fock(
 }
 
 fn add_mfx_ofx_gradient_sigma_for_input(
-    mfx: &GxtbMfxDenseFock,
-    ofx: &GxtbOfxDenseFock,
+    mfx: &MullikenFock,
+    ofx: &gxtb::exchange::onsite::Fock,
     input: DenseFockInput<'_>,
     gradient: &mut Array2<Real>,
     sigma: &mut Array2<Real>,
@@ -1699,7 +1694,7 @@ fn add_mfx_ofx_gradient_sigma_for_input(
     }
 
     let gradient_parameters = if mfx_scale == 0.0 {
-        GxtbMfxKernelParameters::gxtb_2025_defaults()
+        gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults()
     } else {
         mfx.gradient_parameters.ok_or_else(|| {
             Error::InvalidInput(
@@ -2581,7 +2576,7 @@ pub(crate) fn live_qsh_kfock_directional_fock_derivative(
 }
 
 #[cfg(all(test, feature = "gxtb-audit"))]
-pub(crate) fn recovered_kfock_hadamard_directional_fock_derivative(
+pub(crate) fn combined_exchange_directional_fock_derivative(
     kfock: &GxtbKfockDenseFock,
     input: DenseFockInput<'_>,
     density: ArrayView2<'_, Real>,
@@ -3132,7 +3127,7 @@ fn mfx_gamma_derivative_pair_contraction(
     reference_distance: Real,
     shell_hubbard: &[Real],
     average_exponent: &[Real],
-    parameters: GxtbMfxKernelParameters,
+    parameters: gxtb::exchange::mulliken::Kernel,
 ) -> Result<[Real; 3]> {
     let nao = basis.nao();
     if adjoint.dim() != (basis.nao(), basis.nao()) || distance <= 0.0 {
@@ -3304,7 +3299,7 @@ fn kfock_explicit_adjoint_gradient_sigma_from_source_adjoints(
     let nat = input.structure.natoms;
     let mut gradient = Array2::<Real>::zeros((nat, 3));
     let mut sigma = Array2::<Real>::zeros((3, 3));
-    let gradient_parameters = GxtbMfxKernelParameters::gxtb_2025_defaults();
+    let gradient_parameters = gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults();
     let reference_distances = gxtb_mfx_reference_distances_from_tables(input.structure)?;
     let atom_parameters = gxtb_mfx_atom_parameters_from_tables(input.structure)?;
     let pair_strength = gxtb_bocorr_pair_strength_from_atom_parameters(&atom_parameters)?;
@@ -3450,7 +3445,7 @@ fn kfock_hadamard_gradient_sigma_for_prepared_input_channel(
         )));
     }
 
-    let gradient_parameters = GxtbMfxKernelParameters::gxtb_2025_defaults();
+    let gradient_parameters = gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults();
     let zero_ao_derivative = Array2::<Real>::zeros((nao, nao));
     let zero_atom_derivative = Array2::<Real>::zeros((nat, nat));
     let reference_distances = gxtb_mfx_reference_distances_from_tables(input.structure)?;
@@ -3773,7 +3768,7 @@ pub(crate) fn mfx_gamma_derivative_pair_matrix(
     reference_distance: Real,
     shell_hubbard: &[Real],
     average_exponent: &[Real],
-    parameters: GxtbMfxKernelParameters,
+    parameters: gxtb::exchange::mulliken::Kernel,
 ) -> Result<Array2<Real>> {
     if direction >= 3 {
         return Err(Error::InvalidInput(format!(
@@ -3803,7 +3798,7 @@ fn mfx_gamma_derivative_pair_matrices(
     reference_distance: Real,
     shell_hubbard: &[Real],
     average_exponent: &[Real],
-    parameters: GxtbMfxKernelParameters,
+    parameters: gxtb::exchange::mulliken::Kernel,
 ) -> Result<[Array2<Real>; 3]> {
     let nao = basis.nao();
     let mut derivatives = std::array::from_fn(|_| Array2::zeros((nao, nao)));
@@ -3981,7 +3976,7 @@ fn gxtb_exchange_cgto_for_shell(basis: &BasisSet, atom: usize, shell: usize) -> 
 }
 
 fn gxtb_mfx_energy_for_input(
-    mfx: &GxtbMfxDenseFock,
+    mfx: &MullikenFock,
     input: DenseFockInput<'_>,
     term_weights: GxtbExchangeTermWeights,
 ) -> Result<Real> {
@@ -3999,7 +3994,7 @@ fn gxtb_mfx_energy_for_input(
     Ok(energy)
 }
 
-impl DenseFockContribution for GxtbMfxOfxDenseFock {
+impl DenseFockContribution for Fock {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -4256,7 +4251,7 @@ impl DenseFockContribution for GxtbMfxOfxDenseFock {
         let total = separate_exchange_total + self.term_weights.combined_exchange * e_combined;
         if diagnostic_env_var_os!(GXTB_EXCHANGE_TRACE_ENV).is_some() {
             eprintln!(
-                "DBG_GXTB_EXCHANGE e_mfx={:.16e} e_ofx={:.16e} e_recovered_kfock_hadamard={:.16e} total={:.16e} total_without_recovered_kfock={:.16e} weight_mfx={:.16e} weight_ofx={:.16e} weight_recovered={:.16e}",
+                "DBG_GXTB_EXCHANGE e_mfx={:.16e} e_ofx={:.16e} e_combined_exchange={:.16e} total={:.16e} separate_exchange_total={:.16e} weight_mfx={:.16e} weight_ofx={:.16e} weight_combined_exchange={:.16e}",
                 e_mfx,
                 e_ofx,
                 e_combined,

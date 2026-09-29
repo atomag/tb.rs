@@ -1,5 +1,6 @@
 #![cfg_attr(feature = "gxtb-audit", allow(dead_code))]
 use super::*;
+use crate::xtb::gxtb;
 
 #[cfg(test)]
 mod tests {
@@ -360,7 +361,7 @@ mod tests {
     }
 
     #[test]
-    fn o11_released_kfock_live_qsh_overlap_directional_derivative_matches_central_difference() {
+    fn released_kfock_live_qsh_overlap_directional_derivative_matches_central_difference() {
         let (structure, basis, overlap, densities, qsh, _) = owner_water_kfock_inputs();
         let nao = basis.nao();
         let mut direction = Array2::<Real>::zeros((nao, nao));
@@ -382,7 +383,7 @@ mod tests {
         let dqsh = gxtb_kfock_charge_shell_overlap_directional_derivative(input, direction.view())
             .unwrap();
         let mut exchange =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
         let analytic = exchange
             .complete_overlap_directional_derivative_for_density_with_shell_charges(
                 &structure,
@@ -401,7 +402,7 @@ mod tests {
         let plus_qsh = &qsh + &(STEP * &dqsh);
         let minus_qsh = &qsh - &(STEP * &dqsh);
         let mut plus =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
         let plus_energy = plus
             .energy(DenseFockInput {
                 structure: &structure,
@@ -413,7 +414,7 @@ mod tests {
             })
             .unwrap();
         let mut minus =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
         let minus_energy = minus
             .energy(DenseFockInput {
                 structure: &structure,
@@ -434,7 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn o11_3b_released_shell_gamma_and_atom_bo_sources_match_central_difference() {
+    fn released_shell_gamma_and_atom_bo_sources_match_central_difference() {
         let (structure, basis, _, _, _, _) = owner_water_kfock_inputs();
         let iat = 1usize;
         let jat = 0usize;
@@ -470,7 +471,7 @@ mod tests {
             reference_distances[[iat, jat]],
             &shell_hubbard,
             &average_exponent,
-            GxtbMfxKernelParameters::gxtb_2025_defaults(),
+            gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
         )
         .unwrap();
         let analytic_bo = gxtb_bocorr_damping_derivative_pair_matrix(
@@ -487,14 +488,14 @@ mod tests {
             &plus,
             &basis,
             reference_distances.view(),
-            GxtbMfxKernelParameters::gxtb_2025_defaults(),
+            gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
         )
         .unwrap();
         let minus_gamma = gxtb_mfx_ao_gamma_from_tables(
             &minus,
             &basis,
             reference_distances.view(),
-            GxtbMfxKernelParameters::gxtb_2025_defaults(),
+            gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
         )
         .unwrap();
         let numerical_gamma = (plus_gamma - minus_gamma) / (2.0 * STEP);
@@ -526,7 +527,7 @@ mod tests {
     }
 
     #[test]
-    fn o11_6_recovered_kfock_explicit_sources_match_x86_water_writer() {
+    fn released_kfock_explicit_sources_match_x86_water_writer() {
         let (structure, basis, overlap, densities, qsh, _) = owner_water_kfock_inputs();
         let input = DenseFockInput {
             structure: &structure,
@@ -580,14 +581,14 @@ mod tests {
                         reference_distances[[iat, jat]],
                         &shell_hubbard,
                         &average_exponent,
-                        GxtbMfxKernelParameters::gxtb_2025_defaults(),
+                        gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
                     )
                     .unwrap();
                     let dbocorr = gxtb_bocorr_damping_derivative_pair_matrix(
                         &structure, iat, jat, distance, &vector, direction,
                     )
                     .unwrap();
-                    let gamma_fock = recovered_kfock_hadamard_directional_fock_derivative(
+                    let gamma_fock = combined_exchange_directional_fock_derivative(
                         &kfock,
                         input,
                         densities[0].view(),
@@ -596,7 +597,7 @@ mod tests {
                         zero_atom.view(),
                     )
                     .unwrap();
-                    let bocorr_fock = recovered_kfock_hadamard_directional_fock_derivative(
+                    let bocorr_fock = combined_exchange_directional_fock_derivative(
                         &kfock,
                         input,
                         densities[0].view(),
@@ -631,7 +632,7 @@ mod tests {
         }
         let explicit = &gamma_gradient + &bocorr_gradient;
         let mut released_runtime =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
                 .expect("build production released exchange runtime");
         let split = released_runtime
             .kfock_derivative_split_for_density_with_shell_charges(
@@ -1023,7 +1024,7 @@ mod tests {
     fn runtime_combined_gradient_avoids_coordinate_fock_replays() {
         let (structure, basis, overlap, densities, qsh, _) = owner_water_kfock_inputs();
         let mut runtime =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
                 .expect("build production released exchange runtime");
 
         reset_gxtb_kfock_directional_fock_replay_count();
@@ -1168,7 +1169,7 @@ mod tests {
         let densities = vec![density];
         let qsh = Array1::<Real>::zeros(basis.nsh);
         let mut contribution =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
         assert!(contribution.preserves_exact_scf_blocks());
         let mut fock = vec![Array2::<Real>::zeros((basis.nao(), basis.nao()))];
         contribution
@@ -1295,7 +1296,8 @@ mod tests {
         let densities = vec![density.clone()];
         let mut fock = vec![array![[0.05, 0.01], [0.01, -0.02]]];
 
-        let mut contribution = GxtbMfxDenseFock::from_ao_gamma(gamma.clone()).unwrap();
+        let mut contribution =
+            gxtb::exchange::mulliken::Fock::from_ao_gamma(gamma.clone()).unwrap();
         let expected_delta = mfx_fock_matrix(overlap.view(), density.view(), gamma.view()).unwrap();
         contribution
             .add_fock(
@@ -1400,7 +1402,7 @@ mod tests {
             ofx_energy_from_dual_density(&basis, dual_density.view(), lambda.view()).unwrap();
         let base_fock = fock[0].clone();
 
-        let mut contribution = GxtbOfxDenseFock::from_lambda(lambda.clone()).unwrap();
+        let mut contribution = gxtb::exchange::onsite::Fock::from_lambda(lambda.clone()).unwrap();
         contribution
             .add_fock(
                 DenseFockInput {
@@ -1511,9 +1513,9 @@ mod tests {
             + ofx_energy_from_dual_density(&basis, dual_density.view(), lambda.view()).unwrap();
         let base_fock = fock[0].clone();
 
-        let mut contribution = GxtbMfxOfxDenseFock::new(
-            GxtbMfxDenseFock::from_ao_gamma(gamma.clone()).unwrap(),
-            GxtbOfxDenseFock::from_lambda(lambda.clone()).unwrap(),
+        let mut contribution = gxtb::exchange::Fock::new(
+            gxtb::exchange::mulliken::Fock::from_ao_gamma(gamma.clone()).unwrap(),
+            gxtb::exchange::onsite::Fock::from_lambda(lambda.clone()).unwrap(),
         )
         .unwrap();
         contribution
@@ -1741,9 +1743,9 @@ mod tests {
         let density_plus = &density + &step;
         let density_minus = &density - &step;
 
-        let mut contribution = GxtbMfxOfxDenseFock::new(
-            GxtbMfxDenseFock::from_ao_gamma(gamma).unwrap(),
-            GxtbOfxDenseFock::from_lambda(lambda).unwrap(),
+        let mut contribution = gxtb::exchange::Fock::new(
+            gxtb::exchange::mulliken::Fock::from_ao_gamma(gamma).unwrap(),
+            gxtb::exchange::onsite::Fock::from_lambda(lambda).unwrap(),
         )
         .unwrap();
 
@@ -1797,7 +1799,7 @@ mod tests {
     }
 
     #[test]
-    fn recovered_kfock_dense_runtime_matches_curated_water_owner_cache() {
+    fn released_kfock_dense_runtime_matches_curated_water_owner_cache() {
         let (structure, basis, overlap, densities, qsh, expected) = owner_water_kfock_inputs();
         let nao = basis.nao();
         let mut actual = vec![Array2::zeros((nao, nao))];
@@ -1828,17 +1830,17 @@ mod tests {
     }
 
     #[test]
-    fn combined_exchange_can_run_explicit_recovered_kfock_runtime() {
+    fn combined_exchange_can_run_explicit_released_kfock_runtime() {
         let (structure, basis, overlap, densities, qsh, expected) = owner_water_kfock_inputs();
         let nao = basis.nao();
         let mut actual = vec![Array2::zeros((nao, nao))];
         let kfock =
             GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges(&structure, &basis, qsh.view())
                 .expect("build released get_kfock dense Fock runtime");
-        let mut contribution = GxtbMfxOfxDenseFock::with_kfock_runtime(
-            GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+        let mut contribution = gxtb::exchange::Fock::with_kfock_runtime(
+            gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
                 .expect("build default g-xTB MFX dense Fock"),
-            GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+            gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
                 .expect("build default g-xTB OFX dense Fock"),
             kfock,
             GxtbExchangeTermWeights {
@@ -1913,9 +1915,15 @@ mod tests {
                 qsh.view(),
             )
             .unwrap();
-            GxtbMfxOfxDenseFock::with_kfock_runtime(
-                GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
-                GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
+            gxtb::exchange::Fock::with_kfock_runtime(
+                gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(
+                    &structure, &basis,
+                )
+                .unwrap(),
+                gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(
+                    &structure, &basis,
+                )
+                .unwrap(),
                 kfock,
                 GxtbExchangeTermWeights::production_defaults(),
             )
@@ -1980,9 +1988,15 @@ mod tests {
                 qsh.view(),
             )
             .unwrap();
-            GxtbMfxOfxDenseFock::with_kfock_runtime(
-                GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
-                GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
+            gxtb::exchange::Fock::with_kfock_runtime(
+                gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(
+                    &structure, &basis,
+                )
+                .unwrap(),
+                gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(
+                    &structure, &basis,
+                )
+                .unwrap(),
                 kfock,
                 GxtbExchangeTermWeights::production_defaults(),
             )
@@ -2113,9 +2127,15 @@ mod tests {
                 qsh.view(),
             )
             .unwrap();
-            GxtbMfxOfxDenseFock::with_kfock_runtime(
-                GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
-                GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
+            gxtb::exchange::Fock::with_kfock_runtime(
+                gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(
+                    &structure, &basis,
+                )
+                .unwrap(),
+                gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(
+                    &structure, &basis,
+                )
+                .unwrap(),
                 kfock,
                 GxtbExchangeTermWeights::production_defaults(),
             )
@@ -2196,9 +2216,9 @@ mod tests {
 
     #[test]
     fn mfx_ofx_only_constructor_exposes_inactive_released_kfock_owner() {
-        let contribution = GxtbMfxOfxDenseFock::new(
-            GxtbMfxDenseFock::from_ao_gamma(array![[0.7]]).unwrap(),
-            GxtbOfxDenseFock::from_lambda(array![[0.0]]).unwrap(),
+        let contribution = gxtb::exchange::Fock::new(
+            gxtb::exchange::mulliken::Fock::from_ao_gamma(array![[0.7]]).unwrap(),
+            gxtb::exchange::onsite::Fock::from_lambda(array![[0.0]]).unwrap(),
         )
         .unwrap();
 
@@ -2225,7 +2245,7 @@ mod tests {
         let (structure, basis, overlap, densities, qsh, expected_kao) = owner_water_kfock_inputs();
 
         let mut source_contribution =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
                 .expect("build default g-xTB combined exchange");
         assert_close(
             "default recovered get_kfock Hadamard gate",
@@ -2292,7 +2312,7 @@ mod tests {
 
         let mut direct = vec![Array2::zeros((basis.nao(), basis.nao()))];
         let mut direct_contribution =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
                 .expect("build direct default g-xTB combined exchange");
         direct_contribution
             .add_fock(
@@ -2348,7 +2368,7 @@ mod tests {
     fn binary_defaults_execute_only_released_exchange_owner() {
         let (structure, basis, overlap, densities, qsh, _) = owner_water_kfock_inputs();
         let mut contribution =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
                 .expect("build released-default exchange");
 
         let sources = contribution
@@ -2393,7 +2413,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "recovery-tests")]
+    #[cfg(feature = "diagnostic-tests")]
     // Opt-in: intermediate K-Fock source recovery diagnostic; final-product parity is authoritative
     fn default_combined_exchange_keeps_diagnostic_kfock_source_refresh_available() {
         let fixture = load_gxtb_kfock_fixture();
@@ -2403,7 +2423,7 @@ mod tests {
         let densities = vec![density];
         let mut fock = vec![Array2::zeros((fixture.nao, fixture.nao))];
         let mut contribution =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
                 .expect("build default g-xTB combined dense exchange");
         assert!(
             contribution.kfock().is_some(),
@@ -2540,9 +2560,9 @@ mod tests {
     fn combined_exchange_component_energy_reports_same_center_onsite_handoff() {
         let (structure, basis, overlap, density, gamma, lambda) = oxygen_sp_exchange_test_inputs();
         let densities = vec![density.clone()];
-        let mut contribution = GxtbMfxOfxDenseFock::new(
-            GxtbMfxDenseFock::from_ao_gamma(gamma.clone()).unwrap(),
-            GxtbOfxDenseFock::from_lambda(lambda.clone()).unwrap(),
+        let mut contribution = gxtb::exchange::Fock::new(
+            gxtb::exchange::mulliken::Fock::from_ao_gamma(gamma.clone()).unwrap(),
+            gxtb::exchange::onsite::Fock::from_lambda(lambda.clone()).unwrap(),
         )
         .unwrap();
 
@@ -2614,9 +2634,9 @@ mod tests {
         let beta_density = alpha_density.mapv(|value| 0.35 * value);
         let densities = vec![alpha_density.clone(), beta_density.clone()];
 
-        let mut contribution = GxtbMfxOfxDenseFock::with_term_weights(
-            GxtbMfxDenseFock::from_ao_gamma(gamma.clone()).unwrap(),
-            GxtbOfxDenseFock::from_lambda(lambda.clone()).unwrap(),
+        let mut contribution = gxtb::exchange::Fock::with_term_weights(
+            gxtb::exchange::mulliken::Fock::from_ao_gamma(gamma.clone()).unwrap(),
+            gxtb::exchange::onsite::Fock::from_lambda(lambda.clone()).unwrap(),
             GxtbExchangeTermWeights::mfx_ofx_only(),
         )
         .unwrap();
@@ -2696,9 +2716,9 @@ mod tests {
     fn combined_exchange_can_scale_finite_same_center_mfx_handoff() {
         let (structure, basis, overlap, density, gamma, lambda) = oxygen_sp_exchange_test_inputs();
         let densities = vec![density.clone()];
-        let mut contribution = GxtbMfxOfxDenseFock::with_term_weights(
-            GxtbMfxDenseFock::from_ao_gamma(gamma.clone()).unwrap(),
-            GxtbOfxDenseFock::from_lambda(lambda.clone()).unwrap(),
+        let mut contribution = gxtb::exchange::Fock::with_term_weights(
+            gxtb::exchange::mulliken::Fock::from_ao_gamma(gamma.clone()).unwrap(),
+            gxtb::exchange::onsite::Fock::from_lambda(lambda.clone()).unwrap(),
             GxtbExchangeTermWeights {
                 mfx: 1.0,
                 ofx: 1.0,
@@ -2812,9 +2832,9 @@ mod tests {
         });
         let lambda = Array2::<Real>::zeros((basis.nao, basis.nao));
         let densities = vec![density.clone()];
-        let mut contribution = GxtbMfxOfxDenseFock::with_term_weights(
-            GxtbMfxDenseFock::from_ao_gamma(gamma.clone()).unwrap(),
-            GxtbOfxDenseFock::from_lambda(lambda).unwrap(),
+        let mut contribution = gxtb::exchange::Fock::with_term_weights(
+            gxtb::exchange::mulliken::Fock::from_ao_gamma(gamma.clone()).unwrap(),
+            gxtb::exchange::onsite::Fock::from_lambda(lambda).unwrap(),
             GxtbExchangeTermWeights {
                 mfx: 1.0,
                 ofx: 1.0,
@@ -2879,9 +2899,9 @@ mod tests {
         let beta_density = alpha_density.mapv(|value| 0.35 * value);
         let densities = vec![alpha_density.clone(), beta_density.clone()];
 
-        let mut contribution = GxtbMfxOfxDenseFock::with_term_weights(
-            GxtbMfxDenseFock::from_ao_gamma(gamma.clone()).unwrap(),
-            GxtbOfxDenseFock::from_lambda(lambda.clone()).unwrap(),
+        let mut contribution = gxtb::exchange::Fock::with_term_weights(
+            gxtb::exchange::mulliken::Fock::from_ao_gamma(gamma.clone()).unwrap(),
+            gxtb::exchange::onsite::Fock::from_lambda(lambda.clone()).unwrap(),
             GxtbExchangeTermWeights {
                 mfx: 1.0,
                 ofx: 1.0,
@@ -2958,7 +2978,7 @@ mod tests {
     fn default_combined_exchange_reports_semantic_kfock_runtime_status() {
         let (structure, _model, basis) = water_prescf_basis_for_binary_kfock_fixture();
         let contribution =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
                 .expect("build default g-xTB combined exchange");
         assert_close(
             "default KFOCK owner weight",
@@ -2986,9 +3006,10 @@ mod tests {
     #[test]
     fn production_released_exchange_retains_no_inactive_paper_matrices() {
         let (structure, _model, basis) = water_prescf_basis_for_binary_kfock_fixture();
-        let contribution =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_production_defaults(&structure, &basis)
-                .expect("build compact production exchange");
+        let contribution = gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_production_defaults(
+            &structure, &basis,
+        )
+        .expect("build compact production exchange");
 
         assert_eq!(
             contribution.exchange_owner().unwrap(),

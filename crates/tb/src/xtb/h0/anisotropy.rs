@@ -306,7 +306,7 @@ pub struct GxtbAddVmpToH1CallSite {
 /// multipole-rank calls, not per-spin calls; spin traversal lives inside the
 /// lowerer and must not be inferred from the number of call sites.
 #[cfg(any(test, feature = "gxtb-audit"))]
-pub fn gxtb_add_vmp_to_h1_recovered_rank_call_sites() -> [GxtbAddVmpToH1CallSite; 2] {
+pub fn gxtb_add_vmp_to_h1_released_rank_call_sites() -> [GxtbAddVmpToH1CallSite; 2] {
     [
         GxtbAddVmpToH1CallSite {
             call_address: GXTB_ADD_VMP_TO_H1_CALL_DIPOLE,

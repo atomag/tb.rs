@@ -8,6 +8,23 @@
 
 Date started: 2026-06-10
 
+## 2026-09-29 — Semantic naming and obsolete-alias removal
+
+Canonical physical namespaces, tool roles, and test categories are documented
+in `docs/naming.md`. This change removes 36 obsolete compatibility type names,
+renames 151 stage-prefixed functions, and moves seven developer/audit sources.
+The final all-target CPU/WebGPU/CLI/sTDA check passes. Focused verification has
+117 passing Rust regression tests, five passing documentation tests, and 21
+passing Python tests. The protected set of 11,826 tracked evidence/dependency
+files is byte-identical. Existing historical sections below are preserved.
+
+The maintained WebGPU fast gate remains open: both attempts exceeded its
+unchanged 30-second test-build cap before runtime tests could execute. The
+final-source attempt used cached dependencies and stopped compiling `tb`.
+No time limits or numerical tolerances were relaxed. Detailed commands, logs,
+validation-only vendor overlay, and the invalid-element boundary fix are
+recorded in `docs/naming.md` and `target/naming-cleanup/`.
+
 Principles:
 
 - No fallback implementation: every production function must trace to paper, binary decompilation, generated code, or an existing translated tblite component.

@@ -6,9 +6,8 @@ use std::path::Path;
 use tb::properties::{
     ExcitationMethod, ExcitationRequest, TransitionResponseMethod, TransitionResponseRequest,
 };
-use tb::xtb::gxtb::scf::{
-    GxtbExecutionPolicy, ScfGxtbOneElectronPolicy as H0, ScfGxtbScfPolicy as Scf,
-};
+use tb::xtb::gxtb;
+
 use tb::xtb::{Gxtb, ScfOptions};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -78,24 +77,24 @@ fn run() -> Result<()> {
             continue;
         }
         for (policy, one_electron, scf) in [
-            ("cpu", H0::CpuF64, Scf::CpuF64),
+            ("cpu", gxtb::scf::OneElectronPolicy::CpuF64, gxtb::scf::IterationPolicy::CpuF64),
             (
                 "gpu",
-                H0::WebGpuF32Required,
-                Scf::WebGpuF32GenerationPipelineRequired,
+                gxtb::scf::OneElectronPolicy::WebGpuF32Required,
+                gxtb::scf::IterationPolicy::WebGpuF32GenerationPipelineRequired,
             ),
             (
                 "cpu_h0_gpu_scf",
-                H0::CpuF64,
-                Scf::WebGpuF32GenerationPipelineRequired,
+                gxtb::scf::OneElectronPolicy::CpuF64,
+                gxtb::scf::IterationPolicy::WebGpuF32GenerationPipelineRequired,
             ),
-            ("gpu_h0_cpu_scf", H0::WebGpuF32Required, Scf::CpuF64),
+            ("gpu_h0_cpu_scf", gxtb::scf::OneElectronPolicy::WebGpuF32Required, gxtb::scf::IterationPolicy::CpuF64),
         ] {
             if policy_filter.is_some_and(|requested| requested != policy) {
                 continue;
             }
             let mut session = Gxtb::default()
-                .with_execution(GxtbExecutionPolicy { one_electron, scf })
+                .with_execution(gxtb::scf::ExecutionPolicy { one_electron, scf })
                 .prepare(structure.clone())?;
             let options = ScfOptions {
                 eigensolver: tb::scf::ScfEigensolver::Sygvd,

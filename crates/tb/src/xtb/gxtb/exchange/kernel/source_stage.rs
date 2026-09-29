@@ -38,26 +38,17 @@ pub struct GxtbKfockSourceStage {
     pub onsite_fx_vectors: GxtbKfockOnsiteFxSourceVectors,
 }
 
-/// Binary-observed source matrices passed as visible arg5 to the shell helper.
+/// Binary-observed matrices shared by shell, atom, onsite-FX, and onsite-RI helpers.
 ///
-/// ARM64 callsite snapshots for the finite `get_kfock` shell helper show the
-/// three visible source operands below. This struct intentionally covers only
-/// the shell-helper `arg5` sources; the onsite-FX and onsite-RI late sources
-/// remain separate producer targets until their callsites are captured.
+/// Field names identify the source-family formulas. The original shell-helper
+/// `arg5` descriptors and subsequent ARM64 `x7` captures identify the same
+/// payload families; their callsites remain recorded in the binary audit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbKfockSourceMatrices {
     pub overlap_density_source: Array2<Real>,
     pub half_overlap_density_overlap_source: Array2<Real>,
     pub untransformed_density_source: Array2<Real>,
 }
-
-/// Binary-observed source matrices shared by shell, atom, onsite-FX, and onsite-RI helpers.
-///
-/// The field names use the source-family formulas. The raw shell-helper
-/// descriptor labels that first exposed them stay in the callsite comments;
-/// later ARM64 captures show the atom and onsite helpers read the same payload
-/// families via visible `x7` source descriptors.
-pub type GxtbKfockHadamardSources = GxtbKfockSourceMatrices;
 
 /// Build the three recovered single-column inputs to the onsite-FX source calls.
 ///
@@ -246,7 +237,7 @@ pub fn gxtb_kfock_shell_sources_from_density_overlap(
 pub fn gxtb_kfock_hadamard_sources_from_density_overlap(
     density_spin_slice: ArrayView2<'_, Real>,
     overlap: ArrayView2<'_, Real>,
-) -> Result<GxtbKfockHadamardSources> {
+) -> Result<GxtbKfockSourceMatrices> {
     gxtb_kfock_shell_sources_from_density_overlap(density_spin_slice, overlap)
 }
 

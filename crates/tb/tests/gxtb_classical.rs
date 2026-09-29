@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tb::container::ContainerCache;
 use tb::disp::d4::D4Dispersion;
-use tb::xtb::GxtbModel;
+use tb::xtb::gxtb;
 
 const OWNER_CASES: [&str; 6] = [
     "water",
@@ -216,7 +216,7 @@ fn owner_case_geometry(owner: &str) -> (&'static str, f64, usize) {
     }
 }
 
-fn o9_case_geometry(owner: &str) -> &'static str {
+fn case_geometry(owner: &str) -> &'static str {
     match owner {
         "water_normal" => "water_normal.xyz",
         "co2_linear" => "co2_linear.xyz",
@@ -229,7 +229,7 @@ fn o9_case_geometry(owner: &str) -> &'static str {
 }
 
 #[test]
-fn o10_1_six_case_fixed_density_classical_boundaries_are_complete_hashed_and_exact() {
+fn six_case_fixed_density_classical_boundaries_are_complete_hashed_and_exact() {
     let root = fixture_root();
     for owner in OWNER_CASES {
         let fixture_path = root.join(owner).join("classical_boundaries.json");
@@ -361,7 +361,7 @@ fn o10_1_six_case_fixed_density_classical_boundaries_are_complete_hashed_and_exa
 }
 
 #[test]
-fn o10_2_released_d4_density_writeback_is_active_and_energy_dual() {
+fn released_d4_density_writeback_is_active_and_energy_dual() {
     let root = fixture_root();
     let fixture = load_json(&root.join("water/d4_density_duality.json"));
     let o0 = load_json(&root.join("water/one_electron.json"));
@@ -447,7 +447,7 @@ fn o10_2_released_d4_density_writeback_is_active_and_energy_dual() {
 }
 
 #[test]
-fn o10_3_six_case_current_charge_linear_repulsion_energy_and_potential_match_released() {
+fn six_case_current_charge_linear_repulsion_energy_and_potential_match_released() {
     let root = fixture_root();
     for owner in OWNER_CASES {
         let fixture = load_json(&root.join(owner).join("classical_boundaries.json"));
@@ -457,7 +457,7 @@ fn o10_3_six_case_current_charge_linear_repulsion_energy_and_potential_match_rel
                 .unwrap_or_else(|error| panic!("{owner} structure: {error}"));
         structure.total_charge = charge;
         structure.num_unpaired = unpaired;
-        let model = GxtbModel::from_gxtb_tables(&structure)
+        let model = gxtb::Model::from_gxtb_tables(&structure)
             .unwrap_or_else(|error| panic!("{owner} g-xTB model: {error}"));
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, charge)
@@ -546,7 +546,7 @@ fn o10_3_six_case_current_charge_linear_repulsion_energy_and_potential_match_rel
 }
 
 #[test]
-fn o10_4a_all_cycle_frozen_classical_fock_decomposes_into_repulsion_and_d4_atom_owners() {
+fn all_cycle_frozen_classical_fock_decomposes_into_repulsion_and_d4_atom_owners() {
     let root = fixture_root();
     let mut reconstruction_max = 0.0_f64;
     let mut same_atom_diagonal_max = 0.0_f64;
@@ -570,14 +570,14 @@ fn o10_4a_all_cycle_frozen_classical_fock_decomposes_into_repulsion_and_d4_atom_
         assert_eq!(overlap.len(), nao * nao);
 
         let mut structure = read_structure(
-            &root.join(owner).join(o9_case_geometry(owner)),
+            &root.join(owner).join(case_geometry(owner)),
             None,
             CoordinateUnit::Angstrom,
         )
         .unwrap_or_else(|error| panic!("{owner} structure: {error}"));
         structure.total_charge = 0.0;
         structure.num_unpaired = 0;
-        let model = GxtbModel::from_gxtb_tables(&structure)
+        let model = gxtb::Model::from_gxtb_tables(&structure)
             .unwrap_or_else(|error| panic!("{owner} g-xTB model: {error}"));
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
@@ -699,7 +699,7 @@ fn o10_4a_all_cycle_frozen_classical_fock_decomposes_into_repulsion_and_d4_atom_
 
 #[test]
 #[cfg(feature = "binary-audit-tests")]
-fn o10_4b_released_d4srev_constructor_matches_six_case_fixed_density_boundaries() {
+fn released_d4srev_constructor_matches_six_case_fixed_density_boundaries() {
     let root = fixture_root();
     for owner in OWNER_CASES {
         let (geometry, charge, unpaired) = owner_case_geometry(owner);
@@ -779,7 +779,7 @@ fn o10_4b_released_d4srev_constructor_matches_six_case_fixed_density_boundaries(
 
 #[test]
 #[cfg(feature = "binary-audit-tests")]
-fn o10_5a_released_d4srev_non_self_consistent_energy_matches_six_case_x86_boundary() {
+fn released_d4srev_non_self_consistent_energy_matches_six_case_x86_boundary() {
     // Printed by the released x86 constructor before SCF, then causally bound
     // to dftd4_model_type::get_dispersion3_derivs and the screened three-body
     // virtual dispatch. D4S-rev evaluates this owner at q=0, so water and its

@@ -9,7 +9,7 @@ The integration suite is partitioned by cost and provenance so the default inner
 | Periodic | `periodic-tests` | PBC/Ewald/translation workflow regressions | `cargo test -p tb --features periodic-tests` |
 | Finite difference | `finite-difference-tests` | expensive analytical-vs-numerical derivative checks | `cargo test -p tb --features finite-difference-tests` |
 | Slow | `slow-tests` | long-running gradient, heavy-element, and solvation integration tests | `cargo test -p tb --features slow-tests` |
-| Recovery | `recovery-tests` | reverse-engineering fixtures and recovered-boundary diagnostics; enables `gxtb-audit` | `cargo test -p tb --features recovery-tests` |
+| Recovery | `diagnostic-tests` | reverse-engineering fixtures and recovered-boundary diagnostics; enables `gxtb-audit` | `cargo test -p tb --features diagnostic-tests` |
 | Binary audit | `binary-audit-tests` | opt-in bitwise/released-binary audit tests | `cargo test -p tb --features binary-audit-tests` |
 
 Features can be combined when a change crosses boundaries, for example `--features parity-tests,periodic-tests`. Binary/recovery support is excluded from ordinary production compilation.

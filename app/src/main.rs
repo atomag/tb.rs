@@ -102,6 +102,7 @@ mod tests {
                 solvation: None,
             },
             gradient: Array2::from_shape_vec((2, 3), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap(),
+            deformation_derivative: None,
             stress: Some(
                 Array2::from_shape_vec((3, 3), vec![1.0, 0.1, 0.2, 0.3, 2.0, 0.4, 0.5, 0.6, 3.0])
                     .unwrap(),
@@ -455,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn property_gxtb_rejects_legacy_stda_parameter_files() {
+    fn property_gxtb_rejects_reference_stda_parameter_files() {
         let error = reject_gxtb_stda_parameters(Some(Path::new("paramv.xtb")), None).unwrap_err();
         assert!(error.to_string().contains("not applicable"));
     }

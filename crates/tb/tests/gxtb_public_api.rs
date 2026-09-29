@@ -1,5 +1,6 @@
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
+use tb::xtb::gxtb;
 use tb::xtb::{Gfn2, Gfn2Calculation, Gxtb, GxtbCalculation, StateReuse, XtbCalculation, XtbModel};
 use tb::{AtomicEnergyResult, EnergyResult, GradientResult, ScfOptions};
 
@@ -204,10 +205,10 @@ fn invalid_and_unavailable_responses_are_errors() {
 #[test]
 fn required_backend_is_preserved_for_properties() {
     use tb::properties::{PolarizabilityMethod, PolarizabilityRequest, PropertyRequest};
-    use tb::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbScfPolicy};
-    let method = Gxtb::default().with_execution(GxtbExecutionPolicy {
-        scf: ScfGxtbScfPolicy::WebGpuF32Required,
-        ..GxtbExecutionPolicy::default()
+
+    let method = Gxtb::default().with_execution(gxtb::scf::ExecutionPolicy {
+        scf: gxtb::scf::IterationPolicy::WebGpuF32Required,
+        ..gxtb::scf::ExecutionPolicy::default()
     });
     let mut calculation = method.prepare(h2()).unwrap();
     let request = PropertyRequest::MolecularPolarizability(PolarizabilityRequest {
@@ -216,7 +217,10 @@ fn required_backend_is_preserved_for_properties() {
     assert!(calculation
         .property(request, &ScfOptions::default())
         .is_err());
-    assert!(calculation.state().is_none());
+    assert!(calculation
+        .state()
+        .expect("read uninitialized state")
+        .is_none());
 }
 
 #[test]

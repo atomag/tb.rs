@@ -8,7 +8,7 @@
 use crate::basis::r#type::{BasisSet, Cgto};
 use crate::ceh::ceh_data;
 use crate::ceh::diat_trafo::diat_trafo;
-use crate::integral::dipole::dipole_cgto_ceh_compatibility;
+use crate::integral::dipole::dipole_cgto_ceh_layout;
 use crate::integral::overlap::{MSAO, SMAP};
 use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
@@ -400,7 +400,7 @@ pub fn get_hamiltonian(
 
                     // Compute overlap and dipole integrals
                     let (s_block, d_block) =
-                        dipole_cgto_ceh_compatibility(&cgto_j, &cgto_i, r2, &vec, basis.intcut);
+                        dipole_cgto_ceh_layout(&cgto_j, &cgto_i, r2, &vec, basis.intcut);
 
                     // Store integrals
                     for iao in 0..nao_i {
@@ -497,7 +497,7 @@ pub fn get_hamiltonian(
 
                 // Compute overlap and dipole integrals for same atom (r=0)
                 let (s_block, d_block) =
-                    dipole_cgto_ceh_compatibility(&cgto_j, &cgto_i, r2, &vec, basis.intcut);
+                    dipole_cgto_ceh_layout(&cgto_j, &cgto_i, r2, &vec, basis.intcut);
 
                 for iao in 0..nao_i {
                     for jao in 0..nao_j {

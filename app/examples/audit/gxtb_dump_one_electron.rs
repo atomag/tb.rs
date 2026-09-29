@@ -1,6 +1,7 @@
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use tb::xtb::gxtb;
 
 use anyhow::{Context, Result};
 use mctc::env::Real;
@@ -11,7 +12,6 @@ use tb::xtb::h0::{
     apply_gxtb_h0_anisotropy_field, gxtb_h0_anisotropy_field, gxtb_h0_pair_block_contributions,
     CoreHamiltonian, GxtbH0PairBlockContribution,
 };
-use tb::xtb::GxtbModel;
 
 fn main() {
     if let Err(err) = run() {
@@ -50,7 +50,7 @@ fn run() -> Result<()> {
     structure.total_charge = charge as Real;
     structure.num_unpaired = unpaired;
 
-    let model = GxtbModel::from_gxtb_tables(&structure)?;
+    let model = gxtb::Model::from_gxtb_tables(&structure)?;
     let prepared =
         model.prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)?;
     let translations = prepared.state.translations();

@@ -20,6 +20,7 @@ pub(crate) fn xtb_singlepoint_with_runtime_impl(
 }
 
 use super::*;
+use crate::xtb::gxtb;
 
 fn xtb_singlepoint_with_runtime_impl_inner(
     mol: &Structure,
@@ -102,8 +103,8 @@ fn xtb_singlepoint_with_runtime_impl_inner(
     if debug_exit_after_stage("runtime") {
         return Ok((debug_stage_result(), None));
     }
-    let device_total = accuracy.gxtb_execution.scf
-        == crate::xtb::gxtb::scf::ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired;
+    let device_total =
+        accuracy.gxtb_execution.scf == gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired;
     let host_classical_energy = if device_total {
         None
     } else {

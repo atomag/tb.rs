@@ -758,7 +758,7 @@ fn check_full_product_case(case: &PropertyCase, oracle: &PropertyOracle) -> Vec<
 }
 
 #[test]
-fn o13_water_property_layout_matches_released_boundary() {
+fn water_property_layout_matches_released_boundary() {
     let oracle = read_oracle();
     let case = oracle
         .cases
@@ -774,7 +774,7 @@ fn o13_water_property_layout_matches_released_boundary() {
 }
 
 #[test]
-fn o13_open_shell_property_layout_matches_released_boundary() {
+fn open_shell_property_layout_matches_released_boundary() {
     let oracle = read_oracle();
     let case = oracle
         .cases
@@ -792,7 +792,7 @@ fn o13_open_shell_property_layout_matches_released_boundary() {
 #[test]
 #[cfg(feature = "binary-audit-tests")]
 // Opt-in: historical capture of the released binary periodic branch, which violates crystal symmetry (molecular-only anisotropy field, tinfoil AES dipole boundary, disabled periodic TB3, unscreened TB2); the default path now applies the corrected periodic physics - run explicitly to compare against the frozen capture
-fn o13_fe3o4_property_layout_matches_released_boundary() {
+fn fe3o4_property_layout_matches_released_boundary() {
     let oracle = read_oracle();
     let case = oracle
         .cases
@@ -810,7 +810,7 @@ fn o13_fe3o4_property_layout_matches_released_boundary() {
 #[test]
 #[cfg(feature = "slow-tests")]
 // Opt-in: heavy MnO2 released final-product sentinel; run with --features slow-tests --release
-fn o13_mno2_full_product_matches_released_boundary() {
+fn mno2_full_product_matches_released_boundary() {
     let oracle = read_oracle();
     let case = oracle
         .cases
@@ -826,7 +826,7 @@ fn o13_mno2_full_product_matches_released_boundary() {
 }
 
 #[test]
-fn o13_uo2cl2_full_product_matches_released_boundary() {
+fn uo2cl2_full_product_matches_released_boundary() {
     let oracle = read_oracle();
     let case = oracle
         .cases
@@ -844,7 +844,7 @@ fn o13_uo2cl2_full_product_matches_released_boundary() {
 #[test]
 #[cfg(feature = "slow-tests")]
 // Opt-in: conditional portability sentinel; core heavy-element recovery is gated by MnO2, UO2Cl2, and the all-f-element panel
-fn o13_ce2o3_property_layout_matches_released_boundary_conditionally() {
+fn ce2o3_property_layout_matches_released_boundary_conditionally() {
     let oracle = read_oracle();
     let case = oracle
         .cases
@@ -862,7 +862,7 @@ fn o13_ce2o3_property_layout_matches_released_boundary_conditionally() {
 #[test]
 #[cfg(feature = "slow-tests")]
 // Opt-in: exhaustive 20-case released-property panel; run with --features slow-tests --release
-fn o13_public_properties_match_frozen_oracles() {
+fn public_properties_match_frozen_oracles() {
     let oracle = read_oracle();
     assert_eq!(oracle.schema, "gxtb-o13-released-public-property-oracle-v2");
     assert_eq!(oracle.binary.architecture, "x86_64");

@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_ROOT = ROOT / "crates" / "tblite" / "tests" / "fixtures" / "gxtb"
 RAW_ROOT = ROOT / "var" / "gxtb_recovery" / "o9_cycles"
 CAPTURE_SCRIPT = RAW_ROOT / "capture_cycles.gdb"
-REPLAY_SOURCE = ROOT / "app" / "examples" / "recovery" / "gxtb_o9_cycle_replay.rs"
+REPLAY_SOURCE = ROOT / "app" / "examples" / "recovery" / "gxtb_scf_cycle_replay.rs"
 BINARY = ROOT / "ref" / "xtb-gxtb" / "gxtb_x64" / "bin" / "xtb"
 
 DOCKER_FLAGS = [
@@ -433,9 +433,9 @@ def replay_electronic_focks(
         "-p",
         "tb-cli",
         "--features",
-        "recovery-tools",
+        "audit-tools",
         "--example",
-        "gxtb_o9_cycle_replay",
+        "gxtb_scf_cycle_replay",
         "--",
         case,
         str(geometry),

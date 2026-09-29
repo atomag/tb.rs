@@ -32,3 +32,5 @@ impl<'a> From<&'a Structure> for GeometryInput<'a> {
         Self::new(structure)
     }
 }
+
+pub use super::model::AtomMap;

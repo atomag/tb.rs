@@ -7,24 +7,9 @@
 
 #[cfg(feature = "gxtb-audit")]
 pub mod binary;
-pub mod exchange_recovery;
+pub mod exchange;
 pub mod fixed_density;
 pub mod replay;
 
-pub use fixed_density::{
-    ComponentFockAssembly, RecoveredComponentSources, RecoveredFullFockReplay,
-};
+pub use fixed_density::{ComponentFockAssembly, ComponentSources, FockReplay};
 pub use replay::{OneElectronResponse, OneElectronResponseSource, QvszpH0GeneratorOutput};
-
-#[doc(hidden)]
-pub use super::environment::AtomicEnvironment as GxtbPreScfState;
-
-#[doc(hidden)]
-pub use fixed_density::{
-    GxtbFixedDensityComponentFockAssembly, GxtbFixedDensityRecoveredComponentSources,
-    GxtbFixedDensityRecoveredFullFockReplay,
-};
-#[doc(hidden)]
-pub use replay::{
-    GxtbOneElectronResponseReplay, GxtbOneElectronResponseReplaySource, GxtbQvszpH0GeneratorOutput,
-};

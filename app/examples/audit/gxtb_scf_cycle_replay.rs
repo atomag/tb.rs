@@ -12,15 +12,16 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::Path;
+use tb::xtb::gxtb;
 
 use anyhow::{bail, Context, Result};
 use mctc::io::{read_structure, CoordinateUnit};
 use ndarray::{Array1, Array2};
 use serde_json::{json, Value};
-use tb::audit::exchange_recovery::gxtb_apply_exchange_sources_to_spin_fock;
+use tb::audit::exchange::gxtb_apply_exchange_sources_to_spin_fock;
 use tb::electronic::density::compute_density;
 use tb::scf::solve_generalized_eigenvalue;
-use tb::xtb::GxtbModel;
+
 use tb::xtb::{Gxtb, ScfOptions};
 
 fn main() {
@@ -37,7 +38,7 @@ fn run() -> Result<()> {
             "usage: {} <case> <geometry.xyz> <released-cycles.jsonl> [max-cycle] [unpaired-electrons]",
             args.first()
                 .map(String::as_str)
-                .unwrap_or("gxtb_o9_cycle_replay")
+                .unwrap_or("gxtb_scf_cycle_replay")
         );
     }
     let case = &args[1];
@@ -60,7 +61,7 @@ fn run() -> Result<()> {
     let calc = Gxtb::default()
         .prepare(structure.clone())
         .context("prepare g-xTB session")?;
-    let model = GxtbModel::from_gxtb_tables(&structure).context("construct g-xTB model")?;
+    let model = gxtb::Model::from_gxtb_tables(&structure).context("construct g-xTB model")?;
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
         .context("prepare g-xTB pre-SCF state")?;

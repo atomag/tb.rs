@@ -1,9 +1,10 @@
 //! Periodic resident acceptance: CPU physical oracle and device-owned recurrence.
 #[path = "pbc_response_fd_tests.rs"]
 mod fd_convergence_tests;
-use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
-use crate::xtb::{Gxtb, GxtbCalculation, ScfOptions, StateReuse};
+
+use crate::xtb::gxtb;
 use crate::xtb::gxtb::ResponseLevel;
+use crate::xtb::{Gxtb, GxtbCalculation, ScfOptions, StateReuse};
 use mctc::io::{read_structure, CoordinateUnit, Structure};
 
 fn tio2() -> Structure {
@@ -44,10 +45,12 @@ fn certify_state(gpu: &GxtbCalculation, cpu: &GxtbCalculation, options: &ScfOpti
 }
 
 fn resident_method() -> Gxtb {
-    Gxtb::default().with_response_level(ResponseLevel::Energy).with_execution(GxtbExecutionPolicy {
-        one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
-        scf: ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired,
-    })
+    Gxtb::default()
+        .with_response_level(ResponseLevel::Energy)
+        .with_execution(gxtb::scf::ExecutionPolicy {
+            one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
+            scf: gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired,
+        })
 }
 
 #[test]

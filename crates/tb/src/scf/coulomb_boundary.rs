@@ -16,7 +16,7 @@ pub(crate) fn uses_prepared_shell_coulomb_cache(hamiltonian: &CoreHamiltonian) -
 }
 
 #[inline]
-pub(crate) fn uses_legacy_shell_coulomb_fallback(hamiltonian: &CoreHamiltonian) -> bool {
+pub(crate) fn uses_generic_shell_coulomb_fallback(hamiltonian: &CoreHamiltonian) -> bool {
     !hamiltonian.is_gxtb()
 }
 
@@ -25,16 +25,16 @@ pub(crate) fn uses_legacy_shell_coulomb_fallback(hamiltonian: &CoreHamiltonian) 
 /// Non-g-xTB methods keep the historical generic fallback. g-xTB never enters
 /// it because its E(1)-E(4) shell-TB sources are owned by the recovered path.
 #[inline]
-pub(crate) fn uses_legacy_shell_coulomb_for_structure(
+pub(crate) fn uses_generic_shell_coulomb_for_structure(
     hamiltonian: &CoreHamiltonian,
     structure: &Structure,
 ) -> bool {
     let _ = structure;
-    uses_legacy_shell_coulomb_fallback(hamiltonian)
+    uses_generic_shell_coulomb_fallback(hamiltonian)
 }
 
 #[inline]
-pub(crate) fn uses_legacy_third_order_fallback(hamiltonian: &CoreHamiltonian) -> bool {
+pub(crate) fn uses_generic_third_order_fallback(hamiltonian: &CoreHamiltonian) -> bool {
     !hamiltonian.is_gxtb()
 }
 
@@ -59,7 +59,7 @@ mod tests {
     }
 
     #[test]
-    fn gxtb_disables_legacy_shell_coulomb_by_default_after_shell_tb_recovery() {
+    fn gxtb_owns_shell_coulomb_terms_exclusively() {
         let structure = h2_structure();
         let calc = crate::xtb::gxtb::GxtbSystem::new(
             &structure,
@@ -68,15 +68,15 @@ mod tests {
         .expect("g-xTB calculator");
 
         assert!(!uses_prepared_shell_coulomb_cache(&calc.h0));
-        assert!(!uses_legacy_shell_coulomb_fallback(&calc.h0));
-        assert!(!uses_legacy_shell_coulomb_for_structure(
+        assert!(!uses_generic_shell_coulomb_fallback(&calc.h0));
+        assert!(!uses_generic_shell_coulomb_for_structure(
             &calc.h0, &structure
         ));
-        assert!(!uses_legacy_third_order_fallback(&calc.h0));
+        assert!(!uses_generic_third_order_fallback(&calc.h0));
     }
 
     #[test]
-    fn gxtb_skips_duplicate_legacy_shell_coulomb_for_one_center_systems() {
+    fn gxtb_excludes_generic_shell_coulomb_for_one_center_systems() {
         let structure = h_atom_structure();
         let calc = crate::xtb::gxtb::GxtbSystem::new(
             &structure,
@@ -84,23 +84,23 @@ mod tests {
         )
         .expect("g-xTB calculator");
 
-        assert!(!uses_legacy_shell_coulomb_fallback(&calc.h0));
-        assert!(!uses_legacy_shell_coulomb_for_structure(
+        assert!(!uses_generic_shell_coulomb_fallback(&calc.h0));
+        assert!(!uses_generic_shell_coulomb_for_structure(
             &calc.h0, &structure
         ));
-        assert!(!uses_legacy_third_order_fallback(&calc.h0));
+        assert!(!uses_generic_third_order_fallback(&calc.h0));
     }
 
     #[test]
-    fn gfn2_keeps_prepared_shell_coulomb_and_legacy_third_order_contracts() {
+    fn gfn2_uses_prepared_shell_coulomb_and_generic_third_order() {
         let structure = h2_structure();
         let calc = crate::xtb::gfn2::Gfn2System::new(&structure).expect("GFN2 calculator");
 
         assert!(uses_prepared_shell_coulomb_cache(&calc.h0));
-        assert!(uses_legacy_shell_coulomb_fallback(&calc.h0));
-        assert!(uses_legacy_shell_coulomb_for_structure(
+        assert!(uses_generic_shell_coulomb_fallback(&calc.h0));
+        assert!(uses_generic_shell_coulomb_for_structure(
             &calc.h0, &structure
         ));
-        assert!(uses_legacy_third_order_fallback(&calc.h0));
+        assert!(uses_generic_third_order_fallback(&calc.h0));
     }
 }

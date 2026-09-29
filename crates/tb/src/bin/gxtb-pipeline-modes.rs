@@ -3,9 +3,10 @@
 use std::error::Error;
 use std::path::Path;
 use std::time::Instant;
+use tb::xtb::gxtb;
 
 use mctc::io::{read_structure, CoordinateUnit};
-use tb::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbScfPolicy};
+
 use tb::xtb::Gxtb;
 use tb::ScfOptions;
 
@@ -17,10 +18,10 @@ fn parse_repetitions(value: Option<String>) -> Result<usize, Box<dyn Error>> {
         .max(1))
 }
 
-fn execution_policy() -> GxtbExecutionPolicy {
-    GxtbExecutionPolicy {
-        scf: ScfGxtbScfPolicy::WebGpuF32Required,
-        ..GxtbExecutionPolicy::default()
+fn execution_policy() -> gxtb::scf::ExecutionPolicy {
+    gxtb::scf::ExecutionPolicy {
+        scf: gxtb::scf::IterationPolicy::WebGpuF32Required,
+        ..gxtb::scf::ExecutionPolicy::default()
     }
 }
 

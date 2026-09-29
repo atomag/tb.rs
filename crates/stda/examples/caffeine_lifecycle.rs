@@ -11,7 +11,8 @@ use stda::ResponseInput;
 use tb::properties::{
     ExcitationMethod, ExcitationRequest, TransitionResponseMethod, TransitionResponseRequest,
 };
-use tb::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
+use tb::xtb::gxtb;
+
 use tb::xtb::{Gxtb, GxtbCalculation, ScfOptions, StateReuse};
 use tb::WebGpuTelemetrySnapshot;
 
@@ -245,24 +246,24 @@ fn run() -> Result<()> {
         );
     }
     let execution = match policy {
-        "hybrid-cpu" => GxtbExecutionPolicy {
-            one_electron: ScfGxtbOneElectronPolicy::CpuF64,
-            scf: ScfGxtbScfPolicy::WebGpuF32FusedHybridRequired,
+        "hybrid-cpu" => gxtb::scf::ExecutionPolicy {
+            one_electron: gxtb::scf::OneElectronPolicy::CpuF64,
+            scf: gxtb::scf::IterationPolicy::WebGpuF32FusedHybridRequired,
         },
-        "hybrid" => GxtbExecutionPolicy {
-            one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
-            scf: ScfGxtbScfPolicy::WebGpuF32FusedHybridRequired,
+        "hybrid" => gxtb::scf::ExecutionPolicy {
+            one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
+            scf: gxtb::scf::IterationPolicy::WebGpuF32FusedHybridRequired,
         },
-        "overlap" => GxtbExecutionPolicy {
-            one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
-            scf: ScfGxtbScfPolicy::WebGpuF32FusedHybridOverlapRequired,
+        "overlap" => gxtb::scf::ExecutionPolicy {
+            one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
+            scf: gxtb::scf::IterationPolicy::WebGpuF32FusedHybridOverlapRequired,
         },
-        "pipeline" => GxtbExecutionPolicy {
-            one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
-            scf: ScfGxtbScfPolicy::WebGpuF32GenerationPipelineRequired,
+        "pipeline" => gxtb::scf::ExecutionPolicy {
+            one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
+            scf: gxtb::scf::IterationPolicy::WebGpuF32GenerationPipelineRequired,
         },
-        "resident" => GxtbExecutionPolicy::resident_webgpu_required(),
-        _ => GxtbExecutionPolicy::default(),
+        "resident" => gxtb::scf::ExecutionPolicy::resident_webgpu_required(),
+        _ => gxtb::scf::ExecutionPolicy::default(),
     };
     let method = Gxtb::default().with_execution(execution);
     let options = ScfOptions {

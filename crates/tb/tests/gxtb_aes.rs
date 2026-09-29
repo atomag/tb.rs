@@ -7,12 +7,11 @@ use ndarray::{array, Array2, Array3};
 use std::path::{Path, PathBuf};
 use tb::basis::BasisSet;
 use tb::scf::potential::ScfPotentialScratch;
+use tb::xtb::gxtb;
 use tb::xtb::gxtb::multipole::electrostatics::{
     gxtb_aes_dipole_response_scales_from_tables, gxtb_aes_reference_distances_from_tables,
-    GxtbAesDampingParameters, GxtbAesEnergyTerms, GxtbAesTermWeights,
-    GxtbAnisotropicElectrostatics,
 };
-use tb::xtb::gxtb::Model as GxtbModel;
+
 use tb::xtb::gxtb_xtb_param_data::AES_DIPOLE_SCALE;
 use tb::xtb::h0::apply_gxtb_dynamic_multipole_rank_matrix;
 
@@ -60,7 +59,7 @@ fn released_owner_panel_aes_potential_matches_internal_cn_scaled_full_eq116_sour
         let charges = json_real_vector(cycle, "qat")[..nat].to_vec();
         let dipoles = fortran_rank3_atom_matrix(&json_real_vector(cycle, "dpat"), 3, nat);
         let quadrupoles = fortran_rank3_atom_matrix(&json_real_vector(cycle, "qpat"), 6, nat);
-        let model = GxtbAnisotropicElectrostatics::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::multipole::electrostatics::Electrostatics::from_gxtb_tables(&structure).unwrap();
         let mut setvsdq = ScfPotentialScratch::new(&structure, &basis, 1);
         model
             .accumulate_setvsdq_potential_into(
@@ -331,7 +330,7 @@ fn released_owner_panel_aes_energy_and_fock_are_density_duals() {
         let mut structure =
             structure_from_xyz_and_atomic_numbers(&case_root.join(xyz_name), &atomic_numbers);
         structure.total_charge = charge;
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let source = model
             .qvszp_h0_source_generator_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -568,12 +567,12 @@ fn damping(k: Real, ks: Real, distance: Real, reference_distance: Real) -> Real 
 fn independent_eq116_terms(
     structure: &Structure,
     reference_distances: &Array2<Real>,
-    damping_params: GxtbAesDampingParameters,
+    damping_params: gxtb::multipole::electrostatics::DampingParameters,
     charges: &[Real],
     dipoles: &Array2<Real>,
     quadrupoles: &Array2<Real>,
-) -> GxtbAesEnergyTerms {
-    let mut terms = GxtbAesEnergyTerms::default();
+) -> gxtb::multipole::electrostatics::EnergyTerms {
+    let mut terms = gxtb::multipole::electrostatics::EnergyTerms::default();
     for iat in 0..structure.natoms {
         for jat in (iat + 1)..structure.natoms {
             let ri = structure.positions[iat];
@@ -642,11 +641,11 @@ fn independent_eq116_terms(
 fn gxtb_aes_eq116_terms_match_independent_reference_for_all_five_channels() {
     let structure = triatomic_probe();
     let reference_distances = manual_reference_distances();
-    let damping_params = GxtbAesDampingParameters::gxtb_2025_defaults();
-    let model = GxtbAnisotropicElectrostatics::from_reference_distances(
+    let damping_params = gxtb::multipole::electrostatics::DampingParameters::gxtb_2025_defaults();
+    let model = gxtb::multipole::electrostatics::Electrostatics::from_reference_distances(
         reference_distances.clone(),
         damping_params,
-        GxtbAesTermWeights::all_multipole_terms(),
+        gxtb::multipole::electrostatics::TermWeights::all_multipole_terms(),
     )
     .unwrap();
     let charges = charges();
@@ -695,10 +694,10 @@ fn gxtb_aes_default_fock_is_full_eq116_derivative_with_binary_quadrupole_trace_g
     let charges = charges();
     let dipoles = dipoles();
     let quadrupoles = quadrupoles();
-    let model = GxtbAnisotropicElectrostatics::from_reference_distances(
+    let model = gxtb::multipole::electrostatics::Electrostatics::from_reference_distances(
         reference_distances,
-        GxtbAesDampingParameters::gxtb_2025_defaults(),
-        GxtbAesTermWeights::all_multipole_terms(),
+        gxtb::multipole::electrostatics::DampingParameters::gxtb_2025_defaults(),
+        gxtb::multipole::electrostatics::TermWeights::all_multipole_terms(),
     )
     .unwrap();
 
@@ -807,7 +806,8 @@ fn gxtb_aes_table_constructor_spans_main_group_and_halogen_probe() {
 
     assert!(scales.iter().any(|scale| (scale - 1.0).abs() > 1.0e-3));
 
-    let model = GxtbAnisotropicElectrostatics::from_gxtb_tables(&structure).unwrap();
+    let model =
+        gxtb::multipole::electrostatics::Electrostatics::from_gxtb_tables(&structure).unwrap();
     let charges = vec![-0.06, 0.03, -0.04, -0.08, 0.05, 0.10];
     let dipoles = array![
         [0.02, -0.05, 0.03, -0.04, 0.06, -0.07],

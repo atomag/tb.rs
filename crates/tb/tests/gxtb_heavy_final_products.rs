@@ -408,7 +408,7 @@ fn check_case(case: &Case, oracle: &Oracle, failures: &mut Vec<String>) {
 #[test]
 #[cfg(feature = "slow-tests")]
 // Opt-in: exhaustive 29-element recovery sweep; run with --features slow-tests --release
-fn o13_all_29_f_elements_match_released_final_products() {
+fn all_29_f_elements_match_released_final_products() {
     let oracle = read_oracle();
     assert_eq!(
         oracle.schema,

@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
+use tb::xtb::gxtb;
 
 use mctc::env::Real;
 use mctc::io::{read_structure, CoordinateUnit};
@@ -11,7 +12,6 @@ use serde_json::Value;
 use tb::electronic::density::compute_density;
 use tb::electronic::get_fermi_filling;
 use tb::scf::solver::{solve_generalized_eigenvalue_with_solver, ScfEigensolver};
-use tb::xtb::GxtbModel;
 
 #[derive(Debug, Deserialize)]
 struct GxtbFsolveCycleFixture {
@@ -747,7 +747,7 @@ fn validate_o9_released_cycle_fixture(owner: &str, fixture: &Value) {
 }
 
 #[test]
-fn o9_1_six_case_released_cycle_fixtures_are_complete_hashed_and_symmetric() {
+fn six_case_released_cycle_fixtures_are_complete_hashed_and_symmetric() {
     assert_eq!(
         sha256_hex(b"abc"),
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
@@ -773,7 +773,7 @@ fn o9_1_six_case_released_cycle_fixtures_are_complete_hashed_and_symmetric() {
 }
 
 #[test]
-fn o9_2_six_case_cycle1_eigensolve_occupation_density_projection_match() {
+fn six_case_cycle1_eigensolve_occupation_density_projection_match() {
     let mut energy_max = (0.0_f64, String::new());
     let mut occupation_max = (0.0_f64, String::new());
     let mut density_max = (0.0_f64, String::new());
@@ -851,7 +851,7 @@ fn o9_2_six_case_cycle1_eigensolve_occupation_density_projection_match() {
                 .unwrap_or_else(|error| panic!("{owner} geometry: {error}"));
         structure.total_charge = 0.0;
         structure.num_unpaired = 0;
-        let model = GxtbModel::from_gxtb_tables(&structure)
+        let model = gxtb::Model::from_gxtb_tables(&structure)
             .unwrap_or_else(|error| panic!("{owner} g-xTB model: {error}"));
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
@@ -913,7 +913,7 @@ fn o9_2_six_case_cycle1_eigensolve_occupation_density_projection_match() {
 }
 
 #[test]
-fn o9_3_six_case_fock_mixer_residual_and_convergence_predicate_match() {
+fn six_case_fock_mixer_residual_and_convergence_predicate_match() {
     let mut fock_error_max = 0.0_f64;
     let mut mixed_fock_max = 0.0_f64;
     let mut state_error_max = 0.0_f64;
@@ -1099,7 +1099,7 @@ fn o9_3_six_case_fock_mixer_residual_and_convergence_predicate_match() {
 }
 
 #[test]
-fn o9_4_six_case_transitions_one_to_two_and_two_to_three_match() {
+fn six_case_transitions_one_to_two_and_two_to_three_match() {
     let mut fock_recompose_max = (0.0_f64, String::new());
     let mut energy_max = (0.0_f64, String::new());
     let mut occupation_max = (0.0_f64, String::new());
@@ -1122,7 +1122,7 @@ fn o9_4_six_case_transitions_one_to_two_and_two_to_three_match() {
                 .unwrap_or_else(|error| panic!("{owner} geometry: {error}"));
         structure.total_charge = 0.0;
         structure.num_unpaired = 0;
-        let model = GxtbModel::from_gxtb_tables(&structure)
+        let model = gxtb::Model::from_gxtb_tables(&structure)
             .unwrap_or_else(|error| panic!("{owner} g-xTB model: {error}"));
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
@@ -1294,7 +1294,7 @@ fn o9_4_six_case_transitions_one_to_two_and_two_to_three_match() {
 }
 
 #[test]
-fn o9_5_six_case_terminal_electronic_trajectories_match() {
+fn six_case_terminal_electronic_trajectories_match() {
     let mut raw_recompose_max = (0.0_f64, String::new());
     let mut energy_max = (0.0_f64, String::new());
     let mut occupation_max = (0.0_f64, String::new());
@@ -1318,7 +1318,7 @@ fn o9_5_six_case_terminal_electronic_trajectories_match() {
                 .unwrap_or_else(|error| panic!("{owner} geometry: {error}"));
         structure.total_charge = 0.0;
         structure.num_unpaired = 0;
-        let model = GxtbModel::from_gxtb_tables(&structure)
+        let model = gxtb::Model::from_gxtb_tables(&structure)
             .unwrap_or_else(|error| panic!("{owner} g-xTB model: {error}"));
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)

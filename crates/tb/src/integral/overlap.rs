@@ -84,7 +84,7 @@ const D_TRAFO: [Real; 30] = [
      0.866_025_403_784_438_6, -0.866_025_403_784_438_6, 0.0, 0.0, 0.0, 0.0, // m= 2
 ];
 
-const D_TRAFO_CEH_COMPATIBILITY: [Real; 30] = {
+const D_TRAFO_CEH_LAYOUT: [Real; 30] = {
     let mut matrix = D_TRAFO;
     matrix[10] = 1.732_050_807_568_877_2;
     matrix[11] = 0.0;
@@ -169,7 +169,7 @@ const F_TRAFO: [Real; 70] = [
 // normal tblite and g-xTB integral paths. These entries are the historical
 // Rust CEH layout pinned by its existing PaNp charge regression; they are not
 // a g-xTB fallback or a released-binary theory term.
-const F_TRAFO_CEH_COMPATIBILITY: [Real; 70] = {
+const F_TRAFO_CEH_LAYOUT: [Real; 70] = {
     let mut matrix = F_TRAFO;
     matrix[10] = -0.790_569_415_042_094_9;
     matrix[22] = 1.0;
@@ -419,10 +419,10 @@ pub fn solid_harmonic_values(
 }
 
 #[inline]
-fn trafo_matrix_ceh_compatibility(l: usize) -> Option<(&'static [Real], usize, usize)> {
+fn trafo_matrix_ceh_layout(l: usize) -> Option<(&'static [Real], usize, usize)> {
     match l {
-        2 => Some((&D_TRAFO_CEH_COMPATIBILITY, 5, 6)),
-        3 => Some((&F_TRAFO_CEH_COMPATIBILITY, 7, 10)),
+        2 => Some((&D_TRAFO_CEH_LAYOUT, 5, 6)),
+        3 => Some((&F_TRAFO_CEH_LAYOUT, 7, 10)),
         _ => trafo_matrix(l),
     }
 }
@@ -446,13 +446,13 @@ fn transform_with_high_l(lj: usize, li: usize, cart: &Array2<Real>, sphr: &mut A
 }
 
 #[inline]
-fn transform_with_high_l_ceh_compatibility(
+fn transform_with_high_l_ceh_layout(
     lj: usize,
     li: usize,
     cart: &Array2<Real>,
     sphr: &mut Array2<Real>,
 ) {
-    transform_with_high_l_using(lj, li, cart, sphr, trafo_matrix_ceh_compatibility);
+    transform_with_high_l_using(lj, li, cart, sphr, trafo_matrix_ceh_layout);
 }
 
 fn transform_with_high_l_using(
@@ -1443,13 +1443,13 @@ pub fn transform0(lj: usize, li: usize, cart: &Array2<Real>, sphr: &mut Array2<R
 /// matrix is the checked-in Fortran source convention.  This compatibility
 /// entry point exists only for the older Rust CEH model and differs only when
 /// either shell has `l = 3`.
-pub(crate) fn transform0_ceh_compatibility(
+pub(crate) fn transform0_ceh_layout(
     lj: usize,
     li: usize,
     cart: &Array2<Real>,
     sphr: &mut Array2<Real>,
 ) {
-    transform0_using(lj, li, cart, sphr, transform_with_high_l_ceh_compatibility);
+    transform0_using(lj, li, cart, sphr, transform_with_high_l_ceh_layout);
 }
 
 #[allow(clippy::too_many_lines)]

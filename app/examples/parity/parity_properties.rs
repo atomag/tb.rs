@@ -5,8 +5,8 @@ use clap::{ArgAction, Parser, ValueEnum};
 use mctc::env::Real;
 use tb::scf::ScfEigensolver;
 use tb::xtb::fixture::{
-    write_singlepoint_legacy_key_values_from_file, FixtureDispersion, FixtureGuess,
-    FixtureInputFormat, FixtureInputUnit, FixtureMethod, SinglepointFixtureRequest,
+    write_singlepoint_parity_text_from_file, FixtureDispersion, FixtureGuess, FixtureInputFormat,
+    FixtureInputUnit, FixtureMethod, SinglepointFixtureRequest,
 };
 
 #[derive(Parser)]
@@ -135,14 +135,12 @@ fn run() -> Result<()> {
     };
     let stdout = std::io::stdout();
     let handle = std::io::BufWriter::new(stdout.lock());
-    write_singlepoint_legacy_key_values_from_file(&cli.input, &request, handle).with_context(
-        || {
-            format!(
+    write_singlepoint_parity_text_from_file(&cli.input, &request, handle).with_context(|| {
+        format!(
                 "failed to generate parity fixture from {}",
                 cli.input.display()
             )
-        },
-    )?;
+        })?;
 
     Ok(())
 }

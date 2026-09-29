@@ -15,7 +15,7 @@ use tb::audit::binary::exchange::{
     gxtb_kfock_global_upstream_element_shell_source_producer_rules,
     gxtb_kfock_parameter_table_from_element_shell_rules, gxtb_kfock_recover_parameter_table,
 };
-use tb::audit::exchange_recovery::{
+use tb::audit::exchange::{
     gxtb_apply_exchange_sources_to_fock, gxtb_apply_exchange_sources_to_spin_fock,
     gxtb_atom_hadamard_add, gxtb_get_kfock_spin_scale, gxtb_kfock_default_parameter_table,
     gxtb_kfock_invariant_product_source_from_shell_charges,
@@ -24,11 +24,11 @@ use tb::audit::exchange_recovery::{
     gxtb_onsite_fx_onecenter_tensor_hadamard_add, gxtb_onsite_ri_hadamard_add,
     gxtb_onsite_rotational_shell_scales, gxtb_shell_hadamard_add, GxtbExchangeOwner,
     GxtbExchangeTermWeights, GxtbKfockDenseFock, GxtbKfockLocalCorrectionScales,
-    GxtbKfockOnecenterSource, GxtbKfockRuntimeStatus, GxtbMfxDenseFock, GxtbMfxOfxDenseFock,
-    GxtbOfxDenseFock,
+    GxtbKfockOnecenterSource, GxtbKfockRuntimeStatus,
 };
-use tb::xtb::gxtb::spin::{gxtb_spin_channel, GxtbSpinPolarization};
-use tb::xtb::GxtbModel;
+use tb::xtb::gxtb;
+use tb::xtb::gxtb::spin::gxtb_spin_channel;
+
 use tb::xtb::{Gxtb, ScfOptions};
 
 fn fixture_root() -> PathBuf {
@@ -219,20 +219,20 @@ fn so2_and_sf6_binary_electronic_and_restarts_are_available_for_ledger() {
 #[test]
 fn dual_exchange_constructors_build_for_so2() {
     let structure = so2_structure();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
     let basis = &prepared.h0_basis;
     let released =
-        GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, basis).unwrap();
+        gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, basis).unwrap();
     assert_eq!(
         released.term_weights().owner().unwrap(),
         Some(GxtbExchangeOwner::CombinedMfxOfx)
     );
 
     // Build paper diagnostic owner from the same table-backed MFX/OFX objects.
-    let paper = GxtbMfxOfxDenseFock::with_term_weights(
+    let paper = gxtb::exchange::Fock::with_term_weights(
         released.mfx().clone(),
         released.ofx().clone(),
         GxtbExchangeTermWeights::mfx_ofx_only(),
@@ -273,7 +273,7 @@ fn owner_panel_released_exchange_scalar_cache_matches_production_source() {
         structure.total_charge = chain["source"]["charge"].as_f64().unwrap_or(0.0);
         structure.num_unpaired = chain["source"]["unpaired"].as_u64().unwrap_or(0) as usize;
 
-        let model = GxtbModel::from_gxtb_tables(&structure)
+        let model = gxtb::Model::from_gxtb_tables(&structure)
             .unwrap_or_else(|err| panic!("construct {name} g-xTB model: {err}"));
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
@@ -307,7 +307,7 @@ fn owner_panel_released_exchange_scalar_cache_matches_production_source() {
         );
 
         let mut exchange =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
+            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
                 .unwrap_or_else(|err| panic!("construct {name} exchange owner: {err}"));
         let sources = exchange
             .source_generator_for_density_with_shell_charges(
@@ -339,7 +339,7 @@ fn owner_panel_released_exchange_scalar_cache_matches_production_source() {
                 minus_qsh[shell] -= step;
                 let evaluate = |qsh: &Array1<Real>| {
                     let mfx =
-                        GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
+                        gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
                             .unwrap();
                     let parameter_table =
                         gxtb_kfock_parameter_table_from_ao_gamma(basis, mfx.gamma()).unwrap();
@@ -348,9 +348,9 @@ fn owner_panel_released_exchange_scalar_cache_matches_production_source() {
                     )
                     .unwrap()
                     .with_parameter_table(parameter_table);
-                    let mut owner = GxtbMfxOfxDenseFock::with_kfock_runtime(
+                    let mut owner = gxtb::exchange::Fock::with_kfock_runtime(
                         mfx,
-                        GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
+                        gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
                             .unwrap(),
                         kfock,
                         GxtbExchangeTermWeights::production_defaults(),
@@ -475,7 +475,7 @@ fn owner_panel_released_exchange_scalar_cache_matches_production_source() {
 }
 
 #[test]
-fn o6_4_released_product_source_rejects_current_shared_route_candidate() {
+fn released_product_source_rejects_current_shared_route_candidate() {
     let mut worst_error = 0.0_f64;
     for (name, xyz_name, charge, unpaired) in [
         ("water", "water.xyz", 0.0, 0usize),
@@ -506,16 +506,16 @@ fn o6_4_released_product_source_rejects_current_shared_route_candidate() {
             })
             .collect::<Vec<_>>();
 
-        let model = GxtbModel::from_gxtb_tables(&structure)
+        let model = gxtb::Model::from_gxtb_tables(&structure)
             .unwrap_or_else(|err| panic!("construct {name} model: {err}"));
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap_or_else(|err| panic!("prepare {name} model: {err}"));
         let basis = &prepared.acp_basis;
         assert_eq!(basis.nao(), nao, "{name} AO extent");
-        let mfx = GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
+        let mfx = gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
             .unwrap_or_else(|err| panic!("construct {name} MFX source: {err}"));
-        let ofx = GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
+        let ofx = gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
             .unwrap_or_else(|err| panic!("construct {name} OFX source: {err}"));
         let parameter_table = gxtb_kfock_parameter_table_from_ao_gamma(basis, mfx.gamma())
             .unwrap_or_else(|err| panic!("lower {name} AO gamma: {err}"));
@@ -636,7 +636,7 @@ fn o6_4_released_product_source_rejects_current_shared_route_candidate() {
 #[test]
 #[cfg(feature = "slow-tests")]
 // Opt-in: O6.4d recovery diagnostic: exhaustive rejected candidates and overlap inversion are not release gates
-fn o6_4_eq153_handoff_candidates_are_exhaustive() {
+fn eq153_handoff_candidates_are_exhaustive() {
     let mut evaluated_candidates = 0usize;
     let mut matrix_count = 0usize;
     let mut unexpected_passes = Vec::new();
@@ -660,7 +660,7 @@ fn o6_4_eq153_handoff_candidates_are_exhaustive() {
         let nspin = solve["nspin"].as_u64().unwrap() as usize;
         let density_values = solve["descriptors"][0]["density"].as_array().unwrap();
 
-        let model = GxtbModel::from_gxtb_tables(&structure)
+        let model = gxtb::Model::from_gxtb_tables(&structure)
             .unwrap_or_else(|err| panic!("construct {name} model: {err}"));
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, charge)
@@ -669,7 +669,7 @@ fn o6_4_eq153_handoff_candidates_are_exhaustive() {
         let overlap = &prepared.scf_integrals.overlap;
         let overlap_inverse = tb::lapack::invert(overlap)
             .unwrap_or_else(|err| panic!("invert {name} overlap: {err}"));
-        let mfx = GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
+        let mfx = gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
             .unwrap_or_else(|err| panic!("construct {name} MFX source: {err}"));
         let gamma = mfx.gamma();
         let released_sources = product_sources_from_x86_transcript(name, nao);
@@ -766,7 +766,7 @@ fn o6_4_eq153_handoff_candidates_are_exhaustive() {
 }
 
 #[test]
-fn o6_4_writer_sequence_is_exact_on_ten_matrices() {
+fn writer_sequence_is_exact_on_ten_matrices() {
     let mut failures = Vec::new();
     let mut matrix_count = 0usize;
     for (name, xyz_name, charge, unpaired) in [
@@ -789,13 +789,13 @@ fn o6_4_writer_sequence_is_exact_on_ten_matrices() {
         let nspin = solve["nspin"].as_u64().unwrap() as usize;
         let density_values = solve["descriptors"][0]["density"].as_array().unwrap();
 
-        let model = GxtbModel::from_gxtb_tables(&structure)
+        let model = gxtb::Model::from_gxtb_tables(&structure)
             .unwrap_or_else(|err| panic!("construct {name} model: {err}"));
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap_or_else(|err| panic!("prepare {name} model: {err}"));
         let basis = &prepared.acp_basis;
-        let mfx = GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
+        let mfx = gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
             .unwrap_or_else(|err| panic!("construct {name} MFX source: {err}"));
         let base_table = gxtb_kfock_parameter_table_from_ao_gamma(basis, mfx.gamma())
             .unwrap_or_else(|err| panic!("lower {name} shell scale: {err}"));
@@ -892,7 +892,7 @@ fn o6_4_writer_sequence_is_exact_on_ten_matrices() {
 }
 
 #[test]
-fn o6_4_invariant_product_source_matches_released_handoff() {
+fn invariant_product_source_matches_released_handoff() {
     let mut failures = Vec::new();
     let mut matrix_count = 0usize;
     for (name, xyz_name, charge, unpaired) in [
@@ -924,7 +924,7 @@ fn o6_4_invariant_product_source_matches_released_handoff() {
             })
             .collect::<Vec<_>>();
 
-        let model = GxtbModel::from_gxtb_tables(&structure)
+        let model = gxtb::Model::from_gxtb_tables(&structure)
             .unwrap_or_else(|err| panic!("construct {name} model: {err}"));
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, charge)
@@ -972,16 +972,16 @@ fn o6_4_invariant_product_source_matches_released_handoff() {
 }
 
 #[test]
-fn o6_5b_normal_runtime_has_one_dense_exchange_owner() {
+fn normal_runtime_has_one_dense_exchange_owner() {
     let root = fixture_root().join("water");
     let structure = read_structure(&root.join("water.xyz"), None, CoordinateUnit::Angstrom)
         .expect("read water structure");
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("construct water model");
+    let model = gxtb::Model::from_gxtb_tables(&structure).expect("construct water model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .expect("prepare water model");
     let contribution =
-        GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &prepared.acp_basis)
+        gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &prepared.acp_basis)
             .expect("construct normal exchange owner");
 
     assert_eq!(
@@ -1009,7 +1009,7 @@ fn o6_5b_normal_runtime_has_one_dense_exchange_owner() {
 }
 
 #[test]
-fn o6_5a_runtime_qsh_is_density_bound_spin_shared_and_fresh() {
+fn runtime_qsh_is_density_bound_spin_shared_and_fresh() {
     let root = fixture_root().join("water_cation");
     let mut structure = read_structure(&root.join("water.xyz"), None, CoordinateUnit::Angstrom)
         .expect("read water-cation structure");
@@ -1030,7 +1030,7 @@ fn o6_5a_runtime_qsh_is_density_bound_spin_shared_and_fresh() {
         })
         .collect::<Vec<_>>();
 
-    let model = GxtbModel::from_gxtb_tables(&structure).expect("construct water-cation model");
+    let model = gxtb::Model::from_gxtb_tables(&structure).expect("construct water-cation model");
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 1.0)
         .expect("prepare water-cation model");
@@ -1100,7 +1100,7 @@ fn o6_5a_runtime_qsh_is_density_bound_spin_shared_and_fresh() {
     );
 
     let mut contribution =
-        GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
+        gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
             .expect("construct normal exchange owner");
     let missing_qsh = contribution
         .source_generator_for_density_with_shell_charges(
@@ -1197,7 +1197,7 @@ fn o6_5a_runtime_qsh_is_density_bound_spin_shared_and_fresh() {
 }
 
 #[test]
-fn o6_6_owner_panel_isolated_dense_kfock_matches_released() {
+fn owner_panel_isolated_dense_kfock_matches_released() {
     let mut failures = Vec::new();
     let mut matrix_count = 0usize;
     let mut worst_max_abs = 0.0_f64;
@@ -1231,7 +1231,7 @@ fn o6_6_owner_panel_isolated_dense_kfock_matches_released() {
             })
             .collect::<Vec<_>>();
 
-        let model = GxtbModel::from_gxtb_tables(&structure)
+        let model = gxtb::Model::from_gxtb_tables(&structure)
             .unwrap_or_else(|err| panic!("construct {name} model: {err}"));
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, charge)
@@ -1246,7 +1246,7 @@ fn o6_6_owner_panel_isolated_dense_kfock_matches_released() {
             )
             .unwrap_or_else(|err| panic!("build {name} fixed-density wavefunction: {err}"));
         let mut contribution =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
+            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
                 .unwrap_or_else(|err| panic!("construct {name} normal exchange owner: {err}"));
         let sources = contribution
             .source_generator_for_density_with_shell_charges(
@@ -1308,7 +1308,7 @@ fn o6_6_owner_panel_isolated_dense_kfock_matches_released() {
 }
 
 #[test]
-fn o6_7_owner_panel_exchange_assembly_matches_released() {
+fn owner_panel_exchange_assembly_matches_released() {
     let mut failures = Vec::new();
     let mut matrix_count = 0usize;
     let mut worst_binary_assembly = 0.0_f64;
@@ -1342,7 +1342,7 @@ fn o6_7_owner_panel_exchange_assembly_matches_released() {
                 })
             })
             .collect::<Vec<_>>();
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -1359,7 +1359,7 @@ fn o6_7_owner_panel_exchange_assembly_matches_released() {
             .fixed_density_full_ledger(&wfn, &ScfOptions::default())
             .unwrap();
         let production_final = ledger.matrices.hamiltonian.as_ref().unwrap();
-        let mut exchange = GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+        let mut exchange = gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(
             &structure,
             &prepared.acp_basis,
         )
@@ -1447,9 +1447,9 @@ fn o6_7_owner_panel_exchange_assembly_matches_released() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 // Opt-in: O6.7 closure gate for the scalar-overlap handoff and final dense exchange owner.
-fn o6_7_full_preexchange_dependency_diagnostic() {
+fn full_preexchange_dependency_diagnostic() {
     let mut failures = Vec::new();
     let mut matrix_count = 0usize;
     let mut worst_raw_pre_max_abs = 0.0_f64;
@@ -1483,7 +1483,7 @@ fn o6_7_full_preexchange_dependency_diagnostic() {
                 })
             })
             .collect::<Vec<_>>();
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -1542,7 +1542,7 @@ fn o6_7_full_preexchange_dependency_diagnostic() {
                 "O6.7 scalar boundary {name}: vat_max_abs={vat_error:.16e} prepared_vsh_max_abs={vsh_error:.16e} raw_vsh_max_abs={raw_vsh_error:.16e}"
             );
         }
-        let mut exchange = GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
+        let mut exchange = gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(
             &structure,
             &prepared.acp_basis,
         )
@@ -1636,7 +1636,7 @@ fn o6_7_full_preexchange_dependency_diagnostic() {
 #[test]
 #[cfg(feature = "binary-audit-tests")]
 // Opt-in: O6.6 x86 recovery diagnostic: writer-stage orientation and rejected Eq.153 candidates
-fn o6_6_x86_writer_stage_recovery_diagnostic() {
+fn x86_writer_stage_recovery_diagnostic() {
     let mut failures = Vec::new();
     let mut matrix_count = 0usize;
     for (name, xyz_name, charge, unpaired) in [
@@ -1668,7 +1668,7 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
             })
             .collect::<Vec<_>>();
 
-        let model = GxtbModel::from_gxtb_tables(&structure)
+        let model = gxtb::Model::from_gxtb_tables(&structure)
             .unwrap_or_else(|err| panic!("construct {name} model: {err}"));
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, charge)
@@ -1683,7 +1683,7 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
             )
             .unwrap_or_else(|err| panic!("build {name} fixed-density wavefunction: {err}"));
         let mut contribution =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
+            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, basis)
                 .unwrap_or_else(|err| panic!("construct {name} normal exchange owner: {err}"));
         let sources = contribution
             .source_generator_for_density_with_shell_charges(
@@ -1937,7 +1937,7 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                         .fold(0.0_f64, f64::max)
                 };
                 let mut rust_before_dsymm = cluster1_exact.clone();
-                tb::audit::exchange_recovery::gxtb_kfock_add_symmetric_onsite_source(
+                tb::audit::exchange::gxtb_kfock_add_symmetric_onsite_source(
                     &mut rust_before_dsymm,
                     prepared.scf_integrals.overlap.view(),
                     direct_replay
@@ -2179,7 +2179,7 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
                     .map(|(actual, expected)| (actual - expected).abs())
                     .fold(0.0_f64, f64::max);
                 let mut rust_before_dsymm = cluster1_exact.clone();
-                tb::audit::exchange_recovery::gxtb_kfock_add_symmetric_onsite_source(
+                tb::audit::exchange::gxtb_kfock_add_symmetric_onsite_source(
                     &mut rust_before_dsymm,
                     prepared.scf_integrals.overlap.view(),
                     direct_replay
@@ -2250,7 +2250,7 @@ fn o6_6_x86_writer_stage_recovery_diagnostic() {
 }
 
 #[test]
-fn o7_1_unrestricted_spin_boundaries_are_o0_bound_complete_and_exact() {
+fn unrestricted_spin_boundaries_are_o0_bound_complete_and_exact() {
     fn finite_vector(
         value: &serde_json::Value,
         field: &str,
@@ -2434,7 +2434,7 @@ fn o7_1_unrestricted_spin_boundaries_are_o0_bound_complete_and_exact() {
 }
 
 #[test]
-fn o7_2_unrestricted_spin_w0_and_shell_potential_match_released() {
+fn unrestricted_spin_w0_and_shell_potential_match_released() {
     let mut worst_w0 = 0.0_f64;
     let mut worst_potential = 0.0_f64;
     for (owner, xyz_name, charge) in [
@@ -2450,13 +2450,13 @@ fn o7_2_unrestricted_spin_w0_and_shell_potential_match_released() {
             &std::fs::read_to_string(root.join("spin_boundary.json")).unwrap(),
         )
         .unwrap();
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap();
         let basis = &prepared.acp_basis;
         assert_eq!(basis.nsh, boundary["nsh"].as_u64().unwrap() as usize);
-        let spin = GxtbSpinPolarization::from_gxtb_tables(&structure, basis).unwrap();
+        let spin = gxtb::spin::Polarization::from_gxtb_tables(&structure, basis).unwrap();
 
         for atom in 0..structure.natoms {
             let record = &boundary["w0_by_atom"][atom];
@@ -2512,7 +2512,7 @@ fn o7_2_unrestricted_spin_w0_and_shell_potential_match_released() {
 }
 
 #[test]
-fn o7_3_unrestricted_spin_energy_prefactor_and_density_duality_match_released() {
+fn unrestricted_spin_energy_prefactor_and_density_duality_match_released() {
     let mut worst_energy = 0.0_f64;
     let mut worst_duality = 0.0_f64;
     let step = 1.0e-6;
@@ -2556,12 +2556,12 @@ fn o7_3_unrestricted_spin_energy_prefactor_and_density_duality_match_released() 
                 })
             })
             .collect::<Vec<_>>();
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap();
         let spin_model =
-            GxtbSpinPolarization::from_gxtb_tables(&structure, &prepared.acp_basis).unwrap();
+            gxtb::spin::Polarization::from_gxtb_tables(&structure, &prepared.acp_basis).unwrap();
         let energy_for = |trial: &[Array2<Real>]| {
             let wfn = model
                 .fixed_density_wavefunction_from_density_channels(
@@ -2610,7 +2610,7 @@ fn o7_3_unrestricted_spin_energy_prefactor_and_density_duality_match_released() 
 }
 
 #[test]
-fn o7_4_unrestricted_runtime_channel_conversion_matches_released_alpha_beta_delta() {
+fn unrestricted_runtime_channel_conversion_matches_released_alpha_beta_delta() {
     let mut failures = Vec::new();
     for (owner, xyz_name, charge) in [
         ("water_cation", "water.xyz", 1.0),
@@ -2639,7 +2639,7 @@ fn o7_4_unrestricted_runtime_channel_conversion_matches_released_alpha_beta_delt
                 })
             })
             .collect::<Vec<_>>();
-        let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+        let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
         let prepared = model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, charge)
             .unwrap();
@@ -2690,9 +2690,9 @@ fn o7_4_unrestricted_runtime_channel_conversion_matches_released_alpha_beta_delt
 }
 
 #[test]
-fn o7_owner_panel_unrestricted_spin_is_exact_and_dual() {
-    o7_1_unrestricted_spin_boundaries_are_o0_bound_complete_and_exact();
-    o7_2_unrestricted_spin_w0_and_shell_potential_match_released();
-    o7_3_unrestricted_spin_energy_prefactor_and_density_duality_match_released();
-    o7_4_unrestricted_runtime_channel_conversion_matches_released_alpha_beta_delta();
+fn owner_panel_unrestricted_spin_is_exact_and_dual() {
+    unrestricted_spin_boundaries_are_o0_bound_complete_and_exact();
+    unrestricted_spin_w0_and_shell_potential_match_released();
+    unrestricted_spin_energy_prefactor_and_density_duality_match_released();
+    unrestricted_runtime_channel_conversion_matches_released_alpha_beta_delta();
 }

@@ -8,7 +8,7 @@
 //!   gxtb_webgpu_lifetime_modes_follow_prediction -- --ignored --nocapture
 //! ```
 
-use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbScfPolicy};
+use crate::xtb::gxtb;
 use crate::xtb::gxtb::Gxtb;
 use crate::xtb::EnergyResult;
 use crate::ScfOptions;
@@ -37,10 +37,10 @@ struct LifetimeSample {
     converged: bool,
 }
 
-fn execution_policy() -> GxtbExecutionPolicy {
-    GxtbExecutionPolicy {
-        scf: ScfGxtbScfPolicy::WebGpuF32Required,
-        ..GxtbExecutionPolicy::default()
+fn execution_policy() -> gxtb::scf::ExecutionPolicy {
+    gxtb::scf::ExecutionPolicy {
+        scf: gxtb::scf::IterationPolicy::WebGpuF32Required,
+        ..gxtb::scf::ExecutionPolicy::default()
     }
 }
 

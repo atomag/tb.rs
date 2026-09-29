@@ -76,7 +76,7 @@ use crate::xtb::gxtb::scf::hooks::GxtbScfHooks;
 #[cfg(test)]
 use crate::xtb::gxtb::scf::RuntimeCache;
 #[cfg(test)]
-use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
+use crate::xtb::gxtb::spin;
 #[cfg(test)]
 use crate::xtb::gxtb::{Model, PreparedSystem};
 use crate::xtb::h0::{CoreHamiltonian, CoreMethod};

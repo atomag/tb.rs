@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use tb::xtb::gxtb;
 
 use anyhow::{Context, Result};
 use mctc::env::Real;
@@ -17,11 +18,10 @@ use tb::audit::binary::exchange::{
     gxtb_get_kfock_third_onsite_ri_propagation_from_shell_charges_for_nspin,
     gxtb_kfock_hadamard_add_aliases, gxtb_kfock_pre_stage_symmetric_factor,
 };
-use tb::audit::exchange_recovery::{
+use tb::audit::exchange::{
     gxtb_fock_charge_exchange_scaling_by_atom_shell, GxtbKfockLocalCorrectionScales,
-    GxtbMfxOfxDenseFock,
 };
-use tb::audit::OneElectronResponseSource as GxtbOneElectronResponseReplaySource;
+use tb::audit::OneElectronResponseSource;
 use tb::basis::BasisSet;
 use tb::container::ContainerCache;
 use tb::disp::D4Dispersion;
@@ -34,16 +34,13 @@ use tb::scf::{
     ScfEigensolver, ScfProgressCallback,
 };
 use tb::xtb::acp::GxtbPbcAcpContraction;
-use tb::xtb::gxtb::charge::{GxtbShellTbRuntime, GXTB_SHELL_TB_POTENTIAL_TRACE_ENV};
+use tb::xtb::gxtb::charge::GXTB_SHELL_TB_POTENTIAL_TRACE_ENV;
 use tb::xtb::gxtb::exchange::GXTB_EXCHANGE_TRACE_ENV;
-use tb::xtb::gxtb::multipole::electrostatics::GxtbAnisotropicElectrostatics;
-use tb::xtb::gxtb::spin::{GxtbSpinPolarization, GXTB_SPIN_TRACE_ENV};
+
+use tb::xtb::gxtb::spin::GXTB_SPIN_TRACE_ENV;
 use tb::xtb::stress::sigma_to_lattice_gradient;
 use tb::xtb::{Gxtb, GxtbCalculation, ScfOptions};
-use tb::xtb::{
-    GxtbFixedDensityAoComponent, GxtbFixedDensityElectronicComponentSet, GxtbModel, GxtbModelCache,
-    GxtbRepulsionInput,
-};
+use tb::xtb::{GxtbFixedDensityAoComponent, GxtbFixedDensityElectronicComponentSet};
 
 const AUTO_EV: Real = 27.211386245988;
 
@@ -198,7 +195,7 @@ fn run() -> Result<()> {
                 options.input.display()
             )
         })?;
-    let gxtb_model = GxtbModel::from_gxtb_tables(&structure)?;
+    let gxtb_model = gxtb::Model::from_gxtb_tables(&structure)?;
     let prepared_components = gxtb_model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)?;
 
@@ -836,17 +833,17 @@ fn read_restart_for_probe(
     if records.len() == 2 {
         return decode_gxtbrestart_records(path, &records, structure, calc);
     }
-    decode_legacy_xtbrestart_records(path, &records)
+    decode_xtbrestart_records(path, &records)
 }
 
 #[cfg(test)]
 fn read_xtbrestart(path: &Path) -> Result<XtbRestart> {
     let records = read_fortran_records(path)
         .with_context(|| format!("failed to read xtbrestart {}", path.display()))?;
-    decode_legacy_xtbrestart_records(path, &records)
+    decode_xtbrestart_records(path, &records)
 }
 
-fn decode_legacy_xtbrestart_records(path: &Path, records: &[Vec<u8>]) -> Result<XtbRestart> {
+fn decode_xtbrestart_records(path: &Path, records: &[Vec<u8>]) -> Result<XtbRestart> {
     if records.len() < 5 {
         return Err(anyhow::anyhow!(
             "legacy xtbrestart {} has {} Fortran records, expected at least 5; released molecular g-xTB restart files should be read with read_restart_for_probe so the two-record gxtbrestart density format can be decoded",
@@ -1254,9 +1251,7 @@ fn integer_square_root(value: usize) -> usize {
     (value as f64).sqrt().round() as usize
 }
 
-fn print_gxtb_one_electron_matrix_audit(
-    prepared_components: &tb::xtb::GxtbPreparedPreScfComponents,
-) -> Result<()> {
+fn print_gxtb_one_electron_matrix_audit(prepared_components: &gxtb::PreparedSystem) -> Result<()> {
     let h_eht = &prepared_components.one_electron.h_eht;
     let h_h1_anisotropy = &prepared_components.one_electron.h_h1_anisotropy;
     let h_acp = &prepared_components.one_electron.h_acp;
@@ -1287,9 +1282,9 @@ fn print_gxtb_one_electron_matrix_audit(
 }
 
 fn print_gxtb_one_electron_response_audit(
-    model: &GxtbModel,
+    model: &gxtb::Model,
     structure: &Structure,
-    prepared_components: &tb::xtb::GxtbPreparedPreScfComponents,
+    prepared_components: &gxtb::PreparedSystem,
     wfn: &ElectronicState,
     density: &[Array2<Real>],
 ) -> Result<()> {
@@ -1453,9 +1448,9 @@ fn print_gxtb_one_electron_response_audit(
 }
 
 fn print_gxtb_one_electron_charge_source_split_audit(
-    model: &GxtbModel,
+    model: &gxtb::Model,
     structure: &Structure,
-    prepared_components: &tb::xtb::GxtbPreparedPreScfComponents,
+    prepared_components: &gxtb::PreparedSystem,
     wfn: &ElectronicState,
     density: &[Array2<Real>],
 ) -> Result<()> {
@@ -1539,9 +1534,9 @@ fn print_gxtb_one_electron_charge_source_split_audit(
 }
 
 fn print_gxtb_acp_cn_source_audit(
-    model: &GxtbModel,
+    model: &gxtb::Model,
     structure: &Structure,
-    prepared_components: &tb::xtb::GxtbPreparedPreScfComponents,
+    prepared_components: &gxtb::PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<()> {
     println!("gxtb_acp_cn_source_audit=true");
@@ -1600,9 +1595,9 @@ fn print_gxtb_acp_cn_source_audit(
 }
 
 fn print_gxtb_h0_shell_polynomial_contract(
-    model: &GxtbModel,
+    model: &gxtb::Model,
     structure: &Structure,
-    prepared_components: &tb::xtb::GxtbPreparedPreScfComponents,
+    prepared_components: &gxtb::PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<()> {
     println!("gxtb_h0_shell_polynomial_contract=true");
@@ -1633,7 +1628,7 @@ fn print_gxtb_h0_shell_polynomial_contract(
 }
 
 fn one_electron_matrix_energy(
-    one_electron: &tb::xtb::GxtbOneElectronHamiltonian,
+    one_electron: &gxtb::one_electron::Hamiltonian,
     density: &[Array2<Real>],
 ) -> Result<(Real, Real, Real, Real)> {
     let mut e_eht = 0.0;
@@ -1651,9 +1646,9 @@ fn one_electron_matrix_energy(
 }
 
 fn print_gxtb_pbc_acp_variant_audit(
-    model: &GxtbModel,
+    model: &gxtb::Model,
     structure: &Structure,
-    prepared_components: &tb::xtb::GxtbPreparedPreScfComponents,
+    prepared_components: &gxtb::PreparedSystem,
 ) -> Result<()> {
     let translations = prepared_components.state.translations();
 
@@ -1793,7 +1788,7 @@ fn print_xtbrestart_report(
     structure: &Structure,
     calc: &GxtbCalculation,
     wfn: &ElectronicState,
-    prepared_components: &tb::xtb::GxtbPreparedPreScfComponents,
+    prepared_components: &gxtb::PreparedSystem,
     classical_components: Option<&tb::audit::GxtbClassicalEnergyComponents>,
     overlap: Option<&Array2<Real>>,
     hamiltonian: Option<&[Array2<Real>]>,
@@ -1932,7 +1927,7 @@ fn print_xtbrestart_report(
                 Some(&prepared_components.scf_integrals),
             )?;
             print_xtbrestart_dynamic_slot_source_audit(&restart_wfn, overlap)?;
-            let gxtb_model_for_components = GxtbModel::from_gxtb_tables(structure)?;
+            let gxtb_model_for_components = gxtb::Model::from_gxtb_tables(structure)?;
             // G1 audit: rebuild H0/S/one-electron from accepted Mulliken atom
             // charges while keeping pre-SCF CN channels fixed. Production SCF
             // still owns EEQBC pre-SCF qeff; this is the fixed-density parity
@@ -1945,7 +1940,7 @@ fn print_xtbrestart_report(
                 )?;
             println!(
                 "fixed_density_h0_replay_source={}",
-                GxtbOneElectronResponseReplaySource::AcceptedDensityMullikenAtomCharges.label()
+                OneElectronResponseSource::AcceptedDensityMullikenAtomCharges.label()
             );
             if let Some(prescf_s) = overlap {
                 let s_mull = &mulliken_replay.integrals.overlap;
@@ -2102,7 +2097,7 @@ fn print_xtbrestart_report(
             }
             if trace_kfock_audit {
                 if let Some(overlap) = overlap {
-                    print_xtbrestart_recovered_kfock_audit(
+                    print_xtbrestart_released_kfock_audit(
                         structure,
                         &prepared_components.h0_basis,
                         &restart_wfn,
@@ -2316,9 +2311,9 @@ struct FixedDensityComponentValues {
     exchange_ofx_offdiagonal_pair: Real,
     exchange_ofx_rotational_shell: Real,
     exchange_same_center_onsite_handoff: Real,
-    exchange_recovered_kfock_hadamard: Real,
+    exchange_combined: Real,
     exchange_total: Real,
-    exchange_total_without_recovered_kfock: Real,
+    exchange_separate_total: Real,
     exchange_kfock_source_ownership: String,
     exchange_available: bool,
     dynamic_dispersion_pair: Real,
@@ -2337,12 +2332,12 @@ impl FixedDensityComponentValues {
             + self.exchange_total
     }
 
-    fn known_electronic_without_recovered_kfock(&self) -> Real {
+    fn known_electronic_without_combined_exchange(&self) -> Real {
         self.one_electron_total
             + self.shell_tb_total
             + self.spin
             + self.aes_total
-            + self.exchange_total_without_recovered_kfock
+            + self.exchange_separate_total
     }
 }
 
@@ -2362,7 +2357,7 @@ struct BinaryComponentReference {
 
 fn compute_xtbrestart_component_values(
     structure: &Structure,
-    prepared_components: &tb::xtb::GxtbPreparedPreScfComponents,
+    prepared_components: &gxtb::PreparedSystem,
     restart_wfn: &ElectronicState,
     overlap: Option<&Array2<Real>>,
 ) -> Result<FixedDensityComponentValues> {
@@ -2386,19 +2381,19 @@ fn compute_xtbrestart_component_values(
     }
 
     let mut shell_tb =
-        GxtbShellTbRuntime::from_gxtb_tables(structure, basis, &coordination_numbers)?;
+        gxtb::charge::Expansion::from_gxtb_tables(structure, basis, &coordination_numbers)?;
     let shell_tb_energy = shell_tb.energy(basis, restart_wfn)?;
 
-    let spin = GxtbSpinPolarization::from_gxtb_tables(structure, basis)?;
+    let spin = gxtb::spin::Polarization::from_gxtb_tables(structure, basis)?;
     let spin_energy = spin.energy(restart_wfn)?;
 
-    // Binary-source replay boundary:
+// Binary-source replay boundary:
     // `xtb_aespot_mp_setvsdq_` consumes the already accepted CAMM buffers
     // produced by `mpop2_/mcharge_`.  The density record in `xtbrestart` is kept
     // only for same-density matrix contractions; recomputing μ/Θ from that
     // record mixes source states and was the cause of the previous setvsdq
     // source-buffer mismatch.
-    let aes = GxtbAnisotropicElectrostatics::from_gxtb_tables(structure)?;
+    let aes = gxtb::multipole::electrostatics::Electrostatics::from_gxtb_tables(structure)?;
     let aes_charges = restart_wfn
         .qat
         .first()
@@ -2483,9 +2478,9 @@ fn compute_xtbrestart_component_values(
         exchange_ofx_offdiagonal_pair: 0.0,
         exchange_ofx_rotational_shell: 0.0,
         exchange_same_center_onsite_handoff: 0.0,
-        exchange_recovered_kfock_hadamard: 0.0,
+        exchange_combined: 0.0,
         exchange_total: 0.0,
-        exchange_total_without_recovered_kfock: 0.0,
+        exchange_separate_total: 0.0,
         exchange_kfock_source_ownership: "unavailable_no_overlap_matrix".to_string(),
         exchange_available: false,
         dynamic_dispersion_pair: 0.0,
@@ -2507,15 +2502,15 @@ fn compute_xtbrestart_component_values(
     values.dynamic_dispersion_object_total =
         values.dynamic_dispersion_pair + values.dynamic_dispersion_atm_nonscf;
 
-    let gxtb_model = GxtbModel::from_gxtb_tables(structure)?;
-    let mut gxtb_cache = GxtbModelCache::new(structure.natoms);
+    let gxtb_model = gxtb::Model::from_gxtb_tables(structure)?;
+    let mut gxtb_cache = gxtb::scf::RuntimeCache::new(structure.natoms);
     let current_atom_charges = restart_wfn
         .qat
         .first()
         .and_then(|charges| charges.as_slice())
         .ok_or_else(|| anyhow::anyhow!("restart wavefunction has no contiguous atom charges"))?;
     values.dynamic_repulsion_current_charge = gxtb_model.repulsion_energy(
-        GxtbRepulsionInput {
+        gxtb::repulsion::Input {
             positions: prepared_components.state.positions(),
             translations: prepared_components.state.translations(),
             coordination_numbers: prepared_components.state.coordination_numbers().internal(),
@@ -2526,7 +2521,7 @@ fn compute_xtbrestart_component_values(
 
     if let Some(overlap) = overlap {
         let mut dense_exchange =
-            GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?;
+            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?;
         let charge_shell_charges = restart_wfn.qsh.first().ok_or_else(|| {
             anyhow::anyhow!(
                 "restart wavefunction has no charge-channel shell charges for recovered K-Fock exchange"
@@ -2547,9 +2542,9 @@ fn compute_xtbrestart_component_values(
         values.exchange_ofx_offdiagonal_pair = exchange_energy.ofx_offdiagonal_pair;
         values.exchange_ofx_rotational_shell = exchange_energy.ofx_rotational_shell;
         values.exchange_same_center_onsite_handoff = exchange_energy.same_center_onsite_handoff;
-        values.exchange_recovered_kfock_hadamard = exchange_energy.combined_exchange;
+        values.exchange_combined = exchange_energy.combined_exchange;
         values.exchange_total = exchange_energy.total;
-        values.exchange_total_without_recovered_kfock = exchange_energy.separate_exchange_total;
+        values.exchange_separate_total = exchange_energy.separate_exchange_total;
         values.exchange_kfock_source_ownership =
             format!("{:?}", dense_exchange.kfock_runtime_status());
         values.exchange_available = true;
@@ -2973,7 +2968,7 @@ fn read_binary_kfock_deltas(
 
 fn print_component_fock_and_residual_ledger(
     components: &GxtbFixedDensityElectronicComponentSet,
-    one_electron: &tb::xtb::GxtbOneElectronHamiltonian,
+    one_electron: &gxtb::one_electron::Hamiltonian,
     densities: &[Array2<Real>],
     overlap: Option<&Array2<Real>>,
     binary_fock: Option<&[Array2<Real>]>,
@@ -3201,7 +3196,7 @@ fn dynamic_matrix_terms_for_spin(
 
 fn print_xtbrestart_dynamic_matrix_source_split(
     components: &GxtbFixedDensityElectronicComponentSet,
-    one_electron: &tb::xtb::GxtbOneElectronHamiltonian,
+    one_electron: &gxtb::one_electron::Hamiltonian,
     assembled_hamiltonian: Option<&[Array2<Real>]>,
 ) -> Result<()> {
     let nspin = components.total_fock.len().max(
@@ -3299,7 +3294,7 @@ fn print_optional_real(label: &str, value: Option<Real>) {
 
 fn print_xtbrestart_component_energy(
     structure: &Structure,
-    prepared_components: &tb::xtb::GxtbPreparedPreScfComponents,
+    prepared_components: &gxtb::PreparedSystem,
     restart_wfn: &ElectronicState,
     overlap: Option<&Array2<Real>>,
 ) -> Result<FixedDensityComponentValues> {
@@ -3389,7 +3384,7 @@ fn print_xtbrestart_component_energy(
         );
         println!(
             "xtbrestart_component_exchange_recovered_kfock_hadamard_hartree={:.16e}",
-            values.exchange_recovered_kfock_hadamard
+            values.exchange_combined
         );
         println!(
             "xtbrestart_component_exchange_kfock_source_ownership={}",
@@ -3401,7 +3396,7 @@ fn print_xtbrestart_component_energy(
         );
         println!(
             "xtbrestart_component_exchange_total_without_recovered_kfock_hartree={:.16e}",
-            values.exchange_total_without_recovered_kfock
+            values.exchange_separate_total
         );
     } else {
         println!("xtbrestart_component_exchange_skipped=no_overlap_matrix_available");
@@ -3434,7 +3429,7 @@ fn print_xtbrestart_component_energy(
         );
         println!(
             "xtbrestart_dynamic_slot1_scalar_recovered_kfock_hadamard_hartree={:.16e}",
-            values.exchange_recovered_kfock_hadamard
+            values.exchange_combined
         );
         println!(
             "xtbrestart_dynamic_slot1_kfock_source_ownership={}",
@@ -3460,7 +3455,7 @@ fn print_xtbrestart_component_energy(
     );
     println!(
         "xtbrestart_component_known_electronic_without_recovered_kfock_hartree={:.16e}",
-        values.known_electronic_without_recovered_kfock()
+        values.known_electronic_without_combined_exchange()
     );
 
     Ok(values)
@@ -3545,7 +3540,7 @@ fn print_fixed_density_binary_component_comparison(
     );
     println!(
         "rust_component_recovered_EKFOCK_hadamard_hartree={:.16e}",
-        values.exchange_recovered_kfock_hadamard
+        values.exchange_combined
     );
     println!(
         "rust_component_recovered_EKFOCK_source_ownership={}",
@@ -3557,11 +3552,11 @@ fn print_fixed_density_binary_component_comparison(
     );
     println!(
         "rust_component_diagnostic_KFOCK_fock_trace_hartree={:.16e}",
-        values.exchange_recovered_kfock_hadamard
+        values.exchange_combined
     );
     println!(
         "rust_component_diagnostic_dense_exchange_without_recovered_kfock_hartree={:.16e}",
-        values.exchange_total_without_recovered_kfock
+        values.exchange_separate_total
     );
 
     print_optional_reference(
@@ -3651,7 +3646,7 @@ fn print_fixed_density_binary_component_comparison(
         );
         println!(
             "compare_component_mfx_ofx_without_kfock_vs_binary_ex_mulliken_delta_hartree={:.16e}",
-            values.exchange_total_without_recovered_kfock - exchange_mulliken
+            values.exchange_separate_total - exchange_mulliken
         );
     } else {
         println!("compare_component_exchange_total_vs_binary_ex_mulliken_delta_hartree=nan");
@@ -3710,7 +3705,7 @@ fn print_fixed_density_binary_component_comparison(
         values.exchange_total
             - (values.exchange_mfx
                 + values.exchange_ofx
-                + values.exchange_recovered_kfock_hadamard)
+                + values.exchange_combined)
     );
     println!(
         "compare_dynamic_slot2_current_minus_prescf_repulsion_delta_hartree={:.16e}",
@@ -3721,7 +3716,7 @@ fn print_fixed_density_binary_component_comparison(
     );
 
     let rust_known_electronic = values.known_electronic_total();
-    let rust_known_electronic_without_kfock = values.known_electronic_without_recovered_kfock();
+    let rust_known_electronic_without_kfock = values.known_electronic_without_combined_exchange();
     println!(
         "rust_component_known_electronic_total_hartree={:.16e}",
         rust_known_electronic
@@ -4060,7 +4055,7 @@ fn print_xtbrestart_binary_mo_fock_comparison(
     densities: &[Array2<Real>],
     shell_charges: Option<&Array1<Real>>,
     hamiltonian: &[Array2<Real>],
-    one_electron: &tb::xtb::GxtbOneElectronHamiltonian,
+    one_electron: &gxtb::one_electron::Hamiltonian,
     component_set: Option<&GxtbFixedDensityElectronicComponentSet>,
 ) -> Result<()> {
     let reference = if let Some(path) = binary_molden {
@@ -4428,7 +4423,7 @@ fn print_xtbrestart_fixed_point_residual(
     Ok(())
 }
 
-fn print_xtbrestart_recovered_kfock_audit(
+fn print_xtbrestart_released_kfock_audit(
     structure: &Structure,
     basis: &tb::basis::BasisSet,
     restart_wfn: &ElectronicState,
@@ -4619,7 +4614,7 @@ fn restart_replay_nspin(density_channels: usize) -> Result<usize> {
 
 fn print_one_electron_energy(
     label: &str,
-    prepared_components: &tb::xtb::GxtbPreparedPreScfComponents,
+    prepared_components: &gxtb::PreparedSystem,
     density: &[Array2<Real>],
 ) -> Result<()> {
     let mut e_eht = 0.0;
@@ -5110,9 +5105,9 @@ mod tests {
             exchange_ofx_offdiagonal_pair: 0.3,
             exchange_ofx_rotational_shell: 0.4,
             exchange_same_center_onsite_handoff: 0.9,
-            exchange_recovered_kfock_hadamard: 0.0,
+            exchange_combined: 0.0,
             exchange_total: 1.3,
-            exchange_total_without_recovered_kfock: 1.3,
+            exchange_separate_total: 1.3,
             exchange_kfock_source_ownership: "gated_eq156_dual_density_diagnostic".to_string(),
             exchange_available: true,
             dynamic_dispersion_pair: 0.0,
@@ -5323,7 +5318,7 @@ mod tests {
 
         let matrices =
             calc.fixed_density_electronic_matrices(&restart_wfn, &ScfOptions::default())?;
-        let gxtb_model = GxtbModel::from_gxtb_tables(&structure)?;
+        let gxtb_model = gxtb::Model::from_gxtb_tables(&structure)?;
         let prepared_components = gxtb_model
             .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)?;
         let fixed_components = compute_xtbrestart_component_values(

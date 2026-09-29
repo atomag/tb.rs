@@ -3,9 +3,7 @@
 //! This module is feature-gated and keeps binary-recovery contracts separate
 //! from the production exchange façade.
 
-pub use crate::xtb::gxtb::exchange::{
-    GxtbMfxDenseFock, GxtbMfxOfxDenseFock, GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT,
-};
+pub use crate::xtb::gxtb::exchange::GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT;
 
 pub use crate::xtb::gxtb::exchange::dense_fock::{
     gxtb_apply_exchange_sources_to_fock, gxtb_apply_exchange_sources_to_spin_fock,
@@ -72,19 +70,17 @@ pub use crate::xtb::gxtb::exchange::mulliken::{
     mfx_fock_matrix_compact, mfx_fock_matrix_coordinate_derivative,
     mfx_fock_matrix_gamma_derivative, mfx_fock_matrix_overlap_derivative, mfx_screened_gamma,
     mfx_screened_gamma_from_effective_hardness, mfx_screened_gamma_radial_derivative,
-    GxtbMfxKernelParameters,
 };
 
 pub use crate::xtb::gxtb::exchange::onsite::{
     gxtb_fock_onecenter_exchange_tensor_from_tables, gxtb_ofx_lambda_from_onecenter_table,
     gxtb_onecenter_exchange_integral, ofx_dual_density, ofx_energy_directional_derivative,
     ofx_energy_from_dual_density, ofx_fock_from_dual_density, ofx_fock_matrix_assembly,
-    GxtbOfxDenseFock,
 };
 
 pub use crate::xtb::gxtb::exchange::source_field::{
     gxtb_get_kfock_apply_density_overlap_dsymm_update,
-    gxtb_get_kfock_apply_line2524_zero_dgemm_update, gxtb_get_kfock_apply_recovered_daxpy_updates,
+    gxtb_get_kfock_apply_line2524_zero_dgemm_update, gxtb_get_kfock_apply_released_daxpy_updates,
     gxtb_get_kfock_apply_symmetric_source_line3283_daxpy_and_scatter,
     gxtb_get_kfock_apply_symmetric_source_line3283_daxpy_update,
     gxtb_get_kfock_density_current_column_source, gxtb_get_kfock_density_overlap_diagonal_source,

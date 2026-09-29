@@ -210,7 +210,7 @@ fn gxtb_qvszp_effective_charge_parameters_use_ref_basis_tables() {
 #[test]
 #[cfg(feature = "slow-tests")]
 // Opt-in: exhaustive 103-element descriptor audit; run with --features slow-tests --release
-fn o12_3c_10f_0_all_103_h0_descriptors_have_binary_structural_extent() {
+fn all_103_h0_descriptors_have_binary_structural_extent() {
     let table = gxtb_qvszp_basis_table();
     assert_eq!(table.elements.len(), gxtb_xtb_param_data::MAX_ELEM);
 
@@ -297,7 +297,7 @@ fn o12_3c_10f_0_all_103_h0_descriptors_have_binary_structural_extent() {
 #[test]
 #[cfg(feature = "slow-tests")]
 // Opt-in: exhaustive 29-element f-shell recurrence sweep; run with --features slow-tests --release
-fn o12_3c_10f_4_all_29_f_elements_have_generic_coefficient_and_integral_response() {
+fn all_29_f_elements_have_generic_coefficient_and_integral_response() {
     let table = gxtb_qvszp_basis_table();
     let heavy_elements = (58..=71).chain(89..=103).collect::<Vec<_>>();
     let mut checked_descriptors = 0usize;
@@ -440,7 +440,7 @@ fn o12_3c_10f_4_all_29_f_elements_have_generic_coefficient_and_integral_response
 }
 
 #[test]
-fn o12_3c_10f_4_uo2cl2_actinide_f_coefficient_callbacks_match_released_x86() {
+fn uo2cl2_actinide_f_coefficient_callbacks_match_released_x86() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "fixtures/gxtb/uo2cl2_shell_class_panel/f_coefficient_derivatives.json"
     ))
@@ -580,7 +580,7 @@ fn o12_3c_10f_4_uo2cl2_actinide_f_coefficient_callbacks_match_released_x86() {
 }
 
 #[test]
-fn o12_3c_10f_1_x86_h0_f_overlap_grad_cgto_primitive_parity() {
+fn x86_h0_f_overlap_grad_cgto_primitive_parity() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "fixtures/gxtb/pbc_o12/ce2o3_a_type/h0_f_overlap_grad_primitive.json"
     ))
@@ -717,7 +717,7 @@ fn o12_3c_10f_1_x86_h0_f_overlap_grad_cgto_primitive_parity() {
 }
 
 #[test]
-fn o12_3c_10f_2c3_x86_h0_p_p_primitive_and_diatomic_transform_parity() {
+fn x86_h0_p_p_primitive_and_diatomic_transform_parity() {
     let fixture_path = workspace_root()
         .join("crates/tb/tests/fixtures/gxtb/pbc_o12/ce2o3_a_type/h0_p_p_primitive_transform.json");
     let fixture: serde_json::Value = serde_json::from_str(
@@ -827,7 +827,7 @@ fn o12_3c_10f_2c3_x86_h0_p_p_primitive_and_diatomic_transform_parity() {
 }
 
 #[test]
-fn o12_3c_10f_2_h0_f_s_diatomic_block_is_unscaled() {
+fn h0_f_s_diatomic_block_is_unscaled() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "fixtures/gxtb/pbc_o12/ce2o3_a_type/h0_f_overlap_grad_primitive.json"
     ))
@@ -894,7 +894,7 @@ fn o12_3c_10f_2_h0_f_s_diatomic_block_is_unscaled() {
 }
 
 #[test]
-fn o12_3c_10f_3_x86_normal_f_multipole_grad_cgto_primitive_parity() {
+fn x86_normal_f_multipole_grad_cgto_primitive_parity() {
     for (pair_label, fixture_text) in [
         (
             "f-s",
@@ -1558,7 +1558,7 @@ fn qvszp_descriptor_normalization_derivative_matches_central_difference() {
 }
 
 #[test]
-fn o12_3c_10b_nacl_qvszp_coeff_derivative_callbacks_match_released_x86() {
+fn nacl_qvszp_coeff_derivative_callbacks_match_released_x86() {
     // Native-x86 get_coeff_derivs callbacks captured inside the released
     // H0-gradient worker for accepted NaCl cycle 15.  These are the
     // H0-adapted multipole-kernel states (rendered SI Eqs. 26-28), not the

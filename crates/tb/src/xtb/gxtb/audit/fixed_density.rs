@@ -6,7 +6,7 @@ use ndarray::{Array1, Array2};
 
 /// Recovered source buffers at the fixed-density pre-Fock handoff.
 #[derive(Debug, Clone)]
-pub struct RecoveredComponentSources {
+pub struct ComponentSources {
     pub atomic_charges: Array1<Real>,
     pub shell_charges: Array1<Real>,
     pub dipoles: Array2<Real>,
@@ -33,14 +33,7 @@ pub struct ComponentFockAssembly {
 
 /// Complete fixed-density source and Fock replay.
 #[derive(Debug, Clone)]
-pub struct RecoveredFullFockReplay {
-    pub sources: RecoveredComponentSources,
+pub struct FockReplay {
+    pub sources: ComponentSources,
     pub assembly: ComponentFockAssembly,
 }
-
-#[doc(hidden)]
-pub use self::{
-    ComponentFockAssembly as GxtbFixedDensityComponentFockAssembly,
-    RecoveredComponentSources as GxtbFixedDensityRecoveredComponentSources,
-    RecoveredFullFockReplay as GxtbFixedDensityRecoveredFullFockReplay,
-};

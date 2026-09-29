@@ -31,13 +31,6 @@ use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, ArrayView3, ArrayViewMut1};
 
-#[doc(hidden)]
-pub use self::{
-    Energy as GxtbShellTbEnergy, Expansion as GxtbShellTbRuntime,
-    FirstOrder as GxtbFirstOrderShellTb, FourthOrder as GxtbFourthOrderShellTb,
-    SecondOrder as GxtbSecondOrderShellTb, ThirdOrder as GxtbThirdOrderShellTb,
-};
-
 /// Environment gate for per-component shell-TB potential tracing.
 #[cfg(feature = "runtime-diagnostics")]
 pub const GXTB_SHELL_TB_POTENTIAL_TRACE_ENV: &str = "TB_DEBUG_GXTB_SHELL_TB_POTENTIAL";
@@ -220,11 +213,7 @@ pub struct ScreenedCoulombCache {
 }
 
 impl ScreenedCoulombCache {
-    pub fn new(
-        model: &GxtbSecondOrderShellTb,
-        structure: &Structure,
-        basis: &BasisSet,
-    ) -> Result<Self> {
+    pub fn new(model: &SecondOrder, structure: &Structure, basis: &BasisSet) -> Result<Self> {
         Ok(Self {
             inner: shell_coulomb_cache(model.effective_coulomb(), structure, basis)?,
         })
@@ -251,7 +240,7 @@ impl ScreenedCoulombCache {
 
     pub fn fixed_charge_gradient_sigma(
         &mut self,
-        model: &GxtbSecondOrderShellTb,
+        model: &SecondOrder,
         structure: &Structure,
         basis: &BasisSet,
         qsh: &Array1<Real>,
@@ -262,7 +251,7 @@ impl ScreenedCoulombCache {
 
     pub fn coordination_number_adjoint(
         &mut self,
-        model: &GxtbSecondOrderShellTb,
+        model: &SecondOrder,
         structure: &Structure,
         basis: &BasisSet,
         coordination_numbers: &[Real],
@@ -332,7 +321,7 @@ impl ScreenedCoulombCache {
 
     pub fn rebuild_in_place(
         &mut self,
-        model: &GxtbSecondOrderShellTb,
+        model: &SecondOrder,
         structure: &Structure,
         basis: &BasisSet,
     ) -> Result<()> {
@@ -351,15 +340,15 @@ impl ScreenedCoulombCache {
 /// Eq. 138 atom potential at the recovered binary source boundary, and TB4
 /// adds the shell-resolved onsite potential.
 pub struct Expansion {
-    first_order: GxtbFirstOrderShellTb,
-    second_order: GxtbSecondOrderShellTb,
+    first_order: FirstOrder,
+    second_order: SecondOrder,
     /// One shared SI Eq. 101 kernel cache serves sequential CPU TB1/TB2 paths.
     /// Resident periodic WebGPU preparation defers this dense CPU producer until
     /// a CPU energy/potential/derivative owner actually requests it.
     second_order_cache: Option<ScreenedCoulombCache>,
     second_order_structure: Structure,
-    third_order: GxtbThirdOrderShellTb,
-    fourth_order: GxtbFourthOrderShellTb,
+    third_order: ThirdOrder,
+    fourth_order: FourthOrder,
     /// Lattice translations the shell-TB kernels were built with. A single
     /// zero row for molecules; the shared explicit-image list for crystals.
     /// The fixed-charge TB3 gradient sums the same images as the TB3 tau
@@ -374,7 +363,7 @@ pub struct Expansion {
     first_order_offsite_potential: Option<Array1<Real>>,
 }
 
-impl GxtbShellTbRuntime {
+impl Expansion {
     pub fn from_gxtb_tables(
         structure: &Structure,
         basis: &BasisSet,
@@ -426,10 +415,8 @@ impl GxtbShellTbRuntime {
         translations: ArrayView2<'_, Real>,
         defer_second_order_cache: bool,
     ) -> Result<Self> {
-        let first_order =
-            GxtbFirstOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
-        let second_order =
-            GxtbSecondOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
+        let first_order = FirstOrder::from_gxtb_tables(structure, basis, coordination_numbers)?;
+        let second_order = SecondOrder::from_gxtb_tables(structure, basis, coordination_numbers)?;
         let second_order_cache = if defer_second_order_cache {
             None
         } else {
@@ -437,21 +424,21 @@ impl GxtbShellTbRuntime {
         };
 
         let third_order = if defer_second_order_cache {
-            GxtbThirdOrderShellTb::from_shell_hardness_with_translations_deferred_tau(
+            ThirdOrder::from_shell_hardness_with_translations_deferred_tau(
                 structure,
                 basis,
                 second_order.shell_hardness(),
                 translations,
             )?
         } else {
-            GxtbThirdOrderShellTb::from_shell_hardness_with_translations(
+            ThirdOrder::from_shell_hardness_with_translations(
                 structure,
                 basis,
                 second_order.shell_hardness(),
                 translations,
             )?
         };
-        let fourth_order = GxtbFourthOrderShellTb::from_gxtb_tables(structure, basis)?;
+        let fourth_order = FourthOrder::from_gxtb_tables(structure, basis)?;
         let translations = if translations.nrows() == 0 {
             Array2::zeros((1, 3))
         } else {
@@ -469,11 +456,11 @@ impl GxtbShellTbRuntime {
         })
     }
 
-    pub fn first_order(&self) -> &GxtbFirstOrderShellTb {
+    pub fn first_order(&self) -> &FirstOrder {
         &self.first_order
     }
 
-    pub fn second_order(&self) -> &GxtbSecondOrderShellTb {
+    pub fn second_order(&self) -> &SecondOrder {
         &self.second_order
     }
 
@@ -536,7 +523,7 @@ impl GxtbShellTbRuntime {
         Ok(())
     }
 
-    pub fn third_order(&self) -> &GxtbThirdOrderShellTb {
+    pub fn third_order(&self) -> &ThirdOrder {
         &self.third_order
     }
 
@@ -544,7 +531,7 @@ impl GxtbShellTbRuntime {
         self.translations.view()
     }
 
-    pub fn fourth_order(&self) -> &GxtbFourthOrderShellTb {
+    pub fn fourth_order(&self) -> &FourthOrder {
         &self.fourth_order
     }
 
@@ -785,7 +772,7 @@ impl GxtbShellTbRuntime {
     ///
     /// The fourth-order scalar follows the same shell-resolved production functional
     /// as the potential path. The printed-SI atom-resolved form is audit-only.
-    pub fn energy(&mut self, basis: &BasisSet, wfn: &ElectronicState) -> Result<GxtbShellTbEnergy> {
+    pub fn energy(&mut self, basis: &BasisSet, wfn: &ElectronicState) -> Result<Energy> {
         let qsh = wfn.qsh.first().ok_or_else(|| {
             Error::InvalidInput("g-xTB shell TB needs charge-channel shell charges".to_string())
         })?;
@@ -810,7 +797,7 @@ impl GxtbShellTbRuntime {
         self.ensure_third_order_tau(basis)?;
         let third_order = self.third_order.energy(basis, qat.view(), qsh.view())?;
         let fourth_order = self.fourth_order.shell_resolved_energy(basis, qsh.view())?;
-        Ok(GxtbShellTbEnergy {
+        Ok(Energy {
             first_order_onsite,
             first_order_offsite,
             second_order,
@@ -1152,7 +1139,7 @@ pub struct FirstOrder {
     reference_shell_charge: Array1<Real>,
 }
 
-impl GxtbFirstOrderShellTb {
+impl FirstOrder {
     /// Build the first-order shell model from decompiled g-xTB TB1 tables.
     ///
     /// SI Eq. 84 scales the base IPEA shift as
@@ -1596,7 +1583,7 @@ pub struct SecondOrder {
     atom_types: Vec<usize>,
 }
 
-impl GxtbSecondOrderShellTb {
+impl SecondOrder {
     /// Build the paper-aligned g-xTB second-order shell Coulomb model.
     ///
     /// SI Eq. 101 exponential Hubbard screening is always active; there is no
@@ -1735,7 +1722,7 @@ pub struct ThirdOrder {
     tau_matrix: Array2<Real>,
 }
 
-impl GxtbThirdOrderShellTb {
+impl ThirdOrder {
     /// Build the current-release TB3 data from the maintained g-xTB tables.
     pub fn from_gxtb_tables(
         structure: &Structure,
@@ -1758,8 +1745,7 @@ impl GxtbThirdOrderShellTb {
         translations: ArrayView2<'_, Real>,
     ) -> Result<Self> {
         validate_gxtb_shell_tb_inputs("TB3", structure, basis, coordination_numbers)?;
-        let second_order =
-            GxtbSecondOrderShellTb::from_gxtb_tables(structure, basis, coordination_numbers)?;
+        let second_order = SecondOrder::from_gxtb_tables(structure, basis, coordination_numbers)?;
         Self::from_shell_hardness_with_translations(
             structure,
             basis,
@@ -2060,7 +2046,7 @@ pub struct FourthOrder {
     atom_hubbard_derivatives: Array1<Real>,
 }
 
-impl GxtbFourthOrderShellTb {
+impl FourthOrder {
     pub fn from_gxtb_tables(structure: &Structure, basis: &BasisSet) -> Result<Self> {
         validate_gxtb_shell_tb_shape("TB4", structure, basis)?;
 
@@ -2762,7 +2748,7 @@ fn gxtb_tb3_periodic_tau_sum(
 }
 
 fn validate_tb3_shell_charges(
-    model: &GxtbThirdOrderShellTb,
+    model: &ThirdOrder,
     basis: &BasisSet,
     shell_charges: ArrayView1<'_, Real>,
 ) -> Result<()> {
@@ -2787,7 +2773,7 @@ fn validate_tb3_shell_charges(
 }
 
 fn validate_tb3_charge_inputs(
-    model: &GxtbThirdOrderShellTb,
+    model: &ThirdOrder,
     basis: &BasisSet,
     atomic_charges: ArrayView1<'_, Real>,
     shell_charges: ArrayView1<'_, Real>,
@@ -2828,7 +2814,7 @@ fn validate_tb3_charge_inputs(
 
 #[cfg(feature = "gxtb-audit")]
 fn validate_tb4_charge_inputs(
-    model: &GxtbFourthOrderShellTb,
+    model: &FourthOrder,
     atomic_charges: ArrayView1<'_, Real>,
 ) -> Result<()> {
     if atomic_charges.len() != model.atom_hubbard_derivatives.len() {
@@ -2841,7 +2827,7 @@ fn validate_tb4_charge_inputs(
     Ok(())
 }
 
-fn validate_tb1_model_basis(model: &GxtbFirstOrderShellTb, basis: &BasisSet) -> Result<()> {
+fn validate_tb1_model_basis(model: &FirstOrder, basis: &BasisSet) -> Result<()> {
     if model.onsite_chemical_potential.len() != basis.nsh
         || model.reference_shell_charge.len() != basis.nsh
     {
@@ -2914,7 +2900,7 @@ fn validate_tb1_fock_inputs(
 }
 
 fn validate_tb1_charge_inputs(
-    model: &GxtbFirstOrderShellTb,
+    model: &FirstOrder,
     basis: &BasisSet,
     atomic_charges: ArrayView1<'_, Real>,
     shell_charges: ArrayView1<'_, Real>,
@@ -3066,7 +3052,7 @@ mod tests {
     fn gxtb_tb1_offsite_potential_is_retained_bitwise_and_dropped_on_kernel_access() {
         let structure = h2_structure();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let mut runtime = GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &[0.25, 0.30])
+        let mut runtime = Expansion::from_gxtb_tables(&structure, &basis, &[0.25, 0.30])
             .expect("finite default runtime");
 
         let reference = runtime
@@ -3111,7 +3097,7 @@ mod tests {
     fn gxtb_tb2_finite_default_uses_paper_screened_kernel() {
         let structure = h2_structure();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let runtime = GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &[0.25, 0.30])
+        let runtime = Expansion::from_gxtb_tables(&structure, &basis, &[0.25, 0.30])
             .expect("finite default runtime");
 
         assert!(runtime
@@ -3128,7 +3114,7 @@ mod tests {
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let translations = Array2::zeros((1, 3));
         let mut runtime =
-            GxtbShellTbRuntime::from_gxtb_tables_with_translations_deferred_periodic_static(
+            Expansion::from_gxtb_tables_with_translations_deferred_periodic_static(
                 &structure,
                 &basis,
                 &[0.25, 0.30],
@@ -3166,7 +3152,7 @@ mod tests {
         let structure = periodic_h2_structure();
 
         let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let runtime = GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &[0.25, 0.30])
+        let runtime = Expansion::from_gxtb_tables(&structure, &basis, &[0.25, 0.30])
             .expect("periodic default runtime");
 
         assert!(runtime
@@ -3187,8 +3173,7 @@ mod tests {
     fn tb2_charge_direction_check(structure: &Structure) -> Real {
         let basis = BasisSet::new_gfn2(structure).expect("basis");
         let cn = [0.25, 0.30];
-        let model =
-            GxtbSecondOrderShellTb::from_gxtb_tables(structure, &basis, &cn).expect("TB2 model");
+        let model = SecondOrder::from_gxtb_tables(structure, &basis, &cn).expect("TB2 model");
         let mut cache = ScreenedCoulombCache::new(&model, structure, &basis).expect("TB2 cache");
         let q = array![0.21, -0.17];
         let direction = array![0.31, -0.23];
@@ -3228,8 +3213,7 @@ mod tests {
     fn tb2_fixed_cn_nuclear_gradient_error(structure: &Structure) -> Real {
         let basis = BasisSet::new_gfn2(structure).expect("basis");
         let cn = [0.25, 0.30];
-        let model =
-            GxtbSecondOrderShellTb::from_gxtb_tables(structure, &basis, &cn).expect("TB2 model");
+        let model = SecondOrder::from_gxtb_tables(structure, &basis, &cn).expect("TB2 model");
         let q = array![0.21, -0.17];
         let mut cache = ScreenedCoulombCache::new(&model, structure, &basis).expect("TB2 cache");
         let (gradient, _) = cache
@@ -3267,8 +3251,7 @@ mod tests {
     fn tb2_cn_adjoint_error(structure: &Structure) -> Real {
         let basis = BasisSet::new_gfn2(structure).expect("basis");
         let cn = [0.25, 0.30];
-        let model =
-            GxtbSecondOrderShellTb::from_gxtb_tables(structure, &basis, &cn).expect("TB2 model");
+        let model = SecondOrder::from_gxtb_tables(structure, &basis, &cn).expect("TB2 model");
         let q = array![0.21, -0.17];
         let mut cache = ScreenedCoulombCache::new(&model, structure, &basis).expect("TB2 cache");
         let adjoint = cache
@@ -3280,10 +3263,10 @@ mod tests {
         let mut cn_minus = cn;
         cn_plus[0] += step;
         cn_minus[0] -= step;
-        let plus_model = GxtbSecondOrderShellTb::from_gxtb_tables(structure, &basis, &cn_plus)
-            .expect("plus model");
-        let minus_model = GxtbSecondOrderShellTb::from_gxtb_tables(structure, &basis, &cn_minus)
-            .expect("minus model");
+        let plus_model =
+            SecondOrder::from_gxtb_tables(structure, &basis, &cn_plus).expect("plus model");
+        let minus_model =
+            SecondOrder::from_gxtb_tables(structure, &basis, &cn_minus).expect("minus model");
         let mut plus_cache =
             ScreenedCoulombCache::new(&plus_model, structure, &basis).expect("plus cache");
         let mut minus_cache =
@@ -3314,7 +3297,7 @@ mod tests {
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let coordination_numbers = [0.25, 0.25];
         let translations = Array2::zeros((1, 3));
-        let runtime = GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+        let runtime = Expansion::from_gxtb_tables_with_translations(
             &structure,
             &basis,
             &coordination_numbers,
@@ -3339,8 +3322,7 @@ mod tests {
     fn gxtb_shell_tb_retains_one_shared_eq101_kernel_cache() {
         let structure = h2_structure();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
-        let runtime =
-            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &[0.25, 0.25]).unwrap();
+        let runtime = Expansion::from_gxtb_tables(&structure, &basis, &[0.25, 0.25]).unwrap();
 
         assert_eq!(
             runtime.retained_eq101_kernel_cache_count(),
@@ -3362,9 +3344,8 @@ mod tests {
         .unwrap();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let coordination_numbers = [2.0, 1.0, 1.0];
-        let runtime =
-            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
-                .expect("build finite g-xTB shell-TB runtime");
+        let runtime = Expansion::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+            .expect("build finite g-xTB shell-TB runtime");
         let atom_charges = array![-0.4, 0.2, 0.2];
         let shell_charges = array![-0.1, -0.3, 0.2, 0.2];
 
@@ -3460,9 +3441,8 @@ mod tests {
         let structure = h2_structure();
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let coordination_numbers = [0.25, 0.25];
-        let runtime =
-            GxtbShellTbRuntime::from_gxtb_tables(&structure, &basis, &coordination_numbers)
-                .expect("build finite g-xTB shell-TB runtime");
+        let runtime = Expansion::from_gxtb_tables(&structure, &basis, &coordination_numbers)
+            .expect("build finite g-xTB shell-TB runtime");
 
         let legacy = runtime
             .first_order
@@ -3488,8 +3468,7 @@ mod tests {
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let shell_hardness = array![[0.5], [0.0], [0.0], [0.0],];
 
-        let tb3 = GxtbThirdOrderShellTb::from_shell_hardness(&structure, &basis, &shell_hardness)
-            .unwrap();
+        let tb3 = ThirdOrder::from_shell_hardness(&structure, &basis, &shell_hardness).unwrap();
 
         assert_eq!(tb3.tau_matrix().shape(), &[1, 1]);
         let expected_tau = -GXTB_TB3_SCREENING_EXPONENT * 0.5 * 0.5;
@@ -3511,8 +3490,7 @@ mod tests {
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let shell_hardness = array![[0.5, 0.5], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0],];
 
-        let tb3 = GxtbThirdOrderShellTb::from_shell_hardness(&structure, &basis, &shell_hardness)
-            .unwrap();
+        let tb3 = ThirdOrder::from_shell_hardness(&structure, &basis, &shell_hardness).unwrap();
 
         let expected = -GXTB_TB3_SCREENING_EXPONENT * 0.5 * 0.5;
         assert!((tb3.tau_matrix()[[0, 0]] - expected).abs() < 1.0e-15);

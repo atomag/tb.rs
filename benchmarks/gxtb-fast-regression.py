@@ -16,8 +16,8 @@ SERIAL_FILTERS = (
     "f32_native",
     "gxtb_macrocycle_trace_captures_fe3o4_pbc_spin_channels_and_level_order",
     "gxtb_periodic_mgo_scf_is_inversion_symmetric",
-    "o12_3c_10d_3_nacl_w_only_h0_writer_respects_image_complete_cubic_symmetry",
-    "o12_3c_10d_4_nacl_density_only_h0_writer_respects_image_complete_cubic_symmetry",
+    "nacl_w_only_h0_writer_respects_image_complete_cubic_symmetry",
+    "nacl_density_only_h0_writer_respects_image_complete_cubic_symmetry",
 )
 
 

@@ -34,13 +34,6 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
-#[doc(hidden)]
-pub use self::{
-    DampingParameters as GxtbAesDampingParameters, DampingValues as GxtbAesDampingValues,
-    Electrostatics as GxtbAnisotropicElectrostatics, EnergyTerms as GxtbAesEnergyTerms,
-    RankDerivatives as GxtbAesRankDerivatives, TermWeights as GxtbAesTermWeights,
-};
-
 const GXTB_AES_K3: Real = 0.340_591_019_1;
 const GXTB_AES_K5: Real = 0.169_131_061_4;
 const GXTB_AES_K7: Real = 0.074_034_339;
@@ -114,9 +107,9 @@ pub struct EnergyTerms {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Electrostatics {
     reference_distances: Array2<Real>,
-    damping: GxtbAesDampingParameters,
-    energy_weights: GxtbAesTermWeights,
-    fock_weights: GxtbAesTermWeights,
+    damping: DampingParameters,
+    energy_weights: TermWeights,
+    fock_weights: TermWeights,
     dipole_response_scale: Vec<Real>,
     periodic_convention: GxtbAesPeriodicConvention,
     periodic_matrices: RefCell<Option<GxtbAesPeriodicMatrixCache>>,
@@ -134,7 +127,7 @@ struct GxtbAesPeriodicMatrixCache {
     matrices: PeriodicMultipoleMatrices,
 }
 
-impl GxtbAesDampingParameters {
+impl DampingParameters {
     /// Recovered g-xTB 2025 damping defaults for SI Eq. 117.
     pub fn gxtb_2025_defaults() -> Self {
         Self {
@@ -151,8 +144,8 @@ impl GxtbAesDampingParameters {
 
     /// Evaluate SI Eq. 117:
     /// `f_n^AES(R_AB) = 0.5 k_n^AES [1 - erf(-k_n^{AES,s}(R_AB - R0_AB))]`.
-    pub fn damping_values(self, distance: Real, reference_distance: Real) -> GxtbAesDampingValues {
-        GxtbAesDampingValues {
+    pub fn damping_values(self, distance: Real, reference_distance: Real) -> DampingValues {
+        DampingValues {
             f3: aes_damping_value(self.k3, self.k3s, distance, reference_distance),
             f5: aes_damping_value(self.k5, self.k5s, distance, reference_distance),
             f7: aes_damping_value(self.k7, self.k7s, distance, reference_distance),
@@ -161,7 +154,7 @@ impl GxtbAesDampingParameters {
     }
 }
 
-impl GxtbAesTermWeights {
+impl TermWeights {
     /// Binary-parity energy default: all SI Eq. 116 terms active.
     pub fn production_defaults() -> Self {
         Self::all_multipole_terms()
@@ -191,7 +184,7 @@ impl GxtbAesTermWeights {
     }
 }
 
-impl GxtbAesEnergyTerms {
+impl EnergyTerms {
     pub fn total(self) -> Real {
         self.charge_dipole
             + self.dipole_dipole
@@ -200,7 +193,7 @@ impl GxtbAesEnergyTerms {
             + self.quadrupole_quadrupole
     }
 
-    fn weighted(self, weights: GxtbAesTermWeights) -> Self {
+    fn weighted(self, weights: TermWeights) -> Self {
         Self {
             charge_dipole: self.charge_dipole * weights.charge_dipole,
             dipole_dipole: self.dipole_dipole * weights.dipole_dipole,
@@ -211,7 +204,7 @@ impl GxtbAesEnergyTerms {
     }
 }
 
-impl GxtbAnisotropicElectrostatics {
+impl Electrostatics {
     /// Build the finite-system AES model from the closed-binary tables.
     ///
     /// The x64 `add_coulomb` constructor fills `R0_AB` from
@@ -244,8 +237,8 @@ impl GxtbAnisotropicElectrostatics {
     ) -> Result<Self> {
         Self::from_reference_distances_with_dipole_response_scales(
             gxtb_aes_reference_distances_from_tables(structure)?,
-            GxtbAesDampingParameters::gxtb_2025_defaults(),
-            GxtbAesTermWeights::production_defaults(),
+            DampingParameters::gxtb_2025_defaults(),
+            TermWeights::production_defaults(),
             gxtb_aes_dipole_response_scales_from_tables_and_coordination_numbers(
                 structure,
                 coordination_numbers,
@@ -255,8 +248,8 @@ impl GxtbAnisotropicElectrostatics {
 
     pub fn from_reference_distances(
         reference_distances: Array2<Real>,
-        damping: GxtbAesDampingParameters,
-        weights: GxtbAesTermWeights,
+        damping: DampingParameters,
+        weights: TermWeights,
     ) -> Result<Self> {
         let nat = reference_distances.nrows();
         Self::from_reference_distances_with_dipole_response_scales(
@@ -269,8 +262,8 @@ impl GxtbAnisotropicElectrostatics {
 
     pub fn from_reference_distances_with_dipole_response_scales(
         reference_distances: Array2<Real>,
-        damping: GxtbAesDampingParameters,
-        weights: GxtbAesTermWeights,
+        damping: DampingParameters,
+        weights: TermWeights,
         dipole_response_scale: Vec<Real>,
     ) -> Result<Self> {
         if reference_distances.nrows() != reference_distances.ncols() {
@@ -292,22 +285,22 @@ impl GxtbAnisotropicElectrostatics {
             reference_distances,
             damping,
             energy_weights: weights,
-            fock_weights: GxtbAesTermWeights::production_fock_defaults(),
+            fock_weights: TermWeights::production_fock_defaults(),
             dipole_response_scale,
             periodic_convention: GxtbAesPeriodicConvention::Variational,
             periodic_matrices: RefCell::new(None),
         })
     }
 
-    pub fn term_weights(&self) -> GxtbAesTermWeights {
+    pub fn term_weights(&self) -> TermWeights {
         self.energy_weights
     }
 
-    pub fn fock_term_weights(&self) -> GxtbAesTermWeights {
+    pub fn fock_term_weights(&self) -> TermWeights {
         self.fock_weights
     }
 
-    pub fn damping_parameters(&self) -> GxtbAesDampingParameters {
+    pub fn damping_parameters(&self) -> DampingParameters {
         self.damping
     }
 
@@ -460,13 +453,13 @@ impl GxtbAnisotropicElectrostatics {
         ))
     }
 
-    pub fn with_term_weights(mut self, weights: GxtbAesTermWeights) -> Result<Self> {
+    pub fn with_term_weights(mut self, weights: TermWeights) -> Result<Self> {
         validate_term_weights(weights)?;
         self.energy_weights = weights;
         Ok(self)
     }
 
-    pub fn with_fock_term_weights(mut self, weights: GxtbAesTermWeights) -> Result<Self> {
+    pub fn with_fock_term_weights(mut self, weights: TermWeights) -> Result<Self> {
         validate_term_weights(weights)?;
         self.fock_weights = weights;
         Ok(self)
@@ -486,10 +479,10 @@ impl GxtbAnisotropicElectrostatics {
         charges: &[Real],
         dipoles: &Array2<Real>,
         quadrupoles: &Array2<Real>,
-    ) -> Result<GxtbAesEnergyTerms> {
+    ) -> Result<EnergyTerms> {
         validate_finite_structure(structure)?;
         let nat = self.validated_natoms(structure, charges, dipoles, quadrupoles)?;
-        let mut terms = GxtbAesEnergyTerms::default();
+        let mut terms = EnergyTerms::default();
         if nat == 0 {
             return Ok(terms);
         }
@@ -546,9 +539,9 @@ impl GxtbAnisotropicElectrostatics {
         dipoles: &Array2<Real>,
         quadrupoles: &Array2<Real>,
         nat: usize,
-    ) -> Result<GxtbAesEnergyTerms> {
+    ) -> Result<EnergyTerms> {
         self.with_periodic_matrices(structure, |matrices| {
-            let mut terms = GxtbAesEnergyTerms::default();
+            let mut terms = EnergyTerms::default();
             for source in 0..nat {
                 for target in 0..nat {
                     for axis in 0..3 {
@@ -671,7 +664,7 @@ impl GxtbAnisotropicElectrostatics {
         charges: &[Real],
         dipoles: &Array2<Real>,
         quadrupoles: &Array2<Real>,
-    ) -> Result<GxtbAesEnergyTerms> {
+    ) -> Result<EnergyTerms> {
         Ok(self
             .variational_energy_terms(structure, charges, dipoles, quadrupoles)?
             .weighted(self.energy_weights))
@@ -985,7 +978,7 @@ impl GxtbAnisotropicElectrostatics {
         charges: &[Real],
         dipoles: &Array2<Real>,
         quadrupoles: &Array2<Real>,
-    ) -> Result<GxtbAesRankDerivatives> {
+    ) -> Result<RankDerivatives> {
         validate_finite_structure(structure)?;
         if structure.periodic != PeriodicBoundary::None {
             return Err(Error::InvalidInput(
@@ -993,7 +986,7 @@ impl GxtbAnisotropicElectrostatics {
             ));
         }
         let nat = self.validated_natoms(structure, charges, dipoles, quadrupoles)?;
-        let mut ranks = GxtbAesRankDerivatives::zeros(nat);
+        let mut ranks = RankDerivatives::zeros(nat);
         if nat == 0 {
             return Ok(ranks);
         }
@@ -1076,7 +1069,7 @@ impl GxtbAnisotropicElectrostatics {
         charges: &[Real],
         dipoles: &Array2<Real>,
         quadrupoles: &Array2<Real>,
-    ) -> Result<GxtbAesRankDerivatives> {
+    ) -> Result<RankDerivatives> {
         validate_finite_structure(structure)?;
         if structure.periodic == PeriodicBoundary::None {
             return Err(Error::InvalidInput(
@@ -1084,7 +1077,7 @@ impl GxtbAnisotropicElectrostatics {
             ));
         }
         let nat = self.validated_natoms(structure, charges, dipoles, quadrupoles)?;
-        let mut ranks = GxtbAesRankDerivatives::zeros(nat);
+        let mut ranks = RankDerivatives::zeros(nat);
         if nat == 0 {
             return Ok(ranks);
         }
@@ -1186,7 +1179,7 @@ impl GxtbAnisotropicElectrostatics {
             if self.dipole_response_scale[atom].abs() > 1.0e-14 {
                 continue;
             }
-            let scale_sensitive_terms = |candidate_scale: Real| -> Result<GxtbAesEnergyTerms> {
+            let scale_sensitive_terms = |candidate_scale: Real| -> Result<EnergyTerms> {
                 let mut scales = self.dipole_response_scale.clone();
                 scales[atom] = candidate_scale;
                 self.clone()
@@ -1607,7 +1600,7 @@ pub struct RankDerivatives {
     pub scale_adjoint: [Array1<Real>; 5],
 }
 
-impl GxtbAesRankDerivatives {
+impl RankDerivatives {
     fn zeros(natoms: usize) -> Self {
         Self {
             gradient: std::array::from_fn(|_| Array2::<Real>::zeros((natoms, 3))),
@@ -1623,7 +1616,7 @@ struct AesPair {
     distance: Real,
     reference_distance: Real,
     r2: Real,
-    damping: GxtbAesDampingValues,
+    damping: DampingValues,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -1850,7 +1843,7 @@ fn aes_pair_energy_terms(
     theta_j: [Real; 6],
     dipole_response_i: Real,
     dipole_response_j: Real,
-) -> GxtbAesEnergyTerms {
+) -> EnergyTerms {
     let r = pair.distance;
     let r3 = r * pair.r2;
     let r5 = r3 * pair.r2;
@@ -1884,7 +1877,7 @@ fn aes_pair_energy_terms(
             + 3.0 * ti_tj_trace * pair.r2 * pair.r2)
         / (3.0 * r9);
 
-    GxtbAesEnergyTerms {
+    EnergyTerms {
         charge_dipole,
         dipole_dipole,
         charge_quadrupole,
@@ -1903,8 +1896,8 @@ fn aes_pair_vector_gradient(
     theta_j: [Real; 6],
     dipole_response_i: Real,
     dipole_response_j: Real,
-    weights: GxtbAesTermWeights,
-    damping: GxtbAesDampingParameters,
+    weights: TermWeights,
+    damping: DampingParameters,
 ) -> [Real; 3] {
     aes_pair_weighted_dual_energy(
         pair,
@@ -1932,8 +1925,8 @@ fn aes_pair_weighted_dual_energy(
     theta_j: [Real; 6],
     dipole_response_i: Real,
     dipole_response_j: Real,
-    weights: GxtbAesTermWeights,
-    damping: GxtbAesDampingParameters,
+    weights: TermWeights,
+    damping: DampingParameters,
 ) -> Dual3 {
     let [charge_dipole, dipole_dipole, charge_quadrupole, dipole_quadrupole, quadrupole_quadrupole] =
         aes_pair_rank_dual_energies(
@@ -1973,7 +1966,7 @@ fn aes_pair_rank_dual_energies(
     theta_j: [Real; 6],
     dipole_response_i: Real,
     dipole_response_j: Real,
-    damping: GxtbAesDampingParameters,
+    damping: DampingParameters,
 ) -> [Dual3; 5] {
     let rvec = [
         Dual3::variable(pair.vec[0], 0),
@@ -2118,7 +2111,7 @@ fn accumulate_pair_setvsdq_potential(
     theta_i: [Real; 6],
     theta_j: [Real; 6],
     potential: &mut ScfPotentialScratch,
-    fock_weights: GxtbAesTermWeights,
+    fock_weights: TermWeights,
     ispin: usize,
     iat: usize,
     jat: usize,
@@ -2160,7 +2153,7 @@ fn accumulate_setvsdq_source_to_target(
     source_dipole: [Real; 3],
     source_quadrupole: [Real; 6],
     potential: &mut ScfPotentialScratch,
-    fock_weights: GxtbAesTermWeights,
+    fock_weights: TermWeights,
     ispin: usize,
     target_atom: usize,
 ) {
@@ -2209,7 +2202,7 @@ fn accumulate_pair_moment_derivative_potential(
     theta_i: [Real; 6],
     theta_j: [Real; 6],
     potential: &mut ScfPotentialScratch,
-    fock_weights: GxtbAesTermWeights,
+    fock_weights: TermWeights,
     dipole_response_i: Real,
     dipole_response_j: Real,
     ispin: usize,
@@ -2300,8 +2293,8 @@ fn accumulate_pair_moment_derivative_potential(
     }
 }
 
-fn scale_aes_weights(weights: GxtbAesTermWeights, scale: Real) -> GxtbAesTermWeights {
-    GxtbAesTermWeights {
+fn scale_aes_weights(weights: TermWeights, scale: Real) -> TermWeights {
+    TermWeights {
         charge_dipole: weights.charge_dipole * scale,
         dipole_dipole: weights.dipole_dipole * scale,
         charge_quadrupole: weights.charge_quadrupole * scale,
@@ -2370,7 +2363,7 @@ fn aes_damping_distance_derivative(
     k * ks * (-argument * argument).exp() / std::f64::consts::PI.sqrt()
 }
 
-fn validate_damping_parameters(parameters: GxtbAesDampingParameters) -> Result<()> {
+fn validate_damping_parameters(parameters: DampingParameters) -> Result<()> {
     let values = [
         parameters.k3,
         parameters.k5,
@@ -2390,7 +2383,7 @@ fn validate_damping_parameters(parameters: GxtbAesDampingParameters) -> Result<(
     }
 }
 
-fn validate_term_weights(weights: GxtbAesTermWeights) -> Result<()> {
+fn validate_term_weights(weights: TermWeights) -> Result<()> {
     let values = [
         weights.charge_dipole,
         weights.dipole_dipole,
@@ -2565,7 +2558,7 @@ mod tests {
 
     #[test]
     fn damping_defaults_match_decompiled_x64_constructor_and_si_eq_117() {
-        let params = GxtbAesDampingParameters::gxtb_2025_defaults();
+        let params = DampingParameters::gxtb_2025_defaults();
         assert_close(params.k3, 0.3405910191, 1.0e-15);
         assert_close(params.k5, 0.1691310614, 1.0e-15);
         assert_close(params.k7, 0.074034339, 1.0e-15);
@@ -2627,7 +2620,7 @@ mod tests {
             vdp: Array3::zeros((3, 3, 1)),
             vqp: Array3::zeros((6, 3, 1)),
         };
-        let weights = GxtbAesTermWeights {
+        let weights = TermWeights {
             charge_dipole: 1.0,
             dipole_dipole: 0.0,
             charge_quadrupole: 1.0,
@@ -2652,7 +2645,7 @@ mod tests {
                     distance,
                     reference_distance: distance,
                     r2,
-                    damping: GxtbAesDampingValues {
+                    damping: DampingValues {
                         f3: sd[source][target] * distance * r2,
                         f5: sq[source][target] * distance * r2 * r2,
                         f7: 0.0,
@@ -2737,10 +2730,10 @@ mod tests {
         .unwrap();
         let reference_distances = Array2::from_shape_vec((2, 2), vec![0.0, 1.1, 1.1, 0.0])
             .expect("reference distance matrix");
-        let model = GxtbAnisotropicElectrostatics::from_reference_distances(
+        let model = Electrostatics::from_reference_distances(
             reference_distances,
-            GxtbAesDampingParameters::gxtb_2025_defaults(),
-            GxtbAesTermWeights::production_defaults(),
+            DampingParameters::gxtb_2025_defaults(),
+            TermWeights::production_defaults(),
         )
         .unwrap();
 
@@ -2792,8 +2785,8 @@ mod tests {
             source_charge: Real,
             source_dipole: [Real; 3],
             source_quadrupole: [Real; 6],
-            damping: GxtbAesDampingValues,
-            weights: GxtbAesTermWeights,
+            damping: DampingValues,
+            weights: TermWeights,
             target_atom: usize,
             vat: &mut [Real; 2],
             vdp: &mut [[Real; 3]; 2],
@@ -2847,8 +2840,8 @@ mod tests {
         let rj = [1.7, 0.4, -0.1];
         let rij = [rj[0] - ri[0], rj[1] - ri[1], rj[2] - ri[2]];
         let distance = dot3(rij, rij).sqrt();
-        let damping = GxtbAesDampingParameters::gxtb_2025_defaults().damping_values(distance, 1.1);
-        let weights = GxtbAesTermWeights::production_defaults();
+        let damping = DampingParameters::gxtb_2025_defaults().damping_values(distance, 1.1);
+        let weights = TermWeights::production_defaults();
 
         let mut expected_vat = [0.0; 2];
         let mut expected_vdp = [[0.0; 3]; 2];
@@ -2942,16 +2935,16 @@ mod tests {
             [-0.10, -0.05],
         ];
 
-        let model = GxtbAnisotropicElectrostatics::from_reference_distances(
+        let model = Electrostatics::from_reference_distances(
             reference_distances.clone(),
-            GxtbAesDampingParameters::gxtb_2025_defaults(),
-            GxtbAesTermWeights::production_defaults(),
+            DampingParameters::gxtb_2025_defaults(),
+            TermWeights::production_defaults(),
         )
         .unwrap();
-        let full_model = GxtbAnisotropicElectrostatics::from_reference_distances(
+        let full_model = Electrostatics::from_reference_distances(
             reference_distances,
-            GxtbAesDampingParameters::gxtb_2025_defaults(),
-            GxtbAesTermWeights::all_multipole_terms(),
+            DampingParameters::gxtb_2025_defaults(),
+            TermWeights::all_multipole_terms(),
         )
         .unwrap();
 
@@ -2998,10 +2991,10 @@ mod tests {
 
         let reference_distances = Array2::from_shape_vec((2, 2), vec![0.0, 1.1, 1.1, 0.0])
             .expect("reference distance matrix");
-        let model = GxtbAnisotropicElectrostatics::from_reference_distances(
+        let model = Electrostatics::from_reference_distances(
             reference_distances,
-            GxtbAesDampingParameters::gxtb_2025_defaults(),
-            GxtbAesTermWeights::all_multipole_terms(),
+            DampingParameters::gxtb_2025_defaults(),
+            TermWeights::all_multipole_terms(),
         )
         .unwrap();
         let charges = [0.31, -0.27];
@@ -3080,8 +3073,8 @@ mod tests {
 
     #[test]
     fn released_aes_fock_activates_all_five_eq_116_channels() {
-        let weights = GxtbAesTermWeights::production_fock_defaults();
-        assert_eq!(weights, GxtbAesTermWeights::all_multipole_terms());
+        let weights = TermWeights::production_fock_defaults();
+        assert_eq!(weights, TermWeights::all_multipole_terms());
     }
 
     fn shifted_structure(
@@ -3118,7 +3111,7 @@ mod tests {
         let reference_distances =
             Array2::from_shape_vec((3, 3), vec![0.0, 1.1, 1.4, 1.1, 0.0, 1.2, 1.4, 1.2, 0.0])
                 .unwrap();
-        let weights = GxtbAesTermWeights {
+        let weights = TermWeights {
             charge_dipole: 1.0,
             dipole_dipole: 1.0,
             charge_quadrupole: 1.0,
@@ -3126,9 +3119,9 @@ mod tests {
             quadrupole_quadrupole: 0.0,
         };
         let model =
-            GxtbAnisotropicElectrostatics::from_reference_distances_with_dipole_response_scales(
+            Electrostatics::from_reference_distances_with_dipole_response_scales(
                 reference_distances,
-                GxtbAesDampingParameters::gxtb_2025_defaults(),
+                DampingParameters::gxtb_2025_defaults(),
                 weights,
                 vec![0.91, 1.07, 1.13],
             )
@@ -3216,7 +3209,7 @@ mod tests {
     }
 
     fn assert_aes_fixed_moment_gradient_matches_central_difference(
-        weights: GxtbAesTermWeights,
+        weights: TermWeights,
         tolerance: Real,
     ) {
         let structure = Structure::new(
@@ -3251,9 +3244,9 @@ mod tests {
             [-0.04, 0.06, -0.08],
             [-0.10, -0.05, 0.01],
         ];
-        let model = GxtbAnisotropicElectrostatics::from_reference_distances(
+        let model = Electrostatics::from_reference_distances(
             reference_distances,
-            GxtbAesDampingParameters::gxtb_2025_defaults(),
+            DampingParameters::gxtb_2025_defaults(),
             weights,
         )
         .unwrap();
@@ -3310,7 +3303,7 @@ mod tests {
     #[test]
     fn aes_fixed_moment_full_eq116_gradient_matches_energy_central_difference() {
         assert_aes_fixed_moment_gradient_matches_central_difference(
-            GxtbAesTermWeights::all_multipole_terms(),
+            TermWeights::all_multipole_terms(),
             2.0e-8,
         );
     }
@@ -3318,35 +3311,35 @@ mod tests {
     #[test]
     fn aes_fixed_moment_component_gradients_match_energy_central_difference() {
         let components = [
-            GxtbAesTermWeights {
+            TermWeights {
                 charge_dipole: 1.0,
                 dipole_dipole: 0.0,
                 charge_quadrupole: 0.0,
                 dipole_quadrupole: 0.0,
                 quadrupole_quadrupole: 0.0,
             },
-            GxtbAesTermWeights {
+            TermWeights {
                 charge_dipole: 0.0,
                 dipole_dipole: 1.0,
                 charge_quadrupole: 0.0,
                 dipole_quadrupole: 0.0,
                 quadrupole_quadrupole: 0.0,
             },
-            GxtbAesTermWeights {
+            TermWeights {
                 charge_dipole: 0.0,
                 dipole_dipole: 0.0,
                 charge_quadrupole: 1.0,
                 dipole_quadrupole: 0.0,
                 quadrupole_quadrupole: 0.0,
             },
-            GxtbAesTermWeights {
+            TermWeights {
                 charge_dipole: 0.0,
                 dipole_dipole: 0.0,
                 charge_quadrupole: 0.0,
                 dipole_quadrupole: 1.0,
                 quadrupole_quadrupole: 0.0,
             },
-            GxtbAesTermWeights {
+            TermWeights {
                 charge_dipole: 0.0,
                 dipole_dipole: 0.0,
                 charge_quadrupole: 0.0,
@@ -3361,7 +3354,7 @@ mod tests {
     }
 
     #[test]
-    fn o11_3a_aes_dipole_response_scale_adjoint_matches_energy_central_difference() {
+    fn aes_dipole_response_scale_adjoint_matches_energy_central_difference() {
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Fluorine],
             vec![
@@ -3375,14 +3368,13 @@ mod tests {
             Array2::from_shape_vec((3, 3), vec![0.0, 1.1, 1.4, 1.1, 0.0, 1.2, 1.4, 1.2, 0.0])
                 .unwrap();
         let scales = vec![0.91, 1.07, 1.13];
-        let model =
-            GxtbAnisotropicElectrostatics::from_reference_distances_with_dipole_response_scales(
-                reference_distances,
-                GxtbAesDampingParameters::gxtb_2025_defaults(),
-                GxtbAesTermWeights::all_multipole_terms(),
-                scales.clone(),
-            )
-            .unwrap();
+        let model = Electrostatics::from_reference_distances_with_dipole_response_scales(
+            reference_distances,
+            DampingParameters::gxtb_2025_defaults(),
+            TermWeights::all_multipole_terms(),
+            scales.clone(),
+        )
+        .unwrap();
         let charges = [0.31, -0.27, -0.08];
         let dipoles = array![
             [0.18, -0.11, 0.07],
@@ -3454,14 +3446,13 @@ mod tests {
             Array2::from_shape_vec((3, 3), vec![0.0, 1.1, 1.4, 1.1, 0.0, 1.2, 1.4, 1.2, 0.0])
                 .unwrap();
         let scales = vec![0.0, 1.07, 1.13];
-        let model =
-            GxtbAnisotropicElectrostatics::from_reference_distances_with_dipole_response_scales(
-                reference_distances,
-                GxtbAesDampingParameters::gxtb_2025_defaults(),
-                GxtbAesTermWeights::all_multipole_terms(),
-                scales.clone(),
-            )
-            .unwrap();
+        let model = Electrostatics::from_reference_distances_with_dipole_response_scales(
+            reference_distances,
+            DampingParameters::gxtb_2025_defaults(),
+            TermWeights::all_multipole_terms(),
+            scales.clone(),
+        )
+        .unwrap();
         let charges = [0.31, -0.27, -0.08];
         let dipoles = array![
             [0.18, -0.11, 0.07],
@@ -3521,16 +3512,16 @@ mod tests {
             [-0.04, 0.06],
             [-0.10, -0.05],
         ];
-        let high_order_weights = GxtbAesTermWeights {
+        let high_order_weights = TermWeights {
             charge_dipole: 0.0,
             dipole_dipole: 0.0,
             charge_quadrupole: 0.0,
             dipole_quadrupole: 1.0,
             quadrupole_quadrupole: 1.0,
         };
-        let model = GxtbAnisotropicElectrostatics::from_reference_distances(
+        let model = Electrostatics::from_reference_distances(
             reference_distances,
-            GxtbAesDampingParameters::gxtb_2025_defaults(),
+            DampingParameters::gxtb_2025_defaults(),
             high_order_weights,
         )
         .unwrap()
@@ -3613,16 +3604,15 @@ mod tests {
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.7, 0.4, -0.2)],
         )
         .unwrap();
-        let model =
-            GxtbAnisotropicElectrostatics::from_reference_distances_with_dipole_response_scales(
-                Array2::from_shape_vec((2, 2), vec![0.0, 1.1, 1.1, 0.0]).unwrap(),
-                GxtbAesDampingParameters::gxtb_2025_defaults(),
-                GxtbAesTermWeights::all_multipole_terms(),
-                vec![1.3, 0.8],
-            )
-            .unwrap()
-            .with_fock_term_weights(GxtbAesTermWeights::all_multipole_terms())
-            .unwrap();
+        let model = Electrostatics::from_reference_distances_with_dipole_response_scales(
+            Array2::from_shape_vec((2, 2), vec![0.0, 1.1, 1.1, 0.0]).unwrap(),
+            DampingParameters::gxtb_2025_defaults(),
+            TermWeights::all_multipole_terms(),
+            vec![1.3, 0.8],
+        )
+        .unwrap()
+        .with_fock_term_weights(TermWeights::all_multipole_terms())
+        .unwrap();
         let charges = [0.31, -0.27];
         let dipoles = array![[0.18, -0.11], [-0.07, 0.16], [0.05, 0.09]];
         let quadrupoles = array![

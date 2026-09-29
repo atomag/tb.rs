@@ -121,7 +121,7 @@ class RunnerAcceptance(unittest.TestCase):
         self.assertIsNone(record)
 
     def test_wrong_backend_mode_and_nondeterminism_fail(self):
-        for mutation in [lambda rows: rows[0].update(pipeline="legacy_bridge"),
+        for mutation in [lambda rows: rows[0].update(pipeline="webgpu_bridge"),
                          lambda rows: rows[0].update(mode="fresh_session"),
                          lambda rows: rows[1].update(energy_hartree=-678.00001)]:
             code, record, _, _ = self.run_case(mutation=mutation, numerical_fix=True)

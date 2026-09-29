@@ -59,7 +59,7 @@ class MakeDebugTbArchiveTest(unittest.TestCase):
             "reports/cli_parity_perf_artifacts/manifest.json",
             "docs/offline-build.md",
             "bench_data/some_case.dat",
-            "app/examples/recovery/gxtb_parity_probe.rs",
+            "app/examples/audit/gxtb_audit.rs",
             "crates/hdf5-lite/tests/fixtures/simple_dataset.h5",
             "crates/tb/benches/Cargo.toml",
             "crates/tb/tests/fixtures/gxtb/water/solve_fock.json",
@@ -151,7 +151,7 @@ class DebugTbPackageWorkflowTest(unittest.TestCase):
 
         self.assertIn("tb.rs/rust-toolchain.toml", workflow)
         self.assertIn("tb.rs/crates/tb/src/lib.rs", workflow)
-        self.assertIn("tb.rs/crates/tb/src/xtb/gxtb.rs", workflow)
+        self.assertIn("tb.rs/crates/tb/src/xtb/gxtb/mod.rs", workflow)
         self.assertIn("tb.rs/vendor/serde-1.0.228/Cargo.toml", workflow)
         self.assertIn(
             "tb.rs/ref/tblite/src/tblite/solvation/data/alpb/param_alpb_water.fh",
@@ -161,7 +161,7 @@ class DebugTbPackageWorkflowTest(unittest.TestCase):
         self.assertNotIn("tb.rs/ref/tblite/README.md", workflow)
         self.assertNotIn("tb.rs/ref/tblite/src/tblite/context.f90", workflow)
         self.assertIn("crates/tb/tests/fixtures/gxtb/", workflow)
-        self.assertIn("app/examples/recovery/", workflow)
+        self.assertIn("app/examples/", workflow)
         self.assertIn("papers/", workflow)
         self.assertIn("reports/", workflow)
 

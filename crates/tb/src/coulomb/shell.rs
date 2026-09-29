@@ -2880,10 +2880,7 @@ mod memory_tests;
 mod tests {
     use super::*;
     use crate::xtb::common::PreparedXtbSystem;
-    use crate::xtb::gfn2::shell_coulomb::{
-        shell_coulomb_energy as legacy_shell_coulomb_energy,
-        shell_coulomb_potential as legacy_shell_coulomb_potential,
-    };
+    use crate::xtb::gfn2;
     use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_PARAMETER, GFN2_SHELL_HUBBARD_DELTA};
     use mctc::io::Element;
     use mctc::io::{read_structure, CoordinateUnit, PeriodicBoundary};
@@ -3194,7 +3191,7 @@ mod tests {
     }
 
     #[test]
-    fn test_shell_coulomb_cache_matches_legacy_gfn2_path() {
+    fn test_shell_coulomb_cache_matches_reference_gfn2_path() {
         for elements in [
             [Element::Carbon, Element::Oxygen],
             [Element::Lithium, Element::Oxygen],
@@ -3218,19 +3215,19 @@ mod tests {
             }
 
             let new_potential = shell_coulomb_potential(&mut cache, &wfn).unwrap();
-            let legacy_potential = legacy_shell_coulomb_potential(&structure, &basis, &wfn);
+            let legacy_potential = gfn2::shell_coulomb::shell_coulomb_potential(&structure, &basis, &wfn);
             for (lhs, rhs) in new_potential.iter().zip(legacy_potential.iter()) {
                 assert!((lhs - rhs).abs() < 1.0e-12);
             }
 
             let new_energy = shell_coulomb_energy(&mut cache, &wfn).unwrap();
-            let legacy_energy = legacy_shell_coulomb_energy(&structure, &basis, &wfn);
+            let legacy_energy = gfn2::shell_coulomb::shell_coulomb_energy(&structure, &basis, &wfn);
             assert!((new_energy - legacy_energy).abs() < 1.0e-12);
         }
     }
 
     #[test]
-    fn test_periodic_shell_coulomb_cache_matches_legacy_tio2_path() {
+    fn test_periodic_shell_coulomb_cache_matches_reference_tio2_path() {
         let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         path.push("../../tests/parity_systems/TiO2_rutile.poscar");
         let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
@@ -3262,7 +3259,7 @@ mod tests {
         }
 
         let new_potential = shell_coulomb_potential(&mut cache, &wfn).unwrap();
-        let legacy_potential = legacy_shell_coulomb_potential(&structure, &basis, &wfn);
+        let legacy_potential = gfn2::shell_coulomb::shell_coulomb_potential(&structure, &basis, &wfn);
         for (lhs, rhs) in new_potential.iter().zip(legacy_potential.iter()) {
             assert!(
                 (lhs - rhs).abs() < 1.0e-10,
@@ -3271,7 +3268,7 @@ mod tests {
         }
 
         let new_energy = shell_coulomb_energy(&mut cache, &wfn).unwrap();
-        let legacy_energy = legacy_shell_coulomb_energy(&structure, &basis, &wfn);
+        let legacy_energy = gfn2::shell_coulomb::shell_coulomb_energy(&structure, &basis, &wfn);
         assert!(
             (new_energy - legacy_energy).abs() < 1.0e-10,
             "periodic shell energy mismatch: lhs={new_energy:.16e} rhs={legacy_energy:.16e}"

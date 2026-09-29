@@ -1,5 +1,6 @@
 use crate::error::{Error, Result};
 use crate::scf::types::{ScfSettings, ScfTranslationBlockPolicy};
+use crate::xtb::gxtb;
 use mctc::io::{PeriodicBoundary, Structure};
 
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
@@ -16,7 +17,11 @@ use crate::disp::D4Dispersion;
 use crate::scf::convergence::ConvergenceStatus;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::dense_fock::DenseFockInput;
-#[cfg(all(feature = "webgpu", feature = "runtime-diagnostics", not(target_arch = "wasm32")))]
+#[cfg(all(
+    feature = "webgpu",
+    feature = "runtime-diagnostics",
+    not(target_arch = "wasm32")
+))]
 use crate::scf::dense_fock::DenseFockStateGeneration;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::f32_native::{GxtbKfockShellMetaF32, GxtbResidentScfExecutionInputF32};
@@ -26,17 +31,25 @@ use crate::scf::info::ScfInfo;
 use crate::scf::model::ScfMethodInput;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::scf::problem::ScfProblem;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-use crate::scf::runtime::{GxtbSinglepointScfRuntime, RestartWavefunctionGuard};
-#[cfg(all(feature = "webgpu", feature = "runtime-diagnostics", not(target_arch = "wasm32")))]
+#[cfg(all(
+    feature = "webgpu",
+    feature = "runtime-diagnostics",
+    not(target_arch = "wasm32")
+))]
 use crate::scf::runtime::ScfScratch;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-use crate::scf::types::{InitialGuess, ScfGxtbScfPolicy, ScfResult};
+use crate::scf::runtime::{GxtbSinglepointScfRuntime, RestartWavefunctionGuard};
+#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+use crate::scf::types::{InitialGuess, ScfResult};
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::spin::SpinPolarization;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-use crate::xtb::gxtb::exchange::{GxtbKfockDirectPreparedF32, GxtbMfxOfxDenseFock};
-#[cfg(all(feature = "webgpu", feature = "runtime-diagnostics", not(target_arch = "wasm32")))]
+use crate::xtb::gxtb::exchange::GxtbKfockDirectPreparedF32;
+#[cfg(all(
+    feature = "webgpu",
+    feature = "runtime-diagnostics",
+    not(target_arch = "wasm32")
+))]
 use crate::xtb::gxtb::scf::hooks::GxtbScfHooks;
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 use crate::xtb::h0::CoreHamiltonian;
@@ -323,7 +336,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         })?;
         let owner = contribution
             .as_any_mut()
-            .downcast_mut::<GxtbMfxOfxDenseFock>()
+            .downcast_mut::<gxtb::exchange::Fock>()
             .ok_or_else(|| {
                 Error::InvalidInput(
                     "resident g-xTB SCF requires the released g-xTB dense-exchange owner"
@@ -470,7 +483,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         // The resident executor bypasses host add_fock. Transfer its real final
         // exchange source to the existing derivative owner with the same state.
         let owner = dense_fock.as_deref_mut()
-            .and_then(|owner| owner.as_any_mut().downcast_mut::<GxtbMfxOfxDenseFock>())
+            .and_then(|owner| owner.as_any_mut().downcast_mut::<gxtb::exchange::Fock>())
             .ok_or_else(|| Error::InvalidInput("resident derivative exchange owner is missing".into()))?;
         owner.retain_resident_derivative_handoff(&resident.derivative_exchange_handoff, basis.nsh)?;
         wfn.xmat[0] = array2_from_f32(
@@ -551,7 +564,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             pre_scf_components.as_deref(),
             model,
             model_cache,
-            ScfGxtbScfPolicy::CpuF64,
+            gxtb::scf::IterationPolicy::CpuF64,
             None,
         );
         crate::scf::scc_potential::update_scc_potential_for_fock_with_method_hooks(
@@ -600,7 +613,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         )?
     };
         let mut hooks = GxtbScfHooks::new(aes, shell_tb_runtime, gxtb_spin,
-            pre_scf_components.as_deref(), model, model_cache, ScfGxtbScfPolicy::CpuF64, None);
+            pre_scf_components.as_deref(), model, model_cache, gxtb::scf::IterationPolicy::CpuF64, None);
         let mut reference = super::build_raw_focks_for_wavefunction_with_method_hooks(
             &wfn, hamiltonian, false, true, structure, basis, h0_matrix, overlap, integrals,
             &geometry.sparse_kernel_cache, coulomb, None, None, &mut hooks,
@@ -999,7 +1012,6 @@ pub(super) fn validate_resident_scf_eligibility(input: ResidentScfEligibilityInp
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scf::types::ScfGxtbScfPolicy;
 
     fn eligible() -> ResidentScfEligibilityInput {
         ResidentScfEligibilityInput {
@@ -1031,7 +1043,7 @@ mod tests {
     #[test]
     fn caffeine_terminal_state_is_device_owned_and_scheduling_is_bounded() {
         use crate::xtb::{Gxtb, ScfOptions};
-        use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy};
+
         use mctc::io::{read_structure, CoordinateUnit};
 
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1040,10 +1052,13 @@ mod tests {
         let options = ScfOptions::default();
         let mut reference = Gxtb::default().prepare(structure.clone()).unwrap();
         let expected = reference.energy(&options).unwrap();
-        let mut resident = Gxtb::default().with_execution(GxtbExecutionPolicy {
-            one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
-            scf: ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired,
-        }).prepare(structure).unwrap();
+        let mut resident = Gxtb::default()
+            .with_execution(gxtb::scf::ExecutionPolicy {
+                one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
+                scf: gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired,
+            })
+            .prepare(structure)
+            .unwrap();
         let prepared_telemetry = resident.gpu_telemetry().unwrap();
         assert_eq!(prepared_telemetry.readback_calls, 0);
         assert_eq!(prepared_telemetry.hard_waits, 0);
@@ -1193,19 +1208,27 @@ mod tests {
     #[test]
     fn caffeine_cluster_first_cycle_matches_cpu() {
         use crate::xtb::{Gxtb, ScfOptions};
-        use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy};
+
         use mctc::io::{read_structure, CoordinateUnit};
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../bench_data/caffeine2_dense.xyz");
         let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
-        let options = ScfOptions { max_iterations: 1, ..ScfOptions::default() };
+        let options = ScfOptions {
+            max_iterations: 1,
+            ..ScfOptions::default()
+        };
         let mut reference = Gxtb::default().prepare(structure.clone()).unwrap();
         let expected = reference.energy(&options).unwrap();
-        let mut resident = Gxtb::default().with_execution(GxtbExecutionPolicy {
-            one_electron: ScfGxtbOneElectronPolicy::CpuF64,
-            scf: ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired,
-        }).prepare(structure).unwrap();
-        let actual = resident.energy(&options).expect("first resident eigensolve must complete");
+        let mut resident = Gxtb::default()
+            .with_execution(gxtb::scf::ExecutionPolicy {
+                one_electron: gxtb::scf::OneElectronPolicy::CpuF64,
+                scf: gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired,
+            })
+            .prepare(structure)
+            .unwrap();
+        let actual = resident
+            .energy(&options)
+            .expect("first resident eigensolve must complete");
         eprintln!("RESIDENT_FIRST_CYCLE cpu={:.12} gpu={:.12} error={:e}",
             expected.total, actual.total, (expected.total-actual.total).abs());
         assert_eq!(actual.convergence.iterations, 1);
@@ -1249,7 +1272,7 @@ mod tests {
 
     #[test]
     fn resident_policy_is_not_aliased_to_another_pipeline() {
-        let policy = ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired;
+        let policy = gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired;
         assert!(policy.uses_resident_scf());
         assert!(policy.uses_webgpu());
         assert!(!policy.uses_generation_pipeline());

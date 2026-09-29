@@ -307,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn test_add_post_processing_accepts_legacy_boxed_records() {
+    fn test_add_post_processing_accepts_boxed_records() {
         let mut list = PostProcessingList::new();
         let params: Vec<Box<dyn SerdeRecord>> = vec![
             Box::new(MolmomRecord::populate_default_param()),

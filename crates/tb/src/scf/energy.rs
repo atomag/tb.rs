@@ -11,13 +11,13 @@ use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::external::ElectricField;
 use crate::scf::coulomb_boundary::{
-    uses_legacy_shell_coulomb_for_structure, uses_legacy_third_order_fallback,
+    uses_generic_shell_coulomb_for_structure, uses_generic_third_order_fallback,
     uses_prepared_shell_coulomb_cache,
 };
 use crate::scf::model::{ScfMethodHooks, ScfMethodInput};
 use crate::spin::SpinPolarization;
 use crate::xtb::gfn2::adapters::gfn2_shell_hubbard_derivs;
-use crate::xtb::gfn2::shell_coulomb::shell_coulomb_energy as legacy_shell_coulomb_energy;
+use crate::xtb::gfn2;
 #[cfg(test)]
 use crate::xtb::gxtb::charge::{Energy as ChargeEnergy, Expansion};
 #[cfg(test)]
@@ -27,7 +27,7 @@ use crate::xtb::gxtb::repulsion::Input as RepulsionInput;
 #[cfg(test)]
 use crate::xtb::gxtb::scf::RuntimeCache;
 #[cfg(test)]
-use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
+use crate::xtb::gxtb::spin;
 #[cfg(test)]
 use crate::xtb::gxtb::{Model, PreparedSystem};
 use crate::xtb::h0::CoreHamiltonian;
@@ -830,8 +830,8 @@ pub(crate) fn compute_post_trace_direct_scalar_breakdown(
         (Some(_), Some(cache)) if uses_prepared_shell_coulomb_cache(hamiltonian) => {
             model_shell_coulomb_energy(cache, wfn)?
         }
-        _ if uses_legacy_shell_coulomb_for_structure(hamiltonian, structure) => {
-            legacy_shell_coulomb_energy(structure, basis, wfn)
+        _ if uses_generic_shell_coulomb_for_structure(hamiltonian, structure) => {
+            gfn2::shell_coulomb::shell_coulomb_energy(structure, basis, wfn)
         }
         _ => 0.0,
     };
@@ -975,7 +975,7 @@ pub(crate) fn compute_scf_energy_with_method_hooks(
             Error::InvalidInput("missing prepared GFN2 third-order interaction".to_string())
         })?;
         third_order.total_energy(wfn, structure)
-    } else if uses_legacy_third_order_fallback(hamiltonian) {
+    } else if uses_generic_third_order_fallback(hamiltonian) {
         compute_third_order_energy(hamiltonian, wfn, structure, basis)
     } else {
         0.0
@@ -1088,7 +1088,7 @@ pub(crate) fn compute_scf_energy_fortran(
     shell_cache: Option<&mut ShellCoulombCache>,
     shell_tb_runtime: Option<&mut Expansion>,
     spin_polarization: Option<&SpinPolarization>,
-    gxtb_spin_polarization: Option<&GxtbPolarization>,
+    gxtb_spin_polarization: Option<&spin::Polarization>,
     gxtb_aes: Option<&Electrostatics>,
     gxtb_pre_scf_components: Option<&PreparedSystem>,
     gxtb_model: Option<&Model>,
@@ -1179,7 +1179,7 @@ pub(crate) fn compute_scf_energy_fortran(
             Error::InvalidInput("missing prepared GFN2 third-order interaction".to_string())
         })?;
         third_order.total_energy(wfn, structure)
-    } else if uses_legacy_third_order_fallback(hamiltonian) {
+    } else if uses_generic_third_order_fallback(hamiltonian) {
         compute_third_order_energy(hamiltonian, wfn, structure, basis)
     } else {
         0.0
@@ -1944,7 +1944,7 @@ mod tests {
         wfn.qat[0] = array![0.25, -0.25];
         wfn.qsh[0] = array![0.25, -0.25];
 
-        let expected_coulomb = legacy_shell_coulomb_energy(&structure, &basis, &wfn);
+        let expected_coulomb = gfn2::shell_coulomb::shell_coulomb_energy(&structure, &basis, &wfn);
         assert!(
             expected_coulomb.abs() > 1.0e-12,
             "legacy Coulomb fixture should make the direct Coulomb scalar observable"

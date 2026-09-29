@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use tb::xtb::gxtb;
 
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
@@ -22,10 +23,10 @@ use tb::xtb::Gxtb;
 use tb::electronic::ElectronicState;
 use tb::multicharge::eeqbc2025::{Eeqbc2025Parameters, Eeqbc2025SolveInput};
 use tb::scf::{build_integral_bundle_for_structure, potential::ScfPotentialScratch};
-use tb::xtb::gxtb::charge::{GxtbSecondOrderShellTb, GxtbShellTbRuntime};
+
 use tb::xtb::gxtb::environment::ChargeEquilibrationInput;
 use tb::xtb::gxtb::repulsion::Input as RepulsionInput;
-use tb::xtb::gxtb::spin::GxtbSpinPolarization;
+
 use tb::xtb::gxtb::Model;
 use tb::xtb::h0::CoreHamiltonian;
 use tb::xtb::ScfOptions;
@@ -680,8 +681,8 @@ fn current_release_fixture_shell_tb_runtime(
     structure: &Structure,
     basis: &BasisSet,
     state: &tb::xtb::gxtb::environment::AtomicEnvironment,
-) -> GxtbShellTbRuntime {
-    GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+) -> gxtb::charge::Expansion {
+    gxtb::charge::Expansion::from_gxtb_tables_with_translations(
         structure,
         basis,
         state.coordination_numbers().internal(),
@@ -882,7 +883,7 @@ fn gxtb_water_reference_fixture_is_cached_and_parseable() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 // Opt-in: O9 transition obligation: joint scalar+dense exchange changes the water live-SCF trajectory from the former dense-only heuristic; close against cycle fixtures, not a relaxed iteration bound
 fn gxtb_public_water_scf_convergence_follows_binary_full_fock_policy_without_duplicate_kfock() {
     let root = fixture_root();
@@ -934,7 +935,7 @@ fn gxtb_public_water_scf_convergence_follows_binary_full_fock_policy_without_dup
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 // Opt-in: end-to-end total-energy parity remains gated by remaining dense-Fock/source residuals; convergence behavior is covered by the recovered SCF policy test
 fn gxtb_public_water_total_parity_regresses_scf_d4_reactivation() {
     let root = fixture_root();
@@ -1045,7 +1046,7 @@ fn gxtb_water_d4srev_reconstructs_current_release_accepted_density_scalar() {
 }
 
 #[test]
-fn gxtb_released_d4srev_screened_path_separates_from_legacy_gfn2_references() {
+fn gxtb_released_d4srev_screened_path_separates_from_reference_gfn2_references() {
     type StructureFactory = fn() -> Structure;
 
     let ctx = Context::default();
@@ -2299,7 +2300,7 @@ fn gxtb_water_cation_spin_polarization_from_stdout_shell_magnetization() {
         }
     }
 
-    let spin = GxtbSpinPolarization::from_gxtb_tables(&structure, &basis)
+    let spin = gxtb::spin::Polarization::from_gxtb_tables(&structure, &basis)
         .expect("build g-xTB spin-polarization model");
     let energy = spin
         .energy_from_shell_magnetizations(&shell_magnetizations)
@@ -2354,7 +2355,7 @@ fn gxtb_water_atomic_increment_matches_binary_core_increment_energy() {
 }
 
 #[test]
-fn gxtb_water_h0_addition_matches_legacy_embedded_eeqbc_fixture() {
+fn gxtb_water_h0_addition_matches_reference_embedded_eeqbc_fixture() {
     let _env_lock = gxtb_reference_env_lock();
 
     let root = fixture_root();
@@ -2568,7 +2569,7 @@ fn gxtb_water_repulsion_charge_potential_matches_binary_delta_fixture() {
         )
         .expect("build production pre-SCF state");
     // The closed `get_potential` call reads current SCF `wfn%qat`; these are
-    // not the pre-SCF EEQBC seed charges stored in `GxtbPreScfState`.
+    // not the pre-SCF EEQBC seed charges stored in `gxtb::environment::AtomicEnvironment`.
 
     let mut state_cache = model.new_cache();
     let mut potential = vec![0.0; structure.natoms];
@@ -2711,7 +2712,7 @@ fn gxtb_water_charge_type_shell_tb_potential_matches_binary_delta_fixture() {
     assert_eq!(structure.natoms, fixture.atomic_charges.len());
 
     let runtime = current_release_fixture_shell_tb_runtime(&structure, &basis, &state);
-    let second_order = GxtbSecondOrderShellTb::from_gxtb_tables(
+    let second_order = gxtb::charge::SecondOrder::from_gxtb_tables(
         &structure,
         &basis,
         state.coordination_numbers().internal(),
@@ -2835,7 +2836,7 @@ fn gxtb_methane_charge_type_shell_tb_potential_matches_binary_delta_fixture() {
     let runtime = model
         .shell_tb_runtime_from_pre_scf_state(&structure, &basis, &state)
         .expect("build g-xTB shell-TB runtime");
-    let second_order = GxtbSecondOrderShellTb::from_gxtb_tables(
+    let second_order = gxtb::charge::SecondOrder::from_gxtb_tables(
         &structure,
         &basis,
         state.coordination_numbers().internal(),
@@ -3755,7 +3756,7 @@ fn gxtb_water_h0_fixture_reproduces_overlap_and_diagonal_selfenergy() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 // Opt-in: diagnostic Molden/SCF-basis H/S ratios; active H0-addition gate uses production pre-SCF source basis
 fn gxtb_water_h0_shell_pair_ratios_match_binary_fixture() {
     let root = fixture_root();
@@ -3797,7 +3798,7 @@ fn gxtb_water_h0_shell_pair_ratios_match_binary_fixture() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 // Opt-in: diagnostic final matrix against exported Molden/SCF basis; active H0-addition gate subtracts captured base matrix
 fn gxtb_water_full_h0_matrix_matches_binary_export_fixture() {
     let root = fixture_root();

@@ -3,7 +3,7 @@ use super::{
     gxtb_periodic_flags, AtomicEnvironmentInput, ChargeEquilibrationInput, CoordinationView,
     ElementRepulsionParameters, Model, RepulsionInput, RepulsionModel, ResponseLevel,
 };
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 use crate::adjlist::AdjacencyList;
 use crate::coulomb::shell::shell_coulomb_cache;
 use crate::electronic::ElectronicState;
@@ -15,6 +15,7 @@ use crate::repulsion::gxtb::{
 };
 use crate::scf::potential::ScfPotentialScratch;
 use crate::xtb::acp::GxtbPbcAcpContraction;
+use crate::xtb::gxtb;
 use crate::xtb::gxtb::charge::{FirstOrder, FourthOrder, SecondOrder, ThirdOrder};
 use crate::xtb::gxtb_xtb_param_data;
 use crate::xtb::h0::CoreHamiltonian;
@@ -25,18 +26,18 @@ use crate::xtb::qvszp::{
     QvszpStandaloneScalingParameters,
 };
 use mctc::env::Real;
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 use mctc::io::{read_structure, CoordinateUnit};
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 use mctc::lattice::lattice_points_for_structure_cutoff;
 use nalgebra::{Matrix3, Point3};
 use ndarray::{array, Array2};
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 use std::path::PathBuf;
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn released_mno2_h0_uses_normal_qvszp_periodic_boundary() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/gxtb/component_boundary/mno2_h0_periodic_cutoff_topology.json"
@@ -952,7 +953,7 @@ fn model_builds_aes_from_pre_scf_state_with_gxtb_defaults() {
     assert!((aes.dipole_response_scales()[1] - o_expected).abs() < 1.0e-15);
     assert_eq!(
         aes.term_weights(),
-        crate::xtb::gxtb::multipole::electrostatics::GxtbAesTermWeights::all_multipole_terms()
+        gxtb::multipole::electrostatics::TermWeights::all_multipole_terms()
     );
     assert_eq!(aes.fock_term_weights().dipole_quadrupole, 1.0);
     assert_eq!(aes.fock_term_weights().quadrupole_quadrupole, 1.0);

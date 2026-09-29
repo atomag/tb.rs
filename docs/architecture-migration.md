@@ -124,4 +124,4 @@ The same review resolved all three recovery derivative probes left open at Phase
 =\alpha\,d\Lambda_0(1-k_q q)-\alpha\Lambda_0k_q\,dq.
 \]
 
-The remaining Hadamard-gradient residual came from comparing two different contracts. The released derivative split freezes accepted shell charges and returns explicit plus overlap-handoff destinations. The complete diagnostic additionally differentiates the live Mulliken shell charges through `vsh_exchange * dqsh/dS`. Separate central differences now gate both paths at the original tolerance. The complete `gxtb_exchange_recovery` suite passes all 301 tests with zero failures.
+The remaining Hadamard-gradient residual came from comparing two different contracts. The released derivative split freezes accepted shell charges and returns explicit plus overlap-handoff destinations. The complete diagnostic additionally differentiates the live Mulliken shell charges through `vsh_exchange * dqsh/dS`. Separate central differences now gate both paths at the original tolerance. The complete `gxtb_exchange_audit` suite passes all 301 tests with zero failures.

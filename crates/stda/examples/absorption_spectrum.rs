@@ -5,7 +5,8 @@ use serde_json::json;
 use std::path::Path;
 use std::time::Instant;
 use tb::properties::{ExcitationMethod, ExcitationRequest};
-use tb::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
+use tb::xtb::gxtb;
+
 use tb::xtb::{Gxtb, ScfOptions};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -72,14 +73,14 @@ fn run() -> Result<()> {
             started.elapsed().as_secs_f64() * 1.0e3)
     } else {
         let execution = if policy == "cpu" {
-            GxtbExecutionPolicy {
-                one_electron: ScfGxtbOneElectronPolicy::CpuF64,
-                scf: ScfGxtbScfPolicy::CpuF64,
+            gxtb::scf::ExecutionPolicy {
+                one_electron: gxtb::scf::OneElectronPolicy::CpuF64,
+                scf: gxtb::scf::IterationPolicy::CpuF64,
             }
         } else {
-            GxtbExecutionPolicy {
-                one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
-                scf: ScfGxtbScfPolicy::WebGpuF32GenerationPipelineRequired,
+            gxtb::scf::ExecutionPolicy {
+                one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
+                scf: gxtb::scf::IterationPolicy::WebGpuF32GenerationPipelineRequired,
             }
         };
         let mut calculation = Gxtb::default().with_execution(execution).prepare(structure.clone())?;

@@ -5,7 +5,7 @@
 //! and recovery primitives through this boundary.
 
 pub use crate::xtb::gxtb::audit::fixed_density::{
-    ComponentFockAssembly, RecoveredComponentSources, RecoveredFullFockReplay,
+    ComponentFockAssembly, ComponentSources, FockReplay,
 };
 pub use crate::xtb::gxtb::audit::replay::{
     OneElectronResponse, OneElectronResponseSource, QvszpH0GeneratorOutput,
@@ -16,6 +16,6 @@ pub mod binary {
     pub use crate::xtb::gxtb::audit::binary::*;
 }
 
-pub mod exchange_recovery {
-    pub use crate::xtb::gxtb::audit::exchange_recovery::*;
+pub mod exchange {
+    pub use crate::xtb::gxtb::audit::exchange::*;
 }

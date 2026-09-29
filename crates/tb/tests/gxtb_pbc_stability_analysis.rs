@@ -10,18 +10,19 @@
 //! states) and how much onsite multipole hardness closes the spectrum.
 //!
 //! Run with:
-//!   cargo test -p tb --release --features recovery-tests \
+//!   cargo test -p tb --release --features diagnostic-tests \
 //!     --test gxtb_pbc_stability_analysis -- --nocapture
 
-#![cfg(feature = "recovery-tests")]
+#![cfg(feature = "diagnostic-tests")]
 
 use mctc::io::{read_poscar, CoordinateUnit};
 use ndarray::Array2;
 use std::path::PathBuf;
 use tb::coulomb::shell::shell_coulomb_cache;
-use tb::xtb::gxtb::charge::GxtbSecondOrderShellTb;
+use tb::xtb::gxtb;
+
 use tb::xtb::gxtb::environment::gxtb_internal_coordination_numbers;
-use tb::xtb::gxtb::multipole::electrostatics::GxtbAnisotropicElectrostatics;
+
 use tb::xtb::gxtb::Model;
 
 fn rutile_path() -> PathBuf {
@@ -79,8 +80,8 @@ fn jacobi_eigenvalues(mut a: Array2<f64>) -> Vec<f64> {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-// Opt-in: diagnostic analysis, run with --features recovery-tests --nocapture
+#[cfg(feature = "diagnostic-tests")]
+// Opt-in: diagnostic analysis, run with --features diagnostic-tests --nocapture
 fn rutile_joint_second_order_quadratic_form_spectrum() {
     let file = std::fs::File::open(rutile_path()).expect("open rutile poscar");
     let structure = read_poscar(file, CoordinateUnit::Angstrom).expect("read rutile poscar");
@@ -99,13 +100,14 @@ fn rutile_joint_second_order_quadratic_form_spectrum() {
     let cn = cn.as_slice().expect("contiguous CN").to_vec();
 
     // TB2 shell-resolved Ewald matrix (paper-screened kernel).
-    let tb2 = GxtbSecondOrderShellTb::from_gxtb_tables(&structure, basis, &cn).expect("TB2 model");
+    let tb2 =
+        gxtb::charge::SecondOrder::from_gxtb_tables(&structure, basis, &cn).expect("TB2 model");
     let cache = shell_coulomb_cache(tb2.effective_coulomb(), &structure, basis).expect("TB2 amat");
     let amat = cache.amat().clone();
 
     // AES model with production tables.
     let aes =
-        GxtbAnisotropicElectrostatics::from_gxtb_tables_with_coordination_numbers(&structure, &cn)
+        gxtb::multipole::electrostatics::Electrostatics::from_gxtb_tables_with_coordination_numbers(&structure, &cn)
             .expect("AES model");
 
     // Assemble the AES quadratic form by exact second differences of the

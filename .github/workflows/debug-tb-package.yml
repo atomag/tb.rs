@@ -57,7 +57,7 @@ jobs:
           unzip -l tb.rs.zip | grep -F 'tb.rs/vendor/serde-1.0.228/Cargo.toml'
           unzip -l tb.rs.zip | grep -F 'tb.rs/tests/parity_systems/NaCoO2_layered.poscar'
           unzip -l tb.rs.zip | grep -F 'tb.rs/ref/tblite/src/tblite/solvation/data/alpb/param_alpb_water.fh'
-          if unzip -l tb.rs.zip | grep -E 'tb\.rs/(papers/|reports/|docs/|bench_data/|plans/|\.claude/|skills/|\.vscode/|target/|prebuilt/|app/examples/recovery/|crates/tb/benches/|crates/tb/tests/fixtures/gxtb/|ref/tblite/(README\.md|meson\.build|src/tblite/context\.f90|build/|build_local/)|.*\.(dylib|so|a|rlib|exe)$|.*\.dSYM/)'; then
+          if unzip -l tb.rs.zip | grep -E 'tb\.rs/(papers/|reports/|docs/|bench_data/|plans/|\.claude/|skills/|\.vscode/|target/|prebuilt/|app/examples/|crates/tb/benches/|crates/tb/tests/fixtures/gxtb/|ref/tblite/(README\.md|meson\.build|src/tblite/context\.f90|build/|build_local/)|.*\.(dylib|so|a|rlib|exe)$|.*\.dSYM/)'; then
             echo "tb.rs.zip contains non-minimal or binary/build artifacts" >&2
             exit 1
           fi

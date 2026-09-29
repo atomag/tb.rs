@@ -574,7 +574,7 @@ fn fe_o_pbc_structure() -> Structure {
     structure
 }
 
-fn acp_recovery_basis(structure: &Structure) -> BasisSet {
+fn acp_reference_basis(structure: &Structure) -> BasisSet {
     let atoms = structure
         .elements
         .iter()
@@ -673,7 +673,7 @@ fn finite_acp_projector_source_reassembles_h0_addition_for_charged_and_oxide_fix
     ];
 
     for (label, structure, coordination_numbers, charges) in fixtures {
-        let basis = acp_recovery_basis(&structure);
+        let basis = acp_reference_basis(&structure);
         let acp_model = AcpModel::new(AcpParameters::from_gxtb_tables()).unwrap();
         let source = acp_model
             .projector_source(&structure, &basis, &coordination_numbers)
@@ -749,7 +749,7 @@ fn gxtb_acp_default_eq80_source_is_generic_binary_cn_zero_scale() {
     ];
 
     for (label, structure) in cases {
-        let basis = acp_recovery_basis(&structure);
+        let basis = acp_reference_basis(&structure);
         let parameters = AcpParameters::from_gxtb_tables();
         assert_eq!(
             parameters.global.coefficient_cn_scale, 0.0,
@@ -796,7 +796,7 @@ fn gxtb_acp_default_eq80_source_is_generic_binary_cn_zero_scale() {
 #[test]
 fn acp_fixed_density_gradient_matches_central_difference_for_charged_water() {
     let structure = charged_water_structure();
-    let basis = acp_recovery_basis(&structure);
+    let basis = acp_reference_basis(&structure);
     let model = AcpModel::new(AcpParameters::from_gxtb_tables()).unwrap();
     let translations = array![[0.0, 0.0, 0.0]];
     let (coordination_numbers, dcndr, _) =
@@ -855,7 +855,7 @@ fn acp_fixed_density_gradient_matches_central_difference_for_charged_water() {
 #[test]
 fn pbc_acp_default_is_binary_zero_gate_while_paper_gamma_contraction_remains_available() {
     let structure = fe_o_pbc_structure();
-    let basis = acp_recovery_basis(&structure);
+    let basis = acp_reference_basis(&structure);
     let coordination_numbers = vec![1.75, 1.42];
     let charges = vec![0.85, -0.85];
     let model = Model::from_gxtb_tables(&structure).unwrap();

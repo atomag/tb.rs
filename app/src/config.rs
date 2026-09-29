@@ -256,7 +256,7 @@ fn install_gfn2_interactions(
     Ok(())
 }
 
-pub(super) fn legacy_env_flag(name: &str) -> bool {
+pub(super) fn env_flag(name: &str) -> bool {
     std::env::var(name)
         .map(|value| {
             let value = value.trim().to_ascii_lowercase();
@@ -269,28 +269,28 @@ pub(super) fn legacy_env_flag(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub(super) fn legacy_env_usize(name: &str) -> Option<usize> {
+pub(super) fn env_usize(name: &str) -> Option<usize> {
     std::env::var(name)
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
 }
 
-pub(super) fn legacy_env_f64(name: &str) -> Option<f64> {
+pub(super) fn env_f64(name: &str) -> Option<f64> {
     std::env::var(name)
         .ok()
         .and_then(|value| value.trim().parse::<f64>().ok())
 }
 
 /// Translate legacy process switches once at the executable boundary.
-pub(super) fn legacy_scf_execution_policy_from_environment() -> ScfExecutionPolicy {
+pub(super) fn scf_execution_policy_from_environment() -> ScfExecutionPolicy {
     let mut policy = ScfExecutionPolicy::default();
-    policy.allow_wip_trah_auto_promotion = legacy_env_flag("TB_ENABLE_WIP_TRAH");
-    policy.hard_pbc_trah_policy = !legacy_env_flag("TB_DISABLE_HARD_PBC_TRAH_POLICY");
-    policy.range_i_enabled = !legacy_env_flag("TB_DISABLE_RANGE_I_SCF");
+    policy.allow_wip_trah_auto_promotion = env_flag("TB_ENABLE_WIP_TRAH");
+    policy.hard_pbc_trah_policy = !env_flag("TB_DISABLE_HARD_PBC_TRAH_POLICY");
+    policy.range_i_enabled = !env_flag("TB_DISABLE_RANGE_I_SCF");
 
-    let enable_translation = legacy_env_flag("TB_ENABLE_GXTB_PBC_TRANSLATION_BLOCKS");
-    let diagnose_translation = legacy_env_flag("TB_DIAG_GXTB_PBC_TRANSLATION_BLOCKS");
-    let disable_translation = legacy_env_flag("TB_DISABLE_GXTB_PBC_TRANSLATION_BLOCKS");
+    let enable_translation = env_flag("TB_ENABLE_GXTB_PBC_TRANSLATION_BLOCKS");
+    let diagnose_translation = env_flag("TB_DIAG_GXTB_PBC_TRANSLATION_BLOCKS");
+    let disable_translation = env_flag("TB_DISABLE_GXTB_PBC_TRANSLATION_BLOCKS");
     policy.translation_blocks = match (
         enable_translation,
         diagnose_translation,
@@ -309,48 +309,43 @@ pub(super) fn legacy_scf_execution_policy_from_environment() -> ScfExecutionPoli
     };
 
     let subspace = &mut policy.subspace;
-    subspace.enabled = legacy_env_flag("TB_SCF_SUBSPACE");
-    subspace.extra_frontier =
-        legacy_env_usize("TB_SCF_SUBSPACE_EXTRA").unwrap_or(subspace.extra_frontier);
-    subspace.min_iter = legacy_env_usize("TB_SCF_SUBSPACE_MIN_ITER").unwrap_or(subspace.min_iter);
-    subspace.full_period =
-        legacy_env_usize("TB_SCF_SUBSPACE_FULL_PERIOD").unwrap_or(subspace.full_period);
+    subspace.enabled = env_flag("TB_SCF_SUBSPACE");
+    subspace.extra_frontier = env_usize("TB_SCF_SUBSPACE_EXTRA").unwrap_or(subspace.extra_frontier);
+    subspace.min_iter = env_usize("TB_SCF_SUBSPACE_MIN_ITER").unwrap_or(subspace.min_iter);
+    subspace.full_period = env_usize("TB_SCF_SUBSPACE_FULL_PERIOD").unwrap_or(subspace.full_period);
     subspace.max_density_error =
-        legacy_env_f64("TB_SCF_SUBSPACE_MAX_DENSITY").unwrap_or(subspace.max_density_error);
-    subspace.max_residual =
-        legacy_env_f64("TB_SCF_SUBSPACE_RESIDUAL").unwrap_or(subspace.max_residual);
+        env_f64("TB_SCF_SUBSPACE_MAX_DENSITY").unwrap_or(subspace.max_density_error);
+    subspace.max_residual = env_f64("TB_SCF_SUBSPACE_RESIDUAL").unwrap_or(subspace.max_residual);
     subspace.algorithm = std::env::var("TB_SCF_SUBSPACE_ALGORITHM")
         .ok()
-        .and_then(|value| match value.trim().to_ascii_lowercase().as_str() {
+        .and_then(|value| {
+            match value.trim().to_ascii_lowercase().as_str() {
             "ritz" => Some(ScfSubspaceAlgorithm::Ritz),
             "davidson" => Some(ScfSubspaceAlgorithm::Davidson),
             "lobpcg" => Some(ScfSubspaceAlgorithm::Lobpcg),
             _ => None,
+        }
         })
-        .or_else(|| {
-            legacy_env_flag("TB_SCF_SUBSPACE_DAVIDSON").then_some(ScfSubspaceAlgorithm::Davidson)
-        })
-        .or_else(|| {
-            legacy_env_flag("TB_SCF_SUBSPACE_LOBPCG").then_some(ScfSubspaceAlgorithm::Lobpcg)
-        })
+        .or_else(|| env_flag("TB_SCF_SUBSPACE_DAVIDSON").then_some(ScfSubspaceAlgorithm::Davidson))
+        .or_else(|| env_flag("TB_SCF_SUBSPACE_LOBPCG").then_some(ScfSubspaceAlgorithm::Lobpcg))
         .unwrap_or(subspace.algorithm);
     subspace.davidson_block =
-        legacy_env_usize("TB_SCF_SUBSPACE_DAVIDSON_BLOCK").unwrap_or(subspace.davidson_block);
-    subspace.davidson_precond_shift = legacy_env_f64("TB_SCF_SUBSPACE_DAVIDSON_PRECOND_SHIFT")
+        env_usize("TB_SCF_SUBSPACE_DAVIDSON_BLOCK").unwrap_or(subspace.davidson_block);
+    subspace.davidson_precond_shift = env_f64("TB_SCF_SUBSPACE_DAVIDSON_PRECOND_SHIFT")
         .unwrap_or(subspace.davidson_precond_shift);
-    subspace.davidson_min_vector_norm = legacy_env_f64("TB_SCF_SUBSPACE_DAVIDSON_MIN_VECTOR_NORM")
+    subspace.davidson_min_vector_norm = env_f64("TB_SCF_SUBSPACE_DAVIDSON_MIN_VECTOR_NORM")
         .unwrap_or(subspace.davidson_min_vector_norm);
-    subspace.davidson_probe_factor = legacy_env_f64("TB_SCF_SUBSPACE_DAVIDSON_PROBE_FACTOR")
-        .unwrap_or(subspace.davidson_probe_factor);
+    subspace.davidson_probe_factor =
+        env_f64("TB_SCF_SUBSPACE_DAVIDSON_PROBE_FACTOR").unwrap_or(subspace.davidson_probe_factor);
     subspace.lobpcg_max_cycles =
-        legacy_env_usize("TB_SCF_SUBSPACE_LOBPCG_CYCLES").unwrap_or(subspace.lobpcg_max_cycles);
+        env_usize("TB_SCF_SUBSPACE_LOBPCG_CYCLES").unwrap_or(subspace.lobpcg_max_cycles);
     subspace.max_occupation_delta =
-        legacy_env_f64("TB_SCF_SUBSPACE_MAX_OCC_DELTA").unwrap_or(subspace.max_occupation_delta);
-    subspace.max_reduced_density_delta = legacy_env_f64("TB_SCF_SUBSPACE_MAX_REDUCED_DENSITY")
+        env_f64("TB_SCF_SUBSPACE_MAX_OCC_DELTA").unwrap_or(subspace.max_occupation_delta);
+    subspace.max_reduced_density_delta = env_f64("TB_SCF_SUBSPACE_MAX_REDUCED_DENSITY")
         .unwrap_or(subspace.max_reduced_density_delta);
-    subspace.lobpcg_store_rejected = legacy_env_flag("TB_SCF_SUBSPACE_LOBPCG_STORE_REJECTED");
-    subspace.max_aug_dim = legacy_env_usize("TB_SCF_SUBSPACE_MAX_AUG_DIM");
-    subspace.debug = legacy_env_flag("TB_DEBUG_SCF_SUBSPACE");
+    subspace.lobpcg_store_rejected = env_flag("TB_SCF_SUBSPACE_LOBPCG_STORE_REJECTED");
+    subspace.max_aug_dim = env_usize("TB_SCF_SUBSPACE_MAX_AUG_DIM");
+    subspace.debug = env_flag("TB_DEBUG_SCF_SUBSPACE");
     policy
 }
 
@@ -428,7 +423,7 @@ pub(super) fn accuracy_settings(level: Accuracy) -> ScfOptions {
         },
     };
     settings.compute_gradient = false;
-    settings.execution = legacy_scf_execution_policy_from_environment();
+    settings.execution = scf_execution_policy_from_environment();
     settings
 }
 

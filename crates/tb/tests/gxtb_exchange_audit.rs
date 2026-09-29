@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use tb::xtb::gxtb;
 
 use mctc::env::Real;
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
@@ -28,13 +29,13 @@ use tb::audit::binary::exchange::{
     gxtb_get_kfock_hadamard_cluster2_current_exchange_source_view,
     gxtb_get_kfock_hadamard_cluster3_current_density_source_view,
     gxtb_get_kfock_hadamard_cluster_add,
-    gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors,
-    gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors,
-    gxtb_get_kfock_hadamard_complete_sources_from_recovered_aliases,
-    gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases,
-    gxtb_get_kfock_hadamard_recovered_scale_source_labels, gxtb_get_kfock_hadamard_source_aliases,
+    gxtb_get_kfock_hadamard_cluster_add_from_released_descriptors,
+    gxtb_get_kfock_hadamard_cluster_from_released_descriptors,
+    gxtb_get_kfock_hadamard_complete_sources_from_released_aliases,
+    gxtb_get_kfock_hadamard_descriptor_sources_from_released_aliases,
+    gxtb_get_kfock_hadamard_released_scale_source_labels, gxtb_get_kfock_hadamard_source_aliases,
     gxtb_get_kfock_onsite_fx_source_fields,
-    gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers,
+    gxtb_get_kfock_onsite_fx_source_vectors_from_released_producers,
     gxtb_get_kfock_onsite_fx_symv_source_setup_contracts,
     gxtb_get_kfock_outlined_worker_accumulate_main, gxtb_get_kfock_outlined_worker_accumulate_pair,
     gxtb_get_kfock_outlined_worker_apply_expanded_source_slots,
@@ -61,7 +62,7 @@ use tb::audit::binary::exchange::{
     gxtb_get_kfock_outlined_worker_store_same_index_slot,
     gxtb_get_kfock_outlined_worker_store_same_index_source_slot,
     gxtb_get_kfock_outlined_worker_store_tail,
-    gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices,
+    gxtb_get_kfock_outlined_worker_store_tail_from_released_indices,
     gxtb_get_kfock_outlined_worker_tail_index_sequence,
     gxtb_get_kfock_outlined_worker_tail_indices, gxtb_get_kfock_outlined_worker_tail_slot_roles,
     gxtb_get_kfock_outlined_worker_tail_slot_seed_roles,
@@ -146,16 +147,16 @@ use tb::audit::binary::exchange::{
     gxtb_onsite_ri_tensor_hadamard_add, gxtb_released_binary_open_shell_spin_fixture_panel,
     GxtbEq155OnsiteExchangeShellClass, GxtbExchangeFockSourceRoutine, GxtbGetGonsOutputViewsMut,
     GxtbKfockAtomHadamardTerm, GxtbKfockCallsiteSourceFamilyDenseExchangeAoCacheHandoffOutput,
-    GxtbKfockDescriptorProducerComponent, GxtbKfockDescriptorProducerRecoveryStatus,
+    GxtbKfockDescriptor, GxtbKfockDescriptorProducerComponent, GxtbKfockDescriptorProducerStatus,
     GxtbKfockGlobalSourceProducerPlane, GxtbKfockHadamardAliasInputs, GxtbKfockHadamardCluster,
     GxtbKfockHadamardCluster2SourceDescriptorInput, GxtbKfockHadamardCluster3SourceDescriptorInput,
     GxtbKfockHadamardClusterKind, GxtbKfockHadamardClusterScaleSet,
     GxtbKfockHadamardCompleteSourceInputs, GxtbKfockHadamardDescriptorSources, GxtbKfockHadamardOp,
-    GxtbKfockOnsiteFxSymvTensorDescriptorKind, GxtbKfockOutlinedWorkerAccumulatorResult,
-    GxtbKfockOutlinedWorkerCurrentSourceMatrixInput, GxtbKfockOutlinedWorkerCurrentSourceViewCache,
-    GxtbKfockOutlinedWorkerExpandedSlot, GxtbKfockOutlinedWorkerFanInSourceViewCache,
-    GxtbKfockOutlinedWorkerHiddenStackRoleKind, GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot,
-    GxtbKfockOutlinedWorkerOffdiagonalSourceInput,
+    GxtbKfockObjectSlot, GxtbKfockOnsiteFxSymvTensorDescriptorKind,
+    GxtbKfockOutlinedWorkerAccumulatorResult, GxtbKfockOutlinedWorkerCurrentSourceMatrixInput,
+    GxtbKfockOutlinedWorkerCurrentSourceViewCache, GxtbKfockOutlinedWorkerExpandedSlot,
+    GxtbKfockOutlinedWorkerFanInSourceViewCache, GxtbKfockOutlinedWorkerHiddenStackRoleKind,
+    GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot, GxtbKfockOutlinedWorkerOffdiagonalSourceInput,
     GxtbKfockOutlinedWorkerOffdiagonalSourceViewSlot,
     GxtbKfockOutlinedWorkerOffdiagonalSourceViews, GxtbKfockOutlinedWorkerSameIndexExpandedSlot,
     GxtbKfockOutlinedWorkerSameIndexSourceInput, GxtbKfockOutlinedWorkerSameIndexSourceViewSlot,
@@ -167,15 +168,14 @@ use tb::audit::binary::exchange::{
     GxtbKfockPostCluster3SymmetricSourceFields, GxtbKfockPostCluster3WorkerSliceDescriptorInput,
     GxtbKfockPostCluster3WorkerX64DescriptorFields,
     GxtbKfockPostCluster3WorkerX64FullDescriptorFields, GxtbKfockPostThirdOnsiteRiSequenceInput,
-    GxtbKfockRecoveredDescriptor, GxtbKfockRecoveredObjectSlot, GxtbKfockRecoveredPreWorkerStage,
-    GxtbKfockRecoveredStackArg, GxtbKfockShellHadamardTerm, GxtbKfockShellScaleArg4DescriptorInput,
-    GxtbKfockSourceSetupKind, GxtbKfockTensorHadamardTerm,
+    GxtbKfockPreWorkerStage, GxtbKfockShellHadamardTerm, GxtbKfockShellScaleArg4DescriptorInput,
+    GxtbKfockSourceSetupKind, GxtbKfockStackArg, GxtbKfockTensorHadamardTerm,
     GxtbKfockThreeClusterDescriptorFoldOutput, GxtbKfockThreeClusterPostWorkerFoldOutput,
     GxtbNewExchangeFockAtomPairFieldRole,
 };
 #[cfg(feature = "slow-tests")]
-use tb::audit::exchange_recovery::gxtb_kfock_default_parameter_table;
-use tb::audit::exchange_recovery::{
+use tb::audit::exchange::gxtb_kfock_default_parameter_table;
+use tb::audit::exchange::{
     gxtb_apply_exchange_sources_to_fock, gxtb_atom_hadamard_add, gxtb_bocorr_damping_matrix,
     gxtb_bocorr_damping_matrix_from_tables, gxtb_bocorr_damping_matrix_periodic_images,
     gxtb_bocorr_damping_matrix_periodic_images_from_tables,
@@ -185,7 +185,7 @@ use tb::audit::exchange_recovery::{
     gxtb_fock_onecenter_exchange_tensor_from_tables,
     gxtb_fock_onsite_fx_scaling_tensor_from_tables, gxtb_fock_onsite_ri_scaling_tensor_from_tables,
     gxtb_get_kfock_apply_density_overlap_dsymm_update,
-    gxtb_get_kfock_apply_line2524_zero_dgemm_update, gxtb_get_kfock_apply_recovered_daxpy_updates,
+    gxtb_get_kfock_apply_line2524_zero_dgemm_update, gxtb_get_kfock_apply_released_daxpy_updates,
     gxtb_get_kfock_apply_symmetric_source_dsymm_dgemm_segment,
     gxtb_get_kfock_apply_symmetric_source_line3283_daxpy_and_scatter,
     gxtb_get_kfock_apply_symmetric_source_line3283_daxpy_update,
@@ -238,16 +238,15 @@ use tb::audit::exchange_recovery::{
     GxtbKfockCacheAssembly, GxtbKfockDenseFock, GxtbKfockHadamardScaleInputs,
     GxtbKfockHadamardScaleViews, GxtbKfockLine3297ScatterIndexInput,
     GxtbKfockLocalCorrectionScales, GxtbKfockOnsiteFxInputVectors, GxtbKfockOnsiteFxSourceVectors,
-    GxtbKfockSourceFactorDescriptorInput, GxtbKfockSourceStage, GxtbMfxDenseFock,
-    GxtbMfxKernelParameters, GxtbMfxOfxDenseFock, GxtbOfxDenseFock,
-    GxtbOfxEq156Eq155SymvAtomSampleSet, GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose,
-    GxtbSourceFieldTriangle, GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT,
+    GxtbKfockSourceFactorDescriptorInput, GxtbKfockSourceStage, GxtbOfxEq156Eq155SymvAtomSampleSet,
+    GxtbSourceFieldSymmSide, GxtbSourceFieldTranspose, GxtbSourceFieldTriangle,
+    GXTB_COMBINED_EXCHANGE_SCALE_DEFAULT,
 };
 use tb::basis::r#type::Cgto;
 use tb::basis::BasisSet;
 use tb::integral::overlap::compute_overlap;
 use tb::xtb::gxtb::environment::CoordinationView as GxtbCoordinationNumberInput;
-use tb::xtb::gxtb::Model as GxtbModel;
+
 use tb::xtb::gxtb_xtb_param_data;
 
 const MCTC_BOHR_PER_ANGSTROM: Real = 1.889_726_124_620_440_4;
@@ -2155,7 +2154,7 @@ fn bocorr_pair_matrices_follow_x64_constructor_average_selectors() {
 
 #[test]
 fn mfx_screened_gamma_matches_si_eq_149() {
-    let parameters = GxtbMfxKernelParameters {
+    let parameters = gxtb::exchange::mulliken::Kernel {
         fock_exchange_fraction: 0.22,
         range_separation: 0.35,
         screening_intercept: 0.44,
@@ -2195,7 +2194,8 @@ fn mfx_screened_gamma_matches_si_eq_149() {
 
 #[test]
 fn mfx_kernel_range_defaults_match_x64_add_exchange_constructor() {
-    let parameters = GxtbMfxKernelParameters::with_gxtb_2025_range_defaults(1.23, -0.04, 1.0);
+    let parameters =
+        gxtb::exchange::mulliken::Kernel::with_gxtb_2025_range_defaults(1.23, -0.04, 1.0);
 
     assert_close(
         parameters.fock_exchange_fraction,
@@ -2231,7 +2231,7 @@ fn mfx_kernel_range_defaults_match_x64_add_exchange_constructor() {
 
 #[test]
 fn mfx_kernel_defaults_match_x64_get_gmulliken_screening_slots() {
-    let parameters = GxtbMfxKernelParameters::gxtb_2025_defaults();
+    let parameters = gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults();
 
     assert_close(
         parameters.fock_exchange_fraction,
@@ -2294,8 +2294,8 @@ fn mfx_kernel_defaults_match_x64_get_gmulliken_screening_slots() {
 }
 
 #[test]
-fn recovered_get_gmulliken_scalar_producer_matches_spdf_periodic_table_panel() {
-    let parameters = GxtbMfxKernelParameters::gxtb_2025_defaults();
+fn released_get_gmulliken_scalar_producer_matches_spdf_periodic_table_panel() {
+    let parameters = gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults();
     let cases: &[(usize, &[&[Real]])] = &[
         (1, &[&[0.3306734082415171]]),
         (
@@ -2443,7 +2443,8 @@ fn gxtb_mfx_ao_gamma_from_tables_expands_shell_pairs_to_ao_pairs() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let reference_distances = array![[0.0, 1.65, 1.65], [1.65, 0.0, 1.8], [1.65, 1.8, 0.0]];
-    let parameters = GxtbMfxKernelParameters::with_gxtb_2025_range_defaults(0.44, 0.07, 1.0);
+    let parameters =
+        gxtb::exchange::mulliken::Kernel::with_gxtb_2025_range_defaults(0.44, 0.07, 1.0);
 
     let gamma =
         gxtb_mfx_ao_gamma_from_tables(&structure, &basis, reference_distances.view(), parameters)
@@ -2520,7 +2521,7 @@ fn kfock_parameter_table_replay_gamma_density_source() {
         &structure,
         &basis,
         reference_distances.view(),
-        GxtbMfxKernelParameters::gxtb_2025_defaults(),
+        gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
         central_translation().view(),
     )
     .unwrap();
@@ -2618,7 +2619,7 @@ fn kfock_eq153_gamma_density_source_uses_paper_density_not_lambda0() {
         &structure,
         &basis,
         reference_distances.view(),
-        GxtbMfxKernelParameters::gxtb_2025_defaults(),
+        gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
     )
     .unwrap();
     let density = synthetic_symmetric_matrix(basis.nao(), 0.42, 0.006);
@@ -2766,14 +2767,14 @@ fn kfock_spin_resolved_product_source_path_runs_for_pbc_fe3o4() {
         &structure,
         &basis,
         reference_distances.view(),
-        GxtbMfxKernelParameters::gxtb_2025_defaults(),
+        gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
     )
     .unwrap();
     let pbc_central_gamma = gxtb_mfx_ao_gamma_from_tables_periodic_images(
         &structure,
         &basis,
         reference_distances.view(),
-        GxtbMfxKernelParameters::gxtb_2025_defaults(),
+        gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
         central_translation().view(),
     )
     .unwrap();
@@ -2789,7 +2790,7 @@ fn kfock_spin_resolved_product_source_path_runs_for_pbc_fe3o4() {
         &structure,
         &basis,
         reference_distances.view(),
-        GxtbMfxKernelParameters::gxtb_2025_defaults(),
+        gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
         cubic_nearest_translations(a).view(),
     )
     .unwrap();
@@ -2906,7 +2907,7 @@ fn kfock_hadamard_complete_scaled_matches_manual_block_formula_for_synthetic_cec
         cluster3_atom_source: Some(c3_atom.view()),
         cluster3_onsite_source: Some(c3_onsite.view()),
     };
-    let scales = GxtbKfockHadamardClusterScaleSet::from_recovered_literal_prefactors(
+    let scales = GxtbKfockHadamardClusterScaleSet::from_released_literal_prefactors(
         GxtbKfockHadamardScaleViews {
             shell_scale: shell1.view(),
             atom_scale: atom1.view(),
@@ -3031,7 +3032,7 @@ fn kfock_runtime_weighted_energy_matches_spin_pbc_fe3o4_cache_branch() {
         &structure,
         &basis,
         reference_distances.view(),
-        GxtbMfxKernelParameters::gxtb_2025_defaults(),
+        gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
         cubic_nearest_translations(a).view(),
     )
     .unwrap();
@@ -3070,9 +3071,9 @@ fn kfock_runtime_weighted_energy_matches_spin_pbc_fe3o4_cache_branch() {
         parameter_table,
     )
     .unwrap();
-    let mut contribution = GxtbMfxOfxDenseFock::with_kfock_runtime(
-        GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
-        GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
+    let mut contribution = gxtb::exchange::Fock::with_kfock_runtime(
+        gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
+        gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap(),
         kfock,
         GxtbExchangeTermWeights {
             mfx: 0.0,
@@ -3281,7 +3282,7 @@ fn ofx_eq155_lambda0_gradient_descriptor_matches_central_difference() {
         }
     }
     let epsilon = 1.0e-6;
-    let alpha = GxtbMfxKernelParameters::gxtb_2025_defaults().fock_exchange_fraction;
+    let alpha = gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults().fock_exchange_fraction;
 
     let analytic =
         gxtb_ofx_eq155_get_gons_onecenter_tensor_derivative_from_charge_source_and_lambda0_derivatives(
@@ -3577,7 +3578,7 @@ fn current_water_mfx_plus_ofx_fixture_exchange(
     density: Array2<Real>,
 ) -> Array2<Real> {
     let contribution =
-        GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis).unwrap();
+        gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(structure, basis).unwrap();
     let mut actual =
         mfx_fock_matrix_compact(overlap.view(), density.view(), contribution.mfx().gamma())
             .unwrap();
@@ -3673,7 +3674,7 @@ fn kfock_ao_cache_from_onecenter_tensor_matches_gxtb_binary_ao_cache() {
 
 #[test]
 fn kfock_table_onecenter_tensor_and_parameter_source_domain_cover_non_ho_shells() {
-    let alpha = GxtbMfxKernelParameters::gxtb_2025_defaults().fock_exchange_fraction;
+    let alpha = gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults().fock_exchange_fraction;
 
     let cecl3 = cecl3_spin_probe_structure();
     let cecl3_basis = cecl3_shell_shape_basis(&cecl3);
@@ -3736,7 +3737,7 @@ fn kfock_table_onecenter_tensor_and_parameter_source_domain_cover_non_ho_shells(
         &structure,
         &basis,
         reference_distances.view(),
-        GxtbMfxKernelParameters::gxtb_2025_defaults(),
+        gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
         central_translation().view(),
     )
     .unwrap();
@@ -3765,7 +3766,7 @@ fn kfock_table_onecenter_tensor_and_parameter_source_domain_cover_non_ho_shells(
     );
 
     let mut contribution =
-        GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+        gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
             .expect("build default non-H/O combined dense exchange");
     let inactive = contribution.inactive_exchange_terms();
     assert!(
@@ -3850,7 +3851,7 @@ fn gxtb_exchange_source_tables_cover_supported_elements() {
             &structure,
             &basis,
             reference_distances.view(),
-            GxtbMfxKernelParameters::gxtb_2025_defaults(),
+            gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
         )
         .unwrap_or_else(|error| {
             panic!("released-indexed AO gamma failed for Z={atomic_number}: {error}")
@@ -3904,7 +3905,7 @@ fn kfock_eq155_159_shell_charge_source_builds_onecenter_tensor_from_source_shell
         .expect("build fixed SI Eq.155 Lambda0 table");
     let charge_exchange = gxtb_fock_charge_exchange_scaling_by_atom_shell(&basis)
         .expect("build pg_fock_kq atom-shell descriptor");
-    let alpha = GxtbMfxKernelParameters::gxtb_2025_defaults().fock_exchange_fraction;
+    let alpha = gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults().fock_exchange_fraction;
 
     for atom in 0..structure.natoms {
         let shell_start = basis.ish_at[atom];
@@ -3956,7 +3957,7 @@ fn get_gons_eq155_onecenter_tensors_recover_live_shell_charge_outputs() {
         .expect("build fixed SI Eq.155 Lambda0 table");
     let charge_exchange = gxtb_fock_charge_exchange_scaling_by_atom_shell(&basis)
         .expect("build pg_fock_kq atom-shell descriptor");
-    let alpha = GxtbMfxKernelParameters::gxtb_2025_defaults().fock_exchange_fraction;
+    let alpha = gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults().fock_exchange_fraction;
 
     assert_eq!(tensors.source_charge_scaled_lambda.dim(), lambda0.dim());
     assert_eq!(
@@ -4226,7 +4227,7 @@ fn get_gons_eq156_charge_source_window_round_trips_eq155_formula() {
         .expect("build fixed SI Eq.155 Lambda0 table");
     let charge_exchange = gxtb_fock_charge_exchange_scaling_by_atom_shell(&basis)
         .expect("build pg_fock_kq atom-shell descriptor");
-    let alpha = GxtbMfxKernelParameters::gxtb_2025_defaults().fock_exchange_fraction;
+    let alpha = gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults().fock_exchange_fraction;
 
     for atom in 0..structure.natoms {
         for local_source in 0..basis.nsh_at[atom] {
@@ -4288,7 +4289,7 @@ fn kfock_eq156_dual_density_source_replay_runs_with_d4_off() {
     );
 }
 
-fn recovered_eq156_eq155_symv_samples_from_water_fixture(
+fn released_eq156_eq155_symv_samples_from_water_fixture(
     fixture: &GxtbMfxGetKfockFixture,
 ) -> (Vec<Array1<Real>>, Vec<Array1<Real>>) {
     let snapshots = fixture
@@ -4324,7 +4325,7 @@ fn ofx_eq156_eq155_symv_inversion_recovers_water_live_x6_tensor() {
     let structure = binary_water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let (source_samples, target_samples) =
-        recovered_eq156_eq155_symv_samples_from_water_fixture(&fixture);
+        released_eq156_eq155_symv_samples_from_water_fixture(&fixture);
     let source_views = source_samples
         .iter()
         .map(|sample| sample.view())
@@ -4379,7 +4380,7 @@ fn kfock_eq156_eq155_symv_inverted_live_x6_replays_water_fixture_with_d4_off() {
     let overlap = matrix_from_rows(&fixture.overlap, "binary Eq.156 overlap");
 
     let (source_samples, target_samples) =
-        recovered_eq156_eq155_symv_samples_from_water_fixture(&fixture);
+        released_eq156_eq155_symv_samples_from_water_fixture(&fixture);
     let source_views = source_samples
         .iter()
         .map(|sample| sample.view())
@@ -4618,7 +4619,7 @@ fn ofx_eq156_eq155_molecular_symv_inversion_marks_fixture_limited_atoms() {
     let basis = water_qvszp_shell_shape_basis(&structure);
     let expected = onecenter_shell_tensor_from_current_source_candidate(&fixture, &basis);
     let (source_samples, target_samples) =
-        recovered_eq156_eq155_symv_samples_from_water_fixture(&fixture);
+        released_eq156_eq155_symv_samples_from_water_fixture(&fixture);
 
     let recovered =
         gxtb_ofx_eq156_eq155_molecular_onecenter_tensor_from_onsite_fx_symv_sample_sets(
@@ -4666,8 +4667,8 @@ fn ofx_eq156_eq155_molecular_symv_inversion_marks_fixture_limited_atoms() {
             &basis,
             &[GxtbOfxEq156Eq155SymvAtomSampleSet {
                 current_atom: 0,
-                source_samples: recovered_eq156_eq155_symv_samples_from_water_fixture(&fixture).0,
-                target_samples: recovered_eq156_eq155_symv_samples_from_water_fixture(&fixture).1,
+                source_samples: released_eq156_eq155_symv_samples_from_water_fixture(&fixture).0,
+                target_samples: released_eq156_eq155_symv_samples_from_water_fixture(&fixture).1,
             }],
         )
         .expect_err(
@@ -5013,7 +5014,7 @@ fn kfock_released_binary_fecl2_internal_alpha_beta_spin_descriptor_parity() {
 
 #[test]
 fn mfx_screened_gamma_radial_derivative_matches_central_difference() {
-    let parameters = GxtbMfxKernelParameters::gxtb_2025_defaults();
+    let parameters = gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults();
     let distance = 2.15;
     let reference_distance = 3.4;
     let shell_u_i = 0.73;
@@ -5064,26 +5065,28 @@ fn mfx_ofx_component_energy_for_overlap(
     overlap: &Array2<Real>,
     densities: &[Array2<Real>],
 ) -> Real {
-    let mfx = GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis).expect("MFX");
-    let ofx = GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis).expect("OFX");
-    let mut exchange = GxtbMfxOfxDenseFock::new(mfx, ofx).expect("MFX+OFX");
+    let mfx = gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(structure, basis)
+        .expect("MFX");
+    let ofx = gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(structure, basis)
+        .expect("OFX");
+    let mut exchange = gxtb::exchange::Fock::new(mfx, ofx).expect("MFX+OFX");
     exchange
         .component_energy_for_density(structure, basis, overlap, densities, densities.len())
         .expect("MFX/OFX energy")
         .total
 }
 
-fn recovered_kfock_only_exchange(structure: &Structure, basis: &BasisSet) -> GxtbMfxOfxDenseFock {
-    let mfx = GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)
+fn released_kfock_only_exchange(structure: &Structure, basis: &BasisSet) -> gxtb::exchange::Fock {
+    let mfx = gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(structure, basis)
         .expect("MFX table object");
     let parameter_table = gxtb_kfock_parameter_table_from_ao_gamma(basis, mfx.gamma())
         .expect("KFOCK parameter table");
     let kfock = GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(structure, basis)
         .expect("live KFOCK runtime")
         .with_parameter_table(parameter_table);
-    let ofx = GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)
+    let ofx = gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(structure, basis)
         .expect("OFX table object");
-    GxtbMfxOfxDenseFock::with_kfock_runtime(
+    gxtb::exchange::Fock::with_kfock_runtime(
         mfx,
         ofx,
         kfock,
@@ -5098,14 +5101,14 @@ fn recovered_kfock_only_exchange(structure: &Structure, basis: &BasisSet) -> Gxt
     .expect("recovered KFOCK-only exchange object")
 }
 
-fn recovered_kfock_component_energy_for_overlap(
+fn released_kfock_component_energy_for_overlap(
     structure: &Structure,
     basis: &BasisSet,
     overlap: &Array2<Real>,
     densities: &[Array2<Real>],
     shell_charges: ArrayView1<'_, Real>,
 ) -> Real {
-    let mut exchange = recovered_kfock_only_exchange(structure, basis);
+    let mut exchange = released_kfock_only_exchange(structure, basis);
     exchange
         .component_energy_for_density_with_shell_charges(
             structure,
@@ -5140,7 +5143,7 @@ fn independent_kfock_shell_charge_overlap_derivative(
     derivative
 }
 
-fn recovered_kfock_frozen_and_live_central_difference(
+fn released_kfock_frozen_and_live_central_difference(
     plus_structure: &Structure,
     minus_structure: &Structure,
     basis: &BasisSet,
@@ -5157,14 +5160,14 @@ fn recovered_kfock_frozen_and_live_central_difference(
     let plus_live_shell_charges = &shell_charges + &(step * &shell_charge_derivative);
     let minus_live_shell_charges = &shell_charges - &(step * &shell_charge_derivative);
 
-    let plus_frozen_energy = recovered_kfock_component_energy_for_overlap(
+    let plus_frozen_energy = released_kfock_component_energy_for_overlap(
         plus_structure,
         basis,
         &plus_overlap,
         densities,
         shell_charges.view(),
     );
-    let minus_frozen_energy = recovered_kfock_component_energy_for_overlap(
+    let minus_frozen_energy = released_kfock_component_energy_for_overlap(
         minus_structure,
         basis,
         &minus_overlap,
@@ -5173,14 +5176,14 @@ fn recovered_kfock_frozen_and_live_central_difference(
     );
     let frozen = (plus_frozen_energy - minus_frozen_energy) / (2.0 * step);
 
-    let plus_live_energy = recovered_kfock_component_energy_for_overlap(
+    let plus_live_energy = released_kfock_component_energy_for_overlap(
         plus_structure,
         basis,
         &plus_overlap,
         densities,
         plus_live_shell_charges.view(),
     );
-    let minus_live_energy = recovered_kfock_component_energy_for_overlap(
+    let minus_live_energy = released_kfock_component_energy_for_overlap(
         minus_structure,
         basis,
         &minus_overlap,
@@ -5192,10 +5195,10 @@ fn recovered_kfock_frozen_and_live_central_difference(
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 // Opt-in: O11 obligation: distinguish the released frozen-qsh overlap destination
 // from the complete scalar derivative that also carries vsh_exchange*dqsh/dS.
-fn recovered_get_kfock_hadamard_gradient_matches_frozen_and_live_qsh_differences() {
+fn released_get_kfock_hadamard_gradient_matches_frozen_and_live_qsh_differences() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let nao = basis.nao();
@@ -5206,7 +5209,7 @@ fn recovered_get_kfock_hadamard_gradient_matches_frozen_and_live_qsh_differences
         (0..basis.nsh).map(|ish| 0.03 * (ish as Real + 1.0) - 0.02 * (ish as Real % 2.0)),
     );
 
-    let mut complete_exchange = recovered_kfock_only_exchange(&structure, &basis);
+    let mut complete_exchange = released_kfock_only_exchange(&structure, &basis);
     let (complete_gradient, complete_sigma) = complete_exchange
         .exchange_gradient_sigma_for_density_with_shell_charges(
             &structure,
@@ -5218,7 +5221,7 @@ fn recovered_get_kfock_hadamard_gradient_matches_frozen_and_live_qsh_differences
         )
         .expect("complete recovered KFOCK gradient");
 
-    let mut split_exchange = recovered_kfock_only_exchange(&structure, &basis);
+    let mut split_exchange = released_kfock_only_exchange(&structure, &basis);
     let split = split_exchange
         .kfock_derivative_split_for_density_with_shell_charges(
             &structure,
@@ -5241,7 +5244,7 @@ fn recovered_get_kfock_hadamard_gradient_matches_frozen_and_live_qsh_differences
         plus_structure.positions[atom][direction] += step;
         minus_structure.positions[atom][direction] -= step;
 
-        let (frozen_numerical, live_numerical) = recovered_kfock_frozen_and_live_central_difference(
+        let (frozen_numerical, live_numerical) = released_kfock_frozen_and_live_central_difference(
             &plus_structure,
             &minus_structure,
             &basis,
@@ -5275,7 +5278,7 @@ fn recovered_get_kfock_hadamard_gradient_matches_frozen_and_live_qsh_differences
                 minus_structure.positions[atom][row] -= displacement;
             }
             let (frozen_numerical, live_numerical) =
-                recovered_kfock_frozen_and_live_central_difference(
+                released_kfock_frozen_and_live_central_difference(
                     &plus_structure,
                     &minus_structure,
                     &basis,
@@ -5336,10 +5339,11 @@ fn relaxed_mfx_ofx_gradient_matches_actual_overlap_central_difference() {
     let densities = vec![density];
 
     let mfx =
-        GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).expect("MFX");
-    let ofx =
-        GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).expect("OFX");
-    let mut exchange = GxtbMfxOfxDenseFock::new(mfx, ofx).expect("MFX+OFX");
+        gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+            .expect("MFX");
+    let ofx = gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+        .expect("OFX");
+    let mut exchange = gxtb::exchange::Fock::new(mfx, ofx).expect("MFX+OFX");
     let (gradient, sigma) = exchange
         .mfx_ofx_gradient_sigma_for_density(&structure, &basis, &overlap, &densities, 1)
         .expect("MFX/OFX gradient");
@@ -5526,7 +5530,7 @@ fn kfock_mfx_ofx_coordinate_gradient_assembly_matches_energy_central_difference(
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_diagnostic_gate_review_has_no_d4_off_descriptor_blockers() {
     let unresolved = gxtb_kfock_descriptor_producer_unresolved_tracklist();
 
@@ -5538,7 +5542,7 @@ fn kfock_diagnostic_gate_review_has_no_d4_off_descriptor_blockers() {
     assert!(
         tracklist.iter().any(|item| {
             item.component == GxtbKfockDescriptorProducerComponent::RevD4DispersionDescriptorPanel
-                && item.status == GxtbKfockDescriptorProducerRecoveryStatus::ExcludedFromD4OffParity
+                && item.status == GxtbKfockDescriptorProducerStatus::ExcludedFromD4OffParity
         }),
         "revD4 remains visible but excluded from this D4-off production-gate proof"
     );
@@ -5551,7 +5555,7 @@ fn kfock_diagnostic_gate_review_has_no_d4_off_descriptor_blockers() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_descriptor_producer_tracklist_has_no_hidden_diagnostic_gap() {
     let tracklist = gxtb_kfock_descriptor_producer_tracklist();
     assert_eq!(
@@ -5596,7 +5600,7 @@ fn kfock_descriptor_producer_tracklist_has_no_hidden_diagnostic_gap() {
         tracklist
             .iter()
             .filter(
-                |item| item.status == GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed
+                |item| item.status == GxtbKfockDescriptorProducerStatus::BinaryParityClosed
             )
             .count(),
         13,
@@ -5606,7 +5610,7 @@ fn kfock_descriptor_producer_tracklist_has_no_hidden_diagnostic_gap() {
         tracklist
             .iter()
             .filter(
-                |item| item.status == GxtbKfockDescriptorProducerRecoveryStatus::RequiresRecovery
+                |item| item.status == GxtbKfockDescriptorProducerStatus::RequiresRecovery
             )
             .count(),
         0,
@@ -5615,7 +5619,7 @@ fn kfock_descriptor_producer_tracklist_has_no_hidden_diagnostic_gap() {
     assert_eq!(
         tracklist
             .iter()
-            .filter(|item| item.status == GxtbKfockDescriptorProducerRecoveryStatus::FixtureLimited)
+            .filter(|item| item.status == GxtbKfockDescriptorProducerStatus::FixtureLimited)
             .count(),
         0,
         "no D4-off electronic exchange descriptor rows should remain fixture-limited after UO2Cl2 direct s-row recovery"
@@ -5629,7 +5633,7 @@ fn kfock_descriptor_producer_tracklist_has_no_hidden_diagnostic_gap() {
     assert!(
         tracklist.iter().any(|item| {
             item.component == GxtbKfockDescriptorProducerComponent::RevD4DispersionDescriptorPanel
-                && item.status == GxtbKfockDescriptorProducerRecoveryStatus::ExcludedFromD4OffParity
+                && item.status == GxtbKfockDescriptorProducerStatus::ExcludedFromD4OffParity
         }),
         "revD4 must stay visible but excluded from the D4-off exchange parity track"
     );
@@ -5642,7 +5646,7 @@ fn kfock_descriptor_producer_tracklist_has_no_hidden_diagnostic_gap() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_released_binary_shell_class_panel_covers_paper_eq155_classes() {
     let panel = gxtb_eq155_released_binary_shell_class_fixture_panel();
     assert_eq!(
@@ -5702,7 +5706,7 @@ fn kfock_released_binary_shell_class_panel_covers_paper_eq155_classes() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_released_binary_open_shell_spin_panel_tracks_transition_metal_fixture() {
     let panel = gxtb_released_binary_open_shell_spin_fixture_panel();
     assert_eq!(panel.len(), 1);
@@ -5745,7 +5749,7 @@ fn kfock_released_binary_open_shell_spin_panel_tracks_transition_metal_fixture()
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_eq156_projection_records_live_x6_residual_as_diagnostic_not_gate_blocker() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -5807,7 +5811,7 @@ fn kfock_eq156_projection_records_live_x6_residual_as_diagnostic_not_gate_blocke
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_default_replay_path_accepts_eq155_159_shell_charge_source() {
     let structure = binary_water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -5873,7 +5877,7 @@ fn kfock_default_replay_path_accepts_eq155_159_shell_charge_source() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_live_onsite_ri_bo_sources_feed_post_cluster3_replay() {
     let structure = binary_water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -6010,7 +6014,7 @@ fn kfock_live_onsite_ri_bo_sources_feed_post_cluster3_replay() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_table_derived_runtime_records_fixed_tensor_residual() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -6047,7 +6051,7 @@ fn kfock_table_derived_runtime_records_fixed_tensor_residual() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_full_ao_cache_from_onecenter_tensor_matches_gxtb_binary_offsite_cache() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -6120,7 +6124,7 @@ fn kfock_full_ao_cache_from_onecenter_tensor_matches_gxtb_binary_offsite_cache()
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_water_cache_scan_fixture_records_final_cache_aliases() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -6890,7 +6894,7 @@ fn kfock_water_cache_scan_fixture_records_final_cache_aliases() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_work_fock_delta_contract_tracks_intermediate_descriptor_owner() {
     let contract = gxtb_get_kfock_working_ao_fock_delta_contract();
 
@@ -6959,7 +6963,7 @@ fn kfock_work_fock_delta_contract_tracks_intermediate_descriptor_owner() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_decoded_descriptor_layout_reconstructs_square_prefix_views() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -7083,7 +7087,7 @@ fn kfock_decoded_descriptor_layout_reconstructs_square_prefix_views() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_decoded_shell_scale_descriptor_selects_stable_square_prefix_arg4() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -7163,7 +7167,7 @@ fn kfock_decoded_shell_scale_descriptor_selects_stable_square_prefix_arg4() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_water_fixture_preserves_shell_scale_callsite_arg4_evidence() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -7288,8 +7292,8 @@ fn kfock_water_fixture_preserves_shell_scale_callsite_arg4_evidence() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn recovered_x64_cluster1_sources_are_sp_and_reject_ps_orientation() {
+#[cfg(feature = "diagnostic-tests")]
+fn released_x64_cluster1_sources_are_sp_and_reject_ps_orientation() {
     #[derive(Debug, serde::Deserialize)]
     struct Fixture {
         cases: Vec<Case>,
@@ -7353,7 +7357,7 @@ fn recovered_x64_cluster1_sources_are_sp_and_reject_ps_orientation() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_shell_sources_density_overlap_match_snapshots() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -7413,7 +7417,7 @@ fn kfock_shell_sources_density_overlap_match_snapshots() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_onsite_hadamard_callsite_source_x7_matches_density_overlap_producers() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -7558,7 +7562,7 @@ fn kfock_onsite_hadamard_callsite_source_x7_matches_density_overlap_producers() 
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_hadamard_complete_sources_from_callsite_sources_use_binary_sources() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -7609,7 +7613,7 @@ fn kfock_hadamard_complete_sources_from_callsite_sources_use_binary_sources() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_atom_source_x7_fortran_payload_matches_cluster1_overlap_density() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -7687,7 +7691,7 @@ fn kfock_atom_source_x7_fortran_payload_matches_cluster1_overlap_density() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_atom_hadamard_callsite_scale_x6_matches_table_backed_bond_order_damping() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -7843,7 +7847,7 @@ fn kfock_atom_hadamard_callsite_scale_x6_matches_table_backed_bond_order_damping
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_cluster1_atom_bo_hadamard_density_overlap_matches_delta() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -7897,7 +7901,7 @@ fn kfock_cluster1_atom_bo_hadamard_density_overlap_matches_delta() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_cluster1_bo_then_onsite_corr_density_overlap_matches_delta() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -8008,7 +8012,7 @@ fn kfock_cluster1_bo_then_onsite_corr_density_overlap_matches_delta() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn bocorr_kmatrix_water_fixture_pins_live_finite_bo_source_boundary() {
     let fixture: GxtbMfxGetBocorrKmatrixFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_bocorr_kmatrix.json"));
@@ -8172,7 +8176,7 @@ fn bocorr_kmatrix_water_fixture_pins_live_finite_bo_source_boundary() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn bocorr_damping_from_tables_matches_live_finite_source_boundary_for_binary_water() {
     let fixture: GxtbMfxGetBocorrKmatrixFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_bocorr_kmatrix.json"));
@@ -8191,7 +8195,7 @@ fn bocorr_damping_from_tables_matches_live_finite_source_boundary_for_binary_wat
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_atom_hadamard_scale_x6_matches_bo_producer_descriptor() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -8343,7 +8347,7 @@ fn kfock_atom_hadamard_scale_x6_matches_bo_producer_descriptor() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_atom_bo_scale_descriptor_contract_tracks_live_object_field() {
     let contract = gxtb_get_kfock_atom_bond_order_scale_descriptor_contract();
 
@@ -8351,12 +8355,12 @@ fn kfock_atom_bo_scale_descriptor_contract_tracks_live_object_field() {
     assert_eq!(contract.op, GxtbKfockHadamardOp::Atom);
     assert_eq!(
         contract.live_object_slot,
-        GxtbKfockRecoveredObjectSlot::AtomBondOrderCorrectionScaleDescriptor,
+        GxtbKfockObjectSlot::AtomBondOrderCorrectionScaleDescriptor,
         "live atom-helper scale comes from the ARM64 object field recorded in descriptor_expression"
     );
     assert_eq!(
         contract.x64_object_slot,
-        GxtbKfockRecoveredObjectSlot::AtomBondOrderCorrectionScaleDescriptor,
+        GxtbKfockObjectSlot::AtomBondOrderCorrectionScaleDescriptor,
         "x64 object +0x350 is the architecture-shifted counterpart of ARM64 object +0x310"
     );
     assert_eq!(contract.label, "atom_x6");
@@ -8383,13 +8387,13 @@ fn kfock_atom_bo_scale_descriptor_contract_tracks_live_object_field() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn bocorr_kmatrix_tracks_arm64_x64_offset_shift() {
     let contract = gxtb_get_bocorr_kmatrix_architecture_scale_descriptor_contract();
 
     assert_eq!(
         contract.semantic_object_slot,
-        GxtbKfockRecoveredObjectSlot::AtomBondOrderCorrectionScaleDescriptor
+        GxtbKfockObjectSlot::AtomBondOrderCorrectionScaleDescriptor
     );
     assert_eq!(contract.x64_result_descriptor_offset, 0x350);
     assert_eq!(contract.x64_result_descriptor_expression, "arg3 + 0x350");
@@ -8426,7 +8430,7 @@ fn bocorr_kmatrix_tracks_arm64_x64_offset_shift() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn new_exchange_fock_atom_pair_field_fill_contract_tracks_x64_bocorr_inputs() {
     let contracts = gxtb_new_exchange_fock_atom_pair_field_fill_contracts();
     assert_eq!(
@@ -8500,7 +8504,7 @@ fn new_exchange_fock_atom_pair_field_fill_contract_tracks_x64_bocorr_inputs() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn exchange_fock_source_spans_track_x64_fock_f90_metadata() {
     let spans = gxtb_exchange_fock_source_spans();
     assert_eq!(
@@ -8560,7 +8564,7 @@ fn exchange_fock_source_spans_track_x64_fock_f90_metadata() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_global_source_producer_rules_track_x64_descriptor_source_contract() {
     let contract = gxtb_kfock_global_upstream_source_producer_descriptor_contract();
     assert_eq!(contract.binary_path, "ref/xtb-gxtb/gxtb_x64/bin/xtb");
@@ -8609,7 +8613,7 @@ fn kfock_global_source_producer_rules_track_x64_descriptor_source_contract() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_onsite_fx_x6_matches_current_source_candidate_prefix() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -8673,7 +8677,7 @@ fn kfock_onsite_fx_x6_matches_current_source_candidate_prefix() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_onsite_ri_x6_matches_square_prefix_candidate() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -8744,7 +8748,7 @@ fn kfock_onsite_ri_x6_matches_square_prefix_candidate() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_atom_hadamard_after_callsite_target_delta_matches_capture() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -8865,7 +8869,7 @@ fn kfock_atom_hadamard_after_callsite_target_delta_matches_capture() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_post3_loop_snapshots_pin_prefinal_cache_owner() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -8978,7 +8982,7 @@ fn kfock_post3_loop_snapshots_pin_prefinal_cache_owner() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_post3_loop_operand_snapshots_replay_binary_updates() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -9158,7 +9162,7 @@ fn kfock_post3_loop_operand_snapshots_replay_binary_updates() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_post3_loop_operands_pin_overlap_sources_and_unmapped_late_scales() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -9258,7 +9262,7 @@ fn kfock_post3_loop_operands_pin_overlap_sources_and_unmapped_late_scales() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_source_setup_callsite_outputs_pin_late_scale_producers() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -9499,7 +9503,7 @@ fn kfock_source_setup_callsite_outputs_pin_late_scale_producers() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_density_overlap_source_stage_matches_source_setup_producer_matrices() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -9592,8 +9596,8 @@ fn kfock_density_overlap_source_stage_matches_source_setup_producer_matrices() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_recovered_source_stage_matches_current_center_source_setup_outputs() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_released_source_stage_matches_current_center_source_setup_outputs() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
     let nao = fixture.nao;
@@ -9645,7 +9649,7 @@ fn kfock_recovered_source_stage_matches_current_center_source_setup_outputs() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_onsite_fx_target_stack_delta_matches_callsite_capture() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -9761,7 +9765,7 @@ fn kfock_onsite_fx_target_stack_delta_matches_callsite_capture() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_onsite_ri_after_callsite_target_delta_matches_capture() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -9892,7 +9896,7 @@ fn kfock_onsite_ri_after_callsite_target_delta_matches_capture() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_onsite_ri_observed_p_diagonal_update_replays_target_stack_delta() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -9966,7 +9970,7 @@ fn kfock_onsite_ri_observed_p_diagonal_update_replays_target_stack_delta() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_cluster1_onsite_ri_hadamard_density_overlap_matches_delta() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -10038,7 +10042,7 @@ fn kfock_cluster1_onsite_ri_hadamard_density_overlap_matches_delta() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_onsite_fx_observed_sp_update_replays_target_stack_delta() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -10106,7 +10110,7 @@ fn kfock_onsite_fx_observed_sp_update_replays_target_stack_delta() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_observed_onsite_corr_replays_fx_then_ri_target_delta() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -10208,7 +10212,7 @@ fn kfock_observed_onsite_corr_replays_fx_then_ri_target_delta() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_observed_onsite_corr_density_overlap_sources_replays_delta() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -10302,7 +10306,7 @@ fn kfock_observed_onsite_corr_density_overlap_sources_replays_delta() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_observed_bo_onsite_density_overlap_sources_replays_delta() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -10438,7 +10442,7 @@ fn kfock_observed_bo_onsite_density_overlap_sources_replays_delta() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_cluster1_onsite_corr_density_overlap_matches_delta() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -10515,7 +10519,7 @@ fn kfock_cluster1_onsite_corr_density_overlap_matches_delta() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_cluster1_onsite_fx_hadamard_density_overlap_matches_delta() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -10581,7 +10585,7 @@ fn kfock_cluster1_onsite_fx_hadamard_density_overlap_matches_delta() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_water_internal_final_symmetrization_snapshot_matches_worker() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -10654,7 +10658,7 @@ fn kfock_water_internal_final_symmetrization_snapshot_matches_worker() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_post3_ao_cache_update_and_final_symmetrization_matches_binary() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -10724,7 +10728,7 @@ fn kfock_post3_ao_cache_update_and_final_symmetrization_matches_binary() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_post3_ao_cache_update_consumes_late_scale_vectors() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -10812,7 +10816,7 @@ fn kfock_post3_ao_cache_update_consumes_late_scale_vectors() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_post3_ao_cache_update_consumes_onecenter_source_stage() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -10879,8 +10883,8 @@ fn kfock_post3_ao_cache_update_consumes_onecenter_source_stage() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_dense_handoff_with_recovered_product_source_replays_binary_cache() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_dense_handoff_with_released_product_source_replays_binary_cache() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
     let nao = fixture.nao;
@@ -10953,7 +10957,7 @@ fn kfock_dense_handoff_with_recovered_product_source_replays_binary_cache() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_post3_late_scale_vectors_reject_invalid_source_setup_outputs() {
     assert!(
         gxtb_kfock_cache_scale_vectors(ArrayView1::from(&[1.0, 2.0]), ArrayView1::from(&[3.0]),)
@@ -10972,7 +10976,7 @@ fn kfock_post3_late_scale_vectors_reject_invalid_source_setup_outputs() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_hadamard_complete_sources_stay_distinct() {
     let structure = binary_water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -11001,7 +11005,7 @@ fn kfock_hadamard_complete_sources_stay_distinct() {
         cluster3_onsite_source: Some(cluster3_onsite_source.view()),
     };
 
-    let sandwiched_density_terms = gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(
+    let sandwiched_density_terms = gxtb_get_kfock_hadamard_cluster_from_released_descriptors(
         GxtbKfockHadamardClusterKind::Cluster2,
         &descriptor_sources,
         &scales,
@@ -11026,7 +11030,7 @@ fn kfock_hadamard_complete_sources_stay_distinct() {
         "cluster2 shell uses iStack_b00, not collapsed iStack_d0",
     );
 
-    let density_terms = gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(
+    let density_terms = gxtb_get_kfock_hadamard_cluster_from_released_descriptors(
         GxtbKfockHadamardClusterKind::Cluster3,
         &descriptor_sources,
         &scales,
@@ -11060,7 +11064,7 @@ fn kfock_hadamard_complete_sources_stay_distinct() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_hadamard_descriptor_sources_from_pre_stage_preserve_complete_sources() {
     let structure = binary_water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -11186,7 +11190,7 @@ fn kfock_hadamard_descriptor_sources_from_pre_stage_preserve_complete_sources() 
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_density_overlap_fixture_maps_binary_roles_to_source_stage() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -11279,7 +11283,7 @@ fn kfock_density_overlap_fixture_maps_binary_roles_to_source_stage() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_density_overlap_source_stage_accepts_descriptor_product_factor() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -11348,7 +11352,7 @@ fn kfock_density_overlap_source_stage_accepts_descriptor_product_factor() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_density_overlap_source_stage_uses_s_factor() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -11414,7 +11418,7 @@ fn kfock_density_overlap_source_stage_uses_s_factor() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_density_overlap_fixture_maps_binary_roles_to_pre_stage() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -11484,7 +11488,7 @@ fn kfock_density_overlap_fixture_maps_binary_roles_to_pre_stage() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_density_overlap_pre_worker_uses_s_factor() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -11548,7 +11552,7 @@ fn kfock_density_overlap_pre_worker_uses_s_factor() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_density_overlap_pre_worker_accepts_descriptor_product_factor() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -11623,7 +11627,7 @@ fn kfock_density_overlap_pre_worker_accepts_descriptor_product_factor() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_line2541_work_fock_rewrite_density_overlap_matches_pre_worker_bridge() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -11820,7 +11824,7 @@ fn kfock_line2541_work_fock_rewrite_density_overlap_matches_pre_worker_bridge() 
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_line2541_work_fock_rewrite_density_overlap_uses_s_factor() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -11973,7 +11977,7 @@ fn kfock_line2541_work_fock_rewrite_density_overlap_uses_s_factor() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_post_density_overlap_matches_bridge() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -12292,7 +12296,7 @@ fn kfock_fold3_post_density_overlap_matches_bridge() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_density_overlap_matches_bridge() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -12498,7 +12502,7 @@ fn kfock_fold3_density_overlap_matches_bridge() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_density_overlap_uses_s_factor() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -12695,7 +12699,7 @@ fn kfock_fold3_density_overlap_uses_s_factor() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_density_overlap_complete_uses_s_factor() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -12920,7 +12924,7 @@ fn kfock_fold3_density_overlap_complete_uses_s_factor() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_density_overlap_callsite_sources_match_complete_path() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -13076,7 +13080,7 @@ fn kfock_fold3_density_overlap_callsite_sources_match_complete_path() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_post_density_overlap_callsite_sources_match_complete_path() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -13250,7 +13254,7 @@ fn kfock_fold3_post_density_overlap_callsite_sources_match_complete_path() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_post_density_overlap_complete_uses_s_factor() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -13499,7 +13503,7 @@ fn kfock_fold3_post_density_overlap_complete_uses_s_factor() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_post_density_overlap_complete_x64_uses_s_factor() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -13757,7 +13761,7 @@ fn kfock_fold3_post_density_overlap_complete_x64_uses_s_factor() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_post_density_overlap_callsite_sources_x64_match_complete_path() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -13940,7 +13944,7 @@ fn kfock_fold3_post_density_overlap_callsite_sources_x64_match_complete_path() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_dense_handoff_density_overlap_callsite_sources_x64_matches_two_step_path() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -14152,7 +14156,7 @@ fn kfock_dense_handoff_density_overlap_callsite_sources_x64_matches_two_step_pat
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_post_density_overlap_uses_s_factor() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -14372,7 +14376,7 @@ fn kfock_fold3_post_density_overlap_uses_s_factor() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_post_density_overlap_s_factor_x64_matches_bridge() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -14590,7 +14594,7 @@ fn kfock_fold3_post_density_overlap_s_factor_x64_matches_bridge() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_post_density_overlap_x64_matches_bridge() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -14981,13 +14985,15 @@ fn gxtb_ofx_lambda_builder_scales_onecenter_table_by_alpha() {
 }
 
 #[test]
-fn ofx_dense_fock_default_constructor_uses_recovered_onecenter_table() {
+fn ofx_dense_fock_default_constructor_uses_released_onecenter_table() {
     let structure =
         Structure::new(vec![Element::Oxygen], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
     let basis = single_atom_sp_basis();
     let expected = gxtb_ofx_lambda_from_onecenter_table(&structure, &basis, 0.15).unwrap();
 
-    let direct = GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+    let direct =
+        gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+            .unwrap();
 
     assert_close(
         direct.lambda()[[0, 1]],
@@ -14996,7 +15002,7 @@ fn ofx_dense_fock_default_constructor_uses_recovered_onecenter_table() {
         "direct dense OFX Lambda with recovered g-xTB defaults",
     );
 
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let positions = model.positions_from_structure(&structure).unwrap();
     let translations = array![[0.0, 0.0, 0.0]];
     let coordination_numbers = GxtbCoordinationNumberInput {
@@ -15073,7 +15079,7 @@ fn mfx_dense_fock_can_be_constructed_from_gxtb_tables_and_prescf_state() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let reference_distances = array![[0.0, 1.65, 1.65], [1.65, 0.0, 1.8], [1.65, 1.8, 0.0]];
-    let parameters = GxtbMfxKernelParameters {
+    let parameters = gxtb::exchange::mulliken::Kernel {
         fock_exchange_fraction: 0.22,
         range_separation: 0.35,
         screening_intercept: 0.44,
@@ -15085,7 +15091,7 @@ fn mfx_dense_fock_can_be_constructed_from_gxtb_tables_and_prescf_state() {
         gxtb_mfx_ao_gamma_from_tables(&structure, &basis, reference_distances.view(), parameters)
             .unwrap();
 
-    let direct = GxtbMfxDenseFock::from_gxtb_tables(
+    let direct = gxtb::exchange::mulliken::Fock::from_gxtb_tables(
         &structure,
         &basis,
         reference_distances.view(),
@@ -15099,7 +15105,7 @@ fn mfx_dense_fock_can_be_constructed_from_gxtb_tables_and_prescf_state() {
         "direct dense MFX gamma from table constructor",
     );
 
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let positions = model.positions_from_structure(&structure).unwrap();
     let translations = array![[0.0, 0.0, 0.0]];
     let coordination_numbers = GxtbCoordinationNumberInput {
@@ -15136,16 +15142,18 @@ fn mfx_dense_fock_can_be_constructed_from_gxtb_tables_and_prescf_state() {
 }
 
 #[test]
-fn mfx_dense_fock_default_constructor_uses_recovered_gxtb_r0_and_kernel() {
+fn mfx_dense_fock_default_constructor_uses_released_gxtb_r0_and_kernel() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let reference_distances = gxtb_mfx_reference_distances_from_tables(&structure).unwrap();
-    let parameters = GxtbMfxKernelParameters::gxtb_2025_defaults();
+    let parameters = gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults();
     let expected_gamma =
         gxtb_mfx_ao_gamma_from_tables(&structure, &basis, reference_distances.view(), parameters)
             .unwrap();
 
-    let direct = GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+    let direct =
+        gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+            .unwrap();
 
     assert_close(
         direct.gamma()[[1, 4]],
@@ -15154,7 +15162,7 @@ fn mfx_dense_fock_default_constructor_uses_recovered_gxtb_r0_and_kernel() {
         "direct dense MFX gamma with recovered g-xTB defaults",
     );
 
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let positions = model.positions_from_structure(&structure).unwrap();
     let translations = array![[0.0, 0.0, 0.0]];
     let coordination_numbers = GxtbCoordinationNumberInput {
@@ -15385,7 +15393,7 @@ fn onsite_fx_tensor_hadamard_add_applies_decompiled_slot_0x178_layout() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn onsite_fx_tensor_symv_matches_decompiled_worker_shell_sums() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -15416,7 +15424,7 @@ fn onsite_fx_tensor_symv_matches_decompiled_worker_shell_sums() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn source_field_onsite_fx_symv_columns_matches_vector_worker_per_column() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -15462,8 +15470,8 @@ fn source_field_onsite_fx_symv_columns_matches_vector_worker_per_column() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_onsite_fx_source_fields_match_recovered_descriptor_triples() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_onsite_fx_source_fields_match_released_descriptor_triples() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
@@ -15538,7 +15546,7 @@ fn kfock_onsite_fx_source_fields_match_recovered_descriptor_triples() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_density_current_column_source_matches_line_1529_copy() {
     let density_source_matrix = array![
         [0.1, -0.2, 0.3],
@@ -15565,7 +15573,7 @@ fn kfock_density_current_column_source_matches_line_1529_copy() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_density_overlap_diagonal_source_matches_line_1582_copy() {
     let density_overlap_source_matrix = array![
         [0.11, -0.12, 0.13, 0.14],
@@ -15596,7 +15604,7 @@ fn kfock_density_overlap_diagonal_source_matches_line_1582_copy() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_product_row_sum_source_matches_line_2505_copy() {
     let density_overlap_product = array![
         [0.1, -0.2, 0.3, 0.4],
@@ -15626,8 +15634,8 @@ fn kfock_product_row_sum_source_matches_line_2505_copy() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_recovered_input_vectors_match_worker_fan_in_sources() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_released_input_vectors_match_worker_fan_in_sources() {
     let basis = water_qvszp_shell_shape_basis(&water_structure());
     let density_source_matrix = Array2::from_shape_fn((basis.nao, basis.nao), |(row, col)| {
         -0.5 + row as Real * 0.21 + col as Real * 0.17
@@ -15687,8 +15695,8 @@ fn kfock_recovered_input_vectors_match_worker_fan_in_sources() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_recovered_source_vectors_feed_three_onsite_fx_symv_calls() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_released_source_vectors_feed_three_onsite_fx_symv_calls() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
@@ -15703,7 +15711,7 @@ fn kfock_recovered_source_vectors_feed_three_onsite_fx_symv_calls() {
         0.5 - row as Real * 0.13 + col as Real * 0.19
     });
 
-    let vectors = gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
+    let vectors = gxtb_get_kfock_onsite_fx_source_vectors_from_released_producers(
         density_source_matrix.view(),
         2,
         density_overlap_source_matrix.view(),
@@ -15767,7 +15775,7 @@ fn kfock_recovered_source_vectors_feed_three_onsite_fx_symv_calls() {
 
     let wrong_density_overlap_product = Array2::<Real>::zeros((2, basis.nao + 1));
     assert!(
-        gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
+        gxtb_get_kfock_onsite_fx_source_vectors_from_released_producers(
             density_source_matrix.view(),
             2,
             density_overlap_source_matrix.view(),
@@ -15780,7 +15788,7 @@ fn kfock_recovered_source_vectors_feed_three_onsite_fx_symv_calls() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn source_field_elementwise_product_matches_density_overlap_to_product_store() {
     let lhs = array![[1.0, -2.0, 0.5], [0.25, 3.0, -4.0]];
     let rhs = array![[0.5, 4.0, -1.5], [-2.0, 0.125, 0.75]];
@@ -15798,8 +15806,8 @@ fn source_field_elementwise_product_matches_density_overlap_to_product_store() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_density_overlap_product_source_names_recovered_elementwise_stores() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_density_overlap_product_source_names_released_elementwise_stores() {
     let density_overlap_source_matrix = array![[0.25, -1.5, 2.0], [3.0, -4.0, 0.125]];
     let source_factor = array![[4.0, -2.0, 0.5], [-0.25, 1.25, 8.0]];
 
@@ -15834,7 +15842,7 @@ fn kfock_density_overlap_product_source_names_recovered_elementwise_stores() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_product_factor_selects_symmetric_operand() {
     let density_overlap_source_matrix = array![
         [0.25, -1.5, 2.0, 0.75],
@@ -15896,8 +15904,8 @@ fn kfock_product_factor_selects_symmetric_operand() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn get_gons_source_products_match_recovered_worker_literals() {
+#[cfg(feature = "diagnostic-tests")]
+fn get_gons_source_products_match_released_worker_literals() {
     let lhs = array![[1.0, -2.0, 0.5], [4.0, -1.25, 0.25]];
     let rhs = array![[0.25, -1.5, 2.0], [0.125, 3.0, -4.0]];
     let scale: Real = 1.75;
@@ -15934,8 +15942,8 @@ fn get_gons_source_products_match_recovered_worker_literals() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn get_gons_angular_normalization_matches_recovered_worker_branch() {
+#[cfg(feature = "diagnostic-tests")]
+fn get_gons_angular_normalization_matches_released_worker_branch() {
     assert_eq!(
         gxtb_onsite_exchange_angular_normalization(0),
         None,
@@ -15953,8 +15961,8 @@ fn get_gons_angular_normalization_matches_recovered_worker_branch() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn get_gons_completed_source_fields_match_recovered_scalar_store_sequence() {
+#[cfg(feature = "diagnostic-tests")]
+fn get_gons_completed_source_fields_match_released_scalar_store_sequence() {
     let lhs = array![[0.25, -1.5], [2.0, 0.5]];
     let rhs = array![[0.4, -0.2], [0.125, 1.5]];
     let auxiliary = array![[1.2, -0.75], [0.5, 2.0]];
@@ -16021,7 +16029,7 @@ fn get_gons_completed_source_fields_match_recovered_scalar_store_sequence() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn ofx_eq155_charge_scaled_lambda_fields_match_runtime_shell_charge_transform() {
     let charge_exchange_scale = array![[0.55, 1.10], [0.275, 0.90]];
     let onsite_shell_charge_source = array![[-0.10, 0.20], [0.0, -0.30]];
@@ -16081,7 +16089,7 @@ fn ofx_eq155_charge_scaled_lambda_fields_match_runtime_shell_charge_transform() 
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn get_gons_write_completed_source_fields_updates_explicit_output_descriptors() {
     let lhs = array![[0.25, -1.5], [2.0, 0.5]];
     let rhs = array![[0.4, -0.2], [0.125, 1.5]];
@@ -16135,7 +16143,7 @@ fn get_gons_write_completed_source_fields_updates_explicit_output_descriptors() 
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn get_gons_zero_and_write_preserves_wrapper_zeroing_for_skipped_normalized_branch() {
     let lhs = array![[0.25, -1.5], [2.0, 0.5]];
     let rhs = array![[0.4, -0.2], [0.125, 1.5]];
@@ -16183,7 +16191,7 @@ fn get_gons_zero_and_write_preserves_wrapper_zeroing_for_skipped_normalized_bran
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn get_gons_semantic_contract_matches_rust_like_slice_report() {
     let operations = gxtb_get_gons_semantic_operations();
 
@@ -16248,7 +16256,7 @@ fn get_gons_semantic_contract_matches_rust_like_slice_report() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn get_gons_wrapper_contract_matches_decompiled_slice_report() {
     let contract = gxtb_get_gons_wrapper_contract();
 
@@ -16312,7 +16320,7 @@ fn get_gons_wrapper_contract_matches_decompiled_slice_report() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn get_onsite_kmatrix_x86_wrapper_exposes_live_onsite_fx_x6_producer() {
     let contract = gxtb_get_onsite_kmatrix_get_gons_call_contract();
 
@@ -16408,7 +16416,7 @@ fn get_onsite_kmatrix_x86_wrapper_exposes_live_onsite_fx_x6_producer() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn get_onsite_kmatrix_runtime_source_contract_uses_eq155_shell_charge_name() {
     let contract = gxtb_get_onsite_kmatrix_get_gons_call_contract();
     let runtime_source = &contract.runtime_descriptor;
@@ -16441,7 +16449,7 @@ fn get_onsite_kmatrix_runtime_source_contract_uses_eq155_shell_charge_name() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn get_gons_source_load_contract_matches_asm_slice_report() {
     let sources = gxtb_get_gons_source_loads();
 
@@ -16472,7 +16480,7 @@ fn get_gons_source_load_contract_matches_asm_slice_report() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn get_gons_store_destination_contract_matches_asm_slice_report() {
     let destinations = gxtb_get_gons_store_destinations();
 
@@ -16520,7 +16528,7 @@ fn get_gons_store_destination_contract_matches_asm_slice_report() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn source_field_daxpy_matches_closed_wrap_daxpy_contract() {
     let xvec = array![1.0, -2.0, 0.5, 4.0];
     let yvec = array![0.25, 3.0, -1.0, 0.75];
@@ -16539,7 +16547,7 @@ fn source_field_daxpy_matches_closed_wrap_daxpy_contract() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn source_field_scaled_column_daxpy_matches_kfock_column_setup() {
     let source = array![[1.0, -2.0], [0.5, 4.0], [-1.5, 0.25]];
     let mut target = array![[0.25, 1.0], [-0.5, 2.0], [3.0, -1.0]];
@@ -16563,8 +16571,8 @@ fn source_field_scaled_column_daxpy_matches_kfock_column_setup() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_recovered_daxpy_updates_apply_decompiled_literals() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_released_daxpy_updates_apply_decompiled_literals() {
     let source_025 = array![[1.0, -2.0], [0.5, 4.0], [-1.5, 0.25]];
     let source_05 = array![[-0.25, 2.0], [3.0, -1.0], [0.75, 1.5]];
     let mut target_025 = array![[0.25, 1.0], [-0.5, 2.0], [3.0, -1.0]];
@@ -16589,7 +16597,7 @@ fn kfock_recovered_daxpy_updates_apply_decompiled_literals() {
     )
     .unwrap();
 
-    gxtb_get_kfock_apply_recovered_daxpy_updates(
+    gxtb_get_kfock_apply_released_daxpy_updates(
         &mut target_025,
         source_025.view(),
         onsite_fx_density_column.view(),
@@ -16618,7 +16626,7 @@ fn kfock_recovered_daxpy_updates_apply_decompiled_literals() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_symmetric_source_line3211_daxpy_update_uses_density_column_scale() {
     let symmetric_source_matrix = array![[1.2, -0.4, 2.0], [-3.0, 0.5, 0.25]];
     let mut density_overlap_source_matrix = array![[0.1, 1.0, -2.0], [4.0, -0.75, 3.5]];
@@ -16659,7 +16667,7 @@ fn kfock_symmetric_source_line3211_daxpy_update_uses_density_column_scale() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_line3283_daxpy_uses_diag_scale() {
     let symmetric_source_matrix = array![[0.25, -1.25], [2.0, 0.5], [-0.75, 1.5]];
     let mut half_daxpy_workspace = array![[1.0, -0.5], [0.25, 2.5], [-3.0, 0.75]];
@@ -16700,7 +16708,7 @@ fn kfock_line3283_daxpy_uses_diag_scale() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn source_field_dgemm_matches_ref_tblite_wrap_dgemm_contract() {
     let amat = array![[1.0, -2.0, 0.5], [0.25, 3.0, -4.0]];
     let bmat = array![[0.5, 4.0], [-1.5, -2.0], [0.125, 0.75]];
@@ -16749,7 +16757,7 @@ fn source_field_dgemm_matches_ref_tblite_wrap_dgemm_contract() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn source_field_dsymm_matches_x64_wrap_dsymm_left_upper_contract() {
     let amat = array![[1.0, 0.25, -0.5], [99.0, 2.0, 0.75], [88.0, 77.0, -1.5]];
     let bmat = array![[0.5, -1.0], [1.5, 0.25], [-0.75, 2.0]];
@@ -16779,7 +16787,7 @@ fn source_field_dsymm_matches_x64_wrap_dsymm_left_upper_contract() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn source_field_dsymm_matches_x64_wrap_dsymm_right_lower_contract() {
     let amat = array![[1.0, 99.0, 88.0], [0.25, 2.0, 77.0], [-0.5, 0.75, -1.5]];
     let bmat = array![[0.5, 1.5, -0.75], [-1.0, 0.25, 2.0]];
@@ -16809,7 +16817,7 @@ fn source_field_dsymm_matches_x64_wrap_dsymm_right_lower_contract() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_density_overlap_dsymm_update_uses_default_alpha_beta() {
     let symmetric_source_matrix = array![[1.5, -0.25, 0.5], [99.0, 0.75, -1.25], [88.0, 77.0, 2.0]];
     let right_source_matrix = array![[0.4, -1.2], [1.1, 0.6], [-0.3, 2.5]];
@@ -16851,7 +16859,7 @@ fn kfock_density_overlap_dsymm_update_uses_default_alpha_beta() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_line2524_dgemm_keeps_explicit_zero_alpha_update() {
     let density_overlap_source_matrix = array![[1.0, -2.0, 0.5], [0.25, 3.0, -4.0]];
     let symmetric_source_matrix = array![[0.5, 4.0], [-1.5, -2.0], [0.125, 0.75]];
@@ -16897,8 +16905,8 @@ fn kfock_line2524_dgemm_keeps_explicit_zero_alpha_update() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_recovered_dsymm_dgemm_segment_applies_line_3220_3244_defaults() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_released_dsymm_dgemm_segment_applies_line_3220_3244_defaults() {
     let symmetric_upper = array![[2.0, 0.5, -0.25], [99.0, 1.5, 0.75], [88.0, 77.0, 0.8]];
     let density_overlap_product = array![[0.5, -1.0], [1.5, 0.25], [-0.75, 2.0]];
     let density_overlap_scratch = array![[9.0, 8.0], [7.0, 6.0], [5.0, 4.0]];
@@ -16938,8 +16946,8 @@ fn kfock_recovered_dsymm_dgemm_segment_applies_line_3220_3244_defaults() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_symmetric_source_dsymm_dgemm_segment_uses_same_recovered_descriptor() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_symmetric_source_dsymm_dgemm_segment_uses_same_released_descriptor() {
     let symmetric_source_matrix = array![[1.5, -0.25, 0.5], [99.0, 0.75, -1.25], [88.0, 77.0, 2.0]];
     let density_overlap_product = array![[0.4, -1.2, 0.8], [1.1, 0.6, -0.4], [-0.3, 2.5, 1.7]];
     let density_overlap_scratch = Array2::<Real>::from_elem((3, 3), -99.0);
@@ -16987,8 +16995,8 @@ fn kfock_symmetric_source_dsymm_dgemm_segment_uses_same_recovered_descriptor() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_recovered_quarter_scatter_add_matches_line_3283_scalar_fma() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_released_quarter_scatter_add_matches_line_3283_scalar_fma() {
     let mut target = array![10.0, -2.0, 0.5, 4.0];
     let onsite_fx_product_row_sum = array![8.0, -4.0, 0.25];
     let target_indices = [2usize, 0, 3];
@@ -17012,8 +17020,8 @@ fn kfock_recovered_quarter_scatter_add_matches_line_3283_scalar_fma() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_line3283_symmetric_source_daxpy_and_scatter_preserves_recovered_order() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_line3283_symmetric_source_daxpy_and_scatter_preserves_released_order() {
     let symmetric_source_matrix = array![[0.5, -1.0], [2.0, 0.25], [-0.75, 1.5]];
     let onsite_fx_density_overlap_diagonal = array![1.2, -0.4];
     let mut half_daxpy_workspace = array![[1.0, -2.0], [0.5, 3.0], [-1.5, 0.75]];
@@ -17082,7 +17090,7 @@ fn kfock_line3283_symmetric_source_daxpy_and_scatter_preserves_recovered_order()
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_cluster3_post_symmetric_sequence_order() {
     let symmetric_source_matrix = array![[1.2, -0.3, 0.5], [99.0, 0.7, -1.1], [88.0, 77.0, 1.6]];
     let density_overlap_source_matrix =
@@ -17201,7 +17209,7 @@ fn kfock_cluster3_post_symmetric_sequence_order() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_dense_exchange_ao_cache_handoff_updates_final_symmetric_cache() {
     let overlap = array![[1.2, -0.3, 0.5], [99.0, 0.7, -1.1], [88.0, 77.0, 1.6]];
     let dense_exchange_workspace = array![[0.1, -0.2, 0.3], [0.4, 0.5, -0.6], [0.7, -0.8, 0.9]];
@@ -17271,8 +17279,8 @@ fn kfock_dense_exchange_ao_cache_handoff_updates_final_symmetric_cache() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_dense_exchange_ao_cache_loop_entry_consumes_recovered_source_stage() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_dense_exchange_ao_cache_loop_entry_consumes_released_source_stage() {
     let dense_exchange_workspace = array![[0.4, -0.2, 0.1], [0.7, 0.5, -0.3], [-0.6, 0.2, 0.9]];
     let overlap = array![[1.2, -0.3, 0.5], [99.0, 0.7, -1.1], [88.0, 77.0, 1.6]];
     let density_overlap_source = array![[0.2, -0.4, 0.6], [0.8, 1.0, -1.2], [-1.4, 1.6, 1.8]];
@@ -17327,7 +17335,7 @@ fn kfock_dense_exchange_ao_cache_loop_entry_consumes_recovered_source_stage() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_dense_full_source_producer_loop_entry_matches_binary_post3_loop_entry() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -17376,7 +17384,7 @@ fn kfock_dense_full_source_producer_loop_entry_matches_binary_post3_loop_entry()
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_dense_exchange_loop_entry_recovers_required_product_source() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -17465,7 +17473,7 @@ fn kfock_dense_exchange_loop_entry_recovers_required_product_source() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_product_source_residual_pins_three_cluster_boundary() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -17553,8 +17561,8 @@ fn kfock_product_source_residual_pins_three_cluster_boundary() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_product_source_candidate_and_residual_accept_recovered_source_stage() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_product_source_candidate_and_residual_accept_released_source_stage() {
     let overlap = array![[1.4, 0.2], [9.0, 1.1]];
     let required_product_source = array![[2.0, -0.5], [1.2, 0.7]];
     let source_stage_candidate = array![[1.5, -0.25], [0.8, 0.9]];
@@ -17628,7 +17636,7 @@ fn kfock_product_source_candidate_and_residual_accept_recovered_source_stage() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_product_source_residual_cmp_reports_candidate_progress() {
     let overlap = array![[1.4, 0.2], [9.0, 1.1]];
     let required_product_source = array![[2.0, -0.5], [1.2, 0.7]];
@@ -17701,7 +17709,7 @@ fn kfock_product_source_residual_cmp_reports_candidate_progress() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_product_residual_rejects_local_target() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -17790,7 +17798,7 @@ fn kfock_product_residual_rejects_local_target() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_product_residual_rejects_bo_onsite_target() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -17972,7 +17980,7 @@ fn kfock_product_residual_rejects_bo_onsite_target() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_global_upstream_source_producer_recovers_more_of_water_loop_entry() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -18034,7 +18042,7 @@ fn kfock_global_upstream_source_producer_recovers_more_of_water_loop_entry() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_global_upstream_source_producer_feeds_post_cluster3_loop_entry() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -18083,7 +18091,7 @@ fn kfock_global_upstream_source_producer_feeds_post_cluster3_loop_entry() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_pre_line3220_product_source_has_ao_cache_parity_boundary() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -18171,7 +18179,7 @@ fn kfock_pre_line3220_product_source_has_ao_cache_parity_boundary() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_dense_runtime_replay_wires_full_source_producer_ao_cache_parity() {
     let fixture: GxtbMfxGetKfockFixture =
         load_json(gxtb_fixture_root("water").join("mfx_get_kfock_call2.json"));
@@ -18276,7 +18284,7 @@ fn kfock_dense_runtime_replay_wires_full_source_producer_ao_cache_parity() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_product_source_residual_accepts_three_cluster_hadamard_fold() {
     let overlap = array![[1.4, 0.2], [9.0, 1.1]];
     let required_product_source = array![[2.0, -0.5], [1.2, 0.7]];
@@ -18353,7 +18361,7 @@ fn kfock_product_source_residual_accepts_three_cluster_hadamard_fold() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_product_source_residual_accepts_fold3_post() {
     let overlap = array![[1.4, 0.2], [9.0, 1.1]];
     let required_product_source = array![[2.0, -0.5], [1.2, 0.7]];
@@ -18440,7 +18448,7 @@ fn kfock_product_source_residual_accepts_fold3_post() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_product_source_candidate_accepts_three_cluster_hadamard_fold() {
     let three_cluster_candidate_product_source = array![[1.5, -0.25], [0.8, 0.9]];
     let zero_matrix = Array2::<Real>::zeros((2, 2));
@@ -18473,7 +18481,7 @@ fn kfock_product_source_candidate_accepts_three_cluster_hadamard_fold() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_product_source_candidate_accepts_fold3_post() {
     let three_cluster_candidate_product_source = array![[1.5, -0.25], [0.8, 0.9]];
     let zero_matrix = Array2::<Real>::zeros((2, 2));
@@ -18519,7 +18527,7 @@ fn kfock_product_source_candidate_accepts_fold3_post() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_product_source_candidate_accepts_callsite_sources_handoff_output() {
     let three_cluster_candidate_product_source = array![[1.5, -0.25], [0.8, 0.9]];
     let zero_matrix = Array2::<Real>::zeros((2, 2));
@@ -18571,7 +18579,7 @@ fn kfock_product_source_candidate_accepts_callsite_sources_handoff_output() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_product_source_residual_accepts_callsite_sources_handoff_output() {
     let overlap = array![[1.4, 0.2], [9.0, 1.1]];
     let required_product_source = array![[2.0, -0.5], [1.2, 0.7]];
@@ -18663,7 +18671,7 @@ fn kfock_product_source_residual_accepts_callsite_sources_handoff_output() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_product_source_residual_cmp_accepts_callsite_sources_handoff_output() {
     let overlap = array![[1.4, 0.2], [9.0, 1.1]];
     let required_product_source = array![[2.0, -0.5], [1.2, 0.7]];
@@ -18773,7 +18781,7 @@ fn kfock_product_source_residual_cmp_accepts_callsite_sources_handoff_output() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_product_source_handoff_contract_tracks_x64_line3220_3244_owner() {
     let contract = gxtb_get_kfock_dense_exchange_product_source_handoff_contract();
 
@@ -18819,8 +18827,8 @@ fn kfock_product_source_handoff_contract_tracks_x64_line3220_3244_owner() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_dense_exchange_ao_cache_handoff_consumes_recovered_source_stage() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_dense_exchange_ao_cache_handoff_consumes_released_source_stage() {
     let dense_exchange_workspace = array![[0.4, -0.2, 0.1], [0.7, 0.5, -0.3], [-0.6, 0.2, 0.9]];
     let overlap = array![[1.2, -0.3, 0.5], [99.0, 0.7, -1.1], [88.0, 77.0, 1.6]];
     let density_overlap_source = array![[0.2, -0.4, 0.6], [0.8, 1.0, -1.2], [-1.4, 1.6, 1.8]];
@@ -18885,8 +18893,8 @@ fn kfock_dense_exchange_ao_cache_handoff_consumes_recovered_source_stage() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_dense_exchange_ao_cache_handoff_accepts_recovered_product_source() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_dense_exchange_ao_cache_handoff_accepts_released_product_source() {
     let dense_exchange_workspace = array![[0.4, -0.2, 0.1], [0.7, 0.5, -0.3], [-0.6, 0.2, 0.9]];
     let overlap = array![[1.2, -0.3, 0.5], [99.0, 0.7, -1.1], [88.0, 77.0, 1.6]];
     let source_stage_product = array![[0.2, -0.4, 0.6], [0.8, 1.0, -1.2], [-1.4, 1.6, 1.8]];
@@ -18953,7 +18961,7 @@ fn kfock_dense_exchange_ao_cache_handoff_accepts_recovered_product_source() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_dense_handoff_accepts_three_cluster_hadamard_product_source() {
     let dense_exchange_workspace = array![[0.4, -0.2, 0.1], [0.7, 0.5, -0.3], [-0.6, 0.2, 0.9]];
     let overlap = array![[1.2, -0.3, 0.5], [99.0, 0.7, -1.1], [88.0, 77.0, 1.6]];
@@ -19035,7 +19043,7 @@ fn kfock_dense_handoff_accepts_three_cluster_hadamard_product_source() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_dense_handoff_accepts_fold3_post() {
     let dense_exchange_workspace = array![[0.4, -0.2, 0.1], [0.7, 0.5, -0.3], [-0.6, 0.2, 0.9]];
     let overlap = array![[1.2, -0.3, 0.5], [99.0, 0.7, -1.1], [88.0, 77.0, 1.6]];
@@ -19130,7 +19138,7 @@ fn kfock_dense_handoff_accepts_fold3_post() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_with_post3_worker_rewrites_selected_slice() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -19418,7 +19426,7 @@ fn kfock_fold3_with_post3_worker_rewrites_selected_slice() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_with_complete_sources_preserves_descriptor_sources() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -19542,7 +19550,7 @@ fn kfock_fold3_with_complete_sources_preserves_descriptor_sources() {
     let scatter_indices: Vec<usize> = (0..nao).map(|index| index + 1).collect();
 
     let mut expected_density_overlap_product = Array2::<Real>::zeros((nao, nao));
-    gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors(
+    gxtb_get_kfock_hadamard_cluster_add_from_released_descriptors(
         &mut expected_density_overlap_product,
         &basis,
         GxtbKfockHadamardClusterKind::Cluster1,
@@ -19553,7 +19561,7 @@ fn kfock_fold3_with_complete_sources_preserves_descriptor_sources() {
     let expected_cluster1 = expected_density_overlap_product.clone();
     let expected_working_ao_fock_copyback = expected_cluster1.clone();
 
-    gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors(
+    gxtb_get_kfock_hadamard_cluster_add_from_released_descriptors(
         &mut expected_density_overlap_product,
         &basis,
         GxtbKfockHadamardClusterKind::Cluster2,
@@ -19570,7 +19578,7 @@ fn kfock_fold3_with_complete_sources_preserves_descriptor_sources() {
     .unwrap();
     let expected_cluster2_zero = expected_density_overlap_product.clone();
 
-    gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors(
+    gxtb_get_kfock_hadamard_cluster_add_from_released_descriptors(
         &mut expected_density_overlap_product,
         &basis,
         GxtbKfockHadamardClusterKind::Cluster3,
@@ -19649,7 +19657,7 @@ fn kfock_fold3_with_complete_sources_preserves_descriptor_sources() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_from_matrices_with_complete_sources_matches_slots() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -19658,7 +19666,7 @@ fn kfock_fold3_from_matrices_with_complete_sources_matches_slots() {
         slot_count: 1,
         mirror_cursor_start: 0,
     };
-    let stage = GxtbKfockRecoveredPreWorkerStage {
+    let stage = GxtbKfockPreWorkerStage {
         source_stage: GxtbKfockSourceStage {
             source_column_count: 1,
             one_based_column: 1,
@@ -19947,7 +19955,7 @@ fn kfock_fold3_from_matrices_with_complete_sources_matches_slots() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_post_from_matrices_with_complete_sources_matches_slots() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -19956,7 +19964,7 @@ fn kfock_fold3_post_from_matrices_with_complete_sources_matches_slots() {
         slot_count: 1,
         mirror_cursor_start: 0,
     };
-    let stage = GxtbKfockRecoveredPreWorkerStage {
+    let stage = GxtbKfockPreWorkerStage {
         source_stage: GxtbKfockSourceStage {
             source_column_count: 1,
             one_based_column: 1,
@@ -20240,7 +20248,7 @@ fn kfock_fold3_post_from_matrices_with_complete_sources_matches_slots() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_post_from_matrices_complete_x64_matches_slots() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -20249,7 +20257,7 @@ fn kfock_fold3_post_from_matrices_complete_x64_matches_slots() {
         slot_count: 1,
         mirror_cursor_start: 0,
     };
-    let stage = GxtbKfockRecoveredPreWorkerStage {
+    let stage = GxtbKfockPreWorkerStage {
         source_stage: GxtbKfockSourceStage {
             source_column_count: 1,
             one_based_column: 1,
@@ -20539,7 +20547,7 @@ fn kfock_fold3_post_from_matrices_complete_x64_matches_slots() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_post_x64_shift_selected_slice() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -20738,7 +20746,7 @@ fn kfock_fold3_post_x64_shift_selected_slice() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn onsite_ri_tensor_hadamard_add_applies_decompiled_rank4_layout() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -20802,8 +20810,8 @@ fn onsite_ri_tensor_hadamard_add_applies_decompiled_rank4_layout() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_line_3297_scatter_indices_follow_recovered_descriptor_formula() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_line_3297_scatter_indices_follow_released_descriptor_formula() {
     let input = GxtbKfockLine3297ScatterIndexInput {
         target_len: 48,
         slot_count: 3,
@@ -20852,7 +20860,7 @@ fn kfock_line_3297_scatter_indices_follow_recovered_descriptor_formula() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_hadamard_cluster_wrapper_follows_decompiled_helper_sets() {
     assert_eq!(
         GxtbKfockHadamardClusterKind::Cluster1.helper_order(),
@@ -21010,8 +21018,8 @@ fn kfock_hadamard_cluster_wrapper_follows_decompiled_helper_sets() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_hadamard_cluster_builder_uses_recovered_descriptor_sources() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_hadamard_cluster_builder_uses_released_descriptor_sources() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let density_overlap_source_matrix =
@@ -21073,7 +21081,7 @@ fn kfock_hadamard_cluster_builder_uses_recovered_descriptor_sources() {
         onsite_fx_prefactor: 0.5,
         onsite_ri_prefactor: -0.75,
     };
-    let cluster = gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(
+    let cluster = gxtb_get_kfock_hadamard_cluster_from_released_descriptors(
         GxtbKfockHadamardClusterKind::Cluster2,
         &sources,
         &scales,
@@ -21139,7 +21147,7 @@ fn kfock_hadamard_cluster_builder_uses_recovered_descriptor_sources() {
     }
 
     let mut direct = Array2::zeros((basis.nao, basis.nao));
-    gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors(
+    gxtb_get_kfock_hadamard_cluster_add_from_released_descriptors(
         &mut direct,
         &basis,
         GxtbKfockHadamardClusterKind::Cluster2,
@@ -21158,9 +21166,9 @@ fn kfock_hadamard_cluster_builder_uses_recovered_descriptor_sources() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
-    let overlap_density_terms = GxtbKfockHadamardClusterKind::Cluster1.recovered_call_contract();
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_hadamard_cluster_contract_records_released_sources_and_slots() {
+    let overlap_density_terms = GxtbKfockHadamardClusterKind::Cluster1.released_call_contract();
     assert_eq!(overlap_density_terms.len(), 4);
     assert_eq!(
         overlap_density_terms
@@ -21173,15 +21181,15 @@ fn kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
     assert_eq!(overlap_density_terms[0].op, GxtbKfockHadamardOp::Shell);
     assert_eq!(
         overlap_density_terms[0].source,
-        Some(GxtbKfockRecoveredDescriptor::Var760)
+        Some(GxtbKfockDescriptor::Var760)
     );
     assert_eq!(
         overlap_density_terms[0].target,
-        Some(GxtbKfockRecoveredDescriptor::IStack920)
+        Some(GxtbKfockDescriptor::IStack920)
     );
     assert_eq!(
         overlap_density_terms[0].object_slot,
-        Some(GxtbKfockRecoveredObjectSlot::ShellExtentDescriptor)
+        Some(GxtbKfockObjectSlot::ShellExtentDescriptor)
     );
     assert_eq!(
         overlap_density_terms[0].object_expression,
@@ -21191,11 +21199,11 @@ fn kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
     assert_eq!(overlap_density_terms[1].op, GxtbKfockHadamardOp::Atom);
     assert_eq!(
         overlap_density_terms[1].source,
-        Some(GxtbKfockRecoveredDescriptor::Var760)
+        Some(GxtbKfockDescriptor::Var760)
     );
     assert_eq!(
         overlap_density_terms[1].object_slot,
-        Some(GxtbKfockRecoveredObjectSlot::AtomBondOrderCorrectionScaleDescriptor)
+        Some(GxtbKfockObjectSlot::AtomBondOrderCorrectionScaleDescriptor)
     );
     assert_eq!(
         overlap_density_terms[1].literal_selectors,
@@ -21209,7 +21217,7 @@ fn kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
     assert_eq!(overlap_density_terms[2].op, GxtbKfockHadamardOp::OnsiteFx);
     assert_eq!(
         overlap_density_terms[2].object_slot,
-        Some(GxtbKfockRecoveredObjectSlot::OnsiteFockExchangeTensor)
+        Some(GxtbKfockObjectSlot::OnsiteFockExchangeTensor)
     );
     assert_eq!(
         overlap_density_terms[2].literal_selectors,
@@ -21223,7 +21231,7 @@ fn kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
     assert_eq!(overlap_density_terms[3].op, GxtbKfockHadamardOp::OnsiteRi);
     assert_eq!(
         overlap_density_terms[3].object_slot,
-        Some(GxtbKfockRecoveredObjectSlot::OnsiteRotationalInvarianceTensor)
+        Some(GxtbKfockObjectSlot::OnsiteRotationalInvarianceTensor)
     );
     assert_eq!(
         overlap_density_terms[3].literal_selectors,
@@ -21234,7 +21242,7 @@ fn kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
         Some("iVar43 + 0x290")
     );
 
-    let sandwiched_density_terms = GxtbKfockHadamardClusterKind::Cluster2.recovered_call_contract();
+    let sandwiched_density_terms = GxtbKfockHadamardClusterKind::Cluster2.released_call_contract();
     assert_eq!(
         sandwiched_density_terms
             .iter()
@@ -21249,9 +21257,9 @@ fn kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
             .map(|call| call.source)
             .collect::<Vec<_>>(),
         vec![
-            Some(GxtbKfockRecoveredDescriptor::IStackBc0),
-            Some(GxtbKfockRecoveredDescriptor::IStackB60),
-            Some(GxtbKfockRecoveredDescriptor::IStackB00),
+            Some(GxtbKfockDescriptor::IStackBc0),
+            Some(GxtbKfockDescriptor::IStackB60),
+            Some(GxtbKfockDescriptor::IStackB00),
         ],
         "x64 lines 2882-2932 source descriptors"
     );
@@ -21268,7 +21276,7 @@ fn kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
         "x64 cluster-2 helper object expressions"
     );
 
-    let density_terms = GxtbKfockHadamardClusterKind::Cluster3.recovered_call_contract();
+    let density_terms = GxtbKfockHadamardClusterKind::Cluster3.released_call_contract();
     assert_eq!(
         density_terms
             .iter()
@@ -21283,9 +21291,9 @@ fn kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
             .map(|call| call.source)
             .collect::<Vec<_>>(),
         vec![
-            Some(GxtbKfockRecoveredDescriptor::IStackAa0),
-            Some(GxtbKfockRecoveredDescriptor::IStackA40),
-            Some(GxtbKfockRecoveredDescriptor::IStack9e0),
+            Some(GxtbKfockDescriptor::IStackAa0),
+            Some(GxtbKfockDescriptor::IStackA40),
+            Some(GxtbKfockDescriptor::IStack9e0),
         ],
         "x64 lines 3120-3175 source descriptors"
     );
@@ -21304,7 +21312,7 @@ fn kfock_hadamard_cluster_contract_records_recovered_sources_and_slots() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_hadamard_literal_prefactors_match_x64_nlitpack_values() {
     let literals = gxtb_kfock_hadamard_prefactors();
 
@@ -21372,7 +21380,7 @@ fn kfock_hadamard_literal_prefactors_match_x64_nlitpack_values() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_shell_hadamard_worker_contract_identifies_real_scale_arg4() {
     let contracts = gxtb_get_kfock_shell_hadamard_worker_argument_contracts();
 
@@ -21391,11 +21399,11 @@ fn kfock_shell_hadamard_worker_contract_identifies_real_scale_arg4() {
     );
     assert_eq!(
         contracts.overlap_density_terms.source_arg5,
-        GxtbKfockRecoveredDescriptor::Var760
+        GxtbKfockDescriptor::Var760
     );
     assert_eq!(
         contracts.overlap_density_terms.target_hidden_arg,
-        GxtbKfockRecoveredDescriptor::IStack920
+        GxtbKfockDescriptor::IStack920
     );
     assert_eq!(
         contracts.overlap_density_terms.prefactor_arg6_literal,
@@ -21420,7 +21428,7 @@ fn kfock_shell_hadamard_worker_contract_identifies_real_scale_arg4() {
         "cluster3 real shell scale comes from current iStack_d0 slot 0x140"
     );
 
-    let labels = gxtb_get_kfock_hadamard_recovered_scale_source_labels();
+    let labels = gxtb_get_kfock_hadamard_released_scale_source_labels();
     assert_eq!(
         labels.overlap_density_terms.shell_scale,
         Some("iStack_d0 + 0x140"),
@@ -21437,26 +21445,20 @@ fn kfock_shell_hadamard_worker_contract_identifies_real_scale_arg4() {
     assert_eq!(roles[0].cluster, GxtbKfockHadamardClusterKind::Cluster1);
     assert_eq!(
         roles[0].object_slot,
-        GxtbKfockRecoveredObjectSlot::ShellPairScaleDescriptor
+        GxtbKfockObjectSlot::ShellPairScaleDescriptor
     );
     assert_eq!(roles[0].source_expression, "iStack_d0 + 0x140");
-    assert_eq!(roles[0].source_arg5, GxtbKfockRecoveredDescriptor::Var760);
+    assert_eq!(roles[0].source_arg5, GxtbKfockDescriptor::Var760);
     assert_eq!(roles[1].cluster, GxtbKfockHadamardClusterKind::Cluster2);
     assert_eq!(roles[1].source_expression, "iVar55 + 0x140");
-    assert_eq!(
-        roles[1].source_arg5,
-        GxtbKfockRecoveredDescriptor::IStackB00
-    );
+    assert_eq!(roles[1].source_arg5, GxtbKfockDescriptor::IStackB00);
     assert_eq!(roles[2].cluster, GxtbKfockHadamardClusterKind::Cluster3);
     assert_eq!(roles[2].source_expression, "iStack_d0 + 0x140");
-    assert_eq!(
-        roles[2].source_arg5,
-        GxtbKfockRecoveredDescriptor::IStackAa0
-    );
+    assert_eq!(roles[2].source_arg5, GxtbKfockDescriptor::IStackAa0);
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_shell_scale_arg4_view_follows_worker_stride_arithmetic() {
     let data = (0..64)
         .map(|index| -3.0 + index as Real * 0.25)
@@ -21502,8 +21504,8 @@ fn kfock_shell_scale_arg4_view_follows_worker_stride_arithmetic() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_hadamard_recovered_literals_build_cluster_scale_set() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_hadamard_released_literals_build_cluster_scale_set() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let shell_scale_1 = Array2::from_elem((basis.nsh, basis.nsh), 0.11);
@@ -21519,7 +21521,7 @@ fn kfock_hadamard_recovered_literals_build_cluster_scale_set() {
     let ri_tensor_2 = Array4::from_elem((2, 2, structure.natoms, structure.natoms), 0.59);
     let ri_tensor_3 = Array4::from_elem((2, 2, structure.natoms, structure.natoms), -0.61);
 
-    let scales = GxtbKfockHadamardClusterScaleSet::from_recovered_literal_prefactors(
+    let scales = GxtbKfockHadamardClusterScaleSet::from_released_literal_prefactors(
         GxtbKfockHadamardScaleViews {
             shell_scale: shell_scale_1.view(),
             atom_scale: atom_scale_1.view(),
@@ -21591,7 +21593,7 @@ fn kfock_hadamard_recovered_literals_build_cluster_scale_set() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_cluster1_scale_fields_from_tables_map_table_backed_candidate_slots() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -21674,8 +21676,8 @@ fn kfock_cluster1_scale_fields_from_tables_map_table_backed_candidate_slots() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_exchange_decision_log_matches_released_hadamard_contracts() {
     let log_path = repo_root().join("docs/gxtb-exchange-decision-log.md");
     let log = fs::read_to_string(&log_path).unwrap_or_else(|err| {
         panic!(
@@ -21699,7 +21701,7 @@ fn kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
         (GxtbKfockHadamardClusterKind::Cluster3, "cluster3"),
     ];
     for (kind, label) in rows {
-        let calls = kind.recovered_call_contract();
+        let calls = kind.released_call_contract();
         let helpers = calls
             .iter()
             .map(|call| format!("{:?}", call.op))
@@ -21723,7 +21725,7 @@ fn kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
         );
     }
 
-    let labels = gxtb_get_kfock_hadamard_recovered_scale_source_labels();
+    let labels = gxtb_get_kfock_hadamard_released_scale_source_labels();
     assert!(
         log.contains(&format!(
             "cluster3 onsite_ri_tensor source remains `{}`",
@@ -21815,8 +21817,8 @@ fn kfock_exchange_decision_log_matches_recovered_hadamard_contracts() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_recovered_source_stage_composes_line1468_product_and_onsite_sources() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_released_source_stage_composes_line1468_product_and_onsite_sources() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
@@ -21869,7 +21871,7 @@ fn kfock_recovered_source_stage_composes_line1468_product_and_onsite_sources() {
         expected_density_overlap_product.view(),
     )
     .unwrap();
-    let expected_vectors = gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
+    let expected_vectors = gxtb_get_kfock_onsite_fx_source_vectors_from_released_producers(
         density_source_matrix.view(),
         2,
         expected_density_overlap_source.view(),
@@ -21958,8 +21960,8 @@ fn kfock_recovered_source_stage_composes_line1468_product_and_onsite_sources() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_recovered_source_stage_uses_symmetric_source_as_decompiled_product_factor() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_released_source_stage_uses_symmetric_source_as_decompiled_product_factor() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
@@ -22015,8 +22017,8 @@ fn kfock_recovered_source_stage_uses_symmetric_source_as_decompiled_product_fact
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_recovered_pre_stage_adds_line2524_zero_dgemm() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_released_pre_stage_adds_line2524_zero_dgemm() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
@@ -22133,8 +22135,8 @@ fn kfock_recovered_pre_stage_adds_line2524_zero_dgemm() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_recovered_pre_stage_uses_symmetric_source_as_decompiled_product_factor() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_released_pre_stage_uses_symmetric_source_as_decompiled_product_factor() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
@@ -22196,7 +22198,7 @@ fn kfock_recovered_pre_stage_uses_symmetric_source_as_decompiled_product_factor(
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_pre_stage_maps_line2541_worker_fan_in() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -22238,10 +22240,10 @@ fn kfock_pre_stage_maps_line2541_worker_fan_in() {
     assert_eq!(
         gxtb_get_kfock_outlined_worker_flow().inputs,
         &[
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::IStack800,
-            GxtbKfockRecoveredDescriptor::IStack860,
-            GxtbKfockRecoveredDescriptor::IStack8c0,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::IStack800,
+            GxtbKfockDescriptor::IStack860,
+            GxtbKfockDescriptor::IStack8c0,
         ],
         "line 2541 hidden descriptor fan-in order"
     );
@@ -22279,7 +22281,7 @@ fn kfock_pre_stage_maps_line2541_worker_fan_in() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_hadamard_alias_inputs_from_pre_stage_keeps_late_sources_explicit() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -22328,7 +22330,7 @@ fn kfock_hadamard_alias_inputs_from_pre_stage_keeps_late_sources_explicit() {
         cluster3_density_source.view(),
     )
     .unwrap();
-    let sources = gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases(aliases);
+    let sources = gxtb_get_kfock_hadamard_descriptor_sources_from_released_aliases(aliases);
     assert_close(
         sources.density_overlap_source_matrix.unwrap()[[0, 1]],
         stage.source_stage.density_overlap_workspace[[0, 1]],
@@ -22365,8 +22367,8 @@ fn kfock_hadamard_alias_inputs_from_pre_stage_keeps_late_sources_explicit() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_hadamard_alias_inputs_from_recovered_current_descriptors_select_views() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_hadamard_alias_inputs_from_released_current_descriptors_select_views() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
@@ -22433,7 +22435,7 @@ fn kfock_hadamard_alias_inputs_from_recovered_current_descriptors_select_views()
         },
     )
     .unwrap();
-    let sources = gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases(aliases);
+    let sources = gxtb_get_kfock_hadamard_descriptor_sources_from_released_aliases(aliases);
 
     assert_close(
         sources.density_overlap_source_matrix.unwrap()[[0, 0]],
@@ -22480,8 +22482,8 @@ fn kfock_hadamard_alias_inputs_from_recovered_current_descriptors_select_views()
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_hadamard_complete_sources_from_recovered_aliases_reuses_current_views() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_hadamard_complete_sources_from_released_aliases_reuses_current_views() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let tensor = gxtb_fock_onsite_fx_scaling_tensor_from_tables(&structure, &basis).unwrap();
@@ -22549,7 +22551,7 @@ fn kfock_hadamard_complete_sources_from_recovered_aliases_reuses_current_views()
     .unwrap();
 
     let complete_sources =
-        gxtb_get_kfock_hadamard_complete_sources_from_recovered_aliases(&stage, aliases).unwrap();
+        gxtb_get_kfock_hadamard_complete_sources_from_released_aliases(&stage, aliases).unwrap();
     assert_close(
         complete_sources.cluster2_shell_source[[2, 1]],
         cluster2_data[2 * matrix_len + 2 + basis.nao],
@@ -22603,7 +22605,7 @@ fn kfock_hadamard_complete_sources_from_recovered_aliases_reuses_current_views()
     );
 
     let wrong_shape = Array2::<Real>::zeros((basis.nao + 1, basis.nao));
-    let err = gxtb_get_kfock_hadamard_complete_sources_from_recovered_aliases(
+    let err = gxtb_get_kfock_hadamard_complete_sources_from_released_aliases(
         &stage,
         GxtbKfockHadamardAliasInputs {
             density_overlap_source_matrix: Some(
@@ -22619,7 +22621,7 @@ fn kfock_hadamard_complete_sources_from_recovered_aliases_reuses_current_views()
         "shape errors should identify the recovered alias source, got {err}"
     );
 
-    let missing = gxtb_get_kfock_hadamard_complete_sources_from_recovered_aliases(
+    let missing = gxtb_get_kfock_hadamard_complete_sources_from_released_aliases(
         &stage,
         GxtbKfockHadamardAliasInputs {
             density_overlap_source_matrix: Some(
@@ -22637,8 +22639,8 @@ fn kfock_hadamard_complete_sources_from_recovered_aliases_reuses_current_views()
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_worker_call_state_keeps_recovered_scalar_descriptors() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_worker_call_state_keeps_released_scalar_descriptors() {
     let singleton = gxtb_get_kfock_outlined_worker_call_scalars(1, 1).unwrap();
     assert_eq!(singleton.one_based_column, 1);
     assert_close(
@@ -22713,7 +22715,7 @@ fn kfock_worker_call_state_keeps_recovered_scalar_descriptors() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_hadamard_alias_sources_follow_decompiled_cluster_pointer_groups() {
     let density_overlap_source_matrix = array![[1.0, 2.0], [3.0, 4.0]];
     let cluster2_exchange_source = array![[5.0, 6.0], [7.0, 8.0]];
@@ -22724,30 +22726,27 @@ fn kfock_hadamard_alias_sources_follow_decompiled_cluster_pointer_groups() {
     assert_eq!(
         aliases[0].descriptors,
         &[
-            GxtbKfockRecoveredDescriptor::IStackBc0,
-            GxtbKfockRecoveredDescriptor::IStackB60,
-            GxtbKfockRecoveredDescriptor::IStackB00,
+            GxtbKfockDescriptor::IStackBc0,
+            GxtbKfockDescriptor::IStackB60,
+            GxtbKfockDescriptor::IStackB00,
         ],
         "x64 lines 2863/2907/2921 compute cluster-2 descriptors from the same iStack_d0 slice"
     );
-    assert_eq!(
-        aliases[0].source_base,
-        GxtbKfockRecoveredDescriptor::IStackD0
-    );
+    assert_eq!(aliases[0].source_base, GxtbKfockDescriptor::IStackD0);
     assert_eq!(aliases[0].evidence_lines, &[2863, 2907, 2921]);
     assert_eq!(
         aliases[1].descriptors,
         &[
-            GxtbKfockRecoveredDescriptor::IStackAa0,
-            GxtbKfockRecoveredDescriptor::IStackA40,
-            GxtbKfockRecoveredDescriptor::IStack9e0,
+            GxtbKfockDescriptor::IStackAa0,
+            GxtbKfockDescriptor::IStackA40,
+            GxtbKfockDescriptor::IStack9e0,
         ],
         "x64 lines 3112/3144/3152 assign cluster-3 descriptors from the same var_4a8 slice"
     );
-    assert_eq!(aliases[1].source_base, GxtbKfockRecoveredDescriptor::Var4A8);
+    assert_eq!(aliases[1].source_base, GxtbKfockDescriptor::Var4A8);
     assert_eq!(aliases[1].evidence_lines, &[3102, 3112, 3144, 3152]);
 
-    let sources = gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases(
+    let sources = gxtb_get_kfock_hadamard_descriptor_sources_from_released_aliases(
         GxtbKfockHadamardAliasInputs {
             density_overlap_source_matrix: Some(density_overlap_source_matrix.view()),
             cluster2_current_exchange_source: Some(cluster2_exchange_source.view()),
@@ -22788,8 +22787,8 @@ fn kfock_hadamard_alias_sources_follow_decompiled_cluster_pointer_groups() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_hadamard_current_views_follow_recovered_pointer_arithmetic() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_hadamard_current_views_follow_released_pointer_arithmetic() {
     let cluster2_data = (0..48)
         .map(|index| 10.0 + index as Real)
         .collect::<Vec<_>>();
@@ -22869,7 +22868,7 @@ fn kfock_hadamard_current_views_follow_recovered_pointer_arithmetic() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_cluster2_post_copy_moves_product_then_zeroes() {
     let mut exchange_source_data = vec![-1.0; 40];
     let mut density_overlap_product = array![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]];
@@ -22934,8 +22933,8 @@ fn kfock_cluster2_post_copy_moves_product_then_zeroes() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_hadamard_alias_sequence_applies_recovered_cluster_order() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_hadamard_alias_sequence_applies_released_cluster_order() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let density_overlap_source_matrix =
@@ -23087,7 +23086,7 @@ fn kfock_hadamard_alias_sequence_applies_recovered_cluster_order() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -23267,7 +23266,7 @@ fn kfock_hadamard_alias_closure_from_density_overlap_feeds_bo_onsite_sources() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_hadamard_alias_sequence_accepts_cluster_specific_scale_sources() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -23462,7 +23461,7 @@ fn kfock_hadamard_alias_sequence_accepts_cluster_specific_scale_sources() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_hadamard_alias_validates_scale_labels() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -23527,7 +23526,7 @@ fn kfock_hadamard_alias_validates_scale_labels() {
         cluster2_current_exchange_source: Some(cluster2_exchange_source.view()),
         cluster3_current_density_source: Some(cluster3_density_source.view()),
     };
-    let recovered_labels = gxtb_get_kfock_hadamard_recovered_scale_source_labels();
+    let recovered_labels = gxtb_get_kfock_hadamard_released_scale_source_labels();
     assert_eq!(
         recovered_labels.density_terms.onsite_ri_tensor,
         Some("iVar28"),
@@ -23573,7 +23572,7 @@ fn kfock_hadamard_alias_validates_scale_labels() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_hadamard_alias_sequence_rejects_missing_sources_before_writeback() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -23630,7 +23629,7 @@ fn kfock_hadamard_alias_sequence_rejects_missing_sources_before_writeback() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_source_setup_contract_records_decompiled_event_sequence() {
     let events = gxtb_get_kfock_source_setup_events();
 
@@ -23661,38 +23660,38 @@ fn kfock_source_setup_contract_records_decompiled_event_sequence() {
     assert_eq!(
         events[0].descriptors,
         &[
-            GxtbKfockRecoveredDescriptor::Var4A0,
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::VarC80,
+            GxtbKfockDescriptor::Var4A0,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::VarC80,
         ],
         "line 1468 dsymm descriptors"
     );
     assert_eq!(
         events[3].descriptors,
         &[
-            GxtbKfockRecoveredDescriptor::IStack920,
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var4A0,
+            GxtbKfockDescriptor::IStack920,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::Var4A0,
         ],
         "line 2084 elementwise product descriptors"
     );
     assert_eq!(
         events[3].dense_exchange_product_source_factor,
-        Some(GxtbKfockRecoveredDescriptor::Var4A0),
+        Some(GxtbKfockDescriptor::Var4A0),
         "line 2084 elementwise product keeps the var_4a0 dense-exchange source factor"
     );
     assert_eq!(
         events[4].descriptors,
         &[
-            GxtbKfockRecoveredDescriptor::IStack920,
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var4A0,
+            GxtbKfockDescriptor::IStack920,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::Var4A0,
         ],
         "line 2254 elementwise product descriptors"
     );
     assert_eq!(
         events[4].dense_exchange_product_source_factor,
-        Some(GxtbKfockRecoveredDescriptor::Var4A0),
+        Some(GxtbKfockDescriptor::Var4A0),
         "line 2254 elementwise product keeps the var_4a0 dense-exchange source factor"
     );
     assert!(
@@ -23705,27 +23704,24 @@ fn kfock_source_setup_contract_records_decompiled_event_sequence() {
     );
     assert_eq!(
         events[6].descriptors,
-        &[
-            GxtbKfockRecoveredDescriptor::IStackC20,
-            GxtbKfockRecoveredDescriptor::Var760,
-        ],
+        &[GxtbKfockDescriptor::IStackC20, GxtbKfockDescriptor::Var760,],
         "line 2524 dgemm descriptors"
     );
     assert_eq!(
         events[7].descriptors,
         &[
-            GxtbKfockRecoveredDescriptor::IStack800,
-            GxtbKfockRecoveredDescriptor::IStack860,
-            GxtbKfockRecoveredDescriptor::IStack8c0,
-            GxtbKfockRecoveredDescriptor::IStackD0,
-            GxtbKfockRecoveredDescriptor::Var4A8,
-            GxtbKfockRecoveredDescriptor::Var4B0,
-            GxtbKfockRecoveredDescriptor::Var4B8,
-            GxtbKfockRecoveredDescriptor::Var720,
-            GxtbKfockRecoveredDescriptor::Var728,
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var798,
-            GxtbKfockRecoveredDescriptor::Var878,
+            GxtbKfockDescriptor::IStack800,
+            GxtbKfockDescriptor::IStack860,
+            GxtbKfockDescriptor::IStack8c0,
+            GxtbKfockDescriptor::IStackD0,
+            GxtbKfockDescriptor::Var4A8,
+            GxtbKfockDescriptor::Var4B0,
+            GxtbKfockDescriptor::Var4B8,
+            GxtbKfockDescriptor::Var720,
+            GxtbKfockDescriptor::Var728,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::Var798,
+            GxtbKfockDescriptor::Var878,
         ],
         "line 2541 outlined worker descriptors"
     );
@@ -23737,19 +23733,17 @@ fn kfock_source_setup_contract_records_decompiled_event_sequence() {
     assert!(
         events[8]
             .descriptors
-            .contains(&GxtbKfockRecoveredDescriptor::IStack520),
+            .contains(&GxtbKfockDescriptor::IStack520),
         "line 3211 daxpy keeps the iStack_520 scale source"
     );
     assert!(
         events[8]
             .descriptors
-            .contains(&GxtbKfockRecoveredDescriptor::IStack700),
+            .contains(&GxtbKfockDescriptor::IStack700),
         "line 3211 daxpy keeps the destination descriptor"
     );
     assert!(
-        events[8]
-            .descriptors
-            .contains(&GxtbKfockRecoveredDescriptor::Var4A0),
+        events[8].descriptors.contains(&GxtbKfockDescriptor::Var4A0),
         "line 3211 daxpy keeps the var_4a0 source descriptor"
     );
     assert_eq!(
@@ -23758,23 +23752,21 @@ fn kfock_source_setup_contract_records_decompiled_event_sequence() {
         "line 3220 dsymm literal selectors"
     );
     assert!(
-        events[9]
-            .descriptors
-            .contains(&GxtbKfockRecoveredDescriptor::Var4A0),
+        events[9].descriptors.contains(&GxtbKfockDescriptor::Var4A0),
         "line 3220 dsymm keeps the var_4a0 symmetric descriptor"
     );
     assert!(
         events[10]
             .descriptors
-            .contains(&GxtbKfockRecoveredDescriptor::Var4A0),
+            .contains(&GxtbKfockDescriptor::Var4A0),
         "line 3244 dgemm keeps the var_4a0 rhs descriptor"
     );
     assert_eq!(
         events[10].descriptors,
         &[
-            GxtbKfockRecoveredDescriptor::IStack980,
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var4A0,
+            GxtbKfockDescriptor::IStack980,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::Var4A0,
         ],
         "line 3244 dgemm descriptors"
     );
@@ -23786,25 +23778,25 @@ fn kfock_source_setup_contract_records_decompiled_event_sequence() {
     assert!(
         events[11]
             .descriptors
-            .contains(&GxtbKfockRecoveredDescriptor::IStack580),
+            .contains(&GxtbKfockDescriptor::IStack580),
         "line 3283 daxpy keeps the iStack_580 scale source"
     );
     assert!(
         events[11]
             .descriptors
-            .contains(&GxtbKfockRecoveredDescriptor::IStack670),
+            .contains(&GxtbKfockDescriptor::IStack670),
         "line 3283 daxpy keeps the explicit descriptor argument"
     );
     assert!(
         events[11]
             .descriptors
-            .contains(&GxtbKfockRecoveredDescriptor::Var4A0),
+            .contains(&GxtbKfockDescriptor::Var4A0),
         "line 3283 daxpy keeps the var_4a0 source descriptor"
     );
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_source_setup_contract_keeps_hidden_stack_evidence() {
     let events = gxtb_get_kfock_source_setup_events();
 
@@ -23839,7 +23831,7 @@ fn kfock_source_setup_contract_keeps_hidden_stack_evidence() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_onsite_fx_symv_source_setup_contract_tracks_tensor_source_alias() {
     let contracts = gxtb_get_kfock_onsite_fx_symv_source_setup_contracts();
 
@@ -23857,9 +23849,9 @@ fn kfock_onsite_fx_symv_source_setup_contract_tracks_tensor_source_alias() {
             .map(|contract| contract.tensor_slot)
             .collect::<Vec<_>>(),
         vec![
-            GxtbKfockRecoveredObjectSlot::OnsiteFockExchangeTensor,
-            GxtbKfockRecoveredObjectSlot::OnsiteFockExchangeTensor,
-            GxtbKfockRecoveredObjectSlot::OnsiteFockExchangeTensor,
+            GxtbKfockObjectSlot::OnsiteFockExchangeTensor,
+            GxtbKfockObjectSlot::OnsiteFockExchangeTensor,
+            GxtbKfockObjectSlot::OnsiteFockExchangeTensor,
         ],
         "all three source-setup calls read the onsite-FX tensor object slot"
     );
@@ -23898,22 +23890,22 @@ fn kfock_onsite_fx_symv_source_setup_contract_tracks_tensor_source_alias() {
 
     let expected = [
         (
-            GxtbKfockRecoveredDescriptor::IStack800,
-            GxtbKfockRecoveredDescriptor::IStack520,
+            GxtbKfockDescriptor::IStack800,
+            GxtbKfockDescriptor::IStack520,
             "&iStack_800",
             "&iStack_520",
             "0x8013a66",
         ),
         (
-            GxtbKfockRecoveredDescriptor::IStack860,
-            GxtbKfockRecoveredDescriptor::IStack580,
+            GxtbKfockDescriptor::IStack860,
+            GxtbKfockDescriptor::IStack580,
             "&iStack_860",
             "&iStack_580",
             "0x8013bb4",
         ),
         (
-            GxtbKfockRecoveredDescriptor::IStack8c0,
-            GxtbKfockRecoveredDescriptor::IStack5e0,
+            GxtbKfockDescriptor::IStack8c0,
+            GxtbKfockDescriptor::IStack5e0,
             "&iStack_8c0",
             "&iStack_5e0",
             "0x801501a",
@@ -23931,7 +23923,7 @@ fn kfock_onsite_fx_symv_source_setup_contract_tracks_tensor_source_alias() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_flow_maps_hidden_descriptor_fan_in_and_outputs() {
     let flow = gxtb_get_kfock_outlined_worker_flow();
 
@@ -23939,36 +23931,36 @@ fn kfock_worker_flow_maps_hidden_descriptor_fan_in_and_outputs() {
     assert_eq!(
         flow.inputs,
         &[
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::IStack800,
-            GxtbKfockRecoveredDescriptor::IStack860,
-            GxtbKfockRecoveredDescriptor::IStack8c0,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::IStack800,
+            GxtbKfockDescriptor::IStack860,
+            GxtbKfockDescriptor::IStack8c0,
         ],
         "x64 hidden stack offsets -0x50..-0x38"
     );
     assert_eq!(
         flow.loop_index,
-        GxtbKfockRecoveredDescriptor::Var798,
+        GxtbKfockDescriptor::Var798,
         "x64 hidden stack offset -0x30 points at var_798h+4"
     );
     assert_eq!(
         flow.scale,
-        GxtbKfockRecoveredDescriptor::Var878,
+        GxtbKfockDescriptor::Var878,
         "x64 hidden stack offset -0x28"
     );
     assert_eq!(
         flow.outputs,
         &[
-            GxtbKfockRecoveredDescriptor::Var720,
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var728,
+            GxtbKfockDescriptor::Var720,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::Var728,
         ],
         "x64 hidden stack offsets -0x20..-0x10"
     );
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_serial_hidden_stack_roles_match_source_setup_event() {
     let roles = gxtb_get_kfock_outlined_worker_serial_hidden_stack_roles();
     let event = gxtb_get_kfock_source_setup_events()
@@ -24009,15 +24001,15 @@ fn kfock_worker_serial_hidden_stack_roles_match_source_setup_event() {
     assert_eq!(
         roles.iter().map(|role| role.descriptor).collect::<Vec<_>>(),
         vec![
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::IStack800,
-            GxtbKfockRecoveredDescriptor::IStack860,
-            GxtbKfockRecoveredDescriptor::IStack8c0,
-            GxtbKfockRecoveredDescriptor::Var798,
-            GxtbKfockRecoveredDescriptor::Var878,
-            GxtbKfockRecoveredDescriptor::Var720,
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var728,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::IStack800,
+            GxtbKfockDescriptor::IStack860,
+            GxtbKfockDescriptor::IStack8c0,
+            GxtbKfockDescriptor::Var798,
+            GxtbKfockDescriptor::Var878,
+            GxtbKfockDescriptor::Var720,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::Var728,
         ],
         "line 2541 descriptors must bridge the fan-in/loop/scale/output split"
     );
@@ -24029,7 +24021,7 @@ fn kfock_worker_serial_hidden_stack_roles_match_source_setup_event() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_entry_load_roles_match_decompiled_body_prologue() {
     let roles = gxtb_get_kfock_outlined_worker_entry_load_roles();
 
@@ -24055,19 +24047,19 @@ fn kfock_worker_entry_load_roles_match_decompiled_body_prologue() {
     assert_eq!(
         roles.iter().map(|role| role.descriptor).collect::<Vec<_>>(),
         vec![
-            Some(GxtbKfockRecoveredDescriptor::Var798),
-            Some(GxtbKfockRecoveredDescriptor::Var4B0),
-            Some(GxtbKfockRecoveredDescriptor::Var4B8),
-            Some(GxtbKfockRecoveredDescriptor::IStackD0),
-            Some(GxtbKfockRecoveredDescriptor::Var4A8),
-            Some(GxtbKfockRecoveredDescriptor::Var760),
-            Some(GxtbKfockRecoveredDescriptor::IStack800),
-            Some(GxtbKfockRecoveredDescriptor::IStack860),
-            Some(GxtbKfockRecoveredDescriptor::IStack8c0),
-            Some(GxtbKfockRecoveredDescriptor::Var798),
-            Some(GxtbKfockRecoveredDescriptor::Var878),
-            Some(GxtbKfockRecoveredDescriptor::Var720),
-            Some(GxtbKfockRecoveredDescriptor::Var760),
+            Some(GxtbKfockDescriptor::Var798),
+            Some(GxtbKfockDescriptor::Var4B0),
+            Some(GxtbKfockDescriptor::Var4B8),
+            Some(GxtbKfockDescriptor::IStackD0),
+            Some(GxtbKfockDescriptor::Var4A8),
+            Some(GxtbKfockDescriptor::Var760),
+            Some(GxtbKfockDescriptor::IStack800),
+            Some(GxtbKfockDescriptor::IStack860),
+            Some(GxtbKfockDescriptor::IStack8c0),
+            Some(GxtbKfockDescriptor::Var798),
+            Some(GxtbKfockDescriptor::Var878),
+            Some(GxtbKfockDescriptor::Var720),
+            Some(GxtbKfockDescriptor::Var760),
         ],
         "entry prologue descriptor ownership"
     );
@@ -24100,13 +24092,13 @@ fn kfock_worker_entry_load_roles_match_decompiled_body_prologue() {
     assert!(
         roles
             .iter()
-            .all(|role| role.descriptor != Some(GxtbKfockRecoveredDescriptor::Var728)),
+            .all(|role| role.descriptor != Some(GxtbKfockDescriptor::Var728)),
         "var_728h is caller-hidden evidence but not yet a recovered entry load"
     );
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_post3_worker_call_contract_records_second_outlined_boundary() {
     let call = gxtb_get_kfock_post_cluster3_worker_call_contract();
 
@@ -24117,19 +24109,19 @@ fn kfock_post3_worker_call_contract_records_second_outlined_boundary() {
     assert_eq!(
         call.serial_descriptors,
         &[
-            GxtbKfockRecoveredDescriptor::Var798,
-            GxtbKfockRecoveredDescriptor::Var4B8,
-            GxtbKfockRecoveredDescriptor::IStackD0,
-            GxtbKfockRecoveredDescriptor::Var798,
+            GxtbKfockDescriptor::Var798,
+            GxtbKfockDescriptor::Var4B8,
+            GxtbKfockDescriptor::IStackD0,
+            GxtbKfockDescriptor::Var798,
         ],
         "x64 serial call keeps the loop/control descriptor pair and two source descriptors"
     );
     assert_eq!(
         call.fork_descriptors,
         &[
-            GxtbKfockRecoveredDescriptor::Var4B8,
-            GxtbKfockRecoveredDescriptor::IStackD0,
-            GxtbKfockRecoveredDescriptor::Var878,
+            GxtbKfockDescriptor::Var4B8,
+            GxtbKfockDescriptor::IStackD0,
+            GxtbKfockDescriptor::Var878,
         ],
         "x64 fork call exposes the three explicit OpenMP payload descriptors"
     );
@@ -24145,7 +24137,7 @@ fn kfock_post3_worker_call_contract_records_second_outlined_boundary() {
     );
     assert_eq!(
         call.fork_hidden_stack_args,
-        &[GxtbKfockRecoveredStackArg {
+        &[GxtbKfockStackArg {
             offset: "-0x10",
             value: "(int64_t)&var_798h + 4",
         }],
@@ -24154,7 +24146,7 @@ fn kfock_post3_worker_call_contract_records_second_outlined_boundary() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_post3_ao_cache_update_contract_records_x64_target_arithmetic() {
     let contract = gxtb_get_kfock_post_cluster3_ao_cache_update_contract();
 
@@ -24162,31 +24154,28 @@ fn kfock_post3_ao_cache_update_contract_records_x64_target_arithmetic() {
     assert_eq!(contract.scatter_line, 3297);
     assert_eq!(
         contract.target_owner_descriptor,
-        GxtbKfockRecoveredDescriptor::IStackD0
+        GxtbKfockDescriptor::IStackD0
     );
     assert_eq!(
         contract.daxpy_target_descriptor,
-        GxtbKfockRecoveredDescriptor::IStack628
+        GxtbKfockDescriptor::IStack628
     );
     assert_eq!(
         contract.daxpy_source_descriptor,
-        GxtbKfockRecoveredDescriptor::IStack670
+        GxtbKfockDescriptor::IStack670
     );
     assert_eq!(
         contract.source_matrix_descriptor,
-        GxtbKfockRecoveredDescriptor::Var4A0
+        GxtbKfockDescriptor::Var4A0
     );
-    assert_eq!(
-        contract.loop_extent_descriptor,
-        GxtbKfockRecoveredDescriptor::Var4B8
-    );
+    assert_eq!(contract.loop_extent_descriptor, GxtbKfockDescriptor::Var4B8);
     assert_eq!(
         contract.daxpy_scale_descriptor,
-        GxtbKfockRecoveredDescriptor::IStack580
+        GxtbKfockDescriptor::IStack580
     );
     assert_eq!(
         contract.scatter_scale_descriptor,
-        GxtbKfockRecoveredDescriptor::IStack5e0
+        GxtbKfockDescriptor::IStack5e0
     );
     assert_eq!(contract.target_base_field_offset, 0x3b0);
     assert_eq!(contract.element_length_field_offset, 0x3e0);
@@ -24221,8 +24210,8 @@ fn kfock_post3_ao_cache_update_contract_records_x64_target_arithmetic() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_post3_worker_math_matches_recovered_body_slice() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_post3_worker_math_matches_released_body_slice() {
     let scales = gxtb_get_kfock_post_cluster3_worker_scales(2.0).unwrap();
 
     assert_close(
@@ -24266,7 +24255,7 @@ fn kfock_post3_worker_math_matches_recovered_body_slice() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_post3_worker_applies_symmetric_matrix_update_to_current_slice() {
     let mut actual = array![
         [2.0, 10.0, -4.0, 8.0],
@@ -24315,7 +24304,7 @@ fn kfock_post3_worker_applies_symmetric_matrix_update_to_current_slice() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_post3_worker_current_slice_view_uses_fixed_index_descriptor_offset() {
     let mut data = (0..80).map(|index| 1.0 + index as Real).collect::<Vec<_>>();
     let descriptor = GxtbKfockPostCluster3WorkerSliceDescriptorInput {
@@ -24378,7 +24367,7 @@ fn kfock_post3_worker_current_slice_view_uses_fixed_index_descriptor_offset() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_post3_worker_x64_descriptor_fields_select_and_update_slice() {
     let fields = GxtbKfockPostCluster3WorkerX64DescriptorFields {
         extent: 4,
@@ -24460,7 +24449,7 @@ fn kfock_post3_worker_x64_descriptor_fields_select_and_update_slice() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_post3_worker_full_x64_descriptor_fields_apply_lower_bounds() {
     let fields = GxtbKfockPostCluster3WorkerX64FullDescriptorFields {
         extent: 3,
@@ -24533,7 +24522,7 @@ fn kfock_post3_worker_full_x64_descriptor_fields_apply_lower_bounds() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_semantic_operations_record_store_tail() {
     let operations = gxtb_get_kfock_outlined_worker_semantic_operations();
 
@@ -24593,7 +24582,7 @@ fn kfock_worker_semantic_operations_record_store_tail() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_tail_slot_roles_record_store_inputs() {
     let roles = gxtb_get_kfock_outlined_worker_tail_slot_roles();
 
@@ -24632,7 +24621,7 @@ fn kfock_worker_tail_slot_roles_record_store_inputs() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_tail_slot_seed_roles_keep_descriptor_ancestry_explicit() {
     let roles = gxtb_get_kfock_outlined_worker_tail_slot_seed_roles();
 
@@ -24658,13 +24647,13 @@ fn kfock_worker_tail_slot_seed_roles_keep_descriptor_ancestry_explicit() {
             .map(|role| role.source_descriptors)
             .collect::<Vec<_>>(),
         vec![
-            &[GxtbKfockRecoveredDescriptor::IStackD0][..],
-            &[GxtbKfockRecoveredDescriptor::IStackD0][..],
-            &[GxtbKfockRecoveredDescriptor::IStackD0][..],
-            &[GxtbKfockRecoveredDescriptor::IStackD0][..],
+            &[GxtbKfockDescriptor::IStackD0][..],
+            &[GxtbKfockDescriptor::IStackD0][..],
+            &[GxtbKfockDescriptor::IStackD0][..],
+            &[GxtbKfockDescriptor::IStackD0][..],
             &[][..],
             &[][..],
-            &[GxtbKfockRecoveredDescriptor::IStackD0][..],
+            &[GxtbKfockDescriptor::IStackD0][..],
         ],
         "proven output and weight bases get iStack_d0 descriptor ancestry"
     );
@@ -24691,14 +24680,14 @@ fn kfock_worker_tail_slot_seed_roles_keep_descriptor_ancestry_explicit() {
     assert!(
         roles.iter().all(|role| !role
             .source_descriptors
-            .contains(&GxtbKfockRecoveredDescriptor::Var728)),
+            .contains(&GxtbKfockDescriptor::Var728)),
         "Var728 remains caller-hidden only; no tail seed source owns it yet"
     );
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_worker_tail_weight_views_apply_recovered_store_offsets() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_worker_tail_weight_views_apply_released_store_offsets() {
     let primary_weight = array![10.0, 11.0, 12.0, 13.0];
     let diagonal_secondary_weight = array![20.0, 21.0, 22.0, 23.0, 24.0];
     let mirror_weight = array![30.0, 31.0, 32.0, 33.0, 34.0];
@@ -24756,8 +24745,8 @@ fn kfock_worker_tail_weight_views_apply_recovered_store_offsets() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_worker_accumulators_match_recovered_x64_fma_order() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_worker_accumulators_match_released_x64_fma_order() {
     let pair =
         gxtb_get_kfock_outlined_worker_accumulate_pair(1.5, -0.75, 2.25, 0.5, -3.0, 1.25).unwrap();
 
@@ -24784,8 +24773,8 @@ fn kfock_worker_accumulators_match_recovered_x64_fma_order() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_worker_source_terms_match_recovered_scalar_loop_formulas() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_worker_source_terms_match_released_scalar_loop_formulas() {
     let same = gxtb_get_kfock_outlined_worker_same_index_source_terms(
         GxtbKfockOutlinedWorkerSameIndexSourceInput {
             primary_source: 1.4,
@@ -24857,7 +24846,7 @@ fn kfock_worker_source_terms_match_recovered_scalar_loop_formulas() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_source_operand_roles_pin_scalar_field_loads() {
     let roles = gxtb_get_kfock_outlined_worker_source_operand_roles();
     assert_eq!(
@@ -24961,7 +24950,7 @@ fn kfock_worker_source_operand_roles_pin_scalar_field_loads() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_source_base_roles_pin_pre_loop_backing_slots() {
     let roles = gxtb_get_kfock_outlined_worker_source_base_roles();
     assert_eq!(
@@ -25066,7 +25055,7 @@ fn kfock_worker_source_base_roles_pin_pre_loop_backing_slots() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_source_base_seed_roles_pin_fan_in_ancestry() {
     let roles = gxtb_get_kfock_outlined_worker_source_base_seed_roles();
 
@@ -25085,32 +25074,32 @@ fn kfock_worker_source_base_seed_roles_pin_fan_in_ancestry() {
 
     assert_eq!(
         role_for("-0x9c8").source_descriptors,
-        &[GxtbKfockRecoveredDescriptor::IStack8c0],
+        &[GxtbKfockDescriptor::IStack8c0],
         "left_source base is traced through hidden fan-in iStack_8c0",
     );
     assert_eq!(
         role_for("-0x9b0").source_descriptors,
-        &[GxtbKfockRecoveredDescriptor::IStack800],
+        &[GxtbKfockDescriptor::IStack800],
         "right_source base is traced through hidden fan-in iStack_800",
     );
     assert_eq!(
         role_for("-0x9d0").source_descriptors,
-        &[GxtbKfockRecoveredDescriptor::IStack860],
+        &[GxtbKfockDescriptor::IStack860],
         "quadratic_source row base is traced through hidden fan-in iStack_860",
     );
     assert_eq!(
         role_for("-0x908").source_descriptors,
-        &[GxtbKfockRecoveredDescriptor::IStack860],
+        &[GxtbKfockDescriptor::IStack860],
         "quadratic_column_scale base is traced through hidden fan-in iStack_860",
     );
     assert_eq!(
         role_for("-0x968").source_descriptors,
-        &[GxtbKfockRecoveredDescriptor::IStack8c0],
+        &[GxtbKfockDescriptor::IStack8c0],
         "right_column_scale base is traced through hidden fan-in iStack_8c0",
     );
     assert_eq!(
         role_for("-0x910").source_descriptors,
-        &[GxtbKfockRecoveredDescriptor::IStack800],
+        &[GxtbKfockDescriptor::IStack800],
         "left_column_scale base is traced through hidden fan-in iStack_800",
     );
     assert!(
@@ -25123,10 +25112,10 @@ fn kfock_worker_source_base_seed_roles_pin_fan_in_ancestry() {
     assert!(
         roles.iter().all(|role| !role
             .source_descriptors
-            .contains(&GxtbKfockRecoveredDescriptor::Var720)
+            .contains(&GxtbKfockDescriptor::Var720)
             && !role
                 .source_descriptors
-                .contains(&GxtbKfockRecoveredDescriptor::Var728)),
+                .contains(&GxtbKfockDescriptor::Var728)),
         "mixed output cursor descriptors stay unresolved until a separate slice proves them",
     );
     assert!(
@@ -25139,7 +25128,7 @@ fn kfock_worker_source_base_seed_roles_pin_fan_in_ancestry() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_mixed_source_base_seed_roles_pin_descriptor_ancestry() {
     let roles = gxtb_get_kfock_outlined_worker_mixed_source_base_seed_roles();
 
@@ -25158,28 +25147,22 @@ fn kfock_worker_mixed_source_base_seed_roles_pin_descriptor_ancestry() {
 
     assert_eq!(
         role_for("-0x930").source_descriptors,
-        &[GxtbKfockRecoveredDescriptor::Var4A8],
+        &[GxtbKfockDescriptor::Var4A8],
         "primary/mixed weight base is traced through the explicit var_4a8 descriptor",
     );
     assert_eq!(
         role_for("-0x920").source_descriptors,
-        &[GxtbKfockRecoveredDescriptor::IStackD0],
+        &[GxtbKfockDescriptor::IStackD0],
         "primary/mixed source base is traced through the explicit iStack_d0 descriptor",
     );
     assert_eq!(
         role_for("-0x928").source_descriptors,
-        &[
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var720,
-        ],
+        &[GxtbKfockDescriptor::Var760, GxtbKfockDescriptor::Var720,],
         "secondary-source base is traced through hidden var_760/var_720 descriptor arithmetic",
     );
     assert_eq!(
         role_for("-0x900").source_descriptors,
-        &[
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var720,
-        ],
+        &[GxtbKfockDescriptor::Var760, GxtbKfockDescriptor::Var720,],
         "diagonal-source base is traced through hidden var_760/var_720 descriptor arithmetic",
     );
     assert!(
@@ -25195,7 +25178,7 @@ fn kfock_worker_mixed_source_base_seed_roles_pin_descriptor_ancestry() {
     assert!(
         roles.iter().all(|role| !role
             .source_descriptors
-            .contains(&GxtbKfockRecoveredDescriptor::Var728)),
+            .contains(&GxtbKfockDescriptor::Var728)),
         "Var728 remains caller-hidden only; no mixed source-base seed owns it yet",
     );
     assert!(
@@ -25208,7 +25191,7 @@ fn kfock_worker_mixed_source_base_seed_roles_pin_descriptor_ancestry() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_view_descriptor_roles_merge_base_and_seed_ancestry() {
     let roles = gxtb_get_kfock_outlined_worker_source_view_descriptor_roles();
 
@@ -25232,7 +25215,7 @@ fn kfock_worker_view_descriptor_roles_merge_base_and_seed_ancestry() {
     assert_eq!(same_primary_source.local_stack_slot, "-0x930");
     assert_eq!(
         same_primary_source.source_descriptors,
-        &[GxtbKfockRecoveredDescriptor::Var4A8],
+        &[GxtbKfockDescriptor::Var4A8],
     );
     assert_eq!(same_primary_source.value_offset_rule, "source_index");
 
@@ -25243,7 +25226,7 @@ fn kfock_worker_view_descriptor_roles_merge_base_and_seed_ancestry() {
     assert_eq!(same_primary_weight.local_stack_slot, "-0x920");
     assert_eq!(
         same_primary_weight.source_descriptors,
-        &[GxtbKfockRecoveredDescriptor::IStackD0],
+        &[GxtbKfockDescriptor::IStackD0],
     );
     assert_eq!(same_primary_weight.value_offset_rule, "source_index + 1");
 
@@ -25254,7 +25237,7 @@ fn kfock_worker_view_descriptor_roles_merge_base_and_seed_ancestry() {
     assert_eq!(same_left_scale.local_stack_slot, "-0x910");
     assert_eq!(
         same_left_scale.source_descriptors,
-        &[GxtbKfockRecoveredDescriptor::IStack800],
+        &[GxtbKfockDescriptor::IStack800],
     );
     assert_eq!(same_left_scale.value_offset_rule, "outer_source_index");
 
@@ -25265,7 +25248,7 @@ fn kfock_worker_view_descriptor_roles_merge_base_and_seed_ancestry() {
     assert_eq!(off_mixed_source.local_stack_slot, "-0x920");
     assert_eq!(
         off_mixed_source.source_descriptors,
-        &[GxtbKfockRecoveredDescriptor::IStackD0],
+        &[GxtbKfockDescriptor::IStackD0],
     );
     assert_eq!(off_mixed_source.value_offset_rule, "source_index + 1");
 
@@ -25276,7 +25259,7 @@ fn kfock_worker_view_descriptor_roles_merge_base_and_seed_ancestry() {
     assert_eq!(off_mixed_weight.local_stack_slot, "-0x930");
     assert_eq!(
         off_mixed_weight.source_descriptors,
-        &[GxtbKfockRecoveredDescriptor::Var4A8],
+        &[GxtbKfockDescriptor::Var4A8],
     );
     assert_eq!(off_mixed_weight.value_offset_rule, "source_index");
 
@@ -25287,10 +25270,7 @@ fn kfock_worker_view_descriptor_roles_merge_base_and_seed_ancestry() {
     assert_eq!(off_diagonal_source.local_stack_slot, "-0x900");
     assert_eq!(
         off_diagonal_source.source_descriptors,
-        &[
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var720,
-        ],
+        &[GxtbKfockDescriptor::Var760, GxtbKfockDescriptor::Var720,],
     );
     assert_eq!(off_diagonal_source.value_offset_rule, "source_index + 1");
 
@@ -25301,7 +25281,7 @@ fn kfock_worker_view_descriptor_roles_merge_base_and_seed_ancestry() {
     assert_eq!(off_quadratic_scale.local_stack_slot, "-0x908");
     assert_eq!(
         off_quadratic_scale.source_descriptors,
-        &[GxtbKfockRecoveredDescriptor::IStack860],
+        &[GxtbKfockDescriptor::IStack860],
     );
     assert_eq!(off_quadratic_scale.value_offset_rule, "outer_source_index");
 
@@ -25316,7 +25296,7 @@ fn kfock_worker_view_descriptor_roles_merge_base_and_seed_ancestry() {
     assert!(
         roles.iter().all(|role| !role
             .source_descriptors
-            .contains(&GxtbKfockRecoveredDescriptor::Var728)),
+            .contains(&GxtbKfockDescriptor::Var728)),
         "source-view descriptor roles still must not promote caller-hidden Var728",
     );
     assert!(
@@ -25329,9 +25309,9 @@ fn kfock_worker_view_descriptor_roles_merge_base_and_seed_ancestry() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_fan_in_view_cache_uses_pre_worker_vectors() {
-    let stage = GxtbKfockRecoveredPreWorkerStage {
+    let stage = GxtbKfockPreWorkerStage {
         source_stage: GxtbKfockSourceStage {
             source_column_count: 1,
             one_based_column: 1,
@@ -25395,7 +25375,7 @@ fn kfock_worker_fan_in_view_cache_uses_pre_worker_vectors() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_views_apply_decompiled_operand_offsets() {
     let same_primary_source = array![10.0, 11.0, 12.0];
     let same_primary_weight = array![100.0, 101.0, 102.0, 103.0];
@@ -25518,8 +25498,8 @@ fn kfock_worker_views_apply_decompiled_operand_offsets() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_worker_current_source_cache_selects_recovered_matrix_windows() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_worker_current_source_cache_selects_released_matrix_windows() {
     let current_density_source =
         Array2::from_shape_fn((4, 4), |(row, col)| 10.0 * row as Real + col as Real);
     let current_exchange_source = Array2::from_shape_fn((4, 4), |(row, col)| {
@@ -25663,13 +25643,13 @@ fn kfock_worker_current_source_cache_selects_recovered_matrix_windows() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_view_slots_from_matrices_match_explicit_caches() {
     let loop_input = GxtbKfockOutlinedWorkerTailLoopInput {
         slot_count: 2,
         mirror_cursor_start: 4,
     };
-    let stage = GxtbKfockRecoveredPreWorkerStage {
+    let stage = GxtbKfockPreWorkerStage {
         source_stage: GxtbKfockSourceStage {
             source_column_count: 2,
             one_based_column: 1,
@@ -25926,13 +25906,13 @@ fn kfock_worker_view_slots_from_matrices_match_explicit_caches() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_line2541_work_fock_rewrite_from_matrices_matches_slots() {
     let loop_input = GxtbKfockOutlinedWorkerTailLoopInput {
         slot_count: 2,
         mirror_cursor_start: 4,
     };
-    let stage = GxtbKfockRecoveredPreWorkerStage {
+    let stage = GxtbKfockPreWorkerStage {
         source_stage: GxtbKfockSourceStage {
             source_column_count: 2,
             one_based_column: 1,
@@ -26100,7 +26080,7 @@ fn kfock_line2541_work_fock_rewrite_from_matrices_matches_slots() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_from_matrices_matches_slots() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
@@ -26110,7 +26090,7 @@ fn kfock_fold3_from_matrices_matches_slots() {
         slot_count: 2,
         mirror_cursor_start: 4,
     };
-    let stage = GxtbKfockRecoveredPreWorkerStage {
+    let stage = GxtbKfockPreWorkerStage {
         source_stage: GxtbKfockSourceStage {
             source_column_count: 2,
             one_based_column: 1,
@@ -26373,7 +26353,7 @@ fn kfock_fold3_from_matrices_matches_slots() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_from_caches_matches_slots() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -26649,7 +26629,7 @@ fn kfock_fold3_from_caches_matches_slots() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_post_from_matrices_matches_slots() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -26658,7 +26638,7 @@ fn kfock_fold3_post_from_matrices_matches_slots() {
         slot_count: 2,
         mirror_cursor_start: 4,
     };
-    let stage = GxtbKfockRecoveredPreWorkerStage {
+    let stage = GxtbKfockPreWorkerStage {
         source_stage: GxtbKfockSourceStage {
             source_column_count: 2,
             one_based_column: 1,
@@ -26941,7 +26921,7 @@ fn kfock_fold3_post_from_matrices_matches_slots() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_post_from_matrices_x64_matches_slots() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -26950,7 +26930,7 @@ fn kfock_fold3_post_from_matrices_x64_matches_slots() {
         slot_count: 1,
         mirror_cursor_start: 0,
     };
-    let stage = GxtbKfockRecoveredPreWorkerStage {
+    let stage = GxtbKfockPreWorkerStage {
         source_stage: GxtbKfockSourceStage {
             source_column_count: 1,
             one_based_column: 1,
@@ -27159,7 +27139,7 @@ fn kfock_fold3_post_from_matrices_x64_matches_slots() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_views_from_caches_bind_mixed_descriptors() {
     let fan_left_product_row_sum = array![20.0, 21.0];
     let fan_right_density_column = array![30.0, 31.0];
@@ -27247,7 +27227,7 @@ fn kfock_worker_views_from_caches_bind_mixed_descriptors() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_view_slots_from_caches_follow_tail_branch_order() {
     let loop_input = GxtbKfockOutlinedWorkerTailLoopInput {
         slot_count: 2,
@@ -27578,7 +27558,7 @@ fn kfock_worker_view_slots_from_caches_follow_tail_branch_order() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_line2541_work_fock_rewrite_from_caches_matches_slots() {
     let loop_input = GxtbKfockOutlinedWorkerTailLoopInput {
         slot_count: 2,
@@ -27760,7 +27740,7 @@ fn kfock_line2541_work_fock_rewrite_from_caches_matches_slots() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_post_from_caches_matches_slots() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -28064,7 +28044,7 @@ fn kfock_fold3_post_from_caches_matches_slots() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_fold3_post_from_caches_x64_matches_slots() {
     let basis = single_atom_sp_basis();
     let nao = basis.nao;
@@ -28338,8 +28318,8 @@ fn kfock_fold3_post_from_caches_x64_matches_slots() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_worker_store_pair_matches_recovered_x64_tail_formula() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_worker_store_pair_matches_released_x64_tail_formula() {
     let diagonal =
         gxtb_get_kfock_outlined_worker_store_pair(1.25, None, -0.4, 0.75, 9.0, 2.0, -3.0).unwrap();
 
@@ -28373,7 +28353,7 @@ fn kfock_worker_store_pair_matches_recovered_x64_tail_formula() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_store_tail_updates_explicit_output_slices() {
     let mut primary = array![10.0, 1.25, 30.0, -4.0];
     gxtb_get_kfock_outlined_worker_store_tail(
@@ -28438,8 +28418,8 @@ fn kfock_worker_store_tail_updates_explicit_output_slices() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_worker_tail_indices_apply_recovered_output_offsets() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_worker_tail_indices_apply_released_output_offsets() {
     let same = gxtb_get_kfock_outlined_worker_tail_indices(GxtbKfockOutlinedWorkerTailIndexInput {
         primary_register_index: 0,
         diagonal_compare_index: 0,
@@ -28478,7 +28458,7 @@ fn kfock_worker_tail_indices_apply_recovered_output_offsets() {
     );
 
     let mut primary = array![10.0, 1.25, 30.0, -4.0];
-    let applied_same = gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices(
+    let applied_same = gxtb_get_kfock_outlined_worker_store_tail_from_released_indices(
         primary.view_mut(),
         None,
         GxtbKfockOutlinedWorkerTailIndexInput {
@@ -28503,7 +28483,7 @@ fn kfock_worker_tail_indices_apply_recovered_output_offsets() {
 
     let mut primary = array![10.0, 1.25, 30.0, -4.0];
     let mut mirror = array![0.5, -0.5, 2.5, 4.0];
-    let applied_offdiag = gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices(
+    let applied_offdiag = gxtb_get_kfock_outlined_worker_store_tail_from_released_indices(
         primary.view_mut(),
         Some(mirror.view_mut()),
         GxtbKfockOutlinedWorkerTailIndexInput {
@@ -28533,7 +28513,7 @@ fn kfock_worker_tail_indices_apply_recovered_output_offsets() {
     );
 
     assert!(
-        gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices(
+        gxtb_get_kfock_outlined_worker_store_tail_from_released_indices(
             primary.view_mut(),
             None,
             GxtbKfockOutlinedWorkerTailIndexInput {
@@ -28553,8 +28533,8 @@ fn kfock_worker_tail_indices_apply_recovered_output_offsets() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_worker_tail_index_sequence_follows_recovered_nested_cursor_order() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_worker_tail_index_sequence_follows_released_nested_cursor_order() {
     let slots =
         gxtb_get_kfock_outlined_worker_tail_index_sequence(GxtbKfockOutlinedWorkerTailLoopInput {
             slot_count: 3,
@@ -28626,7 +28606,7 @@ fn kfock_worker_tail_index_sequence_follows_recovered_nested_cursor_order() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_slot_helpers_compose_accumulators_and_tail_writeback() {
     let mut primary = array![10.0, 1.25, 30.0];
     let same = gxtb_get_kfock_outlined_worker_store_same_index_slot(
@@ -28701,7 +28681,7 @@ fn kfock_worker_slot_helpers_compose_accumulators_and_tail_writeback() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 fn kfock_worker_source_slot_helpers_compose_source_terms_and_writeback() {
     let same_input = GxtbKfockOutlinedWorkerSameIndexSourceInput {
         primary_source: 1.4,
@@ -28830,8 +28810,8 @@ fn kfock_worker_source_slot_helpers_compose_source_terms_and_writeback() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_worker_source_slices_accumulate_before_recovered_tail_writeback() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_worker_source_slices_accumulate_before_released_tail_writeback() {
     let same_inputs = [
         GxtbKfockOutlinedWorkerSameIndexSourceInput {
             primary_source: 1.4,
@@ -28883,7 +28863,7 @@ fn kfock_worker_source_slices_accumulate_before_recovered_tail_writeback() {
         mirror_cursor_index: 99,
     };
     let mut expected_primary = array![10.0, 1.25, 30.0, -4.0];
-    let expected_tail = gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices(
+    let expected_tail = gxtb_get_kfock_outlined_worker_store_tail_from_released_indices(
         expected_primary.view_mut(),
         None,
         same_indices,
@@ -28963,7 +28943,7 @@ fn kfock_worker_source_slices_accumulate_before_recovered_tail_writeback() {
     };
     let mut expected_primary = array![10.0, 1.25, 30.0, -4.0];
     let mut expected_mirror = array![0.5, -0.5, 2.5, 4.0];
-    let expected_tail = gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices(
+    let expected_tail = gxtb_get_kfock_outlined_worker_store_tail_from_released_indices(
         expected_primary.view_mut(),
         Some(expected_mirror.view_mut()),
         offdiag_indices,
@@ -29001,8 +28981,8 @@ fn kfock_worker_source_slices_accumulate_before_recovered_tail_writeback() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_worker_expanded_source_slots_apply_recovered_loop_order() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_worker_expanded_source_slots_apply_released_loop_order() {
     let same00_sources = [GxtbKfockOutlinedWorkerSameIndexSourceInput {
         primary_source: 1.4,
         primary_weight: -0.25,
@@ -29189,8 +29169,8 @@ fn kfock_worker_expanded_source_slots_apply_recovered_loop_order() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-fn kfock_worker_view_slots_expand_into_recovered_loop_order() {
+#[cfg(feature = "diagnostic-tests")]
+fn kfock_worker_view_slots_expand_into_released_loop_order() {
     let same00_sources = [GxtbKfockOutlinedWorkerSameIndexSourceInput {
         primary_source: 1.4,
         primary_weight: -0.25,
@@ -29524,7 +29504,7 @@ fn exchange_source_generator_produces_zero_vsh_and_dense_kao_from_mfx_ofx_tables
     let overlap = synthetic_symmetric_matrix(basis.nao(), 1.0, 0.025);
     let density = synthetic_symmetric_matrix(basis.nao(), 0.43, -0.018);
     let contribution =
-        GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+        gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
 
     let sources = gxtb_exchange_source_generator_from_gxtb_tables(
         &structure,
@@ -29637,16 +29617,18 @@ fn exchange_source_application_reassembles_vsh_and_kao_boundary() {
 }
 
 #[test]
-fn mfx_ofx_dense_fock_default_constructor_uses_recovered_exchange_tables() {
+fn mfx_ofx_dense_fock_default_constructor_uses_released_exchange_tables() {
     let structure = water_structure();
     let basis = water_qvszp_shell_shape_basis(&structure);
     let expected_gamma =
-        GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+        gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+            .unwrap();
     let expected_lambda =
-        GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+        gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis)
+            .unwrap();
 
     let direct =
-        GxtbMfxOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
+        gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
 
     assert_close(
         direct.mfx().gamma()[[1, 4]],
@@ -29679,7 +29661,7 @@ fn mfx_ofx_dense_fock_default_constructor_uses_recovered_exchange_tables() {
         "recovered get_kfock exchange follows the released-owner default in the table-backed constructor",
     );
 
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let positions = model.positions_from_structure(&structure).unwrap();
     let translations = array![[0.0, 0.0, 0.0]];
     let coordination_numbers = GxtbCoordinationNumberInput {
@@ -29716,7 +29698,7 @@ fn mfx_ofx_dense_fock_default_constructor_uses_recovered_exchange_tables() {
 }
 
 #[test]
-fn bocorr_damping_from_tables_uses_recovered_constructor_defaults() {
+fn bocorr_damping_from_tables_uses_released_constructor_defaults() {
     let structure = water_structure();
 
     let damping = gxtb_bocorr_damping_matrix_from_tables(&structure).unwrap();
@@ -29852,7 +29834,7 @@ fn bocorr_kmatrix_finite_dispatch_contract_tracks_table_backed_atom_damping() {
     assert_eq!(contract.finite_optimized_entry_address_hex, "0x1c02c40");
     assert_eq!(
         contract.result_object_slot,
-        GxtbKfockRecoveredObjectSlot::AtomBondOrderCorrectionScaleDescriptor,
+        GxtbKfockObjectSlot::AtomBondOrderCorrectionScaleDescriptor,
         "x64 arg3 +0x350 is the same source-level BO correction scale role as ARM64 arg3 +0x310"
     );
     assert_eq!(contract.result_descriptor_expression, "arg3 + 0x350");
@@ -30045,14 +30027,14 @@ fn bocorr_periodic_images_sum_offsite_and_self_image_terms() {
 }
 
 #[derive(Debug, serde::Deserialize)]
-struct GxtbRecoveredPostThirdOnsiteRiFixture {
-    scalars: GxtbRecoveredPostThirdOnsiteRiScalars,
-    matrices: GxtbRecoveredPostThirdOnsiteRiMatrices,
-    vectors: GxtbRecoveredPostThirdOnsiteRiVectors,
+struct GxtbPostThirdOnsiteRiFixture {
+    scalars: GxtbPostThirdOnsiteRiScalars,
+    matrices: GxtbPostThirdOnsiteRiMatrices,
+    vectors: GxtbPostThirdOnsiteRiVectors,
 }
 
 #[derive(Debug, serde::Deserialize)]
-struct GxtbRecoveredPostThirdOnsiteRiScalars {
+struct GxtbPostThirdOnsiteRiScalars {
     third_onsite_ri_prefactor: Real,
     pre_dsymm_daxpy_prefactor: Real,
     dsymm_alpha: Real,
@@ -30067,7 +30049,7 @@ struct GxtbRecoveredPostThirdOnsiteRiScalars {
 }
 
 #[derive(Debug, serde::Deserialize)]
-struct GxtbRecoveredPostThirdOnsiteRiMatrices {
+struct GxtbPostThirdOnsiteRiMatrices {
     overlap: Vec<Vec<Real>>,
     density_source_cluster3: Vec<Vec<Real>>,
     cluster3_target_before_onsite_ri: Vec<Vec<Real>>,
@@ -30082,14 +30064,14 @@ struct GxtbRecoveredPostThirdOnsiteRiMatrices {
 }
 
 #[derive(Debug, serde::Deserialize)]
-struct GxtbRecoveredPostThirdOnsiteRiVectors {
+struct GxtbPostThirdOnsiteRiVectors {
     source_setup_density_column: Vec<Real>,
     late_density_overlap_diagonal: Vec<Real>,
     late_product_row_sum: Vec<Real>,
 }
 
-fn replay_recovered_post_third_fixture(
-    fixture: &GxtbRecoveredPostThirdOnsiteRiFixture,
+fn replay_released_post_third_fixture(
+    fixture: &GxtbPostThirdOnsiteRiFixture,
     cluster3_target: ndarray::ArrayView2<'_, Real>,
 ) -> tb::Result<tb::audit::binary::exchange::GxtbKfockPostThirdOnsiteRiSequence> {
     let overlap = matrix_from_rows(&fixture.matrices.overlap, "post-third overlap");
@@ -30320,7 +30302,7 @@ fn cache290_third_onsite_ri_expands_only_same_shell_blocks_and_propagates() {
 
 #[test]
 fn post_third_onsite_ri_sequence_matches_released_binary_capture() {
-    let fixture: GxtbRecoveredPostThirdOnsiteRiFixture =
+    let fixture: GxtbPostThirdOnsiteRiFixture =
         load_json(gxtb_fixture_root("water").join("post_third_onsite_ri_x64.json"));
 
     for (actual, expected, label) in [
@@ -30370,7 +30352,7 @@ fn post_third_onsite_ri_sequence_matches_released_binary_capture() {
         &fixture.matrices.cluster3_target_after_onsite_ri,
         "cluster-3 target after onsite-RI",
     );
-    let replay = replay_recovered_post_third_fixture(&fixture, b_after.view()).unwrap();
+    let replay = replay_released_post_third_fixture(&fixture, b_after.view()).unwrap();
 
     for (actual, expected_rows, label) in [
         (
@@ -30427,7 +30409,7 @@ fn post_third_onsite_ri_sequence_matches_released_binary_capture() {
         "captured cache+0x290 third onsite-RI helper delta",
     );
 
-    let replay_before = replay_recovered_post_third_fixture(&fixture, b_before.view()).unwrap();
+    let replay_before = replay_released_post_third_fixture(&fixture, b_before.view()).unwrap();
     let observed_final_delta =
         &replay.ao_fock_after_final_worker - &replay_before.ao_fock_after_final_worker;
     assert_matrix_close(

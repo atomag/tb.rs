@@ -5,10 +5,11 @@
 
 #![deny(missing_docs)]
 
+use crate::xtb::gxtb;
 use mctc::io::Structure;
 
 use super::calculation::GxtbCalculation;
-use super::scf::{GxtbAdapterSelector, GxtbExecutionPolicy};
+
 use super::{GxtbSystem, ResponseLevel};
 use crate::error::Result;
 use crate::solvation::SolvationInput;
@@ -36,8 +37,8 @@ pub enum GxtbDispersion {
 pub struct Gxtb {
     dispersion: GxtbDispersion,
     response_level: ResponseLevel,
-    execution: GxtbExecutionPolicy,
-    adapter: GxtbAdapterSelector,
+    execution: gxtb::scf::ExecutionPolicy,
+    adapter: gxtb::scf::AdapterSelector,
     spin_polarized: bool,
     solvation: Option<SolvationInput>,
 }
@@ -47,8 +48,8 @@ impl Default for Gxtb {
         Self {
             dispersion: GxtbDispersion::NativeRevD4,
             response_level: ResponseLevel::Gradient,
-            execution: GxtbExecutionPolicy::default(),
-            adapter: GxtbAdapterSelector::default(),
+            execution: gxtb::scf::ExecutionPolicy::default(),
+            adapter: gxtb::scf::AdapterSelector::default(),
             spin_polarized: false,
             solvation: None,
         }
@@ -85,13 +86,13 @@ impl Gxtb {
     /// This policy takes precedence over the low-level backend fields in per-call
     /// options. Required GPU policies report unavailable or unsupported execution
     /// as errors; measured crossover explicitly permits size-based CPU selection.
-    pub fn with_execution(mut self, execution: GxtbExecutionPolicy) -> Self {
+    pub fn with_execution(mut self, execution: gxtb::scf::ExecutionPolicy) -> Self {
         self.execution = execution;
         self
     }
 
     /// Pin the WebGPU half of this calculation to one physical adapter.
-    pub fn with_adapter(mut self, adapter: GxtbAdapterSelector) -> Self {
+    pub fn with_adapter(mut self, adapter: gxtb::scf::AdapterSelector) -> Self {
         self.adapter = adapter;
         self
     }
@@ -120,7 +121,7 @@ impl Gxtb {
     /// geometry, unsupported elements or solvation preparation errors yield no session.
     pub fn prepare(self, structure: Structure) -> Result<GxtbCalculation> {
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-        let context = if self.execution.scf == super::scf::ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired {
+        let context = if self.execution.scf == gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired {
             Some(crate::scf::f32_native::WebGpuContext::request_blocking_with_selector(
                 &self.adapter,
             )?)
@@ -139,24 +140,25 @@ impl Gxtb {
         ))
     }
 
-    pub(super) fn execution(&self) -> &GxtbExecutionPolicy {
+    pub(super) fn execution(&self) -> &gxtb::scf::ExecutionPolicy {
         &self.execution
     }
 
-    pub(super) fn adapter(&self) -> &GxtbAdapterSelector {
+    pub(super) fn adapter(&self) -> &gxtb::scf::AdapterSelector {
         &self.adapter
     }
 
     pub(super) fn prepare_system(
         &self,
         structure: Structure,
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
-        context: Option<&crate::scf::f32_native::WebGpuContext>,
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))] context: Option<
+            &crate::scf::f32_native::WebGpuContext,
+        >,
     ) -> Result<GxtbSystem> {
         let device_system: Option<GxtbSystem> = {
             #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
             {
-                if let Some(context) = context.filter(|_| self.execution.scf == super::scf::ScfGxtbScfPolicy::WebGpuF32ResidentScfRequired) {
+                if let Some(context) = context.filter(|_| self.execution.scf == gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired) {
                     if !matches!(self.dispersion, GxtbDispersion::NativeRevD4) {
                         return Err(crate::error::Error::InvalidInput("resident preparation requires native revD4".into()));
                     }
