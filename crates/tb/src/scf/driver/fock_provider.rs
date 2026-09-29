@@ -1,6 +1,7 @@
 // AO Fock assembly and analytic/finite-difference TRAH response providers.
 // Included into scf::driver to retain private zero-cost boundaries.
 
+use crate::xtb::gxtb;
 #[derive(Debug, Clone)]
 struct OrbitalUpdateReference {
     coefficients: Vec<Array2<f64>>,
@@ -178,7 +179,7 @@ fn build_raw_focks_for_wavefunction(
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     generic_spin_polarization: Option<&SpinPolarization>,
-    gxtb_spin_polarization: Option<&GxtbPolarization>,
+    gxtb_spin_polarization: Option<&spin::Polarization>,
     gxtb_aes: Option<&Electrostatics>,
     gxtb_pre_scf_components: Option<&PreparedSystem>,
     gxtb_model: Option<&Model>,
@@ -405,7 +406,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
         projection_cache: &'a crate::electronic::integrals::MullikenProjectionCache,
         coulomb: Option<&'a EffectiveCoulomb>,
         spin_polarization: Option<&'a SpinPolarization>,
-        gxtb_spin_polarization: Option<&'a GxtbPolarization>,
+        gxtb_spin_polarization: Option<&'a spin::Polarization>,
         gxtb_aes: Option<&'a Electrostatics>,
         gxtb_pre_scf_components: Option<&'a PreparedSystem>,
         gxtb_model: Option<&'a Model>,
@@ -450,7 +451,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
                 gxtb_pre_scf_components,
                 model,
                 &mut model_cache,
-                crate::scf::ScfGxtbScfPolicy::CpuF64,
+                gxtb::scf::IterationPolicy::CpuF64,
                 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
                 None,
             );

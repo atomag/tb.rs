@@ -21,7 +21,7 @@ pub struct GxtbKfockOnsiteFxSourceFields {
 /// because it is a reviewed source-setup event in the binary control flow.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg(feature = "gxtb-audit")]
-pub struct GxtbKfockRecoveredPreWorkerStage {
+pub struct GxtbKfockPreWorkerStage {
     pub source_stage: GxtbKfockSourceStage,
     pub zero_dgemm_workspace_after_line2524: Array2<Real>,
 }
@@ -182,7 +182,7 @@ pub fn gxtb_get_kfock_onsite_fx_source_fields(
 ///   the combined exchange runtime so standalone descriptor helpers cannot bypass
 ///   the live shell-charge source.
 #[cfg(feature = "gxtb-audit")]
-pub fn gxtb_get_kfock_onsite_fx_source_vectors_from_recovered_producers(
+pub fn gxtb_get_kfock_onsite_fx_source_vectors_from_released_producers(
     density_source_matrix: ArrayView2<'_, Real>,
     one_based_column: usize,
     density_overlap_source_matrix: ArrayView2<'_, Real>,
@@ -406,7 +406,7 @@ pub fn gxtb_kfock_pre_stage_matrices(
     zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
-) -> Result<GxtbKfockRecoveredPreWorkerStage> {
+) -> Result<GxtbKfockPreWorkerStage> {
     let source_stage = gxtb_kfock_stage_matrices(
         symmetric_source_matrix,
         right_source_matrix,
@@ -423,7 +423,7 @@ pub fn gxtb_kfock_pre_stage_matrices(
         zero_dgemm_workspace_scratch,
     )?;
 
-    Ok(GxtbKfockRecoveredPreWorkerStage {
+    Ok(GxtbKfockPreWorkerStage {
         source_stage,
         zero_dgemm_workspace_after_line2524,
     })
@@ -446,7 +446,7 @@ pub fn gxtb_kfock_pre_stage_symmetric_factor(
     zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
-) -> Result<GxtbKfockRecoveredPreWorkerStage> {
+) -> Result<GxtbKfockPreWorkerStage> {
     let source_stage = gxtb_kfock_stage_symmetric_factor(
         symmetric_source_matrix,
         right_source_matrix,
@@ -462,7 +462,7 @@ pub fn gxtb_kfock_pre_stage_symmetric_factor(
         zero_dgemm_workspace_scratch,
     )?;
 
-    Ok(GxtbKfockRecoveredPreWorkerStage {
+    Ok(GxtbKfockPreWorkerStage {
         source_stage,
         zero_dgemm_workspace_after_line2524,
     })
@@ -585,7 +585,7 @@ pub fn gxtb_kfock_pre_stage_density_overlap(
     zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
-) -> Result<GxtbKfockRecoveredPreWorkerStage> {
+) -> Result<GxtbKfockPreWorkerStage> {
     validate_gxtb_get_kfock_density_overlap_spin_slice(
         density_spin_slice,
         overlap,
@@ -624,7 +624,7 @@ pub fn gxtb_kfock_pre_stage_density_overlap_factor(
     zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
-) -> Result<GxtbKfockRecoveredPreWorkerStage> {
+) -> Result<GxtbKfockPreWorkerStage> {
     let source_factor =
         gxtb_get_kfock_density_overlap_product_factor_view(source_factor_data, source_factor)?;
     gxtb_kfock_pre_stage_density_overlap(
@@ -656,7 +656,7 @@ pub fn gxtb_kfock_pre_stage_density_overlap_s(
     zero_dgemm_workspace_scratch: ArrayView2<'_, Real>,
     basis: &BasisSet,
     tensor: ArrayView4<'_, Real>,
-) -> Result<GxtbKfockRecoveredPreWorkerStage> {
+) -> Result<GxtbKfockPreWorkerStage> {
     gxtb_kfock_pre_stage_density_overlap(
         density_spin_slice,
         overlap,
@@ -680,7 +680,7 @@ pub fn gxtb_kfock_pre_stage_density_overlap_s(
 #[derive(Debug, Clone, PartialEq)]
 #[cfg(feature = "gxtb-audit")]
 pub struct GxtbKfockHadamardAliasClosure {
-    pub source_matrices: GxtbKfockHadamardSources,
+    pub source_matrices: GxtbKfockSourceMatrices,
 }
 
 #[cfg(feature = "gxtb-audit")]
@@ -878,7 +878,7 @@ pub fn gxtb_kfock_cluster1_bo_then_onsite_from_density_overlap(
 /// bypass the combined exchange runtime that owns active SCC wiring.
 #[cfg(feature = "gxtb-audit")]
 pub fn gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage<'a>(
-    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    stage: &'a GxtbKfockPreWorkerStage,
 ) -> GxtbKfockOutlinedWorkerFanIn<'a> {
     GxtbKfockOutlinedWorkerFanIn {
         density_overlap_source_matrix: stage.source_stage.density_overlap_workspace.view(),
@@ -936,7 +936,7 @@ pub fn gxtb_get_kfock_outlined_worker_call_scalars(
 /// Build the borrowed line-2541 call boundary from recovered pre-worker state.
 #[cfg(feature = "gxtb-audit")]
 pub fn gxtb_get_kfock_outlined_worker_call_state_from_pre_worker_stage<'a>(
-    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    stage: &'a GxtbKfockPreWorkerStage,
 ) -> Result<GxtbKfockOutlinedWorkerCallState<'a>> {
     Ok(GxtbKfockOutlinedWorkerCallState {
         fan_in: gxtb_get_kfock_outlined_worker_fan_in_from_pre_worker_stage(stage),
@@ -957,7 +957,7 @@ pub fn gxtb_get_kfock_outlined_worker_call_state_from_pre_worker_stage<'a>(
 /// BO/onsite-RI/onsite-FX/MFX labeling.
 #[cfg(feature = "gxtb-audit")]
 pub fn gxtb_kfock_worker_fanin_cache_from_pre_stage<'a>(
-    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    stage: &'a GxtbKfockPreWorkerStage,
     row_offset_index: usize,
     outer_source_index: usize,
     source_count: usize,
@@ -1316,7 +1316,7 @@ fn validate_kfock_outlined_worker_source_cache_pair(
 /// decompile-gated and must not be guessed from the pre-worker stage.
 #[cfg(feature = "gxtb-audit")]
 pub fn gxtb_get_kfock_hadamard_alias_inputs_from_pre_worker_stage<'a>(
-    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    stage: &'a GxtbKfockPreWorkerStage,
     cluster2_current_exchange_source: ArrayView2<'a, Real>,
     cluster3_current_density_source: ArrayView2<'a, Real>,
 ) -> Result<GxtbKfockHadamardAliasInputs<'a>> {

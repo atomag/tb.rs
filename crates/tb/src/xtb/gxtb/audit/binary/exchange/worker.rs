@@ -679,7 +679,7 @@ pub fn gxtb_get_kfock_outlined_worker_tail_index_sequence(
 
 /// Apply the recovered tail writeback after translating raw x64 tail indices.
 #[cfg(feature = "gxtb-audit")]
-pub fn gxtb_get_kfock_outlined_worker_store_tail_from_recovered_indices(
+pub fn gxtb_get_kfock_outlined_worker_store_tail_from_released_indices(
     primary_output: ArrayViewMut1<'_, Real>,
     mirror_output: Option<ArrayViewMut1<'_, Real>>,
     indices: GxtbKfockOutlinedWorkerTailIndexInput,
@@ -1127,7 +1127,7 @@ pub fn gxtb_get_kfock_outlined_worker_apply_expanded_source_slots(
 /// order is still validated by the cache-backed slot builder.
 #[cfg(feature = "gxtb-audit")]
 pub fn gxtb_kfock_worker_slots_from_matrices<'a>(
-    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    stage: &'a GxtbKfockPreWorkerStage,
     current_density_source: ArrayView2<'a, Real>,
     current_exchange_source: ArrayView2<'a, Real>,
     current_density_overlap_source: ArrayView2<'a, Real>,

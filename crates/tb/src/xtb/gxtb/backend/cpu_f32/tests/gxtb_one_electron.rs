@@ -1,5 +1,6 @@
 use super::super::*;
-use crate::xtb::gxtb::Model as GxtbModel;
+use crate::xtb::gxtb;
+
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 
@@ -52,7 +53,7 @@ fn gxtb_one_electron_recomposition_matches_prepared_water_owner() {
         ],
     )
     .unwrap();
-    let model = GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();

@@ -3,13 +3,13 @@ use super::*;
 /// Reviewed decompiled call contract for one Hadamard helper invocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(feature = "gxtb-audit")]
-pub struct GxtbKfockRecoveredCallContract {
+pub struct GxtbKfockCallContract {
     /// 1-based line in `get_kfock_call_slices.md` for this helper call.
     pub evidence_line: usize,
     pub op: GxtbKfockHadamardOp,
-    pub source: Option<GxtbKfockRecoveredDescriptor>,
-    pub target: Option<GxtbKfockRecoveredDescriptor>,
-    pub object_slot: Option<GxtbKfockRecoveredObjectSlot>,
+    pub source: Option<GxtbKfockDescriptor>,
+    pub target: Option<GxtbKfockDescriptor>,
+    pub object_slot: Option<GxtbKfockObjectSlot>,
     /// Decompiled object/temporary expression feeding the helper scale slot.
     ///
     /// This preserves x64 source identity such as `iVar43 + 0x1a0` versus
@@ -19,102 +19,102 @@ pub struct GxtbKfockRecoveredCallContract {
 }
 
 #[cfg(feature = "gxtb-audit")]
-const GXTB_KFOCK_CLUSTER1_CONTRACT: [GxtbKfockRecoveredCallContract; 4] = [
-    GxtbKfockRecoveredCallContract {
+const GXTB_KFOCK_CLUSTER1_CONTRACT: [GxtbKfockCallContract; 4] = [
+    GxtbKfockCallContract {
         evidence_line: 2648,
         op: GxtbKfockHadamardOp::Shell,
-        source: Some(GxtbKfockRecoveredDescriptor::Var760),
-        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellExtentDescriptor),
+        source: Some(GxtbKfockDescriptor::Var760),
+        target: Some(GxtbKfockDescriptor::IStack920),
+        object_slot: Some(GxtbKfockObjectSlot::ShellExtentDescriptor),
         object_expression: Some("iVar47 + 0x4c"),
         literal_selectors: &[],
     },
-    GxtbKfockRecoveredCallContract {
+    GxtbKfockCallContract {
         evidence_line: 2662,
         op: GxtbKfockHadamardOp::Atom,
-        source: Some(GxtbKfockRecoveredDescriptor::Var760),
-        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::AtomBondOrderCorrectionScaleDescriptor),
+        source: Some(GxtbKfockDescriptor::Var760),
+        target: Some(GxtbKfockDescriptor::IStack920),
+        object_slot: Some(GxtbKfockObjectSlot::AtomBondOrderCorrectionScaleDescriptor),
         object_expression: Some("iVar43 + 0x350"),
         literal_selectors: &["obj.__NLITPACK_2.0.3.a"],
     },
-    GxtbKfockRecoveredCallContract {
+    GxtbKfockCallContract {
         evidence_line: 2672,
         op: GxtbKfockHadamardOp::OnsiteFx,
-        source: Some(GxtbKfockRecoveredDescriptor::Var760),
-        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteFockExchangeTensor),
+        source: Some(GxtbKfockDescriptor::Var760),
+        target: Some(GxtbKfockDescriptor::IStack920),
+        object_slot: Some(GxtbKfockObjectSlot::OnsiteFockExchangeTensor),
         object_expression: Some("iVar43 + 0x1a0"),
         literal_selectors: &["obj.__NLITPACK_0.0.3.a", "obj.__NLITPACK_3.0.3.a"],
     },
-    GxtbKfockRecoveredCallContract {
+    GxtbKfockCallContract {
         evidence_line: 2682,
         op: GxtbKfockHadamardOp::OnsiteRi,
-        source: Some(GxtbKfockRecoveredDescriptor::Var760),
-        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteRotationalInvarianceTensor),
+        source: Some(GxtbKfockDescriptor::Var760),
+        target: Some(GxtbKfockDescriptor::IStack920),
+        object_slot: Some(GxtbKfockObjectSlot::OnsiteRotationalInvarianceTensor),
         object_expression: Some("iVar43 + 0x290"),
         literal_selectors: &["obj.__NLITPACK_4.0.3.a"],
     },
 ];
 
 #[cfg(feature = "gxtb-audit")]
-const GXTB_KFOCK_CLUSTER2_CONTRACT: [GxtbKfockRecoveredCallContract; 3] = [
-    GxtbKfockRecoveredCallContract {
+const GXTB_KFOCK_CLUSTER2_CONTRACT: [GxtbKfockCallContract; 3] = [
+    GxtbKfockCallContract {
         evidence_line: 2882,
         op: GxtbKfockHadamardOp::OnsiteFx,
-        source: Some(GxtbKfockRecoveredDescriptor::IStackBc0),
-        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteFockExchangeTensor),
+        source: Some(GxtbKfockDescriptor::IStackBc0),
+        target: Some(GxtbKfockDescriptor::IStack920),
+        object_slot: Some(GxtbKfockObjectSlot::OnsiteFockExchangeTensor),
         object_expression: Some("iStack_d0 + 0x1a0"),
         literal_selectors: &["obj.__NLITPACK_0.0.3.a"],
     },
-    GxtbKfockRecoveredCallContract {
+    GxtbKfockCallContract {
         evidence_line: 2911,
         op: GxtbKfockHadamardOp::OnsiteRi,
-        source: Some(GxtbKfockRecoveredDescriptor::IStackB60),
-        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteRotationalInvarianceTensor),
+        source: Some(GxtbKfockDescriptor::IStackB60),
+        target: Some(GxtbKfockDescriptor::IStack920),
+        object_slot: Some(GxtbKfockObjectSlot::OnsiteRotationalInvarianceTensor),
         object_expression: Some("iVar55 + 0x290"),
         literal_selectors: &["obj.__NLITPACK_4.0.3.a"],
     },
-    GxtbKfockRecoveredCallContract {
+    GxtbKfockCallContract {
         evidence_line: 2932,
         op: GxtbKfockHadamardOp::Shell,
-        source: Some(GxtbKfockRecoveredDescriptor::IStackB00),
-        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellExtentDescriptor),
+        source: Some(GxtbKfockDescriptor::IStackB00),
+        target: Some(GxtbKfockDescriptor::IStack920),
+        object_slot: Some(GxtbKfockObjectSlot::ShellExtentDescriptor),
         object_expression: Some("iVar23 + 0x4c"),
         literal_selectors: &[],
     },
 ];
 
 #[cfg(feature = "gxtb-audit")]
-const GXTB_KFOCK_CLUSTER3_CONTRACT: [GxtbKfockRecoveredCallContract; 3] = [
-    GxtbKfockRecoveredCallContract {
+const GXTB_KFOCK_CLUSTER3_CONTRACT: [GxtbKfockCallContract; 3] = [
+    GxtbKfockCallContract {
         evidence_line: 3120,
         op: GxtbKfockHadamardOp::Shell,
-        source: Some(GxtbKfockRecoveredDescriptor::IStackAa0),
-        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::ShellExtentDescriptor),
+        source: Some(GxtbKfockDescriptor::IStackAa0),
+        target: Some(GxtbKfockDescriptor::IStack920),
+        object_slot: Some(GxtbKfockObjectSlot::ShellExtentDescriptor),
         object_expression: Some("iVar53 + 0x4c"),
         literal_selectors: &[],
     },
-    GxtbKfockRecoveredCallContract {
+    GxtbKfockCallContract {
         evidence_line: 3148,
         op: GxtbKfockHadamardOp::OnsiteFx,
-        source: Some(GxtbKfockRecoveredDescriptor::IStackA40),
-        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteFockExchangeTensor),
+        source: Some(GxtbKfockDescriptor::IStackA40),
+        target: Some(GxtbKfockDescriptor::IStack920),
+        object_slot: Some(GxtbKfockObjectSlot::OnsiteFockExchangeTensor),
         object_expression: Some("iStack_3c0 + 0x1a0"),
         literal_selectors: &["obj.__NLITPACK_0.0.3.a"],
     },
-    GxtbKfockRecoveredCallContract {
+    GxtbKfockCallContract {
         evidence_line: 3175,
         op: GxtbKfockHadamardOp::OnsiteRi,
-        source: Some(GxtbKfockRecoveredDescriptor::IStack9e0),
-        target: Some(GxtbKfockRecoveredDescriptor::IStack920),
-        object_slot: Some(GxtbKfockRecoveredObjectSlot::OnsiteRotationalInvarianceTensor),
+        source: Some(GxtbKfockDescriptor::IStack9e0),
+        target: Some(GxtbKfockDescriptor::IStack920),
+        object_slot: Some(GxtbKfockObjectSlot::OnsiteRotationalInvarianceTensor),
         object_expression: Some("iVar28"),
         literal_selectors: &["obj.__NLITPACK_4.0.3.a"],
     },
@@ -136,8 +136,8 @@ pub struct GxtbKfockShellHadamardWorkerArgumentContract {
     pub shell_metadata_arg2: &'static str,
     pub shell_metadata_arg3: &'static str,
     pub shell_scale_arg4: &'static str,
-    pub source_arg5: GxtbKfockRecoveredDescriptor,
-    pub target_hidden_arg: GxtbKfockRecoveredDescriptor,
+    pub source_arg5: GxtbKfockDescriptor,
+    pub target_hidden_arg: GxtbKfockDescriptor,
     pub prefactor_arg6_literal: &'static str,
     pub mode_hidden_arg: Option<i32>,
 }
@@ -161,8 +161,8 @@ pub struct GxtbKfockShellHadamardWorkerArgumentContractSet {
 pub struct GxtbKfockShellScaleArg4Role {
     pub cluster: GxtbKfockHadamardClusterKind,
     pub source_expression: &'static str,
-    pub object_slot: GxtbKfockRecoveredObjectSlot,
-    pub source_arg5: GxtbKfockRecoveredDescriptor,
+    pub object_slot: GxtbKfockObjectSlot,
+    pub source_arg5: GxtbKfockDescriptor,
     pub evidence_line: usize,
 }
 
@@ -190,8 +190,8 @@ const GXTB_KFOCK_SHELL_WORKER_CLUSTER1: GxtbKfockShellHadamardWorkerArgumentCont
         shell_metadata_arg2: "iVar47 + 0xa0",
         shell_metadata_arg3: "iVar47 + 0x130",
         shell_scale_arg4: "iStack_d0 + 0x140",
-        source_arg5: GxtbKfockRecoveredDescriptor::Var760,
-        target_hidden_arg: GxtbKfockRecoveredDescriptor::IStack920,
+        source_arg5: GxtbKfockDescriptor::Var760,
+        target_hidden_arg: GxtbKfockDescriptor::IStack920,
         prefactor_arg6_literal: "obj.__NLITPACK_1.0.3.a",
         mode_hidden_arg: Some(0),
     };
@@ -205,8 +205,8 @@ const GXTB_KFOCK_SHELL_WORKER_CLUSTER2: GxtbKfockShellHadamardWorkerArgumentCont
         shell_metadata_arg2: "iVar49",
         shell_metadata_arg3: "iVar53",
         shell_scale_arg4: "iVar55 + 0x140",
-        source_arg5: GxtbKfockRecoveredDescriptor::IStackB00,
-        target_hidden_arg: GxtbKfockRecoveredDescriptor::IStack920,
+        source_arg5: GxtbKfockDescriptor::IStackB00,
+        target_hidden_arg: GxtbKfockDescriptor::IStack920,
         prefactor_arg6_literal: "obj.__NLITPACK_1.0.3.a",
         mode_hidden_arg: Some(0),
     };
@@ -220,8 +220,8 @@ const GXTB_KFOCK_SHELL_WORKER_CLUSTER3: GxtbKfockShellHadamardWorkerArgumentCont
         shell_metadata_arg2: "iVar53 + 0xa0",
         shell_metadata_arg3: "iVar53 + 0x130",
         shell_scale_arg4: "iStack_d0 + 0x140",
-        source_arg5: GxtbKfockRecoveredDescriptor::IStackAa0,
-        target_hidden_arg: GxtbKfockRecoveredDescriptor::IStack920,
+        source_arg5: GxtbKfockDescriptor::IStackAa0,
+        target_hidden_arg: GxtbKfockDescriptor::IStack920,
         prefactor_arg6_literal: "obj.__NLITPACK_1.0.3.a",
         mode_hidden_arg: Some(0),
     };
@@ -261,7 +261,7 @@ impl GxtbKfockHadamardClusterKind {
         }
     }
 
-    pub fn recovered_call_contract(self) -> &'static [GxtbKfockRecoveredCallContract] {
+    pub fn released_call_contract(self) -> &'static [GxtbKfockCallContract] {
         match self {
             Self::Cluster1 => &GXTB_KFOCK_CLUSTER1_CONTRACT,
             Self::Cluster2 => &GXTB_KFOCK_CLUSTER2_CONTRACT,
@@ -310,7 +310,7 @@ fn gxtb_get_kfock_shell_scale_arg4_role(
     GxtbKfockShellScaleArg4Role {
         cluster,
         source_expression: contract.shell_scale_arg4,
-        object_slot: GxtbKfockRecoveredObjectSlot::ShellPairScaleDescriptor,
+        object_slot: GxtbKfockObjectSlot::ShellPairScaleDescriptor,
         source_arg5: contract.source_arg5,
         evidence_line: contract.evidence_line,
     }
@@ -430,7 +430,7 @@ fn gxtb_get_kfock_shell_hadamard_worker_argument_contract(
 /// Descriptor-named source matrices for recovered finite `get_kfock` clusters.
 ///
 /// These names intentionally mirror the Rizin stack descriptors in
-/// [`GxtbKfockRecoveredDescriptor`]. They let the safe Rust path assemble
+/// [`GxtbKfockDescriptor`]. They let the safe Rust path assemble
 /// Hadamard clusters mechanically from reviewed decompile evidence while the
 /// upstream source-field producers, including `get_gons`, remain explicit.
 #[derive(Debug, Clone, Default)]
@@ -448,15 +448,15 @@ pub struct GxtbKfockHadamardDescriptorSources<'a> {
 #[cfg(feature = "gxtb-audit")]
 impl<'a> GxtbKfockHadamardDescriptorSources<'a> {
     #[cfg(feature = "gxtb-audit")]
-    fn get(&self, descriptor: GxtbKfockRecoveredDescriptor) -> Option<ArrayView2<'a, Real>> {
+    fn get(&self, descriptor: GxtbKfockDescriptor) -> Option<ArrayView2<'a, Real>> {
         match descriptor {
-            GxtbKfockRecoveredDescriptor::Var760 => self.density_overlap_source_matrix,
-            GxtbKfockRecoveredDescriptor::IStackBc0 => self.cluster2_shell_source,
-            GxtbKfockRecoveredDescriptor::IStackB60 => self.cluster2_atom_source,
-            GxtbKfockRecoveredDescriptor::IStackB00 => self.cluster2_onsite_source,
-            GxtbKfockRecoveredDescriptor::IStackAa0 => self.cluster3_shell_source,
-            GxtbKfockRecoveredDescriptor::IStackA40 => self.cluster3_atom_source,
-            GxtbKfockRecoveredDescriptor::IStack9e0 => self.cluster3_onsite_source,
+            GxtbKfockDescriptor::Var760 => self.density_overlap_source_matrix,
+            GxtbKfockDescriptor::IStackBc0 => self.cluster2_shell_source,
+            GxtbKfockDescriptor::IStackB60 => self.cluster2_atom_source,
+            GxtbKfockDescriptor::IStackB00 => self.cluster2_onsite_source,
+            GxtbKfockDescriptor::IStackAa0 => self.cluster3_shell_source,
+            GxtbKfockDescriptor::IStackA40 => self.cluster3_atom_source,
+            GxtbKfockDescriptor::IStack9e0 => self.cluster3_onsite_source,
             _ => None,
         }
     }
@@ -470,8 +470,8 @@ impl<'a> GxtbKfockHadamardDescriptorSources<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(feature = "gxtb-audit")]
 pub struct GxtbKfockHadamardSourceAlias {
-    pub descriptors: &'static [GxtbKfockRecoveredDescriptor],
-    pub source_base: GxtbKfockRecoveredDescriptor,
+    pub descriptors: &'static [GxtbKfockDescriptor],
+    pub source_base: GxtbKfockDescriptor,
     pub pointer_expression: &'static str,
     pub evidence_lines: &'static [usize],
 }
@@ -1293,7 +1293,7 @@ pub fn gxtb_kfock_fold3_complete<'scales, 'sources>(
     let working_ao_fock_after_cluster1_copyback =
         dense_exchange_product_after_cluster1_hadamard.clone();
 
-    gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors(
+    gxtb_get_kfock_hadamard_cluster_add_from_released_descriptors(
         &mut density_overlap_product,
         basis,
         GxtbKfockHadamardClusterKind::Cluster2,
@@ -1308,7 +1308,7 @@ pub fn gxtb_kfock_fold3_complete<'scales, 'sources>(
     let exchange_source_after_cluster2_copy = exchange_source_data;
     let dense_exchange_product_after_cluster2_zero = density_overlap_product.clone();
 
-    gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors(
+    gxtb_get_kfock_hadamard_cluster_add_from_released_descriptors(
         &mut density_overlap_product,
         basis,
         GxtbKfockHadamardClusterKind::Cluster3,
@@ -1353,7 +1353,7 @@ pub fn gxtb_kfock_fold3_complete<'scales, 'sources>(
 pub fn gxtb_kfock_fold3_matrices_complete<'slots, 'scales, 'sources>(
     basis: &BasisSet,
     working_ao_fock_before: ArrayView2<'_, Real>,
-    stage: &'slots GxtbKfockRecoveredPreWorkerStage,
+    stage: &'slots GxtbKfockPreWorkerStage,
     current_density_source: ArrayView2<'slots, Real>,
     current_exchange_source: ArrayView2<'slots, Real>,
     current_density_overlap_source: ArrayView2<'slots, Real>,
@@ -1413,7 +1413,7 @@ pub fn gxtb_kfock_fold3_matrices_complete<'slots, 'scales, 'sources>(
 pub fn gxtb_kfock_fold3_matrices<'a>(
     basis: &BasisSet,
     working_ao_fock_before: ArrayView2<'_, Real>,
-    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    stage: &'a GxtbKfockPreWorkerStage,
     current_density_source: ArrayView2<'a, Real>,
     current_exchange_source: ArrayView2<'a, Real>,
     current_density_overlap_source: ArrayView2<'a, Real>,
@@ -1672,7 +1672,7 @@ pub use self::gxtb_kfock_fold3_post_caches as gxtb_kfock_fold3_post_caches_x64;
 pub fn gxtb_kfock_fold3_post_matrices<'a>(
     basis: &BasisSet,
     working_ao_fock_before: ArrayView2<'_, Real>,
-    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    stage: &'a GxtbKfockPreWorkerStage,
     current_density_source: ArrayView2<'a, Real>,
     current_exchange_source: ArrayView2<'a, Real>,
     current_density_overlap_source: ArrayView2<'a, Real>,
@@ -1740,7 +1740,7 @@ pub fn gxtb_kfock_fold3_post_matrices<'a>(
 pub fn gxtb_kfock_fold3_post_matrices_complete<'slots, 'scales, 'sources>(
     basis: &BasisSet,
     working_ao_fock_before: ArrayView2<'_, Real>,
-    stage: &'slots GxtbKfockRecoveredPreWorkerStage,
+    stage: &'slots GxtbKfockPreWorkerStage,
     current_density_source: ArrayView2<'slots, Real>,
     current_exchange_source: ArrayView2<'slots, Real>,
     current_density_overlap_source: ArrayView2<'slots, Real>,
@@ -2679,7 +2679,7 @@ pub fn gxtb_kfock_rewrite_ao_fock_caches<'a>(
 #[cfg(feature = "gxtb-audit")]
 pub fn gxtb_kfock_rewrite_ao_fock_matrices<'a>(
     working_ao_fock_before: ArrayView2<'_, Real>,
-    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    stage: &'a GxtbKfockPreWorkerStage,
     current_density_source: ArrayView2<'a, Real>,
     current_exchange_source: ArrayView2<'a, Real>,
     current_density_overlap_source: ArrayView2<'a, Real>,
@@ -2808,7 +2808,7 @@ pub fn gxtb_kfock_rewrite_ao_fock_density_overlap_s(
 /// matrices before any Hadamard AO writeback can happen.
 #[cfg(feature = "gxtb-audit")]
 pub fn gxtb_kfock_alias_inputs_from_descriptors<'a>(
-    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    stage: &'a GxtbKfockPreWorkerStage,
     cluster2_exchange_source_data: &'a [Real],
     cluster2_input: GxtbKfockHadamardCluster2SourceDescriptorInput,
     cluster3_density_source_data: &'a [Real],
@@ -2965,17 +2965,17 @@ fn checked_real_byte_stride_to_element_stride(label: &str, byte_stride: isize) -
 }
 
 #[cfg(feature = "gxtb-audit")]
-const GXTB_KFOCK_CLUSTER2_SOURCE_ALIAS_DESCRIPTORS: [GxtbKfockRecoveredDescriptor; 3] = [
-    GxtbKfockRecoveredDescriptor::IStackBc0,
-    GxtbKfockRecoveredDescriptor::IStackB60,
-    GxtbKfockRecoveredDescriptor::IStackB00,
+const GXTB_KFOCK_CLUSTER2_SOURCE_ALIAS_DESCRIPTORS: [GxtbKfockDescriptor; 3] = [
+    GxtbKfockDescriptor::IStackBc0,
+    GxtbKfockDescriptor::IStackB60,
+    GxtbKfockDescriptor::IStackB00,
 ];
 
 #[cfg(feature = "gxtb-audit")]
-const GXTB_KFOCK_CLUSTER3_SOURCE_ALIAS_DESCRIPTORS: [GxtbKfockRecoveredDescriptor; 3] = [
-    GxtbKfockRecoveredDescriptor::IStackAa0,
-    GxtbKfockRecoveredDescriptor::IStackA40,
-    GxtbKfockRecoveredDescriptor::IStack9e0,
+const GXTB_KFOCK_CLUSTER3_SOURCE_ALIAS_DESCRIPTORS: [GxtbKfockDescriptor; 3] = [
+    GxtbKfockDescriptor::IStackAa0,
+    GxtbKfockDescriptor::IStackA40,
+    GxtbKfockDescriptor::IStack9e0,
 ];
 
 #[cfg(feature = "gxtb-audit")]
@@ -2987,13 +2987,13 @@ const GXTB_KFOCK_CLUSTER3_SOURCE_ALIAS_LINES: [usize; 4] = [3102, 3112, 3144, 31
 const GXTB_KFOCK_HADAMARD_SOURCE_ALIASES: [GxtbKfockHadamardSourceAlias; 2] = [
     GxtbKfockHadamardSourceAlias {
         descriptors: &GXTB_KFOCK_CLUSTER2_SOURCE_ALIAS_DESCRIPTORS,
-        source_base: GxtbKfockRecoveredDescriptor::IStackD0,
+        source_base: GxtbKfockDescriptor::IStackD0,
         pointer_expression: "(loop_index - lower_bound) * stride + base",
         evidence_lines: &GXTB_KFOCK_CLUSTER2_SOURCE_ALIAS_LINES,
     },
     GxtbKfockHadamardSourceAlias {
         descriptors: &GXTB_KFOCK_CLUSTER3_SOURCE_ALIAS_DESCRIPTORS,
-        source_base: GxtbKfockRecoveredDescriptor::Var4A8,
+        source_base: GxtbKfockDescriptor::Var4A8,
         pointer_expression: "(loop_index - 1) * stride + base",
         evidence_lines: &GXTB_KFOCK_CLUSTER3_SOURCE_ALIAS_LINES,
     },
@@ -3013,7 +3013,7 @@ pub fn gxtb_get_kfock_hadamard_source_aliases() -> &'static [GxtbKfockHadamardSo
 /// older current-matrix alias collapse.
 #[cfg(feature = "gxtb-audit")]
 pub fn gxtb_kfock_hadamard_sources_complete<'a>(
-    stage: &'a GxtbKfockRecoveredPreWorkerStage,
+    stage: &'a GxtbKfockPreWorkerStage,
     inputs: GxtbKfockHadamardCompleteSourceInputs<'a>,
 ) -> Result<GxtbKfockHadamardDescriptorSources<'a>> {
     let shape = stage.source_stage.density_overlap_workspace.dim();
@@ -3083,7 +3083,7 @@ fn validate_gxtb_kfock_complete_hadamard_source(
 /// chemistry beyond SI Eq. 153/159.
 #[cfg(feature = "gxtb-audit")]
 pub fn gxtb_kfock_complete_sources_from_callsite<'a>(
-    sources: &'a GxtbKfockHadamardSources,
+    sources: &'a GxtbKfockSourceMatrices,
 ) -> Result<GxtbKfockHadamardCompleteSourceInputs<'a>> {
     let shape = sources.overlap_density_source.dim();
     validate_gxtb_kfock_complete_hadamard_source(
@@ -3123,8 +3123,8 @@ pub fn gxtb_kfock_complete_sources_from_callsite<'a>(
 /// [`gxtb_kfock_hadamard_sources_complete`]
 /// with independent source views.
 #[cfg(feature = "gxtb-audit")]
-pub fn gxtb_get_kfock_hadamard_complete_sources_from_recovered_aliases<'a>(
-    stage: &GxtbKfockRecoveredPreWorkerStage,
+pub fn gxtb_get_kfock_hadamard_complete_sources_from_released_aliases<'a>(
+    stage: &GxtbKfockPreWorkerStage,
     inputs: GxtbKfockHadamardAliasInputs<'a>,
 ) -> Result<GxtbKfockHadamardCompleteSourceInputs<'a>> {
     let shape = stage.source_stage.density_overlap_workspace.dim();
@@ -3177,7 +3177,7 @@ pub fn gxtb_get_kfock_hadamard_complete_sources_from_recovered_aliases<'a>(
 /// descriptor aliasing so callers can feed the existing cluster builder without
 /// duplicating the mapping.
 #[cfg(feature = "gxtb-audit")]
-pub fn gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases<'a>(
+pub fn gxtb_get_kfock_hadamard_descriptor_sources_from_released_aliases<'a>(
     inputs: GxtbKfockHadamardAliasInputs<'a>,
 ) -> GxtbKfockHadamardDescriptorSources<'a> {
     GxtbKfockHadamardDescriptorSources {
@@ -3256,7 +3256,7 @@ impl<'a> GxtbKfockHadamardClusterScaleSet<'a> {
     }
 
     /// Attach recovered x64 literal prefactors to per-cluster scale views.
-    pub fn from_recovered_literal_prefactors(
+    pub fn from_released_literal_prefactors(
         overlap_density_terms: GxtbKfockHadamardScaleViews<'a>,
         sandwiched_density_terms: GxtbKfockHadamardScaleViews<'a>,
         density_terms: GxtbKfockHadamardScaleViews<'a>,
@@ -3284,11 +3284,11 @@ impl<'a> GxtbKfockHadamardClusterScaleSet<'a> {
 
 /// Return the reviewed x64 object expressions expected for Hadamard scale sources.
 ///
-/// This is derived from `GxtbKfockRecoveredCallContract::object_expression` so
+/// This is derived from `GxtbKfockCallContract::object_expression` so
 /// tests and future wiring can compare source labels mechanically against the
 /// same contracts that drive helper order and descriptor routing.
 #[cfg(feature = "gxtb-audit")]
-pub fn gxtb_get_kfock_hadamard_recovered_scale_source_labels(
+pub fn gxtb_get_kfock_hadamard_released_scale_source_labels(
 ) -> GxtbKfockHadamardClusterScaleSourceLabelSet {
     GxtbKfockHadamardClusterScaleSourceLabelSet {
         overlap_density_terms: gxtb_kfock_hadamard_scale_source_labels_from_contract(
@@ -3308,7 +3308,7 @@ fn gxtb_kfock_hadamard_scale_source_labels_from_contract(
     kind: GxtbKfockHadamardClusterKind,
 ) -> GxtbKfockHadamardScaleSourceLabels {
     let mut labels = GxtbKfockHadamardScaleSourceLabels::default();
-    for call in kind.recovered_call_contract() {
+    for call in kind.released_call_contract() {
         match call.op {
             GxtbKfockHadamardOp::Shell => {
                 labels.shell_scale = Some(
@@ -3414,7 +3414,7 @@ pub struct GxtbKfockHadamardCluster<'source, 'scale> {
 /// BO/onsite-RI chemistry labels; callers must still provide the source
 /// workspaces and scale tensors corresponding to the recovered descriptors.
 #[cfg(feature = "gxtb-audit")]
-pub fn gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors<'sources, 'scales>(
+pub fn gxtb_get_kfock_hadamard_cluster_from_released_descriptors<'sources, 'scales>(
     kind: GxtbKfockHadamardClusterKind,
     sources: &GxtbKfockHadamardDescriptorSources<'sources>,
     scales: &GxtbKfockHadamardScaleInputs<'scales>,
@@ -3427,7 +3427,7 @@ pub fn gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors<'sources, 'sca
         onsite_ri: None,
     };
 
-    for call in kind.recovered_call_contract() {
+    for call in kind.released_call_contract() {
         let descriptor = call.source.ok_or_else(|| {
             Error::InvalidInput(format!(
                 "g-xTB get_kfock {:?} {:?} call is missing recovered source descriptor",
@@ -3485,15 +3485,14 @@ pub fn gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors<'sources, 'sca
 /// upstream source-producer descriptors are fully wired, but the finite AO
 /// update itself is implemented and tested here.
 #[cfg(feature = "gxtb-audit")]
-pub fn gxtb_get_kfock_hadamard_cluster_add_from_recovered_descriptors<'sources, 'scales>(
+pub fn gxtb_get_kfock_hadamard_cluster_add_from_released_descriptors<'sources, 'scales>(
     target: &mut Array2<Real>,
     basis: &BasisSet,
     kind: GxtbKfockHadamardClusterKind,
     sources: &GxtbKfockHadamardDescriptorSources<'sources>,
     scales: &GxtbKfockHadamardScaleInputs<'scales>,
 ) -> Result<()> {
-    let cluster =
-        gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(kind, sources, scales)?;
+    let cluster = gxtb_get_kfock_hadamard_cluster_from_released_descriptors(kind, sources, scales)?;
     gxtb_get_kfock_hadamard_cluster_add(target, basis, &cluster)
 }
 
@@ -3518,7 +3517,7 @@ pub fn gxtb_kfock_hadamard_add_complete_scaled<'sources, 'scales>(
     ]
     .into_iter()
     .map(|kind| {
-        gxtb_get_kfock_hadamard_cluster_from_recovered_descriptors(kind, sources, scales.get(kind))
+        gxtb_get_kfock_hadamard_cluster_from_released_descriptors(kind, sources, scales.get(kind))
     })
     .collect::<Result<Vec<_>>>()?;
 
@@ -3576,7 +3575,7 @@ pub fn gxtb_kfock_hadamard_add_aliases_scaled<'a>(
     inputs: GxtbKfockHadamardAliasInputs<'a>,
     scales: &GxtbKfockHadamardClusterScaleSet<'a>,
 ) -> Result<()> {
-    let sources = gxtb_get_kfock_hadamard_descriptor_sources_from_recovered_aliases(inputs);
+    let sources = gxtb_get_kfock_hadamard_descriptor_sources_from_released_aliases(inputs);
     gxtb_kfock_hadamard_add_complete_scaled(target, basis, &sources, scales)
 }
 

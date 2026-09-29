@@ -52,13 +52,15 @@ openblas-eigensolver = ["algebra/openblas-eigensolver"]
 fixture-json = ["fixtures", "serde", "serde_json"]
 fixtures = []
 gxtb-audit = []
+# Released-binary acceptance tests.
 binary-audit-tests = ["gxtb-audit"]
 parity-tests = []
 periodic-tests = []
 finite-difference-tests = []
 param-io = ["serde", "serde_json", "toml"]
 post-processing = ["param-io"]
-recovery-tests = ["gxtb-audit"]
+# Opt-in investigation and exploratory diagnostics; separate from acceptance.
+diagnostic-tests = ["gxtb-audit"]
 restart-json = ["serde", "serde_json"]
 serde = ["dep:serde"]
 slow-tests = []
@@ -124,9 +126,9 @@ path = "tests/gxtb_aes_per_term_gradient_parity.rs"
 required-features = ["finite-difference-tests"]
 
 [[test]]
-name = "gxtb_exchange_recovery"
-path = "tests/gxtb_exchange_recovery.rs"
-required-features = ["recovery-tests"]
+name = "gxtb_exchange_audit"
+path = "tests/gxtb_exchange_audit.rs"
+required-features = ["diagnostic-tests"]
 
 [[test]]
 name = "gxtb_gradient"
@@ -141,7 +143,7 @@ required-features = ["slow-tests"]
 [[test]]
 name = "gxtb_pbc_stability_analysis"
 path = "tests/gxtb_pbc_stability_analysis.rs"
-required-features = ["recovery-tests"]
+required-features = ["diagnostic-tests"]
 
 [[test]]
 name = "solvation_integration"

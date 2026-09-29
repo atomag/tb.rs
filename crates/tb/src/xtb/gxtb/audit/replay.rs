@@ -56,10 +56,3 @@ pub struct QvszpH0GeneratorOutput {
     pub h0_shell_selfenergy: Vec<Real>,
     pub one_electron: Hamiltonian,
 }
-
-#[doc(hidden)]
-pub use self::{
-    OneElectronResponse as GxtbOneElectronResponseReplay,
-    OneElectronResponseSource as GxtbOneElectronResponseReplaySource,
-    QvszpH0GeneratorOutput as GxtbQvszpH0GeneratorOutput,
-};

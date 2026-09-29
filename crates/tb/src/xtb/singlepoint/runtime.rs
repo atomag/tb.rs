@@ -1,5 +1,6 @@
 // Reusable single-point execution state and scratch ownership.
 
+use crate::xtb::gxtb;
 #[derive(Debug)]
 struct FinalDerivativeOutput {
     gradient: Array2<Real>,
@@ -183,8 +184,8 @@ impl FinalDerivativeTimingSummary {
 struct PreparationKey {
     derivatives: bool,
     integral_cutoff: Real,
-    one_electron: ScfGxtbOneElectronPolicy,
-    scf: crate::xtb::gxtb::scf::ScfGxtbScfPolicy,
+    one_electron: gxtb::scf::OneElectronPolicy,
+    scf: gxtb::scf::IterationPolicy,
 }
 
 impl PreparationKey {

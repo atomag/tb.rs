@@ -2,9 +2,10 @@
 //!
 //! Static host lowering contains only integer topology and immutable model/scalar
 //! parameters. Accepted q/qsh/multipoles and all geometry derivatives stay on device.
-use super::*;
 use super::gxtb_resident_response::{ResidentSources, Step};
+use super::*;
 use crate::disp::d4::GxtbD4SRevResidentF32;
+use crate::xtb::gxtb;
 use mctc::io::Structure;
 use nalgebra::Vector3;
 
@@ -876,7 +877,7 @@ impl AesOwnerGraph {
         let nat = structure.natoms;
         let geometry = crate::coulomb::multipole::periodic_multipole_geometry_f32(structure)?;
         let model =
-            crate::xtb::gxtb::multipole::electrostatics::GxtbAnisotropicElectrostatics::
+            gxtb::multipole::electrostatics::Electrostatics::
                 from_gxtb_tables_with_coordination_numbers(
                     structure,
                     prepared.state.coordination_numbers().internal(),

@@ -2,8 +2,9 @@ use super::*;
 use crate::basis::BasisSet;
 use crate::scf::f32_native::{GxtbAesDampingF32, GxtbAesWeightsF32};
 use crate::scf::potential::ScfPotentialScratch;
+use crate::xtb::gxtb;
 use crate::xtb::gxtb::multipole::electrostatics::{DampingParameters, Electrostatics, TermWeights};
-use crate::xtb::GxtbShellTbRuntime;
+
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, Point3};
 use ndarray::{array, Array2};
@@ -244,7 +245,7 @@ fn periodic_tb_static_producer_matches_retained_cpu_owners() {
         );
         let basis = BasisSet::new_gfn2(&structure).unwrap();
         let translations = array![[0.0_f64, 0.0, 0.0], [10.0, 0.0, 0.0], [-10.0, 0.0, 0.0],];
-        let mut runtime = GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+        let mut runtime = gxtb::charge::Expansion::from_gxtb_tables_with_translations(
             &structure,
             &basis,
             &[0.75, 0.35],
@@ -546,27 +547,35 @@ fn periodic_preparation_generates_dense_planes_on_device() {
 
 #[test]
 fn periodic_crossover_resolves_capability_before_dimension() {
-    use crate::xtb::gxtb::scf::{ScfGxtbOneElectronPolicy as H, ScfGxtbScfPolicy as F};
     for n in [34, 263, 264, 612, 1088] {
         for pbc in [
             PeriodicBoundary::Chain,
             PeriodicBoundary::Slab,
             PeriodicBoundary::Bulk,
         ] {
-            assert_eq!(H::MeasuredCrossover.resolve_for_geometry(n, pbc), H::CpuF64);
-            assert_eq!(F::MeasuredCrossover.resolve_for_geometry(n, pbc), F::CpuF64);
             assert_eq!(
-                F::WebGpuF32ResidentScfRequired.resolve_for_geometry(n, pbc),
-                F::WebGpuF32ResidentScfRequired
+                gxtb::scf::OneElectronPolicy::MeasuredCrossover.resolve_for_geometry(n, pbc),
+                gxtb::scf::OneElectronPolicy::CpuF64
+            );
+            assert_eq!(
+                gxtb::scf::IterationPolicy::MeasuredCrossover.resolve_for_geometry(n, pbc),
+                gxtb::scf::IterationPolicy::CpuF64
+            );
+            assert_eq!(
+                gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired
+                    .resolve_for_geometry(n, pbc),
+                gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired
             );
         }
         assert_eq!(
-            H::MeasuredCrossover.resolve_for_geometry(n, PeriodicBoundary::None),
-            H::MeasuredCrossover.resolve_for_nao(n)
+            gxtb::scf::OneElectronPolicy::MeasuredCrossover
+                .resolve_for_geometry(n, PeriodicBoundary::None),
+            gxtb::scf::OneElectronPolicy::MeasuredCrossover.resolve_for_nao(n)
         );
         assert_eq!(
-            F::MeasuredCrossover.resolve_for_geometry(n, PeriodicBoundary::None),
-            F::MeasuredCrossover.resolve_for_nao(n)
+            gxtb::scf::IterationPolicy::MeasuredCrossover
+                .resolve_for_geometry(n, PeriodicBoundary::None),
+            gxtb::scf::IterationPolicy::MeasuredCrossover.resolve_for_nao(n)
         );
     }
 }

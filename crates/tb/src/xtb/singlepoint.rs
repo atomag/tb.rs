@@ -61,8 +61,8 @@ use crate::xtb::gxtb::multipole::electrostatics::{
 };
 use crate::xtb::gxtb::multipole::Electrostatics;
 use crate::xtb::gxtb::repulsion::Input as RepulsionInput;
-use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, RuntimeCache, ScfGxtbOneElectronPolicy};
-use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
+use crate::xtb::gxtb::scf::RuntimeCache;
+use crate::xtb::gxtb::spin;
 use crate::xtb::gxtb::{Model, PreparedSystem, ResponseLevel};
 use crate::xtb::h0::{
     apply_gxtb_h0_local_centered_anisotropy_field, build_hamiltonian_derivative_context,
@@ -1451,7 +1451,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
         GxtbQvszpNormalAdjointSource::RuntimeFinalPotential { .. }
     );
     // Normal runtime differentiates the exact immutable pre-SCF substrate
-    // retained by `GxtbPreparedPreScfComponents`.  Rebuilding the state,
+    // retained by `gxtb::PreparedSystem`.  Rebuilding the state,
     // descriptor bases, integral bundles, and one-electron Hamiltonian here
     // duplicated the complete pre-SCF setup after convergence.  The
     // reconstructed branch remains available only for focused scalar-ledger
@@ -3702,7 +3702,7 @@ pub fn gxtb_spin_fixed_density_response(
     let magnetization = wfn.qsh.get(1).ok_or_else(|| {
         Error::InvalidInput("g-xTB spin response is missing shell magnetization".to_string())
     })?;
-    let spin = GxtbPolarization::from_gxtb_tables(mol, &components.acp_basis)?;
+    let spin = spin::Polarization::from_gxtb_tables(mol, &components.acp_basis)?;
     let shell_potential =
         spin.potential_from_shell_magnetizations(magnetization.as_slice().ok_or_else(|| {
             Error::InvalidInput("g-xTB spin shell magnetization must be contiguous".to_string())
@@ -3790,7 +3790,7 @@ pub fn gxtb_spin_fixed_density_lagrangian(
         &integrals,
         density,
     )?;
-    GxtbPolarization::from_gxtb_tables(source_structure, &basis)?.energy(&wfn)
+    spin::Polarization::from_gxtb_tables(source_structure, &basis)?.energy(&wfn)
 }
 
 /// Four independently gated finite D4S-rev coordinate owners.
@@ -5778,18 +5778,18 @@ mod runtime_guard_tests {
     }
 
     #[test]
-    fn o12_3c_10d_3_nacl_w_only_h0_writer_respects_image_complete_cubic_symmetry() {
+    fn nacl_w_only_h0_writer_respects_image_complete_cubic_symmetry() {
         assert_nacl_h0_writer_cubic_symmetry(false);
     }
 
     #[test]
-    fn o12_3c_10d_4_nacl_density_only_h0_writer_respects_image_complete_cubic_symmetry() {
+    fn nacl_density_only_h0_writer_respects_image_complete_cubic_symmetry() {
         assert_nacl_h0_writer_cubic_symmetry(true);
     }
     #[test]
-    #[cfg(feature = "recovery-tests")]
+    #[cfg(feature = "diagnostic-tests")]
     // Opt-in: discovery-only nine-way x86 H0 owner decomposition; release uses the one-pass capsule ledger
-    fn o12_3c_triclinic_h0_linear_owners_match_released_x86() {
+    fn triclinic_h0_linear_owners_match_released_x86() {
         fn values(descriptor: &serde_json::Value, expected: usize, label: &str) -> Vec<Real> {
             let values = descriptor
                 .as_array()
@@ -6334,7 +6334,7 @@ mod runtime_guard_tests {
     }
 
     #[test]
-    fn o11_2b_water_accepted_density_qvszp_adjoints_match_descriptor_central_difference() {
+    fn water_accepted_density_qvszp_adjoints_match_descriptor_central_difference() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb/water");
         let fixture: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(root.join("solve_fock.json")).unwrap())
@@ -6454,7 +6454,7 @@ mod runtime_guard_tests {
     }
 
     #[test]
-    fn o11_2b_qvszp_basis_derivative_multipoles_match_central_difference() {
+    fn qvszp_basis_derivative_multipoles_match_central_difference() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb/water");
         let structure =
             read_structure(&root.join("water.xyz"), None, CoordinateUnit::Angstrom).unwrap();
@@ -6550,7 +6550,7 @@ mod runtime_guard_tests {
     }
 
     #[test]
-    fn o12_3_qvszp_periodic_basis_derivative_multipoles_match_central_difference() {
+    fn qvszp_periodic_basis_derivative_multipoles_match_central_difference() {
         let lattice_length = 12.0;
         let structure = Structure::new(
             vec![Element::Silicon, Element::Silicon],
@@ -6659,7 +6659,7 @@ mod runtime_guard_tests {
     }
 
     #[test]
-    fn o12_3_qvszp_periodic_h0_basis_derivative_matches_central_difference() {
+    fn qvszp_periodic_h0_basis_derivative_matches_central_difference() {
         let lattice_length = 12.0;
         let structure = Structure::new(
             vec![Element::Silicon, Element::Silicon],
@@ -7271,7 +7271,7 @@ mod runtime_guard_tests {
     }
 
     #[test]
-    fn o11_6_live_gradient_uses_recovered_writer_sequence_exclusively() {
+    fn live_gradient_uses_released_writer_sequence_exclusively() {
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
             vec![
@@ -7400,9 +7400,9 @@ mod runtime_guard_tests {
     }
 
     #[test]
-    #[cfg(feature = "recovery-tests")]
+    #[cfg(feature = "diagnostic-tests")]
     // Opt-in: intermediate x86 q-vSZP vector diagnostic; final-product parity is authoritative
-    fn o11_6_runtime_qvszp_adjoint_vectors_match_x86_water_writer_sequence() {
+    fn runtime_qvszp_adjoint_vectors_match_x86_water_writer_sequence() {
         let _env_lock = crate::scf::test_env::gxtb_env_guard();
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
@@ -7576,7 +7576,7 @@ mod runtime_guard_tests {
     }
 
     #[test]
-    fn o11_6_live_water_gradient_matches_relaxed_energy_central_difference() {
+    fn live_water_gradient_matches_relaxed_energy_central_difference() {
         let _env_lock = crate::scf::test_env::gxtb_env_guard();
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
@@ -8146,7 +8146,7 @@ mod tests {
     }
 
     #[test]
-    fn o11_1_derivative_inventory_covers_every_active_finite_owner_exactly_once() {
+    fn derivative_inventory_covers_every_active_finite_owner_exactly_once() {
         let inventory = gxtb_finite_derivative_owner_inventory();
         validate_gxtb_finite_derivative_owner_inventory(inventory)
             .expect("O11.1 derivative inventory must be structurally complete");
@@ -8904,7 +8904,7 @@ mod tests {
     }
 
     #[test]
-    fn o11_6_default_gxtb_gradient_request_runs_and_returns_finite_gradient() {
+    fn default_gxtb_gradient_request_runs_and_returns_finite_gradient() {
         let _env_lock = crate::scf::test_env::gxtb_env_guard();
 
         let structure = Structure::new(

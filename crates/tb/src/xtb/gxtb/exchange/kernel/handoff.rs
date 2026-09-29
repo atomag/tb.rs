@@ -1,5 +1,6 @@
 use super::source_stage::*;
 use super::*;
+use crate::xtb::gxtb;
 
 /// Source fields produced by the recovered late `get_kfock` DSYMM/DGEMM segment.
 #[derive(Debug, Clone, PartialEq)]
@@ -576,7 +577,7 @@ pub fn gxtb_kfock_default_parameter_table(
         structure,
         basis,
         reference_distances.view(),
-        GxtbMfxKernelParameters::gxtb_2025_defaults(),
+        gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
     )?;
     gxtb_kfock_parameter_table_from_ao_gamma(basis, gamma.view())
 }

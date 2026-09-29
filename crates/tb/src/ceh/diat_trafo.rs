@@ -47,7 +47,7 @@ pub fn diat_trafo(
         kdel,
         nsh_j,
         nsh_i,
-        harmtr_ceh_compatibility,
+        harmtr_ceh_layout,
     );
 }
 
@@ -248,68 +248,8 @@ fn harmtr(maxl: usize, vec: &[Real; 3]) -> Array2<Real> {
     let sin2p = 2.0 * sinp * cosp;
     let sqrt3 = 3.0_f64.sqrt();
 
-    // Changed from MSINDO ordering (0,-1,1,-2,2) to tblite ordering (-2,-1,0,1,2)
-    // d-function indices in tblite (0-based from 4):
-    // 4 = dxy (-2), 5 = dyz (-1), 6 = dz2 (0), 7 = dxz (1), 8 = dx2-y2 (2)
-    //
-    // MSINDO -> tblite mapping:
-    // (5,:)_MSINDO -> (dz2,:) -> (7,:)_tblite (index 6 in 0-based from 4 -> actually 6+4=10?)
-    // Wait, SDIM[2]=9 means indices 0..8, with s(1), p(3), d(5) = 9 total
-    // s: 0, p: 1,2,3, d: 4,5,6,7,8
-    //
-    // tblite d-ordering: (-2,-1,0,1,2) = (dxy, dyz, dz2, dxz, dx2-y2)
-    // Indices: 4=dxy, 5=dyz, 6=dz2, 7=dxz, 8=dx2-y2
-    //
-    // MSINDO d-ordering: (0,-1,1,-2,2) = (dz2, dyz, dxz, dxy, dx2-y2)
-    // MSINDO indices (5,6,7,8,9) in 1-based -> (4,5,6,7,8) in 0-based for d
-    //
-    // Mapping MSINDO -> tblite:
-    // MSINDO(5)=dz2 -> tblite(7)=dz2 (index 6)
-    // MSINDO(6)=dxz -> tblite(8)=dxz (index 7)
-    // MSINDO(7)=dyz -> tblite(6)=dyz (index 5)
-    // MSINDO(8)=dx2-y2 -> tblite(5)=dxy? No wait...
-    //
-    // Let me re-read the Fortran comments:
-    // (5,:)_MSINDO -> (dz2,:) -> (7,:)_tblite
-    // (6,:)_MSINDO -> (dxz,:) -> (8,:)_tblite
-    // (7,:)_MSINDO -> (dyz,:) -> (6,:)_tblite
-    // (8,:)_MSINDO -> (dx2-y2,:) -> (5,:)_tblite
-    // (9,:)_MSINDO -> (dxy,:) -> (9,:)_tblite
-    //
-    // So in 0-based indices (offset by 4 for s+p):
-    // MSINDO(4) = dz2 -> tblite index 6 (dz2)
-    // MSINDO(5) = dxz -> tblite index 7 (dxz)
-    // MSINDO(6) = dyz -> tblite index 5 (dyz)
-    // MSINDO(7) = dx2-y2 -> tblite index 4 (dxy)? No, that doesn't match...
-    //
-    // Wait, the Fortran says (8,:)_MSINDO -> (5,:)_tblite
-    // In 1-based: MSINDO(8) -> tblite(5)
-    // In 0-based from start: MSINDO(7) -> tblite(4)
-    // But tblite(5) in 1-based is dxy (-2), which is index 4 in 0-based
-    //
-    // Actually reading more carefully:
-    // tblite ordering (-2,-1,0,1,2) corresponds to (dxy, dyz, dz2, dxz, dx2-y2)
-    // So: 5=dxy, 6=dyz, 7=dz2, 8=dxz, 9=dx2-y2 in 1-based
-    //
-    // MSINDO ordering (0,-1,1,-2,2) corresponds to (dz2, dyz, dxz, dxy, dx2-y2)
-    // So: 5=dz2, 6=dyz, 7=dxz, 8=dxy, 9=dx2-y2 in 1-based
-    //
-    // Mapping:
-    // MSINDO(5)=dz2 -> tblite(7)=dz2
-    // MSINDO(6)=dyz -> tblite(6)=dyz
-    // MSINDO(7)=dxz -> tblite(8)=dxz
-    // MSINDO(8)=dxy -> tblite(5)=dxy
-    // MSINDO(9)=dx2-y2 -> tblite(9)=dx2-y2
-
-    // In 0-based indices (offset 4):
-    // MSINDO ordering (0,-1,1,-2,2) = (dz2, dyz, dxz, dxy, dx2-y2)
-    // tblite ordering (-2,-1,0,1,2) = (dxy, dyz, dz2, dxz, dx2-y2)
-    let _msindo_dz2 = 4; // MSINDO dz2 at index 4 (0-based from d start)
-    let _msindo_dxz = 5; // MSINDO dxz at index 5
-    let _msindo_dyz = 6; // MSINDO dyz at index 6
-    let _msindo_dxy = 7; // MSINDO dxy at index 7
-    let _msindo_dx2y2 = 8; // MSINDO dx2-y2 at index 8
-
+    // Spherical d-orbitals use zero-based indices 4..9 in the order
+    // (dxy, dyz, dz2, dxz, dx2-y2).
     let tblite_dxy = 4; // tblite dxy at index 4
     let tblite_dyz = 5; // tblite dyz at index 5
     let tblite_dz2 = 6; // tblite dz2 at index 6
@@ -400,7 +340,7 @@ fn harmtr_gxtb_ordered_accumulation(maxl: usize, vec: &[Real; 3]) -> Array2<Real
 /// diagonal.  Its charge regressions are independent of g-xTB recovery, so the
 /// shared CEH entry point keeps that established layout while the source-exact
 /// and released-g-xTB paths above remain separately named and tested.
-fn harmtr_ceh_compatibility(maxl: usize, vec: &[Real; 3]) -> Array2<Real> {
+fn harmtr_ceh_layout(maxl: usize, vec: &[Real; 3]) -> Array2<Real> {
     let length = (vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2]).sqrt();
     let cost = vec[2] / length;
     let snapped;

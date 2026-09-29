@@ -14,6 +14,7 @@ mod h0_response;
 #[path = "gxtb_direct_wiring_tests.rs"]
 mod tests;
 use super::*;
+use crate::xtb::gxtb;
 use crate::xtb::gxtb::response::resident::{Rows, Sources};
 use crate::xtb::gxtb::{Model, PreparedSystem};
 use mctc::io::Structure;
@@ -367,7 +368,7 @@ impl PhysicalResponse {
         let tb3_start = topology.images.len();
         topology.images.extend_from_slice(&images);
         let image_buffer = build.storage("direct TB integer images", &topology.images)?;
-        let second = GxtbSecondOrderShellTb::from_gxtb_tables(structure, basis, cn)?;
+        let second = gxtb::charge::SecondOrder::from_gxtb_tables(structure, basis, cn)?;
         let charge = &second.effective_coulomb().charge;
         const TB_RECORD_BATCH: usize = 4096;
         let records = build.output::<[f32; 32]>("direct TB bounded records", TB_RECORD_BATCH)?;

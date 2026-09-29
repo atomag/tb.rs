@@ -1,3 +1,4 @@
+use crate::xtb::gxtb;
 use std::sync::Arc;
 
 use mctc::env::Real;
@@ -13,7 +14,6 @@ use crate::error::{Error, Result};
 use crate::scf::execution::{PendingScfFockChannels, ScfExecutionFockInput, ScfExecutionHooks};
 use crate::scf::model::{ScfMethodEnergy, ScfMethodHooks, ScfMethodInput, ScfMethodResponseInput};
 use crate::scf::runtime::prepare_disp_vat_buffer;
-use crate::scf::types::ScfGxtbScfPolicy;
 
 /// Cross-cycle Fock prefetch amortizes a blocking readback once the AO matrix
 /// reaches one 64-thread scheduling quantum.
@@ -31,7 +31,7 @@ pub(crate) struct GxtbScfHooks<'a> {
     model_cache: &'a mut RuntimeCache,
     include_repulsion: bool,
     #[cfg_attr(any(not(feature = "webgpu"), target_arch = "wasm32"), allow(dead_code))]
-    webgpu_policy: ScfGxtbScfPolicy,
+    webgpu_policy: gxtb::scf::IterationPolicy,
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
     webgpu: Option<&'a mut crate::scf::f32_native::WebGpuContext>,
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
@@ -52,7 +52,7 @@ impl<'a> GxtbScfHooks<'a> {
         pre_scf: Option<&'a PreparedSystem>,
         model: &'a Model,
         model_cache: &'a mut RuntimeCache,
-        webgpu_policy: ScfGxtbScfPolicy,
+        webgpu_policy: gxtb::scf::IterationPolicy,
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))] mut webgpu: Option<
             &'a mut crate::scf::f32_native::WebGpuContext,
         >,
@@ -454,7 +454,7 @@ impl ScfExecutionHooks for GxtbScfHooks<'_> {
             }
 
             if std::env::var_os("TB_GXTB_WEBGPU_ASYNC_FOCK_OVERLAP").is_some()
-                && self.webgpu_policy == ScfGxtbScfPolicy::WebGpuF32Required
+                && self.webgpu_policy == gxtb::scf::IterationPolicy::WebGpuF32Required
             {
                 let context = self.webgpu.as_deref().ok_or_else(|| {
                     Error::InvalidInput(
@@ -514,9 +514,9 @@ impl ScfExecutionHooks for GxtbScfHooks<'_> {
                     return match super::webgpu::build_fock_channels(context, input, channels) {
                         Ok(()) => Ok(true),
                         Err(_error)
-                            if self.webgpu_policy == ScfGxtbScfPolicy::WebGpuF32WithCpuFallback =>
+                            if self.webgpu_policy == gxtb::scf::IterationPolicy::WebGpuF32WithCpuFallback =>
                         {
-                            self.webgpu_policy = ScfGxtbScfPolicy::CpuF64;
+                            self.webgpu_policy = gxtb::scf::IterationPolicy::CpuF64;
                             Ok(false)
                         }
                         Err(error) => Err(error),
@@ -537,9 +537,9 @@ impl ScfExecutionHooks for GxtbScfHooks<'_> {
                 return match super::webgpu::update_density(context, wavefunction) {
                     Ok(()) => Ok(true),
                     Err(_error)
-                        if self.webgpu_policy == ScfGxtbScfPolicy::WebGpuF32WithCpuFallback =>
+                        if self.webgpu_policy == gxtb::scf::IterationPolicy::WebGpuF32WithCpuFallback =>
                     {
-                        self.webgpu_policy = ScfGxtbScfPolicy::CpuF64;
+                        self.webgpu_policy = gxtb::scf::IterationPolicy::CpuF64;
                         Ok(false)
                     }
                     Err(error) => Err(error),
@@ -559,9 +559,9 @@ impl ScfExecutionHooks for GxtbScfHooks<'_> {
                 return match super::webgpu::update_energy_weighted_density(context, wavefunction) {
                     Ok(()) => Ok(true),
                     Err(_error)
-                        if self.webgpu_policy == ScfGxtbScfPolicy::WebGpuF32WithCpuFallback =>
+                        if self.webgpu_policy == gxtb::scf::IterationPolicy::WebGpuF32WithCpuFallback =>
                     {
-                        self.webgpu_policy = ScfGxtbScfPolicy::CpuF64;
+                        self.webgpu_policy = gxtb::scf::IterationPolicy::CpuF64;
                         Ok(false)
                     }
                     Err(error) => Err(error),
@@ -654,9 +654,9 @@ impl ScfMethodHooks for GxtbScfHooks<'_> {
                             );
                         }
                         Err(_error)
-                            if self.webgpu_policy == ScfGxtbScfPolicy::WebGpuF32WithCpuFallback =>
+                            if self.webgpu_policy == gxtb::scf::IterationPolicy::WebGpuF32WithCpuFallback =>
                         {
-                            self.webgpu_policy = ScfGxtbScfPolicy::CpuF64;
+                            self.webgpu_policy = gxtb::scf::IterationPolicy::CpuF64;
                         }
                         Err(error) => return Err(error),
                     }

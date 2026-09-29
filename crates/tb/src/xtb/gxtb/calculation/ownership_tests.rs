@@ -1,4 +1,5 @@
 use super::*;
+use crate::xtb::gxtb;
 use mctc::io::Element;
 use mctc::io::{Lattice, PeriodicBoundary};
 use nalgebra::{Matrix3, Point3};
@@ -108,16 +109,15 @@ fn session_retains_and_invalidates_preparation() {
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 #[test]
 fn gpu_h0_keeps_the_integral_owner() {
-    use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy};
     let molecule = Structure::new(
         vec![Element::H, Element::H],
         vec![[0.0, 0.0, 0.0].into(), [1.4, 0.0, 0.0].into()],
     )
     .unwrap();
     let mut calculation = Gxtb::default()
-        .with_execution(GxtbExecutionPolicy {
-            one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
-            ..GxtbExecutionPolicy::default()
+        .with_execution(gxtb::scf::ExecutionPolicy {
+            one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
+            ..gxtb::scf::ExecutionPolicy::default()
         })
         .prepare(molecule)
         .unwrap();
@@ -145,7 +145,6 @@ fn gpu_h0_keeps_the_integral_owner() {
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 #[test]
 fn gpu_telemetry_tracks_one_session_across_state_and_geometry_changes() {
-    use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
     let molecule = Structure::new(
         vec![Element::O, Element::H, Element::H],
         vec![
@@ -155,9 +154,9 @@ fn gpu_telemetry_tracks_one_session_across_state_and_geometry_changes() {
         ],
     )
     .unwrap();
-    let method = Gxtb::default().with_execution(GxtbExecutionPolicy {
-        one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
-        scf: ScfGxtbScfPolicy::WebGpuF32GenerationPipelineRequired,
+    let method = Gxtb::default().with_execution(gxtb::scf::ExecutionPolicy {
+        one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
+        scf: gxtb::scf::IterationPolicy::WebGpuF32GenerationPipelineRequired,
     });
     let mut session = method.clone().prepare(molecule.clone()).unwrap();
     assert!(session.gpu_telemetry().is_none());

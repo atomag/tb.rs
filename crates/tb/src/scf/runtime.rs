@@ -14,13 +14,14 @@ use crate::scf::dense_fock::DenseFockContribution;
 use crate::scf::geometry::build_scf_geometry_cache;
 use crate::scf::potential::ScfPotentialScratch;
 use crate::scf::problem::ScfProblem;
-use crate::scf::types::ScfGxtbScfPolicy;
+use crate::xtb::gxtb;
+
 use crate::xtb::gfn2::adapters::build_gfn2_third_order_interaction;
 use crate::xtb::gxtb::charge::Expansion;
 use crate::xtb::gxtb::exchange::Fock as ExchangeFock;
 use crate::xtb::gxtb::multipole::Electrostatics;
 use crate::xtb::gxtb::scf::RuntimeCache;
-use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
+use crate::xtb::gxtb::spin;
 use crate::xtb::gxtb::{Model, PreparedSystem};
 use crate::xtb::h0::{CoreHamiltonian, CoreMethod, H0PreparedMetadata};
 use mctc::env::Real;
@@ -83,7 +84,7 @@ pub(crate) struct Gfn2SinglepointScfRuntime {
 pub(crate) struct GxtbSinglepointScfRuntime {
     pub(crate) aes: Electrostatics,
     pub(crate) shell_tb_runtime: Expansion,
-    pub(crate) spin_polarization: GxtbPolarization,
+    pub(crate) spin_polarization: spin::Polarization,
     pub(crate) dispersion: Option<D4Dispersion>,
     pub(crate) dispersion_cache: Option<ContainerCache>,
     /// Static factors belong to this geometry; `prepare` rebuilds this owner.
@@ -94,7 +95,7 @@ pub(crate) struct GxtbSinglepointScfRuntime {
     pub(crate) model_cache: RuntimeCache,
     pub(crate) dense_fock: Option<Box<dyn DenseFockContribution>>,
     pub(crate) dense_fock_auto: bool,
-    pub(crate) webgpu_policy: ScfGxtbScfPolicy,
+    pub(crate) webgpu_policy: gxtb::scf::IterationPolicy,
     pub(crate) defer_resident_state: bool,
     pub(crate) resident_restart: bool,
     pub(crate) resident_state_pending: bool,
@@ -247,8 +248,8 @@ impl PreparedSinglepointScfState {
 
     pub(crate) fn configure_gxtb_webgpu_scf(
         &mut self,
-        policy: ScfGxtbScfPolicy,
-        adapter: &crate::xtb::gxtb::scf::GxtbAdapterSelector,
+        policy: gxtb::scf::IterationPolicy,
+        adapter: &gxtb::scf::AdapterSelector,
     ) -> Result<()> {
         if policy.requires_dimension_resolution() {
             return Err(Error::InvalidInput(
@@ -289,7 +290,7 @@ impl PreparedSinglepointScfState {
                     Ok(())
                 }
                 Err(_error) if policy.allows_cpu_fallback() => {
-                    runtime.webgpu_policy = ScfGxtbScfPolicy::CpuF64;
+                    runtime.webgpu_policy = gxtb::scf::IterationPolicy::CpuF64;
                     runtime.webgpu = None;
                     Ok(())
                 }
@@ -299,7 +300,7 @@ impl PreparedSinglepointScfState {
         #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
         {
             if policy.allows_cpu_fallback() {
-                runtime.webgpu_policy = ScfGxtbScfPolicy::CpuF64;
+                runtime.webgpu_policy = gxtb::scf::IterationPolicy::CpuF64;
                 Ok(())
             } else if !policy.uses_webgpu() {
                 Ok(())
@@ -314,8 +315,8 @@ impl PreparedSinglepointScfState {
     #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
     pub(crate) fn configure_gxtb_webgpu_scf_with_context(
         &mut self,
-        policy: ScfGxtbScfPolicy,
-        adapter: &crate::xtb::gxtb::scf::GxtbAdapterSelector,
+        policy: gxtb::scf::IterationPolicy,
+        adapter: &gxtb::scf::AdapterSelector,
         context: Option<crate::scf::f32_native::WebGpuContext>,
     ) -> Result<()> {
         if let Some(context) = context {
@@ -546,7 +547,7 @@ impl PreparedSinglepointScfState {
                                 structure, cn,
                             )?,
                             shell_tb_runtime,
-                            spin_polarization: GxtbPolarization::from_gxtb_tables(
+                            spin_polarization: spin::Polarization::from_gxtb_tables(
                                 structure, basis,
                             )?,
                             dispersion: Some(D4Dispersion::from_gxtb(structure)),
@@ -558,7 +559,7 @@ impl PreparedSinglepointScfState {
                             model_cache,
                             dense_fock,
                             dense_fock_auto,
-                            webgpu_policy: ScfGxtbScfPolicy::CpuF64,
+                            webgpu_policy: gxtb::scf::IterationPolicy::CpuF64,
                             defer_resident_state: false,
                             resident_restart: false,
                             resident_state_pending: false,
@@ -1353,7 +1354,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_gxtb_state_installs_recovered_binary_dispersion_by_default() {
+    fn prepared_gxtb_state_installs_released_binary_dispersion_by_default() {
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
             vec![

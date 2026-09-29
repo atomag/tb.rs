@@ -3,9 +3,10 @@ use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::electronic::ElectronicState;
 use crate::scf::model::ScfMethodInput;
 use crate::scf::potential::ScfPotentialScratch;
+use crate::xtb::gxtb;
 use crate::xtb::gxtb::charge::Expansion;
 use crate::xtb::gxtb::multipole::Electrostatics;
-use crate::xtb::gxtb::scf::{GxtbExecutionPolicy, ScfGxtbOneElectronPolicy, ScfGxtbScfPolicy};
+
 use crate::xtb::gxtb::spin::Polarization;
 use crate::xtb::gxtb::{Model, PreparedSystem, ResponseLevel};
 use crate::xtb::singlepoint::{xtb_singlepoint, ScfOptions};
@@ -602,10 +603,10 @@ fn production_required_webgpu_policy_matches_cpu_on_real_fixtures() {
             ..ScfOptions::default()
         };
         let mut gpu_settings = cpu_settings.clone();
-        gpu_settings.gxtb_execution = GxtbExecutionPolicy {
-            one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
-            scf: ScfGxtbScfPolicy::WebGpuF32Required,
-            ..GxtbExecutionPolicy::default()
+        gpu_settings.gxtb_execution = gxtb::scf::ExecutionPolicy {
+            one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
+            scf: gxtb::scf::IterationPolicy::WebGpuF32Required,
+            ..gxtb::scf::ExecutionPolicy::default()
         };
         let cpu = xtb_singlepoint(&structure, &calculator, &mut cpu_wavefunction, cpu_settings)
             .unwrap_or_else(|error| panic!("CPU production fixture {}: {error}", case.name));
@@ -641,7 +642,7 @@ fn production_required_webgpu_policy_matches_cpu_on_real_fixtures() {
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn production_fused_hybrid_matches_legacy_webgpu_on_closed_and_open_shell_fixtures() {
+fn production_fused_hybrid_matches_webgpu_bridge_on_closed_and_open_shell_fixtures() {
     let context = match WebGpuContext::request_blocking() {
         Ok(context) => context,
         Err(error) => {
@@ -670,16 +671,16 @@ fn production_fused_hybrid_matches_legacy_webgpu_on_closed_and_open_shell_fixtur
             ..ScfOptions::default()
         };
         let mut legacy_settings = base.clone();
-        legacy_settings.gxtb_execution = GxtbExecutionPolicy {
-            one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
-            scf: ScfGxtbScfPolicy::WebGpuF32Required,
-            ..GxtbExecutionPolicy::default()
+        legacy_settings.gxtb_execution = gxtb::scf::ExecutionPolicy {
+            one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
+            scf: gxtb::scf::IterationPolicy::WebGpuF32Required,
+            ..gxtb::scf::ExecutionPolicy::default()
         };
         let mut fused_settings = base;
-        fused_settings.gxtb_execution = GxtbExecutionPolicy {
-            one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
-            scf: ScfGxtbScfPolicy::WebGpuF32FusedHybridRequired,
-            ..GxtbExecutionPolicy::default()
+        fused_settings.gxtb_execution = gxtb::scf::ExecutionPolicy {
+            one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
+            scf: gxtb::scf::IterationPolicy::WebGpuF32FusedHybridRequired,
+            ..gxtb::scf::ExecutionPolicy::default()
         };
 
         let legacy = xtb_singlepoint(
@@ -769,10 +770,10 @@ fn production_required_webgpu_analytical_gradients_match_cpu() {
             ..ScfOptions::default()
         };
         let mut gpu_settings = cpu_settings.clone();
-        gpu_settings.gxtb_execution = GxtbExecutionPolicy {
-            one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
-            scf: ScfGxtbScfPolicy::WebGpuF32Required,
-            ..GxtbExecutionPolicy::default()
+        gpu_settings.gxtb_execution = gxtb::scf::ExecutionPolicy {
+            one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
+            scf: gxtb::scf::IterationPolicy::WebGpuF32Required,
+            ..gxtb::scf::ExecutionPolicy::default()
         };
         let cpu = xtb_singlepoint(&structure, &calculator, &mut cpu_wavefunction, cpu_settings)
             .unwrap_or_else(|error| panic!("CPU analytical gradient {}: {error}", case.name));
@@ -821,10 +822,10 @@ fn production_webgpu_iterative_analytical_gradient_matches_central_difference() 
 
     let case = REAL_FIXTURES[0];
     let (structure, _) = prepare_fixture(case);
-    let execution = GxtbExecutionPolicy {
-        one_electron: ScfGxtbOneElectronPolicy::CpuF64,
-        scf: ScfGxtbScfPolicy::WebGpuF32Required,
-        ..GxtbExecutionPolicy::default()
+    let execution = gxtb::scf::ExecutionPolicy {
+        one_electron: gxtb::scf::OneElectronPolicy::CpuF64,
+        scf: gxtb::scf::IterationPolicy::WebGpuF32Required,
+        ..gxtb::scf::ExecutionPolicy::default()
     };
     let calculator =
         crate::xtb::gxtb::GxtbSystem::new(&structure, crate::xtb::gxtb::ResponseLevel::Gradient)
@@ -903,10 +904,10 @@ fn production_webgpu_policy_has_explicit_gradient_fallback_and_periodic_boundary
     let calculator =
         crate::xtb::gxtb::GxtbSystem::new(&structure, crate::xtb::gxtb::ResponseLevel::Gradient)
             .unwrap();
-    let required_execution = GxtbExecutionPolicy {
-        one_electron: ScfGxtbOneElectronPolicy::WebGpuF32Required,
-        scf: ScfGxtbScfPolicy::WebGpuF32Required,
-        ..GxtbExecutionPolicy::default()
+    let required_execution = gxtb::scf::ExecutionPolicy {
+        one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
+        scf: gxtb::scf::IterationPolicy::WebGpuF32Required,
+        ..gxtb::scf::ExecutionPolicy::default()
     };
 
     let mut fallback_wavefunction = ElectronicState::new(calculator.basis(), &structure).unwrap();
@@ -916,10 +917,10 @@ fn production_webgpu_policy_has_explicit_gradient_fallback_and_periodic_boundary
         &mut fallback_wavefunction,
         ScfOptions {
             compute_gradient: true,
-            gxtb_execution: GxtbExecutionPolicy {
-                one_electron: ScfGxtbOneElectronPolicy::WebGpuF32WithCpuFallback,
-                scf: ScfGxtbScfPolicy::WebGpuF32WithCpuFallback,
-                ..GxtbExecutionPolicy::default()
+            gxtb_execution: gxtb::scf::ExecutionPolicy {
+                one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32WithCpuFallback,
+                scf: gxtb::scf::IterationPolicy::WebGpuF32WithCpuFallback,
+                ..gxtb::scf::ExecutionPolicy::default()
             },
             ..ScfOptions::default()
         },
@@ -961,9 +962,9 @@ fn finite_gxtb_required_webgpu_scf_analytical_gradient_matches_cpu() {
     let calculator =
         crate::xtb::gxtb::GxtbSystem::new(&structure, crate::xtb::gxtb::ResponseLevel::Gradient)
             .unwrap();
-    let required_execution = GxtbExecutionPolicy {
-        scf: ScfGxtbScfPolicy::WebGpuF32Required,
-        ..GxtbExecutionPolicy::default()
+    let required_execution = gxtb::scf::ExecutionPolicy {
+        scf: gxtb::scf::IterationPolicy::WebGpuF32Required,
+        ..gxtb::scf::ExecutionPolicy::default()
     };
 
     let mut fallback_wavefunction = ElectronicState::new(calculator.basis(), &structure).unwrap();
@@ -973,9 +974,9 @@ fn finite_gxtb_required_webgpu_scf_analytical_gradient_matches_cpu() {
         &mut fallback_wavefunction,
         ScfOptions {
             compute_gradient: true,
-            gxtb_execution: GxtbExecutionPolicy {
-                scf: ScfGxtbScfPolicy::WebGpuF32Required,
-                ..GxtbExecutionPolicy::default()
+            gxtb_execution: gxtb::scf::ExecutionPolicy {
+                scf: gxtb::scf::IterationPolicy::WebGpuF32Required,
+                ..gxtb::scf::ExecutionPolicy::default()
             },
             ..ScfOptions::default()
         },

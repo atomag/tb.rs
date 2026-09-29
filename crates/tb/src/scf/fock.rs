@@ -1354,7 +1354,7 @@ mod tests {
     }
 
     #[test]
-    fn test_tio2_first_step_prepared_fock_matches_legacy_builder() {
+    fn test_tio2_first_step_prepared_fock_matches_reference_builder() {
         let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         path.push("../../tests/parity_systems/TiO2_rutile.poscar");
         let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
@@ -1919,7 +1919,7 @@ mod tests {
     }
 
     #[test]
-    fn test_materialize_ao_overlap_potential_matches_legacy_preparation_without_ao_local_term() {
+    fn test_materialize_ao_overlap_potential_matches_reference_preparation_without_ao_local_term() {
         let elements = vec![Element::Oxygen, Element::Hydrogen];
         let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.9, 0.0, 0.0)];
         let structure = Structure::new(elements, positions).unwrap();
@@ -2081,7 +2081,7 @@ mod tests {
         assert!(max_dn < 1.0e-12, "down-channel mismatch: {max_dn:e}");
     }
 
-    fn apply_prepared_density_dependent_potential_kernel_legacy_reference(
+    fn apply_prepared_density_dependent_potential_kernel_reference(
         mut fock_a: Option<&mut Array2<f64>>,
         scale_a: f64,
         mut fock_b: Option<&mut Array2<f64>>,
@@ -2148,7 +2148,7 @@ mod tests {
     }
 
     #[test]
-    fn test_apply_prepared_density_dependent_potential_kernel_matches_legacy_three_pass() {
+    fn test_apply_prepared_density_dependent_potential_kernel_matches_reference_three_pass() {
         let elements = vec![Element::Hydrogen, Element::Hydrogen];
         let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)];
         let structure = Structure::new(elements, positions).unwrap();
@@ -2221,7 +2221,7 @@ mod tests {
 
                     let mut single_ref = Array2::eye(nao);
                     let mut single_actual = Array2::eye(nao);
-                    apply_prepared_density_dependent_potential_kernel_legacy_reference(
+                    apply_prepared_density_dependent_potential_kernel_reference(
                         Some(&mut single_ref),
                         1.25,
                         None::<&mut Array2<f64>>,

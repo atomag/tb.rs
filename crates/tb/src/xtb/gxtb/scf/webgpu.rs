@@ -1,5 +1,5 @@
 use super::super::charge::Expansion;
-use super::super::exchange::{GxtbKfockDirectPreparedF32, GxtbMfxOfxDenseFock};
+use super::super::exchange::GxtbKfockDirectPreparedF32;
 use super::super::multipole::Electrostatics;
 use super::super::spin::Polarization;
 use crate::coulomb::multipole::MultipoleInputScratch;
@@ -16,6 +16,7 @@ use crate::scf::f32_native::{
 };
 use crate::scf::model::ScfMethodInput;
 use crate::scf::potential::ScfPotentialScratch;
+use crate::xtb::gxtb;
 use ndarray::{Array1, Array2};
 
 fn f32_vec(values: impl IntoIterator<Item = f64>) -> Vec<f32> {
@@ -637,7 +638,7 @@ fn prepare_generation_kfock_scratch(
     if !scratch.static_prepared {
         let owner = dense_fock
             .as_any_mut()
-            .downcast_mut::<GxtbMfxOfxDenseFock>()
+            .downcast_mut::<gxtb::exchange::Fock>()
             .ok_or_else(|| {
                 Error::InvalidInput(
                     "resident generation KFOCK requires the released g-xTB dense-exchange owner"

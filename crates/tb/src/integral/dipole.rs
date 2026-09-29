@@ -4,8 +4,8 @@
 
 use crate::basis::r#type::Cgto;
 use crate::integral::overlap::{
-    form_product, horizontal_shift, overlap_1d, transform0, transform0_ceh_compatibility, LMAP, LX,
-    MAXL, MAXL2, MLAO, MSAO, SQRT_PI3,
+    form_product, horizontal_shift, overlap_1d, transform0, transform0_ceh_layout, LMAP, LX, MAXL,
+    MAXL2, MLAO, MSAO, SQRT_PI3,
 };
 use mctc::env::{Real, Result};
 use mctc::io::{Lattice, Structure};
@@ -80,7 +80,7 @@ pub(crate) fn dipole_cgto(
 /// The CEH parametrization predates the source-exact f transform now used by
 /// tblite and g-xTB.  Keep that model boundary explicit instead of changing
 /// the shared integral convention.
-pub(crate) fn dipole_cgto_ceh_compatibility(
+pub(crate) fn dipole_cgto_ceh_layout(
     cgto_j: &Cgto,
     cgto_i: &Cgto,
     r2: Real,
@@ -93,7 +93,7 @@ pub(crate) fn dipole_cgto_ceh_compatibility(
         r2,
         vec,
         intcut,
-        transform0_ceh_compatibility,
+        transform0_ceh_layout,
     )
 }
 

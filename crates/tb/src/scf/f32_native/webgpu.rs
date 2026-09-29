@@ -1,5 +1,6 @@
 use super::{wgsl_kernels, ConditionedMetricF32, PairGeometryF32, WgslKernelSource};
 use crate::error::{Error, Result};
+use crate::xtb::gxtb;
 use bytemuck::{Pod, Zeroable};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -542,7 +543,7 @@ impl Drop for ReadbackTicket {
 
 #[cfg(not(target_arch = "wasm32"))]
 static NATIVE_WEBGPU_SHARED: LazyLock<
-    Mutex<HashMap<crate::xtb::gxtb::scf::GxtbAdapterSelector, Arc<WebGpuShared>>>,
+    Mutex<HashMap<gxtb::scf::AdapterSelector, Arc<WebGpuShared>>>,
 > = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Calculation-resident WebGPU resources backed by one process-shared device and pipeline cache.
@@ -614,30 +615,28 @@ impl WebGpuContext {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn selected_adapter_index(
-        selector: &crate::xtb::gxtb::scf::GxtbAdapterSelector,
+        selector: &gxtb::scf::AdapterSelector,
         infos: &[wgpu::AdapterInfo],
     ) -> Result<usize> {
-        use crate::xtb::gxtb::scf::GxtbAdapterSelector;
-
         let matches = match selector {
-            GxtbAdapterSelector::Default => {
+            gxtb::scf::AdapterSelector::Default => {
                 return Err(Error::InvalidInput(
                     "default WebGPU adapter selection must use request_adapter".to_string(),
                 ));
             }
-            GxtbAdapterSelector::Index(index) => {
+            gxtb::scf::AdapterSelector::Index(index) => {
                 if *index < infos.len() {
                     return Ok(*index);
                 }
                 Vec::new()
             }
-            GxtbAdapterSelector::PciBusId(wanted) => infos
+            gxtb::scf::AdapterSelector::PciBusId(wanted) => infos
                 .iter()
                 .enumerate()
                 .filter(|(_, info)| info.device_pci_bus_id.eq_ignore_ascii_case(wanted))
                 .map(|(index, _)| index)
                 .collect(),
-            GxtbAdapterSelector::Name(wanted) => {
+            gxtb::scf::AdapterSelector::Name(wanted) => {
                 let wanted = wanted.to_lowercase();
                 infos
                     .iter()
@@ -674,22 +673,18 @@ impl WebGpuContext {
         }
     }
 
-    async fn request_shared(
-        selector: &crate::xtb::gxtb::scf::GxtbAdapterSelector,
-    ) -> Result<WebGpuShared> {
-        use crate::xtb::gxtb::scf::GxtbAdapterSelector;
-
+    async fn request_shared(selector: &gxtb::scf::AdapterSelector) -> Result<WebGpuShared> {
         let descriptor = Self::instance_descriptor();
         let backends = descriptor.backends;
         let instance = wgpu::Instance::new(descriptor);
         #[cfg(target_arch = "wasm32")]
-        if !matches!(selector, GxtbAdapterSelector::Default) {
+        if !matches!(selector, gxtb::scf::AdapterSelector::Default) {
             return Err(Error::InvalidInput(
                 "explicit physical-adapter selection is unavailable in browser WebGPU".to_string(),
             ));
         }
         let adapter = match selector {
-            GxtbAdapterSelector::Default => instance
+            gxtb::scf::AdapterSelector::Default => instance
                 .request_adapter(&wgpu::RequestAdapterOptions {
                     power_preference: wgpu::PowerPreference::HighPerformance,
                     ..Default::default()
@@ -714,7 +709,7 @@ impl WebGpuContext {
             _ => unreachable!("explicit browser adapter selection rejected above"),
         };
         let adapter_info = adapter.get_info();
-        if matches!(selector, GxtbAdapterSelector::Default)
+        if matches!(selector, gxtb::scf::AdapterSelector::Default)
             && adapter_info.device_type == wgpu::DeviceType::Cpu
         {
             return Err(Error::InvalidInput(format!(
@@ -810,9 +805,7 @@ impl WebGpuContext {
         #[cfg(not(target_arch = "wasm32"))]
         let started = std::time::Instant::now();
         let context = Self::from_shared(
-            Arc::new(
-                Self::request_shared(&crate::xtb::gxtb::scf::GxtbAdapterSelector::Default).await?,
-            ),
+            Arc::new(Self::request_shared(&gxtb::scf::AdapterSelector::Default).await?),
             1,
         );
         #[cfg(not(target_arch = "wasm32"))]
@@ -825,13 +818,13 @@ impl WebGpuContext {
     /// Request a native calculation context backed by the process-shared device.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn request_blocking() -> Result<Self> {
-        Self::request_blocking_with_selector(&crate::xtb::gxtb::scf::GxtbAdapterSelector::Default)
+        Self::request_blocking_with_selector(&gxtb::scf::AdapterSelector::Default)
     }
 
     /// Request a native context pinned to one physical adapter.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn request_blocking_with_selector(
-        selector: &crate::xtb::gxtb::scf::GxtbAdapterSelector,
+        selector: &gxtb::scf::AdapterSelector,
     ) -> Result<Self> {
         let mut shared = NATIVE_WEBGPU_SHARED
             .lock()

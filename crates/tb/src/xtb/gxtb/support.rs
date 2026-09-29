@@ -13,7 +13,7 @@ pub(crate) fn arithmetic_average(lhs: Real, rhs: Real) -> Real {
 fn element_index(atomic_number: usize, max_element: usize) -> Option<usize> {
     (1..=max_element)
         .contains(&atomic_number)
-        .then_some(atomic_number - 1)
+        .then(|| atomic_number - 1)
 }
 
 #[inline]
@@ -79,4 +79,20 @@ pub(crate) fn shell_angular_from_ao_count(
         )));
     }
     Ok((ao_count - 1) / 2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::element_index;
+
+    #[test]
+    fn element_index_rejects_out_of_range_values_before_subtraction() {
+        assert_eq!(element_index(0, 103), None);
+        assert_eq!(element_index(1, 103), Some(0));
+        assert_eq!(element_index(103, 103), Some(102));
+        assert_eq!(element_index(104, 103), None);
+        assert_eq!(element_index(usize::MAX, 103), None);
+        assert_eq!(element_index(0, 0), None);
+        assert_eq!(element_index(1, 0), None);
+    }
 }

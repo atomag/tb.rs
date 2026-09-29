@@ -539,13 +539,13 @@ pub struct GxtbKfockPostCluster3SymmetricSourceFields {
 pub struct GxtbKfockPostCluster3AoCacheUpdateContract {
     pub daxpy_line: usize,
     pub scatter_line: usize,
-    pub target_owner_descriptor: GxtbKfockRecoveredDescriptor,
-    pub daxpy_target_descriptor: GxtbKfockRecoveredDescriptor,
-    pub daxpy_source_descriptor: GxtbKfockRecoveredDescriptor,
-    pub source_matrix_descriptor: GxtbKfockRecoveredDescriptor,
-    pub loop_extent_descriptor: GxtbKfockRecoveredDescriptor,
-    pub daxpy_scale_descriptor: GxtbKfockRecoveredDescriptor,
-    pub scatter_scale_descriptor: GxtbKfockRecoveredDescriptor,
+    pub target_owner_descriptor: GxtbKfockDescriptor,
+    pub daxpy_target_descriptor: GxtbKfockDescriptor,
+    pub daxpy_source_descriptor: GxtbKfockDescriptor,
+    pub source_matrix_descriptor: GxtbKfockDescriptor,
+    pub loop_extent_descriptor: GxtbKfockDescriptor,
+    pub daxpy_scale_descriptor: GxtbKfockDescriptor,
+    pub scatter_scale_descriptor: GxtbKfockDescriptor,
     pub target_base_field_offset: usize,
     pub element_length_field_offset: usize,
     pub column_stride_field_offset: usize,
@@ -879,7 +879,7 @@ pub struct GxtbKfockDenseExchangeProductSourceResidual {
 /// general hidden-source producer.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg(feature = "gxtb-audit")]
-pub struct GxtbKfockRecoveredLoopEntryProductSource {
+pub struct GxtbKfockLoopEntryProductSource {
     pub product_source: Array2<Real>,
     pub replayed_loop_entry: Array2<Real>,
     pub replay_residual: Array2<Real>,
@@ -945,11 +945,11 @@ pub fn gxtb_get_kfock_recover_dense_exchange_product_source_from_loop_entry(
 /// replay residual would mean the handoff contract, not the upstream exchange
 /// model, was mapped incorrectly.
 #[cfg(feature = "gxtb-audit")]
-pub fn gxtb_get_kfock_recovered_loop_entry_product_source(
+pub fn gxtb_get_kfock_released_loop_entry_product_source(
     overlap: ArrayView2<'_, Real>,
     dense_exchange_loop_entry: ArrayView2<'_, Real>,
     dense_exchange_product_scratch: ArrayView2<'_, Real>,
-) -> Result<GxtbKfockRecoveredLoopEntryProductSource> {
+) -> Result<GxtbKfockLoopEntryProductSource> {
     if dense_exchange_product_scratch.dim() != dense_exchange_loop_entry.dim() {
         return Err(Error::InvalidInput(format!(
             "g-xTB get_kfock recovered loop-entry product source needs scratch shape {:?} to match loop-entry shape {:?}",
@@ -983,7 +983,7 @@ pub fn gxtb_get_kfock_recovered_loop_entry_product_source(
         }
     }
 
-    Ok(GxtbKfockRecoveredLoopEntryProductSource {
+    Ok(GxtbKfockLoopEntryProductSource {
         product_source,
         replayed_loop_entry: replayed,
         replay_residual,
@@ -1118,7 +1118,7 @@ pub struct GxtbKfockGlobalSourceProducerElementShellRule {
 /// Recovery status for one descriptor producer in the exchange handoff tracklist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(feature = "gxtb-audit")]
-pub enum GxtbKfockDescriptorProducerRecoveryStatus {
+pub enum GxtbKfockDescriptorProducerStatus {
     /// Binary parity is closed for the available released-binary fixture.
     BinaryParityClosed,
     /// The paper equation and forward/inverse algebra are implemented and tested.
@@ -1169,7 +1169,7 @@ pub struct GxtbKfockDescriptorProducerTrackItem {
     pub paper_equations: &'static str,
     pub producer: &'static str,
     pub consumer: &'static str,
-    pub status: GxtbKfockDescriptorProducerRecoveryStatus,
+    pub status: GxtbKfockDescriptorProducerStatus,
     pub evidence: &'static str,
     pub next_recovery: &'static str,
 }
@@ -1360,7 +1360,7 @@ const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
         paper_equations: "SI Eq. 151-153",
         producer: "P, S, gamma -> MFX source family",
         consumer: "dense Eq.153 Fock/source handoff",
-        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        status: GxtbKfockDescriptorProducerStatus::BinaryParityClosed,
         evidence: "water D4-off Eq.153 source-family and dense get_kfock replay tests",
         next_recovery: "extend released-binary fixture panel beyond H/O",
     },
@@ -1369,7 +1369,7 @@ const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
         paper_equations: "SI Eq. 156",
         producer: "D = P*S",
         consumer: "diag(P*S) source-setup line 1582",
-        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        status: GxtbKfockDescriptorProducerStatus::BinaryParityClosed,
         evidence: "water source-setup fixture line 1582 producer_matrix/source_vector parity",
         next_recovery: "collect C/N/O/F and P/S/Cl source-setup fixtures",
     },
@@ -1378,7 +1378,7 @@ const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
         paper_equations: "SI Eq. 156",
         producer: "P_tilde = 0.5*(P*S + S*P)",
         consumer: "onsite correction Eq.155/159 source projection",
-        status: GxtbKfockDescriptorProducerRecoveryStatus::FormulaParityClosed,
+        status: GxtbKfockDescriptorProducerStatus::FormulaParityClosed,
         evidence: "Sympy diagonal identity and Rust Eq.156 shell-pair projection tests",
         next_recovery: "prove the final projection over non-H/O binary descriptors",
     },
@@ -1387,7 +1387,7 @@ const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
         paper_equations: "SI Eq. 156",
         producer: "W = (P*S) o S; c_j = sum_i W_ij",
         consumer: "source-setup line 2505",
-        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        status: GxtbKfockDescriptorProducerStatus::BinaryParityClosed,
         evidence: "water source-setup fixture line 2505 producer_matrix/source_vector parity",
         next_recovery: "collect p-shell and d-shell source-setup fixtures",
     },
@@ -1396,7 +1396,7 @@ const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
         paper_equations: "SI Eq. 155-156, Eq. 159",
         producer: "Eq.156 source vectors plus onsite_fx_symv target vectors",
         consumer: "late live x6 one-center descriptor solve",
-        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        status: GxtbKfockDescriptorProducerStatus::BinaryParityClosed,
         evidence: "water, PCl3, UO2Cl2, and high-spin FeCl2 released-binary onsite_fx_symv source/target samples are captured and tested; UO2Cl2 central U is completed by the direct Eq.155 s-row descriptor in stack1",
         next_recovery: "extend the same capture contract to additional transition-metal and actinide fixtures",
     },
@@ -1405,7 +1405,7 @@ const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
         paper_equations: "SI Eq. 155, Eq. 159",
         producer: "X[t,s,A] solved from onsite_fx_symv samples",
         consumer: "get_gons -> get_kfock onsite-FX x6",
-        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        status: GxtbKfockDescriptorProducerStatus::BinaryParityClosed,
         evidence: "water, PCl3, high-spin FeCl2, and UO2Cl2 direct-s-row constrained X[t,s,A] descriptors replay binary onsite_fx_symv targets and water get_kfock AO cache",
         next_recovery: "production gate review can now use the D4-off descriptor tracklist as closed",
     },
@@ -1414,7 +1414,7 @@ const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
         paper_equations: "SI Eq. 155-156, Eq. 159",
         producer: "atom-local symv sample sets -> molecule-level X[t,s,A]",
         consumer: "D4-off K-Fock AO-cache replay",
-        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        status: GxtbKfockDescriptorProducerStatus::BinaryParityClosed,
         evidence: "PCl3 and high-spin FeCl2 complete final-sample tensors replay released-binary onsite_fx_symv deltas; UO2Cl2 central U is completed by the binary stack1 direct Eq.155 s-row descriptor plus final samples",
         next_recovery: "extend fixture panel breadth rather than closing a hidden rank gap",
     },
@@ -1423,7 +1423,7 @@ const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
         paper_equations: "SI Eq. 155-156, Eq. 159 and SI Sec. 2.2 one-center constants",
         producer: "paper shell-topology classes -> onsite one-center exchange descriptor coverage",
         consumer: "paper-class Eq.155/159 get_gons descriptor panel",
-        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        status: GxtbKfockDescriptorProducerStatus::BinaryParityClosed,
         evidence: "released-binary water, PCl3, UO2Cl2, and FeCl2 fixtures include internal onsite_fx_symv capture for the s/p/d/f paper shell-class panel; U f-shell rank is closed by the direct s-row descriptor",
         next_recovery: "add more independent molecules, not missing paper shell classes",
     },
@@ -1432,7 +1432,7 @@ const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
         paper_equations: "SI Eq. 153, Eq. 155-159",
         producer: "cluster-2 0.5*S*P*S and cluster-3 P current-source descriptors",
         consumer: "get_kfock Hadamard cluster 2/3 helpers",
-        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        status: GxtbKfockDescriptorProducerStatus::BinaryParityClosed,
         evidence: "six independent cluster-2/cluster-3 descriptor windows match water callsite prefixes",
         next_recovery: "confirm descriptor ownership on p/d/f fixture panels",
     },
@@ -1441,7 +1441,7 @@ const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
         paper_equations: "SI Eq. 153, Eq. 159",
         producer: "real*8 shell-scale arg4 descriptor",
         consumer: "shell_hadamard_add",
-        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        status: GxtbKfockDescriptorProducerStatus::BinaryParityClosed,
         evidence: "water shell-scale arg4 descriptor view pins finite real payload 0.6278142641787432",
         next_recovery: "confirm shell-scale layout on heavier shell panels",
     },
@@ -1450,7 +1450,7 @@ const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
         paper_equations: "SI Eq. 153, Eq. 159",
         producer: "dense product source X",
         consumer: "post-cluster3 DSYMM/DGEMM line-3220/3244 handoff",
-        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        status: GxtbKfockDescriptorProducerStatus::BinaryParityClosed,
         evidence: "water post-cluster3 dense handoff and AO cache replay parity",
         next_recovery: "confirm accumulated BLAS update on non-H/O fixtures",
     },
@@ -1459,7 +1459,7 @@ const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
         paper_equations: "SI Eq. 153, Eq. 159",
         producer: "iStack_580 and iStack_5e0 late scale vectors",
         consumer: "line-3283 DAXPY/scatter and final symmetrization",
-        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        status: GxtbKfockDescriptorProducerStatus::BinaryParityClosed,
         evidence: "water source-setup and post-cluster3 scatter snapshots replay final AO cache",
         next_recovery: "confirm target-index scatter on larger AO dimensions",
     },
@@ -1468,7 +1468,7 @@ const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
         paper_equations: "SI Eq. 151-153, Eq. 155-156, Eq. 159",
         producer: "default runtime descriptor fixture panel organized by paper shell classes",
         consumer: "D4-off production get_gons/get_kfock parity targets",
-        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        status: GxtbKfockDescriptorProducerStatus::BinaryParityClosed,
         evidence: "released-binary water, PCl3, UO2Cl2, and high-spin FeCl2 fixtures cover the paper shell-class and open-shell panel at the internal descriptor-capture boundary, including direct s-row recovery for central U",
         next_recovery: "production activation can be reviewed with D4 still excluded",
     },
@@ -1477,7 +1477,7 @@ const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
         paper_equations: "SI Eq. 119-120 and SI Eq. 155-159 plus unrestricted SCF Eq. 16-22",
         producer: "alpha/beta Eq.156 dual-density windows plus charge/magnetization descriptors",
         consumer: "spin-resolved MFX/OFX K-Fock path",
-        status: GxtbKfockDescriptorProducerRecoveryStatus::BinaryParityClosed,
+        status: GxtbKfockDescriptorProducerStatus::BinaryParityClosed,
         evidence: "released-binary high-spin FeCl2 internal alpha/beta source descriptors reproduce total magnetization 4 and Fe d-shell magnetization",
         next_recovery: "extend alpha/beta internal parity to a second transition-metal spin-state fixture",
     },
@@ -1486,7 +1486,7 @@ const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
         paper_equations: "SI Eq. 160-161",
         producer: "self-consistent revD4 charge/CN dispersion descriptors",
         consumer: "dispersion Fock/potential contribution",
-        status: GxtbKfockDescriptorProducerRecoveryStatus::ExcludedFromD4OffParity,
+        status: GxtbKfockDescriptorProducerStatus::ExcludedFromD4OffParity,
         evidence: "D4/revD4 is intentionally disabled for electronic exchange parity",
         next_recovery: "recover after electronic MFX/OFX/K-Fock parity is stable",
     },
@@ -1495,7 +1495,7 @@ const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
         paper_equations: "SI Eq. 23-24, SI Eq. 153, and SI Eq. 155-159",
         producer: "coordinate descriptor differentials dS, dq-vSZP induced dS, dgamma/dR, and dLambda/dR",
         consumer: "gradient-side MFX/OFX Eq.23/24 descriptor parity tests",
-        status: GxtbKfockDescriptorProducerRecoveryStatus::FormulaParityClosed,
+        status: GxtbKfockDescriptorProducerStatus::FormulaParityClosed,
         evidence: "finite-difference parity for Eq.153 MFX dS and dgamma derivatives, Eq.156/Eq.155 OFX dS and dLambda derivatives, q-vSZP chain rule, and combined coordinate-direction energy assembly",
         next_recovery: "add external binary total-gradient fixtures after the production gate policy decision",
     },
@@ -1504,7 +1504,7 @@ const GXTB_KFOCK_DESCRIPTOR_PRODUCER_TRACKLIST:
         paper_equations: "SI Eq. 23-24",
         producer: "full coordinate-direction descriptors dS + dq-vSZP + dgamma + dLambda at fixed P",
         consumer: "MFX/OFX electronic Eq.23/24 gradient assembly",
-        status: GxtbKfockDescriptorProducerRecoveryStatus::FormulaParityClosed,
+        status: GxtbKfockDescriptorProducerStatus::FormulaParityClosed,
         evidence: "central-difference tests assemble SI Eq.23/24 MFX and OFX directional energy derivatives from recovered dS, dq-vSZP, dgamma, and dLambda descriptors",
         next_recovery: "wire the descriptor assembly into the production nuclear-gradient driver after gate activation review",
     },
@@ -1527,9 +1527,9 @@ pub fn gxtb_kfock_descriptor_producer_unresolved_tracklist(
         .filter(|item| {
             matches!(
                 item.status,
-                GxtbKfockDescriptorProducerRecoveryStatus::RequiresRecovery
-                    | GxtbKfockDescriptorProducerRecoveryStatus::SyntheticTopologyCoverage
-                    | GxtbKfockDescriptorProducerRecoveryStatus::FixtureLimited
+                GxtbKfockDescriptorProducerStatus::RequiresRecovery
+                    | GxtbKfockDescriptorProducerStatus::SyntheticTopologyCoverage
+                    | GxtbKfockDescriptorProducerStatus::FixtureLimited
             )
         })
         .collect()
@@ -1820,7 +1820,7 @@ pub fn gxtb_kfock_global_upstream_element_shell_source_producer_product_source(
 /// Recovered dense-exchange source-producer state for one loop-entry observation.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg(feature = "gxtb-audit")]
-pub struct GxtbKfockGeneralSourceProducerRecovery {
+pub struct GxtbKfockGeneralSourceProducerEvidence {
     pub source_family: GxtbKfockProductSources,
     pub coefficients: GxtbKfockShellPairCoefficients,
     pub required_product_source: Array2<Real>,
@@ -2156,7 +2156,7 @@ pub fn gxtb_kfock_recover_general_source_producer_from_loop_entry(
     overlap: ArrayView2<'_, Real>,
     dense_exchange_loop_entry: ArrayView2<'_, Real>,
     dense_exchange_product_scratch: ArrayView2<'_, Real>,
-) -> Result<GxtbKfockGeneralSourceProducerRecovery> {
+) -> Result<GxtbKfockGeneralSourceProducerEvidence> {
     if dense_exchange_product_scratch.dim() != dense_exchange_loop_entry.dim() {
         return Err(Error::InvalidInput(format!(
             "g-xTB general source-producer recovery needs scratch shape {:?} to match loop-entry shape {:?}",
@@ -2197,7 +2197,7 @@ pub fn gxtb_kfock_recover_general_source_producer_from_loop_entry(
         max_abs_loop_entry_replay_residual_col,
     ) = gxtb_kfock_max_abs_matrix_entry(loop_entry_replay_residual.view());
 
-    Ok(GxtbKfockGeneralSourceProducerRecovery {
+    Ok(GxtbKfockGeneralSourceProducerEvidence {
         source_family,
         coefficients,
         required_product_source,
@@ -2603,8 +2603,8 @@ pub fn gxtb_kfock_dense_handoff_stage_product_sym(
 /// Full finite AO-cache handoff driven by a loop-entry-recovered product source.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg(feature = "gxtb-audit")]
-pub struct GxtbKfockRecoveredLoopEntryDenseHandoff {
-    pub recovered_product_source: GxtbKfockRecoveredLoopEntryProductSource,
+pub struct GxtbKfockLoopEntryDenseHandoff {
+    pub recovered_product_source: GxtbKfockLoopEntryProductSource,
     pub ao_cache_handoff: GxtbKfockCacheAssembly,
 }
 
@@ -2615,15 +2615,15 @@ pub struct GxtbKfockRecoveredLoopEntryDenseHandoff {
 /// normal typed AO-cache handoff. This remains a fixture bridge; active SCC
 /// exchange wiring is owned by the combined runtime with live shell charges.
 #[cfg(feature = "gxtb-audit")]
-pub fn gxtb_kfock_dense_handoff_stage_recovered_loop_entry_source_sym(
+pub fn gxtb_kfock_dense_handoff_stage_released_loop_entry_source_sym(
     overlap: ArrayView2<'_, Real>,
     binary_dense_exchange_loop_entry: ArrayView2<'_, Real>,
     source_stage: &GxtbKfockSourceStage,
     dense_exchange_product_scratch: ArrayView2<'_, Real>,
     scatter_target_indices: &[usize],
     final_worker_scale: Real,
-) -> Result<GxtbKfockRecoveredLoopEntryDenseHandoff> {
-    let recovered_product_source = gxtb_get_kfock_recovered_loop_entry_product_source(
+) -> Result<GxtbKfockLoopEntryDenseHandoff> {
+    let recovered_product_source = gxtb_get_kfock_released_loop_entry_product_source(
         overlap,
         binary_dense_exchange_loop_entry,
         dense_exchange_product_scratch,
@@ -2637,7 +2637,7 @@ pub fn gxtb_kfock_dense_handoff_stage_recovered_loop_entry_source_sym(
         final_worker_scale,
     )?;
 
-    Ok(GxtbKfockRecoveredLoopEntryDenseHandoff {
+    Ok(GxtbKfockLoopEntryDenseHandoff {
         recovered_product_source,
         ao_cache_handoff,
     })

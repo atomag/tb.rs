@@ -1,4 +1,5 @@
 use super::*;
+use crate::xtb::gxtb;
 
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 #[inline]
@@ -20,8 +21,8 @@ pub(super) fn build_singlepoint_runtime(
         calc,
         compute_derivatives,
         integral_cutoff,
-        &GxtbExecutionPolicy::default(),
-        &crate::xtb::gxtb::scf::GxtbAdapterSelector::default(),
+        &gxtb::scf::ExecutionPolicy::default(),
+        &gxtb::scf::AdapterSelector::default(),
     )?;
     Ok(runtime)
 }
@@ -30,7 +31,7 @@ fn prepare_h0(
     runtime: &mut SinglepointExecutionRuntime,
     mol: &Structure,
     components: &Arc<PreparedSystem>,
-    policy: ScfGxtbOneElectronPolicy,
+    policy: gxtb::scf::OneElectronPolicy,
 ) -> Result<()> {
     if policy.requires_dimension_resolution() {
         return Err(Error::InvalidInput(
@@ -38,10 +39,10 @@ fn prepare_h0(
                 .to_string(),
         ));
     }
-    if policy == ScfGxtbOneElectronPolicy::CpuF64 {
+    if policy == gxtb::scf::OneElectronPolicy::CpuF64 {
         return Ok(());
     }
-    let fallback = policy == ScfGxtbOneElectronPolicy::WebGpuF32WithCpuFallback;
+    let fallback = policy == gxtb::scf::OneElectronPolicy::WebGpuF32WithCpuFallback;
     if mol.periodic != PeriodicBoundary::None {
         if fallback {
             return Ok(());
@@ -136,8 +137,8 @@ pub(super) fn prepare_singlepoint_runtime(
     calc: &impl PreparedXtbSystem,
     compute_derivatives: bool,
     integral_cutoff: Real,
-    gxtb_execution: &GxtbExecutionPolicy,
-    gxtb_adapter: &crate::xtb::gxtb::scf::GxtbAdapterSelector,
+    gxtb_execution: &gxtb::scf::ExecutionPolicy,
+    gxtb_adapter: &gxtb::scf::AdapterSelector,
 ) -> Result<()> {
     let collect_timing = diagnostic_env_var_os!("TB_DEBUG_RUNTIME_TIMING").is_some();
     let total_started = collect_timing.then(Instant::now);

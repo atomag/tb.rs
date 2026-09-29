@@ -1,8 +1,6 @@
 use super::*;
 use crate::xtb::gxtb::support::shell_hardness_from_table;
 
-#[doc(hidden)]
-pub use self::Kernel as GxtbMfxKernelParameters;
 /// Mulliken-approximated exchange Fock contribution.
 pub use super::dense_fock::MullikenFock as Fock;
 
@@ -51,7 +49,7 @@ impl GxtbMfxAtomParameters {
     }
 }
 
-impl GxtbMfxKernelParameters {
+impl Kernel {
     /// Use the recovered g-xTB 2025 SI Eq. 149 kernel defaults.
     ///
     /// The x86_64 `new_exchange_fock` field trace shows `get_gmulliken_0d`
@@ -757,7 +755,7 @@ pub fn mfx_screened_gamma_from_effective_hardness(
     distance: Real,
     reference_distance: Real,
     effective_hardness: Real,
-    parameters: GxtbMfxKernelParameters,
+    parameters: Kernel,
 ) -> Result<Real> {
     parameters.validate()?;
     if !distance.is_finite() || distance < 0.0 {
@@ -832,7 +830,7 @@ pub fn mfx_screened_gamma(
     shell_hubbard_i: Real,
     shell_hubbard_j: Real,
     xi: Real,
-    parameters: GxtbMfxKernelParameters,
+    parameters: Kernel,
 ) -> Result<Real> {
     let averaged_hubbard = mfx_validated_average_hardness(shell_hubbard_i, shell_hubbard_j, xi)?;
     mfx_screened_gamma_from_effective_hardness(
@@ -848,7 +846,7 @@ pub fn mfx_screened_gamma_radial_derivative_from_effective_hardness(
     distance: Real,
     reference_distance: Real,
     effective_hardness: Real,
-    parameters: GxtbMfxKernelParameters,
+    parameters: Kernel,
 ) -> Result<Real> {
     parameters.validate()?;
     if !distance.is_finite() || distance < 0.0 {
@@ -913,7 +911,7 @@ pub fn mfx_screened_gamma_radial_derivative(
     shell_hubbard_i: Real,
     shell_hubbard_j: Real,
     xi: Real,
-    parameters: GxtbMfxKernelParameters,
+    parameters: Kernel,
 ) -> Result<Real> {
     let averaged_hubbard = mfx_validated_average_hardness(shell_hubbard_i, shell_hubbard_j, xi)?;
     mfx_screened_gamma_radial_derivative_from_effective_hardness(
@@ -934,7 +932,7 @@ pub fn gxtb_mfx_ao_gamma_from_tables(
     structure: &Structure,
     basis: &BasisSet,
     reference_distances: ArrayView2<'_, Real>,
-    parameters: GxtbMfxKernelParameters,
+    parameters: Kernel,
 ) -> Result<Array2<Real>> {
     parameters.validate()?;
     validate_gxtb_mfx_gamma_inputs(structure, basis, reference_distances)?;
@@ -1008,7 +1006,7 @@ pub fn gxtb_mfx_ao_gamma_from_tables_periodic_images(
     structure: &Structure,
     basis: &BasisSet,
     reference_distances: ArrayView2<'_, Real>,
-    parameters: GxtbMfxKernelParameters,
+    parameters: Kernel,
     translations: ArrayView2<'_, Real>,
 ) -> Result<Array2<Real>> {
     parameters.validate()?;

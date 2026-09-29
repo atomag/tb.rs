@@ -18,9 +18,6 @@ use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::Array2;
 
-#[doc(hidden)]
-pub use self::Polarization as GxtbSpinPolarization;
-
 /// Environment flag used by the parity probe to emit g-xTB spin scalar/potential traces.
 #[cfg(feature = "runtime-diagnostics")]
 pub const GXTB_SPIN_TRACE_ENV: &str = "TB_DEBUG_GXTB_SPIN";
@@ -32,7 +29,7 @@ pub struct Polarization {
     total_shells: usize,
 }
 
-impl GxtbSpinPolarization {
+impl Polarization {
     /// Build the SI Eq. 121 onsite `W_l,l',A` matrices from the closed g-xTB
     /// WB97M-V spin constants and element-wise `pa_wll_scale` table.
     pub fn from_gxtb_tables(structure: &Structure, basis: &BasisSet) -> Result<Self> {

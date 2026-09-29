@@ -105,10 +105,6 @@ pub use dense_fock::SourceGeneratorOutput;
 pub use dense_fock::{Energy, Fock};
 
 #[doc(hidden)]
-pub use dense_fock::{GxtbKfockRuntimeStatus, GxtbMfxDenseFock, GxtbMfxOfxDenseFock};
+pub use dense_fock::GxtbKfockRuntimeStatus;
 #[doc(hidden)]
 pub use kernel::GxtbKfockOnecenterSource;
-#[doc(hidden)]
-pub use mulliken::GxtbMfxKernelParameters;
-#[doc(hidden)]
-pub use onsite::GxtbOfxDenseFock;

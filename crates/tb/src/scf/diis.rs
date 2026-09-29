@@ -344,13 +344,13 @@ mod tests {
     #![allow(dead_code)]
     use super::*;
     use ndarray::array;
-    #[cfg(any(feature = "binary-audit-tests", feature = "recovery-tests"))]
+    #[cfg(any(feature = "binary-audit-tests", feature = "diagnostic-tests"))]
     use serde_json::Value;
-    #[cfg(any(feature = "binary-audit-tests", feature = "recovery-tests"))]
+    #[cfg(any(feature = "binary-audit-tests", feature = "diagnostic-tests"))]
     use std::collections::BTreeMap;
-    #[cfg(any(feature = "binary-audit-tests", feature = "recovery-tests"))]
+    #[cfg(any(feature = "binary-audit-tests", feature = "diagnostic-tests"))]
     use std::fs;
-    #[cfg(any(feature = "binary-audit-tests", feature = "recovery-tests"))]
+    #[cfg(any(feature = "binary-audit-tests", feature = "diagnostic-tests"))]
     use std::path::Path;
 
     #[test]
@@ -500,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "recovery-tests")]
+    #[cfg(feature = "diagnostic-tests")]
     // Opt-in: diagnostic decomposition of the named Fe3O4 cycle-10 DIIS boundary
     fn compare_fe3o4_cycle10_diis_components() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -813,7 +813,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "recovery-tests")]
+    #[cfg(feature = "diagnostic-tests")]
     // Opt-in: diagnostic comparison for the named late-DIIS boundary
     fn compare_late_f_element_diis_solvers_to_released_boundary() {
         for (case, relative_path) in [

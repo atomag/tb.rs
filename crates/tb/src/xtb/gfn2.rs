@@ -16,7 +16,7 @@ mod system;
 pub use adapters::{gfn2_rep_alpha, gfn2_rep_zeff, gfn2_repulsion_parameters};
 pub use calculation::Gfn2Calculation;
 pub use method::{Gfn2, Gfn2Dispersion};
-#[cfg(test)]
+#[cfg(any(test, feature = "fixtures"))]
 pub(crate) use system::Gfn2System;
 
 use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_PARAMETER, GFN2_SHELL_HUBBARD_DELTA};

@@ -806,7 +806,7 @@ fn charged_oxide_fragment_structure() -> Structure {
 }
 
 #[test]
-fn o11_4_d4srev_atm_matches_component_central_difference() {
+fn d4srev_atm_matches_component_central_difference() {
     let structure = charged_oxide_fragment_structure();
     let d4 = D4Dispersion::from_gxtb(&structure);
     let mut cache = ContainerCache::new();

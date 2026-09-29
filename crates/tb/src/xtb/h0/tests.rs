@@ -9,8 +9,9 @@ use crate::scf::fock::{
 use crate::scf::geometry::build_integral_bundle_for_structure;
 use crate::scf::potential::{Potential, ScfPotentialScratch};
 use crate::xtb::gfn2::Gfn2Parameters;
+use crate::xtb::gxtb;
 use crate::xtb::qvszp::{gxtb_qvszp_basis_table, QvszpBasisTable};
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 use crate::xtb::qvszp::{parse_qvszp_basis_table, QvszpDescriptorState};
 use mctc::data::atomic_radius;
 use mctc::io::{read_structure, CoordinateUnit, Element, Lattice, PeriodicBoundary};
@@ -263,7 +264,7 @@ fn test_gfn2_shell_parameter_mapping_uses_angular_momentum() {
 }
 
 #[test]
-fn test_gfn2_direct_static_h0_matches_legacy_parameter_tables() {
+fn test_gfn2_direct_static_h0_matches_reference_parameter_tables() {
     let structure = Structure::new(
         vec![
             Element::Manganese,
@@ -793,7 +794,7 @@ fn test_gxtb_hamiltonian_uses_linear_shell_polynomial_distance() {
 }
 
 #[test]
-fn test_gxtb_h0_paper_linear_mode_uses_recovered_shpoly2_source() {
+fn test_gxtb_h0_paper_linear_mode_uses_released_shpoly2_source() {
     let mut h0 = CoreHamiltonian::new_gfn2(&Structure::default(), &BasisSet::default()).unwrap();
     h0.method = CoreMethod::Gxtb;
     h0.ntyp = 1;
@@ -810,7 +811,7 @@ fn test_gxtb_h0_paper_linear_mode_uses_recovered_shpoly2_source() {
 }
 
 #[test]
-fn test_gxtb_h0_default_shell_polynomial_uses_recovered_generic_binary_slots() {
+fn test_gxtb_h0_default_shell_polynomial_uses_released_generic_binary_slots() {
     let mut h0 = CoreHamiltonian::new_gfn2(&Structure::default(), &BasisSet::default()).unwrap();
     h0.method = CoreMethod::Gxtb;
     h0.ntyp = 1;
@@ -917,7 +918,7 @@ fn gxtb_h0_water_structure_bohr() -> Structure {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 // Opt-in: diagnostic parity reducer for g-xTB H0 overlap_cgto output before diat_trafo
 fn diagnose_gxtb_h0_overlap_cgto_raw_outputs_against_binary() {
     let table = parse_qvszp_basis_table(
@@ -997,8 +998,8 @@ fn diagnose_gxtb_h0_overlap_cgto_raw_outputs_against_binary() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-// Opt-in: q-vSZP source-table recovery audit; run with --features recovery-tests
+#[cfg(feature = "diagnostic-tests")]
+// Opt-in: q-vSZP source-table recovery audit; run with --features diagnostic-tests
 fn gxtb_h0_qvszp_descriptor_states_reproduce_binary_overlap_source_block() {
     let table = parse_qvszp_basis_table(
         &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
@@ -1084,8 +1085,8 @@ fn gxtb_h0_qvszp_descriptor_states_reproduce_binary_overlap_source_block() {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
-// Opt-in: q-vSZP source-table recovery audit; run with --features recovery-tests
+#[cfg(feature = "diagnostic-tests")]
+// Opt-in: q-vSZP source-table recovery audit; run with --features diagnostic-tests
 fn gxtb_h0_basis_set_reproduces_binary_overlap_source_block_from_qeff_state() {
     let table = parse_qvszp_basis_table(
         &fs::read_to_string(workspace_root().join("ref/qvSZP/q-vSZP_basis/basisq_gxtb"))
@@ -1249,7 +1250,7 @@ fn update_gxtb_h0_source_block_best(
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 // Opt-in: diagnostic parity reducer for g-xTB H0-adapted q-vSZP source blocks
 fn diagnose_gxtb_h0_qvszp_source_blocks_against_binary() {
     let table = parse_qvszp_basis_table(
@@ -1801,7 +1802,7 @@ fn released_qvszp_h0_adjoint_matches_per_atom_matrix_replay() {
 }
 
 #[test]
-fn o12_3c_10c_periodic_context_retains_same_atom_images_for_complete_adjoint() {
+fn periodic_context_retains_same_atom_images_for_complete_adjoint() {
     let structure = Structure::new(vec![Element::Hydrogen], vec![Point3::new(0.0, 0.0, 0.0)])
         .unwrap()
         .with_lattice(
@@ -2193,7 +2194,7 @@ fn test_fused_h0_forward_transform_matches_component_transform_for_spd_pairs() {
 }
 
 #[test]
-fn test_fused_geometry_builder_matches_legacy_nonperiodic_path() {
+fn test_fused_geometry_builder_matches_reference_nonperiodic_path() {
     let structure = Structure::new(
         vec![Element::Hydrogen, Element::Hydrogen],
         vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
@@ -2240,7 +2241,7 @@ fn test_fused_geometry_builder_matches_legacy_nonperiodic_path() {
 }
 
 #[test]
-fn test_fused_geometry_builder_matches_legacy_tio2_periodic_path() {
+fn test_fused_geometry_builder_matches_reference_tio2_periodic_path() {
     let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     path.push("../../tests/parity_systems/TiO2_rutile.poscar");
     let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
@@ -2483,7 +2484,7 @@ fn test_dense_reference_onsite_traverses_unique_shell_pairs() {
 
 #[test]
 #[cfg(feature = "fixtures")]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 // Opt-in: diagnostic comparison of the MnO2 H0 q-vSZP source block at the released diat_trafo boundary
 fn diagnose_mno2_h0_raw_block_against_released_diat_trafo_entry() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
@@ -2494,7 +2495,7 @@ fn diagnose_mno2_h0_raw_block_against_released_diat_trafo_entry() {
     path.push("tests/parity_systems/MnO2_pyrolusite.poscar");
     let mut structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
     structure.num_unpaired = 6;
-    let model = crate::xtb::GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, structure.total_charge)
         .unwrap();
@@ -2568,7 +2569,7 @@ fn diagnose_mno2_h0_raw_block_against_released_diat_trafo_entry() {
 }
 
 #[test]
-fn test_sparse_integral_bundle_materializes_legacy_dense_multipoles() {
+fn test_sparse_integral_bundle_materializes_reference_dense_multipoles() {
     let structure = Structure::new(
         vec![Element::Hydrogen, Element::Hydrogen],
         vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
@@ -2913,11 +2914,11 @@ fn matrix_stats_for_diag(label: &str, matrix: ArrayView2<'_, Real>) {
 }
 
 #[test]
-#[cfg(feature = "recovery-tests")]
+#[cfg(feature = "diagnostic-tests")]
 // Opt-in: diagnostic Fe3O4/PBC H0 field generator comparison
 fn diagnose_fe3o4_h0_binary_field_generator_variants() {
     let structure = fe3o4_fieldgen_test_structure();
-    let model = crate::xtb::GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let translations = crate::xtb::gxtb::gxtb_lattice_translations(&structure, 30.0).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_explicit_translations(&structure, 0.0, translations.view())
@@ -3078,7 +3079,7 @@ fn fe3o4_binary_anisotropy_field_reduces_h0_matrix_residual() {
     let binary_path = std::env::var("TB_GXTB_BINARY_H0_MATRIX")
         .expect("set TB_GXTB_BINARY_H0_MATRIX to the recovered binary H0 matrix dump");
     let structure = fe3o4_fieldgen_test_structure();
-    let model = crate::xtb::GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let translations = crate::xtb::gxtb::gxtb_lattice_translations(&structure, 30.0).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_explicit_translations(&structure, 0.0, translations.view())
@@ -3124,7 +3125,7 @@ fn fe3o4_binary_anisotropy_field_reduces_h0_matrix_residual() {
 #[test]
 fn fe3o4_gxtb_h0_pair_blocks_reassemble_fused_h0() {
     let structure = fe3o4_fieldgen_test_structure();
-    let model = crate::xtb::GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let translations = crate::xtb::gxtb::gxtb_lattice_translations(&structure, 30.0).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_explicit_translations(&structure, 0.0, translations.view())
@@ -3176,7 +3177,7 @@ fn fe3o4_h0_pair_block_accumulation_rejects_central_only_shortcut() {
     let binary_path = std::env::var("TB_GXTB_BINARY_H0_MATRIX")
         .expect("set TB_GXTB_BINARY_H0_MATRIX to the recovered binary H0 matrix dump");
     let structure = fe3o4_fieldgen_test_structure();
-    let model = crate::xtb::GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let translations = crate::xtb::gxtb::gxtb_lattice_translations(&structure, 30.0).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_explicit_translations(&structure, 0.0, translations.view())
@@ -3347,7 +3348,7 @@ fn max_abs_slice_delta(lhs: &[Real], rhs: &[Real]) -> Real {
 
 fn fe3o4_binary_mode_h0_overlap() -> (Structure, BasisSet, Array2<Real>, Array2<Real>) {
     let structure = fe3o4_fieldgen_test_structure();
-    let model = crate::xtb::GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let translations = crate::xtb::gxtb::gxtb_lattice_translations(&structure, 30.0).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_explicit_translations(&structure, 0.0, translations.view())
@@ -3634,7 +3635,7 @@ impl DenseExchangeComponent {
 
 fn fe3o4_fixed_density_fock_fixture() -> Fe3o4FixedDensityFockFixture {
     let structure = fe3o4_fieldgen_test_structure();
-    let model = crate::xtb::GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let translations = crate::xtb::gxtb::gxtb_lattice_translations(&structure, 30.0).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_explicit_translations(&structure, 0.0, translations.view())
@@ -3789,7 +3790,7 @@ fn charge_component_energy_and_fock(
     let mut potential = ScfPotentialScratch::new(&fixture.structure, &fixture.basis, 1);
     let energy = match component {
         ChargeFockComponent::Tb1Onsite => {
-            let runtime = crate::xtb::GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+            let runtime = gxtb::charge::Expansion::from_gxtb_tables_with_translations(
                 &fixture.structure,
                 &fixture.basis,
                 &fixture.coordination_numbers,
@@ -3812,7 +3813,7 @@ fn charge_component_energy_and_fock(
                 .unwrap()
         }
         ChargeFockComponent::Tb1Offsite => {
-            let runtime = crate::xtb::GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+            let runtime = gxtb::charge::Expansion::from_gxtb_tables_with_translations(
                 &fixture.structure,
                 &fixture.basis,
                 &fixture.coordination_numbers,
@@ -3840,7 +3841,7 @@ fn charge_component_energy_and_fock(
                 .unwrap()
         }
         ChargeFockComponent::Tb2 => {
-            let mut runtime = crate::xtb::GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+            let mut runtime = gxtb::charge::Expansion::from_gxtb_tables_with_translations(
                 &fixture.structure,
                 &fixture.basis,
                 &fixture.coordination_numbers,
@@ -3854,7 +3855,7 @@ fn charge_component_energy_and_fock(
             runtime.second_order_cache_mut().energy(qsh).unwrap()
         }
         ChargeFockComponent::Tb3 => {
-            let runtime = crate::xtb::GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+            let runtime = gxtb::charge::Expansion::from_gxtb_tables_with_translations(
                 &fixture.structure,
                 &fixture.basis,
                 &fixture.coordination_numbers,
@@ -3877,7 +3878,7 @@ fn charge_component_energy_and_fock(
                 .unwrap()
         }
         ChargeFockComponent::Tb4 => {
-            let runtime = crate::xtb::GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+            let runtime = gxtb::charge::Expansion::from_gxtb_tables_with_translations(
                 &fixture.structure,
                 &fixture.basis,
                 &fixture.coordination_numbers,
@@ -3900,14 +3901,14 @@ fn charge_component_energy_and_fock(
         ChargeFockComponent::AesBinaryActive | ChargeFockComponent::AesPaperAll => {
             let weights = match component {
                 ChargeFockComponent::AesBinaryActive => {
-                    crate::xtb::gxtb::multipole::electrostatics::GxtbAesTermWeights::production_fock_defaults()
+                    gxtb::multipole::electrostatics::TermWeights::production_fock_defaults()
                 }
                 ChargeFockComponent::AesPaperAll => {
-                    crate::xtb::gxtb::multipole::electrostatics::GxtbAesTermWeights::all_multipole_terms()
+                    gxtb::multipole::electrostatics::TermWeights::all_multipole_terms()
                 }
                 _ => unreachable!(),
             };
-            let aes = crate::xtb::gxtb::multipole::electrostatics::GxtbAnisotropicElectrostatics::from_gxtb_tables(
+            let aes = gxtb::multipole::electrostatics::Electrostatics::from_gxtb_tables(
                 &fixture.structure,
             )
             .unwrap()
@@ -3962,40 +3963,35 @@ fn dense_exchange_energy_and_fock(
 
     let energy = match component {
         DenseExchangeComponent::Mfx => {
-            let mut mfx =
-                crate::xtb::gxtb::exchange::GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
-                    &fixture.structure,
-                    &fixture.basis,
-                )
-                .unwrap();
+            let mut mfx = gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(
+                &fixture.structure,
+                &fixture.basis,
+            )
+            .unwrap();
             mfx.add_fock(input, &mut fock).unwrap();
             mfx.energy(input).unwrap()
         }
         DenseExchangeComponent::Ofx => {
-            let mut ofx =
-                crate::xtb::gxtb::exchange::GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
-                    &fixture.structure,
-                    &fixture.basis,
-                )
-                .unwrap();
+            let mut ofx = gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(
+                &fixture.structure,
+                &fixture.basis,
+            )
+            .unwrap();
             ofx.add_fock(input, &mut fock).unwrap();
             ofx.energy(input).unwrap()
         }
         DenseExchangeComponent::MfxPlusOfx => {
-            let mfx =
-                crate::xtb::gxtb::exchange::GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
-                    &fixture.structure,
-                    &fixture.basis,
-                )
-                .unwrap();
-            let ofx =
-                crate::xtb::gxtb::exchange::GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
-                    &fixture.structure,
-                    &fixture.basis,
-                )
-                .unwrap();
-            let mut exchange =
-                crate::xtb::gxtb::exchange::GxtbMfxOfxDenseFock::new(mfx, ofx).unwrap();
+            let mfx = gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(
+                &fixture.structure,
+                &fixture.basis,
+            )
+            .unwrap();
+            let ofx = gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(
+                &fixture.structure,
+                &fixture.basis,
+            )
+            .unwrap();
+            let mut exchange = gxtb::exchange::Fock::new(mfx, ofx).unwrap();
             exchange.add_fock(input, &mut fock).unwrap();
             exchange.energy(input).unwrap()
         }
@@ -4010,11 +4006,8 @@ fn spin_energy_and_magnet_fock(
 ) -> (Real, Array2<Real>) {
     let wfn =
         make_wavefunction_for_density(fixture, &[density_alpha.clone(), density_beta.clone()]);
-    let spin = crate::xtb::gxtb::spin::GxtbSpinPolarization::from_gxtb_tables(
-        &fixture.structure,
-        &fixture.basis,
-    )
-    .unwrap();
+    let spin =
+        gxtb::spin::Polarization::from_gxtb_tables(&fixture.structure, &fixture.basis).unwrap();
     let mut potential = ScfPotentialScratch::new(&fixture.structure, &fixture.basis, 2);
     spin.add_potential_into(&wfn, &mut potential).unwrap();
     let energy = spin.energy(&wfn).unwrap();
@@ -4151,7 +4144,7 @@ fn fe3o4_fixed_density_component_focks_reassemble_selected_runtime_fock() {
     let _env_lock = crate::scf::test_env::gxtb_env_guard();
     let fixture = fe3o4_fixed_density_fock_fixture();
     let wfn = make_wavefunction_for_density(&fixture, &[fixture.density_total.clone()]);
-    let mut runtime = crate::xtb::GxtbShellTbRuntime::from_gxtb_tables_with_translations(
+    let mut runtime = gxtb::charge::Expansion::from_gxtb_tables_with_translations(
         &fixture.structure,
         &fixture.basis,
         &fixture.coordination_numbers,
@@ -4168,10 +4161,9 @@ fn fe3o4_fixed_density_component_focks_reassemble_selected_runtime_fock() {
             &mut total_potential,
         )
         .unwrap();
-    let aes_weights =
-        crate::xtb::gxtb::multipole::electrostatics::GxtbAesTermWeights::production_fock_defaults();
+    let aes_weights = gxtb::multipole::electrostatics::TermWeights::production_fock_defaults();
     let aes =
-        crate::xtb::gxtb::multipole::electrostatics::GxtbAnisotropicElectrostatics::from_gxtb_tables(&fixture.structure)
+        gxtb::multipole::electrostatics::Electrostatics::from_gxtb_tables(&fixture.structure)
             .unwrap()
             .with_term_weights(aes_weights)
             .unwrap()
@@ -4329,7 +4321,7 @@ fn fe3o4_restricted_fixture_from_density(
 ) -> Fe3o4FixedDensityFockFixture {
     let mut structure = fe3o4_fieldgen_test_structure();
     structure.num_unpaired = 0;
-    let model = crate::xtb::GxtbModel::from_gxtb_tables(&structure).unwrap();
+    let model = gxtb::Model::from_gxtb_tables(&structure).unwrap();
     let translations = crate::xtb::gxtb::gxtb_lattice_translations(&structure, 30.0).unwrap();
     let prepared = model
         .prepare_pre_scf_components_with_explicit_translations(&structure, 0.0, translations.view())
@@ -4630,38 +4622,33 @@ fn dense_exchange_spin_focks_for_direct_parity(
 
     match component {
         DenseExchangeComponent::Mfx => {
-            let mut mfx =
-                crate::xtb::gxtb::exchange::GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
-                    &fixture.structure,
-                    &fixture.basis,
-                )
-                .unwrap();
+            let mut mfx = gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(
+                &fixture.structure,
+                &fixture.basis,
+            )
+            .unwrap();
             mfx.add_fock(input, &mut fock).unwrap();
         }
         DenseExchangeComponent::Ofx => {
-            let mut ofx =
-                crate::xtb::gxtb::exchange::GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
-                    &fixture.structure,
-                    &fixture.basis,
-                )
-                .unwrap();
+            let mut ofx = gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(
+                &fixture.structure,
+                &fixture.basis,
+            )
+            .unwrap();
             ofx.add_fock(input, &mut fock).unwrap();
         }
         DenseExchangeComponent::MfxPlusOfx => {
-            let mfx =
-                crate::xtb::gxtb::exchange::GxtbMfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
-                    &fixture.structure,
-                    &fixture.basis,
-                )
-                .unwrap();
-            let ofx =
-                crate::xtb::gxtb::exchange::GxtbOfxDenseFock::from_gxtb_tables_with_gxtb_defaults(
-                    &fixture.structure,
-                    &fixture.basis,
-                )
-                .unwrap();
-            let mut exchange =
-                crate::xtb::gxtb::exchange::GxtbMfxOfxDenseFock::new(mfx, ofx).unwrap();
+            let mfx = gxtb::exchange::mulliken::Fock::from_gxtb_tables_with_gxtb_defaults(
+                &fixture.structure,
+                &fixture.basis,
+            )
+            .unwrap();
+            let ofx = gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(
+                &fixture.structure,
+                &fixture.basis,
+            )
+            .unwrap();
+            let mut exchange = gxtb::exchange::Fock::new(mfx, ofx).unwrap();
             exchange.add_fock(input, &mut fock).unwrap();
         }
     }
@@ -5103,7 +5090,7 @@ fn direct_binary_fe3o4_maps_and_integrals() -> (
 #[test]
 #[cfg(feature = "binary-audit-tests")]
 // Opt-in: requires TB_GXTB_BINARY_COMPONENT_DUMP_DIR from the xtb ptrace dumper
-fn fe3o4_direct_binary_charge_component_matches_recovered_binary_semantics() {
+fn fe3o4_direct_binary_charge_component_matches_released_binary_semantics() {
     let dump_dir = direct_binary_dump_dir();
     let n = 43usize;
     let density = read_direct_binary_matrix(&dump_dir.join("binary_wfn_cycle_density.bin"), n);
@@ -5116,13 +5103,13 @@ fn fe3o4_direct_binary_charge_component_matches_recovered_binary_semantics() {
     let bin_vsh =
         read_direct_binary_vector(&dump_dir.join("charge_vsh_delta.bin"), fixture.basis.nsh);
 
-    let first_order = crate::xtb::gxtb::charge::GxtbFirstOrderShellTb::from_gxtb_tables(
+    let first_order = gxtb::charge::FirstOrder::from_gxtb_tables(
         &fixture.structure,
         &fixture.basis,
         &fixture.coordination_numbers,
     )
     .unwrap();
-    let second_order = crate::xtb::GxtbSecondOrderShellTb::from_gxtb_tables(
+    let second_order = gxtb::charge::SecondOrder::from_gxtb_tables(
         &fixture.structure,
         &fixture.basis,
         &fixture.coordination_numbers,
@@ -5178,7 +5165,7 @@ fn fe3o4_direct_binary_charge_component_matches_recovered_binary_semantics() {
 #[test]
 #[cfg(feature = "binary-audit-tests")]
 // Opt-in: requires TB_GXTB_BINARY_COMPONENT_DUMP_DIR from the xtb ptrace dumper
-fn fe3o4_direct_binary_fourthorder_component_matches_recovered_shell_semantics() {
+fn fe3o4_direct_binary_fourthorder_component_matches_released_shell_semantics() {
     let dump_dir = direct_binary_dump_dir();
     let n = 43usize;
     let density = read_direct_binary_matrix(&dump_dir.join("binary_wfn_cycle_density.bin"), n);
@@ -5190,8 +5177,7 @@ fn fe3o4_direct_binary_fourthorder_component_matches_recovered_shell_semantics()
     let bin_vsh = read_direct_binary_vector(&dump_dir.join("tb4_vsh_delta.bin"), fixture.basis.nsh);
 
     let fourth =
-        crate::xtb::GxtbFourthOrderShellTb::from_gxtb_tables(&fixture.structure, &fixture.basis)
-            .unwrap();
+        gxtb::charge::FourthOrder::from_gxtb_tables(&fixture.structure, &fixture.basis).unwrap();
     let recovered_vsh = fourth
         .shell_resolved_potential(&fixture.basis, bin_qsh.view())
         .unwrap();
@@ -5260,7 +5246,7 @@ fn fe3o4_direct_binary_thirdorder_pbc_gate_matches_zero_component() {
 #[test]
 #[cfg(feature = "binary-audit-tests")]
 // Opt-in: requires TB_GXTB_DIRECT_BINARY_DUMP_DIR with the Fe3O4/PBC cycle-2 binary dump
-fn fe3o4_direct_binary_aes_component_matches_recovered_vmp_semantics() {
+fn fe3o4_direct_binary_aes_component_matches_released_vmp_semantics() {
     let (basis, overlap, dipole, quadrupole, dir) = direct_binary_fe3o4_maps_and_integrals();
     let aes = direct_binary_component_matrix(&dir, "aes", &basis, &overlap, &dipole, &quadrupole);
     assert_component_stats(
@@ -5286,7 +5272,7 @@ fn fe3o4_direct_binary_aes_component_matches_recovered_vmp_semantics() {
 #[test]
 #[cfg(feature = "binary-audit-tests")]
 // Opt-in: requires TB_GXTB_DIRECT_BINARY_DUMP_DIR with the Fe3O4/PBC cycle-2 binary dump
-fn fe3o4_direct_binary_exchange_component_matches_recovered_kao_semantics() {
+fn fe3o4_direct_binary_exchange_component_matches_released_kao_semantics() {
     let (basis, overlap, dipole, quadrupole, dir) = direct_binary_fe3o4_maps_and_integrals();
     let exchange =
         direct_binary_component_matrix(&dir, "exchange", &basis, &overlap, &dipole, &quadrupole);
@@ -5432,7 +5418,7 @@ fn fe3o4_direct_binary_high_value_components_reassemble_binary_fock_update() {
         );
 }
 #[test]
-fn gxtb_addanisotropich1_matrix_replays_recovered_binary_three_loop_contract() {
+fn gxtb_addanisotropich1_matrix_replays_released_binary_three_loop_contract() {
     let structure = Structure::new(
         vec![Element::Hydrogen, Element::Helium],
         vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
@@ -5535,7 +5521,7 @@ fn gxtb_addanisotropich1_matrix_replays_recovered_binary_three_loop_contract() {
 
 #[test]
 fn gxtb_add_vmp_to_h1_callsites_are_dipole_then_quadrupole_not_spin_blocks() {
-    let calls = gxtb_add_vmp_to_h1_recovered_rank_call_sites();
+    let calls = gxtb_add_vmp_to_h1_released_rank_call_sites();
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].call_address, GXTB_ADD_VMP_TO_H1_CALL_DIPOLE);
     assert_eq!(calls[0].add_pot_to_h1_symbol_offset, 0x410);

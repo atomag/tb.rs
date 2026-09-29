@@ -11,7 +11,7 @@ use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::external::ElectricField;
 use crate::scf::coulomb_boundary::{
-    uses_legacy_shell_coulomb_for_structure, uses_legacy_third_order_fallback,
+    uses_generic_shell_coulomb_for_structure, uses_generic_third_order_fallback,
     uses_prepared_shell_coulomb_cache,
 };
 use crate::scf::fock::prepare_shell_potential_for_fock;
@@ -20,7 +20,7 @@ use crate::scf::potential::{materialize_ao_overlap_potential, Potential, ScfPote
 use crate::scf::runtime::{prepare_disp_vat_buffer, ScfScratch};
 use crate::spin::SpinPolarization;
 use crate::xtb::gfn2::adapters::prepare_gfn2_scf_runtime;
-use crate::xtb::gfn2::shell_coulomb::shell_coulomb_potential as legacy_shell_coulomb_potential;
+use crate::xtb::gfn2;
 #[cfg(test)]
 use crate::xtb::gxtb::charge::Expansion;
 #[cfg(test)]
@@ -28,7 +28,7 @@ use crate::xtb::gxtb::multipole::Electrostatics;
 #[cfg(test)]
 use crate::xtb::gxtb::scf::RuntimeCache;
 #[cfg(test)]
-use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
+use crate::xtb::gxtb::spin;
 #[cfg(test)]
 use crate::xtb::gxtb::{Model, PreparedSystem};
 use crate::xtb::h0::CoreHamiltonian;
@@ -123,8 +123,8 @@ pub(crate) fn build_common_scc_potential_with_coulomb(
         (Some(_), Some(cache)) if uses_prepared_shell_coulomb_cache(hamiltonian) => {
             model_shell_coulomb_potential_into(cache, wfn, potential.vsh.column_mut(0))?;
         }
-        _ if uses_legacy_shell_coulomb_for_structure(hamiltonian, structure) => {
-            let vsh = legacy_shell_coulomb_potential(structure, basis, wfn);
+        _ if uses_generic_shell_coulomb_for_structure(hamiltonian, structure) => {
+            let vsh = gfn2::shell_coulomb::shell_coulomb_potential(structure, basis, wfn);
             let ncopy = basis.nsh.min(vsh.len());
             for ish in 0..ncopy {
                 potential.vsh[[ish, 0]] += vsh[ish];
@@ -138,7 +138,7 @@ pub(crate) fn build_common_scc_potential_with_coulomb(
             Error::InvalidInput("missing prepared GFN2 third-order interaction".to_string())
         })?;
         third_order.potential(wfn, structure, potential);
-    } else if uses_legacy_third_order_fallback(hamiltonian) {
+    } else if uses_generic_third_order_fallback(hamiltonian) {
         let max_z = structure
             .elements
             .iter()
@@ -220,7 +220,7 @@ pub fn build_scc_potential_with_coulomb(
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     spin_polarization: Option<&SpinPolarization>,
-    gxtb_spin_polarization: Option<&GxtbPolarization>,
+    gxtb_spin_polarization: Option<&spin::Polarization>,
     gxtb_aes: Option<&Electrostatics>,
     cn: Option<&[f64]>,
     third_order: Option<&ThirdOrderInteraction>,
@@ -457,7 +457,7 @@ pub(crate) fn update_scc_potential_for_fock(
     coulomb: Option<&EffectiveCoulomb>,
     shell_cache: Option<&mut ShellCoulombCache>,
     spin_polarization: Option<&SpinPolarization>,
-    gxtb_spin_polarization: Option<&GxtbPolarization>,
+    gxtb_spin_polarization: Option<&spin::Polarization>,
     gxtb_aes: Option<&Electrostatics>,
     gxtb_pre_scf_components: Option<&PreparedSystem>,
     gxtb_model: Option<&Model>,
@@ -659,7 +659,7 @@ mod tests {
     use crate::scf::runtime::ScfScratch;
     use crate::xtb::gfn2::adapters::prepare_gfn2_scf_runtime;
     use crate::xtb::gxtb::environment::ChargeEquilibrationInput;
-    use crate::xtb::gxtb::spin::Polarization as GxtbPolarization;
+    use crate::xtb::gxtb::spin;
     use crate::xtb::gxtb::Model;
     use crate::xtb::h0::CoreHamiltonian;
     use mctc::env::Real;
@@ -938,7 +938,7 @@ mod tests {
             Some(state.coordination_numbers().internal()),
         );
         let expected_spin =
-            GxtbPolarization::from_gxtb_tables(&structure, &basis).expect("build g-xTB spin");
+            spin::Polarization::from_gxtb_tables(&structure, &basis).expect("build g-xTB spin");
         let expected_vsh = expected_spin
             .potential_from_shell_magnetizations(wfn.qsh[1].as_slice().unwrap())
             .expect("evaluate g-xTB spin potential");

@@ -984,7 +984,7 @@ pub(crate) fn gxtb_kfock_add_row_scaled_overlap(
 /// The descriptor-to-chemistry mapping is still explicit at the call site; this
 /// helper only fixes the recovered source-field arithmetic.
 #[cfg(feature = "gxtb-audit")]
-pub fn gxtb_get_kfock_apply_recovered_daxpy_updates(
+pub fn gxtb_get_kfock_apply_released_daxpy_updates(
     target_025: &mut Array2<Real>,
     source_025: ArrayView2<'_, Real>,
     onsite_fx_density_column_scales: ArrayView1<'_, Real>,
@@ -1647,7 +1647,7 @@ pub fn gxtb_ofx_eq156_spin_resolved_dual_density_charge_source_windows(
 /// target AO values before averaging.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg(feature = "gxtb-audit")]
-pub struct GxtbOfxEq156Eq155SymvRecoveredOnecenterTensor {
+pub struct GxtbOfxEq156Eq155SymvOnecenterTensor {
     pub onecenter_shell_tensor: Array3<Real>,
     pub max_abs_residual: Real,
     pub max_target_shell_spread: Real,
@@ -1755,7 +1755,7 @@ pub fn gxtb_ofx_eq156_eq155_onecenter_tensor_from_onsite_fx_symv_samples(
     current_atom: usize,
     source_samples: &[ArrayView1<'_, Real>],
     target_samples: &[ArrayView1<'_, Real>],
-) -> Result<GxtbOfxEq156Eq155SymvRecoveredOnecenterTensor> {
+) -> Result<GxtbOfxEq156Eq155SymvOnecenterTensor> {
     let (max_shells, nat) =
         validate_gxtb_fock_atom_shell_basis(basis, "Eq.156/Eq.155 onsite-FX symv inversion")?;
     if current_atom >= nat {
@@ -1909,7 +1909,7 @@ pub fn gxtb_ofx_eq156_eq155_onecenter_tensor_from_onsite_fx_symv_samples(
         }
     }
 
-    Ok(GxtbOfxEq156Eq155SymvRecoveredOnecenterTensor {
+    Ok(GxtbOfxEq156Eq155SymvOnecenterTensor {
         onecenter_shell_tensor,
         max_abs_residual,
         max_target_shell_spread,
@@ -1934,7 +1934,7 @@ pub fn gxtb_ofx_eq155_eq159_onecenter_tensor_from_direct_s_row_and_symv_samples(
     direct_s_row: ArrayView1<'_, Real>,
     source_samples: &[ArrayView1<'_, Real>],
     target_samples: &[ArrayView1<'_, Real>],
-) -> Result<GxtbOfxEq156Eq155SymvRecoveredOnecenterTensor> {
+) -> Result<GxtbOfxEq156Eq155SymvOnecenterTensor> {
     let (max_shells, nat) = validate_gxtb_fock_atom_shell_basis(
         basis,
         "Eq.155/Eq.159 direct s-row constrained onsite-FX symv inversion",
@@ -1974,7 +1974,7 @@ pub fn gxtb_ofx_eq155_eq159_onecenter_tensor_from_direct_s_row_and_symv_samples(
     if nlocal == 1 {
         let mut tensor = Array3::<Real>::zeros((max_shells, max_shells, nat));
         tensor[[0, 0, current_atom]] = direct_s_row[0];
-        return Ok(GxtbOfxEq156Eq155SymvRecoveredOnecenterTensor {
+        return Ok(GxtbOfxEq156Eq155SymvOnecenterTensor {
             onecenter_shell_tensor: tensor,
             max_abs_residual: 0.0,
             max_target_shell_spread: 0.0,
@@ -2107,7 +2107,7 @@ pub fn gxtb_ofx_eq155_eq159_onecenter_tensor_from_direct_s_row_and_symv_samples(
         }
     }
 
-    Ok(GxtbOfxEq156Eq155SymvRecoveredOnecenterTensor {
+    Ok(GxtbOfxEq156Eq155SymvOnecenterTensor {
         onecenter_shell_tensor,
         max_abs_residual,
         max_target_shell_spread,
@@ -2133,7 +2133,7 @@ pub struct GxtbOfxEq156Eq155SymvAtomSampleSet {
 /// Molecule-level live SI Eq.155/159 one-center tensor recovered from atom sample sets.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg(feature = "gxtb-audit")]
-pub struct GxtbOfxEq156Eq155SymvRecoveredMoleculeOnecenterTensor {
+pub struct GxtbOfxEq156Eq155SymvMoleculeOnecenterTensor {
     pub onecenter_shell_tensor: Array3<Real>,
     pub recovered_atoms: Vec<usize>,
     pub max_abs_residual: Real,
@@ -2152,7 +2152,7 @@ pub struct GxtbOfxEq156Eq155SymvRecoveredMoleculeOnecenterTensor {
 pub fn gxtb_ofx_eq156_eq155_molecular_onecenter_tensor_from_onsite_fx_symv_sample_sets(
     basis: &BasisSet,
     atom_sample_sets: &[GxtbOfxEq156Eq155SymvAtomSampleSet],
-) -> Result<GxtbOfxEq156Eq155SymvRecoveredMoleculeOnecenterTensor> {
+) -> Result<GxtbOfxEq156Eq155SymvMoleculeOnecenterTensor> {
     let (max_shells, nat) = validate_gxtb_fock_atom_shell_basis(
         basis,
         "Eq.156/Eq.155 molecule-level onsite-FX symv inversion",
@@ -2221,7 +2221,7 @@ pub fn gxtb_ofx_eq156_eq155_molecular_onecenter_tensor_from_onsite_fx_symv_sampl
         recovered_atoms.push(current_atom);
     }
 
-    Ok(GxtbOfxEq156Eq155SymvRecoveredMoleculeOnecenterTensor {
+    Ok(GxtbOfxEq156Eq155SymvMoleculeOnecenterTensor {
         onecenter_shell_tensor,
         recovered_atoms,
         max_abs_residual,
@@ -2234,7 +2234,7 @@ pub fn gxtb_ofx_eq156_eq155_molecular_onecenter_tensor_from_onsite_fx_symv_sampl
 pub fn gxtb_ofx_eq156_eq155_complete_molecular_onecenter_tensor_from_onsite_fx_symv_sample_sets(
     basis: &BasisSet,
     atom_sample_sets: &[GxtbOfxEq156Eq155SymvAtomSampleSet],
-) -> Result<GxtbOfxEq156Eq155SymvRecoveredMoleculeOnecenterTensor> {
+) -> Result<GxtbOfxEq156Eq155SymvMoleculeOnecenterTensor> {
     let assembled_result =
         gxtb_ofx_eq156_eq155_molecular_onecenter_tensor_from_onsite_fx_symv_sample_sets(
             basis,

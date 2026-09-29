@@ -89,7 +89,7 @@ pub struct GxtbKfockSpinResolvedAoCache {
 /// available.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GxtbKfockLocalCorrectionSources {
-    pub source_families: GxtbKfockHadamardSources,
+    pub source_families: GxtbKfockSourceMatrices,
     pub local_correction_scales: GxtbKfockLocalCorrectionScales,
 }
 

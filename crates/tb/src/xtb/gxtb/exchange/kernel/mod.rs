@@ -141,8 +141,6 @@ pub(crate) use source_stage::gxtb_kfock_stage_density_overlap_s_onecenter;
 pub(crate) use source_stage::gxtb_kfock_stage_matrices_onecenter;
 #[cfg(feature = "gxtb-audit")]
 pub(crate) use source_stage::validate_gxtb_get_kfock_density_overlap_spin_slice;
-#[cfg(feature = "gxtb-audit")]
-pub(crate) use source_stage::GxtbKfockHadamardSources;
 pub(crate) use source_stage::GxtbKfockOnsiteFxInputVectors;
 #[cfg(feature = "gxtb-audit")]
 pub(crate) use source_stage::GxtbKfockOnsiteFxSourceVectors;

@@ -24,7 +24,7 @@ pub enum GxtbKfockHadamardOp {
 /// the numerical source formulas are recovered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(feature = "gxtb-audit")]
-pub enum GxtbKfockRecoveredDescriptor {
+pub enum GxtbKfockDescriptor {
     Var760,
     VarC80,
     Var4A0,
@@ -67,7 +67,7 @@ pub enum GxtbKfockRecoveredDescriptor {
 /// Recovered x64 exchange-object slots consumed by Hadamard helpers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(feature = "gxtb-audit")]
-pub enum GxtbKfockRecoveredObjectSlot {
+pub enum GxtbKfockObjectSlot {
     /// Shell-helper extent descriptor, passed as visible arg1 `object + 0x4c`.
     ShellExtentDescriptor,
     /// Shell-pair scale descriptor, passed as visible arg4 `object + 0x140`.
@@ -106,7 +106,7 @@ pub enum GxtbKfockSourceSetupKind {
 /// Hidden stack argument captured from a reviewed x64 source-setup call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(feature = "gxtb-audit")]
-pub struct GxtbKfockRecoveredStackArg {
+pub struct GxtbKfockStackArg {
     pub offset: &'static str,
     pub value: &'static str,
 }
@@ -117,11 +117,11 @@ pub struct GxtbKfockRecoveredStackArg {
 pub struct GxtbKfockSourceSetupEvent {
     pub line: usize,
     pub kind: GxtbKfockSourceSetupKind,
-    pub descriptors: &'static [GxtbKfockRecoveredDescriptor],
+    pub descriptors: &'static [GxtbKfockDescriptor],
     /// SI Eq. 153 dense-exchange product factor for direct product-source
     /// stores. Decompile provenance: extractor `source_factor_descriptor`.
-    pub dense_exchange_product_source_factor: Option<GxtbKfockRecoveredDescriptor>,
-    pub hidden_stack_args: &'static [GxtbKfockRecoveredStackArg],
+    pub dense_exchange_product_source_factor: Option<GxtbKfockDescriptor>,
+    pub hidden_stack_args: &'static [GxtbKfockStackArg],
     pub literal_selectors: &'static [&'static str],
 }
 
@@ -147,12 +147,12 @@ pub enum GxtbKfockOnsiteFxSymvTensorDescriptorKind {
 #[cfg(feature = "gxtb-audit")]
 pub struct GxtbKfockOnsiteFxSymvSourceSetupContract {
     pub line: usize,
-    pub tensor_slot: GxtbKfockRecoveredObjectSlot,
+    pub tensor_slot: GxtbKfockObjectSlot,
     pub normalized_tensor_expression: &'static str,
     pub hidden_tensor_stack_value: &'static str,
     pub hidden_tensor_descriptor_kind: GxtbKfockOnsiteFxSymvTensorDescriptorKind,
-    pub source_descriptor: GxtbKfockRecoveredDescriptor,
-    pub target_descriptor: GxtbKfockRecoveredDescriptor,
+    pub source_descriptor: GxtbKfockDescriptor,
+    pub target_descriptor: GxtbKfockDescriptor,
     pub hidden_source_stack_value: &'static str,
     pub hidden_target_stack_value: &'static str,
     pub decompile_return_address: &'static str,
@@ -172,8 +172,8 @@ pub struct GxtbKfockAtomBondOrderScaleDescriptorContract {
     pub cluster: GxtbKfockHadamardClusterKind,
     pub op: GxtbKfockHadamardOp,
     pub label: &'static str,
-    pub live_object_slot: GxtbKfockRecoveredObjectSlot,
-    pub x64_object_slot: GxtbKfockRecoveredObjectSlot,
+    pub live_object_slot: GxtbKfockObjectSlot,
+    pub x64_object_slot: GxtbKfockObjectSlot,
     pub object_base_register: &'static str,
     pub descriptor_register: &'static str,
     pub descriptor_offset: usize,
@@ -321,7 +321,7 @@ pub struct GxtbBocorrKmatrixFiniteDispatchContract {
     pub finite_callee_symbol: &'static str,
     pub finite_public_entry_address_hex: &'static str,
     pub finite_optimized_entry_address_hex: &'static str,
-    pub result_object_slot: GxtbKfockRecoveredObjectSlot,
+    pub result_object_slot: GxtbKfockObjectSlot,
     pub result_descriptor_expression: &'static str,
     pub register_arg_expressions: &'static [&'static str],
     pub hidden_stack_arg_expressions: &'static [&'static str],
@@ -340,7 +340,7 @@ pub struct GxtbBocorrKmatrixFiniteDispatchContract {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(feature = "gxtb-audit")]
 pub struct GxtbBocorrKmatrixArchitectureScaleDescriptorContract {
-    pub semantic_object_slot: GxtbKfockRecoveredObjectSlot,
+    pub semantic_object_slot: GxtbKfockObjectSlot,
     pub x64_result_descriptor_offset: usize,
     pub x64_result_descriptor_expression: &'static str,
     pub x64_get_kfock_descriptor_expression: &'static str,
@@ -381,8 +381,8 @@ pub enum GxtbKfockOutlinedWorkerHiddenStackRoleKind {
 pub struct GxtbKfockOutlinedWorkerHiddenStackRole {
     pub label: &'static str,
     pub kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind,
-    pub descriptor: GxtbKfockRecoveredDescriptor,
-    pub stack_arg: GxtbKfockRecoveredStackArg,
+    pub descriptor: GxtbKfockDescriptor,
+    pub stack_arg: GxtbKfockStackArg,
 }
 
 /// Entry-prologue load recovered from the x64 `fcn.08016cf2` body.
@@ -395,7 +395,7 @@ pub struct GxtbKfockOutlinedWorkerHiddenStackRole {
 #[cfg(feature = "gxtb-audit")]
 pub struct GxtbKfockOutlinedWorkerEntryLoadRole {
     pub label: &'static str,
-    pub descriptor: Option<GxtbKfockRecoveredDescriptor>,
+    pub descriptor: Option<GxtbKfockDescriptor>,
     pub source_expression: &'static str,
     pub loaded_value: &'static str,
     pub local_stack_slot: &'static str,
@@ -411,10 +411,10 @@ pub struct GxtbKfockOutlinedWorkerEntryLoadRole {
 #[cfg(feature = "gxtb-audit")]
 pub struct GxtbKfockOutlinedWorkerFlow {
     pub line: usize,
-    pub inputs: &'static [GxtbKfockRecoveredDescriptor],
-    pub loop_index: GxtbKfockRecoveredDescriptor,
-    pub scale: GxtbKfockRecoveredDescriptor,
-    pub outputs: &'static [GxtbKfockRecoveredDescriptor],
+    pub inputs: &'static [GxtbKfockDescriptor],
+    pub loop_index: GxtbKfockDescriptor,
+    pub scale: GxtbKfockDescriptor,
+    pub outputs: &'static [GxtbKfockDescriptor],
 }
 
 /// Reviewed call boundary for the second x64 `get_kfock` outlined worker.
@@ -430,18 +430,17 @@ pub struct GxtbKfockPostCluster3WorkerCallContract {
     pub serial_line: usize,
     pub fork_line: usize,
     pub fork_arg_count: usize,
-    pub serial_descriptors: &'static [GxtbKfockRecoveredDescriptor],
-    pub fork_descriptors: &'static [GxtbKfockRecoveredDescriptor],
+    pub serial_descriptors: &'static [GxtbKfockDescriptor],
+    pub fork_descriptors: &'static [GxtbKfockDescriptor],
     pub serial_scalar_args: &'static [&'static str],
     pub loop_index_slot: &'static str,
     pub post_call_loop_increment: &'static str,
-    pub fork_hidden_stack_args: &'static [GxtbKfockRecoveredStackArg],
+    pub fork_hidden_stack_args: &'static [GxtbKfockStackArg],
 }
 
-/// Compatibility name for the post-cluster scale tuple recovered from x64
-/// `fcn.0801667b` body lines `0x1bc4632..0x1bc4646`.
+/// Post-cluster scale tuple used by the released exchange worker.
 #[cfg(feature = "gxtb-audit")]
-pub type GxtbKfockPostCluster3WorkerScales = crate::xtb::gxtb::exchange::PostClusterScales;
+pub use crate::xtb::gxtb::exchange::source_field::PostClusterScales;
 
 /// Rust-like semantic operation recovered from the x64 `fcn.08016cf2` worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -491,7 +490,7 @@ pub struct GxtbKfockOutlinedWorkerSourceBaseRole {
 pub struct GxtbKfockOutlinedWorkerSourceBaseSeedRole {
     pub local_stack_slot: &'static str,
     pub seed_expression: &'static str,
-    pub source_descriptors: &'static [GxtbKfockRecoveredDescriptor],
+    pub source_descriptors: &'static [GxtbKfockDescriptor],
     pub evidence_addresses: &'static [&'static str],
 }
 
@@ -508,7 +507,7 @@ pub struct GxtbKfockOutlinedWorkerSourceViewDescriptorRole {
     pub field: &'static str,
     pub local_stack_slot: &'static str,
     pub base_expression: &'static str,
-    pub source_descriptors: &'static [GxtbKfockRecoveredDescriptor],
+    pub source_descriptors: &'static [GxtbKfockDescriptor],
     pub value_offset_rule: &'static str,
     pub evidence_addresses: &'static [&'static str],
 }
@@ -534,7 +533,7 @@ pub struct GxtbKfockOutlinedWorkerTailSlotSeedRole {
     pub role: &'static str,
     pub local_stack_slot: &'static str,
     pub source_expression: &'static str,
-    pub source_descriptors: &'static [GxtbKfockRecoveredDescriptor],
+    pub source_descriptors: &'static [GxtbKfockDescriptor],
     pub evidence_addresses: &'static [&'static str],
 }
 
@@ -883,17 +882,17 @@ pub struct GxtbKfockOutlinedWorkerExpandedSlotResult {
 const GXTB_KFOCK_OUTLINED_WORKER_FLOW: GxtbKfockOutlinedWorkerFlow = GxtbKfockOutlinedWorkerFlow {
     line: 2541,
     inputs: &[
-        GxtbKfockRecoveredDescriptor::Var760,
-        GxtbKfockRecoveredDescriptor::IStack800,
-        GxtbKfockRecoveredDescriptor::IStack860,
-        GxtbKfockRecoveredDescriptor::IStack8c0,
+        GxtbKfockDescriptor::Var760,
+        GxtbKfockDescriptor::IStack800,
+        GxtbKfockDescriptor::IStack860,
+        GxtbKfockDescriptor::IStack8c0,
     ],
-    loop_index: GxtbKfockRecoveredDescriptor::Var798,
-    scale: GxtbKfockRecoveredDescriptor::Var878,
+    loop_index: GxtbKfockDescriptor::Var798,
+    scale: GxtbKfockDescriptor::Var878,
     outputs: &[
-        GxtbKfockRecoveredDescriptor::Var720,
-        GxtbKfockRecoveredDescriptor::Var760,
-        GxtbKfockRecoveredDescriptor::Var728,
+        GxtbKfockDescriptor::Var720,
+        GxtbKfockDescriptor::Var760,
+        GxtbKfockDescriptor::Var728,
     ],
 };
 
@@ -903,8 +902,8 @@ const GXTB_KFOCK_OUTLINED_WORKER_SERIAL_HIDDEN_STACK_ROLES:
     GxtbKfockOutlinedWorkerHiddenStackRole {
         label: "fan_in_var_760",
         kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind::FanIn,
-        descriptor: GxtbKfockRecoveredDescriptor::Var760,
-        stack_arg: GxtbKfockRecoveredStackArg {
+        descriptor: GxtbKfockDescriptor::Var760,
+        stack_arg: GxtbKfockStackArg {
             offset: "-0x50",
             value: "&var_760h",
         },
@@ -912,8 +911,8 @@ const GXTB_KFOCK_OUTLINED_WORKER_SERIAL_HIDDEN_STACK_ROLES:
     GxtbKfockOutlinedWorkerHiddenStackRole {
         label: "fan_in_i_stack_800",
         kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind::FanIn,
-        descriptor: GxtbKfockRecoveredDescriptor::IStack800,
-        stack_arg: GxtbKfockRecoveredStackArg {
+        descriptor: GxtbKfockDescriptor::IStack800,
+        stack_arg: GxtbKfockStackArg {
             offset: "-0x48",
             value: "&iStack_800",
         },
@@ -921,8 +920,8 @@ const GXTB_KFOCK_OUTLINED_WORKER_SERIAL_HIDDEN_STACK_ROLES:
     GxtbKfockOutlinedWorkerHiddenStackRole {
         label: "fan_in_i_stack_860",
         kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind::FanIn,
-        descriptor: GxtbKfockRecoveredDescriptor::IStack860,
-        stack_arg: GxtbKfockRecoveredStackArg {
+        descriptor: GxtbKfockDescriptor::IStack860,
+        stack_arg: GxtbKfockStackArg {
             offset: "-0x40",
             value: "&iStack_860",
         },
@@ -930,8 +929,8 @@ const GXTB_KFOCK_OUTLINED_WORKER_SERIAL_HIDDEN_STACK_ROLES:
     GxtbKfockOutlinedWorkerHiddenStackRole {
         label: "fan_in_i_stack_8c0",
         kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind::FanIn,
-        descriptor: GxtbKfockRecoveredDescriptor::IStack8c0,
-        stack_arg: GxtbKfockRecoveredStackArg {
+        descriptor: GxtbKfockDescriptor::IStack8c0,
+        stack_arg: GxtbKfockStackArg {
             offset: "-0x38",
             value: "&iStack_8c0",
         },
@@ -939,8 +938,8 @@ const GXTB_KFOCK_OUTLINED_WORKER_SERIAL_HIDDEN_STACK_ROLES:
     GxtbKfockOutlinedWorkerHiddenStackRole {
         label: "loop_index_var_798",
         kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind::LoopIndex,
-        descriptor: GxtbKfockRecoveredDescriptor::Var798,
-        stack_arg: GxtbKfockRecoveredStackArg {
+        descriptor: GxtbKfockDescriptor::Var798,
+        stack_arg: GxtbKfockStackArg {
             offset: "-0x30",
             value: "(int64_t)&var_798h + 4",
         },
@@ -948,8 +947,8 @@ const GXTB_KFOCK_OUTLINED_WORKER_SERIAL_HIDDEN_STACK_ROLES:
     GxtbKfockOutlinedWorkerHiddenStackRole {
         label: "scale_var_878",
         kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind::Scale,
-        descriptor: GxtbKfockRecoveredDescriptor::Var878,
-        stack_arg: GxtbKfockRecoveredStackArg {
+        descriptor: GxtbKfockDescriptor::Var878,
+        stack_arg: GxtbKfockStackArg {
             offset: "-0x28",
             value: "&var_878h",
         },
@@ -957,8 +956,8 @@ const GXTB_KFOCK_OUTLINED_WORKER_SERIAL_HIDDEN_STACK_ROLES:
     GxtbKfockOutlinedWorkerHiddenStackRole {
         label: "output_var_720",
         kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind::Output,
-        descriptor: GxtbKfockRecoveredDescriptor::Var720,
-        stack_arg: GxtbKfockRecoveredStackArg {
+        descriptor: GxtbKfockDescriptor::Var720,
+        stack_arg: GxtbKfockStackArg {
             offset: "-0x20",
             value: "&var_720h",
         },
@@ -966,8 +965,8 @@ const GXTB_KFOCK_OUTLINED_WORKER_SERIAL_HIDDEN_STACK_ROLES:
     GxtbKfockOutlinedWorkerHiddenStackRole {
         label: "output_var_760",
         kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind::Output,
-        descriptor: GxtbKfockRecoveredDescriptor::Var760,
-        stack_arg: GxtbKfockRecoveredStackArg {
+        descriptor: GxtbKfockDescriptor::Var760,
+        stack_arg: GxtbKfockStackArg {
             offset: "-0x18",
             value: "&var_760h",
         },
@@ -975,8 +974,8 @@ const GXTB_KFOCK_OUTLINED_WORKER_SERIAL_HIDDEN_STACK_ROLES:
     GxtbKfockOutlinedWorkerHiddenStackRole {
         label: "output_var_728",
         kind: GxtbKfockOutlinedWorkerHiddenStackRoleKind::Output,
-        descriptor: GxtbKfockRecoveredDescriptor::Var728,
-        stack_arg: GxtbKfockRecoveredStackArg {
+        descriptor: GxtbKfockDescriptor::Var728,
+        stack_arg: GxtbKfockStackArg {
             offset: "-0x10",
             value: "&var_728h",
         },
@@ -987,7 +986,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SERIAL_HIDDEN_STACK_ROLES:
 const GXTB_KFOCK_OUTLINED_WORKER_ENTRY_LOAD_ROLES: [GxtbKfockOutlinedWorkerEntryLoadRole; 13] = [
     GxtbKfockOutlinedWorkerEntryLoadRole {
         label: "explicit_loop_var_798",
-        descriptor: Some(GxtbKfockRecoveredDescriptor::Var798),
+        descriptor: Some(GxtbKfockDescriptor::Var798),
         source_expression: "%rdi",
         loaded_value: "i32 *(%rdi)",
         local_stack_slot: "none",
@@ -995,7 +994,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_ENTRY_LOAD_ROLES: [GxtbKfockOutlinedWorkerEntry
     },
     GxtbKfockOutlinedWorkerEntryLoadRole {
         label: "explicit_var_4b0",
-        descriptor: Some(GxtbKfockRecoveredDescriptor::Var4B0),
+        descriptor: Some(GxtbKfockDescriptor::Var4B0),
         source_expression: "%rdx",
         loaded_value: "%r13 = *(%rdx)",
         local_stack_slot: "none",
@@ -1003,7 +1002,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_ENTRY_LOAD_ROLES: [GxtbKfockOutlinedWorkerEntry
     },
     GxtbKfockOutlinedWorkerEntryLoadRole {
         label: "explicit_var_4b8",
-        descriptor: Some(GxtbKfockRecoveredDescriptor::Var4B8),
+        descriptor: Some(GxtbKfockDescriptor::Var4B8),
         source_expression: "%rcx",
         loaded_value: "%r12 = *(%rcx)",
         local_stack_slot: "none",
@@ -1011,7 +1010,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_ENTRY_LOAD_ROLES: [GxtbKfockOutlinedWorkerEntry
     },
     GxtbKfockOutlinedWorkerEntryLoadRole {
         label: "explicit_i_stack_d0",
-        descriptor: Some(GxtbKfockRecoveredDescriptor::IStackD0),
+        descriptor: Some(GxtbKfockDescriptor::IStackD0),
         source_expression: "%r8",
         loaded_value: "%r8 = *(%r8)",
         local_stack_slot: "none",
@@ -1019,7 +1018,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_ENTRY_LOAD_ROLES: [GxtbKfockOutlinedWorkerEntry
     },
     GxtbKfockOutlinedWorkerEntryLoadRole {
         label: "explicit_var_4a8",
-        descriptor: Some(GxtbKfockRecoveredDescriptor::Var4A8),
+        descriptor: Some(GxtbKfockDescriptor::Var4A8),
         source_expression: "%r9",
         loaded_value: "%r14 = *(%r9)",
         local_stack_slot: "none",
@@ -1027,7 +1026,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_ENTRY_LOAD_ROLES: [GxtbKfockOutlinedWorkerEntry
     },
     GxtbKfockOutlinedWorkerEntryLoadRole {
         label: "hidden_fan_in_var_760",
-        descriptor: Some(GxtbKfockRecoveredDescriptor::Var760),
+        descriptor: Some(GxtbKfockDescriptor::Var760),
         source_expression: "0x10(%rbx)",
         loaded_value: "%rax",
         local_stack_slot: "-0xb58",
@@ -1035,7 +1034,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_ENTRY_LOAD_ROLES: [GxtbKfockOutlinedWorkerEntry
     },
     GxtbKfockOutlinedWorkerEntryLoadRole {
         label: "hidden_fan_in_i_stack_800",
-        descriptor: Some(GxtbKfockRecoveredDescriptor::IStack800),
+        descriptor: Some(GxtbKfockDescriptor::IStack800),
         source_expression: "0x18(%rbx)",
         loaded_value: "%r10",
         local_stack_slot: "-0xb48",
@@ -1043,7 +1042,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_ENTRY_LOAD_ROLES: [GxtbKfockOutlinedWorkerEntry
     },
     GxtbKfockOutlinedWorkerEntryLoadRole {
         label: "hidden_fan_in_i_stack_860",
-        descriptor: Some(GxtbKfockRecoveredDescriptor::IStack860),
+        descriptor: Some(GxtbKfockDescriptor::IStack860),
         source_expression: "0x20(%rbx)",
         loaded_value: "%r11",
         local_stack_slot: "-0xb50",
@@ -1051,7 +1050,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_ENTRY_LOAD_ROLES: [GxtbKfockOutlinedWorkerEntry
     },
     GxtbKfockOutlinedWorkerEntryLoadRole {
         label: "hidden_fan_in_i_stack_8c0",
-        descriptor: Some(GxtbKfockRecoveredDescriptor::IStack8c0),
+        descriptor: Some(GxtbKfockDescriptor::IStack8c0),
         source_expression: "0x28(%rbx)",
         loaded_value: "%r15",
         local_stack_slot: "-0xb40",
@@ -1059,7 +1058,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_ENTRY_LOAD_ROLES: [GxtbKfockOutlinedWorkerEntry
     },
     GxtbKfockOutlinedWorkerEntryLoadRole {
         label: "hidden_loop_index_var_798",
-        descriptor: Some(GxtbKfockRecoveredDescriptor::Var798),
+        descriptor: Some(GxtbKfockDescriptor::Var798),
         source_expression: "0x30(%rbx)",
         loaded_value: "i64 *(%r11)",
         local_stack_slot: "-0xb78",
@@ -1067,7 +1066,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_ENTRY_LOAD_ROLES: [GxtbKfockOutlinedWorkerEntry
     },
     GxtbKfockOutlinedWorkerEntryLoadRole {
         label: "hidden_scale_var_878",
-        descriptor: Some(GxtbKfockRecoveredDescriptor::Var878),
+        descriptor: Some(GxtbKfockDescriptor::Var878),
         source_expression: "0x38(%rbx)",
         loaded_value: "f64 *(%r10)",
         local_stack_slot: "-0xb80",
@@ -1075,7 +1074,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_ENTRY_LOAD_ROLES: [GxtbKfockOutlinedWorkerEntry
     },
     GxtbKfockOutlinedWorkerEntryLoadRole {
         label: "hidden_output_var_720",
-        descriptor: Some(GxtbKfockRecoveredDescriptor::Var720),
+        descriptor: Some(GxtbKfockDescriptor::Var720),
         source_expression: "0x40(%rbx)",
         loaded_value: "%r14",
         local_stack_slot: "-0xb68",
@@ -1083,7 +1082,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_ENTRY_LOAD_ROLES: [GxtbKfockOutlinedWorkerEntry
     },
     GxtbKfockOutlinedWorkerEntryLoadRole {
         label: "hidden_output_var_760",
-        descriptor: Some(GxtbKfockRecoveredDescriptor::Var760),
+        descriptor: Some(GxtbKfockDescriptor::Var760),
         source_expression: "0x48(%rbx)",
         loaded_value: "%rax",
         local_stack_slot: "-0xb70",
@@ -1099,20 +1098,20 @@ const GXTB_KFOCK_POST_CLUSTER3_WORKER_CALL: GxtbKfockPostCluster3WorkerCallContr
         fork_line: 3317,
         fork_arg_count: 4,
         serial_descriptors: &[
-            GxtbKfockRecoveredDescriptor::Var798,
-            GxtbKfockRecoveredDescriptor::Var4B8,
-            GxtbKfockRecoveredDescriptor::IStackD0,
-            GxtbKfockRecoveredDescriptor::Var798,
+            GxtbKfockDescriptor::Var798,
+            GxtbKfockDescriptor::Var4B8,
+            GxtbKfockDescriptor::IStackD0,
+            GxtbKfockDescriptor::Var798,
         ],
         fork_descriptors: &[
-            GxtbKfockRecoveredDescriptor::Var4B8,
-            GxtbKfockRecoveredDescriptor::IStackD0,
-            GxtbKfockRecoveredDescriptor::Var878,
+            GxtbKfockDescriptor::Var4B8,
+            GxtbKfockDescriptor::IStackD0,
+            GxtbKfockDescriptor::Var878,
         ],
         serial_scalar_args: &["auVar69._0_8_", "auVar70._0_8_"],
         loop_index_slot: "(int64_t)&var_798h + 4",
         post_call_loop_increment: "var_798h._4_4_ = var_798h._4_4_ + 1",
-        fork_hidden_stack_args: &[GxtbKfockRecoveredStackArg {
+        fork_hidden_stack_args: &[GxtbKfockStackArg {
             offset: "-0x10",
             value: "(int64_t)&var_798h + 4",
         }],
@@ -1123,13 +1122,13 @@ const GXTB_KFOCK_POST_CLUSTER3_AO_CACHE_UPDATE_CONTRACT:
     GxtbKfockPostCluster3AoCacheUpdateContract = GxtbKfockPostCluster3AoCacheUpdateContract {
     daxpy_line: 3283,
     scatter_line: 3297,
-    target_owner_descriptor: GxtbKfockRecoveredDescriptor::IStackD0,
-    daxpy_target_descriptor: GxtbKfockRecoveredDescriptor::IStack628,
-    daxpy_source_descriptor: GxtbKfockRecoveredDescriptor::IStack670,
-    source_matrix_descriptor: GxtbKfockRecoveredDescriptor::Var4A0,
-    loop_extent_descriptor: GxtbKfockRecoveredDescriptor::Var4B8,
-    daxpy_scale_descriptor: GxtbKfockRecoveredDescriptor::IStack580,
-    scatter_scale_descriptor: GxtbKfockRecoveredDescriptor::IStack5e0,
+    target_owner_descriptor: GxtbKfockDescriptor::IStackD0,
+    daxpy_target_descriptor: GxtbKfockDescriptor::IStack628,
+    daxpy_source_descriptor: GxtbKfockDescriptor::IStack670,
+    source_matrix_descriptor: GxtbKfockDescriptor::Var4A0,
+    loop_extent_descriptor: GxtbKfockDescriptor::Var4B8,
+    daxpy_scale_descriptor: GxtbKfockDescriptor::IStack580,
+    scatter_scale_descriptor: GxtbKfockDescriptor::IStack5e0,
     target_base_field_offset: 0x3b0,
     element_length_field_offset: 0x3e0,
     column_stride_field_offset: 0x400,
@@ -1453,7 +1452,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_BASE_SEED_ROLES:
     GxtbKfockOutlinedWorkerSourceBaseSeedRole {
         local_stack_slot: "-0x9c8",
         seed_expression: "iStack_8c0 data base (-0xba0) + row offset",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack8c0],
+        source_descriptors: &[GxtbKfockDescriptor::IStack8c0],
         evidence_addresses: &[
             "0x1bc4ecf",
             "0x1bc4ee7",
@@ -1466,7 +1465,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_BASE_SEED_ROLES:
     GxtbKfockOutlinedWorkerSourceBaseSeedRole {
         local_stack_slot: "-0x9b0",
         seed_expression: "iStack_800 data base (-0xb98) + row offset",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack800],
+        source_descriptors: &[GxtbKfockDescriptor::IStack800],
         evidence_addresses: &[
             "0x1bc4ee0",
             "0x1bc4f35",
@@ -1479,7 +1478,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_BASE_SEED_ROLES:
     GxtbKfockOutlinedWorkerSourceBaseSeedRole {
         local_stack_slot: "-0x9d0",
         seed_expression: "iStack_860 data base (-0xb90) + row offset",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack860],
+        source_descriptors: &[GxtbKfockDescriptor::IStack860],
         evidence_addresses: &[
             "0x1bc4ed9",
             "0x1bc4f20",
@@ -1492,19 +1491,19 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_BASE_SEED_ROLES:
     GxtbKfockOutlinedWorkerSourceBaseSeedRole {
         local_stack_slot: "-0x908",
         seed_expression: "iStack_860 data base (-0xb90) + outer-source offset",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack860],
+        source_descriptors: &[GxtbKfockDescriptor::IStack860],
         evidence_addresses: &["0x1bc5337", "0x1bc535a", "0x1bc535e"],
     },
     GxtbKfockOutlinedWorkerSourceBaseSeedRole {
         local_stack_slot: "-0x968",
         seed_expression: "iStack_8c0 data base (-0xba0) + outer-source offset",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack8c0],
+        source_descriptors: &[GxtbKfockDescriptor::IStack8c0],
         evidence_addresses: &["0x1bc52c3", "0x1bc5365", "0x1bc537b"],
     },
     GxtbKfockOutlinedWorkerSourceBaseSeedRole {
         local_stack_slot: "-0x910",
         seed_expression: "iStack_800 data base (-0xb98) + outer-source offset",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack800],
+        source_descriptors: &[GxtbKfockDescriptor::IStack800],
         evidence_addresses: &["0x1bc52a4", "0x1bc5382", "0x1bc538d"],
     },
 ];
@@ -1516,7 +1515,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_MIXED_SOURCE_BASE_SEED_ROLES:
         local_stack_slot: "-0x930",
         seed_expression:
             "var_4a8 current base (-0xc30) + var_4a8 outer-source stride (-0x8e8) + row offset",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::Var4A8],
+        source_descriptors: &[GxtbKfockDescriptor::Var4A8],
         evidence_addresses: &[
             "0x1bc4ca0",
             "0x1bc4d92",
@@ -1531,7 +1530,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_MIXED_SOURCE_BASE_SEED_ROLES:
         local_stack_slot: "-0x920",
         seed_expression:
             "iStack_d0 mixed source base (-0xc18) + iStack_d0 outer-source stride (-0x8f0) + row offset",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStackD0],
+        source_descriptors: &[GxtbKfockDescriptor::IStackD0],
         evidence_addresses: &[
             "0x1bc4c3b",
             "0x1bc4e1a",
@@ -1549,8 +1548,8 @@ const GXTB_KFOCK_OUTLINED_WORKER_MIXED_SOURCE_BASE_SEED_ROLES:
         seed_expression:
             "var_720/var_760 mixed base (-0xbb8) + var_760 outer-source stride (-0x8e0) + row offset",
         source_descriptors: &[
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var720,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::Var720,
         ],
         evidence_addresses: &[
             "0x1bc4c80",
@@ -1574,8 +1573,8 @@ const GXTB_KFOCK_OUTLINED_WORKER_MIXED_SOURCE_BASE_SEED_ROLES:
         seed_expression:
             "var_720/var_760 mixed base (-0xbb8) + var_760 row stride (-0x8e0) + outer-source offset",
         source_descriptors: &[
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var720,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::Var720,
         ],
         evidence_addresses: &[
             "0x1bc4c80",
@@ -1605,7 +1604,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         field: "primary_source",
         local_stack_slot: "-0x930",
         base_expression: "-0x930 + row offset",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::Var4A8],
+        source_descriptors: &[GxtbKfockDescriptor::Var4A8],
         value_offset_rule: "source_index",
         evidence_addresses: &["0x1bc559d", "0x1bc55a4", "0x1bc55f0"],
     },
@@ -1614,7 +1613,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         field: "primary_weight",
         local_stack_slot: "-0x920",
         base_expression: "-0x920 + column offset",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStackD0],
+        source_descriptors: &[GxtbKfockDescriptor::IStackD0],
         value_offset_rule: "source_index + 1",
         evidence_addresses: &["0x1bc5564", "0x1bc5595", "0x1bc55f6"],
     },
@@ -1623,7 +1622,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         field: "left_source",
         local_stack_slot: "-0x9c8",
         base_expression: "-0x9c8",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack8c0],
+        source_descriptors: &[GxtbKfockDescriptor::IStack8c0],
         value_offset_rule: "source_index",
         evidence_addresses: &["0x1bc55d6", "0x1bc5605"],
     },
@@ -1632,7 +1631,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         field: "right_source",
         local_stack_slot: "-0x9b0",
         base_expression: "-0x9b0",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack800],
+        source_descriptors: &[GxtbKfockDescriptor::IStack800],
         value_offset_rule: "source_index",
         evidence_addresses: &["0x1bc55cf", "0x1bc5624"],
     },
@@ -1641,7 +1640,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         field: "quadratic_source",
         local_stack_slot: "-0x9d0",
         base_expression: "-0x9d0",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack860],
+        source_descriptors: &[GxtbKfockDescriptor::IStack860],
         value_offset_rule: "source_index",
         evidence_addresses: &["0x1bc55dd", "0x1bc55fe"],
     },
@@ -1651,8 +1650,8 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         local_stack_slot: "-0x900",
         base_expression: "-0x900 + outer-source offset",
         source_descriptors: &[
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var720,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::Var720,
         ],
         value_offset_rule: "source_index + 1",
         evidence_addresses: &["0x1bc5551", "0x1bc5589", "0x1bc55cc", "0x1bc5611"],
@@ -1663,8 +1662,8 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         local_stack_slot: "-0x928",
         base_expression: "-0x928 + row offset",
         source_descriptors: &[
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var720,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::Var720,
         ],
         value_offset_rule: "source_index + 1",
         evidence_addresses: &["0x1bc556f", "0x1bc5599", "0x1bc562a"],
@@ -1674,7 +1673,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         field: "left_column_scale",
         local_stack_slot: "-0x910",
         base_expression: "-0x910 outer-source scale * var_878",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack800],
+        source_descriptors: &[GxtbKfockDescriptor::IStack800],
         value_offset_rule: "outer_source_index",
         evidence_addresses: &["0x1bc5579", "0x1bc558d"],
     },
@@ -1683,7 +1682,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         field: "right_column_scale",
         local_stack_slot: "-0x968",
         base_expression: "-0x968 outer-source scale * var_878",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack8c0],
+        source_descriptors: &[GxtbKfockDescriptor::IStack8c0],
         value_offset_rule: "outer_source_index",
         evidence_addresses: &["0x1bc54b9", "0x1bc5583"],
     },
@@ -1692,7 +1691,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         field: "quadratic_column_scale",
         local_stack_slot: "-0x908",
         base_expression: "-0x908 outer-source scale",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack860],
+        source_descriptors: &[GxtbKfockDescriptor::IStack860],
         value_offset_rule: "outer_source_index",
         evidence_addresses: &["0x1bc5543", "0x1bc5558"],
     },
@@ -1701,7 +1700,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         field: "left_source",
         local_stack_slot: "-0x9c8",
         base_expression: "-0x9c8",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack8c0],
+        source_descriptors: &[GxtbKfockDescriptor::IStack8c0],
         value_offset_rule: "source_index",
         evidence_addresses: &["0x1bc59ed", "0x1bc5a10"],
     },
@@ -1710,7 +1709,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         field: "right_source",
         local_stack_slot: "-0x9b0",
         base_expression: "-0x9b0",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack800],
+        source_descriptors: &[GxtbKfockDescriptor::IStack800],
         value_offset_rule: "source_index",
         evidence_addresses: &["0x1bc59e6", "0x1bc5a38"],
     },
@@ -1719,7 +1718,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         field: "left_column_scale",
         local_stack_slot: "-0x910",
         base_expression: "-0x910 outer-source scale * var_878",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack800],
+        source_descriptors: &[GxtbKfockDescriptor::IStack800],
         value_offset_rule: "outer_source_index",
         evidence_addresses: &["0x1bc5972", "0x1bc59a4"],
     },
@@ -1728,7 +1727,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         field: "right_column_scale",
         local_stack_slot: "-0x968",
         base_expression: "-0x968 outer-source scale * var_878",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack8c0],
+        source_descriptors: &[GxtbKfockDescriptor::IStack8c0],
         value_offset_rule: "outer_source_index",
         evidence_addresses: &["0x1bc54b9", "0x1bc59ae"],
     },
@@ -1737,7 +1736,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         field: "mixed_source",
         local_stack_slot: "-0x920",
         base_expression: "-0x920 + row offset",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStackD0],
+        source_descriptors: &[GxtbKfockDescriptor::IStackD0],
         value_offset_rule: "source_index + 1",
         evidence_addresses: &["0x1bc5990", "0x1bc59b6", "0x1bc5a1e"],
     },
@@ -1746,7 +1745,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         field: "mixed_weight",
         local_stack_slot: "-0x930",
         base_expression: "-0x930 + column offset",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::Var4A8],
+        source_descriptors: &[GxtbKfockDescriptor::Var4A8],
         value_offset_rule: "source_index",
         evidence_addresses: &["0x1bc599a", "0x1bc59ba", "0x1bc5a25"],
     },
@@ -1755,7 +1754,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         field: "quadratic_source",
         local_stack_slot: "-0x9d0",
         base_expression: "-0x9d0",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack860],
+        source_descriptors: &[GxtbKfockDescriptor::IStack860],
         value_offset_rule: "source_index",
         evidence_addresses: &["0x1bc59f4", "0x1bc5a17"],
     },
@@ -1765,8 +1764,8 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         local_stack_slot: "-0x900",
         base_expression: "-0x900 + outer-source offset",
         source_descriptors: &[
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var720,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::Var720,
         ],
         value_offset_rule: "source_index + 1",
         evidence_addresses: &["0x1bc5985", "0x1bc59aa", "0x1bc59ce", "0x1bc5a2c"],
@@ -1776,7 +1775,7 @@ const GXTB_KFOCK_OUTLINED_WORKER_SOURCE_VIEW_DESCRIPTOR_ROLES:
         field: "quadratic_column_scale",
         local_stack_slot: "-0x908",
         base_expression: "-0x908 outer-source scale",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStack860],
+        source_descriptors: &[GxtbKfockDescriptor::IStack860],
         value_offset_rule: "outer_source_index",
         evidence_addresses: &["0x1bc5964", "0x1bc5979"],
     },
@@ -1842,28 +1841,28 @@ pub(crate) const GXTB_KFOCK_OUTLINED_WORKER_TAIL_SLOT_SEED_ROLES:
         role: "primary_output_base",
         local_stack_slot: "-0xa30",
         source_expression: "iStack_d0 current base (-0xb20) + shell index * 8",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStackD0],
+        source_descriptors: &[GxtbKfockDescriptor::IStackD0],
         evidence_addresses: &["0x1bc5103", "0x1bc5121", "0x1bc513e"],
     },
     GxtbKfockOutlinedWorkerTailSlotSeedRole {
         role: "mirror_output_cursor",
         local_stack_slot: "-0xa50",
         source_expression: "primary_output_base + 8",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStackD0],
+        source_descriptors: &[GxtbKfockDescriptor::IStackD0],
         evidence_addresses: &["0x1bc5179", "0x1bc5207", "0x1bc521f"],
     },
     GxtbKfockOutlinedWorkerTailSlotSeedRole {
         role: "diagonal_secondary_weight_base",
         local_stack_slot: "-0xa60",
         source_expression: "iStack_d0 secondary base (-0xb18) + shell index stride",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStackD0],
+        source_descriptors: &[GxtbKfockDescriptor::IStackD0],
         evidence_addresses: &["0x1bc5017", "0x1bc5172", "0x1bc5228"],
     },
     GxtbKfockOutlinedWorkerTailSlotSeedRole {
         role: "primary_weight_cursor",
         local_stack_slot: "-0xa38",
         source_expression: "iStack_d0 mixed weight base 0x8 + -0xab8 + row/column offset",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStackD0],
+        source_descriptors: &[GxtbKfockDescriptor::IStackD0],
         evidence_addresses: &[
             "0x1bc4e1a",
             "0x1bc4f51",
@@ -1890,7 +1889,7 @@ pub(crate) const GXTB_KFOCK_OUTLINED_WORKER_TAIL_SLOT_SEED_ROLES:
         role: "mirror_weight_base",
         local_stack_slot: "-0xa58",
         source_expression: "iStack_d0 mirror weight base (-0xab0) + row offset",
-        source_descriptors: &[GxtbKfockRecoveredDescriptor::IStackD0],
+        source_descriptors: &[GxtbKfockDescriptor::IStackD0],
         evidence_addresses: &[
             "0x1bc4e1a",
             "0x1bc510a",
@@ -1907,12 +1906,12 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
         line: 1468,
         kind: GxtbKfockSourceSetupKind::BlasDsymm,
         descriptors: &[
-            GxtbKfockRecoveredDescriptor::Var4A0,
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::VarC80,
+            GxtbKfockDescriptor::Var4A0,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::VarC80,
         ],
         dense_exchange_product_source_factor: None,
-        hidden_stack_args: &[GxtbKfockRecoveredStackArg {
+        hidden_stack_args: &[GxtbKfockStackArg {
             offset: "-0x10",
             value: "0",
         }],
@@ -1922,20 +1921,20 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
         line: 1529,
         kind: GxtbKfockSourceSetupKind::OnsiteFxSymv,
         descriptors: &[
-            GxtbKfockRecoveredDescriptor::IStack520,
-            GxtbKfockRecoveredDescriptor::IStack800,
+            GxtbKfockDescriptor::IStack520,
+            GxtbKfockDescriptor::IStack800,
         ],
         dense_exchange_product_source_factor: None,
         hidden_stack_args: &[
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x20",
                 value: "iVar47",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x18",
                 value: "&iStack_800",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x10",
                 value: "&iStack_520",
             },
@@ -1946,20 +1945,20 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
         line: 1582,
         kind: GxtbKfockSourceSetupKind::OnsiteFxSymv,
         descriptors: &[
-            GxtbKfockRecoveredDescriptor::IStack580,
-            GxtbKfockRecoveredDescriptor::IStack860,
+            GxtbKfockDescriptor::IStack580,
+            GxtbKfockDescriptor::IStack860,
         ],
         dense_exchange_product_source_factor: None,
         hidden_stack_args: &[
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x20",
                 value: "iVar47",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x18",
                 value: "&iStack_860",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x10",
                 value: "&iStack_580",
             },
@@ -1970,11 +1969,11 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
         line: 2084,
         kind: GxtbKfockSourceSetupKind::ElementwiseProduct,
         descriptors: &[
-            GxtbKfockRecoveredDescriptor::IStack920,
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var4A0,
+            GxtbKfockDescriptor::IStack920,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::Var4A0,
         ],
-        dense_exchange_product_source_factor: Some(GxtbKfockRecoveredDescriptor::Var4A0),
+        dense_exchange_product_source_factor: Some(GxtbKfockDescriptor::Var4A0),
         hidden_stack_args: &[],
         literal_selectors: &[],
     },
@@ -1982,11 +1981,11 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
         line: 2254,
         kind: GxtbKfockSourceSetupKind::ElementwiseProduct,
         descriptors: &[
-            GxtbKfockRecoveredDescriptor::IStack920,
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var4A0,
+            GxtbKfockDescriptor::IStack920,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::Var4A0,
         ],
-        dense_exchange_product_source_factor: Some(GxtbKfockRecoveredDescriptor::Var4A0),
+        dense_exchange_product_source_factor: Some(GxtbKfockDescriptor::Var4A0),
         hidden_stack_args: &[],
         literal_selectors: &[],
     },
@@ -1994,20 +1993,20 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
         line: 2505,
         kind: GxtbKfockSourceSetupKind::OnsiteFxSymv,
         descriptors: &[
-            GxtbKfockRecoveredDescriptor::IStack5e0,
-            GxtbKfockRecoveredDescriptor::IStack8c0,
+            GxtbKfockDescriptor::IStack5e0,
+            GxtbKfockDescriptor::IStack8c0,
         ],
         dense_exchange_product_source_factor: None,
         hidden_stack_args: &[
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x20",
                 value: "iStack_d0 + 0x1a0",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x18",
                 value: "&iStack_8c0",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x10",
                 value: "&iStack_5e0",
             },
@@ -2018,16 +2017,16 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
         line: 2524,
         kind: GxtbKfockSourceSetupKind::BlasDgemm,
         descriptors: &[
-            GxtbKfockRecoveredDescriptor::IStackC20,
-            GxtbKfockRecoveredDescriptor::Var760,
+            GxtbKfockDescriptor::IStackC20,
+            GxtbKfockDescriptor::Var760,
         ],
         dense_exchange_product_source_factor: None,
         hidden_stack_args: &[
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x18",
                 value: "0",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x10",
                 value: "0",
             },
@@ -2038,54 +2037,54 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
         line: 2541,
         kind: GxtbKfockSourceSetupKind::OutlinedWorker,
         descriptors: &[
-            GxtbKfockRecoveredDescriptor::IStack800,
-            GxtbKfockRecoveredDescriptor::IStack860,
-            GxtbKfockRecoveredDescriptor::IStack8c0,
-            GxtbKfockRecoveredDescriptor::IStackD0,
-            GxtbKfockRecoveredDescriptor::Var4A8,
-            GxtbKfockRecoveredDescriptor::Var4B0,
-            GxtbKfockRecoveredDescriptor::Var4B8,
-            GxtbKfockRecoveredDescriptor::Var720,
-            GxtbKfockRecoveredDescriptor::Var728,
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var798,
-            GxtbKfockRecoveredDescriptor::Var878,
+            GxtbKfockDescriptor::IStack800,
+            GxtbKfockDescriptor::IStack860,
+            GxtbKfockDescriptor::IStack8c0,
+            GxtbKfockDescriptor::IStackD0,
+            GxtbKfockDescriptor::Var4A8,
+            GxtbKfockDescriptor::Var4B0,
+            GxtbKfockDescriptor::Var4B8,
+            GxtbKfockDescriptor::Var720,
+            GxtbKfockDescriptor::Var728,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::Var798,
+            GxtbKfockDescriptor::Var878,
         ],
         dense_exchange_product_source_factor: None,
         hidden_stack_args: &[
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x50",
                 value: "&var_760h",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x48",
                 value: "&iStack_800",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x40",
                 value: "&iStack_860",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x38",
                 value: "&iStack_8c0",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x30",
                 value: "(int64_t)&var_798h + 4",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x28",
                 value: "&var_878h",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x20",
                 value: "&var_720h",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x18",
                 value: "&var_760h",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x10",
                 value: "&var_728h",
             },
@@ -2096,18 +2095,18 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
         line: 3211,
         kind: GxtbKfockSourceSetupKind::BlasDaxpy,
         descriptors: &[
-            GxtbKfockRecoveredDescriptor::IStack520,
-            GxtbKfockRecoveredDescriptor::IStack6b8,
-            GxtbKfockRecoveredDescriptor::IStack700,
-            GxtbKfockRecoveredDescriptor::Var6D0,
-            GxtbKfockRecoveredDescriptor::Var6E0,
-            GxtbKfockRecoveredDescriptor::Var6E8,
-            GxtbKfockRecoveredDescriptor::Var6F0,
-            GxtbKfockRecoveredDescriptor::Var6F8,
-            GxtbKfockRecoveredDescriptor::Var708,
-            GxtbKfockRecoveredDescriptor::Var710,
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var4A0,
+            GxtbKfockDescriptor::IStack520,
+            GxtbKfockDescriptor::IStack6b8,
+            GxtbKfockDescriptor::IStack700,
+            GxtbKfockDescriptor::Var6D0,
+            GxtbKfockDescriptor::Var6E0,
+            GxtbKfockDescriptor::Var6E8,
+            GxtbKfockDescriptor::Var6F0,
+            GxtbKfockDescriptor::Var6F8,
+            GxtbKfockDescriptor::Var708,
+            GxtbKfockDescriptor::Var710,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::Var4A0,
         ],
         dense_exchange_product_source_factor: None,
         hidden_stack_args: &[],
@@ -2117,21 +2116,21 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
         line: 3220,
         kind: GxtbKfockSourceSetupKind::BlasDsymm,
         descriptors: &[
-            GxtbKfockRecoveredDescriptor::IStack920,
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var4A0,
+            GxtbKfockDescriptor::IStack920,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::Var4A0,
         ],
         dense_exchange_product_source_factor: None,
         hidden_stack_args: &[
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x20",
                 value: "obj.__NLITPACK_1.0.3.a",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x18",
                 value: "0",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x10",
                 value: "0",
             },
@@ -2142,21 +2141,21 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
         line: 3244,
         kind: GxtbKfockSourceSetupKind::BlasDgemm,
         descriptors: &[
-            GxtbKfockRecoveredDescriptor::IStack980,
-            GxtbKfockRecoveredDescriptor::Var760,
-            GxtbKfockRecoveredDescriptor::Var4A0,
+            GxtbKfockDescriptor::IStack980,
+            GxtbKfockDescriptor::Var760,
+            GxtbKfockDescriptor::Var4A0,
         ],
         dense_exchange_product_source_factor: None,
         hidden_stack_args: &[
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x20",
                 value: "obj.__NLITPACK_1.0.3.a",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x18",
                 value: "0",
             },
-            GxtbKfockRecoveredStackArg {
+            GxtbKfockStackArg {
                 offset: "-0x10",
                 value: "0",
             },
@@ -2167,12 +2166,12 @@ const GXTB_KFOCK_SOURCE_SETUP_EVENTS: [GxtbKfockSourceSetupEvent; 12] = [
         line: 3283,
         kind: GxtbKfockSourceSetupKind::BlasDaxpy,
         descriptors: &[
-            GxtbKfockRecoveredDescriptor::IStack580,
-            GxtbKfockRecoveredDescriptor::IStack628,
-            GxtbKfockRecoveredDescriptor::IStack670,
-            GxtbKfockRecoveredDescriptor::IStackD0,
-            GxtbKfockRecoveredDescriptor::Var4A0,
-            GxtbKfockRecoveredDescriptor::Var4B8,
+            GxtbKfockDescriptor::IStack580,
+            GxtbKfockDescriptor::IStack628,
+            GxtbKfockDescriptor::IStack670,
+            GxtbKfockDescriptor::IStackD0,
+            GxtbKfockDescriptor::Var4A0,
+            GxtbKfockDescriptor::Var4B8,
         ],
         dense_exchange_product_source_factor: None,
         hidden_stack_args: &[],
@@ -2185,37 +2184,37 @@ const GXTB_KFOCK_ONSITE_FX_SYMV_SOURCE_SETUP_CONTRACTS: [GxtbKfockOnsiteFxSymvSo
     3] = [
     GxtbKfockOnsiteFxSymvSourceSetupContract {
         line: 1529,
-        tensor_slot: GxtbKfockRecoveredObjectSlot::OnsiteFockExchangeTensor,
+        tensor_slot: GxtbKfockObjectSlot::OnsiteFockExchangeTensor,
         normalized_tensor_expression: "iStack_d0 + 0x1a0",
         hidden_tensor_stack_value: "iVar47",
         hidden_tensor_descriptor_kind: GxtbKfockOnsiteFxSymvTensorDescriptorKind::CallerAlias,
-        source_descriptor: GxtbKfockRecoveredDescriptor::IStack800,
-        target_descriptor: GxtbKfockRecoveredDescriptor::IStack520,
+        source_descriptor: GxtbKfockDescriptor::IStack800,
+        target_descriptor: GxtbKfockDescriptor::IStack520,
         hidden_source_stack_value: "&iStack_800",
         hidden_target_stack_value: "&iStack_520",
         decompile_return_address: "0x8013a66",
     },
     GxtbKfockOnsiteFxSymvSourceSetupContract {
         line: 1582,
-        tensor_slot: GxtbKfockRecoveredObjectSlot::OnsiteFockExchangeTensor,
+        tensor_slot: GxtbKfockObjectSlot::OnsiteFockExchangeTensor,
         normalized_tensor_expression: "iStack_d0 + 0x1a0",
         hidden_tensor_stack_value: "iVar47",
         hidden_tensor_descriptor_kind: GxtbKfockOnsiteFxSymvTensorDescriptorKind::CallerAlias,
-        source_descriptor: GxtbKfockRecoveredDescriptor::IStack860,
-        target_descriptor: GxtbKfockRecoveredDescriptor::IStack580,
+        source_descriptor: GxtbKfockDescriptor::IStack860,
+        target_descriptor: GxtbKfockDescriptor::IStack580,
         hidden_source_stack_value: "&iStack_860",
         hidden_target_stack_value: "&iStack_580",
         decompile_return_address: "0x8013bb4",
     },
     GxtbKfockOnsiteFxSymvSourceSetupContract {
         line: 2505,
-        tensor_slot: GxtbKfockRecoveredObjectSlot::OnsiteFockExchangeTensor,
+        tensor_slot: GxtbKfockObjectSlot::OnsiteFockExchangeTensor,
         normalized_tensor_expression: "iStack_d0 + 0x1a0",
         hidden_tensor_stack_value: "iStack_d0 + 0x1a0",
         hidden_tensor_descriptor_kind:
             GxtbKfockOnsiteFxSymvTensorDescriptorKind::NormalizedObjectSlot,
-        source_descriptor: GxtbKfockRecoveredDescriptor::IStack8c0,
-        target_descriptor: GxtbKfockRecoveredDescriptor::IStack5e0,
+        source_descriptor: GxtbKfockDescriptor::IStack8c0,
+        target_descriptor: GxtbKfockDescriptor::IStack5e0,
         hidden_source_stack_value: "&iStack_8c0",
         hidden_target_stack_value: "&iStack_5e0",
         decompile_return_address: "0x801501a",
@@ -2228,8 +2227,8 @@ const GXTB_KFOCK_ATOM_BOND_ORDER_SCALE_DESCRIPTOR_CONTRACT:
     cluster: GxtbKfockHadamardClusterKind::Cluster1,
     op: GxtbKfockHadamardOp::Atom,
     label: "atom_x6",
-    live_object_slot: GxtbKfockRecoveredObjectSlot::AtomBondOrderCorrectionScaleDescriptor,
-    x64_object_slot: GxtbKfockRecoveredObjectSlot::AtomBondOrderCorrectionScaleDescriptor,
+    live_object_slot: GxtbKfockObjectSlot::AtomBondOrderCorrectionScaleDescriptor,
+    x64_object_slot: GxtbKfockObjectSlot::AtomBondOrderCorrectionScaleDescriptor,
     object_base_register: "x28",
     descriptor_register: "x0",
     descriptor_offset: 0x310,
@@ -2253,7 +2252,7 @@ const GXTB_KFOCK_ATOM_BOND_ORDER_SCALE_DESCRIPTOR_CONTRACT:
 const GXTB_BOCORR_KMATRIX_ARCHITECTURE_SCALE_DESCRIPTOR_CONTRACT:
     GxtbBocorrKmatrixArchitectureScaleDescriptorContract =
     GxtbBocorrKmatrixArchitectureScaleDescriptorContract {
-        semantic_object_slot: GxtbKfockRecoveredObjectSlot::AtomBondOrderCorrectionScaleDescriptor,
+        semantic_object_slot: GxtbKfockObjectSlot::AtomBondOrderCorrectionScaleDescriptor,
         x64_result_descriptor_offset: 0x350,
         x64_result_descriptor_expression: "arg3 + 0x350",
         x64_get_kfock_descriptor_expression: "object + 0x350",
@@ -2433,7 +2432,7 @@ const GXTB_BOCORR_KMATRIX_FINITE_DISPATCH_CONTRACT: GxtbBocorrKmatrixFiniteDispa
         finite_callee_symbol: "tblite_exchange_fock_mp_get_gbocorr_0d_",
         finite_public_entry_address_hex: "0x1c02bd0",
         finite_optimized_entry_address_hex: "0x1c02c40",
-        result_object_slot: GxtbKfockRecoveredObjectSlot::AtomBondOrderCorrectionScaleDescriptor,
+        result_object_slot: GxtbKfockObjectSlot::AtomBondOrderCorrectionScaleDescriptor,
         result_descriptor_expression: "arg3 + 0x350",
         register_arg_expressions: &[
             "arg2",
@@ -2540,9 +2539,7 @@ pub fn gxtb_get_kfock_post_cluster3_ao_cache_update_contract(
 
 /// Recover x64 `fcn.0801667b` scale setup from `0x1bc4632..0x1bc4646`.
 #[cfg(feature = "gxtb-audit")]
-pub fn gxtb_get_kfock_post_cluster3_worker_scales(
-    worker_scale: Real,
-) -> Result<GxtbKfockPostCluster3WorkerScales> {
+pub fn gxtb_get_kfock_post_cluster3_worker_scales(worker_scale: Real) -> Result<PostClusterScales> {
     crate::xtb::gxtb::exchange::post_cluster_scales(worker_scale)
 }
 
@@ -2550,7 +2547,7 @@ pub fn gxtb_get_kfock_post_cluster3_worker_scales(
 #[cfg(feature = "gxtb-audit")]
 pub fn gxtb_get_kfock_post_cluster3_worker_apply_diagonal_scale(
     diagonal: Real,
-    scales: GxtbKfockPostCluster3WorkerScales,
+    scales: PostClusterScales,
 ) -> Result<Real> {
     validate_kfock_post_cluster3_worker_scalar("diagonal", diagonal)?;
     validate_kfock_post_cluster3_worker_scalar("diagonal_scale", scales.diagonal)?;
@@ -2568,7 +2565,7 @@ pub fn gxtb_get_kfock_post_cluster3_worker_apply_diagonal_scale(
 pub fn gxtb_get_kfock_post_cluster3_worker_symmetric_pair_value(
     left: Real,
     right: Real,
-    scales: GxtbKfockPostCluster3WorkerScales,
+    scales: PostClusterScales,
 ) -> Result<Real> {
     validate_kfock_post_cluster3_worker_scalar("left", left)?;
     validate_kfock_post_cluster3_worker_scalar("right", right)?;

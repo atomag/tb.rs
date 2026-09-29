@@ -500,7 +500,7 @@ pub(crate) fn gxtb_unrestricted_occupation(
 mod tests {
     use super::*;
     use serde_json::Value;
-    #[cfg(feature = "recovery-tests")]
+    #[cfg(feature = "diagnostic-tests")]
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::Path;
@@ -565,9 +565,9 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "recovery-tests")]
+    #[cfg(feature = "diagnostic-tests")]
     // Opt-in: dense-arithmetic diagnostic: production alignment is forbidden by the dense stop rule
-    fn o12_fe3o4_released_cycle10_high_gain_diis_replays() {
+    fn fe3o4_released_cycle10_high_gain_diis_replays() {
         let capture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../var/gxtb_recovery/o12_periodic/fe3o4_cycles1_11_diis_x86_A.jsonl");
         let mut records = BTreeMap::new();
@@ -829,7 +829,7 @@ mod tests {
     }
 
     #[test]
-    fn o12_6b_nacoo2_released_raw_focks_replay_through_exact_mixer_boundaries() {
+    fn nacoo2_released_raw_focks_replay_through_exact_mixer_boundaries() {
         let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/gxtb/pbc_o12/nacoo2_layered/macrocycle_boundaries.json");
         let fixture: Value = serde_json::from_str(
@@ -880,7 +880,7 @@ mod tests {
     }
 
     #[test]
-    fn o9_5_six_case_released_staged_fock_mixer_trajectories_match() {
+    fn six_case_released_staged_fock_mixer_trajectories_match() {
         let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests")
             .join("fixtures")
