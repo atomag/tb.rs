@@ -1,0 +1,139 @@
+{
+  "schema": "gxtb-default-root-regression/v1",
+  "provenance": {
+    "scope": "CPU f64 zero-temperature cold LiC6; alternating serial A1/B1/B2/A2; three cold solves per process; physical checks and restart on each process final solve",
+    "producer_sha256": "4d8a0e56af1911074be1db3020c912be5274f62e09c149047a2e1c0a48c59bc2",
+    "input_sha256": "6ea7cc5cfbfcd8cef954f8863fe3a3937511dc5ca56fee1a6e56b2502877648d",
+    "input_hash_verified_against": "benchmarks/gxtb-cpu-robustness-20261005/final-sources-before.json",
+    "raw_record_sha256": {
+      "strict-lic6-A1.json": "4e6acd21d5d2735de751c966d4d72988d9361629357da09124b1fcf9232d0a42",
+      "strict-lic6-B1.json": "99a4581563c07837c075fcd96a1d23a1a9dc240690bd30d5a9e6ab65e218a784",
+      "strict-lic6-A2.json": "15f806c9f37e3e5c29b45665996667cdeab5de820264437ff05506965798e3b4",
+      "strict-lic6-B2.json": "5e9b97da862dc879dc7dc85d786af7adc70d6893432020ffa3da4a8cb943b81f"
+    }
+  },
+  "baseline": {
+    "case": "lic6",
+    "commutator_diis": false,
+    "damping": null,
+    "history": null,
+    "input": "crates/tb/tests/fixtures/gxtb/battery_derivatives/lic6.poscar",
+    "measurements": [
+      {
+        "converged": true,
+        "cycles": 61,
+        "energy": -224.78443808762162,
+        "seconds": 0.126974208
+      },
+      {
+        "converged": true,
+        "cycles": 61,
+        "energy": -224.78443808762162,
+        "seconds": 0.1247855
+      },
+      {
+        "converged": true,
+        "cycles": 61,
+        "energy": -224.78443808762162,
+        "seconds": 0.123662459
+      }
+    ],
+    "nao": 28,
+    "natoms": 7,
+    "nominal_electrons": [
+      12.999999999825645,
+      11.999999999825645
+    ],
+    "nspin": 2,
+    "options": "ScfOptions { energy_threshold: 1e-11, density_threshold: 1e-12, max_iterations: 250, compute_gradient: false, integral_cutoff: 1e-10, initial_guess: None, initial_magnetic_moments: None, eigensolver: Sygvd, electronic_temperature: MethodDefault, temperature_anneal: None, include_stabilizers: false, mixer_damping: None, gxtb_periodic_pulay: None, mixer: None, atom_energy_mode: Off, save_integrals: false, external_electric_field: None, symmetrize_blocks: false, kdiis: ScfKdiisSettings { enabled: false, max_vectors: 8, start_iteration: 3, max_rotation_norm: 0.25, coefficient_cap: 64.0, ridge: 1e-14, min_gap: 1e-6 }, auto_trah: ScfAutoTrahSettings { enabled: false, min_iterations: 20, interpolation_points: 10, trigger_decades: 1.125 }, trah: ScfTrahSettings { enabled: false, max_reduced_dimension: 24, nstart: 2, tol_fac_micro: 0.1, min_tol_micro: 0.01, quadratic_region_start: 0.0001, trust_radius: 0.4, alpha_min: 0.1, alpha_max: 1000.0, gradient_tolerance: 1e-6, step_tolerance: 1e-5, min_gap: 1e-6, randomize: true, pseudo_random: false, max_noise: 0.01, orbital_update: Cayley, inactive_mos: Canonical, preconditioner: Diag, preconditioner_max_reduced_dimension: 250 }, execution: ScfExecutionPolicy { allow_wip_trah_auto_promotion: false, hard_pbc_trah_policy: true, range_i_enabled: true, translation_blocks: Automatic, subspace: ScfSubspaceSettings { enabled: false, extra_frontier: 24, min_iter: 2, full_period: 4, max_density_error: 0.001, max_residual: 1e-8, algorithm: Ritz, davidson_block: 64, davidson_precond_shift: 0.001, davidson_min_vector_norm: 1e-10, davidson_probe_factor: 8.0, lobpcg_max_cycles: 3, max_occupation_delta: 1e-8, max_reduced_density_delta: 1e-8, lobpcg_store_rejected: false, max_aug_dim: None, debug: false } }, gxtb_execution: ExecutionPolicy { one_electron: CpuF64, scf: CpuF64 }, gxtb_adapter: Default, scf_progress: Some(ScfProgressCallback { .. }), trace_sink: Stderr }",
+    "period": null,
+    "physical": [
+      {
+        "commutator_max": 9.56040802080338e-13,
+        "electrons": 12.999999999825649,
+        "gap_hartree": 0.06378840607672913,
+        "projector_frobenius": 8.766766305640008e-12,
+        "spin": 0
+      },
+      {
+        "commutator_max": 1.4160686512276754e-12,
+        "electrons": 11.999999999825643,
+        "gap_hartree": 0.05800710432200937,
+        "projector_frobenius": 1.1753922663627763e-11,
+        "spin": 1
+      }
+    ],
+    "restart": {
+      "converged": true,
+      "cycles": 2,
+      "energy": -224.78443808762162,
+      "energy_difference": 0.0
+    },
+    "temperature_hartree": 0.0,
+    "producer_sha256": "4d8a0e56af1911074be1db3020c912be5274f62e09c149047a2e1c0a48c59bc2",
+    "input_sha256": "6ea7cc5cfbfcd8cef954f8863fe3a3937511dc5ca56fee1a6e56b2502877648d",
+    "experiment_policy": "legacy"
+  },
+  "candidate": {
+    "case": "lic6",
+    "commutator_diis": false,
+    "damping": null,
+    "history": null,
+    "input": "crates/tb/tests/fixtures/gxtb/battery_derivatives/lic6.poscar",
+    "measurements": [
+      {
+        "converged": true,
+        "cycles": 46,
+        "energy": -224.71741214590156,
+        "seconds": 0.1245245
+      },
+      {
+        "converged": true,
+        "cycles": 46,
+        "energy": -224.71741214590156,
+        "seconds": 0.122091083
+      },
+      {
+        "converged": true,
+        "cycles": 46,
+        "energy": -224.71741214590156,
+        "seconds": 0.119340583
+      }
+    ],
+    "nao": 28,
+    "natoms": 7,
+    "nominal_electrons": [
+      12.999999999825645,
+      11.999999999825645
+    ],
+    "nspin": 2,
+    "options": "ScfOptions { energy_threshold: 1e-11, density_threshold: 1e-12, max_iterations: 250, compute_gradient: false, integral_cutoff: 1e-10, initial_guess: None, initial_magnetic_moments: None, eigensolver: Sygvd, electronic_temperature: MethodDefault, temperature_anneal: None, include_stabilizers: false, mixer_damping: None, gxtb_periodic_pulay: None, mixer: None, atom_energy_mode: Off, save_integrals: false, external_electric_field: None, symmetrize_blocks: false, kdiis: ScfKdiisSettings { enabled: false, max_vectors: 8, start_iteration: 3, max_rotation_norm: 0.25, coefficient_cap: 64.0, ridge: 1e-14, min_gap: 1e-6 }, auto_trah: ScfAutoTrahSettings { enabled: false, min_iterations: 20, interpolation_points: 10, trigger_decades: 1.125 }, trah: ScfTrahSettings { enabled: false, max_reduced_dimension: 24, nstart: 2, tol_fac_micro: 0.1, min_tol_micro: 0.01, quadratic_region_start: 0.0001, trust_radius: 0.4, alpha_min: 0.1, alpha_max: 1000.0, gradient_tolerance: 1e-6, step_tolerance: 1e-5, min_gap: 1e-6, randomize: true, pseudo_random: false, max_noise: 0.01, orbital_update: Cayley, inactive_mos: Canonical, preconditioner: Diag, preconditioner_max_reduced_dimension: 250 }, execution: ScfExecutionPolicy { allow_wip_trah_auto_promotion: false, hard_pbc_trah_policy: true, range_i_enabled: true, translation_blocks: Automatic, subspace: ScfSubspaceSettings { enabled: false, extra_frontier: 24, min_iter: 2, full_period: 4, max_density_error: 0.001, max_residual: 1e-8, algorithm: Ritz, davidson_block: 64, davidson_precond_shift: 0.001, davidson_min_vector_norm: 1e-10, davidson_probe_factor: 8.0, lobpcg_max_cycles: 3, max_occupation_delta: 1e-8, max_reduced_density_delta: 1e-8, lobpcg_store_rejected: false, max_aug_dim: None, debug: false } }, gxtb_execution: ExecutionPolicy { one_electron: CpuF64, scf: CpuF64 }, gxtb_adapter: Default, scf_progress: Some(ScfProgressCallback { .. }), trace_sink: Stderr }",
+    "period": null,
+    "physical": [
+      {
+        "commutator_max": 4.2521541843143495e-13,
+        "electrons": 12.99999999982565,
+        "gap_hartree": 0.003741227282836157,
+        "projector_frobenius": 2.1399693803081851e-10,
+        "spin": 0
+      },
+      {
+        "commutator_max": 6.342704139683519e-13,
+        "electrons": 11.999999999825649,
+        "gap_hartree": 0.020204106171616387,
+        "projector_frobenius": 7.865696359224608e-11,
+        "spin": 1
+      }
+    ],
+    "restart": {
+      "converged": true,
+      "cycles": 2,
+      "energy": -224.71741214590156,
+      "energy_difference": 0.0
+    },
+    "temperature_hartree": 0.0,
+    "producer_sha256": "4d8a0e56af1911074be1db3020c912be5274f62e09c149047a2e1c0a48c59bc2",
+    "input_sha256": "6ea7cc5cfbfcd8cef954f8863fe3a3937511dc5ca56fee1a6e56b2502877648d",
+    "experiment_policy": "spectral-adaptive-v3"
+  }
+}
