@@ -1,4 +1,4 @@
-// This file is part of revd4.
+// This file is part of dftd4 (revD4 reference data).
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 //! Closed g-xTB DFT-revD4 tables extracted from the x86_64 `libxtb.a`.
@@ -7,7 +7,7 @@
 //! `scripts/gxtb_table_coverage.py --values-out` and backed by
 //! `scripts/extract_gxtb_d4srev_tables.py`.
 
-use dftd4::Real;
+use crate::Real;
 
 pub const SUPPORTED_MAX_ELEM: usize = 103;
 pub const MAX_REF: usize = 7;

@@ -55,7 +55,7 @@ pub use dftd4::dispersion::RealspaceCutoff;
 pub(crate) use dftd4::model::DispersionModel;
 pub use dftd4::model::{dzeta, weight_cn, zeta, D4Model, D4QMod, D4SModel};
 pub(crate) use dftd4::ncoord::{get_coordination_number, get_coordination_number_d4};
-pub use revd4::RevD4Model;
+pub use dftd4::RevD4Model;
 
 /// GFN2-xTB rational D4 damping parameters.
 pub const GFN2_D4_DAMPING: RationalDampingParameters = RationalDampingParameters {
@@ -236,6 +236,8 @@ pub(crate) struct GxtbD4SRevResidentF32 {
     pub(crate) charge_parameters: Vec<[f32; 4]>,
     /// Immutable species-compressed reference owner for direct response WGSL.
     pub(crate) direct_atom_species: Vec<u32>,
+    /// Geometry CN from the exact D4S-rev scalar owner (erf, without EN weights).
+    pub(crate) direct_coordination_numbers: Vec<f32>,
     pub(crate) direct_atom_r4r2: Vec<f32>,
     pub(crate) direct_species: Vec<[u32; 4]>,
     pub(crate) direct_species_charge: Vec<[f32; 4]>,
@@ -639,190 +641,9 @@ impl DispersionCache {
 // D4 Dispersion Type
 //============================================================================
 
-/// D4-family dispersion model variant.
-#[derive(Debug)]
-pub enum D4DispersionModel {
-    /// Standard D4 model.
-    D4(D4Model),
-    /// Smooth D4S model.
-    D4S(D4SModel),
-    /// g-xTB D4S-rev model.
-    D4SRev(RevD4Model),
-}
+pub use dftd4::Model as D4DispersionModel;
 
-/// Parameters of the released D4 screened two-body damping kernel.
-///
-/// The x86-64 virtual dispatch target is
-/// `dftd4_damping_screened::get_2b_damp`, whose two inverse-power factors
-/// share the screened distance
-/// `r + (a1*r0 + a2) * (1 + erf(-beta*(r-rs*r0))) / 2`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ScreenedDampingParameters {
-    pub s6: Real,
-    pub s8: Real,
-    pub s9: Real,
-    pub a1: Real,
-    pub a2: Real,
-    pub beta: Real,
-    pub rs: Real,
-    pub alp: Real,
-}
-
-impl DispersionModel for D4DispersionModel {
-    #[inline]
-    fn ncoup(&self) -> usize {
-        match self {
-            Self::D4(model) => model.ncoup(),
-            Self::D4S(model) => model.ncoup(),
-            Self::D4SRev(model) => model.ncoup(),
-        }
-    }
-
-    #[inline]
-    fn unique_vec(&self) -> &[u8] {
-        match self {
-            Self::D4(model) => model.unique_vec(),
-            Self::D4S(model) => model.unique_vec(),
-            Self::D4SRev(model) => model.unique_vec(),
-        }
-    }
-
-    #[inline]
-    fn rcov(&self) -> &[Real] {
-        match self {
-            Self::D4(model) => model.rcov(),
-            Self::D4S(model) => model.rcov(),
-            Self::D4SRev(model) => model.rcov(),
-        }
-    }
-
-    #[inline]
-    fn en(&self) -> &[Real] {
-        match self {
-            Self::D4(model) => model.en(),
-            Self::D4S(model) => model.en(),
-            Self::D4SRev(model) => model.en(),
-        }
-    }
-
-    #[inline]
-    fn r4r2(&self) -> &[Real] {
-        match self {
-            Self::D4(model) => model.r4r2(),
-            Self::D4S(model) => model.r4r2(),
-            Self::D4SRev(model) => model.r4r2(),
-        }
-    }
-
-    #[inline]
-    fn c8_extrapolation_factor(&self, element_idx: usize) -> Real {
-        match self {
-            Self::D4(model) => model.c8_extrapolation_factor(element_idx),
-            Self::D4S(model) => model.c8_extrapolation_factor(element_idx),
-            Self::D4SRev(model) => model.c8_extrapolation_factor(element_idx),
-        }
-    }
-
-    #[inline]
-    fn max_reference_count(&self) -> usize {
-        match self {
-            Self::D4(model) => model.max_reference_count(),
-            Self::D4S(model) => model.max_reference_count(),
-            Self::D4SRev(model) => model.max_reference_count(),
-        }
-    }
-
-    #[inline]
-    fn reference_count(&self, element_idx: usize) -> usize {
-        match self {
-            Self::D4(model) => model.reference_count(element_idx),
-            Self::D4S(model) => model.reference_count(element_idx),
-            Self::D4SRev(model) => model.reference_count(element_idx),
-        }
-    }
-
-    #[inline]
-    fn reference_c6(&self, isp: usize, jsp: usize, iref: usize, jref: usize) -> Real {
-        match self {
-            Self::D4(model) => model.reference_c6(isp, jsp, iref, jref),
-            Self::D4S(model) => model.reference_c6(isp, jsp, iref, jref),
-            Self::D4SRev(model) => model.reference_c6(isp, jsp, iref, jref),
-        }
-    }
-
-    #[inline]
-    fn reference_polarizability(
-        &self,
-        frequency_idx: usize,
-        reference_idx: usize,
-        element_idx: usize,
-    ) -> Real {
-        match self {
-            Self::D4(model) => {
-                model.reference_polarizability(frequency_idx, reference_idx, element_idx)
-            }
-            Self::D4S(model) => {
-                model.reference_polarizability(frequency_idx, reference_idx, element_idx)
-            }
-            Self::D4SRev(model) => {
-                model.reference_polarizability(frequency_idx, reference_idx, element_idx)
-            }
-        }
-    }
-
-    #[inline]
-    fn fill_reference_weights(
-        &self,
-        structure: &Structure,
-        cn: &[Real],
-        q: &[Real],
-        gwvec: &mut Array3<Real>,
-        gwdcn: Option<&mut Array3<Real>>,
-        gwdq: Option<&mut Array3<Real>>,
-    ) {
-        match self {
-            Self::D4(model) => model.fill_reference_weights(structure, cn, q, gwvec, gwdcn, gwdq),
-            Self::D4S(model) => model.fill_reference_weights(structure, cn, q, gwvec, gwdcn, gwdq),
-            Self::D4SRev(model) => {
-                model.fill_reference_weights(structure, cn, q, gwvec, gwdcn, gwdq)
-            }
-        }
-    }
-
-    #[inline]
-    fn fill_atomic_c6(
-        &self,
-        structure: &Structure,
-        gwvec: &Array3<Real>,
-        gwdcn: Option<&Array3<Real>>,
-        gwdq: Option<&Array3<Real>>,
-        c6: &mut Array2<Real>,
-        dc6dcn: Option<&mut Array2<Real>>,
-        dc6dq: Option<&mut Array2<Real>>,
-    ) {
-        match self {
-            Self::D4(model) => {
-                model.fill_atomic_c6(structure, gwvec, gwdcn, gwdq, c6, dc6dcn, dc6dq)
-            }
-            Self::D4S(model) => {
-                model.fill_atomic_c6(structure, gwvec, gwdcn, gwdq, c6, dc6dcn, dc6dq)
-            }
-            Self::D4SRev(model) => {
-                model.fill_atomic_c6(structure, gwvec, gwdcn, gwdq, c6, dc6dcn, dc6dq)
-            }
-        }
-    }
-}
-
-impl D4DispersionModel {
-    #[inline]
-    fn as_standard(&self) -> Option<&D4Model> {
-        match self {
-            Self::D4(model) => Some(model),
-            Self::D4S(_) | Self::D4SRev(_) => None,
-        }
-    }
-}
+pub use dftd4::damping::ScreenedDampingParameters;
 
 /// Container for self-consistent D4 dispersion interactions
 ///
@@ -848,7 +669,8 @@ pub struct D4Dispersion {
 }
 
 impl D4Dispersion {
-    /// Set pair and ATM switching widths in Bohr for standard D4.
+    /// Set pair and ATM switching widths in Bohr for standard D4 or g-xTB revD4.
+    /// This explicit numerical truncation policy does not change either default.
     /// Zero preserves the hard cutoff. Widths above the radius cover the full interval.
     pub fn with_cutoff_widths(mut self, widths: [Real; 2]) -> Result<Self> {
         if widths
@@ -859,9 +681,9 @@ impl D4Dispersion {
                 "D4 cutoff widths must be finite and nonnegative".into(),
             ));
         }
-        if widths != [0.0; 2] && !matches!(self.model, D4DispersionModel::D4(_)) {
+        if widths != [0.0; 2] && matches!(self.model, D4DispersionModel::D4S(_)) {
             return Err(Error::InvalidInput(
-                "smooth real-space cutoffs require standard D4; D4S and D4S-rev are unsupported"
+                "smooth real-space cutoffs support standard D4 and D4S-rev; D4S is unsupported"
                     .into(),
             ));
         }
@@ -2180,70 +2002,19 @@ impl D4Dispersion {
         // Keep only immutable model tables and integer species ownership for the
         // direct response graph. Geometry derivatives and expanded response
         // coefficients remain device-owned.
-        let unique = model.unique_vec.len();
-        let mut direct_species = Vec::with_capacity(unique);
-        let mut direct_species_charge = Vec::with_capacity(unique);
-        let mut direct_references = Vec::new();
-        let mut first_reference = vec![0usize; unique];
-        for species in 0..unique {
-            first_reference[species] = direct_references.len();
-            let count = model.ref_count[species];
-            direct_species.push([
-                u32::try_from(first_reference[species]).map_err(|_| {
-                    Error::InvalidInput("D4 direct reference offset exceeds u32".into())
-                })?,
-                u32::try_from(count).map_err(|_| {
-                    Error::InvalidInput("D4 direct reference count exceeds u32".into())
-                })?,
-                0,
-                0,
-            ]);
-            direct_species_charge.push(model.tanh_params[species].map(|value| value as f32));
-            for reference in 0..count {
-                direct_references.push([
-                    model.cn[reference][species] as f32,
-                    model.q[reference][species] as f32,
-                    model.ngw[species][reference] as f32,
-                    0.0,
-                ]);
-            }
-        }
-        let nref = direct_references.len();
-        let mut direct_reference_c6 = vec![0.0_f32; nref * nref];
-        for lhs in 0..unique {
-            for rhs in 0..unique {
-                for lr in 0..model.ref_count[lhs] {
-                    for rr in 0..model.ref_count[rhs] {
-                        direct_reference_c6[(first_reference[lhs] + lr) * nref
-                            + first_reference[rhs]
-                            + rr] = model.reference_c6(lhs, rhs, lr, rr) as f32;
-                    }
-                }
-            }
-        }
-        let mut direct_wf = Vec::with_capacity(unique * unique);
-        for species in 0..unique {
-            for partner in 0..unique {
-                direct_wf.push(model.wf[species][partner] as f32);
-            }
-        }
-        if direct_references
-            .iter()
-            .flatten()
-            .chain(direct_species_charge.iter().flatten())
-            .chain(direct_wf.iter())
-            .chain(direct_reference_c6.iter())
-            .any(|value| !value.is_finite())
-        {
-            return Err(Error::InvalidInput(
-                "D4 direct reference tables exceed finite f32 range".into(),
-            ));
-        }
+        let packed = self.model.pack_reference_data()
+            .map_err(|message| Error::InvalidInput(message.into()))?;
+        let direct_species = packed.species;
+        let direct_species_charge = packed.charge;
+        let direct_references = packed.references;
+        let direct_wf = packed.wf;
+        let direct_reference_c6 = packed.c6;
         Ok(GxtbD4SRevResidentF32 {
             periodic_atm,
             kernel_matrix,
             charge_parameters,
             direct_atom_species: element_indices.iter().map(|&value| value as u32).collect(),
+            direct_coordination_numbers: d4_cache.cn.iter().map(|&value| value as f32).collect(),
             direct_atom_r4r2: element_indices.iter().map(|&value| model.r4r2()[value] as f32).collect(),
             direct_species,
             direct_species_charge,
@@ -2268,8 +2039,8 @@ impl D4Dispersion {
             direct_cutoffs: [
                 self.cutoff.disp2 as f32,
                 self.cutoff.disp3 as f32,
-                self.cutoff_widths[0] as f32,
-                self.cutoff_widths[1] as f32,
+                self.cutoff_widths[0].min(self.cutoff.disp2) as f32,
+                self.cutoff_widths[1].min(self.cutoff.disp3) as f32,
             ],
             atm_c6: atm_c6.iter().map(|&value| value as f32).collect(),
             atm_atoms,

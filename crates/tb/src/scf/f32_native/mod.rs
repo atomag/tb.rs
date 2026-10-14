@@ -149,28 +149,28 @@ const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
         source_name: "gxtb_response_d4_factors.wgsl",
         canonical_source_name: "gxtb_response_d4_factors.wgsl",
         entry_point: "gxtb_response_d4_weights_main",
-        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/gxtb_response_d4_factors.wgsl")),
+        source: dftd4::shaders::REFERENCE,
         workgroup_size: [64, 1, 1],
     },
     WgslKernelSource {
         source_name: "gxtb_response_d4_factors.wgsl",
         canonical_source_name: "gxtb_response_d4_factors.wgsl",
         entry_point: "gxtb_response_d4_c6_main",
-        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/gxtb_response_d4_factors.wgsl")),
+        source: dftd4::shaders::REFERENCE,
         workgroup_size: [64, 1, 1],
     },
     WgslKernelSource {
         source_name: "gxtb_response_d4_geometry.wgsl",
         canonical_source_name: "gxtb_response_d4_geometry.wgsl",
         entry_point: "gxtb_response_d4_pair_main",
-        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/gxtb_response_d4_geometry.wgsl")),
+        source: dftd4::shaders::GEOMETRY,
         workgroup_size: [64, 1, 1],
     },
     WgslKernelSource {
         source_name: "gxtb_response_d4_geometry.wgsl",
         canonical_source_name: "gxtb_response_d4_geometry.wgsl",
         entry_point: "gxtb_response_d4_atm_main",
-        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/gxtb_response_d4_geometry.wgsl")),
+        source: dftd4::shaders::GEOMETRY,
         workgroup_size: [64, 1, 1],
     },
     WgslKernelSource {
@@ -725,10 +725,7 @@ const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
         source_name: "gxtb_resident_d4_main.wgsl",
         canonical_source_name: "gxtb_resident_d4_main.wgsl",
         entry_point: "gxtb_resident_d4_main",
-        source: include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/shaders/native_f32/wgsl/gxtb_resident_d4_main.wgsl"
-        )),
+        source: dftd4::shaders::RESIDENT,
         workgroup_size: [256, 1, 1],
     },
     WgslKernelSource {

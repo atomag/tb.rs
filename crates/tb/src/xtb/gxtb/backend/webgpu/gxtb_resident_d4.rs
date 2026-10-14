@@ -17,6 +17,7 @@ struct GxtbResidentClassicalParamsGpu {
     counts: [u32; 4],
     damping: [f32; 4],
     screening: [f32; 4],
+    cutoff: [f32; 4],
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -54,6 +55,11 @@ impl GxtbResidentClassicalGraph {
                 .all(|x| x.is_finite())
             || d4.atm_atoms.iter().any(|atom| atom[3] <= 0.0)
             || d4.atm_damping[0] <= 0.0
+            || !d4.direct_cutoffs[3].is_finite()
+            || d4.direct_cutoffs[3] < 0.0
+            || (d4.direct_cutoffs[3] > 0.0
+                && (!d4.direct_cutoffs[1].is_finite()
+                    || d4.direct_cutoffs[3] > d4.direct_cutoffs[1]))
             || increments
                 .iter()
                 .any(|x| !x.is_finite() || !(*x as f32).is_finite())
@@ -89,6 +95,7 @@ impl GxtbResidentClassicalGraph {
                 counts: [n as u32, 0, 0, 0],
                 damping,
                 screening: d4.atm_screening,
+                cutoff: [d4.direct_cutoffs[1], d4.direct_cutoffs[3], 0.0, 0.0],
             },
         );
         let atoms = context.create_storage("resident ATM atoms", &d4.atm_atoms)?;
@@ -541,6 +548,7 @@ mod tests {
             ]);
             let triangle = n == 257;
             let input = GxtbD4SRevResidentF32 {
+                direct_coordination_numbers: Vec::new(),
                 kernel_matrix: Vec::new(),
                 charge_parameters: Vec::new(),
                 direct_atom_species: Vec::new(),
@@ -665,6 +673,52 @@ mod tests {
     }
 
     #[test]
+    fn resident_classical_revd4_cutoff_boundaries_match_cpu() {
+        use crate::container::ContainerCache;
+        use crate::disp::d4::{D4Dispersion, RealspaceCutoff};
+        use mctc::io::{Element, Structure};
+        use nalgebra::Point3;
+
+        let context = WebGpuContext::request_blocking().expect("GPU for revD4 cutoff");
+        let electronic = context.create_storage("cutoff electronic", &[[0.0_f32; 2]]).unwrap();
+        for radius in [3.0_f64, 4.998, 5.002] {
+            let structure = Structure::new(vec![Element::Carbon; 3], vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(radius, 0.0, 0.0),
+                Point3::new(radius/2.0, radius*3.0_f64.sqrt()/2.0, 0.0),
+            ]).unwrap();
+            for width in [0.0_f64, 2.0, 8.0] {
+                let dispersion = D4Dispersion::from_gxtb(&structure)
+                    .with_cutoff(RealspaceCutoff { cn: 30.0, disp2: 5.0, disp3: 5.0 }).unwrap()
+                    .with_cutoff_widths([width, width]).unwrap();
+                let mut cache = ContainerCache::new();
+                let input = dispersion.prepare_d4srev_resident_f32(&structure, &mut cache).unwrap();
+                assert_eq!(input.direct_cutoffs[3], width.min(5.0) as f32);
+                let expected = dispersion.non_scf_energy(&structure, &mut cache).unwrap();
+                if radius == 3.0 { assert!(expected.abs() > 1e-10, "active ATM scalar"); }
+                let graph = GxtbResidentClassicalGraph::new(&context, &electronic, &input, &[0.0; 3]).unwrap();
+                let mut encoder = context.device.create_command_encoder(&Default::default());
+                graph.encode_static(&context, &mut encoder);
+                graph.encode_total(&context, &mut encoder);
+                let actual = context.begin_readback_many(encoder, &[(&graph.energy, 16)], "cutoff ATM output")
+                    .unwrap().wait_decode(|s| {
+                        let v = pod_vec_from_bytes::<[f32; 4]>(s[0], 1, "cutoff ATM")?[0];
+                        Ok(f64::from(v[0])+f64::from(v[1]))
+                    }).unwrap();
+                let error = (actual-expected).abs();
+                eprintln!("MOLECULAR_D4_CUTOFF radius={radius} width={width} energy={expected:e} error={error:e}");
+                assert!(error < 2e-13+3e-5*expected.abs());
+                if radius > 5.0 { assert_eq!(actual, 0.0); }
+                for invalid in [f32::NAN, -1.0] {
+                    let mut bad = input.clone();
+                    bad.direct_cutoffs[3] = invalid;
+                    assert!(GxtbResidentClassicalGraph::new(&context, &electronic, &bad, &[0.0; 3]).is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn resident_classical_energy_triangle_and_single_atom_limits() {
         use crate::disp::d4::GxtbD4SRevResidentF32;
 
@@ -672,13 +726,14 @@ mod tests {
         let electronic = context
             .create_storage("classical limits electronic", &[[0.0_f32; 2]])
             .unwrap();
-        for n in [1, 2, 3] {
+        for (n, width) in [(1, 0.0_f32), (2, 0.0), (3, 0.0), (3, 1.0)] {
             let atoms = [
                 [0.0, 0.0, 0.0, 1.0],
                 [2.0, 0.0, 0.0, 1.0],
                 [1.0, 3.0_f32.sqrt(), 0.0, 1.0],
             ];
             let input = GxtbD4SRevResidentF32 {
+                direct_coordination_numbers: Vec::new(),
                 kernel_matrix: Vec::new(),
                 charge_parameters: Vec::new(),
                 direct_atom_species: Vec::new(),
@@ -691,11 +746,11 @@ mod tests {
                 direct_max_reference_count: 0,
                 direct_pair_damping: [0.0; 4],
                 direct_atm_damping: [0.0; 4],
-                direct_cutoffs: [0.0; 4],
+                direct_cutoffs: [0.0, 2.5, 0.0, width],
                 periodic_atm: None,
                 atm_c6: vec![8.0; n * n],
                 atm_atoms: atoms[..n].to_vec(),
-                atm_damping: [100.0, 2.0, 0.0, 2.0],
+                atm_damping: [6.25, 2.0, 0.0, 2.0],
                 atm_screening: [0.0, 0.0, 16.0 / 3.0, 0.0],
             };
             let graph =
@@ -721,7 +776,10 @@ mod tests {
             } else {
                 0.0
             };
-            assert!((f64::from(actual[2]) + f64::from(actual[3]) - expected).abs() < 1.0e-8);
+            // At R=2, cutoff=2.5, width=1, every edge switch is 1/2.
+            let expected = expected * if width > 0.0 { 0.125 } else { 1.0 };
+            assert!((f64::from(actual[2]) + f64::from(actual[3]) - expected).abs() < 1.0e-8,
+                "n={n} width={width} actual={actual:?} expected={expected:e}");
         }
     }
 

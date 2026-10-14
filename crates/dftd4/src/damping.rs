@@ -5,6 +5,8 @@
 //! dispersion energy at small interatomic distances.
 
 use std::fmt;
+mod screened;
+pub use screened::ScreenedDampingParameters;
 
 /// Rational damping parameters for DFT-D4 dispersion correction
 #[derive(Debug, Clone, Copy, PartialEq)]

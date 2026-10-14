@@ -218,6 +218,17 @@ pub(super) fn append(
                 ],
                 nat,
             )?;
+            // Pair and ATM records already contain dE/d(affine strain),
+            // including translated self images. Reduce each record once.
+            let sigma_params = build.uniform(
+                "D4 response sigma gather parameters",
+                &[u32n(count)?, u32n(rows.post_sigma)?, 0, 0],
+            );
+            build.workgroups(
+                "gxtb_response_cn_sigma_main",
+                &[(0, &sigma_params), (1, &records), (2, output), (3, &status)],
+                3,
+            )?;
         }
     }
     Ok(())

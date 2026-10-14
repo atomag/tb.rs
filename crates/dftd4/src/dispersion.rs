@@ -189,7 +189,7 @@ fn compute_dispersion_energy_with_cn_charges(
     }
 
     let c6_matrix = model.c6_coefficients(structure, cn, charges);
-    let c8_matrix = model.c8_coefficients(structure, cn, charges);
+    let c8_matrix = crate::model::r#type::extrapolate_c8(model, structure, &c6_matrix);
 
     let two_body = compute_two_body_energy(structure, &c6_matrix, &c8_matrix, params, cutoff.disp2);
 
@@ -395,7 +395,7 @@ pub fn get_pairwise_dispersion(
         .expect("D4 EEQ solve failed while computing pairwise dispersion");
 
     let c6_matrix = model.c6_coefficients(structure, &cn, &charges);
-    let c8_matrix = model.c8_coefficients(structure, &cn, &charges);
+    let c8_matrix = crate::model::r#type::extrapolate_c8(model, structure, &c6_matrix);
 
     let translations = get_lattice_points(&structure.periodic, &structure.lattice, cutoff.disp2);
 

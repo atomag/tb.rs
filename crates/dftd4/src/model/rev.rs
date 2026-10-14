@@ -5,8 +5,8 @@
 //! confirm that the charge-dependent polarizability scaling is the SI Eq. 167
 //! tanh ratio, with the derivative in Eq. 175.
 
-use crate::data;
-use dftd4::{precompute_reference_c6, weight_cn, DispersionModel, Real, Structure};
+use super::rev_data as data;
+use crate::{precompute_reference_c6, weight_cn, DispersionModel, Real, Structure};
 use ndarray::{Array2, Array3};
 #[cfg(test)]
 use std::cell::Cell;
@@ -669,7 +669,7 @@ fn max_cn_reference_weight(iref: usize, nref: usize, cn: &[Vec<Real>], element_i
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dftd4::{Element, Point3, Structure};
+    use crate::{Element, Point3, Structure};
 
     fn water() -> Structure {
         Structure::new(
