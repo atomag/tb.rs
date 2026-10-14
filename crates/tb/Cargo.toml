@@ -22,7 +22,6 @@ mctc.workspace = true
 algebra.workspace = true
 dftd3.workspace = true
 dftd4.workspace = true
-revd4.workspace = true
 hdf5-lite = { workspace = true, features = ["writer", "read", "checksum"] }
 ndarray.workspace = true
 serde = { workspace = true, optional = true }

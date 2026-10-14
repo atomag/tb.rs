@@ -1021,7 +1021,12 @@ fn canonical_generic_facility_owners_are_enforced() {
             ("algebra::blas", relative.starts_with("blas/")),
             ("algebra::lapack", relative.starts_with("lapack/")),
             ("algebra::threading", relative == "parallel.rs"),
-            ("dftd4::", relative == "disp/d4/mod.rs"),
+            (
+                "dftd4::",
+                relative == "disp/d4/mod.rs"
+                    || (relative == "scf/f32_native/mod.rs"
+                        && !production.replace("dftd4::shaders::", "").contains("dftd4::")),
+            ),
             (
                 "hdf5_lite",
                 relative == "electronic/hdf5.rs"
@@ -1312,7 +1317,6 @@ fn shared_dependencies_are_inherited_from_the_workspace() {
                 "algebra.workspace = true",
                 "mctc.workspace = true",
                 "dftd4.workspace = true",
-                "revd4.workspace = true",
                 "ndarray.workspace = true",
                 "nalgebra.workspace = true",
                 "libm.workspace = true",
@@ -1835,7 +1839,7 @@ fn dispersion_migration_has_no_legacy_api_or_flat_file_paths() {
 }
 
 #[test]
-fn dftd4_and_revd4_are_independent_package_owners() {
+fn dftd4_is_the_unified_owner_and_revd4_is_a_compatibility_facade() {
     let root = workspace_root();
     let dftd4_manifest =
         fs::read_to_string(root.join("crates/dftd4/Cargo.toml")).expect("read dftd4 manifest");
@@ -1864,15 +1868,30 @@ fn dftd4_and_revd4_are_independent_package_owners() {
     ));
     assert!(has_manifest_line(&revd4_manifest, "dftd4.workspace = true"));
     assert!(!has_manifest_line(&revd4_manifest, "tb.workspace = true"));
-    assert!(has_manifest_line(&tb_manifest, "revd4.workspace = true"));
+    assert!(!has_manifest_line(&tb_manifest, "revd4.workspace = true"));
+    assert!(has_manifest_line(&tb_manifest, "dftd4.workspace = true"));
 
     for package in ["crates/dftd4", "crates/revd4"] {
         assert!(root.join(package).join("README.md").exists());
         assert!(root.join(package).join("COPYING").exists());
         assert!(root.join(package).join("COPYING.LESSER").exists());
     }
-    assert!(root.join("crates/revd4/src/model.rs").exists());
-    assert!(root.join("crates/revd4/src/data.rs").exists());
+    assert!(!root.join("crates/revd4/src/model.rs").exists());
+    assert!(!root.join("crates/revd4/src/data.rs").exists());
+    assert!(root.join("crates/dftd4/src/model/rev.rs").exists());
+    assert!(root.join("crates/dftd4/src/model/rev_data.rs").exists());
+    let facade = fs::read_to_string(root.join("crates/revd4/src/lib.rs")).unwrap();
+    assert!(facade.contains("pub use dftd4::model::rev as model;"));
+    let registry = fs::read_to_string(root.join("crates/tb/src/scf/f32_native/mod.rs")).unwrap();
+    for (source, name) in [
+        ("gxtb_response_d4_factors.wgsl", "REFERENCE"),
+        ("gxtb_response_d4_geometry.wgsl", "GEOMETRY"),
+        ("gxtb_resident_d4_main.wgsl", "RESIDENT"),
+    ] {
+        assert!(root.join("crates/dftd4/src/shaders").join(source).exists());
+        assert!(!root.join("crates/tb/shaders/native_f32/wgsl").join(source).exists());
+        assert!(registry.contains(&format!("dftd4::shaders::{name}")));
+    }
     assert!(!root.join("crates/dftd4/src/model/d4srev.rs").exists());
     assert!(!root.join("crates/dftd4/src/model/d4srev_data.rs").exists());
 
@@ -1948,7 +1967,7 @@ fn workspace_dependency_graph_is_exact_and_layered() {
         ("stda", BTreeSet::from(["algebra", "mctc", "tb"])),
         (
             "tb",
-            BTreeSet::from(["algebra", "dftd4", "hdf5-lite", "mctc", "revd4"]),
+            BTreeSet::from(["algebra", "dftd4", "hdf5-lite", "mctc"]),
         ),
         ("tb-cli", BTreeSet::from(["mctc", "stda", "tb"])),
     ]

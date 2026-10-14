@@ -307,10 +307,14 @@ dependencies = [
 name = "dftd4"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
+ "dftd3",
  "libm",
  "mctc",
  "nalgebra",
  "ndarray",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]
@@ -1306,7 +1310,6 @@ dependencies = [
  "nalgebra",
  "ndarray",
  "pollster",
- "revd4",
  "serde",
  "serde_json",
  "sha2",

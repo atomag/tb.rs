@@ -3,7 +3,7 @@
 // sources and published parametrisations; their digits must not be shortened.
 #![allow(clippy::excessive_precision)]
 #![deny(missing_docs)]
-//! DFT-D4 and D4S dispersion correction library.
+//! DFT-D4, D4S, and revD4 dispersion correction library.
 //!
 //! The crate provides reference models, EEQ charges, coordination numbers,
 //! damping functions, and high-level molecular dispersion energy evaluation.
@@ -33,6 +33,9 @@
 //! # }
 //! ```
 
+pub mod shaders;
+#[cfg(feature = "webgpu")]
+pub mod webgpu;
 pub mod charges;
 pub mod damping;
 mod data;
@@ -53,7 +56,7 @@ pub use mctc::env::Real;
 pub use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 pub use model::{
     dzeta, precompute_reference_c6, reference, trapzd, weight_cn, zeta, D4Model, D4QMod, D4SModel,
-    DispersionModel,
+    DispersionModel, Model, dzeta_tanh, zeta_tanh, RevD4Model,
 };
 pub use nalgebra::{Point3, Vector3};
 pub use ncoord::{get_coordination_number, get_coordination_number_d4};

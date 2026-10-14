@@ -17,6 +17,7 @@ impl D4Dispersion {
         rebuilt.screened_pair = self.screened_pair;
         rebuilt.atm_gradient_multiplicity = self.atm_gradient_multiplicity;
         rebuilt.cutoff = self.cutoff;
+        rebuilt.cutoff_widths = self.cutoff_widths;
         Ok(rebuilt)
     }
 

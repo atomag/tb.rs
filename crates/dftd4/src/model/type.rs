@@ -167,17 +167,26 @@ pub trait DispersionModel {
         charges: &[Real],
     ) -> Vec<Vec<Real>> {
         let c6 = self.c6_coefficients(structure, coordination_numbers, charges);
-        let element_indices = self.element_indices(structure);
-        let nat = structure.natoms;
-        let mut c8 = vec![vec![0.0; nat]; nat];
-        for atom_i in 0..nat {
-            let factor_i = self.c8_extrapolation_factor(element_indices[atom_i]);
-            for atom_j in 0..nat {
-                let factor_j = self.c8_extrapolation_factor(element_indices[atom_j]);
-                let pair_factor = (factor_i * factor_j).sqrt();
-                c8[atom_i][atom_j] = 3.0 * c6[atom_i][atom_j] * pair_factor;
-            }
-        }
-        c8
+        extrapolate_c8(self, structure, &c6)
     }
+}
+
+/// Extrapolate an already computed C6 matrix with the unchanged model-specific rule.
+pub(crate) fn extrapolate_c8<M: DispersionModel + ?Sized>(
+    model: &M,
+    structure: &Structure,
+    c6: &[Vec<Real>],
+) -> Vec<Vec<Real>> {
+    let element_indices = model.element_indices(structure);
+    let nat = structure.natoms;
+    let mut c8 = vec![vec![0.0; nat]; nat];
+    for atom_i in 0..nat {
+        let factor_i = model.c8_extrapolation_factor(element_indices[atom_i]);
+        for atom_j in 0..nat {
+            let factor_j = model.c8_extrapolation_factor(element_indices[atom_j]);
+            let pair_factor = (factor_i * factor_j).sqrt();
+            c8[atom_i][atom_j] = 3.0 * c6[atom_i][atom_j] * pair_factor;
+        }
+    }
+    c8
 }

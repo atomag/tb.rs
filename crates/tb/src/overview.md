@@ -76,10 +76,16 @@ hdf5-lite -> {}
 dftd3     -> {mctc}
 dftd4     -> {mctc}
 revd4     -> {dftd4}
-tb        -> {algebra, dftd3, dftd4, hdf5-lite, mctc, revd4}
+tb        -> {algebra, dftd3, dftd4, hdf5-lite, mctc}
 stda      -> {algebra, mctc, tb}
 tb-cli    -> {mctc, stda, tb}
 ```
+
+`dftd4` owns the D4, D4S, and revD4 models and canonical GPU shaders.
+`revd4` retains type-identical compatibility reexports. The independent molecular
+`dftd4::webgpu::GpuD4` pass accepts explicit charges and supports direct device
+input binding. The specialized TB SCF and periodic adapters reuse the shared
+shader owner while retaining their own lifecycle and admission policies.
 
 SCF receives immutable matrix inputs through a borrowed `ScfProblem` from a
 single integral/H0 geometry owner. GFN2-specific Coulomb, repulsion and halogen

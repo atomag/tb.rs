@@ -225,19 +225,24 @@ fn pair_kernel(
         if r2 > cutoff2 || r2 < f64::EPSILON {
             continue;
         }
-        if let Some(p) = owner.screened_pair.as_ref() {
+        let kernel = if let Some(p) = owner.screened_pair.as_ref() {
             let distance = r2.sqrt();
             let shift = p.a1 * reference + p.a2;
             let screen = 0.5 * (1.0 + libm::erf(-p.beta * (distance - p.rs * reference)));
             let r = distance + shift * screen;
             let inverse2 = 1.0 / (r * r);
             let inverse6 = inverse2 * inverse2 * inverse2;
-            value -= p.s6 * inverse6 + p.s8 * rrij * (inverse6 * inverse2);
+            p.s6 * inverse6 + p.s8 * rrij * (inverse6 * inverse2)
         } else {
             let p = &owner.damping;
             let r0 = p.a1 * reference + p.a2;
-            value -= p.s6 / (r2.powi(3) + r0.powi(6)) + p.s8 * rrij / (r2.powi(4) + r0.powi(8));
-        }
+            p.s6 / (r2.powi(3) + r0.powi(6)) + p.s8 * rrij / (r2.powi(4) + r0.powi(8))
+        };
+        // DFT-D4 dftd4_cutoff::smooth_cutoff. The same switched kernel owns
+        // pair energy, charge potential, and CN response; radial response adds
+        // the switch derivative in accumulate_two_body_derivatives.
+        let switch = smooth_cutoff(r2.sqrt(), owner.cutoff.disp2, owner.cutoff_widths[0]).0;
+        value -= kernel * switch;
     }
     value
 }

@@ -1,9 +1,12 @@
 # revd4
 
-`revd4` owns the g-xTB-specific DFT-revD4 reference model: the element tables for H–Lr,
-pair-dependent coordination-number interpolation, and the tanh charge-scaling equations.
-It implements the numerical `dftd4::DispersionModel` contract and depends only on the
-generic `dftd4` package among first-party crates.
+Compatibility imports for the unified `dftd4` library. `RevD4Model`, its H–Lr
+reference tables, pair-dependent CN interpolation, and tanh charge scaling now
+have one owner in `dftd4`. The reexports are type-identical and add no runtime
+forwarding. New code can import `dftd4::RevD4Model` directly.
+
+The independent GPU pass is `dftd4::webgpu::GpuD4` with the `webgpu` feature.
+It shares its model tables and shader equations with the existing TB GPU adapter.
 
 ```rust
 use dftd4::{Element, Point3, Structure};

@@ -4,6 +4,7 @@ struct ClassicalParams {
     counts: vec4<u32>,
     damping: vec4<f32>,
     screening: vec4<f32>,
+    cutoff: vec4<f32>, // radius, numerical switch width; width=0 retains hard cutoff
 };
 
 @group(0) @binding(0) var<uniform> params: ClassicalParams;
@@ -51,6 +52,16 @@ fn screened_edge(distance: f32, reference: f32) -> f32 {
     return ratio * ratio * ratio;
 }
 
+// Same quintic as disp/d4/mod.rs::smooth_cutoff; this is an explicit
+// numerical truncation policy, separate from the physical damping law.
+fn cutoff_switch(distance: f32) -> f32 {
+    let width = params.cutoff.y;
+    if width == 0.0 || distance <= params.cutoff.x - width { return 1.0; }
+    if distance >= params.cutoff.x { return 0.0; }
+    let x = (params.cutoff.x - distance) / width;
+    return x * x * x * (10.0 + x * (-15.0 + 6.0 * x));
+}
+
 @compute @workgroup_size(64, 1, 1)
 fn gxtb_resident_classical_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let atom = gid.x;
@@ -91,6 +102,8 @@ fn gxtb_resident_classical_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         * (params.damping.z * rbc + params.damping.w);
                     damping = params.damping.y / (1.0 + 6.0 * pow(r0 / r1, params.screening.z));
                 }
+                damping *= cutoff_switch(sqrt(ab2)) * cutoff_switch(sqrt(ac2))
+                    * cutoff_switch(sqrt(bc2));
                 let angular = 0.375 * (ab2 + bc2 - ac2) * (ab2 - bc2 + ac2)
                     * (-ab2 + bc2 + ac2) / r5 + 1.0 / r3;
                 let c9 = sqrt(abs(c6[b * n + a] * c6[c * n + a] * c6[c * n + b]));

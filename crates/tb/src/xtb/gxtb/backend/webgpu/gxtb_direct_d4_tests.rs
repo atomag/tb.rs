@@ -1,4 +1,47 @@
 //! Independent f64 reference and GPU-chain acceptance for direct D4 response.
+#[test]
+fn direct_wgsl_d4_switch_boundaries_keep_energy_and_all_responses_consistent() {
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    for arity in [2, 3] {
+        let (mut params, mut atoms, template, fixture) = d4_fixture(arity, 1);
+        atoms[0].position = [0.0, 0.0, 0.0, 0.0];
+        atoms[1].position = [6.0, 0.0, 0.0, 0.0];
+        atoms[2].position = [3.0, 4.0, 0.0, 0.0];
+        let mut tasks = Vec::new();
+        for cutoff in [5.999_f32, 6.0, 6.002, 6.01, 6.5, 6.999, 7.0, 7.001] {
+            let mut task = template[0];
+            task.atoms = [0, 1, 2, arity];
+            task.image_j = [0; 4];
+            task.image_k = [0; 4];
+            task.p[2] = [1.0, 1.0, 0.0, 0.0];
+            task.p[3] = [cutoff, 0.0, 0.0, 0.0];
+            tasks.push(task);
+        }
+        params.meta[0] = tasks.len() as u32;
+        let factors = Factors::new(&context, &atoms, &fixture);
+        let graph = PairHarness::with_extra(
+            &context,
+            if arity == 2 { "gxtb_response_d4_pair_main" } else { "gxtb_response_d4_atm_main" },
+            params, &atoms, &tasks, &[(5, &factors.factors)],
+        );
+        let expected = tasks.iter().map(|&t| d4_expected(&fixture, params, &atoms, t)).collect::<Vec<_>>();
+        let (actual, status) = run_chain(&factors, &graph);
+        assert_eq!(status, 0);
+        assert!(expected[6][3].abs() > 1e-7, "nonzero unswitched scalar");
+        assert!(expected[4][12].abs() > 1e-6, "active switch strain response");
+        assert!(expected[4][24].abs() > 1e-9, "active switch CN response");
+        if arity == 2 { assert!(expected[4][28].abs() > 1e-9, "active switch charge response"); }
+        for (index, (observed, reference)) in actual.iter().zip(&expected).enumerate() {
+            let error = (f64::from(observed[3]) - reference[3]).abs();
+            eprintln!("D4_SWITCH_BOUNDARY arity={arity} cutoff={} energy={} expected={} error={error:e}",
+                tasks[index].p[3][0], observed[3], reference[3]);
+            assert!(error < 1e-17 + 2e-5 * reference[3].abs(), "cutoff switch scalar arity={arity} index={index}");
+        }
+        check_records("d4_switch_boundary_fd", &actual, &expected, 2e-9, 2e-5);
+        assert!(actual[..2].iter().all(|record| record.iter().all(|&x| x == 0.0)));
+    }
+}
+
 use super::*;
 
 #[repr(C)]

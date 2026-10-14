@@ -18,6 +18,17 @@ mctc.workspace = true
 ndarray.workspace = true
 nalgebra.workspace = true
 libm.workspace = true
+bytemuck = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "metal", "vulkan", "dx12", "gles", "webgpu"] }
 
 [features]
 default = []
+webgpu = ["dep:bytemuck", "dep:wgpu"]
+
+[dev-dependencies]
+pollster.workspace = true
+dftd3 = { workspace = true, features = ["webgpu"] }
+
+[[example]]
+name = "d3_d4_gpu_cost"
+required-features = ["webgpu"]

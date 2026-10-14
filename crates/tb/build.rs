@@ -30,6 +30,7 @@ fn main() {
         println!("cargo:rerun-if-changed={GENERATED_DIR}/{}", spec.generated);
     }
     println!("cargo:rerun-if-changed={DIRECT_DIR}");
+    println!("cargo:rerun-if-changed=../dftd4/src/shaders");
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     fs::write(
@@ -168,10 +169,16 @@ fn compile_catalog(
                 .is_some_and(|extension| extension == "wgsl")
         })
         .collect::<Vec<_>>();
+    for name in ["gxtb_response_d4_factors.wgsl", "gxtb_response_d4_geometry.wgsl", "gxtb_resident_d4_main.wgsl"] {
+        paths.push(manifest_dir.join("../dftd4/src/shaders").join(name));
+    }
     paths.sort();
     for path in paths {
-        let source = fs::read_to_string(&path)
+        let mut source = fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        if path.parent() == Some(manifest_dir.join("../dftd4/src/shaders").as_path()) {
+            source = format!("{}\n{source}", include_str!("../dftd4/src/shaders/precision.wgsl"));
+        }
         let module = naga::front::wgsl::parse_str(&source)
             .unwrap_or_else(|error| panic!("parse {}: {error}", path.display()));
         let mut entries = module
