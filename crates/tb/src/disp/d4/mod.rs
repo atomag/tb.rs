@@ -1056,7 +1056,7 @@ impl D4Dispersion {
                                     * screened_edge(r2jk, rdamp_jk)
                             } else {
                                 self.damping.s9
-                                    / (1.0 + 6.0 * (rational_r0 / r1).powf(self.damping.alp / 3.0))
+                                    / (1.0 + 6.0 * atm_rational_power(rational_r0 / r1, self.damping.alp))
                             };
                             let ang = 0.375
                                 * (r2ij + r2jk - r2ik)
@@ -1388,7 +1388,7 @@ impl D4Dispersion {
                                     damping * scale_jk,
                                 )
                             } else {
-                                let power = (rational_r0 / r1).powf(self.damping.alp / 3.0);
+                                let power = atm_rational_power(rational_r0 / r1, self.damping.alp);
                                 let base = 1.0 / (1.0 + 6.0 * power);
                                 let damping = self.damping.s9 * base;
                                 let scaled =
@@ -2567,6 +2567,19 @@ impl D4Dispersion {
 ///
 /// Reference: dftd4/damping/atm.f90::triple_scale
 #[inline]
+/// ATM rational damping power `ratio^(alp/3)` for a positive `ratio`.
+///
+/// Released D4 parameters use integer `alp` (16). `cbrt` plus `powi` then
+/// replaces a general `powf`, which is a slow software routine on wasm32 and
+/// runs once per atom triple. Results differ from `powf` only by rounding.
+fn atm_rational_power(ratio: Real, alp: Real) -> Real {
+    if alp.fract() == 0.0 && alp.abs() <= 64.0 {
+        ratio.cbrt().powi(alp as i32)
+    } else {
+        ratio.powf(alp / 3.0)
+    }
+}
+
 fn triple_scale(ii: usize, jj: usize, kk: usize) -> Real {
     if ii == jj {
         if ii == kk {
