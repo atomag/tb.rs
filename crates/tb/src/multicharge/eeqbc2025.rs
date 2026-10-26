@@ -938,6 +938,13 @@ impl Eeqbc2025Model {
             parameters,
         )?;
         let wigner_seitz = WignerSeitzCell::new(input.positions, input.lattice, input.periodic)?;
+        let response_geometry = self.periodic_response_geometry(
+            input.positions,
+            input.lattice,
+            parameters,
+            &wigner_seitz,
+            cache,
+        )?;
         let solution = lapack::solve_linear(&cache.amat, &cache.xvec)?;
         let solution_slice = solution.as_slice().ok_or_else(|| {
             Error::InvalidInput(
@@ -953,10 +960,8 @@ impl Eeqbc2025Model {
         for moved_atom in 0..natoms {
             for cart in 0..3 {
                 let response = self.solve_periodic_charge_response_direction(
-                    input.positions,
-                    input.lattice,
+                    &response_geometry,
                     parameters,
-                    &wigner_seitz,
                     cache,
                     solution_slice,
                     dcndr.slice(s![cart, moved_atom, ..]),
@@ -976,10 +981,8 @@ impl Eeqbc2025Model {
         for row in 0..3 {
             for col in 0..3 {
                 let response = self.solve_periodic_charge_response_direction(
-                    input.positions,
-                    input.lattice,
+                    &response_geometry,
                     parameters,
-                    &wigner_seitz,
                     cache,
                     solution_slice,
                     dcnd_l.slice(s![row, col, ..]),
@@ -1046,16 +1049,21 @@ impl Eeqbc2025Model {
             parameters,
         )?;
         let wigner_seitz = WignerSeitzCell::new(input.positions, input.lattice, input.periodic)?;
+        let response_geometry = self.periodic_response_geometry(
+            input.positions,
+            input.lattice,
+            parameters,
+            &wigner_seitz,
+            cache,
+        )?;
         let natoms = self.natoms();
         let mut gradient = Array2::<Real>::zeros((natoms, 3));
         let mut sigma = Array2::<Real>::zeros((3, 3));
         for moved_atom in 0..natoms {
             for cart in 0..3 {
-                let rhs = self.periodic_charge_response_rhs_direction(
-                    input.positions,
-                    input.lattice,
+                let rhs = self.periodic_charge_response_rhs(
+                    &response_geometry,
                     parameters,
-                    &wigner_seitz,
                     cache,
                     solution_slice,
                     dcndr.slice(s![cart, moved_atom, ..]),
@@ -1070,11 +1078,9 @@ impl Eeqbc2025Model {
         }
         for row in 0..3 {
             for col in 0..3 {
-                let rhs = self.periodic_charge_response_rhs_direction(
-                    input.positions,
-                    input.lattice,
+                let rhs = self.periodic_charge_response_rhs(
+                    &response_geometry,
                     parameters,
-                    &wigner_seitz,
                     cache,
                     solution_slice,
                     dcnd_l.slice(s![row, col, ..]),
@@ -1581,10 +1587,8 @@ impl Eeqbc2025Model {
     #[allow(clippy::too_many_arguments)]
     fn solve_periodic_charge_response_direction(
         &self,
-        positions: ArrayView2<'_, Real>,
-        lattice: ArrayView2<'_, Real>,
+        geometry: &EeqbcPeriodicResponseGeometry,
         parameters: &Eeqbc2025Parameters,
-        wigner_seitz: &WignerSeitzCell,
         cache: &Eeqbc2025Cache,
         solution: &[Real],
         dcn: ArrayView1<'_, Real>,
@@ -1593,28 +1597,103 @@ impl Eeqbc2025Model {
         factors: &Array2<Real>,
         pivots: &Array1<usize>,
     ) -> Result<Array1<Real>> {
-        let rhs = self.periodic_charge_response_rhs_direction(
-            positions,
-            lattice,
-            parameters,
-            wigner_seitz,
-            cache,
-            solution,
-            dcn,
-            dqloc,
-            direction,
+        let rhs = self.periodic_charge_response_rhs(
+            geometry, parameters, cache, solution, dcn, dqloc, direction,
         )?;
         let rhs = Array2::from_shape_fn((self.natoms() + 1, 1), |(row, _)| rhs[row]);
         Ok(lapack::getrs(factors, &rhs, pivots)?.column(0).to_owned())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn periodic_charge_response_rhs_direction(
+    /// Evaluate every exp/erf lattice sum of the charge-response right-hand
+    /// side once. All derivative directions reuse the result.
+    fn periodic_response_geometry(
         &self,
         positions: ArrayView2<'_, Real>,
         lattice: ArrayView2<'_, Real>,
         parameters: &Eeqbc2025Parameters,
         wigner_seitz: &WignerSeitzCell,
+        cache: &Eeqbc2025Cache,
+    ) -> Result<EeqbcPeriodicResponseGeometry> {
+        let natoms = self.natoms();
+        let dtrans = direction_lattice_points(lattice)?;
+        let kbc = parameters.global.bond_capacity_decay;
+        let mut atom_parameters = Vec::with_capacity(natoms);
+        let mut radii = Vec::with_capacity(natoms);
+        for iat in 0..natoms {
+            let params = parameters.element(self.atomic_numbers[iat])?;
+            radii.push(eeqbc_effective_radius(
+                params,
+                parameters.global,
+                cache.coordination_numbers[iat],
+                iat,
+            )?);
+            atom_parameters.push(params);
+        }
+
+        let mut pairs = Vec::with_capacity(natoms * natoms.saturating_sub(1) / 2);
+        let mut selves = Vec::with_capacity(natoms);
+        for iat in 0..natoms {
+            let capi = atom_parameters[iat].capacitance;
+            for jat in 0..iat {
+                let rvdw = eeqbc_pair_vdw_radius(
+                    self.atomic_numbers[iat],
+                    self.atomic_numbers[jat],
+                    atom_parameters[iat],
+                    atom_parameters[jat],
+                )?;
+                let gamma = 1.0 / (radii[iat] * radii[iat] + radii[jat] * radii[jat]).sqrt();
+                let image_indices = wigner_seitz.indices(jat, iat)?;
+                let weight = 1.0 / image_indices.len() as Real;
+                let mut images = Vec::with_capacity(image_indices.len());
+                for &image_index in image_indices {
+                    let image = wigner_seitz.translation(image_index)?;
+                    images.push(eeqbc_response_image(
+                        kbc,
+                        sub_vec(position_difference(positions, iat, jat), image),
+                        &dtrans,
+                        rvdw,
+                        capi,
+                        atom_parameters[jat].capacitance,
+                        gamma,
+                        weight,
+                    ));
+                }
+                pairs.push(images);
+            }
+
+            let rvdw = eeqbc_pair_vdw_radius(
+                self.atomic_numbers[iat],
+                self.atomic_numbers[iat],
+                atom_parameters[iat],
+                atom_parameters[iat],
+            )?;
+            let gamma = 1.0 / (2.0 * radii[iat] * radii[iat]).sqrt();
+            let image_indices = wigner_seitz.indices(iat, iat)?;
+            let weight = 1.0 / image_indices.len() as Real;
+            let mut images = Vec::with_capacity(image_indices.len());
+            for &image_index in image_indices {
+                images.push(eeqbc_response_image(
+                    kbc,
+                    wigner_seitz.translation(image_index)?,
+                    &dtrans,
+                    rvdw,
+                    capi,
+                    capi,
+                    gamma,
+                    weight,
+                ));
+            }
+            selves.push(images);
+        }
+        Ok(EeqbcPeriodicResponseGeometry { pairs, selves })
+    }
+
+    /// Right-hand side `dX - dA q` of the charge response for one direction.
+    #[allow(clippy::too_many_arguments)]
+    fn periodic_charge_response_rhs(
+        &self,
+        geometry: &EeqbcPeriodicResponseGeometry,
+        parameters: &Eeqbc2025Parameters,
         cache: &Eeqbc2025Cache,
         solution: &[Real],
         dcn: ArrayView1<'_, Real>,
@@ -1622,8 +1701,6 @@ impl Eeqbc2025Model {
         direction: EeqbcDerivativeDirection,
     ) -> Result<Array1<Real>> {
         let natoms = self.natoms();
-        let dtrans = direction_lattice_points(lattice)?;
-        let mut atom_parameters = Vec::with_capacity(natoms);
         let mut radii = Vec::with_capacity(natoms);
         let mut dradii = Vec::with_capacity(natoms);
         let mut hardness = Vec::with_capacity(natoms);
@@ -1649,7 +1726,6 @@ impl Eeqbc2025Model {
             let dchi = params.electronegativity_cn * dcn[iat]
                 + params.electronegativity_charge * dqloc[iat];
 
-            atom_parameters.push(params);
             radii.push(radius);
             dradii.push(dradius);
             hardness.push(eta);
@@ -1661,93 +1737,29 @@ impl Eeqbc2025Model {
 
         let mut dcmat = Array2::<Real>::zeros((natoms + 1, natoms + 1));
         for iat in 0..natoms {
-            let capi = atom_parameters[iat].capacitance;
             for jat in 0..iat {
-                let capj = atom_parameters[jat].capacitance;
-                let rvdw = eeqbc_pair_vdw_radius(
-                    self.atomic_numbers[iat],
-                    self.atomic_numbers[jat],
-                    atom_parameters[iat],
-                    atom_parameters[jat],
-                )?;
-                let image_indices = wigner_seitz.indices(jat, iat)?;
-                let image_weight = 1.0 / image_indices.len() as Real;
-                for &image_index in image_indices {
-                    let image = wigner_seitz.translation(image_index)?;
-                    let displacement = sub_vec(position_difference(positions, iat, jat), image);
-                    let dcapacity = eeqbc_bond_capacity_dir_derivative(
-                        parameters.global.bond_capacity_decay,
-                        displacement,
-                        &dtrans,
-                        rvdw,
-                        capi,
-                        capj,
-                        direction,
-                        Some((iat, jat)),
-                    );
-                    let weighted = dcapacity * image_weight;
+                for image in geometry.pair(iat, jat) {
+                    let weighted = image.dcapacity.project(direction, Some((iat, jat))) * image.weight;
                     dcmat[[jat, iat]] -= weighted;
                     dcmat[[iat, jat]] -= weighted;
                     dcmat[[iat, iat]] += weighted;
                     dcmat[[jat, jat]] += weighted;
                 }
             }
-
-            let rvdw = eeqbc_pair_vdw_radius(
-                self.atomic_numbers[iat],
-                self.atomic_numbers[iat],
-                atom_parameters[iat],
-                atom_parameters[iat],
-            )?;
-            let image_indices = wigner_seitz.indices(iat, iat)?;
-            let image_weight = 1.0 / image_indices.len() as Real;
-            for &image_index in image_indices {
-                let displacement = wigner_seitz.translation(image_index)?;
-                dcmat[[iat, iat]] += image_weight
-                    * eeqbc_bond_capacity_dir_derivative(
-                        parameters.global.bond_capacity_decay,
-                        displacement,
-                        &dtrans,
-                        rvdw,
-                        capi,
-                        capi,
-                        direction,
-                        None,
-                    );
+            for image in &geometry.selves[iat] {
+                dcmat[[iat, iat]] += image.weight * image.dcapacity.project(direction, None);
             }
         }
 
         let mut damat = Array2::<Real>::zeros((natoms + 1, natoms + 1));
         for iat in 0..natoms {
-            let capi = atom_parameters[iat].capacitance;
             for jat in 0..iat {
-                let capj = atom_parameters[jat].capacitance;
-                let rvdw = eeqbc_pair_vdw_radius(
-                    self.atomic_numbers[iat],
-                    self.atomic_numbers[jat],
-                    atom_parameters[iat],
-                    atom_parameters[jat],
-                )?;
                 let gamma = 1.0 / (radii[iat] * radii[iat] + radii[jat] * radii[jat]).sqrt();
                 let dgamma = -(radii[iat] * dradii[iat] + radii[jat] * dradii[jat]) * gamma.powi(3);
-                let image_indices = wigner_seitz.indices(jat, iat)?;
-                let image_weight = 1.0 / image_indices.len() as Real;
-                for &image_index in image_indices {
-                    let image = wigner_seitz.translation(image_index)?;
-                    let displacement = add_vec(position_difference(positions, jat, iat), image);
-                    let derivative = eeqbc_amat_dir_3d_derivative(
-                        displacement,
-                        gamma,
-                        dgamma,
-                        &dtrans,
-                        parameters.global.bond_capacity_decay,
-                        rvdw,
-                        capi,
-                        capj,
-                        direction,
-                        Some((jat, iat)),
-                    );
-                    let weighted = derivative * image_weight;
+                for image in geometry.pair(iat, jat) {
+                    let derivative = image.damat.project(direction, Some((iat, jat)))
+                        + dgamma * image.damat_dgamma;
+                    let weighted = derivative * image.weight;
                     damat[[jat, iat]] += weighted;
                     damat[[iat, jat]] += weighted;
                 }
@@ -1755,29 +1767,9 @@ impl Eeqbc2025Model {
 
             let gamma = 1.0 / (2.0 * radii[iat] * radii[iat]).sqrt();
             let dgamma = -2.0 * radii[iat] * dradii[iat] * gamma.powi(3);
-            let rvdw = eeqbc_pair_vdw_radius(
-                self.atomic_numbers[iat],
-                self.atomic_numbers[iat],
-                atom_parameters[iat],
-                atom_parameters[iat],
-            )?;
-            let image_indices = wigner_seitz.indices(iat, iat)?;
-            let image_weight = 1.0 / image_indices.len() as Real;
-            for &image_index in image_indices {
-                let displacement = wigner_seitz.translation(image_index)?;
-                damat[[iat, iat]] += image_weight
-                    * eeqbc_amat_dir_3d_derivative(
-                        displacement,
-                        gamma,
-                        dgamma,
-                        &dtrans,
-                        parameters.global.bond_capacity_decay,
-                        rvdw,
-                        capi,
-                        capi,
-                        direction,
-                        None,
-                    );
+            for image in &geometry.selves[iat] {
+                damat[[iat, iat]] += image.weight
+                    * (image.damat.project(direction, None) + dgamma * image.damat_dgamma);
             }
 
             let diag = hardness[iat] + (2.0 / std::f64::consts::PI).sqrt() / radii[iat];
@@ -1793,36 +1785,9 @@ impl Eeqbc2025Model {
             }
         }
         for iat in 0..natoms {
-            let capi = atom_parameters[iat].capacitance;
-            let rvdw = eeqbc_pair_vdw_radius(
-                self.atomic_numbers[iat],
-                self.atomic_numbers[iat],
-                atom_parameters[iat],
-                atom_parameters[iat],
-            )?;
-            let image_indices = wigner_seitz.indices(iat, iat)?;
-            let image_weight = 1.0 / image_indices.len() as Real;
-            for &image_index in image_indices {
-                let displacement = wigner_seitz.translation(image_index)?;
-                let capacity = eeqbc_bond_capacity_dir(
-                    parameters.global.bond_capacity_decay,
-                    displacement,
-                    &dtrans,
-                    rvdw,
-                    capi,
-                    capi,
-                );
-                let dcapacity = eeqbc_bond_capacity_dir_derivative(
-                    parameters.global.bond_capacity_decay,
-                    displacement,
-                    &dtrans,
-                    rvdw,
-                    capi,
-                    capi,
-                    direction,
-                    None,
-                );
-                dxvec[iat] -= image_weight * (dcapacity * xtmp[iat] + capacity * dxtmp[iat]);
+            for image in &geometry.selves[iat] {
+                let dcapacity = image.dcapacity.project(direction, None);
+                dxvec[iat] -= image.weight * (dcapacity * xtmp[iat] + image.capacity * dxtmp[iat]);
             }
         }
 
@@ -2010,6 +1975,130 @@ impl Eeqbc2025Model {
 enum EeqbcDerivativeDirection {
     Cartesian { atom: usize, cart: usize },
     Strain { row: usize, col: usize },
+}
+
+/// Lattice sums `sum_t w_t * dr_t/dx` with the direction factored out.
+///
+/// `dr/dx` is `+-v_c/r` for a Cartesian direction and `v_a v_b / r` for a
+/// strain direction, so the weighted vectors and tensors summed once serve
+/// every direction. This keeps all exp/erf work out of the per-direction loop.
+#[derive(Debug, Clone, Copy, Default)]
+struct EeqbcDirectionSums {
+    radial: [Real; 3],
+    strain: [[Real; 3]; 3],
+}
+
+impl EeqbcDirectionSums {
+    fn add(&mut self, weight: Real, vec: [Real; 3], distance: Real) {
+        for a in 0..3 {
+            self.radial[a] += weight * (vec[a] / distance);
+            for b in 0..3 {
+                self.strain[a][b] += weight * (vec[a] * vec[b] / distance);
+            }
+        }
+    }
+
+    /// Distance derivative along `direction`, applied to the summed vectors.
+    fn project(
+        &self,
+        direction: EeqbcDerivativeDirection,
+        coordinate_atoms: Option<(usize, usize)>,
+    ) -> Real {
+        match direction {
+            EeqbcDerivativeDirection::Cartesian { atom, cart } => {
+                let Some((lhs, rhs)) = coordinate_atoms else {
+                    return 0.0;
+                };
+                if atom == lhs {
+                    self.radial[cart]
+                } else if atom == rhs {
+                    -self.radial[cart]
+                } else {
+                    0.0
+                }
+            }
+            EeqbcDerivativeDirection::Strain { row, col } => self.strain[row][col],
+        }
+    }
+}
+
+/// Direction-independent lattice sums for one Wigner-Seitz pair image.
+#[derive(Debug, Clone, Copy, Default)]
+struct EeqbcResponseImage {
+    weight: Real,
+    /// Bond-capacity value summed over translations.
+    capacity: Real,
+    /// d(capacity)/dr weights.
+    dcapacity: EeqbcDirectionSums,
+    /// Explicit-geometry part of the Coulomb-matrix derivative.
+    damat: EeqbcDirectionSums,
+    /// Coefficient of d(gamma) in the Coulomb-matrix derivative.
+    damat_dgamma: Real,
+}
+
+/// Everything in the periodic charge-response right-hand side that does not
+/// depend on the derivative direction. Building it once per geometry replaces
+/// one full pair x translation sweep per Cartesian and strain direction.
+struct EeqbcPeriodicResponseGeometry {
+    /// Off-diagonal pairs `jat < iat`, indexed by `iat * (iat - 1) / 2 + jat`.
+    pairs: Vec<Vec<EeqbcResponseImage>>,
+    /// Each atom with its own periodic images.
+    selves: Vec<Vec<EeqbcResponseImage>>,
+}
+
+impl EeqbcPeriodicResponseGeometry {
+    fn pair(&self, iat: usize, jat: usize) -> &[EeqbcResponseImage] {
+        &self.pairs[iat * (iat - 1) / 2 + jat]
+    }
+}
+
+/// Sum the capacity and Coulomb kernels of one pair image over translations.
+///
+/// The Coulomb sums use the capacity orientation `displacement + t`. The
+/// translation set is closed under `t -> -t`, and swapping the coordinate
+/// atoms negates `v`, so this equals the original `-displacement + t` sweep.
+fn eeqbc_response_image(
+    kbc: Real,
+    displacement: [Real; 3],
+    translations: &[[Real; 3]],
+    vdw_radius: Real,
+    capacitance_i: Real,
+    capacitance_j: Real,
+    gamma: Real,
+    weight: Real,
+) -> EeqbcResponseImage {
+    let prefactor = (capacitance_i * capacitance_j).sqrt();
+    let sqrt_pi = std::f64::consts::PI.sqrt();
+    let mut image = EeqbcResponseImage {
+        weight,
+        ..EeqbcResponseImage::default()
+    };
+    for &translation in translations {
+        let vec = add_vec(displacement, translation);
+        let distance = norm(vec);
+        if distance < EEQBC_EPS {
+            continue;
+        }
+        let argument = -kbc * (distance - vdw_radius) / vdw_radius;
+        let capacity = 0.5 * prefactor * (1.0 + libm::erf(argument));
+        let dc_dr = -prefactor * kbc / (sqrt_pi * vdw_radius) * (-(argument * argument)).exp();
+
+        let screened_argument = gamma * distance;
+        let screened_exp = (-(screened_argument * screened_argument)).exp();
+        let erf_argument = libm::erf(screened_argument);
+        let screened = erf_argument / distance;
+        let dscreened_dr = 2.0 * gamma * screened_exp / (sqrt_pi * distance)
+            - erf_argument / (distance * distance);
+        let dscreened_dgamma = 2.0 * screened_exp / sqrt_pi;
+
+        image.capacity += capacity;
+        image.dcapacity.add(dc_dr, vec, distance);
+        image
+            .damat
+            .add(-(dc_dr * screened + capacity * dscreened_dr), vec, distance);
+        image.damat_dgamma -= capacity * dscreened_dgamma;
+    }
+    image
 }
 
 fn finite_pair_distance_derivative(
@@ -2596,33 +2685,6 @@ fn eeqbc_bond_capacity_dir(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn eeqbc_bond_capacity_dir_derivative(
-    kbc: Real,
-    displacement: [Real; 3],
-    translations: &[[Real; 3]],
-    vdw_radius: Real,
-    capacitance_i: Real,
-    capacitance_j: Real,
-    direction: EeqbcDerivativeDirection,
-    coordinate_atoms: Option<(usize, usize)>,
-) -> Real {
-    let prefactor = (capacitance_i * capacitance_j).sqrt();
-    let sqrt_pi = std::f64::consts::PI.sqrt();
-    let mut derivative = 0.0;
-    for &translation in translations {
-        let vec = add_vec(displacement, translation);
-        let distance = norm(vec);
-        if distance < EEQBC_EPS {
-            continue;
-        }
-        let argument = -kbc * (distance - vdw_radius) / vdw_radius;
-        let dc_dr = -prefactor * kbc / (sqrt_pi * vdw_radius) * (-(argument * argument)).exp();
-        derivative +=
-            dc_dr * periodic_distance_derivative(vec, distance, direction, coordinate_atoms);
-    }
-    derivative
-}
-
 fn eeqbc_amat_dir_3d(
     displacement: [Real; 3],
     gamma: Real,
@@ -2646,71 +2708,6 @@ fn eeqbc_amat_dir_3d(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn eeqbc_amat_dir_3d_derivative(
-    displacement: [Real; 3],
-    gamma: Real,
-    dgamma: Real,
-    translations: &[[Real; 3]],
-    kbc: Real,
-    vdw_radius: Real,
-    capacitance_i: Real,
-    capacitance_j: Real,
-    direction: EeqbcDerivativeDirection,
-    coordinate_atoms: Option<(usize, usize)>,
-) -> Real {
-    let prefactor = (capacitance_i * capacitance_j).sqrt();
-    let sqrt_pi = std::f64::consts::PI.sqrt();
-    let mut derivative = 0.0;
-    for &translation in translations {
-        let vec = add_vec(displacement, translation);
-        let distance = norm(vec);
-        if distance < EEQBC_EPS {
-            continue;
-        }
-
-        let capacity = eeqbc_pair_capacity(kbc, distance, vdw_radius, capacitance_i, capacitance_j);
-        let capacity_argument = -kbc * (distance - vdw_radius) / vdw_radius;
-        let dc_dr = -prefactor * kbc / (sqrt_pi * vdw_radius)
-            * (-(capacity_argument * capacity_argument)).exp();
-        let distance_derivative =
-            periodic_distance_derivative(vec, distance, direction, coordinate_atoms);
-
-        let screened_argument = gamma * distance;
-        let screened_exp = (-(screened_argument * screened_argument)).exp();
-        let erf_argument = libm::erf(screened_argument);
-        let screened = erf_argument / distance;
-        let dscreened_dr = 2.0 * gamma * screened_exp / (sqrt_pi * distance)
-            - erf_argument / (distance * distance);
-        let dscreened_dgamma = 2.0 * screened_exp / sqrt_pi;
-        derivative -= dc_dr * distance_derivative * screened
-            + capacity * (dscreened_dr * distance_derivative + dscreened_dgamma * dgamma);
-    }
-    derivative
-}
-
-fn periodic_distance_derivative(
-    vector: [Real; 3],
-    distance: Real,
-    direction: EeqbcDerivativeDirection,
-    coordinate_atoms: Option<(usize, usize)>,
-) -> Real {
-    match direction {
-        EeqbcDerivativeDirection::Cartesian { atom, cart } => {
-            let Some((lhs, rhs)) = coordinate_atoms else {
-                return 0.0;
-            };
-            if atom == lhs {
-                vector[cart] / distance
-            } else if atom == rhs {
-                -vector[cart] / distance
-            } else {
-                0.0
-            }
-        }
-        EeqbcDerivativeDirection::Strain { row, col } => vector[row] * vector[col] / distance,
-    }
-}
-
 fn finite_pair_distance(positions: ArrayView2<'_, Real>, iat: usize, jat: usize) -> Result<Real> {
     let distance = direct_distance(positions, iat, jat, [0.0, 0.0, 0.0]);
     if distance.is_finite() && distance * distance >= SELF_DISTANCE_EPS2 {
