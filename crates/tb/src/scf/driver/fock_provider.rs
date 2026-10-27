@@ -6,7 +6,11 @@ use crate::xtb::gxtb;
 struct OrbitalUpdateReference {
     coefficients: Vec<Array2<f64>>,
     energies: Vec<Array1<f64>>,
+    // Logical density-channel occupations define the orbital-rotation layout.
     occupations: Vec<Array1<f64>>,
+    // Restricted storage still owns separate alpha/beta arrays; never restore
+    // a logical alpha+beta occupation into just the raw alpha channel.
+    raw_occupations: Vec<Array1<f64>>,
 }
 
 fn build_ao_fock_channels_from_scratch(

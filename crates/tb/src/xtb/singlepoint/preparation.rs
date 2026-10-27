@@ -272,9 +272,18 @@ pub(super) fn prepare_singlepoint_runtime(
         .scf
         .prepare(mol, &calc.basis, &calc.h0, calc.gfn2_coulomb())?;
     if calc.h0.is_gxtb() {
-        if calc.dispersion.scf_d4().is_none() {
-            runtime.scf.set_gxtb_self_consistent_dispersion(None, mol)?;
-        }
+        // SCF and final energy/derivatives must use the same configured D4
+        // owner, including explicit numerical cutoff radii and switch widths.
+        // The outer runtime owns the geometry cache; do not allocate a second.
+        let prepared = runtime.scf.gxtb_runtime_mut().ok_or_else(|| {
+            Error::InvalidInput("missing prepared g-xTB runtime for dispersion policy".into())
+        })?;
+        prepared.dispersion = calc.dispersion.scf_d4()
+            .map(|dispersion| dispersion.rebuilt_for_geometry(mol))
+            .transpose()?;
+        prepared.dispersion_cache = None;
+        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        { prepared.resident_d4 = None; }
         #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
         if gxtb_scf_policy.uses_webgpu() {
             let context = runtime.webgpu.take();

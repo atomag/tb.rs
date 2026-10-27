@@ -50,15 +50,20 @@ impl GxtbMfxAtomParameters {
 }
 
 impl Kernel {
-    /// Use the recovered g-xTB 2025 SI Eq. 149 kernel defaults.
+    /// Use the recovered finite g-xTB kernel defaults in the SI Eq. 149 form.
     ///
-    /// The x86_64 `new_exchange_fock` field trace shows `get_gmulliken_0d`
-    /// evaluating the exponential screen as
-    /// `exp(-((slot 0x320) + (slot 0x328) * R0_AB) * R_AB)`. The constructor
-    /// stores `slot 0x320 = 0.018511538388678535` and `slot 0x328 = 1.0`,
-    /// giving the default `k_MFX,1` and `k_MFX,2` in SI Eq. 149. `R0_AB`
-    /// remains an explicit caller input until the descriptor source for the
-    /// default reference-distance matrix is fully mapped.
+    /// The pinned x86_64 executable (SHA-256
+    /// `1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26`)
+    /// supplies intercept `-0.2960502355`, slope `0.018511538388678535`,
+    /// and radial power `1.0`. `new_exchange_fock` stores these in object
+    /// slots `0x318`, `0x320`, and `0x328`, respectively. The finite
+    /// `get_gmulliken_0d` evaluates `exp(-(intercept + slope * R0_AB) * R_AB)`.
+    /// The last slot is the radial power, not a second screening coefficient.
+    ///
+    /// For the recovered Li/C tables the exponent coefficient is negative,
+    /// so this finite binary kernel has an exponential tail. Its bulk lattice
+    /// extension is owned by `exchange::periodic`; molecular binary parity
+    /// does not establish parity of that extension with the released 3D writer.
     pub fn gxtb_2025_defaults() -> Self {
         Self::with_gxtb_2025_range_defaults(
             GXTB_MFX_SCREENING_INTERCEPT,

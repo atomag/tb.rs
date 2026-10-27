@@ -31,6 +31,16 @@ impl LuGraph {
         states: &wgpu::Buffer,
         status: &wgpu::Buffer,
     ) -> Self {
+        Self::new_with_kkt_gauge(context, n, matrix, states, status, false)
+    }
+    fn new_with_kkt_gauge(
+        context: &WebGpuContext,
+        n: usize,
+        matrix: &wgpu::Buffer,
+        states: &wgpu::Buffer,
+        status: &wgpu::Buffer,
+        kkt_gauge: bool,
+    ) -> Self {
         let factors = context
             .create_output::<f32>("resident LU factors", n * n)
             .unwrap();
@@ -69,7 +79,7 @@ impl LuGraph {
                         },
                         0,
                     ],
-                    values: [1e-12, 4e-5, 1e-7, 0.0],
+                    values: [1e-12, 4e-5, 1e-7, if kkt_gauge { 1.0 } else { 0.0 }],
                 },
             );
             steps.push(shader_step(
@@ -217,6 +227,111 @@ fn direct_wgsl_lu_normal_and_transpose_match_lapack_with_pivoting_and_tails() {
         "DIRECT_WGSL lu n={n} max_abs_error={maximum:e} max_componentwise_residual={residual:e}"
     );
 }
+/// A constant atomic RHS of the constrained EEQ matrix belongs entirely to
+/// its Lagrange multiplier. Charges are exactly zero, so the original
+/// componentwise residual exposes cancellation that generic nonzero-RHS
+/// fixtures cannot exercise. The perturbations retain a nonzero charge solve.
+#[test]
+fn direct_wgsl_lu_kkt_constant_and_perturbed_rhs_keep_original_residual() {
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    let n = 3;
+    let a = context.create_output::<f32>("LU KKT matrix", n * n).unwrap();
+    let states = context.create_output::<EeqState>("LU KKT paired RHS", n).unwrap();
+    let status = context.create_output::<u32>("LU KKT status", 1).unwrap();
+    let graph = LuGraph::new_with_kkt_gauge(&context, n, &a, &states, &status, true);
+    let mut rejected = Vec::new();
+    let mut maximum_error = 0.0_f64;
+    for (case, (diagonal, off_diagonal, common)) in [
+        (1.7_f32, 0.31_f32, 0.37_f32),
+        (2.314, 0.733, 0.113),
+        (1.19, 0.27, 0.811),
+        (3.17, 0.91, 1.2345),
+    ].into_iter().enumerate() {
+        let matrix = vec![
+            diagonal, off_diagonal, 1.0,
+            off_diagonal, diagonal, 1.0,
+            1.0, 1.0, 0.0,
+        ];
+        let exact_matrix = Array2::from_shape_vec(
+            (n, n), matrix.iter().copied().map(f64::from).collect(),
+        ).unwrap();
+        context.write_buffer(&a, 0, bytemuck::cast_slice(&matrix));
+        for perturbation in [0.0_f32, 1.0e-5] {
+            let mut input = vec![EeqState::zeroed(); n];
+            input[0].solve = [common + perturbation, 0.73 * common - perturbation, 0.0, 0.0];
+            input[1].solve = [common - perturbation, 0.73 * common + perturbation, 0.0, 0.0];
+            context.write_buffer(&states, 0, bytemuck::cast_slice(&input));
+            let (actual, pivots, flag) = lu_run(&context, &graph, &states, &status, n);
+            for transpose in [false, true] {
+                let channel = usize::from(transpose);
+                let rhs = Array1::from_iter(input.iter().map(|state| f64::from(state.solve[channel])));
+                let expected = crate::lapack::solve_linear(
+                    &if transpose { exact_matrix.t().to_owned() } else { exact_matrix.clone() },
+                    &rhs,
+                ).unwrap();
+                for row in 0..n {
+                    maximum_error = maximum_error.max(
+                        (f64::from(actual[row].solve[2 + channel]) - expected[row]).abs(),
+                    );
+                }
+                let solution = actual.iter().map(|state| state.solve[2 + channel]).collect::<Vec<_>>();
+                let residual = actual.iter().map(|state| state.adjoints[2 + channel]).collect::<Vec<_>>();
+                eprintln!("KKT_LU case={case} perturbation={perturbation:e} transpose={transpose} flag={flag} pivots={pivots:?} rhs={rhs:?} actual={solution:?} expected={expected:?} row_residual={residual:?}");
+            }
+            if flag != 0 {
+                rejected.push((case, perturbation, flag));
+            }
+        }
+    }
+    assert!(maximum_error < 2.0e-6, "KKT solution error {maximum_error:e}");
+    assert!(rejected.is_empty(), "accurate KKT solves rejected by original residual test: {rejected:?}");
+}
+
+#[test]
+fn direct_wgsl_lu_kkt_structure_validation_and_nonzero_constraint() {
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    let n = 3;
+    // B need not be symmetric. Both normal and transpose gauge identities
+    // depend only on the validated final row/column.
+    let matrix = vec![1.7_f32, 0.31, 1.0, 0.23, 2.3, 1.0, 1.0, 1.0, 0.0];
+    let mut input = vec![EeqState::zeroed(); n];
+    input[0].solve = [0.37, 0.23, 0.0, 0.0];
+    input[1].solve = [0.371, 0.229, 0.0, 0.0];
+    input[2].solve = [0.17, -0.11, 0.0, 0.0];
+    let a = context.create_output::<f32>("LU validated KKT matrix", n * n).unwrap();
+    context.write_buffer(&a, 0, bytemuck::cast_slice(&matrix));
+    let states = context
+        .create_output::<EeqState>("LU nonzero KKT constraint", n)
+        .unwrap();
+    context.write_buffer(&states, 0, bytemuck::cast_slice(&input));
+    let status = context.create_output::<u32>("LU KKT validation status", 1).unwrap();
+    let graph = LuGraph::new_with_kkt_gauge(&context, n, &a, &states, &status, true);
+    let first = lu_run(&context, &graph, &states, &status, n);
+    assert_eq!(first.2, 0);
+    let exact_matrix = Array2::from_shape_vec(
+        (n, n), matrix.iter().copied().map(f64::from).collect(),
+    ).unwrap();
+    for transpose in [false, true] {
+        let channel = usize::from(transpose);
+        let rhs = Array1::from_iter(input.iter().map(|state| f64::from(state.solve[channel])));
+        let expected = crate::lapack::solve_linear(
+            &if transpose { exact_matrix.t().to_owned() } else { exact_matrix.clone() }, &rhs,
+        ).unwrap();
+        for row in 0..n {
+            assert!((f64::from(first.0[row].solve[2 + channel]) - expected[row]).abs() < 2.0e-6);
+        }
+    }
+    for (index, value) in [(2, 0.5_f32), (6, 0.5), (8, 0.1)] {
+        let mut invalid = matrix.clone();
+        invalid[index] = value;
+        context.write_buffer(&a, 0, bytemuck::cast_slice(&invalid));
+        assert_ne!(lu_run(&context, &graph, &states, &status, n).2 & 2, 0,
+            "explicit KKT mode must reject a nonunit constraint row/column or nonzero multiplier diagonal");
+        context.write_buffer(&a, 0, bytemuck::cast_slice(&matrix));
+        assert_eq!(lu_run(&context, &graph, &states, &status, n), first);
+    }
+}
+
 #[test]
 fn direct_wgsl_lu_singular_nonfinite_rejection_and_recovery() {
     let context = WebGpuContext::request_blocking().expect("native WebGPU required");

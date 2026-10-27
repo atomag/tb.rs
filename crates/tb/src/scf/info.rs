@@ -5,7 +5,7 @@
 //!
 //! Reference: tblite/src/tblite/scf/info.f90
 
-use crate::electronic::ElectronicState;
+use crate::electronic::{ElectronicState, OCC_TAIL_CUTOFF};
 use nalgebra::Vector3;
 use ndarray::{Array1, Array2};
 use std::time::Duration;
@@ -183,6 +183,10 @@ pub struct ScfMacrocycleTrace {
     pub delta_energy: f64,
     /// Active density/mixer convergence norm for this macrocycle.
     pub density_rmsd: f64,
+    /// Historical g-xTB input-map residual before candidate certification.
+    pub input_fock_rmsd: Option<f64>,
+    /// Physical returned-state Fock residual, evaluated only on return candidates.
+    pub returned_state_fock_rmsd: Option<f64>,
     /// Minimum spin-channel HOMO-LUMO gap in Hartree.
     pub homo_lumo_gap: Option<f64>,
     /// Whether Fock-DIIS changed this macrocycle's physical Fock.
@@ -370,19 +374,47 @@ impl ScfInfo {
         self.trah_step_history.push(record);
     }
 
-    /// Compute HOMO, LUMO, and HOMO-LUMO gap from wavefunction
+    /// First logical channel's occupied-frontier and next-orbital energies.
     ///
-    /// Returns (HOMO energy, LUMO energy, gap) in Hartree
+    /// At zero temperature, use actual occupation support with the same cutoff
+    /// as density assembly; a fractionally occupied orbital belongs to support.
+    /// Restricted orbitals are shared by both raw alpha/beta occupation channels.
+    /// At finite temperature there is no strict occupied/empty boundary: report
+    /// the reference-Aufbau frontier for the electron count, not a thermal tail.
+    /// The returned difference is this orbital spacing, not a fundamental or
+    /// ensemble band gap. Unrestricted reporting retains the first-spin scope.
     fn compute_homo_lumo(&self, wavefunction: &ElectronicState) -> (f64, f64, f64) {
-        let total_electrons = wavefunction.total_electrons() as usize;
-        let n_occupied = if wavefunction.nspin <= 1 {
-            total_electrons / 2
-        } else {
-            wavefunction.nel.first().copied().unwrap_or(0.0) as usize
+        let Some(energies) = wavefunction.emo.first().filter(|values| !values.is_empty()) else {
+            return (0.0, 0.0, 0.0);
         };
-
-        // Get orbital energies for first spin channel
-        let energies = &wavefunction.emo[0];
+        let raw_channels = if wavefunction.nspin <= 1 { 2 } else { 1 };
+        let n_occupied = if wavefunction.kt > 0.0 {
+            // This is the support of the zero-temperature Aufbau occupations
+            // constructed in electronic::fermi, including a genuine fraction.
+            let electrons = wavefunction
+                .nel
+                .iter()
+                .take(raw_channels)
+                .copied()
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .fold(0.0_f64, f64::max);
+            let full = electrons.floor();
+            (full as usize).saturating_add(usize::from(electrons - full > OCC_TAIL_CUTOFF))
+        } else {
+            wavefunction
+                .focc
+                .iter()
+                .take(raw_channels)
+                .map(|occupations| {
+                    occupations
+                        .iter()
+                        .rposition(|&value| value.is_finite() && value > OCC_TAIL_CUTOFF)
+                        .map_or(0, |index| index + 1)
+                })
+                .max()
+                .unwrap_or(0)
+        }
+        .min(energies.len());
 
         let homo_idx = if n_occupied > 0 { n_occupied - 1 } else { 0 };
         let lumo_idx = n_occupied.min(energies.len().saturating_sub(1));
@@ -556,6 +588,7 @@ mod tests {
         // Create a mock wavefunction with 8 electrons (like water)
         let mut wfn = ElectronicState::default();
         wfn.nel = vec![4.0, 4.0];
+        wfn.focc = vec![Array1::from(vec![1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]); 2];
         wfn.emo = vec![Array1::from(vec![
             -0.8, -0.6, -0.4, -0.2, // Occupied (4 orbitals for 8 electrons)
             0.1, 0.3, 0.5, 0.7, // Virtual
@@ -616,6 +649,78 @@ mod tests {
         assert!(gap > 0.0);
         assert!((homo - (-0.2)).abs() < 1e-10);
         assert!((lumo - 0.1).abs() < 1e-10);
+    }
+
+    #[test]
+    fn frontier_uses_occupation_support_for_near_integer_counts() {
+        let mut wfn = create_mock_wavefunction_8_electrons();
+        wfn.nel = vec![4.0 - 6.5e-10; 2];
+        wfn.focc.iter_mut().for_each(|occ| occ[3] = 1.0 - 6.5e-10);
+        let mut info = ScfInfo::new(2);
+        info.record_iteration(1, -1.0, 1e-4, 1e-4, 1e-4, &wfn, None);
+        info.finalize(-1.0, &wfn, None);
+        assert_eq!(info.homo_energy_history, vec![-0.2]);
+        assert_eq!(info.lumo_energy_history, vec![0.1]);
+        assert_eq!(info.final_homo, Some(-0.2));
+        assert_eq!(info.final_lumo, Some(0.1));
+    }
+
+    #[test]
+    fn zero_temperature_frontier_includes_genuine_fractional_support() {
+        let info = ScfInfo::new(1);
+        let mut wfn = create_mock_wavefunction_8_electrons();
+        wfn.nel = vec![3.25; 2];
+        wfn.focc.iter_mut().for_each(|occ| occ[3] = 0.25);
+        assert_eq!(info.compute_homo_lumo(&wfn), (-0.2, 0.1, 0.1 - (-0.2)));
+        wfn.focc
+            .iter_mut()
+            .for_each(|occ| occ[4] = 0.5 * OCC_TAIL_CUTOFF);
+        assert_eq!(info.compute_homo_lumo(&wfn).0, -0.2);
+        wfn.focc[0][4] = 0.25;
+        wfn.nel[0] = 3.5;
+        assert_eq!(info.compute_homo_lumo(&wfn).0, 0.1);
+    }
+
+    #[test]
+    fn finite_temperature_frontier_uses_reference_filling_not_tail_support() {
+        let info = ScfInfo::new(1);
+        let mut wfn = create_mock_wavefunction_8_electrons();
+        wfn.kt = 0.01;
+        // Nonzero thermal tails must not move the reference frontier to the
+        // last stored orbital. This reports reference spacing, not a band gap.
+        wfn.focc = vec![Array1::from(vec![0.99, 0.98, 0.95, 0.75, 0.20, 0.08, 0.04, 0.01]); 2];
+        assert_eq!(info.compute_homo_lumo(&wfn).0, -0.2);
+        wfn.nel = vec![3.25; 2];
+        assert_eq!(info.compute_homo_lumo(&wfn).0, -0.2);
+        wfn.nel = vec![4.0 - 6.5e-10; 2];
+        assert_eq!(info.compute_homo_lumo(&wfn).0, -0.2);
+        wfn.nel = vec![4.25; 2];
+        assert_eq!(info.compute_homo_lumo(&wfn).0, 0.1);
+    }
+
+    #[test]
+    fn frontier_respects_restricted_shared_and_unrestricted_first_spin_scope() {
+        let info = ScfInfo::new(1);
+        let mut wfn = create_mock_wavefunction_8_electrons();
+        wfn.focc[0][3] = 0.0;
+        wfn.nel = vec![3.0, 4.0];
+        assert_eq!(info.compute_homo_lumo(&wfn).0, -0.2);
+        wfn.nspin = 2;
+        assert_eq!(info.compute_homo_lumo(&wfn).0, -0.4);
+        wfn.kt = 0.01;
+        assert_eq!(info.compute_homo_lumo(&wfn).0, -0.4);
+    }
+
+    #[test]
+    fn frontier_handles_empty_or_full_support_without_index_overflow() {
+        let info = ScfInfo::new(1);
+        let mut wfn = create_mock_wavefunction_8_electrons();
+        wfn.focc.iter_mut().for_each(|occ| occ.fill(1.0));
+        assert_eq!(info.compute_homo_lumo(&wfn), (0.7, 0.7, 0.0));
+        wfn.focc.iter_mut().for_each(|occ| occ.fill(0.0));
+        assert_eq!(info.compute_homo_lumo(&wfn), (-0.8, -0.8, 0.0));
+        wfn.emo.clear();
+        assert_eq!(info.compute_homo_lumo(&wfn), (0.0, 0.0, 0.0));
     }
 
     #[test]

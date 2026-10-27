@@ -739,7 +739,7 @@ fn gxtb_kfock_overlap_density_source_from_prepared_fields(
         density_overlap,
     )?;
     let mut product_source = Array2::<Real>::zeros((basis.nao, basis.nao));
-    if periodic == PeriodicBoundary::None {
+    if matches!(periodic, PeriodicBoundary::None | PeriodicBoundary::Bulk) {
         gxtb_shell_hadamard_add(
             &mut product_source,
             overlap_density,
@@ -813,7 +813,7 @@ pub(crate) fn gxtb_kfock_overlap_density_source_from_prepared_fields_in_blocks(
         let row_atom = basis.sh2at[row_shell];
         let col_atom = basis.sh2at[col_shell];
         let mut value = 0.0;
-        if periodic == PeriodicBoundary::None {
+        if matches!(periodic, PeriodicBoundary::None | PeriodicBoundary::Bulk) {
             value += parameter_table.density[[row_shell, col_shell]] * sp_value;
             value += -4.0
                 * local_correction_scale_fields.atom_bond_order_damping_matrix
@@ -1102,6 +1102,19 @@ impl GxtbKfockDenseFock {
         self
     }
 
+    /// Replace BO/onsite/RI scale slots for an explicit fixed-density audit.
+    /// The normal constructor and runtime are unchanged.
+    #[cfg(feature = "gxtb-audit")]
+    pub fn with_local_correction_scales_for_audit(
+        mut self,
+        scales: GxtbKfockLocalCorrectionScales,
+    ) -> Self {
+        // Audit callers modify only values of validated table-derived arrays;
+        // the existing runtime validates all dimensions before contraction.
+        self.local_correction_scales = Some(scales);
+        self
+    }
+
     pub fn from_onecenter_shell_tensor_and_parameter_table(
         onecenter_shell_tensor: Array3<Real>,
         parameter_table: GxtbParameterTable,
@@ -1138,7 +1151,6 @@ impl GxtbKfockDenseFock {
         {
             return Err(Error::InvalidInput("resident KFOCK requires the released live shell-charge owner and finite or bulk geometry".into()));
         }
-        let periodic = structure.periodic == PeriodicBoundary::Bulk;
         let n = basis.nao;
         let nsh = basis.nsh;
         let nat = structure.natoms;
@@ -1224,19 +1236,10 @@ impl GxtbKfockDenseFock {
             for source in 0..nsh {
                 let source_atom = basis.sh2at[source];
                 let local_source = source - basis.ish_at[source_atom];
-                // Match the maintained periodic overlap_density_terms/local sandwiched_density_terms/3
-                // producers: finite interatomic density/BO terms are absent.
-                // Onsite lambda, rotational terms and live derivatives remain.
-                let base = if periodic {
-                    0.0
-                } else {
-                    parameter_table.density[[target, source]]
-                };
-                let base_sp = if periodic {
-                    0.0
-                } else {
-                    base - 4.0 * scales.atom_bond_order_damping_matrix[[atom, source_atom]]
-                };
+                // Prepared tables carry the actual finite or periodic kernel.
+                // Preserve the same coefficients in CPU and resident Fock builds.
+                let base = parameter_table.density[[target, source]];
+                let base_sp = base - 4.0 * scales.atom_bond_order_damping_matrix[[atom, source_atom]];
                 let prefactor = if atom == source_atom {
                     GXTB_MFX_FOCK_EXCHANGE_FRACTION * lambda0[[local_target, local_source, atom]]
                 } else {
@@ -1651,7 +1654,7 @@ impl GxtbKfockDenseFock {
                 .source_families
                 .half_overlap_density_overlap_source
                 .view();
-            let sandwiched_density_terms = if structure.periodic == PeriodicBoundary::None {
+            let sandwiched_density_terms = if matches!(structure.periodic, PeriodicBoundary::None | PeriodicBoundary::Bulk) {
                 gxtb_kfock_invariant_product_source_from_prepared_fields(
                     basis,
                     sandwiched_density_source,
@@ -1669,7 +1672,7 @@ impl GxtbKfockDenseFock {
             };
             overlap_density_hadamard_source.assign(&overlap_density_terms);
             sandwiched_density_hadamard_source.assign(&sandwiched_density_terms);
-            let density_terms = if structure.periodic == PeriodicBoundary::None {
+            let density_terms = if matches!(structure.periodic, PeriodicBoundary::None | PeriodicBoundary::Bulk) {
                 dense_exchange_product_source.clone()
             } else {
                 gxtb_kfock_local_product_source_from_prepared_fields(
@@ -1922,7 +1925,9 @@ impl GxtbKfockDenseFock {
             gxtb_get_kfock_spin_scale(nspin)?,
         )?;
 
-        let periodic_compact = structure.periodic != PeriodicBoundary::None;
+        // Bulk now carries nonzero image-complete MFX and BO coefficients.
+        // Its contractions have the same full support as the finite owner.
+        let periodic_compact = !matches!(structure.periodic, PeriodicBoundary::None | PeriodicBoundary::Bulk);
         let overlap_density_term_started = crate::time::Instant::now();
         let overlap_density_terms =
             gxtb_kfock_overlap_density_source_from_prepared_fields_in_blocks(

@@ -125,20 +125,20 @@ impl CoreHamiltonian {
 
         for (type_idx, &element) in unique_elements.iter().enumerate() {
             let z = element.atomic_number() as usize;
-            if z == 0 || z > gfn2_basis_data::MAX_ELEM {
+            if z == 0 || z > parameters::basis::MAX_ELEM {
                 continue;
             }
             rad[[type_idx]] = shell_cutoff_radius(z);
 
             for shell in 0..mshell {
-                if shell < gfn2_basis_data::MAX_SHELL {
-                    selfenergy[[shell, type_idx]] = gfn2_h0_data::GFN2_SELFENERGY[z][shell];
+                if shell < parameters::basis::MAX_SHELL {
+                    selfenergy[[shell, type_idx]] = parameters::h0::GFN2_SELFENERGY[z][shell];
                 }
                 if let Some(param_idx) = h0_shell_value_index(basis, ntyp, type_idx, shell, true) {
-                    if param_idx < gfn2_basis_data::MAX_SHELL {
-                        kcn[[shell, type_idx]] = gfn2_h0_data::GFN2_KCN[z][param_idx];
-                        shpoly[[shell, type_idx]] = gfn2_h0_data::GFN2_SHPOLY[z][param_idx];
-                        refocc[[shell, type_idx]] = gfn2_h0_data::GFN2_REFOCC[z][param_idx];
+                    if param_idx < parameters::basis::MAX_SHELL {
+                        kcn[[shell, type_idx]] = parameters::h0::GFN2_KCN[z][param_idx];
+                        shpoly[[shell, type_idx]] = parameters::h0::GFN2_SHPOLY[z][param_idx];
+                        refocc[[shell, type_idx]] = parameters::h0::GFN2_REFOCC[z][param_idx];
                     }
                 }
             }

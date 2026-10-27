@@ -1,0 +1,118 @@
+{
+  "schema": 2,
+  "purpose": "Saved LiC6 geometry for explicit spin-seed and restart regression; not a physical equilibrium or a ground-state certificate",
+  "source_report": "benchmarks/gxtb-stress-consistency-20261002/thermal-lic6-primitive.json",
+  "source_report_sha256": "15f7009268e2005cc3c57281f21b39fdde3d285d4548a50ce0d4c274a2843141",
+  "units": {
+    "positions": "bohr",
+    "lattice_vectors_columns": "bohr",
+    "energy": "hartree"
+  },
+  "relaxation": {
+    "geometry": {
+      "elements": [
+        "Lithium",
+        "Carbon",
+        "Carbon",
+        "Carbon",
+        "Carbon",
+        "Carbon",
+        "Carbon"
+      ],
+      "lattice_vectors_columns_bohr": [
+        [
+          13.265694713538023,
+          0.6575494100546735,
+          -0.0029832619365796524
+        ],
+        [
+          -6.063608318356282,
+          9.957759731350542,
+          -0.0002729779893953705
+        ],
+        [
+          -0.0029656072079313196,
+          -0.0019027067478368657,
+          9.357065840205166
+        ]
+      ],
+      "natoms": 7,
+      "num_unpaired": 0,
+      "positions_bohr": [
+        [
+          0.06810817658228119,
+          -0.12486347281599476,
+          -0.0029741410134359173
+        ],
+        [
+          4.729121822882143,
+          0.19407889467693185,
+          4.673826322493994
+        ],
+        [
+          2.2577347639799568,
+          3.685945989769686,
+          4.630245628636631
+        ],
+        [
+          -1.92488207298978,
+          3.337177008104907,
+          4.677508961144747
+        ],
+        [
+          8.675198093141315,
+          0.5535906795877997,
+          4.732748623393683
+        ],
+        [
+          4.838844889104898,
+          6.844382578873927,
+          4.687362423151431
+        ],
+        [
+          -4.249107568754534,
+          6.734351402320432,
+          4.666024531315861
+        ]
+      ],
+      "total_charge": 0,
+      "volume_bohr3": 1273.344224203811
+    },
+    "result": {
+      "energy_hartree": -227.0233590591303
+    }
+  },
+  "branches": [
+    {
+      "name": "carbon_afm",
+      "initial_physical_magnetic_moments": [
+        1,
+        -1,
+        1,
+        -1,
+        1,
+        -1,
+        1
+      ],
+      "energy_hartree": -227.00833419157698,
+      "pre_correction_energy_hartree": -227.02335905913034
+    },
+    {
+      "name": "opposite_carbon_afm",
+      "initial_physical_magnetic_moments": [
+        1,
+        1,
+        -1,
+        1,
+        -1,
+        1,
+        -1
+      ],
+      "energy_hartree": -227.00661030210938,
+      "pre_correction_energy_hartree": -227.02052600968042
+    }
+  ],
+  "corrected_physical_kernel": "g-xTB Variational reciprocal SD +Gsin and SQ -GGcos/3; validated by independent alpha/scalar tests",
+  "corrected_binary_sha256": "c283d728fdcb07f575db4f1a7138ce3ae89f2e43d7e5edf3944f3dd01e97f27b",
+  "corrected_default_cold_energy_hartree": -226.951840460864
+}

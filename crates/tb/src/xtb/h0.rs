@@ -27,8 +27,9 @@ use crate::integral::overlap::{
 use crate::parallel::{balanced_ranges, thread_count};
 use crate::periodic_pair::{PeriodicPair, PeriodicPairList};
 use crate::scf::potential::FinalizedScfPotential;
+use crate::xtb::gfn2::parameters;
 use crate::xtb::spec::{BondType, HamiltonianSpec};
-use crate::xtb::{gfn2_basis_data, gfn2_h0_data, gxtb_param_data, gxtb_xtb_param_data};
+use crate::xtb::{gxtb_param_data, gxtb_xtb_param_data};
 use mctc::data::{atomic_radius, covalent_radius_full, pauling_en};
 use mctc::env::{Error, Real, Result};
 use mctc::io::{Element, Structure};

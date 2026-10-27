@@ -8,15 +8,14 @@ use crate::basis::BasisSet;
 use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::wignerseitz::WignerSeitzCell;
-use crate::xtb::gfn2_basis_data;
-use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_PARAMETER, GFN2_SHELL_HUBBARD_DELTA};
+use crate::xtb::gfn2::parameters::coulomb::{GFN2_HUBBARD_PARAMETER, GFN2_SHELL_HUBBARD_DELTA};
 use mctc::lattice::get_lattice_points_cutoff;
 
 const GFN2_GEXP: f64 = 2.0;
 const GFN2_RCUT: f64 = 10.0;
 const EWD_TOL: f64 = 1.490_116_119_384_765_6e-8;
 
-pub fn shell_coulomb_potential(
+pub(crate) fn potential(
     structure: &Structure,
     basis: &BasisSet,
     wfn: &ElectronicState,
@@ -48,7 +47,7 @@ pub fn shell_coulomb_potential(
     v
 }
 
-pub fn shell_coulomb_energy(structure: &Structure, basis: &BasisSet, wfn: &ElectronicState) -> f64 {
+pub(crate) fn energy(structure: &Structure, basis: &BasisSet, wfn: &ElectronicState) -> f64 {
     let qsh = wfn
         .qsh
         .first()
@@ -116,10 +115,10 @@ fn build_shell_hardness(structure: &Structure, basis: &BasisSet) -> Vec<f64> {
             .checked_sub(is)
             .expect("GFN2 shell precedes its atom shell offset");
         assert!(
-            local_ish < gfn2_basis_data::MAX_SHELL,
+            local_ish < crate::xtb::gfn2::parameters::basis::MAX_SHELL,
             "GFN2 local shell exceeds the parameter table"
         );
-        let l = gfn2_basis_data::ANG_SHELL[z][local_ish];
+        let l = crate::xtb::gfn2::parameters::basis::ANG_SHELL[z][local_ish];
         let base = GFN2_HUBBARD_PARAMETER[z];
         let delta = GFN2_SHELL_HUBBARD_DELTA[z][l];
         hardness[ish] = base * (1.0 + delta);

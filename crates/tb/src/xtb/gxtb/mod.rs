@@ -1,12 +1,17 @@
 //! g-xTB physical model namespace.
 //!
 //! Production concepts are organized by their role in the maintained current-release
-//! g-xTB energy expression. There is one active production physics contract; callers do
-//! not select paper-vs-executable variants. Paper-equation comparisons and executable
+//! g-xTB energy expression. Default preparation preserves the current-release
+//! EEQBC2025 contract. An explicit EEQBC-Fragment prototype selects continuous
+//! exchange between specified integer asymptotic charge sectors.
+//! Paper-equation comparisons and executable
 //! replay surfaces are inactive validation evidence under `audit` and require the explicit
 //! `gxtb-audit` feature outside unit tests.
 
 mod calculation;
+mod diagnostics;
+mod root_search;
+mod sampling;
 pub mod charge;
 pub mod exchange;
 pub mod multipole;
@@ -15,6 +20,9 @@ mod system;
 
 pub mod environment;
 mod method;
+pub mod local_response;
+pub(crate) mod transverse_exchange;
+pub use local_response::LocalResponseTable;
 pub(crate) mod model;
 pub mod one_electron;
 pub mod parameters;
@@ -27,7 +35,14 @@ mod support;
 #[cfg(feature = "gxtb-audit")]
 pub mod audit;
 
-pub use calculation::GxtbCalculation;
+pub use calculation::{CpuDensityRequest, GxtbCalculation, GxtbCpuDensityEvaluation};
+pub use sampling::{GxtbPeriodicSampling, GxtbSampledResult, GxtbPhaseTranslationCheck};
+pub use root_search::{GxtbCpuRootSearch, CpuRootSeed, CpuRootDecision, CpuRootTrialReport, CpuRootThermalTrialReport,
+    CpuRootCertificate, CpuRootSpinCheck, CpuRootWork, CpuRootReference, CpuRootContinuation,
+    CpuRealStabilitySpace, CpuRealStabilityOptions, CpuRealStabilityReport, CpuRealStabilityTrial, CpuRealStabilityStatus,
+    CpuOrbitalRecoveryOptions, CpuOrbitalRecoveryTrial,
+    CPU_ROOT_PHYSICAL_TOLERANCE, CPU_ROOT_RESTART_CYCLES, CPU_ROOT_CONTINUATION_DISTANCE_LIMIT};
+pub use diagnostics::{GxtbResidentScfDiagnostics, GxtbTerminalScfDiagnostics, ScfMetricCheck};
 pub use environment::GeometryInput;
 pub use method::{Gxtb, GxtbDispersion};
 pub use model::{Model, PreparedSystem, ResponseLevel};

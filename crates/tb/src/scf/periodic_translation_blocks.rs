@@ -29,13 +29,16 @@
 //!
 //! This module is evidence-gated:
 //!
-//! * approximate Reynolds projection is selected automatically unless the
-//!   caller explicitly opts out;
+//! * Automatic/Enabled use sectors only while S, every spin Fock and every
+//!   spin density commute at roundoff; symmetry breaking permanently releases
+//!   the trajectory to the existing full canonical eigensolver;
+//! * approximate Reynolds projection requires ForcedDiagnostic;
 //! * it requires periodic zero-temperature g-xTB and the full SYGVD backend;
 //! * automatic dispatch leaves cells without a nontrivial supported internal
 //!   pure-translation group on the canonical path;
 //! * it rejects non-free AO actions and groups outside `(Z_2)^d`;
-//! * it never silently falls back;
+//! * release is an explicit algebraic dispatch decision before either spin
+//!   buffer is overwritten; numerical errors are never caught as fallbacks;
 //! * one ordinary full canonical solve constructs the initial density before
 //!   the constrained trajectory;
 //! * after the symmetry-constrained trajectory satisfies the ordinary g-xTB
@@ -1038,9 +1041,9 @@ impl PeriodicTranslationBlockSolver {
 
     /// Construct the automatic/quiet solver when the runtime and geometry provide a
     /// supported nontrivial real translation group. `None` is a dispatch
-    /// result, not a mid-trajectory fallback: once this returns `Some`, every
-    /// constrained solve and the independent final canonical audit are
-    /// mandatory.
+    /// result. Every subsequent sector solve must pass the exact current
+    /// Fock/density covariance guard. A non-invariant iterate permanently uses
+    /// the full canonical pencil, with no projection of its physical state.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_if_applicable(
         structure: &Structure,
@@ -1066,7 +1069,9 @@ impl PeriodicTranslationBlockSolver {
         if !has_nontrivial_involution(basis.nao(), &translations) {
             return Ok(None);
         }
-        Self::from_discovered_translations(basis, overlap, nspin, translations, false).map(Some)
+        let candidate=Self::from_discovered_translations(basis, overlap, nspin, translations, false)?;
+        // Geometry alone does not authorize changing the overlap pencil.
+        if candidate.eta_s>candidate.roundoff_tolerance {Ok(None)}else{Ok(Some(candidate))}
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1300,6 +1305,25 @@ impl PeriodicTranslationBlockSolver {
         }
     }
 
+    /// Validate both spin channels before a destructive sector solve.
+    /// This read-only O(|G| N^2) gate performs no matrix multiplication. Once
+    /// released, a broken-symmetry seed can never be projected back by this
+    /// solver instance. The full eigensolver is already prepared by the driver.
+    pub(crate) fn release_noninvariant_iterate(
+        &mut self, focks:&[Array2<f64>], densities:&[Array2<f64>],
+    ) -> Result<bool> {
+        if self.cycle!=TranslationBlockCycle::Constrained || self.diagnostics {
+            return Ok(false);
+        }
+        let invariant=exact_iterate_invariant(&self.group,self.order,
+            self.roundoff_tolerance,focks,densities)?;
+        if !invariant {
+            self.begin_canonical_validation();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     pub(crate) fn begin_canonical_validation(&mut self) {
         self.cycle = TranslationBlockCycle::CanonicalValidation;
         if self.diagnostics {
@@ -1367,6 +1391,9 @@ impl PeriodicTranslationBlockSolver {
         )?;
         let transform_elapsed = transform_started.elapsed();
         self.max_eta_f = self.max_eta_f.max(eta_f);
+        if !self.diagnostics && eta_f>self.roundoff_tolerance {
+            return Err(Error::Numerical("automatic translation solve requires an invariant Fock; canonical release guard was bypassed".into()));
+        }
         if eta_f <= self.roundoff_tolerance {
             self.roundoff_exact_cycles += 1;
         }
@@ -1512,6 +1539,28 @@ impl PeriodicTranslationBlockSolver {
     }
 }
 
+fn exact_iterate_invariant(group:&ElementaryTwoGroup,order:usize,tolerance:f64,
+    focks:&[Array2<f64>],densities:&[Array2<f64>]) -> Result<bool> {
+    if !matches!(focks.len(),1|2) || focks.len()!=densities.len()
+        || !tolerance.is_finite() || tolerance<=0.0 {
+        return Err(Error::InvalidInput("invalid translation-invariance guard layout".into()));
+    }
+    // Validate all channels first. A malformed beta channel must not leave
+    // alpha partially transformed or alter the solver trajectory.
+    for a in focks.iter().chain(densities) {
+        if a.dim()!=(order,order) || a.iter().any(|x|!x.is_finite()) {
+            return Err(Error::Numerical("translation-invariance guard requires finite full Fock/density matrices".into()));
+        }
+    }
+    let mut invariant=true;
+    for a in focks.iter().chain(densities) {
+        let eta=group.maximum_commutator_ratio(a);
+        if !eta.is_finite() {return Err(Error::Numerical("nonfinite translation commutator".into()));}
+        invariant &= eta<=tolerance;
+    }
+    Ok(invariant)
+}
+
 fn validate_permutation(permutation: &[usize], order: usize) -> Result<()> {
     let mut values = permutation.to_vec();
     values.sort_unstable();
@@ -1593,13 +1642,64 @@ mod tests {
     }
 
     #[test]
-    fn approximate_reynolds_policy_is_explicit_and_defaults_to_automatic() {
+    fn exact_sector_policy_defaults_to_automatic_and_projection_is_diagnostic() {
         assert_eq!(ActivationPolicy::default(), ActivationPolicy::Automatic);
         assert_ne!(ActivationPolicy::Enabled, ActivationPolicy::Disabled);
         assert_ne!(
             ActivationPolicy::ForcedDiagnostic,
             ActivationPolicy::Automatic
         );
+    }
+
+    #[test]
+    fn exact_guard_detects_operator_changes_and_broken_density_seeds() {
+        let group=z2_group();let s=Array2::<f64>::eye(4);
+        let mut f=array![[-0.5,0.02,-0.1,0.01],[0.02,0.3,0.01,-0.05],
+            [-0.1,0.01,-0.5,0.02],[0.01,-0.05,0.02,0.3]];
+        let p=Array2::<f64>::eye(4);
+        assert!(exact_iterate_invariant(&group,4,1e-12,&[f.clone()],&[p.clone()]).unwrap());
+        f[[0,0]]+=0.2;
+        let original=f.clone();
+        assert!(!exact_iterate_invariant(&group,4,1e-12,&[f.clone()],&[p.clone()]).unwrap());
+        assert_eq!(f,original);
+        // Old automatic projection changes the physical eigenproblem.
+        let perm=&group.permutations[1];
+        let projected=Array2::from_shape_fn((4,4),|(i,j)|0.5*(f[[i,j]]+f[[perm[i],perm[j]]]));
+        let mut eigen=GeneralizedEigenSolver::new(4,GeneralizedEigenAlgorithm::Sygvd).unwrap();
+        let (before,_)=eigen.solve(&f,&s).unwrap();let (after,_)=eigen.solve(&projected,&s).unwrap();
+        assert!(before.iter().zip(after).any(|(a,b)|(a-b).abs()>1e-3));
+        let mut broken=p.clone();broken[[0,0]]+=0.1;broken[[2,2]]-=0.1;
+        assert!(!exact_iterate_invariant(&group,4,1e-12,&[projected.clone()],&[broken.clone()]).unwrap());
+        // Opposite alpha/beta order is invisible in their summed density.
+        assert!(!exact_iterate_invariant(&group,4,1e-12,&vec![projected.clone();2],
+            &[broken.clone(),&p*2.0-&broken]).unwrap());
+        let mut invalid=broken;invalid[[0,0]]=f64::NAN;
+        assert!(exact_iterate_invariant(&group,4,1e-12,&vec![projected;2],&[p,invalid]).is_err());
+    }
+
+    #[test]
+    fn automatic_release_is_permanent_and_preserves_both_spin_buffers() {
+        use mctc::io::{Element,Lattice};
+        use nalgebra::{Matrix3,Point3};
+        let s=Structure::new(vec![Element::H;2],vec![Point3::origin(),Point3::new(4.0,0.0,0.0)]).unwrap()
+            .with_lattice(Lattice::new(Matrix3::identity()*8.0),PeriodicBoundary::Bulk);
+        let b=BasisSet::new_gfn2(&s).unwrap();let overlap=Array2::<f64>::eye(b.nao());
+        let mut solver=PeriodicTranslationBlockSolver::new_if_applicable(&s,&b,&overlap,true,0.0,2).unwrap().unwrap();
+        solver.finish_canonical_seed_cycle();
+        let exact=Array2::from_diag(&ndarray::array![-0.5,-0.5]);
+        let mut beta=exact.clone();beta[[0,0]]+=0.1;
+        let focks=vec![exact.clone(),beta];let densities=vec![overlap.clone();2];let before=focks.clone();
+        assert!(solver.release_noninvariant_iterate(&focks,&densities).unwrap());
+        assert_eq!(solver.cycle(),TranslationBlockCycle::CanonicalValidation);
+        assert_eq!(focks,before);
+        assert!(!solver.release_noninvariant_iterate(&vec![exact.clone();2],&densities).unwrap());
+        assert_eq!(solver.cycle(),TranslationBlockCycle::CanonicalValidation);
+        let mut bad_s=overlap.clone();bad_s[[0,0]]=1.01;
+        assert!(PeriodicTranslationBlockSolver::new_if_applicable(&s,&b,&bad_s,true,0.0,1).unwrap().is_none());
+        let mut explicit=PeriodicTranslationBlockSolver::new(&s,&b,&bad_s,true,0.0,2).unwrap();
+        explicit.finish_canonical_seed_cycle();
+        assert!(!explicit.release_noninvariant_iterate(&focks,&densities).unwrap());
+        assert_eq!(explicit.cycle(),TranslationBlockCycle::Constrained);
     }
 
     #[test]

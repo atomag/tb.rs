@@ -3,6 +3,7 @@
 //! Reference namespace: `multicharge_*` in the g-xTB binary.
 
 pub mod eeqbc2025;
+pub use eeqbc2025::fragment::{EeqbcFragmentModel, EeqbcFragmentSpec};
 mod eeqbc2025_gxtb_param;
 mod eeqbc2025_param;
 

@@ -52,9 +52,8 @@ use crate::scf::periodic_translation_blocks::{
 use crate::scf::potential::ScfPotentialScratch;
 use crate::scf::problem::ScfProblem;
 use crate::scf::runtime::{
-    prepare_disp_vat_buffer, GxtbSinglepointScfRuntime, PreparedGfn2ScfRuntime,
-    PreparedMethodScfRuntimeMut, PreparedSinglepointScfState, RestartWavefunctionGuard, ScfScratch,
-    ScfTimingSummary,
+    prepare_disp_vat_buffer, GxtbSinglepointScfRuntime, PreparedMethodScfRuntimeMut,
+    PreparedSinglepointScfState, RestartWavefunctionGuard, ScfScratch, ScfTimingSummary,
 };
 use crate::scf::scc_potential::update_scc_potential_for_fock_with_method_hooks;
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
@@ -67,7 +66,7 @@ use crate::scf::types::{
 };
 use crate::spin::SpinPolarization;
 use crate::time::Instant;
-use crate::xtb::gfn2::adapters::prepare_gfn2_scf_runtime;
+use crate::xtb::gfn2::scf::prepare_runtime;
 #[cfg(test)]
 use crate::xtb::gxtb::charge::Expansion;
 #[cfg(test)]
@@ -142,9 +141,20 @@ fn scf_env_flag(name: &str) -> bool {
 
 fn print_macrocycle_matrix_jsonl(trace: &ScfMacrocycleTrace) {
     eprint!(
-        "{{\"event\":\"rust_macrocycle_trace\",\"iteration\":{},\"energy\":{:.17e},\"delta_energy\":{:.17e},\"density_rmsd\":{:.17e},\"diis_applied\":{},\"level_shift\":",
+        "{{\"event\":\"rust_macrocycle_trace\",\"iteration\":{},\"energy\":{:.17e},\"delta_energy\":{:.17e},\"density_rmsd\":{:.17e},\"diis_applied\":{}",
         trace.iteration, trace.energy, trace.delta_energy, trace.density_rmsd, trace.diis_applied
     );
+    for (name, value) in [
+        ("input_fock_rmsd", trace.input_fock_rmsd),
+        ("returned_state_fock_rmsd", trace.returned_state_fock_rmsd),
+    ] {
+        eprint!(",\"{name}\":");
+        match value {
+            Some(value) => eprint!("{value:.17e}"),
+            None => eprint!("null"),
+        }
+    }
+    eprint!(",\"level_shift\":");
     match trace.level_shift {
         Some(value) => eprint!("{:.17e}", value),
         None => eprint!("null"),
@@ -256,6 +266,7 @@ include!("driver/occupations.rs");
 include!("driver/fock_provider.rs");
 
 include!("driver/orbital_control.rs");
+include!("driver/energy_difference.rs");
 
 include!("driver/convergence.rs");
 

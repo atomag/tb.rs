@@ -34,7 +34,7 @@ use ndarray::{Array1, Array2, ArrayView2};
 use crate::repulsion::r#type::RepulsionType;
 
 #[cfg(test)]
-use crate::xtb::gfn2::gfn2_repulsion_parameters;
+use crate::xtb::gfn2::repulsion::parameters;
 
 /// Default exponent for repulsion distance scaling
 pub const DEFAULT_KEXP: Real = 1.5;
@@ -594,7 +594,7 @@ pub fn element_repulsion(r: Real, alpha: Real, zeff: Real, kexp: Real, rexp: Rea
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xtb::gfn2::adapters::{GFN2_REP_ALPHA, GFN2_REP_ZEFF};
+    use crate::xtb::gfn2::parameters::repulsion::{ALPHA, EFFECTIVE_CHARGE};
     use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
     use nalgebra::{Matrix3, Point3};
     use ndarray::array;
@@ -621,7 +621,7 @@ mod tests {
         let element_ids = vec![0, 0]; // Both H (element type 0)
         let elements = vec![1, 1]; // Both H (atomic number 1)
 
-        let params = gfn2_repulsion_parameters(&elements, None);
+        let params = parameters(&elements, None);
         let rep = EffectiveRepulsion::new(params);
 
         // No lattice translations for non-periodic system
@@ -639,18 +639,18 @@ mod tests {
     #[test]
     fn test_gfn2_parameters() {
         let elements = vec![1, 8]; // H and O
-        let params = gfn2_repulsion_parameters(&elements, None);
+        let params = parameters(&elements, None);
 
         // Check dimensions
         assert_eq!(params.alpha.nrows(), 2);
         assert_eq!(params.alpha.ncols(), 2);
 
         // Check alpha value for H-H (geometric mean)
-        let expected_alpha_hh = (GFN2_REP_ALPHA[0] * GFN2_REP_ALPHA[0]).sqrt();
+        let expected_alpha_hh = (ALPHA[0] * ALPHA[0]).sqrt();
         assert!((params.alpha[[0, 0]] - expected_alpha_hh).abs() < 1e-10);
 
         // Check zeff value for H-H (product)
-        let expected_zeff_hh = GFN2_REP_ZEFF[0] * GFN2_REP_ZEFF[0];
+        let expected_zeff_hh = EFFECTIVE_CHARGE[0] * EFFECTIVE_CHARGE[0];
         assert!((params.zeff[[0, 0]] - expected_zeff_hh).abs() < 1e-10);
 
         // H-H pair is light, so should use kexp_light
@@ -664,8 +664,8 @@ mod tests {
     fn test_element_repulsion() {
         // Test repulsion between two H atoms at 1.0 Bohr
         let r = 1.0;
-        let alpha = GFN2_REP_ALPHA[0];
-        let zeff = GFN2_REP_ZEFF[0] * GFN2_REP_ZEFF[0];
+        let alpha = ALPHA[0];
+        let zeff = EFFECTIVE_CHARGE[0] * EFFECTIVE_CHARGE[0];
         let kexp = DEFAULT_KEXP_LIGHT;
         let rexp = DEFAULT_REXP;
 
@@ -689,7 +689,7 @@ mod tests {
         let element_ids = vec![0, 0];
         let elements = vec![1, 1];
 
-        let params = gfn2_repulsion_parameters(&elements, None);
+        let params = parameters(&elements, None);
         let rep = EffectiveRepulsion::new(params);
 
         // Calculate gradient
@@ -718,7 +718,7 @@ mod tests {
         let element_ids = vec![0, 0];
         let elements = vec![1, 1];
 
-        let params = gfn2_repulsion_parameters(&elements, None);
+        let params = parameters(&elements, None);
         let rep = EffectiveRepulsion::new(params);
 
         // Swap atoms
@@ -768,7 +768,7 @@ mod tests {
         let element_ids = vec![0, 1, 1]; // O=0, H=1
         let elements = vec![8, 1, 1]; // O=8, H=1
 
-        let params = gfn2_repulsion_parameters(&elements, None);
+        let params = parameters(&elements, None);
         let rep = EffectiveRepulsion::new(params);
 
         let trans: Array2<Real> = Array2::zeros((1, 3));
@@ -791,7 +791,7 @@ mod tests {
         let element_ids = vec![0, 0];
         let elements = vec![1, 1];
 
-        let params = gfn2_repulsion_parameters(&elements, None);
+        let params = parameters(&elements, None);
         let rep = EffectiveRepulsion::new(params);
 
         let trans: Array2<Real> = Array2::zeros((1, 3));

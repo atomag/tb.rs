@@ -573,6 +573,14 @@ impl ScfExecutionHooks for GxtbScfHooks<'_> {
 }
 
 impl ScfMethodHooks for GxtbScfHooks<'_> {
+    fn supports_returned_state_fock_check(&self) -> bool {
+        self.webgpu_policy == gxtb::scf::IterationPolicy::CpuF64
+    }
+
+    fn supports_density_energy_difference(&self) -> bool {
+        self.webgpu_policy == gxtb::scf::IterationPolicy::CpuF64
+    }
+
     fn initial_charge_seed(&self) -> Option<&[Real]> {
         initial_charge_seed(self.pre_scf)
     }
@@ -724,6 +732,14 @@ impl ScfMethodHooks for GxtbScfHooks<'_> {
 impl ScfExecutionHooks for OwnedGxtbScfHooks {}
 
 impl ScfMethodHooks for OwnedGxtbScfHooks {
+    fn supports_returned_state_fock_check(&self) -> bool {
+        true
+    }
+
+    fn supports_density_energy_difference(&self) -> bool {
+        true
+    }
+
     fn initial_charge_seed(&self) -> Option<&[Real]> {
         initial_charge_seed(self.pre_scf.as_deref())
     }

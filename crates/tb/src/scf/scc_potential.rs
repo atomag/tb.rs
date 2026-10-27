@@ -19,8 +19,8 @@ use crate::scf::model::{ScfMethodHooks, ScfMethodInput};
 use crate::scf::potential::{materialize_ao_overlap_potential, Potential, ScfPotentialScratch};
 use crate::scf::runtime::{prepare_disp_vat_buffer, ScfScratch};
 use crate::spin::SpinPolarization;
-use crate::xtb::gfn2::adapters::prepare_gfn2_scf_runtime;
 use crate::xtb::gfn2;
+use crate::xtb::gfn2::scf::prepare_runtime;
 #[cfg(test)]
 use crate::xtb::gxtb::charge::Expansion;
 #[cfg(test)]
@@ -56,7 +56,7 @@ pub fn build_scc_potential_with_scratch(
     let mut potential = ScfPotentialScratch::new(structure, basis, wfn.nspin.max(1));
     let prepared_gfn2 = if hamiltonian.is_gfn2() {
         Some(
-            prepare_gfn2_scf_runtime(structure, basis, hamiltonian, cn)
+            prepare_runtime(structure, basis, hamiltonian, cn)
                 .expect("GFN2 SCC potential preparation should not fail"),
         )
     } else {
@@ -124,7 +124,7 @@ pub(crate) fn build_common_scc_potential_with_coulomb(
             model_shell_coulomb_potential_into(cache, wfn, potential.vsh.column_mut(0))?;
         }
         _ if uses_generic_shell_coulomb_for_structure(hamiltonian, structure) => {
-            let vsh = gfn2::shell_coulomb::shell_coulomb_potential(structure, basis, wfn);
+            let vsh = gfn2::charge::shell::potential(structure, basis, wfn);
             let ncopy = basis.nsh.min(vsh.len());
             for ish in 0..ncopy {
                 potential.vsh[[ish, 0]] += vsh[ish];
@@ -657,7 +657,7 @@ mod tests {
     use crate::scf::geometry::{build_core_hamiltonian, build_integral_bundle_for_structure};
     use crate::scf::info::PotentialInfo;
     use crate::scf::runtime::ScfScratch;
-    use crate::xtb::gfn2::adapters::prepare_gfn2_scf_runtime;
+    use crate::xtb::gfn2::scf::prepare_runtime;
     use crate::xtb::gxtb::environment::ChargeEquilibrationInput;
     use crate::xtb::gxtb::spin;
     use crate::xtb::gxtb::Model;
@@ -987,7 +987,7 @@ mod tests {
         let mut interactions = InteractionList::new();
         interactions.push(Box::new(MockAtomPotentialSolvation::new(vec![0.25, -0.10])));
         let mut interaction_cache = ContainerCache::new();
-        let prepared_runtime = prepare_gfn2_scf_runtime(&structure, &basis, &h0, None).unwrap();
+        let prepared_runtime = prepare_runtime(&structure, &basis, &h0, None).unwrap();
         let mut scratch = ScfScratch::new(&structure, &basis, basis.nao(), wfn.nspin);
         update_scc_potential_for_fock(
             &h0,

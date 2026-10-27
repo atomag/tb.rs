@@ -674,7 +674,6 @@ fn xtb_gxtb_fixed_density_ledger_impl(
     accuracy: ScfOptions,
     include_classical_dynamic_hooks: bool,
 ) -> Result<GxtbFixedDensityElectronicLedger> {
-    let runtime_owners = gxtb_fixed_density_runtime_owner_inventory()?;
     let xtb_calc = calc;
     if !xtb_calc.h0.is_gxtb() {
         return Err(Error::InvalidInput(
@@ -698,6 +697,32 @@ fn xtb_gxtb_fixed_density_ledger_impl(
         &accuracy.gxtb_adapter,
     )?;
 
+    fixed_density_ledger_in_runtime(mol, calc, wfn, &accuracy, include_classical_dynamic_hooks, &mut runtime)
+}
+
+/// Reuse a private response runtime while rebuilding every density-dependent owner.
+/// Scalar-energy and SCF state are deliberately outside this Fock-only boundary.
+pub(crate) fn xtb_gxtb_fixed_density_focks_with_runtime(
+    mol:&Structure, calc:&impl PreparedXtbSystem, wfn:&ElectronicState,
+    accuracy:&ScfOptions, runtime:&mut SinglepointExecutionRuntime,
+)->Result<Vec<Array2<Real>>> {
+    prepare_singlepoint_runtime(runtime,mol,calc,false,accuracy.integral_cutoff,
+        &accuracy.gxtb_execution,&accuracy.gxtb_adapter)?;
+    let ledger=fixed_density_ledger_in_runtime(mol,calc,wfn,accuracy,true,runtime)?;
+    ledger.matrices.hamiltonian.ok_or_else(|| Error::Numerical("missing response Fock".into()))
+}
+
+// Preserve the final-Fock caches for a derivative consumer of this SAME density.
+fn fixed_density_ledger_in_runtime(
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    wfn: &ElectronicState,
+    accuracy: &ScfOptions,
+    include_classical_dynamic_hooks: bool,
+    runtime: &mut SinglepointExecutionRuntime,
+) -> Result<GxtbFixedDensityElectronicLedger> {
+    let runtime_owners = gxtb_fixed_density_runtime_owner_inventory()?;
+    let xtb_calc = calc;
     // The fixed-density parity matrix is an *electronic* dynamic-Fock boundary.
     // It must reconstruct
     //

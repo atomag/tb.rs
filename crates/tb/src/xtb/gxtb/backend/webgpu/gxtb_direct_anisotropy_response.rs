@@ -80,7 +80,7 @@ pub(super) fn append(
         let params = build.uniform(
             "anisotropy response geometry window",
             &GeometryParams {
-                counts: [u32n(count)?, u32n(nat)?, u32n(first)?, 0],
+                counts: [u32n(count)?, u32n(nat)?, u32n(first)?, 1],
                 cell,
             },
         );
@@ -97,7 +97,7 @@ pub(super) fn append(
         )?;
         let mut routes = vec![Vec::new(); rows.len];
         for (record, t) in tasks[first..first + count].iter().enumerate() {
-            route_pair(&mut routes, rows, t.atoms, record * 32, false, false);
+            route_pair(&mut routes, rows, t.atoms, record * 32, false, true);
         }
         build.gather(&routes, product(count, 32)?, &records, output, true)?;
     }

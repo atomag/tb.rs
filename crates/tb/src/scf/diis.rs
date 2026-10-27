@@ -67,14 +67,144 @@ impl DiisCoefficientSolver {
 
         let system = self.b_workspace.slice(s![..n + 1, ..n + 1]).to_owned();
         let rhs = self.rhs_workspace.slice(s![..n + 1]).to_owned();
-        let solution = lapack::solve_linear(&system, &rhs)?;
+        let solution = lapack::solve_linear(&system, &rhs).map_err(|error| {
+            if std::env::var_os("TB_DEBUG_FOCK_DIIS").is_some() {
+                eprintln!("DBG_DIIS_SINGULAR n={n} ridge={ridge:e} system={system:?} rhs={rhs:?}");
+            }
+            error
+        })?;
         Ok(solution.slice(s![..n]).to_owned())
+    }
+
+
+    /// Preserve ordinary LU coefficients; quotient only exactly duplicated
+    /// histories when that solve reports a singular augmented system.
+    pub(crate) fn solve_fock_with_gram(
+        &mut self,
+        n: usize,
+        dot: impl FnMut(usize, usize) -> f64,
+    ) -> Result<Array1<f64>> {
+        let outcome = self.solve_with_gram(n, 0.0, dot);
+        match outcome {
+            Ok(coefficients) => {
+                if !coefficients.iter().all(|value| value.is_finite())
+                    || !self
+                        .b_workspace
+                        .slice(s![..n + 1, ..n + 1])
+                        .iter()
+                        .all(|value| value.is_finite())
+                {
+                    return Err(Error::Numerical("nonfinite Fock DIIS system".into()));
+                }
+                Ok(coefficients)
+            }
+            Err(Error::Numerical(message))
+                if message.contains("solve_linear: LU decomposition failed") =>
+            {
+                let system = self.b_workspace.slice(s![..n + 1, ..n + 1]).to_owned();
+                let rhs = self.rhs_workspace.slice(s![..n + 1]).to_owned();
+                let solution = solve_duplicate_diis_histories(&system, &rhs)?;
+                Ok(solution.slice(s![..n]).to_owned())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) fn reset(&mut self) {
         self.b_workspace.fill(0.0);
         self.rhs_workspace.fill(0.0);
     }
+}
+
+
+/// Exact quotient of the released augmented DIIS equations B c + lambda = 0,
+/// sum(c) = 1 (see released_mno2_diis_gram_uses_dgetrf_dgetrs_solution).
+/// The captured tight Li cycle-6 system duplicates cycle-5's last history:
+/// target/public-li-certificate-20261002/tight-li-cpu-red-gram.json.
+/// Keep the first identical row/column; a removed coefficient is exactly zero.
+/// This changes neither the quadratic objective nor its affine constraint.
+/// There is no ridge, approximate rank decision, or acceptance-threshold change.
+fn solve_duplicate_diis_histories(system: &Array2<f64>, rhs: &Array1<f64>) -> Result<Array1<f64>> {
+    let size = system.nrows();
+    if size < 2 || system.ncols() != size || rhs.len() != size {
+        return Err(Error::InvalidInput(
+            "invalid Fock DIIS augmented system".into(),
+        ));
+    }
+    if !system
+        .iter()
+        .chain(rhs.iter())
+        .all(|value| value.is_finite())
+    {
+        return Err(Error::Numerical("nonfinite Fock DIIS system".into()));
+    }
+    let n = size - 1;
+    let mut retained: Vec<usize> = Vec::with_capacity(size);
+    for row in 0..n {
+        let duplicate = retained.iter().any(|&other| {
+            rhs[row] == rhs[other]
+                && (0..size).all(|column| {
+                    system[[row, column]] == system[[other, column]]
+                        && system[[column, row]] == system[[column, other]]
+                })
+        });
+        if !duplicate {
+            retained.push(row);
+        }
+    }
+    if retained.len() == n {
+        return Err(Error::Numerical(
+            "singular Fock DIIS system has no exact duplicate histories".into(),
+        ));
+    }
+    retained.push(n);
+    let reduced = Array2::from_shape_fn((retained.len(), retained.len()), |(i, j)| {
+        system[[retained[i], retained[j]]]
+    });
+    let reduced_rhs = Array1::from_iter(retained.iter().map(|&i| rhs[i]));
+    let reduced_solution = lapack::solve_linear(&reduced, &reduced_rhs)?;
+    let mut solution = Array1::zeros(size);
+    for (&row, &value) in retained.iter().zip(reduced_solution.iter()) {
+        solution[row] = value;
+    }
+    if !solution.iter().all(|value| value.is_finite()) {
+        return Err(Error::Numerical(
+            "nonfinite reduced Fock DIIS solution".into(),
+        ));
+    }
+    // Certify every ORIGINAL equation, including sum(c)=1, with a
+    // dimensionless backward-error bound. Row/solution scaling prevents
+    // overflow and makes the certificate independent of Gram magnitude.
+    let solution_scale = solution.iter().fold(1.0_f64, |a, b| a.max(b.abs()));
+    for row in 0..size {
+        let row_scale = system
+            .row(row)
+            .iter()
+            .fold(rhs[row].abs(), |a, b| a.max(b.abs()));
+        if row_scale == 0.0 {
+            continue;
+        }
+        let target = (rhs[row] / row_scale) / solution_scale;
+        let mut value = 0.0;
+        let mut magnitude = target.abs();
+        for column in 0..size {
+            let term = (system[[row, column]] / row_scale) * (solution[column] / solution_scale);
+            value += term;
+            magnitude += term.abs();
+        }
+        if (value - target).abs() > 64.0 * size as f64 * f64::EPSILON * magnitude {
+            return Err(Error::Numerical(
+                "exact-duplicate Fock DIIS solution failed original equations".into(),
+            ));
+        }
+    }
+    if std::env::var_os("TB_DEBUG_FOCK_DIIS").is_some() {
+        eprintln!(
+            "DBG_DIIS_EXACT_DUPLICATES histories={n} retained={}",
+            retained.len() - 1
+        );
+    }
+    Ok(solution)
 }
 
 /// Reproduce the AVX2 reduction tree used to collect the released Fock-DIIS
@@ -352,6 +482,87 @@ mod tests {
     use std::fs;
     #[cfg(any(feature = "binary-audit-tests", feature = "diagnostic-tests"))]
     use std::path::Path;
+
+
+    #[test]
+    fn fock_diis_exact_duplicate_quotient_preserves_normal_lu_and_generic_errors() {
+        let mut solver = DiisCoefficientSolver::new(4);
+        let normal = solver
+            .solve_with_gram(2, 0.0, |i, j| f64::from(i == j))
+            .unwrap();
+        let fock = solver
+            .solve_fock_with_gram(2, |i, j| f64::from(i == j))
+            .unwrap();
+        assert_eq!(normal, fock);
+        assert!(solver.solve_with_gram(3, 0.0, |_, _| 0.0).is_err());
+        assert_eq!(
+            solver.solve_fock_with_gram(3, |_, _| 0.0).unwrap(),
+            array![1.0, 0.0, 0.0]
+        );
+        assert!(solver
+            .solve_fock_with_gram(3, |i, j| ((i + 1) * (j + 1)) as f64)
+            .is_err());
+        assert!(solver.solve_fock_with_gram(2, |_, _| f64::NAN).is_err());
+        assert!(solver.solve_fock_with_gram(0, |_, _| 0.0).is_err());
+        assert!(solver.solve_fock_with_gram(5, |_, _| 0.0).is_err());
+    }
+
+    #[test]
+    fn fock_diis_exact_duplicate_quotient_is_scale_invariant() {
+        let mut solver = DiisCoefficientSolver::new(4);
+        for scale in [1e-200, 1e-20, 1.0, 1e20, 1e200] {
+            let coefficients = solver.solve_fock_with_gram(3, |_, _| scale).unwrap();
+            assert_eq!(coefficients, array![1.0, 0.0, 0.0]);
+            assert_eq!(coefficients.sum(), 1.0);
+        }
+        let system = array![[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0]];
+        assert!(solve_duplicate_diis_histories(&system, &array![0.0, 1.0, 1.0]).is_err());
+        assert!(solve_duplicate_diis_histories(&system, &array![0.0, f64::INFINITY, 1.0]).is_err());
+    }
+
+    #[test]
+    fn fock_diis_exact_duplicate_quotient_replays_tight_li_cycle_six() {
+        let gram = array![
+            [
+                0.010286052708098566,
+                0.008228842166478843,
+                2.729947348006428e-16,
+                2.729947348006428e-16
+            ],
+            [
+                0.008228842166478843,
+                0.006583073733183066,
+                2.1839578784051396e-16,
+                2.1839578784051396e-16
+            ],
+            [
+                2.729947348006428e-16,
+                2.1839578784051396e-16,
+                8.248535004537016e-30,
+                8.248535004537016e-30
+            ],
+            [
+                2.729947348006428e-16,
+                2.1839578784051396e-16,
+                8.248535004537016e-30,
+                8.248535004537016e-30
+            ],
+        ];
+        let mut solver = DiisCoefficientSolver::new(4);
+        assert!(solver.solve_with_gram(4, 0.0, |i, j| gram[[i, j]]).is_err());
+        let previous = solver.solve_with_gram(3, 0.0, |i, j| gram[[i, j]]).unwrap();
+        let actual = solver.solve_fock_with_gram(4, |i, j| gram[[i, j]]).unwrap();
+        assert_eq!(actual.slice(s![..3]), previous.view());
+        assert_eq!(actual[3], 0.0);
+        assert!((actual.sum() - 1.0).abs() < 1e-14);
+        let residual = gram.dot(&actual);
+        assert!(residual.iter().all(|v| v.abs() < 1e-16));
+        solver.reset();
+        assert_eq!(
+            solver.solve_fock_with_gram(2, |_, _| 0.0).unwrap(),
+            array![1.0, 0.0]
+        );
+    }
 
     #[test]
     fn diis_coefficients_minimize_orthogonal_errors() {

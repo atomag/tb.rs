@@ -1155,7 +1155,7 @@ mod tests {
     use crate::scf::runtime::ScfScratch;
     use crate::scf::scc_potential::update_scc_potential_for_fock;
     use crate::scf::spin::validate_spin_occupation_model;
-    use crate::xtb::gfn2::adapters::prepare_gfn2_scf_runtime;
+    use crate::xtb::gfn2::scf::prepare_runtime;
     use crate::xtb::h0::CoreHamiltonian;
     use mctc::io::{read_structure, CoordinateUnit, Element, Structure};
     use nalgebra::Point3;
@@ -1377,7 +1377,7 @@ mod tests {
         )
         .unwrap();
 
-        let prepared_runtime = prepare_gfn2_scf_runtime(&structure, &basis, &h0, None).unwrap();
+        let prepared_runtime = prepare_runtime(&structure, &basis, &h0, None).unwrap();
         let mut scratch = ScfScratch::new(&structure, &basis, basis.nao(), wfn.nspin);
         update_scc_potential_for_fock(
             &h0,

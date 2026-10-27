@@ -50,7 +50,11 @@ impl GxtbKfockLocalCorrectionScales {
     /// Build known cluster-1 scale slots from recovered g-xTB tables.
     pub fn from_gxtb_tables(structure: &Structure, basis: &BasisSet) -> Result<Self> {
         let fields = Self {
-            atom_bond_order_damping_matrix: gxtb_bocorr_damping_matrix_from_tables(structure)?,
+            atom_bond_order_damping_matrix: if structure.periodic == PeriodicBoundary::Bulk {
+                crate::xtb::gxtb::exchange::periodic::bocorr(structure, None)?.0
+            } else {
+                gxtb_bocorr_damping_matrix_from_tables(structure)?
+            },
             onsite_fock_exchange_tensor: gxtb_fock_onsite_fx_scaling_tensor_from_tables(
                 structure, basis,
             )?,

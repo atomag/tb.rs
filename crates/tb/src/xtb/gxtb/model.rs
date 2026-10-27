@@ -28,15 +28,20 @@ use crate::electronic::integrals::{
 };
 use crate::error::{Error, Result};
 use crate::multicharge::eeqbc2025::{
-    Eeqbc2025Cache, Eeqbc2025Input, Eeqbc2025Model, Eeqbc2025Parameters,
+    Eeqbc2025Cache, Eeqbc2025ChargeDerivatives, Eeqbc2025ContractedChargeDerivatives,
+    Eeqbc2025Input, Eeqbc2025Model, Eeqbc2025Parameters,
     Eeqbc2025PeriodicSolveInput, Eeqbc2025SolveInput,
 };
+use crate::multicharge::{EeqbcFragmentModel, EeqbcFragmentSpec};
 use crate::repulsion::gxtb::{
     repulsion_charge_potential, repulsion_energy, repulsion_energy_atomwise,
-    repulsion_gradient_sigma, update_repulsion_cache, GxtbRepulsionCache, GxtbRepulsionChargeLaw,
-    GxtbRepulsionDamping, GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters,
-    GxtbRepulsionParameters,
+    repulsion_gradient_sigma_with_convention, update_repulsion_cache_with_convention,
+    GxtbRepulsionCache, GxtbRepulsionChargeLaw, GxtbRepulsionDamping,
+    GxtbRepulsionDerivativeConvention, GxtbRepulsionImageConvention,
+    GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters, GxtbRepulsionParameters,
 };
+#[cfg(test)]
+use crate::repulsion::gxtb::update_repulsion_cache;
 #[cfg(feature = "gxtb-audit")]
 use crate::scf::coulomb_boundary::uses_generic_shell_coulomb_for_structure;
 use crate::scf::fock::{
@@ -55,7 +60,7 @@ use crate::scf::spin::validate_spin_occupation_model;
 use crate::time::Instant;
 use crate::xtb::acp::{AcpModel, AcpParameters, AcpProjectorSource, GxtbPbcAcpContraction};
 #[cfg(feature = "gxtb-audit")]
-use crate::xtb::gfn2::shell_coulomb::shell_coulomb_potential;
+use crate::xtb::gfn2::charge::shell;
 use crate::xtb::h0::{
     apply_gxtb_h0_local_centered_anisotropy_field, gxtb_h0_anisotropy_field, CoreHamiltonian,
 };
@@ -69,9 +74,7 @@ use mctc::data::{covalent_radius_full, electronegativity};
 use mctc::env::Real;
 use mctc::io::{PeriodicBoundary, Structure};
 use mctc::lattice::lattice_translations_for_cutoff;
-#[cfg(feature = "gxtb-audit")]
-use ndarray::ArrayView1;
-use ndarray::{Array1, Array2, Array3, ArrayView2, ArrayView3};
+use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, ArrayView3};
 use std::sync::Arc;
 
 const DEFAULT_REPULSION_CUTOFF: Real = 25.0;
@@ -1338,6 +1341,11 @@ impl ResponseLevel {
 /// image for all source-backed CN channels.
 #[derive(Debug, Clone)]
 pub struct PreparedSystem {
+    /// Immutable asymptotic charge sectors for the selected EEQBC-Fragment source.
+    /// `None` retains the released EEQBC2025 preprocessing definition.
+    pub eeqbc_fragment_spec: Option<EeqbcFragmentSpec>,
+    /// Explicit fixed atomic angular-response residual table, retained for all rebuilds.
+    pub local_response_table: Option<super::LocalResponseTable>,
     /// Derivative products retained while constructing this prepared graph.
     pub derivative_capability: ResponseLevel,
     /// Shared internal-CN values and derivatives for derivative-capable
@@ -1608,6 +1616,8 @@ pub struct Model {
     atom_map: AtomMap,
     eeqbc2025: Eeqbc2025Model,
     eeqbc2025_parameters: Eeqbc2025Parameters,
+    eeqbc_fragment: Option<EeqbcFragmentModel>,
+    local_response: Option<super::LocalResponseTable>,
     repulsion: RepulsionModel,
 }
 
@@ -1892,8 +1902,48 @@ impl Model {
             atom_map,
             eeqbc2025,
             eeqbc2025_parameters,
+            eeqbc_fragment: None,
+            local_response: None,
             repulsion,
         })
+    }
+
+    /// Select the continuous EEQBC-Fragment preprocessing prototype.
+    ///
+    /// The supplied sectors define integer isolated-fragment charge states.
+    /// Charge exchange between sectors follows the geometry-dependent capacity
+    /// graph. All basis, one-electron, SCF and response products retain this source.
+    pub fn from_gxtb_tables_with_eeqbc_fragment(
+        structure: &Structure,
+        spec: EeqbcFragmentSpec,
+    ) -> Result<Self> {
+        let mut model = Self::from_gxtb_tables(structure)?;
+        model.eeqbc_fragment = Some(EeqbcFragmentModel::from_structure(structure, spec)?);
+        Ok(model)
+    }
+
+    /// Reconstruct the charge producer retained by an immutable prepared graph.
+    pub(crate) fn from_prepared_source(
+        structure: &Structure,
+        prepared: &PreparedSystem,
+    ) -> Result<Self> {
+        let mut model = match prepared.eeqbc_fragment_spec.as_ref() {
+            Some(spec) => Self::from_gxtb_tables_with_eeqbc_fragment(structure, spec.clone())?,
+            None => Self::from_gxtb_tables(structure)?,
+        };
+        model.local_response = prepared.local_response_table.clone();
+        Ok(model)
+    }
+
+    /// Select a fixed atom-local angular residual on this model. Basis and
+    /// element compatibility are checked when the density owner is prepared.
+    pub fn with_local_response(mut self, table: super::LocalResponseTable) -> Self {
+        self.local_response = Some(table);
+        self
+    }
+
+    pub(crate) fn set_local_response(&mut self, table: Option<super::LocalResponseTable>) {
+        self.local_response = table;
     }
 
     pub fn from_repulsion_model(structure: &Structure, repulsion: RepulsionModel) -> Result<Self> {
@@ -1905,6 +1955,8 @@ impl Model {
             eeqbc2025,
             // Match production binary qeff / SCF-S ownership; see `from_gxtb_tables`.
             eeqbc2025_parameters: Eeqbc2025Parameters::gxtb_2025(),
+            eeqbc_fragment: None,
+            local_response: None,
             repulsion,
         })
     }
@@ -1999,17 +2051,14 @@ impl Model {
         derivative_capability: ResponseLevel,
         context: &crate::scf::f32_native::WebGpuContext,
     ) -> Result<PreparedSystem> {
+        if self.eeqbc_fragment.is_some() {
+            return Err(Error::InvalidInput(
+                "EEQBC-Fragment preparation currently requires CPU f64; the resident GPU charge-response source is unavailable".into(),
+            ));
+        }
         if structure.periodic == PeriodicBoundary::Bulk {
-            let translations = gxtb_lattice_translations(structure, D4S_REV_CN_CUTOFF)?;
-            return self
-                .prepare_pre_scf_components_with_explicit_translations_for_capability_and_retention(
-                    structure,
-                    structure.total_charge,
-                    translations.view(),
-                    derivative_capability,
-                    PreparationScope::RuntimeCompact,
-                    Some(context),
-                );
+            return Err(Error::InvalidInput(
+                "physical periodic g-xTB resident preparation is unavailable until image-complete ACP and exchange GPU parity is validated".into()));
         }
         if structure.periodic != PeriodicBoundary::None {
             return Err(Error::InvalidInput(
@@ -2585,20 +2634,11 @@ impl Model {
                     }
                 };
             let acp_contraction = GxtbPbcAcpContraction::for_structure(structure);
-            let acp_source = if structure.periodic == PeriodicBoundary::None {
-                let model = AcpModel::new(AcpParameters::from_gxtb_tables())?;
-                // Keep only the forward projector source across SCF. Cartesian and
-                // q-vSZP derivatives depend on the accepted density and are
-                // evaluated by the weighted post-SCF traversal instead of being
-                // recorded into a phase-spanning derivative tape here.
-                Some(model.projector_source(
-                    structure,
-                    &acp_basis,
-                    state.coordination_numbers().internal(),
-                )?)
-            } else {
-                None
-            };
+            // Both finite and periodic responses consume this exact forward
+            // projector. Its signed levels and basis remain unchanged across SCF.
+            let acp_source = Some(AcpModel::new(AcpParameters::from_gxtb_tables())?
+                .projector_source(structure, &acp_basis,
+                    state.coordination_numbers().internal())?);
             mark_stage!("acp_source");
             let one_electron = self.assemble_hamiltonian(
                 structure,
@@ -2650,6 +2690,8 @@ impl Model {
         }
 
         Ok(PreparedSystem {
+            eeqbc_fragment_spec: self.eeqbc_fragment_spec().cloned(),
+            local_response_table: self.local_response.clone(),
             derivative_capability,
             internal_coordination_derivatives,
             state,
@@ -2690,6 +2732,11 @@ impl Model {
 
     pub fn eeqbc2025_parameters(&self) -> &Eeqbc2025Parameters {
         &self.eeqbc2025_parameters
+    }
+
+    /// Integer isolated-fragment sectors retained by the selected charge producer.
+    pub fn eeqbc_fragment_spec(&self) -> Option<&EeqbcFragmentSpec> {
+        self.eeqbc_fragment.as_ref().map(EeqbcFragmentModel::spec)
     }
 
     /// Atomic frozen-core increment from the g-xTB zeroth-order energy.
@@ -2743,6 +2790,11 @@ impl Model {
         input: Eeqbc2025Input<'_>,
         cache: &mut RuntimeCache,
     ) -> Result<()> {
+        if self.eeqbc_fragment.is_some() {
+            return Err(Error::InvalidInput(
+                "EEQBC-Fragment requires its geometry-driven solve; explicit-CN legacy preprocessing is unsupported".into(),
+            ));
+        }
         self.eeqbc2025.preprocess(input, &mut cache.eeqbc2025)
     }
 
@@ -2751,16 +2803,16 @@ impl Model {
         input: ChargeEquilibrationInput<'_>,
         cache: &mut RuntimeCache,
     ) -> Result<()> {
-        self.eeqbc2025.solve_charges(
-            Eeqbc2025SolveInput {
-                positions: input.positions,
-                translations: input.translations,
-                external_potential: input.external_potential,
-                total_charge: input.total_charge,
-            },
-            &self.eeqbc2025_parameters,
-            &mut cache.eeqbc2025,
-        )
+        let input = Eeqbc2025SolveInput {
+            positions: input.positions,
+            translations: input.translations,
+            external_potential: input.external_potential,
+            total_charge: input.total_charge,
+        };
+        match self.eeqbc_fragment.as_ref() {
+            Some(model) => model.solve_charges(input, &self.eeqbc2025_parameters, &mut cache.eeqbc2025),
+            None => self.eeqbc2025.solve_charges(input, &self.eeqbc2025_parameters, &mut cache.eeqbc2025),
+        }
     }
 
     /// Solve the g-xTB EEQBC2025 basis-producing charge model using the
@@ -2786,17 +2838,86 @@ impl Model {
         let positions = input.positions.to_owned();
         let lattice = gxtb_lattice_matrix(structure)?;
         let external_potential = input.external_potential.map(|values| values.to_vec());
-        self.eeqbc2025.solve_charges_periodic(
-            Eeqbc2025PeriodicSolveInput {
-                positions: positions.view(),
-                lattice: lattice.view(),
-                periodic: gxtb_periodic_flags(structure.periodic),
-                external_potential: external_potential.as_deref(),
+        let input = Eeqbc2025PeriodicSolveInput {
+            positions: positions.view(),
+            lattice: lattice.view(),
+            periodic: gxtb_periodic_flags(structure.periodic),
+            external_potential: external_potential.as_deref(),
+            total_charge: input.total_charge,
+        };
+        match self.eeqbc_fragment.as_ref() {
+            Some(model) => model.solve_charges_periodic(input, &self.eeqbc2025_parameters, &mut cache.eeqbc2025),
+            None => self.eeqbc2025.solve_charges_periodic(input, &self.eeqbc2025_parameters, &mut cache.eeqbc2025),
+        }
+    }
+
+    /// Differentiate the same finite or periodic charge source used in preparation.
+    pub fn solve_eeqbc_with_derivatives_for_structure(
+        &self,
+        structure: &Structure,
+        input: ChargeEquilibrationInput<'_>,
+        cache: &mut RuntimeCache,
+    ) -> Result<Eeqbc2025ChargeDerivatives> {
+        self.atom_map.validate_structure(structure)?;
+        if structure.periodic == PeriodicBoundary::None {
+            let input = Eeqbc2025SolveInput {
+                positions: input.positions,
+                translations: input.translations,
+                external_potential: input.external_potential,
                 total_charge: input.total_charge,
-            },
-            &self.eeqbc2025_parameters,
-            &mut cache.eeqbc2025,
-        )
+            };
+            return match self.eeqbc_fragment.as_ref() {
+                Some(model) => model.solve_charges_with_derivatives(input, &self.eeqbc2025_parameters, &mut cache.eeqbc2025),
+                None => self.eeqbc2025.solve_charges_with_derivatives(input, &self.eeqbc2025_parameters, &mut cache.eeqbc2025),
+            };
+        }
+        let lattice = gxtb_lattice_matrix(structure)?;
+        let input = Eeqbc2025PeriodicSolveInput {
+            positions: input.positions,
+            lattice: lattice.view(),
+            periodic: gxtb_periodic_flags(structure.periodic),
+            external_potential: input.external_potential,
+            total_charge: input.total_charge,
+        };
+        match self.eeqbc_fragment.as_ref() {
+            Some(model) => model.solve_charges_periodic_with_derivatives(input, &self.eeqbc2025_parameters, &mut cache.eeqbc2025),
+            None => self.eeqbc2025.solve_charges_periodic_with_derivatives(input, &self.eeqbc2025_parameters, &mut cache.eeqbc2025),
+        }
+    }
+
+    /// Contract a charge adjoint through the selected preprocessing model.
+    pub fn solve_eeqbc_with_contracted_derivatives_for_structure(
+        &self,
+        structure: &Structure,
+        input: ChargeEquilibrationInput<'_>,
+        charge_adjoint: ArrayView1<'_, Real>,
+        cache: &mut RuntimeCache,
+    ) -> Result<Eeqbc2025ContractedChargeDerivatives> {
+        self.atom_map.validate_structure(structure)?;
+        if structure.periodic == PeriodicBoundary::None {
+            let input = Eeqbc2025SolveInput {
+                positions: input.positions,
+                translations: input.translations,
+                external_potential: input.external_potential,
+                total_charge: input.total_charge,
+            };
+            return match self.eeqbc_fragment.as_ref() {
+                Some(model) => model.solve_charges_with_contracted_derivatives(input, &self.eeqbc2025_parameters, charge_adjoint, &mut cache.eeqbc2025),
+                None => self.eeqbc2025.solve_charges_with_contracted_derivatives(input, &self.eeqbc2025_parameters, charge_adjoint, &mut cache.eeqbc2025),
+            };
+        }
+        let lattice = gxtb_lattice_matrix(structure)?;
+        let input = Eeqbc2025PeriodicSolveInput {
+            positions: input.positions,
+            lattice: lattice.view(),
+            periodic: gxtb_periodic_flags(structure.periodic),
+            external_potential: input.external_potential,
+            total_charge: input.total_charge,
+        };
+        match self.eeqbc_fragment.as_ref() {
+            Some(model) => model.solve_charges_periodic_with_contracted_derivatives(input, &self.eeqbc2025_parameters, charge_adjoint, &mut cache.eeqbc2025),
+            None => self.eeqbc2025.solve_charges_periodic_with_contracted_derivatives(input, &self.eeqbc2025_parameters, charge_adjoint, &mut cache.eeqbc2025),
+        }
     }
 
     pub fn pre_scf_state(
@@ -3152,7 +3273,10 @@ impl Model {
         cache: &mut RuntimeCache,
     ) -> Result<()> {
         self.validate_repulsion_input(&input)?;
-        update_repulsion_cache(
+        // Use the same unordered periodic pair sum for scalar, charge
+        // potential, and derivatives. Released double-diagonal behavior is
+        // retained by the separately named low-level audit convention.
+        update_repulsion_cache_with_convention(
             input.positions,
             self.atom_map.element_ids(),
             self.atom_map.atomic_numbers(),
@@ -3162,6 +3286,7 @@ impl Model {
             input.translations,
             &self.repulsion.parameters,
             &mut cache.repulsion,
+            GxtbRepulsionImageConvention::PeriodicPairs,
         );
         Ok(())
     }
@@ -3219,7 +3344,7 @@ impl Model {
             coordination_numbers,
             eeqbc_charges,
         )?;
-        update_repulsion_cache(
+        update_repulsion_cache_with_convention(
             positions,
             self.atom_map.element_ids(),
             self.atom_map.atomic_numbers(),
@@ -3229,6 +3354,7 @@ impl Model {
             translations,
             &self.repulsion.parameters,
             repulsion,
+            GxtbRepulsionImageConvention::PeriodicPairs,
         );
         Ok(repulsion_energy(
             self.atom_map.atomic_numbers(),
@@ -3280,7 +3406,7 @@ impl Model {
         let natoms = self.atom_map.natoms();
         let zero_charge_derivatives = Array3::<Real>::zeros((3, natoms, natoms));
         let zero_charge_strain_derivatives = Array3::<Real>::zeros((3, 3, natoms));
-        Ok(repulsion_gradient_sigma(
+        Ok(repulsion_gradient_sigma_with_convention(
             state.positions(),
             self.atom_map.element_ids(),
             self.atom_map.atomic_numbers(),
@@ -3298,6 +3424,7 @@ impl Model {
             &mut cache.repulsion,
             gradient,
             sigma,
+            GxtbRepulsionDerivativeConvention::PeriodicPairEnergy,
         ))
     }
 
@@ -3314,7 +3441,7 @@ impl Model {
         sigma: &mut Array2<Real>,
     ) -> Result<Real> {
         self.validate_pre_scf_state(state)?;
-        Ok(repulsion_gradient_sigma(
+        Ok(repulsion_gradient_sigma_with_convention(
             state.positions(),
             self.atom_map.element_ids(),
             self.atom_map.atomic_numbers(),
@@ -3332,6 +3459,7 @@ impl Model {
             &mut cache.repulsion,
             gradient,
             sigma,
+            GxtbRepulsionDerivativeConvention::PeriodicPairEnergy,
         ))
     }
 
@@ -3571,7 +3699,7 @@ impl Model {
             reference_distances,
             parameters,
             fock_exchange_fraction,
-        )
+        )?.with_local_response(self.local_response.as_ref(), basis, structure, state.qvszp_effective_charges())
     }
 
     /// Build the verified dense g-xTB exchange contribution with defaults.
@@ -3590,7 +3718,8 @@ impl Model {
     ) -> Result<ExchangeFock> {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
-        ExchangeFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)
+        ExchangeFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?
+            .with_local_response(self.local_response.as_ref(), basis, structure, state.qvszp_effective_charges())
     }
 
     pub(crate) fn fixed_density_wavefunction_from_density(
@@ -3992,8 +4121,8 @@ impl Model {
         )?;
 
         let e1_offsite = runtime
-            .first_order()
-            .offsite_potential_from_kernel(basis, runtime.second_order_cache().amat())?;
+            .retained_first_order_offsite_potential(basis)?
+            .clone();
         let e1_offsite_energy = runtime
             .first_order()
             .offsite_energy_from_potential(qsh.view(), e1_offsite.view())?;
@@ -4252,7 +4381,7 @@ impl Model {
         if include_generic_shell_coulomb_scalar {
             let h0 = CoreHamiltonian::new_gxtb(structure, basis)?;
             if uses_generic_shell_coulomb_for_structure(&h0, structure) {
-                let generic_shell_coulomb = shell_coulomb_potential(structure, basis, wfn);
+                let generic_shell_coulomb = shell::potential(structure, basis, wfn);
                 for ish in 0..basis.nsh.min(generic_shell_coulomb.len()) {
                     potential.vsh[[ish, 0]] += generic_shell_coulomb[ish];
                 }
@@ -4821,8 +4950,8 @@ impl Model {
         // route consumes the translations frozen in the accepted pre-SCF
         // state.  Alternative image contractions remain explicit diagnostic
         // calls through the non-binary ACP modes below.
-        let periodic_exchange_owner = structure.periodic != PeriodicBoundary::None
-            && acp_contraction == GxtbPbcAcpContraction::ZeroPeriodicContribution;
+        // Fused periodic H0 ownership is independent of the ACP operator.
+        let periodic_exchange_owner = structure.periodic != PeriodicBoundary::None;
         if periodic_exchange_owner {
             let state_translations = state.translations();
             let same_translations = translations.dim() == state_translations.dim()
@@ -4912,20 +5041,18 @@ impl Model {
                 )?;
             matrix
         };
-        // The released periodic ACP owner is identically zero. Runtime compact
-        // preparation can omit both its computation and its dense zero matrix.
-        let h_acp = if !retain_component_planes && periodic_exchange_owner {
-            None
-        } else if let Some(source) = prepared_finite_acp_source {
-            if structure.periodic != PeriodicBoundary::None
-                || acp_contraction != GxtbPbcAcpContraction::SumOverlapThenContract
-            {
+        // The physical periodic ACP has its own Gaussian-complete image support.
+        // Compact preparation consumes its matrix once into the combined H0.
+        let h_acp = if let Some(source) = prepared_finite_acp_source {
+            if acp_contraction != GxtbPbcAcpContraction::SumOverlapThenContract {
                 return Err(Error::InvalidInput(
-                    "prepared finite ACP source cannot be used with a periodic/non-finite contraction"
-                        .to_string(),
-                ));
+                    "prepared ACP source requires the projector-product contraction".into()));
             }
             Some(source.hamiltonian()?)
+        } else if acp_contraction == GxtbPbcAcpContraction::SumOverlapThenContract {
+            Some(AcpModel::new(AcpParameters::from_gxtb_tables())?
+                .projector_source(structure, acp_basis, state.coordination_numbers().internal())?
+                .hamiltonian()?)
         } else {
             Some(
                 self.acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(

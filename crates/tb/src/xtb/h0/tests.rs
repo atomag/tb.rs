@@ -8,7 +8,7 @@ use crate::scf::fock::{
 };
 use crate::scf::geometry::build_integral_bundle_for_structure;
 use crate::scf::potential::{Potential, ScfPotentialScratch};
-use crate::xtb::gfn2::Gfn2Parameters;
+use crate::xtb::gfn2::parameters::Parameters;
 use crate::xtb::gxtb;
 use crate::xtb::qvszp::{gxtb_qvszp_basis_table, QvszpBasisTable};
 #[cfg(feature = "diagnostic-tests")]
@@ -226,12 +226,12 @@ fn test_gfn2_rad_matches_atomic_radius_table() {
 
 #[test]
 fn test_gfn2_basis_is_spd_only_for_h0_derivative_fast_path() {
-    for z in 1..=gfn2_basis_data::MAX_ELEM {
-        for shell in 0..gfn2_basis_data::NSHELL[z] {
+    for z in 1..=parameters::basis::MAX_ELEM {
+        for shell in 0..parameters::basis::NSHELL[z] {
             assert!(
-                gfn2_basis_data::ANG_SHELL[z][shell] <= 2,
+                parameters::basis::ANG_SHELL[z][shell] <= 2,
                 "GFN2 shell basis exceeded direct H0 derivative support: z={z} shell={shell} l={}",
-                gfn2_basis_data::ANG_SHELL[z][shell]
+                parameters::basis::ANG_SHELL[z][shell]
             );
         }
     }
@@ -244,7 +244,7 @@ fn test_gfn2_shell_parameter_mapping_uses_angular_momentum() {
         Structure::new(vec![Element::Manganese], vec![Point3::new(0.0, 0.0, 0.0)]).unwrap();
     let basis = BasisSet::new_gfn2(&structure).unwrap();
     let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-    let params = Gfn2Parameters::default();
+    let params = Parameters::default();
     let z = Element::Manganese.atomic_number() as usize;
     let type_idx = h0
         .element_map
@@ -282,7 +282,7 @@ fn test_gfn2_direct_static_h0_matches_reference_parameter_tables() {
     .unwrap();
     let basis = BasisSet::new_gfn2(&structure).unwrap();
     let direct = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-    let params = Gfn2Parameters::default();
+    let params = Parameters::default();
     let legacy = CoreHamiltonian::from_parameter_tables(
         &structure,
         &basis,
@@ -4202,9 +4202,11 @@ fn fe3o4_fixed_density_component_focks_reassemble_selected_runtime_fock() {
     component_sum += &fock_from_prepared_potential(&fixture, tb1_onsite_potential, 0);
 
     let mut tb1_offsite_potential = ScfPotentialScratch::new(&fixture.structure, &fixture.basis, 1);
+    let central = runtime.second_order().central_same_atom_kernel(&fixture.basis).unwrap();
     let offsite = runtime
         .first_order()
-        .offsite_potential_from_kernel(&fixture.basis, runtime.first_order_offsite_cache().amat())
+        .offsite_potential_from_periodic_kernel(
+            &fixture.basis, runtime.first_order_offsite_cache().amat(), &central)
         .unwrap();
     for ish in 0..fixture.basis.nsh {
         tb1_offsite_potential.vsh[[ish, 0]] += offsite[ish];

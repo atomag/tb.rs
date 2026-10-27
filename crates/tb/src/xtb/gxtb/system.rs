@@ -43,6 +43,11 @@ pub(crate) struct GxtbSystem {
 }
 
 impl GxtbSystem {
+    /// Exact canonical coordinates used to construct the active basis.
+    pub(super) fn prepared_structure(&self) -> &Structure {
+        &self.prepared_structure
+    }
+
     pub(crate) fn new(structure: &Structure, response_level: ResponseLevel) -> Result<Self> {
         let canonical_structure = structure.central_cell_canonicalized()?;
         let model = Model::from_gxtb_tables(&canonical_structure)?;
@@ -107,6 +112,18 @@ impl GxtbSystem {
         let mut system = Self::new(structure, response_level)?;
         system.common.dispersion = D3Dispersion::new(parameters, structure)?.into();
         Ok(system)
+    }
+
+    pub(super) fn with_dispersion_cutoff(
+        mut self,
+        cutoff: crate::disp::d4::RealspaceCutoff,
+        widths: [Real; 2],
+    ) -> Result<Self> {
+        self.common.dispersion = D4Dispersion::from_gxtb(&self.prepared_structure)
+            .with_cutoff(cutoff)?
+            .with_cutoff_widths(widths)?
+            .into();
+        Ok(self)
     }
 
     pub(crate) fn with_spin_polarization(mut self, structure: &Structure) -> Self {
@@ -221,7 +238,7 @@ impl GxtbSystem {
             Some(energy) => energy,
             None => {
                 // Explicit pre-SCF reference query; accepted SCF energy is unchanged.
-                let model = Model::from_gxtb_tables(&canonical_structure)?;
+                let model = Model::from_prepared_source(&canonical_structure, &prepared)?;
                 model
                     .repulsion_energy_from_pre_scf_state(&prepared.state, &mut model.new_cache())?
             }
@@ -282,7 +299,12 @@ impl PreparedXtbSystem for GxtbSystem {
             ));
         }
         let rebuilt_dispersion = self.dispersion.rebuilt_for_geometry(structure)?;
-        let mut rebuilt = Self::new(structure, self.prepared.derivative_capability)?;
+        let canonical = structure.central_cell_canonicalized()?;
+        let model = Model::from_prepared_source(&canonical, &self.prepared)?;
+        let prepared = model.prepare_runtime_pre_scf_components_with_gxtb_defaults_for_capability(
+            &canonical, canonical.total_charge, self.prepared.derivative_capability,
+        )?;
+        let mut rebuilt = Self::from_prepared(structure, canonical, prepared)?;
         rebuilt.common.max_iter = self.max_iter;
         rebuilt.common.mixer_damping = self.mixer_damping;
         rebuilt.common.dispersion = rebuilt_dispersion;

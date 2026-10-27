@@ -860,10 +860,11 @@ pub fn gxtb_h0_local_centered_anisotropy_fixed_field_derivative(
 /// Derivative of the recovered static H0 anisotropy field at fixed AO dipole
 /// adjoint.
 ///
-/// The released `get_anisotropy_gradient` is a distinct gradient-only writer;
-/// the live molecular capture shows no sigma mutation. Accordingly this owner
-/// returns an exact-zero sigma. Integral/shift response of the local dipole
-/// adjoint belongs to the preceding H0 Hamiltonian writer.
+/// The released molecular writer has no sigma mutation. Periodic structures
+/// additionally require the strain derivative of the same translated-pair
+/// field: its virial is pair_gradient[row] * translated_vector[col].
+/// Integral/shift response at fixed field is a separate contribution owned
+/// by the preceding H0 Hamiltonian writer.
 pub fn gxtb_h0_anisotropy_field_gradient(
     structure: &Structure,
     field_adjoint: ArrayView2<'_, Real>,
@@ -933,6 +934,11 @@ pub fn gxtb_h0_anisotropy_field_gradient(
                             + count_derivative * dot * rvec[component] / distance);
                     result.gradient[[iat, component]] += pair_gradient;
                     result.gradient[[jat, component]] -= pair_gradient;
+                    if structure.periodic != mctc::io::PeriodicBoundary::None {
+                        for col in 0..3 {
+                            result.sigma[[component, col]] += pair_gradient * rvec[col];
+                        }
+                    }
                 }
             }
         }

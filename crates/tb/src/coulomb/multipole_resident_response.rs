@@ -21,7 +21,7 @@ where F: FnMut(f64, f64) -> (f64, f64, f64, f64),
     {
         return Err(Error::InvalidInput("invalid resident multipole response geometry".into()));
     }
-    let geometry = Multipole::build_periodic_geometry(structure)?.ok_or_else(|| {
+    let geometry = Multipole::build_gxtb_periodic_geometry(structure, convention)?.ok_or_else(|| {
         Error::InvalidInput("resident multipole response requires periodic geometry".into())
     })?;
     let volume = structure.lattice.as_ref().ok_or_else(|| {
@@ -66,7 +66,7 @@ where F: FnMut(f64, f64) -> (f64, f64, f64, f64),
                         if iat != jat {
                             let (reciprocal, _) = get_damat_sdq_rec_gradient_3d_ranks(
                                 vec, qi, qj, mi, mj, ti, tj, volume, geometry.alpha,
-                                &geometry.rtrans, asymptote_sd, asymptote_d2,
+                                &geometry.rtrans, asymptote_sd, asymptote_d2, convention,
                             );
                             for rank in 0..3 {
                                 for axis in 0..3 {

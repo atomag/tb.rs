@@ -21,8 +21,8 @@ impl Expansion {
         self.ensure_second_order_cache(basis)?;
         let reference = self.first_order.reference_shell_charge();
         let kernel = &mut self.second_order_cache.as_mut().expect("ensured TB2 cache").inner;
-        // TB1 offsite and TB2 differentiate the same Eq.101 kernel. The
-        // complete atom-diagonal block is excluded for TB1, including images.
+        // TB1 offsite and TB2 differentiate the same Eq.101 lattice kernel.
+        // The removed central hardness has only a CN response, handled below.
         kernel.for_each_periodic_cartesian_pair_response(
             self.second_order.effective_coulomb(), structure, basis,
             |ish, jsh, derivative| {
@@ -70,11 +70,17 @@ impl Expansion {
                 } else {
                     builder.add(rows.pre_cn + iat, qi, qj, di)?;
                     builder.add(rows.pre_cn + jat, qi, qj, dj)?;
-                    if iat != jat {
-                        for (atom, response) in [(iat, di), (jat, dj)] {
-                            builder.linear(rows.pre_cn + atom, qi, response * reference[jsh])?;
-                            builder.linear(rows.pre_cn + atom, qj, response * reference[ish])?;
-                        }
+                }
+                let offsite_da = da - if iat == jat { 1.0 } else { 0.0 };
+                let offsite_di = offsite_da * harmonic_average_derivative_lhs(ui, uj) * hardness_cn[ish];
+                let offsite_dj = offsite_da * harmonic_average_derivative_rhs(ui, uj) * hardness_cn[jsh];
+                if ish == jsh {
+                    builder.linear(rows.pre_cn + iat, qi,
+                        (offsite_di + offsite_dj) * reference[ish])?;
+                } else {
+                    for (atom, response) in [(iat, offsite_di), (jat, offsite_dj)] {
+                        builder.linear(rows.pre_cn + atom, qi, response * reference[jsh])?;
+                        builder.linear(rows.pre_cn + atom, qj, response * reference[ish])?;
                     }
                 }
             }

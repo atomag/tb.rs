@@ -45,6 +45,16 @@ pub(crate) struct ScfMethodResponseInput<'a> {
 /// dynamic dispatch while preventing the generic driver from depending on
 /// concrete GFN2/g-xTB implementation types.
 pub(crate) trait ScfMethodHooks: ScfExecutionHooks {
+    /// CPU g-xTB hooks whose isolated fork preserves all density-energy owners.
+    fn supports_density_energy_difference(&self) -> bool {
+        false
+    }
+
+    /// Host CPU hooks whose candidate physical Fock can be rebuilt synchronously.
+    fn supports_returned_state_fock_check(&self) -> bool {
+        false
+    }
+
     /// Optional atom-charge seed used by a method-specific initial guess.
     fn initial_charge_seed(&self) -> Option<&[Real]> {
         None

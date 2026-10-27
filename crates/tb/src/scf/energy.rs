@@ -16,8 +16,8 @@ use crate::scf::coulomb_boundary::{
 };
 use crate::scf::model::{ScfMethodHooks, ScfMethodInput};
 use crate::spin::SpinPolarization;
-use crate::xtb::gfn2::adapters::gfn2_shell_hubbard_derivs;
 use crate::xtb::gfn2;
+use crate::xtb::gfn2::charge::shell_hubbard_derivatives;
 #[cfg(test)]
 use crate::xtb::gxtb::charge::{Energy as ChargeEnergy, Expansion};
 #[cfg(test)]
@@ -831,7 +831,7 @@ pub(crate) fn compute_post_trace_direct_scalar_breakdown(
             model_shell_coulomb_energy(cache, wfn)?
         }
         _ if uses_generic_shell_coulomb_for_structure(hamiltonian, structure) => {
-            gfn2::shell_coulomb::shell_coulomb_energy(structure, basis, wfn)
+            gfn2::charge::shell::energy(structure, basis, wfn)
         }
         _ => 0.0,
     };
@@ -1421,7 +1421,7 @@ pub(crate) fn compute_third_order_energy(
     basis: &BasisSet,
 ) -> f64 {
     if hamiltonian.is_gfn2() {
-        let (hubbard_derivs, _) = gfn2_shell_hubbard_derivs(structure, basis, hamiltonian.mshell)
+        let (hubbard_derivs, _) = shell_hubbard_derivatives(structure, basis, hamiltonian.mshell)
             .expect("prepared GFN2 basis must have shell Hubbard derivatives");
         let qsh = wfn
             .qsh
@@ -1944,7 +1944,7 @@ mod tests {
         wfn.qat[0] = array![0.25, -0.25];
         wfn.qsh[0] = array![0.25, -0.25];
 
-        let expected_coulomb = gfn2::shell_coulomb::shell_coulomb_energy(&structure, &basis, &wfn);
+        let expected_coulomb = gfn2::charge::shell::energy(&structure, &basis, &wfn);
         assert!(
             expected_coulomb.abs() > 1.0e-12,
             "legacy Coulomb fixture should make the direct Coulomb scalar observable"
@@ -2081,7 +2081,7 @@ mod tests {
 
         let computed = compute_third_order_energy(&h0, &wfn, &structure, &basis);
         let z = Element::Manganese.atomic_number() as usize;
-        let base = crate::xtb::gfn2_coulomb_data::GFN2_HUBBARD_DERIVS[z];
+        let base = crate::xtb::gfn2::parameters::coulomb::GFN2_HUBBARD_DERIVS[z];
         let ntypes = basis.nsh_id.len();
 
         let mut expected = 0.0;
@@ -2091,11 +2091,11 @@ mod tests {
             let idx = local_ish * ntypes + shell_type;
             let l = basis.cgtos[idx][0].angular;
             let l_idx = l.min(
-                crate::xtb::gfn2_coulomb_data::GFN2_SHELL_HUBBARD_DERIVS
+                crate::xtb::gfn2::parameters::coulomb::GFN2_SHELL_HUBBARD_DERIVS
                     .len()
                     .saturating_sub(1),
             );
-            let shell_factor = crate::xtb::gfn2_coulomb_data::GFN2_SHELL_HUBBARD_DERIVS[l_idx];
+            let shell_factor = crate::xtb::gfn2::parameters::coulomb::GFN2_SHELL_HUBBARD_DERIVS[l_idx];
             let gamma = base * shell_factor;
             let q = wfn.qsh[0][ish];
             expected += gamma * q.powi(3) / 3.0;

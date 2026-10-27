@@ -319,11 +319,13 @@ fn tb_energy(
             kernel += (gamma - 2.0 * p[0] / std::f64::consts::PI.sqrt()) / f64::from(t[3]);
         }
     }
-    let mut factor = if t[0] == t[1] { 0.5 * qi * qj } else { qi * qj };
-    if i != j {
-        factor += qi * f64::from(sj.charge[1]) + qj * f64::from(si.charge[1]);
-    }
-    factor * kernel
+    // SI Eq. 86 excludes the central onsite pair. The complete image
+    // sum remains present even when both shell labels belong to one atom.
+    let pair_weight = if t[0] == t[1] { 0.5 } else { 1.0 };
+    let reference = pair_weight
+        * (qi * f64::from(sj.charge[1]) + qj * f64::from(si.charge[1]));
+    let onsite = if i == j { gamma } else { 0.0 };
+    pair_weight * qi * qj * kernel + reference * (kernel - onsite)
 }
 fn expected(f: &TbFixture, t: [u32; 4], kind: u32) -> [f64; 32] {
     let i = f.shells[t[0] as usize].owner[0] as usize;

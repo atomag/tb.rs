@@ -13,7 +13,10 @@ use crate::xtb::singlepoint::SinglepointOutput;
 /// SCF convergence information shared by operation-specific results.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ConvergenceReport {
-    /// Whether the requested convergence criteria were satisfied.
+    /// Whether the method-specific stopping criteria and applicable backend checks passed.
+    /// This is not a bound on physical energy/force error. Resident g-xTB uses
+    /// historical DIIS stopping flags plus separate fixed orbital checks where
+    /// applicable; see GxtbCalculation::resident_scf_diagnostics for evaluated evidence.
     pub converged: bool,
     /// Number of completed SCF macro-iterations.
     pub iterations: usize,

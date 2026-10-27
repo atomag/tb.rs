@@ -1,132 +1,13 @@
-//! GFN2-xTB parameters and calculator setup
-//!
-//! Reference: tblite/src/tblite/xtb/gfn2.f90
-//!
-//! This module implements the GFN2-xTB method as described in:
-//! Bannwarth, C.; Ehlert, S.; Grimme, S. J. Chem. Theory Comput. 2019, 15,
-//! 1652-1671, DOI: 10.1021/acs.jctc.8b01176. Parameters retain the upstream
-//! GFN2-xTB conventions, including self-consistent D4 and multipole electrostatics.
+//! Built-in parameter assembly; keep the translated arithmetic order.
 
-pub(crate) mod adapters;
-mod calculation;
-mod method;
-pub mod shell_coulomb;
-mod system;
-
-pub use adapters::{gfn2_rep_alpha, gfn2_rep_zeff, gfn2_repulsion_parameters};
-pub use calculation::Gfn2Calculation;
-pub use method::{Gfn2, Gfn2Dispersion};
-#[cfg(any(test, feature = "fixtures"))]
-pub(crate) use system::Gfn2System;
-
-use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_PARAMETER, GFN2_SHELL_HUBBARD_DELTA};
-use crate::xtb::param::XtbParameters;
-use crate::xtb::spec::{BondType, HamiltonianSpec};
-use crate::xtb::{gfn2_basis_data, gfn2_h0_data};
+use super::coulomb::{GFN2_HUBBARD_PARAMETER, GFN2_SHELL_HUBBARD_DELTA};
+use super::repulsion::{ALPHA, EFFECTIVE_CHARGE};
+use super::{basis, h0, Parameters};
 use mctc::data::pauling_en;
 use mctc::env::Real;
-use mctc::io::Element;
-
-/// GFN2-xTB method parameters
-#[derive(Debug, Clone)]
-pub struct Gfn2Parameters {
-    // Dispersion parameters
-    /// Scaling factor for dispersion energy
-    pub s6: Real,
-    /// Scaling factor for C8 dispersion
-    pub s8: Real,
-    /// Scaling factor for C9 dispersion
-    pub s9: Real,
-    /// Damping parameter a1
-    pub a1: Real,
-    /// Damping parameter a2
-    pub a2: Real,
-
-    // Repulsion parameters
-    /// Repulsion exponent
-    pub rep_kexp: Real,
-    /// Repulsion length exponent
-    pub rep_rexp: Real,
-    /// Repulsion exponent for light elements
-    pub rep_kexp_light: Real,
-
-    // Hamiltonian parameters
-    /// Energy scaling
-    pub enscale: Real,
-    /// Weight exponent
-    pub wexp: Real,
-    /// Diagonal scaling
-    pub kdiag: [Real; 5], // l from 0 to 4
-
-    // Element-specific repulsion parameters
-    /// Repulsion alpha per element
-    pub rep_alpha: Vec<Real>,
-    /// Effective nuclear charge per element
-    pub rep_zeff: Vec<Real>,
-
-    // Shell parameters
-    pub selfenergy: Vec<Vec<Real>>, // [element][shell]
-    pub kcn: Vec<Vec<Real>>,
-    pub kq1: Vec<Vec<Real>>,
-    pub kq2: Vec<Vec<Real>>,
-    pub hscale: Vec<Vec<Vec<Vec<Real>>>>, // [element_i][element_j][shell_i][shell_j]
-    pub shpoly: Vec<Vec<Real>>,
-    pub refocc: Vec<Vec<Real>>,
-    pub ksig: Vec<Vec<Real>>, // [element_i][element_j]
-    pub kpi: Vec<Vec<Real>>,
-    pub kdel: Vec<Vec<Real>>,
-    // Hubbard parameters
-    /// Hubbard parameters [mshell, mshell, nid, nid]
-    pub hubbard: Vec<Vec<Vec<Vec<Real>>>>,
-    /// Hubbard exponent
-    pub gexp: Real,
-}
-
-/// Number of shells per element Z=1-86 (from Fortran nshell)
-#[cfg(test)]
-const NSHELL: [usize; 86] = [
-    1, 2, 2, 2, 2, 2, 2, 2, 2, 3, // H-Ne (1-10)
-    2, 3, 3, 3, 3, 3, 3, 3, 2, 3, // Na-Ca (11-20)
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 2, // Sc-Zn (21-30)
-    3, 3, 3, 3, 3, 3, 2, 3, 3, 3, // Ga-Kr (31-40)
-    3, 3, 3, 3, 3, 3, 3, 3, 2, 3, // Rb-Cd (41-50)
-    3, 3, 3, 3, 3, 3, 2, 3, 3, 3, // In-Xe (51-60)
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, // Cs-Hf (61-70)
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, // Ta-Os (71-80)
-    3, 3, 3, 2, 2, 2, // Ir-Rn (81-86)
-];
-
-/// Repulsion alpha parameters for Z=1-86 (from Fortran rep_alpha)
-const REP_ALPHA: [Real; 86] = [
-    2.213717, 3.604670, 0.475307, 0.939696, 1.373856, 1.247655, 1.682689, 2.165712, 2.421394,
-    3.318479, 0.572728, 0.917975, 0.876623, 1.187323, 1.143343, 1.214553, 1.577144, 0.896198,
-    0.482206, 0.683051, 0.574299, 0.723104, 0.928532, 0.966993, 1.071100, 1.113422, 1.241717,
-    1.077516, 0.998768, 1.160262, 1.122923, 1.222349, 1.249372, 1.230284, 1.296174, 0.908074,
-    0.574054, 0.697345, 0.706172, 0.681106, 0.865552, 1.034519, 1.019565, 1.031669, 1.094599,
-    1.092745, 0.678344, 0.936236, 1.024007, 1.139959, 1.122937, 1.000712, 1.017946, 1.012036,
-    0.585257, 0.716259, 0.737643, 0.729950, 0.734624, 0.739299, 0.743973, 0.748648, 0.753322,
-    0.757996, 0.762671, 0.767345, 0.772020, 0.776694, 0.781368, 0.786043, 0.790717, 0.852852,
-    0.990234, 1.018805, 1.170412, 1.221937, 1.197148, 1.204081, 0.919210, 1.137360, 1.399312,
-    1.179922, 1.130860, 0.957939, 0.963878, 0.965577,
-];
-
-/// Repulsion Zeff parameters for Z=1-86 (from Fortran rep_zeff)
-const REP_ZEFF: [Real; 86] = [
-    1.105388, 1.094283, 1.289367, 4.221216, 7.192431, 4.231078, 5.242592, 5.784415, 7.021486,
-    11.041068, 5.244917, 18.083164, 17.867328, 40.001111, 19.683502, 14.995090, 17.353134,
-    7.266606, 10.439482, 14.786701, 8.004267, 12.036336, 15.677873, 19.517914, 18.760605,
-    20.360089, 27.127744, 10.533269, 9.913846, 22.099503, 31.146750, 42.100144, 39.147587,
-    27.426779, 32.845361, 17.363803, 44.338211, 34.365525, 17.326237, 24.263093, 30.562732,
-    48.312796, 44.779882, 28.070247, 38.035941, 28.674700, 6.493286, 26.226628, 63.854240,
-    80.053438, 77.057560, 48.614745, 63.319176, 51.188398, 67.249039, 46.984607, 50.927529,
-    48.676714, 47.669448, 46.662183, 45.654917, 44.647651, 43.640385, 42.633120, 41.625854,
-    40.618588, 39.611322, 38.604057, 37.596791, 36.589525, 35.582259, 40.186772, 54.666156,
-    55.899801, 80.410086, 62.809871, 56.045639, 53.881425, 14.711475, 51.577544, 58.801614,
-    102.368258, 132.896832, 52.301232, 81.771063, 128.133580,
-];
 
 #[inline]
-fn gfn2_kdiag(l: usize) -> Real {
+fn diagonal_scale(l: usize) -> Real {
     if l == 0 {
         1.85
     } else {
@@ -135,15 +16,15 @@ fn gfn2_kdiag(l: usize) -> Real {
 }
 
 #[inline]
-fn gfn2_kshell(k: usize, l: usize) -> Real {
+fn shell_scale(k: usize, l: usize) -> Real {
     if (k == 2 && (l == 0 || l == 1)) || (l == 2 && (k == 0 || k == 1)) {
         2.0
     } else {
-        (gfn2_kdiag(l) + gfn2_kdiag(k)) * 0.5
+        (diagonal_scale(l) + diagonal_scale(k)) * 0.5
     }
 }
 
-impl Default for Gfn2Parameters {
+impl Default for Parameters {
     fn default() -> Self {
         let max_elem = 86;
         let max_shell = 3;
@@ -1127,10 +1008,10 @@ impl Default for Gfn2Parameters {
         // This intentionally replaces any incomplete/legacy inline assignments above.
         for z in 1..=max_elem {
             for shell in 0..max_shell {
-                selfenergy[z][shell] = gfn2_h0_data::GFN2_SELFENERGY[z][shell] as Real;
-                kcn[z][shell] = gfn2_h0_data::GFN2_KCN[z][shell] as Real;
-                shpoly[z][shell] = gfn2_h0_data::GFN2_SHPOLY[z][shell] as Real;
-                refocc[z][shell] = gfn2_h0_data::GFN2_REFOCC[z][shell] as Real;
+                selfenergy[z][shell] = h0::GFN2_SELFENERGY[z][shell] as Real;
+                kcn[z][shell] = h0::GFN2_KCN[z][shell] as Real;
+                shpoly[z][shell] = h0::GFN2_SHPOLY[z][shell] as Real;
+                refocc[z][shell] = h0::GFN2_REFOCC[z][shell] as Real;
             }
         }
 
@@ -1140,25 +1021,25 @@ impl Default for Gfn2Parameters {
         let enscale = 0.02;
         let wexp = 0.5;
         for iz in 1..=max_elem {
-            let nsh_i = gfn2_basis_data::NSHELL[iz];
+            let nsh_i = basis::NSHELL[iz];
             for jz in 1..=max_elem {
-                let nsh_j = gfn2_basis_data::NSHELL[jz];
+                let nsh_j = basis::NSHELL[jz];
                 let den = (pauling_en(iz) - pauling_en(jz)).powi(2);
                 let enp = 1.0 + enscale * den;
 
                 for ish in 0..nsh_i {
-                    let il = gfn2_basis_data::ANG_SHELL[iz][ish];
-                    let zeta_i = gfn2_basis_data::ZETA[iz][ish] as Real;
+                    let il = basis::ANG_SHELL[iz][ish];
+                    let zeta_i = basis::ZETA[iz][ish] as Real;
                     for jsh in 0..nsh_j {
-                        let jl = gfn2_basis_data::ANG_SHELL[jz][jsh];
-                        let zeta_j = gfn2_basis_data::ZETA[jz][jsh] as Real;
+                        let jl = basis::ANG_SHELL[jz][jsh];
+                        let zeta_j = basis::ZETA[jz][jsh] as Real;
                         let denom = zeta_i + zeta_j;
                         if denom <= 0.0 {
                             continue;
                         }
                         let pref = 2.0 * (zeta_i * zeta_j).sqrt() / denom;
                         let zij = pref.powf(wexp);
-                        let km = gfn2_kshell(jl, il) * enp;
+                        let km = shell_scale(jl, il) * enp;
                         hscale[iz][jz][ish][jsh] = zij * km;
                     }
                 }
@@ -1172,17 +1053,17 @@ impl Default for Gfn2Parameters {
         // hubbard(jsh, ish, jzp, izp) = 0.5 * (hardness(ish, izp) + hardness(jsh, jzp)).
         let mut shell_hardness = vec![vec![0.0; max_elem + 1]; max_shell];
         for iz in 1..=max_elem {
-            let nsh = gfn2_basis_data::NSHELL[iz].min(max_shell);
+            let nsh = basis::NSHELL[iz].min(max_shell);
             for ish in 0..nsh {
-                let l = gfn2_basis_data::ANG_SHELL[iz][ish].min(2);
+                let l = basis::ANG_SHELL[iz][ish].min(2);
                 shell_hardness[ish][iz] =
                     GFN2_HUBBARD_PARAMETER[iz] * (1.0 + GFN2_SHELL_HUBBARD_DELTA[iz][l]);
             }
         }
         for iz in 1..=max_elem {
-            let nsh_i = gfn2_basis_data::NSHELL[iz].min(max_shell);
+            let nsh_i = basis::NSHELL[iz].min(max_shell);
             for jz in 1..=max_elem {
-                let nsh_j = gfn2_basis_data::NSHELL[jz].min(max_shell);
+                let nsh_j = basis::NSHELL[jz].min(max_shell);
                 for ish in 0..nsh_i {
                     for jsh in 0..nsh_j {
                         hubbard[jsh][ish][jz][iz] =
@@ -1204,8 +1085,8 @@ impl Default for Gfn2Parameters {
             enscale: 0.02,
             wexp: 0.5,
             kdiag: [1.85, 2.23, 2.23, 2.23, 2.23],
-            rep_alpha: REP_ALPHA.to_vec(),
-            rep_zeff: REP_ZEFF.to_vec(),
+            rep_alpha: ALPHA.to_vec(),
+            rep_zeff: EFFECTIVE_CHARGE.to_vec(),
             selfenergy,
             kcn,
             kq1,
@@ -1219,340 +1100,5 @@ impl Default for Gfn2Parameters {
             hubbard,
             gexp,
         }
-    }
-}
-
-impl Gfn2Parameters {
-    pub fn with_d4() -> Self {
-        Self::default()
-    }
-
-    pub fn with_d3() -> Self {
-        Self {
-            s6: 1.0,
-            s8: 2.4,
-            a1: 0.63,
-            a2: 5.0,
-            ..Self::default()
-        }
-    }
-}
-
-impl HamiltonianSpec for Gfn2Parameters {
-    fn get_selfenergy(&self, element: Element, shell: usize) -> f64 {
-        let atomic_number = element.atomic_number() as usize;
-        if atomic_number < self.selfenergy.len() && shell < self.selfenergy[atomic_number].len() {
-            self.selfenergy[atomic_number][shell]
-        } else {
-            0.0
-        }
-    }
-
-    fn get_cnshift(&self, cn: f64, element: Element, shell: usize) -> f64 {
-        let atomic_number = element.atomic_number() as usize;
-        if atomic_number < self.kcn.len() && shell < self.kcn[atomic_number].len() {
-            self.kcn[atomic_number][shell] * cn
-        } else {
-            0.0
-        }
-    }
-
-    fn get_cnenshift(&self, _cn: f64, _en: f64, _element: Element, _shell: usize) -> f64 {
-        0.0
-    }
-
-    fn get_q1shift(&self, q: f64, element: Element, shell: usize) -> f64 {
-        let atomic_number = element.atomic_number() as usize;
-        if atomic_number < self.kq1.len() && shell < self.kq1[atomic_number].len() {
-            self.kq1[atomic_number][shell] * q
-        } else {
-            0.0
-        }
-    }
-
-    fn get_q2shift(&self, q: f64, element: Element, shell: usize) -> f64 {
-        let atomic_number = element.atomic_number() as usize;
-        if atomic_number < self.kq2.len() && shell < self.kq2[atomic_number].len() {
-            self.kq2[atomic_number][shell] * q * q
-        } else {
-            0.0
-        }
-    }
-
-    fn get_hscale(
-        &self,
-        element_i: Element,
-        element_j: Element,
-        shell_i: usize,
-        shell_j: usize,
-    ) -> f64 {
-        let ai = element_i.atomic_number() as usize;
-        let aj = element_j.atomic_number() as usize;
-        if ai < self.hscale.len()
-            && aj < self.hscale[ai].len()
-            && shell_i < self.hscale[ai][aj].len()
-            && shell_j < self.hscale[ai][aj][shell_i].len()
-        {
-            self.hscale[ai][aj][shell_i][shell_j]
-        } else {
-            0.0
-        }
-    }
-
-    fn get_shpoly(&self, element: Element, shell: usize) -> f64 {
-        let atomic_number = element.atomic_number() as usize;
-        if atomic_number < self.shpoly.len() && shell < self.shpoly[atomic_number].len() {
-            self.shpoly[atomic_number][shell]
-        } else {
-            0.0
-        }
-    }
-
-    fn get_reference_occ(&self, element: Element, shell: usize) -> f64 {
-        let atomic_number = element.atomic_number() as usize;
-        if atomic_number < self.refocc.len() && shell < self.refocc[atomic_number].len() {
-            self.refocc[atomic_number][shell]
-        } else {
-            0.0
-        }
-    }
-
-    fn get_diat_scale(&self, element_i: Element, element_j: Element, bond_type: BondType) -> f64 {
-        let ai = element_i.atomic_number() as usize;
-        let aj = element_j.atomic_number() as usize;
-        match bond_type {
-            BondType::Sigma => {
-                if ai < self.ksig.len() && aj < self.ksig[ai].len() {
-                    self.ksig[ai][aj]
-                } else {
-                    1.0
-                }
-            }
-            BondType::Pi => {
-                if ai < self.kpi.len() && aj < self.kpi[ai].len() {
-                    self.kpi[ai][aj]
-                } else {
-                    1.0
-                }
-            }
-            BondType::Delta => {
-                if ai < self.kdel.len() && aj < self.kdel[ai].len() {
-                    self.kdel[ai][aj]
-                } else {
-                    1.0
-                }
-            }
-        }
-    }
-}
-
-impl XtbParameters for Gfn2Parameters {
-    fn method_name(&self) -> &'static str {
-        "GFN2-xTB"
-    }
-
-    fn s6(&self) -> Real {
-        self.s6
-    }
-
-    fn s8(&self) -> Real {
-        self.s8
-    }
-
-    fn a1(&self) -> Real {
-        self.a1
-    }
-
-    fn a2(&self) -> Real {
-        self.a2
-    }
-}
-
-#[cfg(test)]
-#[path = "test_gfn2_xtb.rs"]
-mod test_gfn2_xtb;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_gfn2_defaults() {
-        let params = Gfn2Parameters::default();
-
-        // Check D4 parameters
-        assert!((params.s6 - 1.0).abs() < 1e-6);
-        assert!((params.s8 - 2.7).abs() < 1e-4);
-        assert!((params.a1 - 0.52).abs() < 1e-4);
-        assert!((params.a2 - 5.0).abs() < 1e-4);
-    }
-
-    #[test]
-    fn test_heavy_element_params_nonzero() {
-        let params = Gfn2Parameters::default();
-
-        // Test that heavy elements have repulsion parameters
-        // Gold (Z=79) - arrays are 0-indexed
-        assert!(
-            params.rep_alpha[79 - 1] > 0.0,
-            "Au rep_alpha should be positive, got {}",
-            params.rep_alpha[79 - 1]
-        );
-        assert!(
-            params.rep_zeff[79 - 1] > 0.0,
-            "Au rep_zeff should be positive, got {}",
-            params.rep_zeff[79 - 1]
-        );
-
-        // Radon (Z=86)
-        assert!(
-            params.rep_alpha[86 - 1] > 0.0,
-            "Rn rep_alpha should be positive"
-        );
-        assert!(
-            params.rep_zeff[86 - 1] > 0.0,
-            "Rn rep_zeff should be positive"
-        );
-    }
-
-    #[test]
-    fn test_nshell_array() {
-        // Verify NSHELL array has correct values for key elements
-        assert_eq!(NSHELL[0], 1); // H has 1 shell
-        assert_eq!(NSHELL[5], 2); // C has 2 shells
-        assert_eq!(NSHELL[9], 3); // Ne has 3 shells
-        assert_eq!(NSHELL[25], 3); // Fe has 3 shells
-        assert_eq!(NSHELL[78], 3); // Au has 3 shells
-    }
-
-    #[test]
-    fn test_all_elements_have_selfenergy() {
-        // Comprehensive test that verifies ALL elements Z=1-86 have non-zero self-energy values
-        let params = Gfn2Parameters::default();
-
-        for z in 1..=86 {
-            let nshell = NSHELL[z - 1];
-            let mut has_nonzero = false;
-
-            for shell in 0..nshell {
-                let val = params.selfenergy[z][shell];
-                // Check that self-energy is non-zero
-                if val != 0.0 {
-                    has_nonzero = true;
-                    assert!(
-                        val.is_finite(),
-                        "Element Z={} shell {} has invalid self-energy",
-                        z,
-                        shell
-                    );
-                }
-            }
-
-            assert!(
-                has_nonzero,
-                "Element Z={} has all zero self-energy values!",
-                z
-            );
-        }
-    }
-
-    #[test]
-    fn test_all_elements_have_kcn() {
-        // Test that all elements have kcn parameters (may be zero for some)
-        let params = Gfn2Parameters::default();
-
-        for z in 1..=86 {
-            let nshell = NSHELL[z - 1];
-            // Just verify we can access the kcn values without panicking
-            for shell in 0..nshell {
-                let _val = params.kcn[z][shell];
-            }
-        }
-    }
-
-    #[test]
-    fn test_all_elements_have_shpoly() {
-        // Test that all elements have shpoly parameters
-        let params = Gfn2Parameters::default();
-
-        for z in 1..=86 {
-            let nshell = NSHELL[z - 1];
-            for shell in 0..nshell {
-                let _val = params.shpoly[z][shell];
-            }
-        }
-    }
-
-    #[test]
-    fn test_all_elements_have_refocc() {
-        // Test that all elements have reference occupation numbers
-        let params = Gfn2Parameters::default();
-
-        for z in 1..=86 {
-            let nshell = NSHELL[z - 1];
-            let mut total_occ = 0.0;
-            for shell in 0..nshell {
-                total_occ += params.refocc[z][shell];
-            }
-            // Total occupation should be roughly consistent with element's electron count
-            // This is a loose check - just ensure we have some values
-            assert!(
-                total_occ >= 0.0,
-                "Element Z={} has negative total occupation: {}",
-                z,
-                total_occ
-            );
-        }
-    }
-
-    #[test]
-    fn test_specific_elements_selfenergy() {
-        // Test that specific important elements have the expected self-energy values
-        let params = Gfn2Parameters::default();
-
-        // Hydrogen (Z=1)
-        assert!(
-            (params.selfenergy[1][0] - (-0.39348276)).abs() < 1e-6,
-            "H selfenergy mismatch: got {}",
-            params.selfenergy[1][0]
-        );
-
-        // Carbon (Z=6)
-        assert!(
-            (params.selfenergy[6][0] - (-0.51342194)).abs() < 1e-6,
-            "C s-shell selfenergy mismatch: got {}",
-            params.selfenergy[6][0]
-        );
-        assert!(
-            (params.selfenergy[6][1] - (-0.36981918)).abs() < 1e-6,
-            "C p-shell selfenergy mismatch: got {}",
-            params.selfenergy[6][1]
-        );
-
-        // Gold (Z=79)
-        assert!(
-            (params.selfenergy[79][0] - (-0.35200704)).abs() < 1e-6,
-            "Au s-shell selfenergy mismatch: got {}",
-            params.selfenergy[79][0]
-        );
-        assert!(
-            (params.selfenergy[79][1] - (-0.28254909)).abs() < 1e-6,
-            "Au p-shell selfenergy mismatch: got {}",
-            params.selfenergy[79][1]
-        );
-        assert!(
-            (params.selfenergy[79][2] - 0.03246432).abs() < 1e-6,
-            "Au d-shell selfenergy mismatch: got {}",
-            params.selfenergy[79][2]
-        );
-    }
-
-    #[test]
-    fn test_cl_h0_parameters_keep_fortran_evtoau_precision() {
-        let params = Gfn2Parameters::default();
-        let evtoau = 1.0 / 27.21138505;
-
-        assert!((params.selfenergy[17][0] - (-29.278781 * evtoau)).abs() < 1.0e-15);
-        assert!((params.kcn[17][0] - (0.0617972 * evtoau)).abs() < 1.0e-18);
     }
 }

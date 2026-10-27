@@ -176,18 +176,18 @@ fn gfn2_h0_kshell(k: usize, l: usize) -> Real {
 fn gfn2_h0_hscale(iz: usize, jz: usize, ish: usize, jsh: usize) -> Real {
     if iz == 0
         || jz == 0
-        || iz > gfn2_basis_data::MAX_ELEM
-        || jz > gfn2_basis_data::MAX_ELEM
-        || ish >= gfn2_basis_data::NSHELL[iz]
-        || jsh >= gfn2_basis_data::NSHELL[jz]
+        || iz > parameters::basis::MAX_ELEM
+        || jz > parameters::basis::MAX_ELEM
+        || ish >= parameters::basis::NSHELL[iz]
+        || jsh >= parameters::basis::NSHELL[jz]
     {
         return 0.0;
     }
 
-    let il = gfn2_basis_data::ANG_SHELL[iz][ish];
-    let jl = gfn2_basis_data::ANG_SHELL[jz][jsh];
-    let zeta_i = gfn2_basis_data::ZETA[iz][ish] as Real;
-    let zeta_j = gfn2_basis_data::ZETA[jz][jsh] as Real;
+    let il = parameters::basis::ANG_SHELL[iz][ish];
+    let jl = parameters::basis::ANG_SHELL[jz][jsh];
+    let zeta_i = parameters::basis::ZETA[iz][ish] as Real;
+    let zeta_j = parameters::basis::ZETA[jz][jsh] as Real;
     let denom = zeta_i + zeta_j;
     if denom <= 0.0 {
         return 0.0;

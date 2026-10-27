@@ -20,10 +20,8 @@ pub use result::{
 #[cfg(feature = "fixtures")]
 pub mod fixture;
 pub mod gfn2;
-pub mod gfn2_basis_data;
-pub mod gfn2_coulomb_data;
-pub mod gfn2_h0_data;
 pub mod gxtb;
+pub mod revgxtb;
 
 pub(crate) mod gxtb_onecxints_data;
 pub mod gxtb_param_data;
@@ -53,7 +51,6 @@ pub use fixture::{
 };
 #[cfg(feature = "fixture-json")]
 pub use fixture::{read_singlepoint_fixture_json, write_singlepoint_fixture_json};
-pub use gfn2::Gfn2Parameters;
 pub use gfn2::{Gfn2, Gfn2Calculation, Gfn2Dispersion};
 pub use gxtb::{Gxtb, GxtbCalculation, GxtbDispersion};
 pub use session::StateReuse;

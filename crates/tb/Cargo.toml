@@ -115,8 +115,23 @@ path = "tests/gxtb_pbc.rs"
 required-features = ["periodic-tests"]
 
 [[test]]
+name = "gxtb_periodic_pulay"
+path = "tests/gxtb_periodic_pulay.rs"
+required-features = ["gxtb-audit"]
+
+[[test]]
 name = "gxtb_periodic_workflows"
 path = "tests/gxtb_periodic_workflows.rs"
+required-features = ["periodic-tests"]
+
+[[test]]
+name = "gxtb_root_protection"
+path = "tests/gxtb_root_protection.rs"
+required-features = ["periodic-tests"]
+
+[[test]]
+name = "gxtb_root_protection_bench"
+path = "tests/gxtb_root_protection_bench.rs"
 required-features = ["periodic-tests"]
 
 [[test]]

@@ -9,28 +9,37 @@ fn orbital_step_is_acceptable(
     if step.len() != problem.layout.len() || max_norm.is_nan() || max_norm <= 0.0 {
         return false;
     }
-    let mut norm_sq = 0.0_f64;
-    let mut directional_derivative = 0.0_f64;
+    let mut step_scale = 0.0_f64;
+    let mut gradient_scale = 0.0_f64;
     for (&value, &gradient) in step.iter().zip(problem.gradient.iter()) {
         if !value.is_finite() || !gradient.is_finite() {
             return false;
         }
-        norm_sq += value * value;
+        step_scale = step_scale.max(value.abs());
+        gradient_scale = gradient_scale.max(gradient.abs());
+    }
+    if step_scale == 0.0 || gradient_scale == 0.0 {
+        return false;
+    }
+    // Descent is a directional property: positive rescaling of either vector
+    // must not change it. Normalize before products to avoid overflow/underflow.
+    // This only admits a trial; actual energy and trust-ratio checks follow.
+    let mut step_norm_sq = 0.0_f64;
+    let mut gradient_norm_sq = 0.0_f64;
+    let mut directional_derivative = 0.0_f64;
+    for (&value, &gradient) in step.iter().zip(problem.gradient.iter()) {
+        let value = value / step_scale;
+        let gradient = gradient / gradient_scale;
+        step_norm_sq += value * value;
+        gradient_norm_sq += gradient * gradient;
         directional_derivative += gradient * value;
     }
-    let norm = norm_sq.sqrt();
-    if !norm.is_finite() || norm <= 0.0 {
+    let scaled_step_norm = step_norm_sq.sqrt();
+    if max_norm.is_finite() && step_scale > (max_norm / scaled_step_norm) * (1.0 + 1.0e-8) {
         return false;
     }
-    if max_norm.is_finite() && norm > max_norm * (1.0 + 1.0e-8) {
-        return false;
-    }
-    let gradient_norm = problem.gradient_norm();
-    if !gradient_norm.is_finite() || gradient_norm <= 0.0 {
-        return false;
-    }
-    let descent_margin = 1.0e-12 * gradient_norm.max(1.0) * norm.max(1.0);
-    directional_derivative < -descent_margin
+    let descent_cosine = directional_derivative / (gradient_norm_sq.sqrt() * scaled_step_norm);
+    descent_cosine < -1.0e-12
 }
 
 fn first_order_orbital_step_energy_is_acceptable(
@@ -145,6 +154,8 @@ struct TrahStepAcceptanceInput {
 
 #[derive(Debug, Clone, Copy)]
 struct TrahStepAcceptanceDecision {
+    actual_reduction: f64,
+    energy_difference: Option<DensityEnergyDifference>,
     accept: bool,
     ratio: f64,
     next_trust_radius: f64,
@@ -159,11 +170,39 @@ fn normalized_trust_radius(radius: f64) -> f64 {
 }
 
 fn trah_step_acceptance(input: TrahStepAcceptanceInput) -> TrahStepAcceptanceDecision {
+    trah_step_acceptance_with_difference(input, None)
+}
+
+fn trah_step_acceptance_with_difference(
+    input: TrahStepAcceptanceInput,
+    difference: Option<DensityEnergyDifference>,
+) -> TrahStepAcceptanceDecision {
     let trust_radius = normalized_trust_radius(input.trust_radius);
     let predicted = input.predicted_reduction;
-    let actual = input.previous_energy - input.trial_energy;
-    let ratio = if predicted.is_finite() && predicted > 0.0 && actual.is_finite() {
-        actual / predicted
+    let actual = difference
+        .map(|estimate| -estimate.delta)
+        .unwrap_or(input.previous_energy - input.trial_energy);
+    let uncertainty = difference
+        .map(|estimate| estimate.uncertainty)
+        .unwrap_or(0.0);
+    let difference_valid = difference
+        .map(|estimate| {
+            estimate.status == DensityEnergyDifferenceStatus::Resolved
+                && estimate.delta.is_finite()
+                && estimate.uncertainty.is_finite()
+                && estimate.uncertainty >= 0.0
+        })
+        .unwrap_or(true);
+    let ratio =
+        if difference_valid && predicted.is_finite() && predicted > 0.0 && actual.is_finite() {
+            actual / predicted
+        } else {
+            f64::NEG_INFINITY
+        };
+    let lower_ratio = if difference.is_none() {
+        ratio // Preserve the original direct path, including positive quotient overflow.
+    } else if ratio.is_finite() {
+        (actual - uncertainty) / predicted
     } else {
         f64::NEG_INFINITY
     };
@@ -171,19 +210,21 @@ fn trah_step_acceptance(input: TrahStepAcceptanceInput) -> TrahStepAcceptanceDec
     let gradient_ok = gradients_finite
         && input.trial_gradient <= input.previous_gradient.max(TRAH_MIN_TRUST_RADIUS) * 1.25;
     let step_finite = input.step_norm.is_finite() && input.step_norm > 0.0;
-    let accept = ratio >= TRAH_ACCEPT_MIN_RATIO && gradient_ok && step_finite;
+    let accept = lower_ratio >= TRAH_ACCEPT_MIN_RATIO && gradient_ok && step_finite;
     let mut next_trust_radius = trust_radius;
-    if !accept || ratio < TRAH_POOR_MODEL_RATIO {
+    if !accept || lower_ratio < TRAH_POOR_MODEL_RATIO {
         let shrink_base = if input.step_norm.is_finite() && input.step_norm > 0.0 {
             input.step_norm.min(trust_radius)
         } else {
             trust_radius
         };
         next_trust_radius = shrink_base * TRAH_TRUST_SHRINK;
-    } else if input.trust_radius_hit && ratio > TRAH_GOOD_MODEL_RATIO {
+    } else if input.trust_radius_hit && lower_ratio > TRAH_GOOD_MODEL_RATIO {
         next_trust_radius = trust_radius * TRAH_TRUST_GROW;
     }
     TrahStepAcceptanceDecision {
+        actual_reduction: actual,
+        energy_difference: difference,
         accept,
         ratio,
         next_trust_radius: normalized_trust_radius(next_trust_radius),
@@ -197,7 +238,7 @@ fn record_trah_step_monitor(
     input: TrahStepAcceptanceInput,
     decision: TrahStepAcceptanceDecision,
 ) {
-    let actual_reduction = input.previous_energy - input.trial_energy;
+    let actual_reduction = decision.actual_reduction;
     let record = ScfTrahStepRecord {
         iteration,
         attempt,
@@ -213,6 +254,9 @@ fn record_trah_step_monitor(
         accepted: decision.accept,
     };
     if diagnostic_env_var_os!("TB_DEBUG_TRAH").is_some() {
+        if let Some(estimate) = decision.energy_difference {
+            eprintln!("DBG_TRAH_ENERGY_DIFFERENCE status={:?} signed_delta={:.17e} empirical_uncertainty={:.17e} evaluations={}", estimate.status, estimate.delta, estimate.uncertainty, estimate.evaluations);
+        }
         eprintln!(
             "DBG_TRAH_STEP iter={} attempt={} predicted={:.16e} actual={:.16e} ratio={:.16e} delta={:.16e} next_delta={:.16e} g0={:.16e} g1={:.16e} step={:.16e} accepted={}",
             record.iteration,
@@ -279,7 +323,7 @@ fn trah_trial_wavefunction_from_step(
     };
     let mut trial = base_wfn.clone();
     assign_rotated_orbital_update(&mut trial, rotated, orbital_energies)?;
-    assign_orbital_update_occupations(&mut trial, &reference.occupations)?;
+    assign_orbital_update_occupations(&mut trial, &reference.raw_occupations)?;
     trial.update_density();
     Ok(trial)
 }

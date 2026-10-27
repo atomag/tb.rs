@@ -572,6 +572,10 @@ pub fn gxtb_kfock_default_parameter_table(
     basis: &BasisSet,
 ) -> Result<GxtbParameterTable> {
     gxtb_kfock_validate_global_source_producer_inputs(structure, basis)?;
+    if structure.periodic == PeriodicBoundary::Bulk {
+        let gamma = crate::xtb::gxtb::exchange::periodic::ao_gamma(structure, basis)?;
+        return gxtb_kfock_parameter_table_from_ao_gamma(basis, gamma.view());
+    }
     let reference_distances = gxtb_mfx_reference_distances_from_tables(structure)?;
     let gamma = gxtb_mfx_ao_gamma_from_tables(
         structure,

@@ -4,9 +4,7 @@ use super::resident::{Rows, Sources};
 use super::resident::Builder;
 use crate::error::{Error, Result};
 #[cfg(test)]
-use crate::multicharge::eeqbc2025::Eeqbc2025PeriodicSolveInput;
-#[cfg(test)]
-use crate::xtb::gxtb::model::{gxtb_lattice_matrix, gxtb_periodic_flags};
+use crate::xtb::gxtb::environment::ChargeEquilibrationInput;
 use crate::xtb::gxtb::{Model, PreparedSystem};
 #[cfg(test)]
 use crate::xtb::qvszp::{gxtb_h0_qvszp_effective_charge_parameters,
@@ -84,13 +82,13 @@ pub(crate) fn add_basis_descriptor_jacobian(
     let (_, cn_cartesian, cn_lattice) = qvszp_coordination_numbers_with_derivatives(
         structure, components.state.translations(),
     )?;
-    let lattice = gxtb_lattice_matrix(structure)?;
-    let mut cache = model.eeqbc2025().new_cache();
-    let charge = model.eeqbc2025().solve_charges_periodic_with_derivatives(
-        Eeqbc2025PeriodicSolveInput { positions: components.state.positions(),
-            lattice: lattice.view(), periodic: gxtb_periodic_flags(structure.periodic),
+    let mut cache = model.new_cache();
+    let charge = model.solve_eeqbc_with_derivatives_for_structure(
+        structure,
+        ChargeEquilibrationInput { positions: components.state.positions(),
+            translations: components.state.translations(),
             external_potential: None, total_charge: structure.total_charge },
-        model.eeqbc2025_parameters(), &mut cache,
+        &mut cache,
     )?;
     let parameters = gxtb_qvszp_effective_charge_parameters();
     let charges = components.state.eeqbc_charges();
