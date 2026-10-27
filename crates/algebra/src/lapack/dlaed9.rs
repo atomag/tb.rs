@@ -7,21 +7,12 @@
 //! with leading dimension LDS, matching the QSTORE convention used by DLAED7.
 
 use crate::{Error, Real, Result};
-use ndarray::Array2;
+use ndarray::{Array2, ArrayViewMut2};
 
 use super::dcopy::dcopy;
 use super::dlaed4::dlaed4;
+use super::scratch::{ScratchFrame, ScratchPool};
 use super::support::xerbla;
-
-pub(crate) struct Dlaed9Scratch {
-    delta: Vec<Real>,
-}
-
-impl Dlaed9Scratch {
-    pub(crate) fn new() -> Self {
-        Self { delta: Vec::new() }
-    }
-}
 
 #[allow(dead_code)]
 pub(crate) fn dlaed9(
@@ -38,21 +29,22 @@ pub(crate) fn dlaed9(
     s: &mut [Real],
     lds: usize,
 ) -> Result<()> {
-    let mut scratch = Dlaed9Scratch::new();
+    let mut pool = ScratchPool::new();
+    let frame = pool.frame();
     dlaed9_with_scratch(
         k,
         kstart,
         kstop,
         n,
         d,
-        q,
+        q.view_mut(),
         ldq,
         rho,
         dlambda,
         w,
         s,
         lds,
-        &mut scratch,
+        &frame,
     )
 }
 
@@ -63,14 +55,14 @@ pub(crate) fn dlaed9_with_scratch(
     kstop: usize,
     n: usize,
     d: &mut [Real],
-    q: &mut Array2<Real>,
+    mut q: ArrayViewMut2<'_, Real>,
     ldq: usize,
     rho: Real,
     dlambda: &[Real],
     w: &mut [Real],
     s: &mut [Real],
     lds: usize,
-    scratch: &mut Dlaed9Scratch,
+    scratch: &ScratchFrame<'_>,
 ) -> Result<()> {
     // Test the input parameters.
     let mut info = 0i32;
@@ -97,9 +89,9 @@ pub(crate) fn dlaed9_with_scratch(
     // Find roots of the secular equation.
     let ks = kstart - 1; // 0-based
     let ke = kstop - 1;
-    scratch.delta.resize(k, 0.0);
+    let mut storage = scratch.zeros::<Real>(k);
     for j in ks..=ke {
-        let delta = &mut scratch.delta[..k];
+        let delta = &mut storage[..];
         let dlam = dlaed4(k, j, dlambda, w, delta, rho)?;
         if j < d.len() {
             d[j] = dlam;

@@ -5,13 +5,16 @@
 
 use crate::parallel::{parallel_for, thread_count};
 use crate::{Error, Real, Result};
-use ndarray::{s, Array2, ArrayView2, ArrayViewMut2, Axis, ShapeBuilder};
+#[cfg(test)]
+use ndarray::Array2;
+use ndarray::{s, ArrayRef2, ArrayView2, ArrayViewMut2, Axis, ShapeBuilder};
 use std::cell::UnsafeCell;
 
 use super::dcopy::dcopy;
 use super::dgemm::dgemm_view;
 use super::dlaed4::dlaed4;
 use super::dnrm2::dnrm2;
+use super::scratch::{ScratchFrame, ScratchPool};
 use super::support::xerbla;
 
 const ZERO: Real = 0.0;
@@ -32,23 +35,13 @@ const CACHE_LINE_REALS: usize = 128 / std::mem::size_of::<Real>();
 #[cfg(not(target_arch = "aarch64"))]
 const CACHE_LINE_REALS: usize = 64 / std::mem::size_of::<Real>();
 
-pub(crate) struct Dlaed3Scratch {
-    delta: Vec<Real>,
-}
-
-impl Dlaed3Scratch {
-    pub(crate) fn new() -> Self {
-        Self { delta: Vec::new() }
-    }
-}
-
 #[allow(dead_code)]
 pub(crate) fn dlaed3(
     k: usize,
     n: usize,
     n1: usize,
     d: &mut [Real],
-    q: &mut Array2<Real>,
+    q: &mut ArrayRef2<Real>,
     rho: Real,
     d_lambda: &[Real],
     q2: &[Real],
@@ -57,7 +50,7 @@ pub(crate) fn dlaed3(
     w: &mut [Real],
     s: &mut [Real],
 ) -> Result<()> {
-    let mut scratch = Dlaed3Scratch::new();
+    let mut scratch = ScratchPool::new();
     dlaed3_with_scratch(
         k,
         n,
@@ -81,7 +74,7 @@ pub(crate) fn dlaed3_with_scratch(
     n: usize,
     n1: usize,
     d: &mut [Real],
-    q: &mut Array2<Real>,
+    q: &mut ArrayRef2<Real>,
     rho: Real,
     d_lambda: &[Real],
     q2: &[Real],
@@ -89,10 +82,11 @@ pub(crate) fn dlaed3_with_scratch(
     ctot: &[usize],
     w: &mut [Real],
     s: &mut [Real],
-    scratch: &mut Dlaed3Scratch,
+    scratch: &mut ScratchPool,
 ) -> Result<()> {
+    let frame = scratch.frame();
     dlaed3_with_scratch_vector_limit(
-        k, d, q, rho, d_lambda, q2, indx, ctot, w, s, k, n, n1, scratch,
+        k, d, q, rho, d_lambda, q2, indx, ctot, w, s, k, n, n1, &frame,
     )
 }
 
@@ -101,7 +95,7 @@ pub(crate) fn dlaed3_with_scratch(
 pub(crate) fn dlaed3_with_scratch_vector_limit(
     k: usize,
     d: &mut [Real],
-    q: &mut Array2<Real>,
+    q: &mut ArrayRef2<Real>,
     rho: Real,
     d_lambda: &[Real],
     q2: &[Real],
@@ -112,7 +106,7 @@ pub(crate) fn dlaed3_with_scratch_vector_limit(
     vector_limit: usize,
     n: usize,
     n1: usize,
-    scratch: &mut Dlaed3Scratch,
+    scratch: &ScratchFrame<'_>,
 ) -> Result<()> {
     let n2 = n
         .checked_sub(n1)
@@ -287,17 +281,17 @@ fn dlaed3_column_thread_count(k: usize) -> usize {
 fn solve_secular_roots(
     k: usize,
     d: &mut [Real],
-    q: &mut Array2<Real>,
+    q: &mut ArrayRef2<Real>,
     rho: Real,
     d_lambda: &[Real],
     w: &[Real],
-    scratch: &mut Dlaed3Scratch,
+    scratch: &ScratchFrame<'_>,
     workers: usize,
 ) -> Result<()> {
     debug_assert!(workers > 0 && workers <= k);
     if workers == 1 {
-        scratch.delta.resize(k, ZERO);
-        let delta = &mut scratch.delta[..k];
+        let mut storage = scratch.zeros::<Real>(k);
+        let delta = &mut storage[..];
         for j in 0..k {
             let dlam = dlaed4(k, j, d_lambda, w, delta, rho)?;
             d[j] = dlam;
@@ -316,14 +310,14 @@ fn solve_secular_roots(
     let delta_len = workers
         .checked_mul(delta_stride)
         .ok_or_else(|| Error::InvalidInput("DLAED3: root scratch size overflow".to_string()))?;
-    scratch.delta.resize(delta_len, ZERO);
+    let mut storage = scratch.zeros::<Real>(delta_len);
 
     let roots_per_worker = k.div_ceil(workers);
     let mut tiles = Vec::with_capacity(workers);
     let mut root_start = 0usize;
     let mut rest_d = &mut d[..k];
     let mut rest_q = q.view_mut();
-    let mut rest_delta = &mut scratch.delta[..];
+    let mut rest_delta = &mut storage[..];
     while root_start < k {
         let root_count = roots_per_worker.min(k - root_start);
         let (tile_d, next_d) = rest_d.split_at_mut(root_count);
@@ -375,7 +369,7 @@ fn solve_secular_roots(
 #[allow(clippy::too_many_arguments)]
 fn update_secular_weights(
     k: usize,
-    q: &Array2<Real>,
+    q: &ArrayRef2<Real>,
     d_lambda: &[Real],
     w: &mut [Real],
     signs: &[Real],
@@ -439,11 +433,11 @@ fn update_secular_weights(
 fn reconstruct_secular_vectors(
     k: usize,
     vector_count: usize,
-    q: &Array2<Real>,
+    q: &ArrayRef2<Real>,
     w: &[Real],
     indx: &[usize],
     output: &mut [Real],
-    scratch: &mut Dlaed3Scratch,
+    scratch: &ScratchFrame<'_>,
     workers: usize,
 ) -> Result<()> {
     let vector_count = vector_count.min(k);
@@ -461,8 +455,8 @@ fn reconstruct_secular_vectors(
 
     let workers = workers.min(vector_count);
     if workers == 1 {
-        scratch.delta.resize(k, ZERO);
-        let work = &mut scratch.delta[..k];
+        let mut storage = scratch.zeros::<Real>(k);
+        let work = &mut storage[..];
         for j in 0..vector_count {
             for (i, (work_i, &w_i)) in work.iter_mut().zip(w).take(k).enumerate() {
                 *work_i = w_i / q[[i, j]];
@@ -488,13 +482,13 @@ fn reconstruct_secular_vectors(
     let delta_len = workers
         .checked_mul(delta_stride)
         .ok_or_else(|| Error::InvalidInput("DLAED3: vector scratch size overflow".to_string()))?;
-    scratch.delta.resize(delta_len, ZERO);
+    let mut storage = scratch.zeros::<Real>(delta_len);
 
     let columns_per_worker = vector_count.div_ceil(workers);
     let mut tiles = Vec::with_capacity(workers);
     let mut rest_q = q.slice(s![..k, 0..vector_count]);
     let mut rest_output = &mut output[..output_len];
-    let mut rest_delta = &mut scratch.delta[..];
+    let mut rest_delta = &mut storage[..];
     let mut columns_left = vector_count;
     while columns_left > 0 {
         let column_count = columns_per_worker.min(columns_left);
@@ -779,7 +773,8 @@ mod tests {
         let indx: Vec<usize> = (0..k).rev().collect();
 
         let mut serial = vec![ZERO; k * k];
-        let mut serial_scratch = Dlaed3Scratch::new();
+        let mut serial_pool = ScratchPool::new();
+        let mut serial_scratch = serial_pool.frame();
         reconstruct_secular_vectors(
             k,
             k,
@@ -793,7 +788,8 @@ mod tests {
         .unwrap();
 
         let mut parallel = vec![ZERO; k * k];
-        let mut parallel_scratch = Dlaed3Scratch::new();
+        let mut parallel_pool = ScratchPool::new();
+        let mut parallel_scratch = parallel_pool.frame();
         reconstruct_secular_vectors(
             k,
             k,
@@ -825,7 +821,8 @@ mod tests {
 
         let mut d_serial = vec![ZERO; k];
         let mut q_serial = Array2::<Real>::zeros((k, k));
-        let mut serial_scratch = Dlaed3Scratch::new();
+        let mut serial_pool = ScratchPool::new();
+        let mut serial_scratch = serial_pool.frame();
         solve_secular_roots(
             k,
             &mut d_serial,
@@ -840,7 +837,8 @@ mod tests {
 
         let mut d_parallel = vec![ZERO; k];
         let mut q_parallel = Array2::<Real>::zeros((k, k));
-        let mut parallel_scratch = Dlaed3Scratch::new();
+        let mut parallel_pool = ScratchPool::new();
+        let mut parallel_scratch = parallel_pool.frame();
         solve_secular_roots(
             k,
             &mut d_parallel,

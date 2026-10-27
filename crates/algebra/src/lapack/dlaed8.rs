@@ -8,7 +8,9 @@
 //! with leading dimension LDQ2.
 
 use crate::{Real, Result};
+#[cfg(test)]
 use ndarray::Array2;
+use ndarray::ArrayRef2;
 
 use super::dcopy::dcopy;
 use super::dlamch::dlamch_eps;
@@ -32,7 +34,7 @@ pub(crate) fn dlaed8(
     n: usize,
     qsiz: usize,
     d: &mut [Real],
-    q: &mut Array2<Real>,
+    q: &mut ArrayRef2<Real>,
     ldq: usize,
     indxq: &mut [usize],
     rho: &mut Real,
@@ -267,7 +269,7 @@ pub(crate) fn dlaed8(
 }
 
 fn copy_q_column_to_q2(
-    q: &Array2<Real>,
+    q: &ArrayRef2<Real>,
     q_col: usize,
     qsiz: usize,
     q2: &mut [Real],
@@ -279,7 +281,13 @@ fn copy_q_column_to_q2(
     }
 }
 
-fn copy_q2_all_columns_to_q(q2: &[Real], ldq2: usize, q: &mut Array2<Real>, qsiz: usize, n: usize) {
+fn copy_q2_all_columns_to_q(
+    q2: &[Real],
+    ldq2: usize,
+    q: &mut ArrayRef2<Real>,
+    qsiz: usize,
+    n: usize,
+) {
     for j in 0..n {
         for i in 0..qsiz {
             q[[i, j]] = q2[i + j * ldq2];
@@ -291,7 +299,7 @@ fn copy_q2_block_to_q(
     q2: &[Real],
     ldq2: usize,
     q2_start_col: usize,
-    q: &mut Array2<Real>,
+    q: &mut ArrayRef2<Real>,
     q_start_col: usize,
     qsiz: usize,
     ncols: usize,
@@ -304,7 +312,7 @@ fn copy_q2_block_to_q(
 }
 
 fn rotate_q_columns(
-    q: &mut Array2<Real>,
+    q: &mut ArrayRef2<Real>,
     qsiz: usize,
     col_a: usize,
     col_b: usize,

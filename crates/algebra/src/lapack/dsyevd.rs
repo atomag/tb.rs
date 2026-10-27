@@ -14,7 +14,7 @@ use super::dlansy::dlansy;
 use super::dlascl::{dlascl_lower, dlascl_upper};
 use super::dormtr::{dormtr_with_scratch, DormtrScratch};
 use super::dscal::dscal;
-use super::dstedc::{dstedc_with_scratch, dstedc_with_scratch_vector_limit, DstedcScratch};
+use super::dstedc::{dstedc_with_scratch, dstedc_with_scratch_vector_limit};
 use super::dstemr::{
     selected_eigenvectors_from_eigenvalues_into,
     selected_eigenvectors_in_range_from_eigenvalues_into, DstemrScratch,
@@ -24,6 +24,7 @@ use super::dsytrd::{dsytrd_with_scratch, DsytrdScratch};
 use super::ilaenv::ilaenv;
 #[cfg(feature = "openblas-eigensolver")]
 use super::openblas_dsyevd;
+use super::scratch::ScratchPool;
 use super::support::{lsame, xerbla};
 #[cfg(test)]
 use std::cell::Cell;
@@ -33,9 +34,6 @@ const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
 
 pub(crate) struct DsyevdScratch {
-    work: Vec<Real>,
-    iwork: Vec<usize>,
-    norm_work: Vec<Real>,
     e: Vec<Real>,
     tridiag_d: Vec<Real>,
     tridiag_e: Vec<Real>,
@@ -45,7 +43,7 @@ pub(crate) struct DsyevdScratch {
     dormtr_work: Vec<Real>,
     dormtr: DormtrScratch,
     dsytrd: DsytrdScratch,
-    dstedc: DstedcScratch,
+    dstedc: ScratchPool,
     dstemr: DstemrScratch,
 }
 
@@ -80,9 +78,6 @@ fn last_dsyevd_vector_stage_for_tests() -> Option<DsyevdVectorStage> {
 impl DsyevdScratch {
     pub(crate) fn new() -> Self {
         Self {
-            work: Vec::new(),
-            iwork: Vec::new(),
-            norm_work: Vec::new(),
             e: Vec::new(),
             tridiag_d: Vec::new(),
             tridiag_e: Vec::new(),
@@ -92,7 +87,7 @@ impl DsyevdScratch {
             dormtr_work: Vec::new(),
             dormtr: DormtrScratch::new(),
             dsytrd: DsytrdScratch::new(),
-            dstedc: DstedcScratch::new(),
+            dstedc: ScratchPool::new(),
             dstemr: DstemrScratch::new(),
         }
     }
@@ -310,32 +305,6 @@ fn dsyevd_with_scratch_vector_range_dynamic(
         return Ok(if wantz { n } else { 0 });
     }
 
-    let liwmin;
-    let lwmin;
-    let lopt;
-    if n <= 1 {
-        liwmin = 1usize;
-        lwmin = 1usize;
-        lopt = lwmin;
-    } else if wantz {
-        liwmin = 3 + 5 * n;
-        lwmin = 1 + 6 * n + 2 * n * n;
-        lopt = lwmin.max(
-            2 * n + n * (ilaenv(1, "DSYTRD", &uplo.to_string(), n as i32, -1, -1, -1) as usize),
-        );
-    } else {
-        liwmin = 1usize;
-        lwmin = 2 * n + 1;
-        lopt = lwmin.max(
-            2 * n + n * (ilaenv(1, "DSYTRD", &uplo.to_string(), n as i32, -1, -1, -1) as usize),
-        );
-    }
-
-    scratch.work.resize(1, ZERO);
-    scratch.iwork.resize(1, 0);
-    scratch.work[0] = lopt as Real;
-    scratch.iwork[0] = liwmin;
-
     if n == 0 {
         return Ok(0);
     }
@@ -364,8 +333,7 @@ fn dsyevd_with_scratch_vector_range_dynamic(
     let rmin = smlnum.sqrt();
     let rmax = bignum.sqrt();
 
-    scratch.norm_work.clear();
-    let anrm = dlansy('M', uplo, n, a, &mut scratch.norm_work)?;
+    let anrm = dlansy('M', uplo, n, a, &mut [])?;
     let mut iscale = 0usize;
     let mut sigma = ONE;
     if anrm > ZERO && anrm < rmin {
@@ -579,9 +547,6 @@ fn dsyevd_with_scratch_vector_range_dynamic(
     if iscale == 1 {
         dscal(n, ONE / sigma, &mut w[..n], 1);
     }
-
-    scratch.work[0] = lopt as Real;
-    scratch.iwork[0] = liwmin;
 
     Ok(final_vector_count)
 }

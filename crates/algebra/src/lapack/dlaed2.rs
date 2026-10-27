@@ -5,7 +5,9 @@
 //! Rust indexing (0-based).
 
 use crate::{Error, Real, Result};
+#[cfg(test)]
 use ndarray::Array2;
+use ndarray::ArrayRef2;
 
 use super::dlamch::dlamch_eps;
 use super::dlamrg::dlamrg;
@@ -27,7 +29,7 @@ pub(crate) fn dlaed2(
     n: usize,
     n1: usize,
     d: &mut [Real],
-    q: &mut Array2<Real>,
+    q: &mut ArrayRef2<Real>,
     indxq: &mut [usize],
     rho: &mut Real,
     z: &mut [Real],
@@ -368,7 +370,7 @@ pub(crate) fn dlaed2(
 
 #[inline]
 fn copy_column_to_workspace(
-    q: &Array2<Real>,
+    q: &ArrayRef2<Real>,
     column: usize,
     row_start: usize,
     len: usize,
@@ -384,7 +386,7 @@ fn copy_column_to_workspace(
 fn copy_q2_to_column(
     workspace: &[Real],
     workspace_start: usize,
-    q: &mut Array2<Real>,
+    q: &mut ArrayRef2<Real>,
     column: usize,
     len: usize,
 ) {
@@ -396,7 +398,7 @@ fn copy_q2_to_column(
 fn copy_q2_to_matrix(
     workspace: &[Real],
     workspace_start: usize,
-    q: &mut Array2<Real>,
+    q: &mut ArrayRef2<Real>,
     m: usize,
     n_cols: usize,
 ) {
@@ -409,7 +411,7 @@ fn copy_q2_to_matrix(
     }
 }
 
-fn rotate_columns_in_place(q: &mut Array2<Real>, j: usize, k: usize, c: Real, s: Real) {
+fn rotate_columns_in_place(q: &mut ArrayRef2<Real>, j: usize, k: usize, c: Real, s: Real) {
     for row in 0..q.nrows() {
         let left = q[[row, j]];
         let right = q[[row, k]];

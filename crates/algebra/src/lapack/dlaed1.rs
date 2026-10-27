@@ -5,67 +5,37 @@
 //! indexed from zero.
 
 use crate::{Error, Real, Result};
-use ndarray::Array2;
+use ndarray::ArrayRef2;
 
 use super::dlaed2::dlaed2;
-use super::dlaed3::{dlaed3_with_scratch_vector_limit, Dlaed3Scratch};
+use super::dlaed3::dlaed3_with_scratch_vector_limit;
 use super::dlamrg::dlamrg;
+use super::scratch::{ScratchFrame, ScratchPool};
 use super::support::xerbla;
-
-pub(crate) struct Dlaed1Scratch {
-    z: Vec<Real>,
-    dlamda: Vec<Real>,
-    w: Vec<Real>,
-    q2: Vec<Real>,
-    indx: Vec<usize>,
-    indxc: Vec<usize>,
-    indxp: Vec<usize>,
-    coltyp: Vec<usize>,
-    s: Vec<Real>,
-    merged: Vec<usize>,
-    dlaed3: Dlaed3Scratch,
-}
-
-impl Dlaed1Scratch {
-    pub(crate) fn new() -> Self {
-        Self {
-            z: Vec::new(),
-            dlamda: Vec::new(),
-            w: Vec::new(),
-            q2: Vec::new(),
-            indx: Vec::new(),
-            indxc: Vec::new(),
-            indxp: Vec::new(),
-            coltyp: Vec::new(),
-            s: Vec::new(),
-            merged: Vec::new(),
-            dlaed3: Dlaed3Scratch::new(),
-        }
-    }
-}
 
 #[allow(dead_code)]
 pub(crate) fn dlaed1(
     n: usize,
     d: &mut [Real],
-    q: &mut Array2<Real>,
+    q: &mut ArrayRef2<Real>,
     indxq: &mut [usize],
     rho: Real,
     cutpnt: usize,
 ) -> Result<()> {
-    let mut scratch = Dlaed1Scratch::new();
-    dlaed1_with_scratch(n, d, q, indxq, rho, cutpnt, &mut scratch)
+    let mut scratch = ScratchPool::new();
+    let frame = scratch.frame();
+    dlaed1_with_scratch(n, d, q, indxq, rho, cutpnt, &frame)
 }
 
 #[allow(dead_code)]
 pub(crate) fn dlaed1_with_scratch(
     n: usize,
     d: &mut [Real],
-    q: &mut Array2<Real>,
+    q: &mut ArrayRef2<Real>,
     indxq: &mut [usize],
     rho: Real,
     cutpnt: usize,
-    scratch: &mut Dlaed1Scratch,
+    scratch: &ScratchFrame<'_>,
 ) -> Result<()> {
     dlaed1_with_scratch_vector_limit(n, d, q, indxq, rho, cutpnt, n, scratch)
 }
@@ -75,12 +45,12 @@ pub(crate) fn dlaed1_with_scratch(
 pub(crate) fn dlaed1_with_scratch_vector_limit(
     n: usize,
     d: &mut [Real],
-    q: &mut Array2<Real>,
+    q: &mut ArrayRef2<Real>,
     indxq: &mut [usize],
     rho: Real,
     cutpnt: usize,
     vector_limit: usize,
-    scratch: &mut Dlaed1Scratch,
+    frame: &ScratchFrame<'_>,
 ) -> Result<()> {
     let mut info = 0;
     if d.len() < n || indxq.len() < n {
@@ -105,21 +75,7 @@ pub(crate) fn dlaed1_with_scratch_vector_limit(
 
     // Form the z-vector which consists of the last row of Q_1 and the first
     // row of Q_2.
-    let Dlaed1Scratch {
-        z,
-        dlamda,
-        w,
-        q2,
-        indx,
-        indxc,
-        indxp,
-        coltyp,
-        s,
-        merged,
-        dlaed3,
-    } = scratch;
-
-    z.resize(n, 0.0);
+    let mut z = frame.zeros::<Real>(n);
     for j in 0..cutpnt {
         z[j] = q[[cutpnt - 1, j]];
     }
@@ -127,13 +83,13 @@ pub(crate) fn dlaed1_with_scratch_vector_limit(
         z[j] = q[[cutpnt, j]];
     }
 
-    dlamda.resize(n, 0.0);
-    w.resize(n, 0.0);
-    q2.resize(n * n, 0.0);
-    indx.resize(n, 0);
-    indxc.resize(n, 0);
-    indxp.resize(n, 0);
-    coltyp.resize(n.max(4), 0);
+    let mut dlamda = frame.zeros::<Real>(n);
+    let mut w = frame.zeros::<Real>(n);
+    let mut q2 = frame.zeros::<Real>(n * n);
+    let mut indx = frame.zeros::<usize>(n);
+    let mut indxc = frame.zeros::<usize>(n);
+    let mut indxp = frame.zeros::<usize>(n);
+    let mut coltyp = frame.zeros::<usize>(n.max(4));
 
     let mut k = 0usize;
     let mut rho = rho;
@@ -159,7 +115,7 @@ pub(crate) fn dlaed1_with_scratch_vector_limit(
         let requested = vector_limit.min(n);
         let updated_limit = requested.min(k);
         let s_len = k.max(k.saturating_mul(updated_limit));
-        s.resize(s_len, 0.0);
+        let mut s = frame.zeros::<Real>(s_len);
 
         dlaed3_with_scratch_vector_limit(
             k,
@@ -175,10 +131,10 @@ pub(crate) fn dlaed1_with_scratch_vector_limit(
             updated_limit,
             n,
             cutpnt,
-            dlaed3,
+            frame,
         )?;
 
-        merged.resize(n, 0);
+        let mut merged = frame.zeros::<usize>(n);
         dlamrg(k, n - k, d, 1, -1, &mut merged[..n]);
         for i in 0..n {
             indxq[i] = merged[i].checked_sub(1).ok_or_else(|| {

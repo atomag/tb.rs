@@ -3,42 +3,19 @@
 //! Translated from LAPACK's dstedc.f.
 
 use crate::{Error, Real, Result};
-use ndarray::{s, Array2};
+use ndarray::{s, Array2, ArrayRef2, ArrayViewMut2};
 
-use super::dlaed0::{dlaed0_with_scratch_vector_limit, Dlaed0Scratch};
+use super::dlaed0::dlaed0_with_scratch_vector_limit;
 use super::dlamch::dlamch_eps;
 use super::dlanst::{dlanst, NormType};
 use super::dsteqr::dsteqr;
 use super::dsterf::dsterf;
 use super::ilaenv::ilaenv;
+use super::scratch::{ScratchFrame, ScratchPool};
 use super::support::{lsame, xerbla};
 
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
-
-pub(crate) struct DstedcScratch {
-    d_sub: Vec<Real>,
-    e_sub: Vec<Real>,
-    q: Array2<Real>,
-    qstore: Array2<Real>,
-    z_source_row: Vec<Real>,
-    z_output_row: Vec<Real>,
-    dlaed0: Dlaed0Scratch,
-}
-
-impl DstedcScratch {
-    pub(crate) fn new() -> Self {
-        Self {
-            d_sub: Vec::new(),
-            e_sub: Vec::new(),
-            q: Array2::zeros((0, 0)),
-            qstore: Array2::zeros((0, 0)),
-            z_source_row: Vec::new(),
-            z_output_row: Vec::new(),
-            dlaed0: Dlaed0Scratch::new(),
-        }
-    }
-}
 
 #[allow(dead_code)]
 pub(crate) fn dstedc(
@@ -47,7 +24,7 @@ pub(crate) fn dstedc(
     e: &mut [Real],
     z: &mut Array2<Real>,
 ) -> Result<()> {
-    let mut scratch = DstedcScratch::new();
+    let mut scratch = ScratchPool::new();
     dstedc_with_scratch(compz, d, e, z, &mut scratch)
 }
 
@@ -57,20 +34,18 @@ pub(crate) fn dstedc_with_scratch(
     d: &mut [Real],
     e: &mut [Real],
     z: &mut Array2<Real>,
-    scratch: &mut DstedcScratch,
+    scratch: &mut ScratchPool,
 ) -> Result<()> {
-    let vector_limit = d.len();
-    dstedc_with_scratch_vector_limit(compz, d, e, z, vector_limit, scratch)
+    dstedc_with_scratch_vector_limit(compz, d, e, z, d.len(), scratch)
 }
 
-#[allow(dead_code)]
 pub(crate) fn dstedc_with_scratch_vector_limit(
     compz: char,
     d: &mut [Real],
     e: &mut [Real],
     z: &mut Array2<Real>,
     vector_limit: usize,
-    scratch: &mut DstedcScratch,
+    scratch: &mut ScratchPool,
 ) -> Result<()> {
     let n = d.len();
     let vector_limit = vector_limit.min(n);
@@ -83,7 +58,6 @@ pub(crate) fn dstedc_with_scratch_vector_limit(
             "DSTEDC: E length must be N or N-1".to_string(),
         ));
     };
-
     let (ldz, z_cols) = z.dim();
     let icompz = if lsame(compz, 'N') {
         0
@@ -94,7 +68,6 @@ pub(crate) fn dstedc_with_scratch_vector_limit(
     } else {
         -1
     };
-
     let mut info = 0;
     if icompz < 0 {
         info = -1;
@@ -112,7 +85,6 @@ pub(crate) fn dstedc_with_scratch_vector_limit(
     if info != 0 {
         return Err(xerbla("DSTEDC", info));
     }
-
     if n == 0 {
         return Ok(());
     }
@@ -122,7 +94,6 @@ pub(crate) fn dstedc_with_scratch_vector_limit(
         }
         return Ok(());
     }
-
     if icompz == 0 {
         return dsterf(d, e);
     }
@@ -134,7 +105,6 @@ pub(crate) fn dstedc_with_scratch_vector_limit(
         }
         return dsteqr(compz, d, e, z);
     }
-
     let eps = dlamch_eps();
     let use_root_limit = icompz == 2
         && vector_limit < n
@@ -142,32 +112,24 @@ pub(crate) fn dstedc_with_scratch_vector_limit(
             let tiny = eps * d[i].abs().sqrt() * d[i + 1].abs().sqrt();
             value.abs() > tiny
         });
-
     if icompz == 2 {
-        if use_root_limit {
-            if z.dim() != (n, vector_limit) {
-                *z = Array2::zeros((n, vector_limit));
-            } else {
-                z.fill(ZERO);
-            }
-            for i in 0..vector_limit {
-                z[[i, i]] = ONE;
-            }
+        let cols = if use_root_limit { vector_limit } else { n };
+        if z.dim() != (n, cols) {
+            *z = Array2::zeros((n, cols));
         } else {
-            if z.dim() != (n, n) {
-                *z = Array2::zeros((n, n));
-            }
-            set_identity_prefix(z, n);
+            z.fill(ZERO);
+        }
+        for i in 0..cols {
+            z[[i, i]] = ONE;
         }
     }
-
     let orgnrm = dlanst(NormType::Max, d, e);
     if orgnrm == ZERO {
         return Ok(());
     }
 
+    let frame = scratch.frame();
     let mut start = 0usize;
-
     while start < n {
         let mut finish = start;
         while finish < n - 1 {
@@ -178,24 +140,23 @@ pub(crate) fn dstedc_with_scratch_vector_limit(
                 break;
             }
         }
-
         let m = finish - start + 1;
         if m == 1 {
             start = finish + 1;
             continue;
         }
 
-        scratch.d_sub.resize(m, ZERO);
-        scratch.d_sub.copy_from_slice(&d[start..=finish]);
-        scratch.e_sub.resize(m.saturating_sub(1), ZERO);
-        scratch.e_sub.copy_from_slice(&e[start..finish]);
+        let mut d_sub = frame.zeros::<Real>(m);
+        d_sub.copy_from_slice(&d[start..=finish]);
+        let mut e_sub = frame.zeros::<Real>(m - 1);
+        e_sub.copy_from_slice(&e[start..finish]);
         let sub_norm = if m > smlsiz {
-            let norm = dlanst(NormType::Max, &scratch.d_sub, &scratch.e_sub);
+            let norm = dlanst(NormType::Max, &d_sub, &e_sub);
             if norm != ZERO {
-                for value in &mut scratch.d_sub {
+                for value in &mut d_sub {
                     *value /= norm;
                 }
-                for value in &mut scratch.e_sub {
+                for value in &mut e_sub {
                     *value /= norm;
                 }
             }
@@ -204,79 +165,47 @@ pub(crate) fn dstedc_with_scratch_vector_limit(
             ONE
         };
 
-        ensure_square(&mut scratch.q, m);
-        scratch.q.fill(ZERO);
-        if icompz == 1 {
-            if m > smlsiz {
-                ensure_square(&mut scratch.qstore, m);
-                scratch.qstore.fill(ZERO);
-                dlaed0_with_scratch_vector_limit(
-                    2,
-                    m,
-                    m,
-                    &mut scratch.d_sub,
-                    &mut scratch.e_sub,
-                    &mut scratch.q,
-                    &mut scratch.qstore,
-                    m,
-                    &mut scratch.dlaed0,
-                )?;
-            } else {
-                dsteqr('I', &mut scratch.d_sub, &mut scratch.e_sub, &mut scratch.q)?;
-            }
-
-            multiply_z_block_by_q_in_place(
-                z,
-                n,
-                start,
+        let mut vectors = frame.zeros::<Real>(m * m);
+        let mut q = ArrayViewMut2::from_shape((m, m), &mut vectors[..])
+            .expect("DSTEDC: exact subproblem storage");
+        if m > smlsiz {
+            // DLAED0 mode 2 never references QSTORE.
+            let mut unused = ArrayViewMut2::from_shape((0, 0), &mut []).unwrap();
+            let block_limit = if use_root_limit { vector_limit } else { m };
+            dlaed0_with_scratch_vector_limit(
+                2,
                 m,
-                &scratch.q,
-                &mut scratch.z_source_row,
-                &mut scratch.z_output_row,
-            );
+                m,
+                &mut d_sub,
+                &mut e_sub,
+                &mut q,
+                &mut unused,
+                block_limit,
+                &frame,
+            )?;
         } else {
-            if m > smlsiz {
-                ensure_square(&mut scratch.qstore, m);
-                scratch.qstore.fill(ZERO);
-                let block_limit = if use_root_limit { vector_limit } else { m };
-                dlaed0_with_scratch_vector_limit(
-                    2,
-                    m,
-                    m,
-                    &mut scratch.d_sub,
-                    &mut scratch.e_sub,
-                    &mut scratch.q,
-                    &mut scratch.qstore,
-                    block_limit,
-                    &mut scratch.dlaed0,
-                )?;
-            } else {
-                dsteqr('I', &mut scratch.d_sub, &mut scratch.e_sub, &mut scratch.q)?;
-            }
-            if use_root_limit {
-                z.slice_mut(s![start..=finish, ..vector_limit])
-                    .assign(&scratch.q.slice(s![..m, ..vector_limit]));
-            } else {
-                z.slice_mut(s![start..=finish, start..=finish])
-                    .assign(&scratch.q);
-            }
+            dsteqr('I', &mut d_sub, &mut e_sub, &mut q)?;
         }
-
+        if icompz == 1 {
+            multiply_z_block_by_q_in_place(z, n, start, m, &q, &frame);
+        } else if use_root_limit {
+            z.slice_mut(s![start..=finish, ..vector_limit])
+                .assign(&q.slice(s![..m, ..vector_limit]));
+        } else {
+            z.slice_mut(s![start..=finish, start..=finish]).assign(&q);
+        }
         if m > smlsiz && sub_norm != ZERO {
-            for value in &mut scratch.d_sub {
+            for value in &mut d_sub {
                 *value *= sub_norm;
             }
         }
-        d[start..=finish].copy_from_slice(&scratch.d_sub);
+        d[start..=finish].copy_from_slice(&d_sub);
         start = finish + 1;
     }
-
     if use_root_limit {
-        // A single unreduced block is sorted by DLAED0 itself, and its final
-        // permutation already materialized exactly the requested prefix.
+        // The single unreduced block is already sorted by DLAED0.
         return Ok(());
     }
-
     // Selection sort minimizes eigenvector swaps, matching DSTEDC.
     for ii in 1..n {
         let i = ii - 1;
@@ -291,38 +220,24 @@ pub(crate) fn dstedc_with_scratch_vector_limit(
         if k != i {
             d[k] = d[i];
             d[i] = p;
-            swap_columns(z, n, i, k);
+            for row in 0..n {
+                z.swap((row, i), (row, k));
+            }
         }
     }
-
     Ok(())
 }
 
-fn set_identity_prefix(z: &mut Array2<Real>, n: usize) {
-    for i in 0..n {
-        for j in 0..n {
-            z[[i, j]] = if i == j { ONE } else { ZERO };
-        }
-    }
-}
-
-fn ensure_square(matrix: &mut Array2<Real>, n: usize) {
-    if matrix.dim() != (n, n) {
-        *matrix = Array2::zeros((n, n));
-    }
-}
-
 fn multiply_z_block_by_q_in_place(
-    z: &mut Array2<Real>,
+    z: &mut ArrayRef2<Real>,
     n: usize,
     start_col: usize,
     m: usize,
-    q: &Array2<Real>,
-    source_row: &mut Vec<Real>,
-    output_row: &mut Vec<Real>,
+    q: &ArrayRef2<Real>,
+    frame: &ScratchFrame<'_>,
 ) {
-    source_row.resize(m, ZERO);
-    output_row.resize(m, ZERO);
+    let mut source_row = frame.zeros::<Real>(m);
+    let mut output_row = frame.zeros::<Real>(m);
     for row in 0..n {
         for col in 0..m {
             source_row[col] = z[[row, start_col + col]];
@@ -339,12 +254,6 @@ fn multiply_z_block_by_q_in_place(
         for col in 0..m {
             z[[row, start_col + col]] = output_row[col];
         }
-    }
-}
-
-fn swap_columns(z: &mut Array2<Real>, n: usize, i: usize, k: usize) {
-    for row in 0..n {
-        z.swap((row, i), (row, k));
     }
 }
 
@@ -427,7 +336,7 @@ mod tests {
         let mut d_limited = d_original.clone();
         let mut e_limited = e_original.clone();
         let mut z_limited = Array2::<Real>::zeros((n, limit));
-        let mut scratch = DstedcScratch::new();
+        let mut scratch = ScratchPool::new();
         dstedc_with_scratch_vector_limit(
             'I',
             &mut d_limited,

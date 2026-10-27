@@ -4,7 +4,9 @@
 //! Translated from LAPACK's dsteqr.f.
 
 use crate::{Error, Real, Result};
+#[cfg(test)]
 use ndarray::Array2;
+use ndarray::ArrayRef2;
 
 use super::dlae2::dlae2;
 use super::dlaev2::dlaev2;
@@ -26,7 +28,7 @@ pub(crate) fn dsteqr(
     compz: char,
     diag: &mut [Real],
     offdiag: &mut [Real],
-    z: &mut Array2<Real>,
+    z: &mut ArrayRef2<Real>,
 ) -> Result<()> {
     let n = diag.len();
     let m = n.saturating_sub(1);
@@ -491,7 +493,7 @@ fn dlascl_slice(cfrom: Real, cto: Real, values: &mut [Real]) -> Result<()> {
     Ok(())
 }
 
-fn set_identity_prefix(z: &mut Array2<Real>, n: usize) {
+fn set_identity_prefix(z: &mut ArrayRef2<Real>, n: usize) {
     for i in 0..n {
         for j in 0..n {
             z[[i, j]] = if i == j { ONE } else { ZERO };
@@ -499,7 +501,7 @@ fn set_identity_prefix(z: &mut Array2<Real>, n: usize) {
     }
 }
 
-fn swap_first_n_rows(z: &mut Array2<Real>, n: usize, i: usize, j: usize) {
+fn swap_first_n_rows(z: &mut ArrayRef2<Real>, n: usize, i: usize, j: usize) {
     for row in 0..n {
         z.swap((row, i), (row, j));
     }
@@ -511,7 +513,7 @@ fn apply_dlasr_right_vb(
     start_col: usize,
     col_count: usize,
     nrows: usize,
-    z: &mut Array2<Real>,
+    z: &mut ArrayRef2<Real>,
 ) -> Result<()> {
     if col_count < 2 {
         return Ok(());
@@ -556,7 +558,7 @@ fn apply_dlasr_right_vf(
     start_col: usize,
     col_count: usize,
     nrows: usize,
-    z: &mut Array2<Real>,
+    z: &mut ArrayRef2<Real>,
 ) -> Result<()> {
     if col_count < 2 {
         return Ok(());

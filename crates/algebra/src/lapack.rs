@@ -82,6 +82,9 @@ mod ilaenv;
 #[cfg(feature = "openblas-eigensolver")]
 mod openblas_dsyevd;
 mod partial_eigen;
+mod scratch;
+#[cfg(test)]
+mod allocator_integration_tests;
 mod support;
 mod sygvd;
 mod sygvr;

@@ -1,74 +1,21 @@
 //! DLAED0: divide-and-conquer eigensolver for symmetric tridiagonal matrices.
 //!
-//! Translated from LAPACK's `dlaed0.f`.  All three ICOMPQ modes are supported:
-//!   ICOMPQ = 0  eigenvalues only
-//!   ICOMPQ = 1  eigenvalues + eigenvectors of dense symmetric matrix
-//!   ICOMPQ = 2  eigenvalues + eigenvectors of tridiagonal matrix
+//! Translated from LAPACK's `dlaed0.f`. All three ICOMPQ modes are supported:
+//! 0: eigenvalues only; 1: dense eigenvectors; 2: tridiagonal eigenvectors.
 
 use crate::{Error, Real, Result};
-use ndarray::{s, Array2, ArrayView2, ShapeBuilder};
+use ndarray::{s, ArrayRef2, ArrayViewMut2, ShapeBuilder};
 
 use super::dgemm::dgemm_view;
-use super::dlaed1::{dlaed1_with_scratch_vector_limit, Dlaed1Scratch};
-use super::dlaed7::{dlaed7_with_scratch, Dlaed7Scratch};
+use super::dlaed1::dlaed1_with_scratch_vector_limit;
+use super::dlaed7::dlaed7_with_scratch;
 use super::dsteqr::dsteqr;
 use super::ilaenv::ilaenv;
+use super::scratch::{ScratchFrame, ScratchPool};
 use super::support::xerbla;
 
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
-
-pub(crate) struct Dlaed0Scratch {
-    iwork: Vec<usize>,
-    prmptr: Vec<usize>,
-    perm: Vec<usize>,
-    givptr: Vec<usize>,
-    qptr: Vec<usize>,
-    givcol: Vec<[usize; 2]>,
-    givnum: Vec<[Real; 2]>,
-    qstore_flat: Vec<Real>,
-    indxq: Vec<usize>,
-    dest_of_source: Vec<usize>,
-    visited: Vec<bool>,
-    column: Vec<Real>,
-    d_sub: Vec<Real>,
-    indxq_sub: Vec<usize>,
-    final_work: Vec<Real>,
-    d_old: Vec<Real>,
-    q_sub: Array2<Real>,
-    leaf_q: Array2<Real>,
-    q_dlaed7: Array2<Real>,
-    dlaed1: Dlaed1Scratch,
-    dlaed7: Dlaed7Scratch,
-}
-
-impl Dlaed0Scratch {
-    pub(crate) fn new() -> Self {
-        Self {
-            iwork: Vec::new(),
-            prmptr: Vec::new(),
-            perm: Vec::new(),
-            givptr: Vec::new(),
-            qptr: Vec::new(),
-            givcol: Vec::new(),
-            givnum: Vec::new(),
-            qstore_flat: Vec::new(),
-            indxq: Vec::new(),
-            dest_of_source: Vec::new(),
-            visited: Vec::new(),
-            column: Vec::new(),
-            d_sub: Vec::new(),
-            indxq_sub: Vec::new(),
-            final_work: Vec::new(),
-            d_old: Vec::new(),
-            q_sub: Array2::zeros((0, 0)),
-            leaf_q: Array2::zeros((0, 0)),
-            q_dlaed7: Array2::zeros((0, 0)),
-            dlaed1: Dlaed1Scratch::new(),
-            dlaed7: Dlaed7Scratch::new(),
-        }
-    }
-}
 
 #[allow(dead_code)]
 pub(crate) fn dlaed0(
@@ -77,28 +24,14 @@ pub(crate) fn dlaed0(
     n: usize,
     d: &mut [Real],
     e: &mut [Real],
-    q: &mut Array2<Real>,
-    qstore: &mut Array2<Real>,
+    q: &mut ArrayRef2<Real>,
+    qstore: &mut ArrayRef2<Real>,
 ) -> Result<()> {
-    let mut scratch = Dlaed0Scratch::new();
-    dlaed0_with_scratch(icompq, qsiz, n, d, e, q, qstore, &mut scratch)
+    let mut pool = ScratchPool::new();
+    let frame = pool.frame();
+    dlaed0_with_scratch_vector_limit(icompq, qsiz, n, d, e, q, qstore, n, &frame)
 }
 
-#[allow(dead_code)]
-pub(crate) fn dlaed0_with_scratch(
-    icompq: i32,
-    qsiz: usize,
-    n: usize,
-    d: &mut [Real],
-    e: &mut [Real],
-    q: &mut Array2<Real>,
-    qstore: &mut Array2<Real>,
-    scratch: &mut Dlaed0Scratch,
-) -> Result<()> {
-    dlaed0_with_scratch_vector_limit(icompq, qsiz, n, d, e, q, qstore, n, scratch)
-}
-
-#[allow(dead_code)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn dlaed0_with_scratch_vector_limit(
     icompq: i32,
@@ -106,10 +39,10 @@ pub(crate) fn dlaed0_with_scratch_vector_limit(
     n: usize,
     d: &mut [Real],
     e: &mut [Real],
-    q: &mut Array2<Real>,
-    qstore: &mut Array2<Real>,
+    q: &mut ArrayRef2<Real>,
+    qstore: &mut ArrayRef2<Real>,
     vector_limit: usize,
-    scratch: &mut Dlaed0Scratch,
+    frame: &ScratchFrame<'_>,
 ) -> Result<()> {
     let mut info = 0;
     if !(0..=2).contains(&icompq) {
@@ -136,143 +69,91 @@ pub(crate) fn dlaed0_with_scratch_vector_limit(
             "DLAED0: E length must be at least N-1".to_string(),
         ));
     }
-
     if n == 0 {
         return Ok(());
     }
     let vector_limit = vector_limit.min(n);
-
     let smlsiz = ilaenv(9, "DLAED0", " ", 0, 0, 0, 0) as usize;
 
-    // Determine the size and placement of the submatrices, mirroring IWORK.
-    resize_and_zero_usize(&mut scratch.iwork, (3 + 5 * n).max(1));
-    scratch.iwork[0] = n;
+    // Determine the size and placement of submatrices, mirroring IWORK.
+    let mut iwork = frame.zeros::<usize>((3 + 5 * n).max(1));
+    iwork[0] = n;
     let mut subpbs = 1usize;
     let mut tlvls = 0usize;
-    while scratch.iwork[subpbs - 1] > smlsiz {
+    while iwork[subpbs - 1] > smlsiz {
         for j in (1..=subpbs).rev() {
-            let matsiz = scratch.iwork[j - 1];
-            scratch.iwork[2 * j - 1] = matsiz.div_ceil(2);
-            scratch.iwork[2 * j - 2] = matsiz / 2;
+            let matsiz = iwork[j - 1];
+            iwork[2 * j - 1] = matsiz.div_ceil(2);
+            iwork[2 * j - 2] = matsiz / 2;
         }
         tlvls += 1;
         subpbs *= 2;
     }
     for j in 1..subpbs {
-        scratch.iwork[j] += scratch.iwork[j - 1];
+        iwork[j] += iwork[j - 1];
+    }
+    for i in 0..subpbs - 1 {
+        let submat = iwork[i];
+        d[submat - 1] -= e[submat - 1].abs();
+        d[submat] -= e[submat - 1].abs();
     }
 
-    // Divide the matrix into SUBPBS submatrices using rank-1 modifications.
-    let spm1 = subpbs - 1;
-    for i in 0..spm1 {
-        let submat = scratch.iwork[i];
-        let smm1 = submat - 1;
-        d[smm1] -= e[smm1].abs();
-        d[submat] -= e[smm1].abs();
-    }
-
-    // Allocate pointer arrays for ICOMPQ=0/1.
-    let lgn = if icompq != 2 {
-        64 - n.saturating_sub(1).leading_zeros() as usize
+    // Modes 0/1 retain the permutation/rotation tree and flat eigenblocks.
+    // Mode 2 needs only IWORK and INDXQ; zero-length Vecs allocate nothing.
+    let lgn = (usize::BITS - n.saturating_sub(1).leading_zeros()) as usize;
+    let ptr_sz = if icompq != 2 {
+        n * lgn + subpbs + 32
     } else {
         0
     };
-    let ptr_sz = n * lgn + subpbs + 32; // generous upper bound for levels + subproblems
-    let givcol_sz = if icompq != 2 { 2 * n * lgn } else { 0 };
-    if icompq != 2 {
-        resize_and_zero_usize(&mut scratch.prmptr, ptr_sz);
-        resize_and_zero_usize(&mut scratch.perm, ptr_sz);
-        resize_and_zero_usize(&mut scratch.givptr, ptr_sz);
-        resize_and_zero_usize(&mut scratch.qptr, ptr_sz);
-        resize_and_zero_pair_usize(&mut scratch.givcol, givcol_sz.max(1));
-        resize_and_zero_pair_real(&mut scratch.givnum, givcol_sz.max(1));
-    } else {
-        scratch.prmptr.clear();
-        scratch.perm.clear();
-        scratch.givptr.clear();
-        scratch.qptr.clear();
-        scratch.givcol.clear();
-        scratch.givnum.clear();
-    }
-
-    // Initialize PRMPTR and GIVPTR pointers (Fortran: set to 1, 0-based 0).
-    if icompq != 2 {
-        for i in 0..=subpbs {
-            scratch.prmptr[i] = 0;
-            scratch.givptr[i] = 0;
-        }
-        scratch.qptr[0] = 0;
-    }
-
-    // Allocate flat eigenblock storage for ICOMPQ=0/1.
-    // Fortran: WORK(IQ) where IQ = 1 + 2*N*LGN, size N*N + rest.
-    let qstore_flat_sz = if icompq != 2 {
+    let giv_sz = if icompq != 2 { (2 * n * lgn).max(1) } else { 0 };
+    let mut prmptr = frame.zeros::<usize>(ptr_sz);
+    let mut perm = frame.zeros::<usize>(ptr_sz);
+    let mut givptr = frame.zeros::<usize>(ptr_sz);
+    let mut qptr = frame.zeros::<usize>(ptr_sz);
+    let mut givcol = frame.zeros::<[usize; 2]>(giv_sz);
+    let mut givnum = frame.zeros::<[Real; 2]>(giv_sz);
+    let flat_len = if icompq != 2 {
         n * n + 2 * n * lgn + 32
     } else {
         0
     };
-    if icompq != 2 {
-        resize_and_zero_real(&mut scratch.qstore_flat, qstore_flat_sz.max(1));
-    } else {
-        scratch.qstore_flat.clear();
+    let mut qstore_flat = frame.zeros::<Real>(flat_len);
+    let mut indxq = frame.zeros::<usize>(n);
+    if icompq == 2 {
+        q.fill(ZERO);
     }
 
-    // --- Solve each submatrix eigenproblem at the bottom of the tree.
-    resize_and_zero_usize(&mut scratch.indxq, n);
-    let mut curr = 0usize; // Fortran CURR for ICOMPQ=0/1 leaf solves
-
-    if icompq == 2 {
-        // Original ICOMPQ=2 path: solve leaves directly into Q.
-        q.fill(0.0);
-        for i in 0..=spm1 {
-            let (submat, matsiz) = if i == 0 {
-                (0usize, scratch.iwork[0])
-            } else {
-                (
-                    scratch.iwork[i - 1],
-                    scratch.iwork[i] - scratch.iwork[i - 1],
-                )
-            };
-            solve_leaf_submatrix(submat, matsiz, d, e, q, scratch)?;
-            for k in 0..matsiz {
-                scratch.indxq[submat + k] = k;
-            }
-        }
-    } else {
-        // ICOMPQ=0/1: solve leaves into flat eigenblock storage.
-        for i in 0..=spm1 {
-            let (submat, matsiz) = if i == 0 {
-                (0usize, scratch.iwork[0])
-            } else {
-                (
-                    scratch.iwork[i - 1],
-                    scratch.iwork[i] - scratch.iwork[i - 1],
-                )
-            };
-
-            // DSTEQR into flat storage at qptr[curr].
-            let off = scratch.qptr[curr];
-            let flat_len = scratch.qstore_flat.len();
-            if off > flat_len {
-                return Err(Error::InvalidInput(
-                    "DLAED0: QSTORE flat offset exceeds workspace length".to_string(),
-                ));
-            }
-            solve_leaf_into_flat(
-                submat,
-                matsiz,
-                d,
-                e,
-                &mut scratch.qstore_flat[off..],
-                matsiz,
-                &mut scratch.leaf_q,
+    // Solve leaves directly in their destination. Only storage layout changes;
+    // DSTEQR keeps the same rotations and per-element arithmetic order.
+    for leaf in 0..subpbs {
+        let submat = if leaf == 0 { 0 } else { iwork[leaf - 1] };
+        let end = iwork[leaf];
+        let matsiz = end - submat;
+        if icompq == 2 {
+            dsteqr(
+                'I',
+                &mut d[submat..end],
+                &mut e[submat..end - 1],
+                &mut q.slice_mut(s![submat..end, submat..end]),
             )?;
-
+        } else {
+            let off = qptr[leaf];
+            let stop = off + matsiz * matsiz;
+            let block = qstore_flat.get_mut(off..stop).ok_or_else(|| {
+                Error::InvalidInput(
+                    "DLAED0: QSTORE flat offset exceeds workspace length".to_string(),
+                )
+            })?;
+            let mut eigenblock = ArrayViewMut2::from_shape((matsiz, matsiz).f(), block)
+                .expect("DLAED0: exact leaf storage");
+            dsteqr(
+                'I',
+                &mut d[submat..end],
+                &mut e[submat..end - 1],
+                &mut eigenblock,
+            )?;
             if icompq == 1 {
-                // DGEMM: QSTORE(:, SUBMAT:SUBMAT+MATSIZ-1) =
-                //        Q(:, SUBMAT:SUBMAT+MATSIZ-1) * eigenblock
-                let eig_block =
-                    flat_col_major_view(&scratch.qstore_flat, matsiz, matsiz, matsiz, off)?;
                 dgemm_view(
                     'N',
                     'N',
@@ -280,387 +161,151 @@ pub(crate) fn dlaed0_with_scratch_vector_limit(
                     matsiz,
                     matsiz,
                     ONE,
-                    q.slice(s![..qsiz, submat..submat + matsiz]),
-                    eig_block.view(),
+                    q.slice(s![..qsiz, submat..end]),
+                    eigenblock.view(),
                     ZERO,
-                    qstore.slice_mut(s![..qsiz, submat..submat + matsiz]),
+                    qstore.slice_mut(s![..qsiz, submat..end]),
                 )?;
             }
-
-            scratch.qptr[curr + 1] = scratch.qptr[curr] + matsiz * matsiz;
-            curr += 1;
-
-            for k in 0..matsiz {
-                scratch.indxq[submat + k] = k;
-            }
+            qptr[leaf + 1] = stop;
+        }
+        for k in 0..matsiz {
+            indxq[submat + k] = k;
         }
     }
 
-    // --- Successively merge adjacent eigensystems into larger subproblems.
+    // Successively merge adjacent eigensystems. Submatrix views eliminate the
+    // old copy-out/copy-back owners and mem::take borrow workarounds.
     let mut curlvl = 1usize;
-
     while subpbs > 1 {
-        let spm2 = subpbs - 2;
-        for i in (0..=spm2).step_by(2) {
+        for i in (0..subpbs).step_by(2) {
             let (submat, matsiz, msd2) = if i == 0 {
-                (0usize, scratch.iwork[1], scratch.iwork[0])
+                (0, iwork[1], iwork[0])
             } else {
-                let sm = scratch.iwork[i - 1];
-                let ms = scratch.iwork[i + 1] - scratch.iwork[i - 1];
+                let sm = iwork[i - 1];
+                let ms = iwork[i + 1] - sm;
                 (sm, ms, ms / 2)
             };
-
+            let end = submat + matsiz;
+            let mut rho = e[submat + msd2 - 1];
             if icompq == 2 {
-                let merge_vector_limit = if subpbs == 2 {
+                let limit = if subpbs == 2 {
                     vector_limit.min(matsiz)
                 } else {
                     matsiz
                 };
-                let mut indxq = std::mem::take(&mut scratch.indxq);
-                if subpbs == 2 && submat == 0 && matsiz == n {
-                    let rho = e[msd2 - 1];
-                    dlaed1_with_scratch_vector_limit(
-                        n,
-                        d,
-                        q,
-                        &mut indxq[..n],
-                        rho,
-                        msd2,
-                        merge_vector_limit,
-                        &mut scratch.dlaed1,
-                    )?;
-                } else {
-                    merge_submatrix_dlaed1(
-                        submat,
-                        matsiz,
-                        msd2,
-                        d,
-                        e,
-                        q,
-                        &mut indxq,
-                        merge_vector_limit,
-                        scratch,
-                    )?;
-                }
-                scratch.indxq = indxq;
+                dlaed1_with_scratch_vector_limit(
+                    matsiz,
+                    &mut d[submat..end],
+                    &mut q.slice_mut(s![submat..end, submat..end]),
+                    &mut indxq[submat..end],
+                    rho,
+                    msd2,
+                    limit,
+                    frame,
+                )?;
             } else {
-                let curprb = i / 2;
-
-                // ICOMPQ=0/1 merge via DLAED7.
-                let ldq7 = if icompq == 1 {
-                    ensure_matrix(&mut scratch.q_dlaed7, qsiz, matsiz);
-                    copy_qstore_cols_into(qstore, submat, matsiz, qsiz, &mut scratch.q_dlaed7);
-                    scratch.q_dlaed7.nrows()
+                let mut merge_q = if icompq == 1 {
+                    qstore.slice_mut(s![..qsiz, submat..end])
                 } else {
-                    ensure_matrix(&mut scratch.q_dlaed7, 1, 1);
-                    1
+                    q.view_mut()
                 };
-
-                let mut rho = e[submat + msd2 - 1];
-
+                let ldq7 = if icompq == 1 { qsiz } else { 1 };
                 dlaed7_with_scratch(
                     icompq,
                     matsiz,
                     qsiz,
                     tlvls,
                     curlvl,
-                    curprb,
-                    &mut d[submat..submat + matsiz],
-                    &mut scratch.q_dlaed7,
+                    i / 2,
+                    &mut d[submat..end],
+                    &mut merge_q,
                     ldq7,
-                    &mut scratch.indxq[submat..submat + matsiz],
+                    &mut indxq[submat..end],
                     &mut rho,
                     msd2,
-                    &mut scratch.qstore_flat,
-                    &mut scratch.qptr,
-                    &mut scratch.prmptr,
-                    &mut scratch.perm,
-                    &mut scratch.givptr,
-                    &mut scratch.givcol,
-                    &mut scratch.givnum,
-                    &mut scratch.dlaed7,
+                    &mut qstore_flat,
+                    &mut qptr,
+                    &mut prmptr,
+                    &mut perm,
+                    &mut givptr,
+                    &mut givcol,
+                    &mut givnum,
+                    frame,
                 )?;
-
-                if icompq == 1 {
-                    copy_array2_to_qstore_cols(&scratch.q_dlaed7, qstore, submat, matsiz, qsiz);
-                }
             }
-
-            scratch.iwork[i / 2] = scratch.iwork[i + 1];
+            iwork[i / 2] = iwork[i + 1];
         }
         subpbs /= 2;
         curlvl += 1;
     }
-
     debug_assert_eq!(curlvl, tlvls + 1);
 
-    // --- Final permutation.
-    if icompq == 1 {
-        scratch.final_work.resize(n, ZERO);
-        for i in 0..n {
-            let j = scratch.indxq[i];
-            scratch.final_work[i] = d[j];
-            for ii in 0..qsiz {
-                q[[ii, i]] = qstore[[ii, j]];
-            }
-        }
-        d[..n].copy_from_slice(&scratch.final_work[..n]);
-    } else if icompq == 2 {
-        let indxq = std::mem::take(&mut scratch.indxq);
-        apply_index_permutation(n, d, q, &indxq, scratch);
+    if icompq == 2 {
+        apply_index_permutation(n, d, q, &indxq, frame);
         if vector_limit < n {
             q.slice_mut(s![..n, vector_limit..n]).fill(ZERO);
         }
-        scratch.indxq = indxq;
     } else {
-        // ICOMPQ=0: permute D only.
-        scratch.d_old.resize(n, ZERO);
-        scratch.d_old[..n].copy_from_slice(&d[..n]);
-        for j in 0..n {
-            d[j] = scratch.d_old[scratch.indxq[j]];
-        }
-    }
-
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// ICOMPQ=2 leaf solver (existing path)
-// ---------------------------------------------------------------------------
-
-fn solve_leaf_submatrix(
-    submat: usize,
-    matsiz: usize,
-    d: &mut [Real],
-    e: &mut [Real],
-    q: &mut Array2<Real>,
-    scratch: &mut Dlaed0Scratch,
-) -> Result<()> {
-    ensure_square(&mut scratch.leaf_q, matsiz);
-    scratch.leaf_q.fill(ZERO);
-    dsteqr(
-        'I',
-        &mut d[submat..submat + matsiz],
-        &mut e[submat..submat + matsiz.saturating_sub(1)],
-        &mut scratch.leaf_q,
-    )?;
-    q.slice_mut(s![submat..submat + matsiz, submat..submat + matsiz])
-        .assign(&scratch.leaf_q);
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// ICOMPQ=0/1 leaf solver: DSTEQR into flat column-major storage
-// ---------------------------------------------------------------------------
-
-fn solve_leaf_into_flat(
-    submat: usize,
-    matsiz: usize,
-    d: &mut [Real],
-    e: &mut [Real],
-    flat: &mut [Real],
-    ld: usize,
-    leaf_q: &mut Array2<Real>,
-) -> Result<()> {
-    let d_sub = &mut d[submat..submat + matsiz];
-    let e_sub = &mut e[submat..submat + matsiz.saturating_sub(1)];
-    ensure_square(leaf_q, matsiz);
-    leaf_q.fill(ZERO);
-    dsteqr('I', d_sub, e_sub, leaf_q)?;
-    for j in 0..matsiz {
-        for i in 0..matsiz {
-            flat[i + j * ld] = leaf_q[[i, j]];
+        let mut values = frame.zeros::<Real>(n);
+        values.copy_from_slice(&d[..n]);
+        for i in 0..n {
+            let j = indxq[i];
+            d[i] = values[j];
+            if icompq == 1 {
+                for row in 0..qsiz {
+                    q[[row, i]] = qstore[[row, j]];
+                }
+            }
         }
     }
     Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// ICOMPQ=2 merge path (existing)
-// ---------------------------------------------------------------------------
-
-fn merge_submatrix_dlaed1(
-    submat: usize,
-    matsiz: usize,
-    msd2: usize,
-    d: &mut [Real],
-    e: &mut [Real],
-    q: &mut Array2<Real>,
-    indxq: &mut [usize],
-    vector_limit: usize,
-    scratch: &mut Dlaed0Scratch,
-) -> Result<()> {
-    let end = submat + matsiz;
-    scratch.d_sub.resize(matsiz, ZERO);
-    scratch.d_sub.copy_from_slice(&d[submat..end]);
-    ensure_square(&mut scratch.q_sub, matsiz);
-    for row in 0..matsiz {
-        for col in 0..matsiz {
-            scratch.q_sub[[row, col]] = q[[submat + row, submat + col]];
-        }
-    }
-    scratch.indxq_sub.resize(matsiz, 0);
-    scratch.indxq_sub.copy_from_slice(&indxq[submat..end]);
-    let rho = e[submat + msd2 - 1];
-
-    dlaed1_with_scratch_vector_limit(
-        matsiz,
-        &mut scratch.d_sub,
-        &mut scratch.q_sub,
-        &mut scratch.indxq_sub,
-        rho,
-        msd2,
-        vector_limit,
-        &mut scratch.dlaed1,
-    )?;
-
-    d[submat..end].copy_from_slice(&scratch.d_sub);
-    q.slice_mut(s![submat..end, submat..end])
-        .assign(&scratch.q_sub);
-    indxq[submat..end].copy_from_slice(&scratch.indxq_sub);
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-fn ensure_square(matrix: &mut Array2<Real>, n: usize) {
-    if matrix.dim() != (n, n) {
-        *matrix = Array2::zeros((n, n));
-    }
-}
-
-fn ensure_matrix(matrix: &mut Array2<Real>, rows: usize, cols: usize) {
-    if matrix.dim() != (rows, cols) {
-        *matrix = Array2::zeros((rows, cols));
-    }
-}
-
-fn resize_and_zero_usize(values: &mut Vec<usize>, len: usize) {
-    values.resize(len, 0);
-    values.fill(0);
-}
-
-fn resize_and_zero_real(values: &mut Vec<Real>, len: usize) {
-    values.resize(len, ZERO);
-    values.fill(ZERO);
-}
-
-fn resize_and_zero_pair_usize(values: &mut Vec<[usize; 2]>, len: usize) {
-    values.resize(len, [0, 0]);
-    values.fill([0, 0]);
-}
-
-fn resize_and_zero_pair_real(values: &mut Vec<[Real; 2]>, len: usize) {
-    values.resize(len, [ZERO, ZERO]);
-    values.fill([ZERO, ZERO]);
 }
 
 fn apply_index_permutation(
     n: usize,
     d: &mut [Real],
-    q: &mut Array2<Real>,
+    q: &mut ArrayRef2<Real>,
     indxq: &[usize],
-    scratch: &mut Dlaed0Scratch,
+    frame: &ScratchFrame<'_>,
 ) {
-    scratch.dest_of_source.resize(n, 0);
+    let mut dest_of_source = frame.zeros::<usize>(n);
     for dest in 0..n {
-        scratch.dest_of_source[indxq[dest]] = dest;
+        dest_of_source[indxq[dest]] = dest;
     }
-
-    scratch.visited.resize(n, false);
-    scratch.visited.fill(false);
-    scratch.column.resize(n, ZERO);
+    let mut visited = frame.zeros::<bool>(n);
+    let mut column = frame.zeros::<Real>(n);
     for start in 0..n {
-        if scratch.visited[start] {
+        if visited[start] {
             continue;
         }
         let mut current = start;
         let mut d_value = d[start];
         for row in 0..n {
-            scratch.column[row] = q[[row, start]];
+            column[row] = q[[row, start]];
         }
-
         loop {
-            scratch.visited[current] = true;
-            let dest = scratch.dest_of_source[current];
+            visited[current] = true;
+            let dest = dest_of_source[current];
             if dest == start {
                 d[dest] = d_value;
                 for row in 0..n {
-                    q[[row, dest]] = scratch.column[row];
+                    q[[row, dest]] = column[row];
                 }
                 break;
             }
-
             std::mem::swap(&mut d_value, &mut d[dest]);
             for row in 0..n {
-                std::mem::swap(&mut scratch.column[row], &mut q[[row, dest]]);
+                std::mem::swap(&mut column[row], &mut q[[row, dest]]);
             }
             current = dest;
         }
     }
 }
 
-fn flat_col_major_view(
-    flat: &[Real],
-    rows: usize,
-    cols: usize,
-    ld: usize,
-    offset: usize,
-) -> Result<ArrayView2<'_, Real>> {
-    if rows == 0 || cols == 0 {
-        return ArrayView2::from_shape((rows, cols).strides((1, ld.max(1))), &[])
-            .map_err(|err| Error::InvalidInput(format!("DLAED0: invalid empty view: {err}")));
-    }
-    let needed = offset + (cols - 1) * ld + rows;
-    if flat.len() < needed {
-        return Err(Error::InvalidInput(format!(
-            "DLAED0: Fortran workspace view needs {needed} values, got {}",
-            flat.len()
-        )));
-    }
-    ArrayView2::from_shape((rows, cols).strides((1, ld)), &flat[offset..])
-        .map_err(|err| Error::InvalidInput(format!("DLAED0: invalid workspace view: {err}")))
-}
-
-/// Copy QSTORE columns into a row-major Array2 scratch matrix.
-fn copy_qstore_cols_into(
-    qstore: &Array2<Real>,
-    submat: usize,
-    matsiz: usize,
-    qsiz: usize,
-    out: &mut Array2<Real>,
-) {
-    for j in 0..matsiz {
-        for i in 0..qsiz {
-            out[[i, j]] = qstore[[i, submat + j]];
-        }
-    }
-}
-
-/// Copy a row-major Array2 back into QSTORE columns.
-fn copy_array2_to_qstore_cols(
-    q: &Array2<Real>,
-    qstore: &mut Array2<Real>,
-    submat: usize,
-    matsiz: usize,
-    qsiz: usize,
-) {
-    for j in 0..matsiz {
-        for i in 0..qsiz {
-            qstore[[i, submat + j]] = q[[i, j]];
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
-    use super::{dlaed0, dlaed0_with_scratch_vector_limit, Dlaed0Scratch};
+    use super::{dlaed0, dlaed0_with_scratch_vector_limit, ScratchPool};
     use crate::Real;
     use ndarray::{s, Array2};
 
@@ -742,7 +387,7 @@ mod tests {
         let mut e_limited = e_original.clone();
         let mut q_limited = Array2::<Real>::zeros((n, n));
         let mut qstore_limited = Array2::<Real>::zeros((n, n));
-        let mut scratch = Dlaed0Scratch::new();
+        let mut scratch = ScratchPool::new();
         dlaed0_with_scratch_vector_limit(
             2,
             n,
@@ -752,7 +397,7 @@ mod tests {
             &mut q_limited,
             &mut qstore_limited,
             limit,
-            &mut scratch,
+            &scratch.frame(),
         )
         .unwrap();
 
