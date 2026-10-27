@@ -1,19 +1,31 @@
-//! Independent GPU D4, D4S, and revD4 with explicit supplied charges.
+//! Independent molecular/periodic GPU D4, D4S, and revD4.
 //!
 //! [`GpuD4::encode`] records CN, reference interpolation, C6, pair/ATM,
 //! CN-chain, and terminal reduction stages. Geometry-dependent numerical work
-//! stays on the device. CPU preparation packs immutable model tables only.
+//! stays on the device. CPU preparation packs model tables and a cell image stencil.
 //! All coordinates are Bohr, energies Hartree, and gradients Hartree/Bohr.
 //!
 //! Cartesian/strain derivatives hold the supplied charges fixed. The result
 //! also returns `dE/dq` for a caller-owned EEQ or electronic response chain.
-//! The independent constructor currently accepts finite molecules; periodic
-//! TB consumers retain the same canonical pair/ATM kernels and image ABI.
+//! The independent constructor accepts molecules and Chain/Slab/Bulk cells.
+//! Atom counts are bounded by device memory and checked shader/dispatch indices.
+//! Native `EeqGpuD4` explicitly combines CPU-f64 EEQ2019 charges and adjoint
+//! response with GPU dispersion for molecules and bulk Ewald cells. Its returned
+//! gradients/strain include the charge response. There is no TB/SCF dependency.
 
 use crate::shaders;
 use std::{fmt, sync::Arc};
+#[cfg(not(target_arch = "wasm32"))]
+mod eeq;
+#[cfg(not(target_arch = "wasm32"))]
+mod eeq_gpu;
+mod geometry;
 mod options;
 mod pass;
+#[cfg(not(target_arch = "wasm32"))]
+pub use eeq::{EeqEvaluationTiming, EeqGpuD4};
+#[cfg(not(target_arch = "wasm32"))]
+pub use eeq_gpu::GpuEeq2019;
 pub use options::{AtmCharges, Damping, Options, Precision};
 pub use pass::{GpuD4, GpuD4Result};
 
@@ -32,15 +44,17 @@ fn error(e: impl fmt::Display) -> GpuError {
     GpuError(e.to_string())
 }
 
-const ENTRIES: [&str; 6] = [
+const ENTRIES: [&str; 8] = [
     "d4_coordination_main",
     "gxtb_response_d4_weights_main",
     "gxtb_response_d4_c6_main",
+    "gxtb_response_d4_compact_main",
+    "d4_molecular_neighbors_main",
     "d4_molecular_main",
     "d4_cn_chain_main",
     "d4_reduce_main",
 ];
-const LAYOUTS: [usize; 6] = [0, 1, 1, 2, 0, 0];
+const LAYOUTS: [usize; 8] = [0, 1, 1, 1, 2, 2, 0, 0];
 
 /// Shared device, queue, and pipelines for any number of D4-family instances.
 /// Different instances have independent state; reuse of one instance is queue-ordered.
@@ -50,6 +64,8 @@ pub struct GpuD4Context {
     layouts: Vec<wgpu::BindGroupLayout>,
     pipelines: Vec<wgpu::ComputePipeline>,
     adapter: Option<wgpu::AdapterInfo>,
+    #[cfg(not(target_arch = "wasm32"))]
+    eeq_kernels: std::sync::OnceLock<Arc<eeq_gpu::Kernels>>,
 }
 impl GpuD4Context {
     /// Request a hardware adapter. A software/CPU adapter is an explicit error.
@@ -67,9 +83,16 @@ impl GpuD4Context {
         if info.device_type == wgpu::DeviceType::Cpu {
             return Err(error("hardware GPU required"));
         }
+        let supported = adapter.limits();
+        let required_limits = wgpu::Limits {
+            max_storage_buffer_binding_size: supported.max_storage_buffer_binding_size,
+            max_buffer_size: supported.max_buffer_size,
+            ..Default::default()
+        };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("independent D4 device"),
+                required_limits,
                 ..Default::default()
             })
             .await
@@ -97,7 +120,7 @@ impl GpuD4Context {
         let definitions: [&[bool]; 3] = [
             &[false, false, true, true, false, false, true, true],
             &[false, true, true, true, true, false, false, false],
-            &[false, true, true, false, false, true],
+            &[false, true, true, false, false, true, true, false],
         ];
         let mut layouts = Vec::with_capacity(3);
         let mut pipeline_layouts = Vec::with_capacity(3);
@@ -162,6 +185,8 @@ impl GpuD4Context {
             layouts,
             pipelines,
             adapter: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            eeq_kernels: std::sync::OnceLock::new(),
         })
     }
     /// Device for command encoding and downstream resident consumers.

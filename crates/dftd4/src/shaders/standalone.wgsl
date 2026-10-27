@@ -27,9 +27,15 @@ fn add4(a:Pair4,b:vec4<f32>)->Pair4 {
 }
 fn dimensions()->bool {
     let n=config.counts.x;
-    return n>0u&&n<=1024u&&n<=arrayLength(&atoms)&&n<=arrayLength(&positions)
+    return n>0u&&n<=arrayLength(&atoms)&&n<=arrayLength(&positions)
         &&n<=arrayLength(&metadata)&&n<=arrayLength(&charges)&&n<=arrayLength(&direct)/2u
-        &&n+1u<=arrayLength(&result)/2u;
+        &&n+1u<=arrayLength(&result)/2u
+        &&u32(config.cutoffs.y)<=(arrayLength(&metadata)-n)/2u;
+}
+fn image_count()->u32 {return max(1u,u32(config.cutoffs.y));}
+fn image(t:u32)->vec3<f32> {
+    if config.cutoffs.y==0.0 {return vec3<f32>(0.0);}
+    return metadata[config.counts.x+t].xyz;
 }
 fn count(i:u32,j:u32,r:f32)->vec2<f32> {
     let rc=metadata[i].x+metadata[j].x;let arg=-7.5*(r-rc)/rc;var en=1.0;
@@ -40,41 +46,47 @@ fn count(i:u32,j:u32,r:f32)->vec2<f32> {
     return vec2<f32>(0.5*en*(1.0+erf_value(arg)),-en*7.5/(rc*1.772453850905516)*exp(-arg*arg));
 }
 @compute @workgroup_size(64,1,1)
-fn d4_coordination_main(@builtin(global_invocation_id) id:vec3<u32>) {
+fn d4_coordination_main(@builtin(global_invocation_id) id:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>) {
     if !dimensions() {atomicOr(&status,1u);return;}
-    let i=id.x;let n=config.counts.x;if i>=n {return;}
+    let i=id.x+id.y*grid.x*64u;let n=config.counts.x;if i>=n {return;}
     if !finite4(positions[i])||any(abs(positions[i].xyz)>vec3<f32>(4096.0))||!finite(charges[i])||abs(charges[i])>128.0
         ||!finite4(metadata[i])||metadata[i].x<=0.0||metadata[i].z<=0.0 {
         atomicOr(&status,4u);return;
     }
     var cn:Pair4;
-    for(var j=0u;j<n;j+=1u) {
-        if i==j {continue;}
-        let v=positions[i].xyz-positions[j].xyz;let r2=dot(v,v);
-        if !finite(r2)||r2<1.0e-4 {atomicOr(&status,2u);continue;}
-        if r2>config.cutoffs.x*config.cutoffs.x {continue;}
-        cn=add4(cn,vec4<f32>(count(i,j,sqrt(r2)).x,0.0,0.0,0.0));
+    for(var t=0u;t<image_count();t+=1u) {
+        let shift=image(t);
+        for(var j=0u;j<n;j+=1u) {
+            if i==j&&all(shift==vec3<f32>(0.0)) {continue;}
+            let v=positions[i].xyz-positions[j].xyz-shift;let r2=dot(v,v);
+            if !finite(r2)||r2<1.0e-4 {atomicOr(&status,2u);continue;}
+            if r2>config.cutoffs.x*config.cutoffs.x {continue;}
+            cn=add4(cn,vec4<f32>(count(i,j,sqrt(r2)).x,0.0,0.0,0.0));
+        }
     }
     var a:Atom;a.position=positions[i];a.descriptor=vec4<f32>(cn.hi.x+cn.lo.x,charges[i],metadata[i].z,0.0);
     a.coefficients=vec4<f32>(1.0,0.0,0.0,0.0);atoms[i]=a;
 }
 @compute @workgroup_size(64,1,1)
-fn d4_cn_chain_main(@builtin(global_invocation_id) id:vec3<u32>) {
+fn d4_cn_chain_main(@builtin(global_invocation_id) id:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>) {
     if !dimensions() {atomicOr(&status,1u);return;}
-    let i=id.x;let n=config.counts.x;if i>=n {return;}
+    let i=id.x+id.y*grid.x*64u;let n=config.counts.x;if i>=n {return;}
     var h=direct[i];var l=direct[n+i];
     var g=Pair4(h.gi,l.gi);var s0=Pair4(h.sigma0,l.sigma0);var s1=Pair4(h.sigma1,l.sigma1);var s2=Pair4(h.sigma2,l.sigma2);
     let ci=h.cn.x+l.cn.x;
-    for(var j=0u;j<n;j+=1u) {
-        if i==j {continue;}
-        let v=positions[i].xyz-positions[j].xyz;let r2=dot(v,v);
-        if r2<1.0e-4||r2>config.cutoffs.x*config.cutoffs.x {continue;}
-        let r=sqrt(r2);let cj=direct[j].cn.x+direct[n+j].cn.x;
-        let gradient=(ci+cj)*count(i,j,r).y/r*v;
-        g=add4(g,vec4<f32>(gradient,0.0));
-        s0=add4(s0,vec4<f32>(0.5*gradient.x*v,0.0));
-        s1=add4(s1,vec4<f32>(0.5*gradient.y*v,0.0));
-        s2=add4(s2,vec4<f32>(0.5*gradient.z*v,0.0));
+    for(var t=0u;t<image_count();t+=1u) {
+        let shift=image(t);
+        for(var j=0u;j<n;j+=1u) {
+            if i==j&&all(shift==vec3<f32>(0.0)) {continue;}
+            let v=positions[i].xyz-positions[j].xyz-shift;let r2=dot(v,v);
+            if r2<1.0e-4||r2>config.cutoffs.x*config.cutoffs.x {continue;}
+            let r=sqrt(r2);let cj=direct[j].cn.x+direct[n+j].cn.x;
+            let gradient=(ci+cj)*count(i,j,r).y/r*v;
+            if i!=j {g=add4(g,vec4<f32>(gradient,0.0));}
+            s0=add4(s0,vec4<f32>(0.5*gradient.x*v,0.0));
+            s1=add4(s1,vec4<f32>(0.5*gradient.y*v,0.0));
+            s2=add4(s2,vec4<f32>(0.5*gradient.z*v,0.0));
+        }
     }
     h.gi=g.hi;l.gi=g.lo;h.sigma0=s0.hi;l.sigma0=s0.lo;h.sigma1=s1.hi;l.sigma1=s1.lo;h.sigma2=s2.hi;l.sigma2=s2.lo;
     h.cn.z=atoms[i].descriptor.x;l.cn.z=0.0;

@@ -31,18 +31,21 @@ fn model_kind()->u32 {return params.bases.w&3u;}
 fn coupling_count()->u32 {return select(params.counts.y,1u,(params.bases.w&256u)!=0u);}
 fn coefficient_planes()->u32 {return select(2u,1u,model_kind()==0u||(params.bases.w&512u)!=0u);}
 fn weight_planes()->u32 {return select(1u+coefficient_planes(),1u,model_kind()==0u);}
+fn compact_mode()->bool {return (params.bases.w&2048u)!=0u;}
 fn layout_ok() -> bool {
     let n=params.counts.x; let u=params.counts.y; let m=params.counts.z; let nr=params.counts.w;
     let size=arrayLength(&tables);
     if n==0u || u==0u || m==0u || nr==0u || n>arrayLength(&atoms) || n>arrayLength(&atom_species)
         || u>arrayLength(&species) || any(params.bases.xyz>vec3<u32>(size)) { return false; }
     if !fits(nr,4u,size-params.bases.x) || !fits(u,u,size-params.bases.y)
-        || !fits(nr,nr,size-params.bases.z) || !fits(n,n,arrayLength(&factors))
+        || !fits(nr,nr,size-params.bases.z)
+        || (!compact_mode()&&!fits(n,n,arrayLength(&factors)))
+        || (compact_mode()&&!fits(n,2u*m+1u,arrayLength(&factors)))
         || !fits(coupling_count(),m,arrayLength(&weights)) { return false; }
-    if (params.bases.w&~1795u)!=0u || (model_kind()==0u&&params.bases.w!=0u)
+    if (params.bases.w&~3843u)!=0u || (model_kind()==0u&&params.bases.w!=0u)
         || ((params.bases.w&256u)!=0u&&model_kind()!=1u) {return false;}
     return fits(n,coupling_count()*m,arrayLength(&weights)/weight_planes())
-        && fits(n,n,arrayLength(&factors)/coefficient_planes());
+        && (compact_mode() || fits(n,n,arrayLength(&factors)/coefficient_planes()));
 }
 fn valid_species(s: Species) -> bool {
     return s.ref_info.x<=params.counts.w && s.ref_info.y>0u && s.ref_info.y<=params.counts.z
@@ -201,5 +204,38 @@ fn gxtb_response_d4_c6_main(@builtin(global_invocation_id) gid: vec3<u32>, @buil
         if !finite4(value)||!finite(reverse) {atomicOr(&status,8u);return;}
         factors[plane*n*n+index]=value;
         if symmetric&&i!=j {factors[plane*n*n+j*n+i]=vec4<f32>(value.x,value.z,value.y,reverse);}
+    }
+}
+
+// Internal molecular D4 feature representation. One header and two vec4s
+// per active reference replace a full N*N plane. Reference-model C6 remains
+// in the existing immutable tables allocation. No host pair-list transfer.
+// This is selected only by the independent EEQ GPU compact path; the normal
+// C6 matrix ABI and all legacy integration entry points remain unchanged.
+@compute @workgroup_size(64,1,1)
+fn gxtb_response_d4_compact_main(@builtin(global_invocation_id) gid:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>) {
+    if !layout_ok() || !compact_mode() || model_kind()!=1u || coupling_count()!=1u {
+        atomicOr(&status,1u);
+        return;
+    }
+    let n=params.counts.x;let i=gid.x+gid.y*grid.x*64u;
+    if i>=n {return;}
+    let m=params.counts.z;
+    let sid=atom_species[i];
+    if sid>=params.counts.y {atomicOr(&status,1u);return;}
+    let s=species[sid];
+    if !valid_species(s) {atomicOr(&status,1u);return;}
+    let weight_plane=n*m;
+    let base=i*(2u*m+1u);
+    factors[base]=bitcast<vec4<f32>>(vec4<u32>(s.ref_info.x,s.ref_info.y,params.bases.z,params.counts.w));
+    for(var r=0u;r<m;r+=1u) {
+        let w=weights[i*m+r];
+        let dq=weights[weight_plane+i*m+r].x;
+        var neutral_w=w;
+        if coefficient_planes()==2u {
+            neutral_w=weights[2u*weight_plane+i*m+r];
+        }
+        factors[base+1u+2u*r]=vec4<f32>(w.x,w.y,dq,neutral_w.x);
+        factors[base+2u+2u*r]=vec4<f32>(neutral_w.y,0.0,0.0,0.0);
     }
 }

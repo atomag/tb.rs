@@ -38,6 +38,9 @@ struct Task {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "dispatch_test.rs"]
+mod dispatch_test;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "reduction_test.rs"]
 mod reduction_test;
 
@@ -59,8 +62,11 @@ enum Inputs<'a> {
 pub struct GpuD4 {
     context: Arc<GpuD4Context>,
     atomic_numbers: Vec<u8>,
-    weight_couplings: u32,
-    coefficient_pairs: u32,
+    geometry: super::geometry::Geometry,
+    dispatches: [[u32; 3]; 8],
+    neighbor_active: bool,
+    compact: bool,
+    eeq_terminal_tail: bool,
     positions: wgpu::Buffer,
     charges: wgpu::Buffer,
     result: wgpu::Buffer,
@@ -96,9 +102,9 @@ pub struct GpuD4Result {
     pub coordination_numbers: Vec<f64>,
 }
 impl GpuD4 {
-    /// Prepare immutable references and resident storage for a finite molecule.
-    ///
-    /// Domain: 1..=1024 atoms, matching model species, finite charges |q|<=128,
+    /// Prepare a molecule or Chain/Slab/Bulk cell with immutable references and
+    /// resident storage. Atom counts use device memory and shader index limits.
+    /// Domain: nonempty matching model species, finite charges |q|<=128,
     /// centered coordinates within +/-4096 Bohr, and atom separation >=0.01 Bohr.
     /// Molecular charges are explicit; this pass never substitutes an EEQ solve.
     /// Invalid/unsupported input returns an error without CPU fallback.
@@ -109,7 +115,15 @@ impl GpuD4 {
         options: Options,
         charges: &[f64],
     ) -> GpuResult<Self> {
-        Self::prepare(context, structure, model, options, Inputs::Host(charges))
+        validate_topology(structure)?;
+        let canonical;
+        let structure = if structure.periodic != PeriodicBoundary::None {
+            canonical = structure.central_cell_canonicalized().map_err(error)?;
+            &canonical
+        } else {
+            structure
+        };
+        Self::prepare(context, structure, model, options, Inputs::Host(charges), false, false)
     }
 
     /// Bind caller-owned coordinates and charges directly, without input copies.
@@ -119,7 +133,10 @@ impl GpuD4 {
     /// exactly the documented size, and belong to the context's device. They
     /// remain caller-owned. Encode after each producer update before consuming
     /// results; queued input changes cannot invalidate old status automatically.
-    /// Only topology is read from `structure`; device values are checked on GPU.
+    /// Topology and lattice are read from `structure`. For periodic cells, the
+    /// producer must first wrap active fractional coordinates into one cell,
+    /// then use a common centering origin. Numeric device values are checked
+    /// on GPU; no host geometry or charge computation is performed.
     pub fn from_device_inputs(
         context: Arc<GpuD4Context>,
         structure: &Structure,
@@ -134,7 +151,25 @@ impl GpuD4 {
             model,
             options,
             Inputs::Device { positions, charges },
+            false,
+            false,
         )
+    }
+
+    /// Internal EEQ GPU path: retain atom-local interpolation features instead of
+    /// a dense NxN C6 plane. Independent GpuD4 constructors keep their public
+    /// full coefficient buffer contract.
+    pub(super) fn from_eeq_device_inputs(
+        context: Arc<GpuD4Context>,
+        structure: &Structure,
+        model: &Model,
+        options: Options,
+        positions: &wgpu::Buffer,
+        charges: &wgpu::Buffer,
+        prefer_compact: bool,
+    ) -> GpuResult<Self> {
+        Self::prepare(context, structure, model, options,
+            Inputs::Device { positions, charges }, prefer_compact, true)
     }
 
     fn prepare(
@@ -143,6 +178,8 @@ impl GpuD4 {
         model: &Model,
         options: Options,
         inputs: Inputs<'_>,
+        compact_requested: bool,
+        eeq_terminal_tail: bool,
     ) -> GpuResult<Self> {
         validate_topology(structure)?;
         let owns_inputs = matches!(inputs, Inputs::Host(_));
@@ -173,10 +210,37 @@ impl GpuD4 {
         // Standard D4 interpolation has no partner dependence. Neutral weights
         // and C6 are needed only by an active neutral-charge ATM contribution.
         let weight_couplings = if matches!(model, Model::D4(_)) { 1 } else { u };
-        let neutral = options.atm_charges == AtmCharges::Neutral && atm[2] != 0.0 && n >= 3;
+        let limits = context.device.limits();
+        let mut geometry = super::geometry::Geometry::new(
+            structure,
+            options
+                .cutoff
+                .cn
+                .max(options.cutoff.disp2)
+                .max(if atm[2] != 0.0 {
+                    options.cutoff.disp3
+                } else {
+                    0.0
+                }),
+            options.cutoff.disp2.max(if atm[2] != 0.0 {
+                options.cutoff.disp3
+            } else {
+                0.0
+            }),
+            u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size),
+        )?;
+        let neutral = options.atm_charges == AtmCharges::Neutral
+            && atm[2] != 0.0
+            && (n >= 3 || geometry.images != 0);
         let factor_planes = if neutral { 2 } else { 1 };
         let weight_bytes = (1 + factor_planes) * n * weight_couplings * m * 8;
-        let factor_bytes = factor_planes * n * n * 16;
+        // The compact evaluator is scoped to molecular standard D4 and is
+        // internal to automatic EEQ; all public coefficient-plane readers keep
+        // their existing N*N vec4 layout.
+        let compact = compact_requested && geometry.images == 0
+            && matches!(model, Model::D4(_)) && m <= 64 && n >= 256;
+        let factor_bytes = if compact {n * (2 * m + 1) * 16}
+            else {factor_planes * n * n * 16};
         // Preserve arbitrary explicitly modified reference tables: use the
         // triangular contraction only when the packed table is exactly symmetric.
         let symmetric = (0..refs).all(|i| {
@@ -190,7 +254,8 @@ impl GpuD4 {
                 0
             }
             | if neutral { 0 } else { 0x200 }
-            | if symmetric { 0x400 } else { 0 };
+            | if symmetric { 0x400 } else { 0 }
+            | if compact { 0x800 } else { 0 };
         let mut owners = Vec::with_capacity(n);
         let mut metadata = Vec::with_capacity(n);
         for element in &structure.elements {
@@ -225,6 +290,8 @@ impl GpuD4 {
             }
             metadata.push(data.map(|x| x as f32));
         }
+        metadata.append(&mut geometry.records);
+        geometry.records.shrink_to_fit();
         let species = packed
             .species
             .iter()
@@ -241,20 +308,24 @@ impl GpuD4 {
         tables.extend_from_slice(&packed.wf);
         let c6_base = tables.len();
         tables.extend_from_slice(&packed.c6);
+        if compact {while tables.len()%4!=0 {tables.push(0.0);}}
         let precision = u32::from(options.precision == Precision::Compensated);
         let config = Config {
             counts: [n as u32, packed.charge_law, precision, 0],
-            values: [options.cutoff.cn as f32, 0.0, 0.0, 0.0],
+            values: [options.cutoff.cn as f32, geometry.images as f32, 0.0, 0.0],
         };
         let reference_config = ReferenceConfig {
             counts: [n as u32, u as u32, m as u32, refs as u32],
             bases: [0, wf_base as u32, c6_base as u32, reference_flags],
         };
         let mut geometry_config = GeometryConfig {
-            counts: [n as u32, n as u32, if neutral { 1 } else { 2 }, 0],
-            cell: [[0.0; 4]; 3],
+            counts: [n as u32, n as u32,
+                if compact {3} else if neutral {1} else {2},
+                if compact {(m as u32)<<8 | if neutral {4} else {0}} else {0}],
+            cell: geometry.packed_cell(),
         };
         geometry_config.cell[0][3] = precision as f32;
+        geometry_config.cell[1][3] = geometry.interaction_images as f32;
         let tasks = [options.cutoff.disp2, options.cutoff.disp3]
             .into_iter()
             .enumerate()
@@ -266,11 +337,42 @@ impl GpuD4 {
                     pair,
                     atm,
                     [screened, options.widths[i].min(radius) as f32, 0.0, 0.0],
-                    [radius as f32, 0.0, 0.0, 0.0],
+                    [
+                        radius as f32,
+                        0.0,
+                        if geometry.images == 0 { 0.0 } else { 1.0 },
+                        geometry.images as f32,
+                    ],
                 ],
             })
             .collect::<Vec<_>>();
-        let limits = context.device.limits();
+        // Each neighbor row stores one bit per candidate atom (1/32 the dense
+        // pair index bytes), retained entirely on the device across evaluations.
+        let neighbor_words = n.div_ceil(32);
+        let neighbor_bytes = (n as u64).checked_mul(neighbor_words as u64)
+            .and_then(|x| x.checked_mul(4)).ok_or_else(|| error("D4 neighbor bitset size overflow"))?;
+        let max_storage = u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
+        let neighbor_active = geometry.images == 0 && atm[2] != 0.0 && n >= 256
+            && neighbor_bytes <= max_storage
+            && neighbor_bytes <= (usize::MAX - 2*n*128) as u64;
+        // Geometry counts.w bit 1 selects the retained GPU adjacency path;
+        // bit 0 retains the independent legacy ATM Cartesian convention.
+        if neighbor_active {geometry_config.counts[3]|=2;}
+        let counts = [
+            (n as u64).div_ceil(64),
+            (n as u64 * weight_couplings as u64).div_ceil(64),
+            (coefficient_pairs as u64).div_ceil(64),
+            (n as u64).div_ceil(64),
+            (n as u64 * neighbor_words as u64).div_ceil(64),
+            n as u64,
+            (n as u64).div_ceil(64),
+            1,
+        ];
+        let mut dispatches = [[0; 3]; 8];
+        for (output, count) in dispatches.iter_mut().zip(counts) {
+            *output =
+                super::geometry::dispatch(count, limits.max_compute_workgroups_per_dimension)?;
+        }
         let sizes = [
             n * 64,
             weight_bytes,
@@ -278,11 +380,12 @@ impl GpuD4 {
             2 * n * 128,
             (2 + 2 * n) * 128,
             tables.len() * 4,
+            metadata.len() * 16,
         ];
         if sizes.iter().any(|&size| {
             size as u64 > u64::from(limits.max_storage_buffer_binding_size)
                 || size as u64 > limits.max_buffer_size
-        }) || n as u32 > limits.max_compute_workgroups_per_dimension
+        }) || (2 + 2 * n) as u64 * 128 + 4 > limits.max_buffer_size
         {
             return Err(error(
                 "D4 buffer or dispatch size exceeds the selected device limits",
@@ -355,9 +458,15 @@ impl GpuD4 {
         );
         // Reference weights die after C6 construction. The next dispatch
         // reuses this allocation for direct pair/ATM response records.
+        let direct_bytes = 2 * n * 128;
+        let neighbor_region = if neighbor_active {neighbor_bytes as usize} else {4};
+        // Reference weights are dead after C6 construction. Reuse the SAME
+        // scratch allocation for responses [0..direct_bytes] and a disjoint
+        // resident neighbor region [direct_bytes..], avoiding extra allocations,
+        // host copies and redundant GPU storage lifetime transitions.
         let weights = allocate(
-            "D4 reference/response scratch",
-            weight_bytes.max(2 * n * 128),
+            "D4 reference/response/neighbor scratch",
+            weight_bytes.max(direct_bytes + neighbor_region),
             storage | copy,
         );
         let factors = allocate("D4 dynamic C6 planes", factor_bytes, storage | copy);
@@ -375,7 +484,7 @@ impl GpuD4 {
         );
         let staging = allocate(
             "D4 retained readback",
-            (2 + 2 * n) * 128 + 4,
+            (2 + 2 * n) * 128 + 4 + if eeq_terminal_tail {n * 64 + 16} else {0},
             wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         );
         let bindings: [&[&wgpu::Buffer]; 3] = [
@@ -392,7 +501,16 @@ impl GpuD4 {
                 &factors,
                 &status,
             ],
-            &[&geo_config, &atoms, &tasks, &direct, &status, &factors],
+            &[
+                &geo_config,
+                &atoms,
+                &tasks,
+                &direct,
+                &status,
+                &factors,
+                if compact {&tables} else {&metadata},
+                &direct,
+            ],
         ];
         let groups = bindings
             .iter()
@@ -403,7 +521,16 @@ impl GpuD4 {
                     .enumerate()
                     .map(|(i, b)| wgpu::BindGroupEntry {
                         binding: i as u32,
-                        resource: b.as_entire_binding(),
+                        resource: if buffers.len() == 8 && (i == 3 || i == 7)
+                            && std::ptr::eq(*b, &direct) {
+                            wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: b,
+                                offset: if i == 7 { direct_bytes as u64 } else { 0 },
+                                size: wgpu::BufferSize::new(if i == 7 {
+                                    neighbor_region as u64
+                                } else { direct_bytes as u64 }),
+                            })
+                        } else { b.as_entire_binding() },
                     })
                     .collect::<Vec<_>>();
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -434,8 +561,11 @@ impl GpuD4 {
                 .iter()
                 .map(|e| e.atomic_number())
                 .collect(),
-            weight_couplings: weight_couplings as u32,
-            coefficient_pairs: coefficient_pairs as u32,
+            geometry,
+            dispatches,
+            neighbor_active,
+            compact,
+            eeq_terminal_tail,
             positions,
             charges,
             result,
@@ -447,6 +577,10 @@ impl GpuD4 {
             bytes,
             owns_inputs,
         })
+    }
+    /// Lattice images retained by the periodic stencil (zero for molecules).
+    pub fn image_count(&self) -> usize {
+        self.geometry.images
     }
     /// Fixed atom count.
     pub fn natoms(&self) -> usize {
@@ -476,8 +610,8 @@ impl GpuD4 {
     }
     /// C6 planes, each N*N vec4 in row-major order:
     /// `[C6,dC6/dCN_i,dC6/dCN_j,dC6/dq_i]`. The live plane is always present.
-    /// A second, neutral plane exists only for active neutral-charge ATM with
-    /// at least three atoms. Use `c6_plane_count` and check terminal status first.
+    /// A second, neutral plane exists for active neutral-charge ATM with at
+    /// least three atoms or a periodic cell. Use `c6_plane_count` and check status.
     pub fn c6_buffer(&self) -> &wgpu::Buffer {
         &self.factors
     }
@@ -494,6 +628,18 @@ impl GpuD4 {
                 "update caller-owned D4 inputs through their producer, then encode",
             ));
         }
+        if !self.geometry.matches(structure) {
+            return Err(error(
+                "D4 lattice or periodicity changed; prepare a new pass for the new cell",
+            ));
+        }
+        let canonical;
+        let structure = if structure.periodic != PeriodicBoundary::None {
+            canonical = structure.central_cell_canonicalized().map_err(error)?;
+            &canonical
+        } else {
+            structure
+        };
         validate_host_inputs(structure, charges)?;
         if !structure
             .elements
@@ -572,23 +718,21 @@ impl GpuD4 {
     /// overwritten; unsupported numerical input sets terminal status.
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
         encoder.clear_buffer(&self.status, 0, None);
-        let n = self.natoms() as u32;
-        let counts = [
-            n.div_ceil(64),
-            (n * self.weight_couplings).div_ceil(64),
-            self.coefficient_pairs.div_ceil(64),
-            n,
-            n.div_ceil(64),
-            1,
-        ];
+
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("independent D4 stages"),
             timestamp_writes: None,
         });
         for (i, pipeline) in self.context.pipelines.iter().enumerate() {
+            // The bit adjacency is rebuilt on-device after coordination; no
+            // host readback or neighbor-list transfer on geometry changes.
+            if (i == 2 && self.compact)
+                || (i == 3 && !self.compact)
+                || (i == 4 && !self.neighbor_active) {continue;}
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.groups[LAYOUTS[i]], &[]);
-            pass.dispatch_workgroups(counts[i], 1, 1);
+            let [x, y, z] = self.dispatches[i];
+            pass.dispatch_workgroups(x, y, z);
         }
     }
     /// Submit a complete device evaluation and return its queue submission index.
@@ -602,6 +746,45 @@ impl GpuD4 {
         self.encode(&mut encoder);
         self.context.queue.submit([encoder.finish()])
     }
+    /// Evaluate in a browser, yielding while WebGPU maps the terminal result.
+    /// The worker must keep its event loop running and bound the operation's lifetime.
+    /// Dropping this future cancels the map; status and finite-value checks match native readback.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn evaluate_async(&mut self) -> GpuResult<GpuD4Result> {
+        use std::{cell::RefCell, future::poll_fn, rc::Rc, task::{Poll, Waker}};
+        struct Unmap<'a>(&'a wgpu::Buffer);
+        impl Drop for Unmap<'_> {
+            fn drop(&mut self) { self.0.unmap(); }
+        }
+        let size = self.result.size();
+        let mut encoder = self.context.device.create_command_encoder(&Default::default());
+        self.encode(&mut encoder);
+        encoder.copy_buffer_to_buffer(&self.result, 0, &self.staging, 0, size);
+        encoder.copy_buffer_to_buffer(&self.status, 0, &self.staging, size, 4);
+        self.context.queue.submit([encoder.finish()]);
+        let completion = Rc::new(RefCell::new((None, None::<Waker>)));
+        let callback = Rc::clone(&completion);
+        self.staging.map_async(wgpu::MapMode::Read, .., move |result| {
+            let mut state = callback.borrow_mut();
+            state.0 = Some(result);
+            if let Some(waker) = state.1.take() { waker.wake(); }
+        });
+        let _unmap = Unmap(&self.staging);
+        poll_fn(|cx| {
+            let mut state = completion.borrow_mut();
+            if let Some(result) = state.0.take() { Poll::Ready(result) }
+            else { state.1 = Some(cx.waker().clone()); Poll::Pending }
+        }).await.map_err(error)?;
+        let view = self.staging.get_mapped_range(..).map_err(error)?;
+        let status = u32::from_le_bytes(view[size as usize..size as usize + 4].try_into().map_err(error)?);
+        if status != 0 {
+            return Err(error(format!("unevaluated or invalid device state (status={status:#x})")));
+        }
+        let values: &[f32] = bytemuck::try_cast_slice(&view[..size as usize]).map_err(error)?;
+        if values.iter().any(|v| !v.is_finite()) { return Err(error("nonfinite terminal D4 result")); }
+        decode(values, self.natoms())
+    }
+
     /// Materialize the last queued result on native targets. Reuses the retained staging buffer.
     /// Rejects unevaluated, nonfinite, or device-domain failures. No CPU energy/gradient calculation.
     #[cfg(not(target_arch = "wasm32"))]
@@ -628,11 +811,47 @@ impl GpuD4 {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn readback_encoded(&mut self, mut encoder: wgpu::CommandEncoder) -> GpuResult<GpuD4Result> {
-        use std::{sync::mpsc, time::Duration};
+        self.encode_readback(&mut encoder);
+        let submission = self.context.queue.submit([encoder.finish()]);
+        self.readback_submitted(submission)
+    }
+
+    /// Record a terminal copy; subsequent GPU consumers may execute before the host wait.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn encode_readback(&self, encoder: &mut wgpu::CommandEncoder) {
         let size = self.result.size();
         encoder.copy_buffer_to_buffer(&self.result, 0, &self.staging, 0, size);
         encoder.copy_buffer_to_buffer(&self.status, 0, &self.staging, size, 4);
-        let submission = self.context.queue.submit([encoder.finish()]);
+    }
+
+    /// Internal GPU EEQ tail is copied after the D4 status word. All final
+    /// outputs share a single mapped staging range and host completion wait.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn eeq_staging(&self) -> GpuResult<(&wgpu::Buffer, u64)> {
+        if !self.eeq_terminal_tail {return Err(error("D4 pass has no EEQ response staging tail"));}
+        Ok((&self.staging, self.result.size() + 4))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn readback_combined_submitted(
+        &mut self, submission: wgpu::SubmissionIndex,
+    ) -> GpuResult<(GpuD4Result, Vec<f32>)> {
+        if !self.eeq_terminal_tail {return Err(error("D4 pass has no EEQ response staging tail"));}
+        let (result, response) = self.readback_payload(submission, self.natoms()*64+16)?;
+        Ok((result, response.ok_or_else(||error("missing combined EEQ payload"))?))
+    }
+
+    /// Materialize an already submitted result with the same validation as `evaluate`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn readback_submitted(&mut self, submission: wgpu::SubmissionIndex) -> GpuResult<GpuD4Result> {
+        self.readback_payload(submission, 0).map(|(result, _)| result)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn readback_payload(&mut self, submission: wgpu::SubmissionIndex, extra: usize)
+        -> GpuResult<(GpuD4Result, Option<Vec<f32>>)> {
+        use std::{sync::mpsc, time::Duration};
+        let size = self.result.size();
         let (sender, receiver) = mpsc::sync_channel(1);
         self.staging.map_async(wgpu::MapMode::Read, .., move |r| {
             let _ = sender.send(r);
@@ -664,7 +883,16 @@ impl GpuD4 {
             if values.iter().any(|v| !v.is_finite()) {
                 return Err(error("nonfinite terminal D4 result"));
             }
-            decode(values, self.natoms())
+            let result = decode(values, self.natoms())?;
+            let response = if extra != 0 {
+                let start = size as usize + 4;
+                let end = start + extra;
+                let floats: &[f32] = bytemuck::try_cast_slice(
+                    view.get(start..end).ok_or_else(||error("EEQ tail out of range"))?
+                ).map_err(error)?;
+                Some(floats.to_vec())
+            } else {None};
+            Ok((result, response))
         })();
         self.staging.unmap();
         mapped
@@ -701,13 +929,21 @@ fn decode(v: &[f32], n: usize) -> GpuResult<GpuD4Result> {
 }
 fn validate_topology(structure: &Structure) -> GpuResult<()> {
     let n = structure.natoms;
-    if n == 0 || n > 1024 || structure.positions.len() != n || structure.elements.len() != n {
+    if n == 0 || structure.positions.len() != n || structure.elements.len() != n {
         return Err(error(
-            "D4 requires 1..=1024 atoms and matching coordinate/element extents",
+            "D4 requires nonempty matching coordinate/element extents",
         ));
     }
-    if structure.periodic != PeriodicBoundary::None {
-        return Err(error("standalone D4 pass requires a finite molecule; periodic images require the periodic adapter"));
+    if n.checked_mul(n)
+        .and_then(|x| x.checked_mul(8))
+        .is_none_or(|x| x > u32::MAX as usize)
+    {
+        return Err(error(
+            "D4 pair storage exceeds 32-bit shader index capacity",
+        ));
+    }
+    if structure.periodic != PeriodicBoundary::None && structure.lattice.is_none() {
+        return Err(error("periodic D4 requires a lattice"));
     }
     Ok(())
 }

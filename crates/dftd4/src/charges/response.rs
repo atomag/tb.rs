@@ -8,10 +8,19 @@ use std::f64::consts::PI;
 /// Reusable constrained EEQ solve in atomic units.
 pub struct Eeq2019State {
     structure: Structure,
-    factor: LU<f64, Dyn, Dyn>,
+    factor: Factor,
     solution: DVector<f64>,
     coordination: Vec<f64>,
+    ewald: Option<periodic::Ewald>,
 }
+
+enum Factor {
+    Direct(LU<f64, Dyn, Dyn>),
+    Projected(super::projected::ProjectedCg),
+    Cholesky(super::schur::ConstrainedCholesky),
+}
+#[derive(Clone,Copy)]
+enum Method {Direct,Projected,Cholesky}
 
 /// Derivatives of an energy whose charge potential was supplied to the solve.
 pub struct EeqChargeResponse {
@@ -24,11 +33,64 @@ pub struct EeqChargeResponse {
 impl Eeq2019State {
     /// Factor the symmetric, charge-constrained system once.
     pub fn new(structure: &Structure, total_charge: f64) -> Option<Self> {
+        Self::create(structure, total_charge, Method::Direct)
+    }
+    /// Optional f64 projected-CG solve of the constrained charge system.
+    /// Nonpositive constrained curvature or failed convergence returns None.
+    pub fn new_projected(structure: &Structure, total_charge: f64) -> Option<Self> {
+        Self::create(structure, total_charge, Method::Projected)
+    }
+    /// Explicit positive-definite Schur-complement solve. Returns None if the
+    /// charge Hessian is not SPD; the caller may choose the LU implementation.
+    pub fn new_cholesky(structure: &Structure, total_charge: f64) -> Option<Self> {
+        Self::create(structure,total_charge,Method::Cholesky)
+    }
+    fn create(structure: &Structure, total_charge: f64, method: Method) -> Option<Self> {
+        if structure.natoms == 0
+            || structure.elements.len() != structure.natoms
+            || structure.positions.len() != structure.natoms
+            || !total_charge.is_finite()
+            || structure
+                .elements
+                .iter()
+                .any(|e| e.atomic_number() as usize >= EEQ_CHI.len())
+            || structure
+                .positions
+                .iter()
+                .any(|p| p.coords.iter().any(|x| !x.is_finite()))
+        {
+            return None;
+        }
         let structure = structure.central_cell_canonicalized().ok()?;
-        let (matrix, rhs, coordination) = eeq2019_system(&structure, total_charge)?;
-        let factor = matrix.lu();
-        let solution = factor.solve(&rhs)?;
+        let ewald = if structure.periodic == PeriodicBoundary::Bulk {
+            Some(periodic::ewald(&structure)?)
+        } else {
+            None
+        };
+        let (matrix, rhs, coordination) = eeq2019_system(&structure, total_charge, ewald.as_ref())?;
+        let (factor,solution)=match method {
+            Method::Projected=>{
+                let cg=super::projected::ProjectedCg{a:matrix,iterations:4*structure.natoms.max(16),tolerance:5e-11};
+                let solution=cg.solve(&rhs,total_charge)?;
+                (Factor::Projected(cg),solution)
+            }
+            Method::Cholesky=>{
+                let ch=super::schur::ConstrainedCholesky::factor(&matrix)?;
+                let solution=ch.solve(&rhs,total_charge)?;
+                (Factor::Cholesky(ch),solution)
+            }
+            Method::Direct=>{
+                let lu=matrix.lu();let solution=lu.solve(&rhs)?;
+                (Factor::Direct(lu),solution)
+            }
+        };
         if solution.iter().any(|value| !value.is_finite()) {
+            return None;
+        }
+        let q = &solution.as_slice()[..structure.natoms];
+        if (q.iter().sum::<f64>() - total_charge).abs()
+            > 1.0e-9 * (1.0 + q.iter().map(|x| x.abs()).sum::<f64>())
+        {
             return None;
         }
         Some(Self {
@@ -36,7 +98,16 @@ impl Eeq2019State {
             factor,
             solution,
             coordination,
+            ewald,
         })
+    }
+
+    /// Logical bytes in the retained dense factor/operator, excluding vectors.
+    pub fn factor_storage_bytes(&self) -> u64 {
+        match &self.factor {
+            Factor::Cholesky(ch)=>ch.storage_bytes(),
+            _=>{let n=self.structure.natoms as u64+1;8*n*n}
+        }
     }
 
     /// Atomic charges in electron units. The constraint multiplier is excluded.
@@ -55,7 +126,16 @@ impl Eeq2019State {
         }
         let mut rhs = DVector::zeros(nat + 1);
         rhs.as_mut_slice()[..nat].copy_from_slice(potential);
-        let adjoint = self.factor.solve(&rhs)?;
+        let adjoint = match &self.factor {
+            Factor::Direct(lu) => {
+                if !lu.solve_mut(&mut rhs) {
+                    return None;
+                }
+                rhs
+            }
+            Factor::Projected(cg) => cg.solve(&rhs, 0.0)?,
+            Factor::Cholesky(ch)=>ch.solve(&rhs,0.0)?,
+        };
         if adjoint.iter().any(|value| !value.is_finite()) {
             return None;
         }
@@ -71,6 +151,7 @@ impl Eeq2019State {
                 adjoint.as_slice(),
                 &mut response.gradient,
                 &mut response.virial,
+                self.ewald.as_ref()?,
             )?;
         } else {
             for i in 0..nat {

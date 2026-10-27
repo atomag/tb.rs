@@ -4,7 +4,7 @@
 use super::{get_eeq_eta, get_eeq_rad, SQRT_2_OVER_PI};
 use mctc::io::Structure;
 use nalgebra::{DMatrix, Matrix3, Vector3};
-use std::f64::consts::PI;
+use std::{f64::consts::PI, sync::OnceLock};
 
 fn translations(cell: &Matrix3<f64>, radius: f64) -> Option<Vec<Vector3<f64>>> {
     let inverse = cell.try_inverse()?;
@@ -21,16 +21,74 @@ fn translations(cell: &Matrix3<f64>, radius: f64) -> Option<Vec<Vector3<f64>>> {
     Some(result)
 }
 
-struct Ewald {
+pub(super) struct Ewald {
     alpha: f64,
     radii: Vec<f64>,
     positions: Vec<Vector3<f64>>,
     direct_radius: f64,
-    direct: Vec<Vector3<f64>>,
+    cell: Matrix3<f64>,
+    inverse: Matrix3<f64>,
     reciprocal_terms: Vec<(Vector3<f64>, f64)>,
+    phases:Vec<[f64;2]>, // cos/sin(G.r_i) in reciprocal-major order
+    // Only populated on the first response; immutable for the lifetime of this geometry.
+    direct_pairs: OnceLock<Option<Vec<(Vector3<f64>, Matrix3<f64>)>>>,
 }
 
-fn ewald(structure: &Structure) -> Option<Ewald> {
+// Enumerate exactly the lattice images within the real-space Ewald sphere.
+// Reciprocal-lattice row norms bound the first two integer translations.
+// With them fixed, the final integer interval follows from a quadratic root.
+// The +/-1 guard retains floating-point cutoff-boundary images; the final
+// Cartesian distance test is unchanged.
+fn integer_bounds(center: f64, half_width: f64) -> Option<(i32, i32)> {
+    let low = (center - half_width).ceil() - 1.0;
+    let high = (center + half_width).floor() + 1.0;
+    if !low.is_finite() || !high.is_finite()
+        || low < f64::from(i32::MIN) || high > f64::from(i32::MAX) {
+        return None;
+    }
+    Some((low as i32, high as i32))
+}
+
+fn visit_direct_images(
+    ewald: &Ewald,
+    displacement: Vector3<f64>,
+    mut visit: impl FnMut(Vector3<f64>, f64),
+) -> Option<()> {
+    let radius = ewald.direct_radius;
+    let r2_max = radius * radius;
+    let fractional = ewald.inverse * displacement;
+    let (xmin, xmax) = integer_bounds(-fractional.x, radius * ewald.inverse.row(0).norm())?;
+    let (ymin, ymax) = integer_bounds(-fractional.y, radius * ewald.inverse.row(1).norm())?;
+    let a = ewald.cell.column(0).into_owned();
+    let b = ewald.cell.column(1).into_owned();
+    let c = ewald.cell.column(2).into_owned();
+    let cc = c.dot(&c);
+    if !cc.is_finite() || cc <= 0.0 { return None; }
+    for ix in xmin..=xmax {
+        for iy in ymin..=ymax {
+            let base = displacement + a * f64::from(ix) + b * f64::from(iy);
+            let bc = base.dot(&c);
+            let discriminant = bc * bc - cc * (base.norm_squared() - r2_max);
+            if !discriminant.is_finite() { return None; }
+            if discriminant < 0.0 { continue; }
+            let center = -bc / cc;
+            let half_width = discriminant.sqrt() / cc;
+            let (zmin, zmax) = integer_bounds(center, half_width)?;
+            for iz in zmin..=zmax {
+                // Match the existing Cartesian image construction and final cutoff.
+                let translation = ewald.cell * Vector3::new(f64::from(ix), f64::from(iy), f64::from(iz));
+                let vector = displacement + translation;
+                let r = vector.norm();
+                if r > 1.0e-12 && r <= radius {
+                    visit(vector, r);
+                }
+            }
+        }
+    }
+    Some(())
+}
+
+pub(super) fn ewald(structure: &Structure) -> Option<Ewald> {
     let cell = &structure.lattice.as_ref()?.vectors;
     let inverse = cell.try_inverse()?;
     let volume = cell.determinant().abs();
@@ -54,54 +112,55 @@ fn ewald(structure: &Structure) -> Option<Ewald> {
             cell * fractional.map(|value| value - value.floor())
         })
         .collect();
-    let extent = cell.column_iter().map(|column| column.norm()).sum::<f64>();
-    let direct = translations(cell, direct_radius + extent)?;
     let reciprocal = 2.0 * PI * inverse.transpose();
     let reciprocal_radius = 2.0 * alpha * tail;
     let reciprocal_terms: Vec<_> = translations(&reciprocal, reciprocal_radius)?
         .into_iter()
         .filter_map(|vector| {
             let squared = vector.norm_squared();
-            (squared > 1e-20 && squared <= reciprocal_radius.powi(2)).then(|| {
+            // cos(-G.r)=cos(G.r) and sin(-G.r)=-sin(G.r).
+            // G/-G therefore contribute identically to real charge matrices,
+            // Cartesian derivatives and the virial. Keep one sign per pair.
+            let positive_half = vector.x > 0.0
+                || (vector.x == 0.0 && (vector.y > 0.0
+                    || (vector.y == 0.0 && vector.z > 0.0)));
+            (squared > 1e-20 && squared <= reciprocal_radius.powi(2) && positive_half).then(|| {
                 (
                     vector,
-                    4.0 * PI / volume * (-squared / (4.0 * alpha * alpha)).exp() / squared,
+                    8.0 * PI / volume * (-squared / (4.0 * alpha * alpha)).exp() / squared,
                 )
             })
         })
         .collect();
-    Some(Ewald {
-        alpha,
-        radii,
-        positions,
-        direct_radius,
-        direct,
-        reciprocal_terms,
-    })
+    let mut phases=Vec::with_capacity(positions.len()*reciprocal_terms.len());
+    for (vector,_) in &reciprocal_terms {
+        for position in &positions {let (s,c)=vector.dot(position).sin_cos();phases.push([c,s]);}
+    }
+    Some(Ewald {alpha,radii,positions,direct_radius,cell:*cell,inverse,reciprocal_terms,phases,direct_pairs:OnceLock::new()})
 }
 
-pub(super) fn fill_coulomb_matrix(structure: &Structure, matrix: &mut DMatrix<f64>) -> Option<()> {
+pub(super) fn fill_coulomb_matrix(structure: &Structure, matrix: &mut DMatrix<f64>, ewald: &Ewald) -> Option<()> {
     let Ewald {
         alpha,
         radii,
         positions,
-        direct_radius,
-        direct,
         reciprocal_terms,
-    } = ewald(structure)?;
+        phases,
+        ..
+    } = ewald;
+    let alpha = *alpha;
     for i in 0..structure.natoms {
         for j in 0..=i {
             let displacement = positions[j] - positions[i];
             let gamma = 1.0 / (radii[i].powi(2) + radii[j].powi(2)).sqrt();
             let mut value = 0.0;
-            for translation in &direct {
-                let radius = (displacement + translation).norm();
-                if radius > 1e-12 && radius <= direct_radius {
-                    value += (libm::erfc(alpha * radius) - libm::erfc(gamma * radius)) / radius;
-                }
-            }
-            for (vector, weight) in &reciprocal_terms {
-                value += weight * displacement.dot(vector).cos();
+            visit_direct_images(ewald, displacement, |_, radius| {
+                value += (libm::erfc(alpha * radius) - libm::erfc(gamma * radius)) / radius;
+            })?;
+            for (k,(_,weight)) in reciprocal_terms.iter().enumerate() {
+                let [ci,si]=phases[k*structure.natoms+i];
+                let [cj,sj]=phases[k*structure.natoms+j];
+                value+=weight*(ci*cj+si*sj);
             }
             if i == j {
                 value += get_eeq_eta(structure.elements[i].atomic_number())
@@ -115,6 +174,25 @@ pub(super) fn fill_coulomb_matrix(structure: &Structure, matrix: &mut DMatrix<f6
     Some(())
 }
 
+// Geometric real-space derivatives are independent of the charge and adjoint RHS.
+// The i>=j triangular ordering is the same as the contraction below.
+fn direct_pair(ewald: &Ewald, i: usize, j: usize) -> Option<(Vector3<f64>, Matrix3<f64>)> {
+    let displacement = ewald.positions[j] - ewald.positions[i];
+    let gamma = 1.0 / (ewald.radii[i].powi(2) + ewald.radii[j].powi(2)).sqrt();
+    let mut pair_gradient = Vector3::zeros();
+    let mut pair_virial = Matrix3::zeros();
+    visit_direct_images(ewald, displacement, |vector, radius| {
+        let value = (libm::erfc(ewald.alpha * radius) - libm::erfc(gamma * radius)) / radius;
+        let slope = (2.0 / PI.sqrt()
+            * (gamma * (-(gamma * radius).powi(2)).exp()
+                - ewald.alpha * (-(ewald.alpha * radius).powi(2)).exp())
+            - value) / radius.powi(2);
+        pair_gradient += slope * vector;
+        pair_virial += slope * vector * vector.transpose();
+    })?;
+    Some((pair_gradient, pair_virial))
+}
+
 /// Contract −zᵀ(dA)q using the same image sums as the charge matrix.
 pub(super) fn contract_coulomb_derivatives(
     structure: &Structure,
@@ -122,56 +200,122 @@ pub(super) fn contract_coulomb_derivatives(
     adjoint: &[f64],
     gradient: &mut [Vector3<f64>],
     virial: &mut Matrix3<f64>,
+    ewald: &Ewald,
 ) -> Option<()> {
-    let Ewald {
-        alpha,
-        radii,
-        positions,
-        direct_radius,
-        direct,
-        reciprocal_terms,
-    } = ewald(structure)?;
-    for i in 0..structure.natoms {
+    let n = structure.natoms;
+    if charges.len() != n || adjoint.len() < n { return None; }
+    // Cache only small/mid-size bulk cells (a triangular O(N²) table).
+    // Large cells retain the allocation-free on-demand contraction.
+    let cached = if n <= 256 {
+        Some(ewald.direct_pairs.get_or_init(|| {
+            let mut pairs = Vec::with_capacity(n * (n + 1) / 2);
+            for i in 0..n {
+                for j in 0..=i { pairs.push(direct_pair(ewald, i, j)?); }
+            }
+            Some(pairs)
+        }).as_ref()?)
+    } else { None };
+    for i in 0..n {
         for j in 0..=i {
-            let displacement = positions[j] - positions[i];
-            let gamma = 1.0 / (radii[i].powi(2) + radii[j].powi(2)).sqrt();
-            let weight =
-                -adjoint[i] * charges[j] - if i == j { 0.0 } else { adjoint[j] * charges[i] };
-            let mut pair_gradient = Vector3::zeros();
-            let mut pair_virial = Matrix3::zeros();
-            for translation in &direct {
-                let vector = displacement + translation;
-                let radius = vector.norm();
-                if radius <= 1e-12 || radius > direct_radius {
-                    continue;
-                }
-                let value = (libm::erfc(alpha * radius) - libm::erfc(gamma * radius)) / radius;
-                let slope = (2.0 / PI.sqrt()
-                    * (gamma * (-(gamma * radius).powi(2)).exp()
-                        - alpha * (-(alpha * radius).powi(2)).exp())
-                    - value)
-                    / radius.powi(2);
-                pair_gradient += slope * vector;
-                pair_virial += slope * vector * vector.transpose();
-            }
-            for (vector, coefficient) in &reciprocal_terms {
-                let phase = displacement.dot(vector);
-                pair_gradient -= coefficient * phase.sin() * vector;
-                pair_virial += coefficient
-                    * phase.cos()
-                    * ((2.0 / vector.norm_squared() + 0.5 / alpha.powi(2))
-                        * vector
-                        * vector.transpose()
-                        - Matrix3::identity());
-            }
+            let weight = -adjoint[i] * charges[j]
+                - if i == j { 0.0 } else { adjoint[j] * charges[i] };
+            let uncached;
+            let pair = if let Some(pairs) = cached {
+                &pairs[i * (i + 1) / 2 + j]
+            } else {
+                uncached = direct_pair(ewald, i, j)?;
+                &uncached
+            };
             if i != j {
-                gradient[j] += weight * pair_gradient;
-                gradient[i] -= weight * pair_gradient;
+                gradient[j] += weight * pair.0;
+                gradient[i] -= weight * pair.0;
             }
-            *virial += weight * pair_virial;
+            *virial += weight * pair.1;
+        }
+    }
+    let alpha = ewald.alpha;
+    let reciprocal_terms = &ewald.reciprocal_terms;
+    let phases = &ewald.phases;
+    // The Fourier contraction is -Re[Z*(G) Q(G)] with
+    // Q(G)=sum_j q_j exp(iG.r_j), Z(G)=sum_i z_i exp(iG.r_i).
+    // It is algebraically identical to the full symmetric pair sum, including
+    // diagonal q_i*z_i terms. The gradient uses the exact derivative of this
+    // scalar factor, and the virial uses the unchanged Ewald kernel tensor.
+    let n=structure.natoms;
+    if charges.len()!=n||adjoint.len()<n{return None;}
+    for (k,(vector,coefficient)) in reciprocal_terms.iter().enumerate() {
+        let mut qc=0.0;let mut qs=0.0;let mut zc=0.0;let mut zs=0.0;
+        for i in 0..n {
+            let [c,s]=phases[k*n+i];
+            qc+=charges[i]*c;qs+=charges[i]*s;
+            zc+=adjoint[i]*c;zs+=adjoint[i]*s;
+        }
+        let rho=zc*qc+zs*qs;
+        *virial-=coefficient*rho*((2.0/vector.norm_squared()+0.5/alpha.powi(2))
+            *vector*vector.transpose()-Matrix3::identity());
+        for i in 0..n {
+            let [c,s]=phases[k*n+i];
+            let weight=coefficient*((adjoint[i]*qc+charges[i]*zc)*s
+                -(adjoint[i]*qs+charges[i]*zs)*c);
+            gradient[i]+=weight*vector;
         }
     }
     // Alpha derivatives add a constant matrix. Their contraction vanishes
     // because the fixed-charge adjoint satisfies sum(z_atomic) = 0.
     Some(())
+}
+
+#[cfg(test)]
+mod pair_image_bounds_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn analytic_image_ranges_match_full_skew_lattice_enumeration() {
+        let cell = Matrix3::from_columns(&[
+            Vector3::new(9.0, 0.5, 0.0),
+            Vector3::new(2.3, 8.5, 0.4),
+            Vector3::new(1.1, 2.0, 7.7),
+        ]);
+        let inverse = cell.try_inverse().unwrap();
+        let radius = 25.0;
+        let ewald = Ewald {
+            alpha: 0.17,
+            radii: Vec::new(),
+            positions: Vec::new(),
+            direct_radius: radius,
+            cell,
+            inverse,
+            reciprocal_terms: Vec::new(),
+            phases: Vec::new(),
+            direct_pairs: OnceLock::new(),
+        };
+        let extent = ewald.cell.column_iter().map(|col| col.norm()).sum::<f64>();
+        let old_images = translations(&ewald.cell, radius + extent).unwrap();
+        for displacement in [
+            Vector3::zeros(),
+            Vector3::new(3.1, -2.8, 1.5),
+            Vector3::new(-8.3, 6.2, -6.1),
+            Vector3::new(2.6, 8.9, 6.5),
+            Vector3::new(-0.01, 0.03, 0.99),
+        ] {
+            let index = |cart: Vector3<f64>| {
+                let f = ewald.inverse * (cart - displacement);
+                (f.x.round() as i32, f.y.round() as i32, f.z.round() as i32)
+            };
+            let old: BTreeSet<_> = old_images
+                .iter()
+                .filter_map(|t| {
+                    let vector = displacement + t;
+                    let r = vector.norm();
+                    (r > 1.0e-12 && r <= radius).then(|| index(vector))
+                })
+                .collect();
+            let mut new = BTreeSet::new();
+            visit_direct_images(&ewald, displacement, |vector, _| {
+                assert!(new.insert(index(vector)), "image visited twice");
+            }).unwrap();
+            assert_eq!(new, old, "skew-cell translation range must preserve all images");
+        }
+    }
 }

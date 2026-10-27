@@ -12,6 +12,12 @@ use wgpu::util::DeviceExt;
 mod benchmark;
 #[path = "support/dedup.rs"]
 mod dedup;
+#[path = "support/expanded.rs"]
+mod expanded;
+#[path = "support/expanded_lifecycle.rs"]
+mod expanded_lifecycle;
+#[path = "support/browser.rs"]
+mod browser;
 
 fn context() -> Arc<GpuD4Context> {
     static CONTEXT: OnceLock<Arc<GpuD4Context>> = OnceLock::new();
@@ -64,7 +70,7 @@ fn cn(s: &Structure, m: &Model, cutoff: f64) -> Vec<f64> {
         .iter()
         .map(|e| e.atomic_number() as usize)
         .collect::<Vec<_>>();
-    let trans = Array2::zeros((3, 1));
+    let trans = mctc::lattice::lattice_points_for_structure_cutoff(s,cutoff).unwrap();
     let mut out = Array1::zeros(n);
     if matches!(m, Model::D4SRev(_)) {
         ncoord::get_coordination_number_erf(

@@ -32,3 +32,7 @@ dftd3 = { workspace = true, features = ["webgpu"] }
 [[example]]
 name = "d3_d4_gpu_cost"
 required-features = ["webgpu"]
+
+[[example]]
+name = "d4_expanded_cost"
+required-features = ["webgpu"]

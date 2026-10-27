@@ -228,7 +228,19 @@ impl GpuPeriodicD3 {
         cutoff: D3Cutoff,
         convention: PeriodicGradientConvention,
     ) -> GpuResult<Self> {
-        Self::with_capacity_damping(context, structure, damping, cutoff, convention, 128).await
+        // Without ATM (s9=0), the WGSL neighbor builder never writes
+        // or reads three-body neighbor records. Retaining 128 records per
+        // workgroup lane wastes 256 KiB per basis atom and rejects otherwise
+        // valid force supercells (for example 6x6x6 graphite on Metal).
+        // One slot retains a legal layout; energy, forces and sigma still
+        // traverse every pair out to the original two-body cutoff.
+        // With ATM enabled preserve the full checked 128-record capacity.
+        let per_lane = if super::pack_damping(damping)?.scales[2] == 0.0 {
+            1
+        } else {
+            128
+        };
+        Self::with_capacity_damping(context, structure, damping, cutoff, convention, per_lane).await
     }
 
     #[cfg(test)]
