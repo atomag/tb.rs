@@ -136,6 +136,149 @@ impl MetricRepairGraph {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
+fn terminal_frame_kernels_cover_odd_tiles_and_match_f64() {
+    use ndarray::{Array2, ArrayView2};
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    for n in [2_usize, 17, 31] {
+        let mut v = (0..n).map(|i| ((i * 7 + 3) % 19) as f64 - 9.0).collect::<Vec<_>>();
+        let norm = v.iter().map(|x| x*x).sum::<f64>().sqrt();
+        for value in &mut v { *value /= norm; }
+        let q = Array2::from_shape_fn((n,n), |(i,j)| {
+            ((if i == j { 1.0001 } else { 0.0 }) - 2.0*v[i]*v[j]
+                + 0.0003*((i*5+j*17) as f64).sin()) as f32
+        });
+        let x = Array2::from_shape_fn((n,n), |(i,j)| {
+            ((if i == j { 1.0 + 0.01*i as f64 } else { 0.0 })
+                + 0.003*((i*11+j*3) as f64).cos()) as f32
+        });
+        let qb = context.create_storage("frame oracle Q", q.as_slice().unwrap()).unwrap();
+        let xb = context.create_storage("frame oracle X", x.as_slice().unwrap()).unwrap();
+        let metric = context.create_mutable_readback_storage("frame poison metric", &vec![f32::NAN;n*n]).unwrap();
+        let product = context.create_mutable_readback_storage("frame poison product", &vec![f32::NAN;n*n]).unwrap();
+        let copied = context.create_mutable_readback_storage("frame poison copy", &vec![f32::NAN;n*n]).unwrap();
+        let params = context.create_uniform("frame oracle params", &MatrixParamsGpu {
+            n:n as u32, m:n as u32, inner:1, cols:0, diagonal_floor:0.0,
+            reserved0:0.0, reserved1:0.0, reserved2:0.0,
+        });
+        let mut encoder = context.device.create_command_encoder(&Default::default());
+        let groups = [div_ceil(n as u32,16),div_ceil(n as u32,16),1];
+        context.encode_dispatch(&mut encoder, find_kernel("spectral_terminal_frame_metric_main").unwrap(),
+            &[(0,&params),(1,&qb),(3,&metric)], groups);
+        context.encode_dispatch(&mut encoder, find_kernel("spectral_terminal_frame_materialize_main").unwrap(),
+            &[(0,&params),(1,&xb),(2,&qb),(3,&product)], groups);
+        context.encode_dispatch(&mut encoder, find_kernel("spectral_terminal_frame_copy_main").unwrap(),
+            &[(0,&params),(1,&qb),(3,&copied)], [div_ceil((n*n) as u32,64),1,1]);
+        let values = context.begin_readback_many(encoder,
+            &[(&metric,n*n*4),(&product,n*n*4),(&copied,n*n*4)], "frame odd-tile oracle",
+        ).unwrap().wait_decode(|b| {
+            (0..3).map(|i|pod_vec_from_bytes::<f32>(b[i],n*n,"frame oracle")).collect::<Result<Vec<_>>>()
+        }).unwrap();
+        let q64 = q.mapv(f64::from);
+        let expected_metric = q64.t().dot(&q64)-Array2::<f64>::eye(n);
+        let expected_product = x.mapv(f64::from).dot(&q64);
+        for (index, expected) in [expected_metric, expected_product].iter().enumerate() {
+            let actual = ArrayView2::from_shape((n,n),&values[index]).unwrap();
+            for (&a,&b) in actual.iter().zip(expected) {
+                assert!(a.is_finite() && (f64::from(a)-b).abs()<3e-7,
+                    "n={n} output={index} actual={a:e} reference={b:e}");
+            }
+        }
+        assert_eq!(values[2].as_slice(),q.as_slice().unwrap(),"full copy write coverage n={n}");
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn terminal_subulp_rotation_preserves_realized_secant_displacement() {
+    use ndarray::{Array2, ArrayView2};
+    // Exact two-orbital block and native f32 X from the public Li failure.
+    let c = [0.18851862847805023_f32, 4.786667346954346,
+             0.18852470815181732, -4.7866668701171875];
+    let s = [7.045156002044678_f32, 7.023333549499512,
+             7.023333549499512, 7.045156002044678];
+    let x = [3.5179901123046875_f32, -3.251380205154419,
+             -3.251380205154419, 3.5179901123046875];
+    let direction = [0.0_f32, 1.2518135008576792e-6,
+                     -1.2518135008576792e-6, 0.0];
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    let fock = context.create_mutable_storage("rotation F", &[1.0_f32,0.0,0.0,1.0]).unwrap();
+    let overlap = context.create_storage("rotation S", &s).unwrap();
+    let mut graph = ScfSpectralResident::new_with_fock_buffers(
+        &context, &[&fock], &x, [1.0; 2], 1, 2, 12, 1e-6,
+    ).unwrap();
+    graph.enable_metric_repair(&context, &overlap).unwrap();
+    let frame = context.create_output::<f32>("rotation frame", 4).unwrap();
+    let mut previous = None;
+    for _epoch in 0..2 {
+        context.write_buffer(graph.coefficients(0).unwrap(), 0, bytemuck::cast_slice(&c));
+        context.write_buffer(&graph.channels[0].sorted_vectors, 0, bytemuck::cast_slice(&direction));
+        context.write_buffer(&frame, 0, bytemuck::cast_slice(&[f32::NAN; 4]));
+        let mut encoder = context.device.create_command_encoder(&Default::default());
+        graph.encode_terminal_frame_start(&context, &mut encoder, &frame).unwrap();
+        for _ in 0..16 {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            graph.encode_terminal_frame_update(
+                &context, &mut pass, &mut ResidentDispatchCursor::direct(), &frame,
+            ).unwrap();
+        }
+        let actual = context.begin_readback_many(
+            encoder, &[(graph.coefficients(0).unwrap(), 16)], "rotation result",
+        ).unwrap().wait_decode(|b| pod_vec_from_bytes::<f32>(b[0], 4, "rotation C")).unwrap();
+        let initial = ArrayView2::from_shape((2, 2), &c).unwrap().mapv(f64::from);
+        let final_c = ArrayView2::from_shape((2, 2), &actual).unwrap().mapv(f64::from);
+        let metric = ArrayView2::from_shape((2, 2), &s).unwrap().mapv(f64::from);
+        let delta = initial.t().dot(&metric.dot(&(&final_c - &initial)));
+        let realized = 0.5 * (delta[[0, 1]] - delta[[1, 0]]);
+        let requested = -0.5 * f64::from(direction[1]) * 16.0;
+        let defect = final_c.t().dot(&metric.dot(&final_c)) - Array2::<f64>::eye(2);
+        let metric_error = defect.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+        eprintln!("TERMINAL_REPRESENTED_ROTATION requested={requested:e} realized={realized:e} metric={metric_error:e}");
+        assert!((realized-requested).abs() < 0.25 * requested.abs());
+        assert!(metric_error < 1e-6);
+        if let Some(expected) = &previous { assert_eq!(&actual, expected, "frame generation reset"); }
+        previous = Some(actual);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn terminal_physical_metric_pair_rounding_matches_f64() {
+    use ndarray::{Array2, ArrayView2};
+    // Captured +1.25e-5 public Li after the first physical polar pass.
+    let c = [0.18860138952732086_f32, 4.7888102531433105,
+             0.18847019970417023, -4.788815021514893];
+    let s = [7.044091701507568_f32, 7.022288799285889,
+             7.022288799285889, 7.044091701507568];
+    let cd = ArrayView2::from_shape((2,2), &c).unwrap().mapv(f64::from);
+    let sd = ArrayView2::from_shape((2,2), &s).unwrap().mapv(f64::from);
+    let error = cd.t().dot(&sd.dot(&cd)) - Array2::<f64>::eye(2);
+    assert!(error[[0,1]].abs() > 1e-6, "nonvacuous physical metric red");
+    let expected = (&cd - &cd.dot(&error).mapv(|v| 0.5*v)).mapv(|v| v as f32);
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    let overlap = context.create_storage("pair S", &s).unwrap();
+    let input = context.create_storage("pair C", &c).unwrap();
+    let output = context.create_output::<f32>("pair corrected C", 4).unwrap();
+    let params = context.create_uniform("pair params", &MatrixParamsGpu {
+        n:2, m:2, inner:0, cols:0, diagonal_floor:0.0,
+        reserved0:0.0, reserved1:0.0, reserved2:0.0,
+    });
+    let graph = MetricRepairGraph::new(&context, &overlap, 2, None).unwrap();
+    let mut encoder = context.device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        graph.encode(&context, &mut pass, &mut ResidentDispatchCursor::direct(),
+            &params, &input, &output).unwrap();
+    }
+    let actual = context.begin_readback_many(encoder, &[(&output,16)], "pair result")
+        .unwrap().wait_decode(|b| pod_vec_from_bytes::<f32>(b[0],4,"pair C")).unwrap();
+    assert_eq!(actual, expected.as_slice().unwrap());
+    let final_c = ArrayView2::from_shape((2,2), &actual).unwrap().mapv(f64::from);
+    let defect = final_c.t().dot(&sd.dot(&final_c)) - Array2::<f64>::eye(2);
+    assert!(defect.iter().all(|v| v.abs() < 7e-7));
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
 fn compensated_metric_repair_matches_f64_and_removes_drift() {
     use ndarray::{Array2, ArrayView2};
     let context = WebGpuContext::request_blocking().expect("native WebGPU required");
@@ -1060,6 +1203,7 @@ fn terminal_multisecant_resolves_signed_modes_and_resets_history() {
     graph.enable_metric_repair(&context, &overlap).unwrap();
     let history = context.create_output::<f32>("multimode inverse history",
         ScfSpectralResident::multisecant_state_len(n).unwrap()).unwrap();
+    let frame = context.create_output::<f32>("multimode frame", n*n).unwrap();
     let partials = context.create_output::<[f32;4]>("multimode scratch", n.div_ceil(16).pow(2)).unwrap();
     let mut encoder = context.device.create_command_encoder(&Default::default());
     graph.encode(&context, &mut encoder).unwrap();
@@ -1088,6 +1232,9 @@ fn terminal_multisecant_resolves_signed_modes_and_resets_history() {
         // The previous solve's ring remains allocated. Resetting the header
         // alone must exclude its stale steps from the next solve.
         context.write_buffer(&history, 0, bytemuck::cast_slice(&[1.0_f32,0.0,0.0,0.0]));
+        let mut reset = context.device.create_command_encoder(&Default::default());
+        graph.encode_terminal_frame_start(&context, &mut reset, &frame).unwrap();
+        context.queue.submit([reset.finish()]);
         let occ = c.slice(s![..,..occupied]);
         let mut p = 2.0 * occ.dot(&occ.t());
         for _ in 0..8 {
@@ -1095,7 +1242,7 @@ fn terminal_multisecant_resolves_signed_modes_and_resets_history() {
             context.write_buffer(&fock,0,bytemuck::cast_slice(raw.mapv(|v| v as f32).as_slice().unwrap()));
             let mut encoder = context.device.create_command_encoder(&Default::default());
             graph.encode_terminal_multisecant_with_cursor(&context, &mut encoder,
-                Some(&fock), &history, &partials, &mut ResidentDispatchCursor::direct()).unwrap();
+                Some(&fock), &history, &partials, &mut ResidentDispatchCursor::direct(), &frame).unwrap();
             let density = context.begin_readback_many(encoder,
                 &[(graph.density(0).unwrap(),n*n*4)], "independent quadratic response")
                 .unwrap().wait_decode(|b| pod_vec_from_bytes::<f32>(b[0],n*n,"P")).unwrap();
@@ -1642,15 +1789,107 @@ impl ScfSpectralResident {
             .ok_or_else(|| Error::InvalidInput("terminal multisecant history extent overflow".into()))
     }
 
+    /// Start a new coefficient generation in the native orthonormal frame.
+    /// Recompute Q=X^T S C; no state survives a new terminal entry.
+    pub(super) fn encode_terminal_frame_start(
+        &self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder,
+        frame: &wgpu::Buffer,
+    ) -> Result<()> {
+        let repair = self.metric_repair.as_ref()
+            .ok_or_else(|| Error::InvalidInput("terminal frame metric missing".into()))?;
+        let groups = [div_ceil(self.n as u32, 16), div_ceil(self.n as u32, 16), 1];
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        let mut cursor = ResidentDispatchCursor::direct();
+        context.encode_dispatch_in_pass_with_cursor(
+            &mut pass, find_kernel("spectral_metric_product_main")?,
+            &[(0, &self.matrix_params), (1, &self.channels[0].coefficients),
+              (2, &repair.overlap), (3, &repair.product)], groups, &mut cursor,
+        );
+        context.encode_dispatch_in_pass_with_cursor(
+            &mut pass, find_kernel("spectral_rayleigh_main")?,
+            &[(0, &self.matrix_params), (1, &self.orthogonalizer),
+              (3, &repair.product), (5, frame)], groups, &mut cursor,
+        );
+        Ok(())
+    }
+
+    fn encode_terminal_frame_update(
+        &self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>,
+        cursor: &mut ResidentDispatchCursor<'_>, frame: &wgpu::Buffer,
+    ) -> Result<()> {
+        let channel = &self.channels[0];
+        let groups = [div_ceil(self.n as u32, 16), div_ceil(self.n as u32, 16), 1];
+        context.encode_dispatch_in_pass_with_cursor(
+            pass, find_kernel("spectral_metric_correct_main")?,
+            &[(0, &self.matrix_params), (1, frame), (4, &channel.sorted_vectors),
+              (5, &channel.basis)], groups, cursor,
+        );
+        context.encode_dispatch_in_pass_with_cursor(
+            pass, find_kernel("spectral_terminal_frame_metric_main")?,
+            &[(0, &self.matrix_params), (1, &channel.basis),
+              (3, &channel.projected)], groups, cursor,
+        );
+        context.encode_dispatch_in_pass_with_cursor(
+            pass, find_kernel("spectral_metric_correct_main")?,
+            &[(0, &self.matrix_params), (1, &channel.basis),
+              (4, &channel.projected), (5, frame)], groups, cursor,
+        );
+        // X is only approximately S-orthonormal in f32. The unchanged terminal
+        // quality gate validates this materialized high C, never Q alone.
+        context.encode_dispatch_in_pass_with_cursor(
+            pass, find_kernel("spectral_terminal_frame_materialize_main")?,
+            &[(0, &self.matrix_params), (1, &self.orthogonalizer),
+              (2, frame), (3, &channel.basis)], groups, cursor,
+        );
+        let repair = self.metric_repair.as_ref().expect("terminal frame metric");
+        // One physical polar pass corrects X and materialization roundoff.
+        // The same defect acts on Q; never recompute Q from rounded C here.
+        repair.encode(context, pass, cursor, &self.matrix_params,
+            &channel.basis, &channel.coefficients)?;
+        context.encode_dispatch_in_pass_with_cursor(
+            pass, find_kernel("spectral_metric_correct_main")?,
+            &[(0, &self.matrix_params), (1, frame),
+              (4, &channel.projected), (5, &channel.basis)], groups, cursor,
+        );
+        context.encode_dispatch_in_pass_with_cursor(
+            pass, find_kernel("spectral_terminal_frame_copy_main")?,
+            &[(0, &self.matrix_params), (1, &channel.basis), (3, frame)],
+            [div_ceil((self.n * self.n) as u32, 64), 1, 1], cursor,
+        );
+        // A second fixed physical pass handles asymmetric AO representability:
+        // the first polar pass can lose one of a paired off-diagonal updates.
+        // Recompute the defect of the actual published high C, and apply exactly
+        // that same defect to Q. All physical consumers still use this high C.
+        repair.encode(context, pass, cursor, &self.matrix_params,
+            &channel.coefficients, &channel.basis)?;
+        context.encode_dispatch_in_pass_with_cursor(
+            pass, find_kernel("spectral_terminal_frame_copy_main")?,
+            &[(0, &self.matrix_params), (1, &channel.basis), (3, &channel.coefficients)],
+            [div_ceil((self.n * self.n) as u32, 64), 1, 1], cursor,
+        );
+        context.encode_dispatch_in_pass_with_cursor(
+            pass, find_kernel("spectral_metric_correct_main")?,
+            &[(0, &self.matrix_params), (1, frame),
+              (4, &channel.projected), (5, &channel.basis)], groups, cursor,
+        );
+        context.encode_dispatch_in_pass_with_cursor(
+            pass, find_kernel("spectral_terminal_frame_copy_main")?,
+            &[(0, &self.matrix_params), (1, &channel.basis), (3, frame)],
+            [div_ceil((self.n * self.n) as u32, 64), 1, 1], cursor,
+        );
+        Ok(())
+    }
+
     pub(super) fn encode_terminal_multisecant_with_cursor(
         &self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder,
         raw_fock: Option<&wgpu::Buffer>, history: &wgpu::Buffer,
         partials: &wgpu::Buffer, cursor: &mut ResidentDispatchCursor<'_>,
+        frame: &wgpu::Buffer,
     ) -> Result<()> {
         if history.size() < (Self::multisecant_state_len(self.n)? as u64) * 4 {
             return Err(Error::InvalidInput("terminal multisecant history buffer is too small".into()));
         }
-        self.encode_terminal_correction_with_cursor(context, encoder, raw_fock, history, partials, cursor, true)
+        self.encode_terminal_correction_with_cursor(context, encoder, raw_fock, history, partials, cursor, true, Some(frame))
     }
 
     /// Near-stationary scalar secant correction retained as a reference algorithm.
@@ -1665,13 +1904,14 @@ impl ScfSpectralResident {
         partials: &wgpu::Buffer,
         cursor: &mut ResidentDispatchCursor<'_>,
     ) -> Result<()> {
-        self.encode_terminal_correction_with_cursor(context, encoder, raw_fock, secant, partials, cursor, false)
+        self.encode_terminal_correction_with_cursor(context, encoder, raw_fock, secant, partials, cursor, false, None)
     }
 
     fn encode_terminal_correction_with_cursor(
         &self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder,
         raw_fock: Option<&wgpu::Buffer>, secant: &wgpu::Buffer,
         partials: &wgpu::Buffer, cursor: &mut ResidentDispatchCursor<'_>, multisecant: bool,
+        frame: Option<&wgpu::Buffer>,
     ) -> Result<()> {
         let repair = self
             .metric_repair
@@ -1729,26 +1969,30 @@ impl ScfSpectralResident {
             [div_ceil(n * n, 64), 1, 1],
             cursor,
         );
-        context.encode_dispatch_in_pass_with_cursor(
-            &mut pass,
-            find_kernel("spectral_metric_correct_main")?,
-            &[
-                (0, &self.matrix_params),
-                (1, &channel.coefficients),
-                (4, &channel.sorted_vectors),
-                (5, &channel.basis),
-            ],
-            groups,
-            cursor,
-        );
-        repair.encode(
-            context,
-            &mut pass,
-            cursor,
-            &self.matrix_params,
-            &channel.basis,
-            &channel.coefficients,
-        )?;
+        if let Some(frame) = frame {
+            self.encode_terminal_frame_update(context, &mut pass, cursor, frame)?;
+        } else {
+            context.encode_dispatch_in_pass_with_cursor(
+                &mut pass,
+                find_kernel("spectral_metric_correct_main")?,
+                &[
+                    (0, &self.matrix_params),
+                    (1, &channel.coefficients),
+                    (4, &channel.sorted_vectors),
+                    (5, &channel.basis),
+                ],
+                groups,
+                cursor,
+            );
+            repair.encode(
+                context,
+                &mut pass,
+                cursor,
+                &self.matrix_params,
+                &channel.basis,
+                &channel.coefficients,
+            )?;
+        }
         context.encode_dispatch_in_pass_with_cursor(
             &mut pass,
             find_kernel("density_compensated_rollover_main")?,
@@ -2338,6 +2582,13 @@ impl ScfSpectralResident {
 
     pub(super) fn eigenvalues(&self, spin: usize) -> Option<&wgpu::Buffer> {
         self.channels.get(spin).map(|channel| &channel.eigenvalues)
+    }
+
+    #[cfg(test)]
+    pub(super) fn terminal_diagnostic_buffers(&self) -> [&wgpu::Buffer; 4] {
+        [&self.metric_repair.as_ref().expect("terminal metric").overlap,
+         &self.channels[0].projected, &self.channels[0].sorted_vectors,
+         &self.orthogonalizer]
     }
 
     pub(super) fn coefficients(&self, spin: usize) -> Option<&wgpu::Buffer> {

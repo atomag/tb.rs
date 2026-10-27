@@ -107,6 +107,7 @@ fn evaluate(index:u32,kind:u32) {
     let displacement=select(ai.position.xyz-aj.position.xyz,vec3<f32>(0.0),i==j);
     var a:Accumulator;
     var factor=0.0;
+    var central_reference_factor=0.0;
     if kind==1u {
         factor=si.hardness.z*si.charge.x*si.charge.x*sj.charge.x/3.0;
         for(var image=0u;image<params.tb3.y;image+=1u) {
@@ -135,8 +136,10 @@ fn evaluate(index:u32,kind:u32) {
         let reciprocal2=2.0*PI/determinant*cross(params.cell0.xyz,params.cell1.xyz);
         let alpha=params.values.x;let screening=params.values.z;let ws_weight=1.0/f32(t.w);
         let gamma_derivative=2.0/((ui+uj)*(ui+uj))*vec2<f32>(uj*uj,ui*ui);
-        factor=select(1.0,0.5,t.x==t.y)*si.charge.x*sj.charge.x;
-        if i!=j {factor+=si.charge.x*sj.charge.y+sj.charge.x*si.charge.y;}
+        let pair_weight=select(1.0,0.5,t.x==t.y);
+        let reference_factor=pair_weight*(si.charge.x*sj.charge.y+sj.charge.x*si.charge.y);
+        factor=pair_weight*si.charge.x*sj.charge.x+reference_factor;
+        if i==j {central_reference_factor=reference_factor;}
         for(var ws=0u;ws<t.w;ws+=1u) {
             let rij=displacement-translation(t.z+ws);
             for(var image=0u;image<params.ewald.y;image+=1u) {
@@ -170,6 +173,13 @@ fn evaluate(index:u32,kind:u32) {
     if i!=j {result.gi=ge;result.gj=vec4<f32>(-ge.xyz,0.0);} else {result.gi.w=ge.w;}
     result.sigma0=factor*(a.sums[1]-a.corrections[1]);result.sigma1=factor*(a.sums[2]-a.corrections[2]);result.sigma2=factor*(a.sums[3]-a.corrections[3]);
     result.cn=vec4<f32>(factor*dcn*(a.sums[4]-a.corrections[4]).xy,0.0,0.0);
+    if central_reference_factor!=0.0 {
+        // The central hardness is removed once. All image and Ewald terms stay.
+        let dgamma=2.0/((ui+uj)*(ui+uj))*vec2<f32>(uj*uj,ui*ui);
+        result.gi.w-=central_reference_factor*gamma;
+        result.cn.x-=central_reference_factor*dcn.x*dgamma.x;
+        result.cn.y-=central_reference_factor*dcn.y*dgamma.y;
+    }
     store(index,result);
 }
 @compute @workgroup_size(64,1,1)

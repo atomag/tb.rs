@@ -106,12 +106,14 @@ impl Default for ScfSubspaceSettings {
 /// Policy for the periodic g-xTB translation-sector eigensolver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ScfTranslationBlockPolicy {
-    /// Select the translation-sector route when its structural contract is satisfied.
+    /// Use translation sectors only for a roundoff-invariant overlap, Fock
+    /// and density. A broken iterate permanently selects the canonical route.
     #[default]
     Automatic,
-    /// Request the route without detailed matrix diagnostics.
+    /// Request the same exact-only route without detailed matrix diagnostics.
     Enabled,
-    /// Force the route and emit its detailed diagnostic trace.
+    /// Explicitly permit symmetry-constrained Reynolds projection and emit
+    /// detailed diagnostics. This can change the physical SCF trajectory.
     ForcedDiagnostic,
     /// Retain the canonical full-matrix route.
     Disabled,
@@ -146,6 +148,60 @@ impl Default for ScfExecutionPolicy {
     }
 }
 
+/// Explicit periodic full-Fock Pulay mixing for zero-temperature CPU g-xTB.
+///
+/// Banerjee, Suryanarayana and Pask, Chem. Phys. Lett. 647 (2016), 31-35,
+/// arXiv:1512.01604, equations (2)-(5). Linear steps alternate with damped
+/// Anderson extrapolation; the Hamiltonian, occupations and stopping criteria
+/// are unchanged. `None` in the SCF configuration retains released DIIS.
+///
+/// ```
+/// use tb::{scf::ScfGxtbPeriodicPulay, xtb::ScfOptions};
+/// let options = ScfOptions {
+///     gxtb_periodic_pulay: Some(ScfGxtbPeriodicPulay::new(3, 0.2).unwrap()),
+///     ..ScfOptions::default()
+/// };
+/// assert_eq!(options.gxtb_periodic_pulay.unwrap().interval(), 3);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScfGxtbPeriodicPulay {
+    interval: usize,
+    mixing: f64,
+}
+
+impl ScfGxtbPeriodicPulay {
+    /// Construct an explicit mixing policy. The interval must be positive and
+    /// the mixing fraction finite and in (0, 1]. Interval one and fraction one
+    /// reproduce the legacy extrapolation, including its startup damping.
+    pub fn new(interval: usize, mixing: f64) -> crate::error::Result<Self> {
+        if interval == 0 || !mixing.is_finite() || mixing <= 0.0 || mixing > 1.0 {
+            return Err(crate::error::Error::InvalidInput(
+                "periodic Pulay requires interval >= 1 and finite mixing in (0, 1]".into(),
+            ));
+        }
+        Ok(Self { interval, mixing })
+    }
+
+    /// Number of macrocycles between Pulay extrapolations.
+    pub fn interval(self) -> usize {
+        self.interval
+    }
+
+    /// Mixing fraction for periodic linear and extrapolation steps.
+    pub fn mixing(self) -> f64 {
+        self.mixing
+    }
+}
+
+impl Default for ScfGxtbPeriodicPulay {
+    fn default() -> Self {
+        Self {
+            interval: 3,
+            mixing: 0.2,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ScfSettings {
     /// Convergence criteria
@@ -159,6 +215,9 @@ pub struct ScfSettings {
     pub initial_magnetic_moments: Option<Vec<f64>>,
     /// Temporary AO-MO virtual level shift.
     pub level_shift: Option<f64>,
+    /// Optional periodic full-Fock Pulay. CPU g-xTB at zero temperature only;
+    /// incompatible with orbital optimizers and level shifting. No auto-retry.
+    pub gxtb_periodic_pulay: Option<ScfGxtbPeriodicPulay>,
     /// Electronic temperature for smearing
     pub temperature: f64,
     /// Generalized eigensolver used for AO diagonalization.
@@ -412,6 +471,7 @@ impl Default for ScfSettings {
             initial_guess: InitialGuess::Sad,
             initial_magnetic_moments: None,
             level_shift: None,
+            gxtb_periodic_pulay: None,
             temperature: 0.0,
             eigensolver: ScfEigensolver::default(),
             build_xmat: false,

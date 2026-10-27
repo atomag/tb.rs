@@ -232,7 +232,8 @@ pub(super) fn append(
                 nat,
             )?;
 
-            if channel == 1 {
+            // Internal pre/post and D4 CN all carry physical image virials.
+            {
                 let sigma_params = build.uniform(
                     "CN response sigma gather parameters",
                     &[u32n(count)?, u32n(rows.post_sigma)?, 0, 0],

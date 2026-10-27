@@ -140,6 +140,66 @@ fn max_density_response_delta(lhs: &[Array2<f64>], rhs: &[Array2<f64>]) -> Resul
     Ok(max_delta)
 }
 
+// This is a startup representation check, not an SCF acceptance tolerance.
+// Charge-only guesses have no coherent orbital projector and must be
+// diagonalized once before an orbital optimizer may replace the eigensolve.
+fn initial_orbital_reference_is_coherent(
+    wfn: &ElectronicState,
+    overlap: &Array2<f64>,
+) -> Result<bool> {
+    let reference = capture_orbital_update_reference(wfn)?;
+    if wfn.density.len() != wfn.nspin {
+        return Err(Error::InvalidInput(
+            "initial orbital-reference density channel mismatch".into(),
+        ));
+    }
+    for spin in 0..wfn.nspin {
+        let c = &reference.coefficients[spin];
+        let density = &wfn.density[spin];
+        let occ = &reference.occupations[spin];
+        if overlap.dim() != (c.nrows(), c.nrows())
+            || density.dim() != overlap.dim()
+            || !c
+                .iter()
+                .chain(density.iter())
+                .chain(occ.iter())
+                .chain(overlap.iter())
+                .all(|v| v.is_finite())
+        {
+            return Err(Error::InvalidInput(
+                "invalid initial orbital-reference dimensions or values".into(),
+            ));
+        }
+        let mut weighted = c.clone();
+        for (col, &value) in occ.iter().enumerate() {
+            let value = if value.abs() > crate::electronic::OCC_TAIL_CUTOFF {
+                value
+            } else {
+                0.0
+            };
+            weighted.column_mut(col).mapv_inplace(|v| v * value);
+        }
+        let reconstructed = weighted.dot(&c.t());
+        if reconstructed
+            .iter()
+            .zip(density.iter())
+            .any(|(a, b)| (a - b).abs() > 1e-8)
+        {
+            return Ok(false);
+        }
+        let metric = c.t().dot(&overlap.dot(c));
+        for i in 0..metric.nrows() {
+            for j in 0..metric.ncols() {
+                let expected = if i == j { 1.0 } else { 0.0 };
+                if (metric[[i, j]] - expected).abs() > 1e-8 {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
 fn capture_orbital_update_reference(wfn: &ElectronicState) -> Result<OrbitalUpdateReference> {
     let nspin = wfn.nspin.max(1);
     if !matches!(wfn.nspin, 1 | 2) {
@@ -184,6 +244,7 @@ fn capture_orbital_update_reference(wfn: &ElectronicState) -> Result<OrbitalUpda
         coefficients: wfn.coeff.clone(),
         energies: wfn.emo.clone(),
         occupations,
+        raw_occupations: wfn.focc.clone(),
     })
 }
 
@@ -231,23 +292,27 @@ fn assign_orbital_update_occupations(
     wfn: &mut ElectronicState,
     occupations: &[Array1<f64>],
 ) -> Result<()> {
-    let nspin = wfn.nspin.max(1);
-    if wfn.focc.len() != wfn.raw_spin_channels() || occupations.len() != nspin {
+    let raw_channels = wfn.raw_spin_channels();
+    if wfn.focc.len() != raw_channels || occupations.len() != raw_channels {
         return Err(Error::InvalidInput(format!(
-            "orbital-update occupation-channel mismatch: logical={nspin}, raw occupations={}, supplied={}",
+            "orbital-update raw occupation-channel mismatch: expected={raw_channels}, stored={}, supplied={}",
             wfn.focc.len(),
             occupations.len()
         )));
     }
-    for ispin in 0..nspin {
-        if occupations[ispin].len() != wfn.focc[ispin].len() {
+    // Validate the whole snapshot before mutating any channel. A malformed beta
+    // channel must not leave a partially restored alpha occupation behind.
+    for ispin in 0..raw_channels {
+        if occupations[ispin].len() != wfn.focc[ispin].len()
+            || occupations[ispin].iter().any(|value| !value.is_finite())
+        {
             return Err(Error::InvalidInput(format!(
-                "orbital-update occupation channel {ispin} has length {}, expected {}",
-                occupations[ispin].len(),
-                wfn.focc[ispin].len()
+                "orbital-update raw occupation channel {ispin} has invalid length or nonfinite values"
             )));
         }
-        wfn.focc[ispin].assign(&occupations[ispin]);
+    }
+    for (target, source) in wfn.focc.iter_mut().zip(occupations) {
+        target.assign(source);
     }
     Ok(())
 }

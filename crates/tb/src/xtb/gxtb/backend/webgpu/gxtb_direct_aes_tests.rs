@@ -4,6 +4,52 @@ use crate::xtb::gxtb::multipole::electrostatics::{DampingParameters, Electrostat
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, Point3, Vector3};
 use ndarray::Array2;
+
+#[test]
+fn direct_wgsl_aes_physical_ranks_are_invariant_to_ewald_alpha() {
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    let mut f = AesFixture::synthetic(1);
+    f.atoms.truncate(2);
+    f.moments.truncate(2);
+    f.params.cell = [[9.0,0.0,0.0,0.0],[1.3,9.5,0.0,0.0],[0.2,-0.7,10.0,0.0]];
+    f.images.clear();
+    for i in -8..=8 { for j in -8..=8 { for k in -8..=8 { f.images.push([i,j,k,0]); }}}
+    let count = f.images.len() as u32;
+    f.images.push([0;4]);
+    f.tasks = vec![
+        AesTask { atom_ws: [0,0,count,1], parameters: [1.9,0.0,0.0,0.0] },
+        AesTask { atom_ws: [1,0,count,1], parameters: [1.9,0.0,0.0,0.0] },
+        AesTask { atom_ws: [1,1,count,1], parameters: [1.9,0.0,0.0,0.0] },
+    ];
+    f.params.counts = [3,2,count+1,0];
+    f.params.ewald = [0,count,0,count];
+    for rank in 0..3 {
+        f.params.weights[..3].fill(0.0);
+        f.params.weights[rank] = 1.0;
+        for mode in [0,1] {
+            f.params.counts[3] = mode;
+            let mut reference: Option<Vec<[f32;32]>> = None;
+            let mut maximum = 0.0_f64;
+            for alpha in [0.22_f32,0.31,0.43] {
+                f.params.weights[3] = alpha;
+                let graph = AesHarness::new(&context, &f);
+                let (actual,status) = graph.run();
+                assert_eq!(status,0);
+                let magnitude = actual[..3].iter().map(|v| v[3].abs()).sum::<f32>();
+                assert!(magnitude > 1e-7, "nonvacuous rank={rank}");
+                if let Some(first) = &reference {
+                    for (a,b) in actual[..3].iter().zip(first) {
+                        for component in 0..28 {
+                            maximum = maximum.max((f64::from(a[component])-f64::from(b[component])).abs());
+                        }
+                    }
+                } else { reference = Some(actual); }
+            }
+            eprintln!("AES_ALPHA_INVARIANCE rank={rank} mode={mode} max_response_span={maximum:e}");
+            assert!(maximum < 2e-7, "alpha-dependent physical AES rank={rank} mode={mode}: {maximum:e}");
+        }
+    }
+}
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct AesParams {
@@ -283,11 +329,14 @@ fn energy(f: &AesFixture, t: AesTask, cell: [[f64; 3]; 3], r: [f64; 3], cn: [f64
             }
             let pref = fac * (-0.25 * g2 / (alpha * alpha)).exp() / g2;
             let phase = dot(rij, g);
+            // Differentiate the scalar Fourier basis independently: -grad B
+            // for SD and Hess B/3 for SQ, retaining the legacy scalar in mode 2.
+            let (sd_factor, sq_factor) = if f.params.counts[3] == 2 { (2.0, 1.0) } else { (1.0, -1.0/3.0) };
             sum += pref
-                * (2.0 * w[0] * asym[0] * phase.sin() * dot(qa, g)
+                * (sd_factor * w[0] * asym[0] * phase.sin() * dot(qa, g)
                     + asym[1]
                         * phase.cos()
-                        * (w[1] * dot(mi, g) * dot(mj, g) + w[2] * dot(g, qv(g))))
+                        * (w[1] * dot(mi, g) * dot(mj, g) + sq_factor * w[2] * dot(g, qv(g))))
                 / f64::from(nws);
         }
     }
@@ -351,6 +400,17 @@ fn expected(f: &AesFixture, t: AesTask) -> [f64; 32] {
         minus[e] -= h;
         out[24 + e] = (energy(f, t, cell, r, plus) - energy(f, t, cell, r, minus)) / (2.0 * h);
     }
+    if f.params.counts[3] == 1 {
+        // The variational tensor represents symmetric strain. Independently
+        // differentiate both affine components before forming that response.
+        for a in 0..3 {
+            for b in 0..a {
+                let value = 0.5 * (out[12 + 4 * a + b] + out[12 + 4 * b + a]);
+                out[12 + 4 * a + b] = value;
+                out[12 + 4 * b + a] = value;
+            }
+        }
+    }
     out
 }
 #[test]
@@ -364,16 +424,19 @@ fn direct_wgsl_aes_all_ranks_match_energy_fd_cn_and_nine_strain_components() {
         [0.73, 1.1, 0.81],
     ] {
         f.params.weights[..3].copy_from_slice(&weights);
-        let graph = AesHarness::new(&context, &f);
-        let expected = f.tasks.iter().map(|&t| expected(&f, t)).collect::<Vec<_>>();
-        let (actual, status) = graph.run();
-        assert_eq!(status, 0);
-        check_records("aes_rank_energy_fd", &actual, &expected, 1.5e-7, 9e-6);
-        let before = context.telemetry.snapshot();
-        assert_eq!(graph.run(), (actual, 0));
-        let io = context.telemetry.snapshot().delta_since(before);
-        assert_eq!(io.upload_bytes, 0);
-        assert_eq!(io.buffer_allocations, 0);
+        for mode in [0, 1] {
+            f.params.counts[3] = mode;
+            let graph = AesHarness::new(&context, &f);
+            let expected = f.tasks.iter().map(|&t| expected(&f, t)).collect::<Vec<_>>();
+            let (actual, status) = graph.run();
+            assert_eq!(status, 0);
+            check_records("aes_rank_energy_fd", &actual, &expected, 1.5e-7, 9e-6);
+            let before = context.telemetry.snapshot();
+            assert_eq!(graph.run(), (actual, 0));
+            let io = context.telemetry.snapshot().delta_since(before);
+            assert_eq!(io.upload_bytes, 0);
+            assert_eq!(io.buffer_allocations, 0);
+        }
     }
 }
 #[test]
@@ -407,97 +470,105 @@ fn direct_wgsl_aes_matches_maintained_cpu_gradient_sigma_and_scale_owners() {
     )
     .unwrap()
     .with_lattice(Lattice::new(cell), PeriodicBoundary::Bulk);
-    let geometry = crate::coulomb::multipole::periodic_multipole_geometry_f32(&structure).unwrap();
-    let to_int = |matrix: Matrix3<f64>, v: [f32; 4]| {
-        let p = matrix * Vector3::new(f64::from(v[0]), f64::from(v[1]), f64::from(v[2]));
-        assert!(p.iter().all(|x| (x - x.round()).abs() < 1e-4));
-        [
-            p[0].round() as i32,
-            p[1].round() as i32,
-            p[2].round() as i32,
-            0,
-        ]
-    };
-    let inverse = cell.try_inverse().unwrap();
-    f.images = geometry
-        .direct_translations
-        .iter()
-        .map(|&v| to_int(inverse, v))
-        .collect();
-    let nd = f.images.len();
-    f.images.extend(
-        geometry
-            .reciprocal_translations
-            .iter()
-            .map(|&v| to_int(cell.transpose() / (2.0 * std::f64::consts::PI), v)),
-    );
-    let nr = f.images.len() - nd;
-    f.tasks.clear();
-    for i in 0..3 {
-        for j in 0..=i {
-            let begin = f.images.len();
-            let pair = i * 3 + j;
-            for slot in geometry.pair_offsets[pair]..geometry.pair_offsets[pair + 1] {
-                f.images.push(to_int(
-                    inverse,
-                    geometry.ws_translations[geometry.image_indices[slot as usize] as usize],
-                ));
-            }
-            f.tasks.push(AesTask {
-                atom_ws: [
-                    i as u32,
-                    j as u32,
-                    begin as u32,
-                    (f.images.len() - begin) as u32,
-                ],
-                parameters: [1.9, 0.0, 0.0, 0.0],
-            });
-        }
-    }
-    f.params.counts = [f.tasks.len() as u32, 3, f.images.len() as u32, 1];
-    f.params.ewald = [0, nd as u32, nd as u32, nr as u32];
-    f.params.weights = [1.0, 1.0, 1.0, geometry.alpha];
-    let damping = DampingParameters {
-        k3: f64::from(f.params.damping[0]),
-        k5: f64::from(f.params.damping[1]),
-        k3s: f64::from(f.params.damping[2]),
-        k5s: f64::from(f.params.damping[3]),
-        ..DampingParameters::gxtb_2025_defaults()
-    };
-    let scales = f
-        .atoms
-        .iter()
-        .map(|a| {
-            1.0 + f64::from(a.coefficients[0])
-                * ((f64::from(a.descriptor[0]) + 1e-12).sqrt() - 1e-6)
-        })
-        .collect::<Vec<_>>();
-    let ds = f
-        .atoms
-        .iter()
-        .map(|a| 0.5 * f64::from(a.coefficients[0]) / (f64::from(a.descriptor[0]) + 1e-12).sqrt())
-        .collect::<Vec<_>>();
-    let charges = f
-        .atoms
-        .iter()
-        .map(|a| f64::from(a.descriptor[1]))
-        .collect::<Vec<_>>();
-    let dipoles = Array2::from_shape_fn((3, 3), |(c, a)| f64::from(f.moments[a].dipole[c]));
-    let quads = Array2::from_shape_fn((6, 3), |(c, a)| {
-        if c < 4 {
-            f64::from(f.moments[a].q0[c])
-        } else {
-            f64::from(f.moments[a].q1[c - 4])
-        }
-    });
-    let model = Electrostatics::from_reference_distances_with_dipole_response_scales(
-        Array2::from_elem((3, 3), f64::from(1.9_f32)),
-        damping,
-        TermWeights::all_multipole_terms(),
-        scales,
-    )
-    .unwrap();
     for mode in [1, 2] {
+        use crate::coulomb::multipole::GxtbPeriodicMultipoleDerivativeConvention;
+        let convention = if mode == 2 {
+            GxtbPeriodicMultipoleDerivativeConvention::UnscaledFirstDipoleNoTrace
+        } else {
+            GxtbPeriodicMultipoleDerivativeConvention::Variational
+        };
+        let geometry = crate::coulomb::multipole::periodic_multipole_geometry_f32_with_convention(
+            &structure, convention,
+        ).unwrap();
+        let to_int = |matrix: Matrix3<f64>, v: [f32; 4]| {
+            let p = matrix * Vector3::new(f64::from(v[0]), f64::from(v[1]), f64::from(v[2]));
+            assert!(p.iter().all(|x| (x - x.round()).abs() < 1e-4));
+            [
+                p[0].round() as i32,
+                p[1].round() as i32,
+                p[2].round() as i32,
+                0,
+            ]
+        };
+        let inverse = cell.try_inverse().unwrap();
+        f.images = geometry
+            .direct_translations
+            .iter()
+            .map(|&v| to_int(inverse, v))
+            .collect();
+        let nd = f.images.len();
+        f.images.extend(
+            geometry
+                .reciprocal_translations
+                .iter()
+                .map(|&v| to_int(cell.transpose() / (2.0 * std::f64::consts::PI), v)),
+        );
+        let nr = f.images.len() - nd;
+        f.tasks.clear();
+        for i in 0..3 {
+            for j in 0..=i {
+                let begin = f.images.len();
+                let pair = i * 3 + j;
+                for slot in geometry.pair_offsets[pair]..geometry.pair_offsets[pair + 1] {
+                    f.images.push(to_int(
+                        inverse,
+                        geometry.ws_translations[geometry.image_indices[slot as usize] as usize],
+                    ));
+                }
+                f.tasks.push(AesTask {
+                    atom_ws: [
+                        i as u32,
+                        j as u32,
+                        begin as u32,
+                        (f.images.len() - begin) as u32,
+                    ],
+                    parameters: [1.9, 0.0, 0.0, 0.0],
+                });
+            }
+        }
+        f.params.counts = [f.tasks.len() as u32, 3, f.images.len() as u32, 1];
+        f.params.ewald = [0, nd as u32, nd as u32, nr as u32];
+        f.params.weights = [1.0, 1.0, 1.0, geometry.alpha];
+        let damping = DampingParameters {
+            k3: f64::from(f.params.damping[0]),
+            k5: f64::from(f.params.damping[1]),
+            k3s: f64::from(f.params.damping[2]),
+            k5s: f64::from(f.params.damping[3]),
+            ..DampingParameters::gxtb_2025_defaults()
+        };
+        let scales = f
+            .atoms
+            .iter()
+            .map(|a| {
+                1.0 + f64::from(a.coefficients[0])
+                    * ((f64::from(a.descriptor[0]) + 1e-12).sqrt() - 1e-6)
+            })
+            .collect::<Vec<_>>();
+        let ds = f
+            .atoms
+            .iter()
+            .map(|a| 0.5 * f64::from(a.coefficients[0]) / (f64::from(a.descriptor[0]) + 1e-12).sqrt())
+            .collect::<Vec<_>>();
+        let charges = f
+            .atoms
+            .iter()
+            .map(|a| f64::from(a.descriptor[1]))
+            .collect::<Vec<_>>();
+        let dipoles = Array2::from_shape_fn((3, 3), |(c, a)| f64::from(f.moments[a].dipole[c]));
+        let quads = Array2::from_shape_fn((6, 3), |(c, a)| {
+            if c < 4 {
+                f64::from(f.moments[a].q0[c])
+            } else {
+                f64::from(f.moments[a].q1[c - 4])
+            }
+        });
+        let model = Electrostatics::from_reference_distances_with_dipole_response_scales(
+            Array2::from_elem((3, 3), f64::from(1.9_f32)),
+            damping,
+            TermWeights::all_multipole_terms(),
+            scales,
+        )
+        .unwrap();
         f.params.counts[3] = mode;
         let owner = if mode == 2 {
             model

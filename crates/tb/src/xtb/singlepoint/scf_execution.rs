@@ -9,6 +9,19 @@ pub(super) fn run_scf_with_temperature_annealing(
 ) -> Result<SinglepointScfOutput> {
     let xtb_calc = calc;
     let target_temperature = accuracy.electronic_temperature.resolve(xtb_calc)?;
+    if accuracy.gxtb_periodic_pulay.is_some()
+        && (!xtb_calc.h0.is_gxtb()
+            || accuracy.gxtb_execution.scf != gxtb::scf::IterationPolicy::CpuF64
+            || target_temperature != 0.0
+            || accuracy.temperature_anneal.is_some()
+            || accuracy.kdiis.enabled
+            || accuracy.auto_trah.enabled
+            || accuracy.trah.enabled)
+    {
+        return Err(Error::InvalidInput(
+            "periodic Pulay requires zero-temperature CPU g-xTB without annealing or orbital optimizers".into(),
+        ));
+    }
     let Some(anneal) = accuracy.temperature_anneal.as_ref() else {
         return run_scf(mol, calc, wfn, accuracy, runtime);
     };
@@ -111,6 +124,7 @@ pub(super) fn run_scf(
         },
         ..ScfSettings::default()
     };
+    scf_settings.gxtb_periodic_pulay = accuracy.gxtb_periodic_pulay;
     scf_settings.mixer = accuracy
         .mixer
         .clone()

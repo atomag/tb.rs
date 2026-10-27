@@ -16,7 +16,7 @@ use crate::scf::potential::ScfPotentialScratch;
 use crate::scf::problem::ScfProblem;
 use crate::xtb::gxtb;
 
-use crate::xtb::gfn2::adapters::build_gfn2_third_order_interaction;
+use crate::xtb::gfn2::charge::third_order_interaction;
 use crate::xtb::gxtb::charge::Expansion;
 use crate::xtb::gxtb::exchange::Fock as ExchangeFock;
 use crate::xtb::gxtb::multipole::Electrostatics;
@@ -67,12 +67,6 @@ impl ScfGeometryCache {
             mulliken_projection_cache: &self.mulliken_projection_cache,
         }
     }
-}
-
-pub(crate) struct PreparedGfn2ScfRuntime {
-    pub(crate) geometry: ScfGeometryCache,
-    pub(crate) multipole: Multipole,
-    pub(crate) third_order: ThirdOrderInteraction,
 }
 
 pub(crate) struct Gfn2SinglepointScfRuntime {
@@ -136,20 +130,6 @@ pub(crate) struct PreparedSinglepointScfState {
     // A backend may replace H0 without cloning the geometry/integral owner.
     h0_override: Option<Arc<Array2<Real>>>,
     pending_dense_fock_override: Option<Box<dyn DenseFockContribution>>,
-}
-
-impl PreparedGfn2ScfRuntime {
-    pub(crate) fn third_order(&self) -> &ThirdOrderInteraction {
-        &self.third_order
-    }
-
-    pub(crate) fn multipole(&self) -> &Multipole {
-        &self.multipole
-    }
-
-    pub(crate) fn geometry(&self) -> ScfProblem<'_> {
-        self.geometry.as_problem()
-    }
 }
 
 impl PreparedSinglepointScfState {
@@ -466,7 +446,7 @@ impl PreparedSinglepointScfState {
                         _ => Gfn2SinglepointScfRuntime {
                             shell_cache: shell_coulomb_cache(coulomb, structure, basis)?,
                             multipole: Multipole::from_gfn2(structure, cn)?,
-                            third_order: build_gfn2_third_order_interaction(
+                            third_order: third_order_interaction(
                                 structure,
                                 basis,
                                 hamiltonian.mshell,
@@ -515,7 +495,10 @@ impl PreparedSinglepointScfState {
                             ));
                         }
                     };
-                    let model = Model::from_gxtb_tables(structure)?;
+                    let model = match pre_scf_components.as_deref() {
+                        Some(components) => Model::from_prepared_source(structure, components)?,
+                        None => Model::from_gxtb_tables(structure)?,
+                    };
                     let model_cache = model.new_cache();
                     let retained_override = match previous_runtime {
                         Some(PreparedMethodScfRuntime::Gxtb(mut runtime))
@@ -535,6 +518,9 @@ impl PreparedSinglepointScfState {
                             Some(Box::new(
                                 ExchangeFock::from_gxtb_tables_with_gxtb_production_defaults(
                                     structure, basis,
+                                )?.with_local_response(
+                                    pre_scf_components.as_ref().and_then(|p| p.local_response_table.as_ref()), basis, structure,
+                                    pre_scf_components.as_ref().map(|p|p.state.qvszp_effective_charges()).unwrap_or(&[]),
                                 )?,
                             )
                                 as Box<dyn DenseFockContribution>),

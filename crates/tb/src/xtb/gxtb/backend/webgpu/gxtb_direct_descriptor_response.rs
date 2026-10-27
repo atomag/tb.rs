@@ -50,6 +50,11 @@ impl Descriptors {
         structure: &Structure,
         cell: [[f32; 4]; 3],
     ) -> Result<Self> {
+        if model.eeqbc_fragment_spec().is_some() || prepared.eeqbc_fragment_spec.is_some() {
+            return Err(Error::InvalidInput(
+                "resident GPU EEQBC-Fragment charge response is unavailable; use CPU f64".into(),
+            ));
+        }
         let nat = structure.natoms;
         let extent = nat
             .checked_add(1)
@@ -408,6 +413,8 @@ impl Descriptors {
 fn lu_params(extent: usize, pivot: usize, transpose: bool) -> Result<LuParams> {
     Ok(LuParams {
         counts: [u32n(extent)?, u32n(pivot)?, u32::from(transpose), 0],
-        values: [1e-12, 4e-5, 1e-7, 0.0],
+        // The EEQ assembly emits [B,1;1^T,0]. Select its validated exact
+        // RHS gauge without changing pivot or original-system residual limits.
+        values: [1e-12, 4e-5, 1e-7, 1.0],
     })
 }

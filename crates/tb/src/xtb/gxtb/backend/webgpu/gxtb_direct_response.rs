@@ -87,6 +87,8 @@ pub(super) struct PhysicalResponse {
     pub(super) status: wgpu::Buffer,
     pub(super) storage_bytes: u64,
     steps: Vec<Step>,
+    #[cfg(test)]
+    stress_stages: Vec<(&'static str, usize)>,
     // A(R,L), its pivoted factorization, x and both q-vSZP descriptor atoms
     // are invariant for this geometry-bound graph. Reverse stages only update
     // the electronic RHS, z and scratch adjoints; they preserve these owners.
@@ -155,6 +157,7 @@ impl PhysicalResponse {
             || structure.positions.len() != nat
             || d4.charge_parameters.len() != nat
             || d4.atm_atoms.len() != nat
+            || d4.direct_coordination_numbers.len() != nat
             || prepared.state.coordination_numbers().internal().len() != nat
         {
             return Err(Error::InvalidInput(
@@ -179,6 +182,8 @@ impl PhysicalResponse {
             })
         });
         let mut build = Recorder::new(context)?;
+        #[cfg(test)]
+        let mut stress_stages = Vec::new();
         let status = build.status.clone();
         let element = &model.repulsion().element;
         let cn = prepared.state.coordination_numbers().internal();
@@ -201,7 +206,7 @@ impl PhysicalResponse {
                 ],
                 rep1: [
                     0.0,
-                    prepared.state.coordination_numbers().d4s_rev()[atom] as f32,
+                    d4.direct_coordination_numbers[atom],
                     d4.atm_atoms[atom][3],
                     table::AES_DIPOLE_SCALE[z] as f32,
                 ],
@@ -356,6 +361,8 @@ impl PhysicalResponse {
             build.gather(&routes, product(count, 32)?, &records, output, true)?;
         }
 
+        #[cfg(test)]
+        stress_stages.push(("repulsion", build.steps.len()));
         let geometry = crate::coulomb::shell::periodic_shell_coulomb_geometry_f32(structure)?;
         let mut topology = EwaldImages::new(
             &lattice,
@@ -450,13 +457,15 @@ impl PhysicalResponse {
                         ],
                         record * 32,
                         true,
-                        false,
+                        true,
                     );
                 }
                 build.gather(&routes, product(count, 32)?, &records, output, true)?;
             }
         }
 
+        #[cfg(test)]
+        stress_stages.push(("tb", build.steps.len()));
         let aes = model.aes_from_pre_scf_state_with_gxtb_defaults(structure, &prepared.state)?;
         let geometry = crate::coulomb::multipole::periodic_multipole_geometry_f32(structure)?;
         let topology = EwaldImages::new(
@@ -523,11 +532,15 @@ impl PhysicalResponse {
                 [t.atoms[0], t.atoms[1], 0, 2],
                 record * 32,
                 true,
-                false,
+                true,
             );
         }
         build.gather(&routes, product(tasks.len(), 32)?, &records, output, true)?;
+        #[cfg(test)]
+        stress_stages.push(("aes", build.steps.len()));
         d4_response::append(&mut build, structure, d4, &d4_atoms, cell, rows, output)?;
+        #[cfg(test)]
+        stress_stages.push(("d4", build.steps.len()));
         let descriptor_primal_start = build.steps.len();
         let descriptors = descriptor_response::Descriptors::prepare(
             &mut build, model, prepared, structure, cell,
@@ -548,7 +561,11 @@ impl PhysicalResponse {
         cn_response::append(
             &mut build, structure, prepared, &rep_atoms, cell, rows, output,
         )?;
+        #[cfg(test)]
+        stress_stages.push(("h0_cn", build.steps.len()));
         anisotropy_response::append(&mut build, structure, &rep_atoms, cell, rows, output)?;
+        #[cfg(test)]
+        stress_stages.push(("anisotropy", build.steps.len()));
         descriptors.reverse(
             &mut build, structure, prepared, &rep_atoms, cell, rows, output,
         )?;
@@ -561,12 +578,15 @@ impl PhysicalResponse {
         )?;
         let mut graph = build.finish();
         graph.descriptor_primal_steps = descriptor_primal_steps;
+        #[cfg(test)]
+        { graph.stress_stages = stress_stages; }
         Ok(graph)
     }
 }
 
 // Each source row is a double-single pair, so route both components.
-// Public sigma preserves the established pre-gradient assignment convention.
+// Sigma contains physical image/strain derivatives accumulated by every owner;
+// atomic gradients cannot stand in for a periodic virial.
 fn final_routes(rows: Rows) -> Result<Vec<Vec<u32>>> {
     let mut routes = vec![Vec::new(); rows.final_len()];
     let mut add = |target: usize, source: usize| -> Result<()> {
@@ -578,12 +598,6 @@ fn final_routes(rows: Rows) -> Result<Vec<Vec<u32>>> {
         for axis in 0..3 {
             add(1 + 3 * atom + axis, rows.pre_gradient + 3 * atom + axis)?;
             add(1 + 3 * atom + axis, rows.post_gradient + 3 * atom + axis)?;
-            if atom < 3 {
-                add(
-                    1 + 3 * rows.nat + 3 * axis + atom,
-                    rows.pre_gradient + 3 * atom + axis,
-                )?;
-            }
         }
     }
     for c in 0..9 {
@@ -715,6 +729,8 @@ impl<'a> Recorder<'a> {
             status: self.status,
             storage_bytes,
             steps: self.steps,
+            #[cfg(test)]
+            stress_stages: Vec::new(),
             descriptor_primal_steps: 0..0,
             descriptor_primal_ready: false,
             _buffers: self.buffers,

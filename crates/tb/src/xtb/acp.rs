@@ -27,6 +27,9 @@ use mctc::env::{Error, Real, Result};
 use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, ArrayView3, Axis};
 
+mod periodic;
+pub(crate) use periodic::AcpPeriodicResponse;
+
 const ACP_PROJECT_MIN_TOTAL_TERMS: usize = 1_000_000;
 const ACP_PROJECT_MIN_TERMS_PER_WORKER: usize = 500_000;
 
@@ -141,6 +144,8 @@ pub struct AcpProjectorSource {
     projection_terms_per_target: usize,
     /// CN-scaled signed auxiliary weights, one value per auxiliary column.
     pub weights: Array1<Real>,
+    /// Exact image support used by the periodic forward projector.
+    periodic_images: Option<Vec<[Real; 3]>>,
 }
 
 impl AcpProjectorSource {
@@ -465,17 +470,11 @@ impl Default for GxtbPbcAcpContraction {
 }
 
 impl GxtbPbcAcpContraction {
-    /// Select the recovered binary-facing ACP contraction policy for a structure.
-    ///
-    /// Finite molecules use the SI Eq. 78c finite projector product. Periodic
-    /// systems use the recovered xTB `--gxtb` 3D ACP behavior, where the ACP
-    /// producer returns an all-zero contribution before the H0 add.
-    pub fn for_structure(structure: &Structure) -> Self {
-        if structure.periodic == PeriodicBoundary::None {
-            Self::SumOverlapThenContract
-        } else {
-            Self::ZeroPeriodicContribution
-        }
+    /// Select the finite or Bloch-periodized SI Eq. 78 projector product.
+    /// The historical released periodic zero stub remains an explicitly named
+    /// audit contraction. It is never the physical Hamiltonian default.
+    pub fn for_structure(_structure: &Structure) -> Self {
+        Self::SumOverlapThenContract
     }
 
     /// Paper-aligned finite/Gamma-point extension of SI Eq. 78c.
@@ -528,18 +527,19 @@ impl AcpModel {
             .hamiltonian()
     }
 
-    /// Build the finite-molecule ACP source product.
-    ///
-    /// This closes the finite ACP projector generator: the AO-by-auxiliary
-    /// projector overlap is built from the finite structure, the signed
-    /// CN-scaled levels are expanded to auxiliary columns, and the final
-    /// Hamiltonian is contracted as `S_ACP diag(c_ACP) S_ACP^T`.
+    /// Build the finite or Gamma-periodic ACP source product.
+    /// The periodic source sums all Gaussian-supported lattice images BEFORE
+    /// contracting `S_ACP diag(c_ACP) S_ACP^T`, and retains that image support
+    /// for analytical responses. The finite execution path is unchanged.
     pub fn projector_source(
         &self,
         structure: &Structure,
         basis: &BasisSet,
         coordination_numbers: &[Real],
     ) -> Result<AcpProjectorSource> {
+        if structure.periodic != PeriodicBoundary::None {
+            return self.periodic_projector_source(structure, basis, coordination_numbers);
+        }
         let (naux, projection_terms_per_target, overlap_blocks) =
             self.projector_overlap_blocks(structure, basis, coordination_numbers)?;
         let weights_vec = self.auxiliary_weights(structure, coordination_numbers)?;
@@ -550,6 +550,7 @@ impl AcpModel {
             overlap_blocks,
             projection_terms_per_target,
             weights,
+            periodic_images: None,
         })
     }
 
@@ -938,6 +939,7 @@ impl AcpModel {
             overlap_blocks,
             projection_terms_per_target,
             weights: Array1::zeros(naux),
+            periodic_images: None,
         }
         .materialize_overlap())
     }
@@ -1965,6 +1967,7 @@ mod tests {
             }],
             projection_terms_per_target: 1,
             weights: array![2.0],
+            periodic_images: None,
         };
         assert_eq!(
             source.retained_dense_ao_matrix_count_for_test(),
@@ -1999,6 +2002,7 @@ mod tests {
             ],
             projection_terms_per_target: 17,
             weights: Array1::zeros(9),
+            periodic_images: None,
         };
         let density = Array2::from_shape_fn((17, 17), |(row, col)| {
             ((row * 37 + col * 19 + 11) as Real).sin() * 0.25

@@ -5,6 +5,12 @@ A module supplies the domain context: use `gxtb::charge::Expansion`,
 `gxtb::exchange::Fock`, and `gxtb::spin::Polarization`. Avoid repeating the model
 and domain in compatibility type synonyms.
 
+GFN2 and g-xTB share the `method`, `system`, and `calculation` roles. GFN2's
+parameter tables and component construction stay crate-private under its own
+namespace. The ownership and visibility contract is specified in
+`docs/method-layout.md`; matching roles do not require identical public APIs
+for capabilities supported by only one method.
+
 ## Canonical API
 
 | Concern | Canonical path |

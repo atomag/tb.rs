@@ -89,6 +89,170 @@ Every status report must give: overall state; current ticket; completed tickets;
 | Derivative | Coordinate/CN/lattice derivatives come from the same primitive and pass central differences. |
 | Parity | Declared finite/open-shell/PBC fixtures pass their numerical threshold. |
 
+## CPU WS exchange implementation — 2026-10-10
+
+The [implemented WS point-kernel](../../gxtb-ws-exchange-repair-2026-10-10.md)
+closes the preceding localized-band gate: all eight Li/C energy/Fock controls
+now have zero observed error. Exact skew-cell nearest images, independent
+four-index exchange, complete density derivatives and all 24 graphite geometry
+stencils pass. WS support is cell-dependent, so its finite-size change is
+checked against independent SI153 algebra instead of the obsolete coherent
+energy equality. All other component covariance tolerances remain unchanged.
+Finite molecular controls, plain CPU compilation and 10 doctests pass.
+
+Production uses the new coefficient and matching derivative with no added
+SCF matrix or density transform. The old all-image kernel is audit-only.
+Preparation becomes much cheaper; repeated same-binary warm-writer medians
+change by -2.780% to +0.151% across four fixtures. No full-SCF speed guarantee
+or GPU/installed-Python delivery is claimed.
+
+The same-policy original-cell 2x2x2 voltage changes from -368.314419 to
+-34.878229 V. Matching C12 host cells and a 3x3x3 Li-metal reference yields
+-2.807543 V, with the correct direction of Li charge donation in the tested
+accepted states. That voltage remains unphysical and unconverged. Primitive
+LiC12 and the larger matched graphite case remain qualification failures.
+The next gates are stable roots, actual phase relaxation and matched physical
+sampling converged to 10-20 mV. The recovered screening asymptote remains an
+explicit unresolved model-definition issue; no sign flip was applied.
+
+## Theory-derived exchange acceptance — 2026-10-10
+
+The [theory audit](../../gxtb-exchange-theory-diagnosis-2026-10-10.md) executes an
+independent MFX image convolution and an exact localized-band limit with no
+reference executable. The finite BvK algebra passes to 5.55e-17; the physical
+localized-band gate fails by 15.0826706063 Ha/C. Raw Gamma self-image aliasing
+introduces a large p-occupation preference. This updates the repair priority:
+derive a consistent exchange locality or finite-size construction, resolve the
+paper/recovered-kernel asymptote contract, then qualify electronic roots and
+phase relaxations. Neither arbitrary coefficient changes nor a blanket claim
+of incorrect finite BvK folding is supported. Production Hamiltonian is unchanged
+by these tests. Three controls pass; the ignored physical gate is explicitly run
+and retained with Cargo exit 101. Physical voltage admission remains open.
+
+## Physical periodic Hamiltonian follow-on — 2026-10-09
+
+**Status:** the physical CPU AES DQ/QQ omission is repaired and its scoped
+energy/Fock/geometry gates pass. Bulk exchange-model accuracy, ground-state
+selection, geometry relaxation and battery-voltage convergence remain open.
+See [the implementation and evidence report](../../gxtb-periodic-hamiltonian-repair-2026-10-09.md).
+
+**Closed gate:** `gxtb_model_limit::neutral_periodic_isolation_limit` now passes
+at the unchanged 2e-5 Ha scalar tolerance. At 320 Bohr the Li2/LiH total errors
+are 1.314e-10/2.300e-7 Ha. Physical high ranks use rendered SI 116/117 and a
+smooth, convergible radial window. Both moment Fock and geometry/CN derivatives
+come from the same interaction. The historical zero-rank replay stays separate.
+All 24 frozen graphite geometry stencils pass after a source-backed conversion
+from the full affine high-rank covector to the normal symmetric-strain writer.
+
+**Dominant open issue:** at the selected primitive densities, KFOCK contributes
+-1457.195892 V to -1478.047093 V overall, including -1262.577250 V from noncentral
+gamma images. Independent scalar lattice sums agree within 9.34e-12 Ha in the
+tested Li channels. This excludes a simple multiplicity error in that kernel
+sum, without proving the full periodic density-product/exchange contractions.
+The new DQ/QQ contribution is -0.132144 V at fixed densities and cannot explain
+the kilovolt failure.
+
+**Measured sampling:** the same-source, same-policy, zero-spin even-copy panels
+give overall diagnostic voltages -663.390386 V at 2x2x1 and -368.314419 V at
+2x2x2. All twelve phase energies are numerically qualified; none is physically
+admitted for voltage. Primitive and denser panels have different stated root
+policies and spin sectors. Earlier certificates and selected roots are not
+transferred to the changed Hamiltonian.
+
+**Next falsifying gate:** retain lattice-image indices through SP/SPS and
+exchange contraction in an independent small-cell reference, compare with the
+folded production operator, then qualify complete coupled electronic roots and
+three-dimensional sampling. A kernel-only count, internal derivative identity,
+or positive frontier probe cannot prove this gate. Stable relaxed phase
+energies and the requested 10-20 mV voltage convergence remain the exit criteria.
+
+## Four-workstream CPU follow-on — 2026-10-09
+
+**Overall:** existing finite-reference acceptance is preserved; physical bulk
+and battery-voltage admission remain open. This is a later checkpoint than
+the Gamma investigation recorded below. See
+[the executed repair report](../../gxtb-cpu-four-spot-repair-2026-10-09.md).
+
+**Implemented:** one complete CPU density/source/energy/Fock evaluator with
+canonical lazy geometry and explicit unsupported-feature errors; opt-in
+all-phase root comparison and geodesic exploration; read-only translation
+checks; guarded first atomic descent and final-state reprobes; independent
+native Li2/LiH/methane SCF fixtures; source-isolated voltage-effect reporting.
+Three density tests, ten phase/helper controls, nine reporting-policy tests,
+finite reference comparisons and existing graphite/LiC density gates pass.
+
+**Measured:** eight phase cases at primitive and doubled Gamma; seven roots
+qualify. Primitive graphite and lithium metal find substantially lower roots;
+Li/C populations remain pathological. The formal overall primitive voltage
+moves by -1115.366583 V from root selection and +0.153283 V from initial atomic
+steps. This is diagnostic failure evidence, with no admitted prediction.
+
+**Current failing model gate:**
+`cargo --config 'source.vendored-sources.directory="target/response-vendor"' test --offline --locked --release -p tb --features gxtb-audit --test gxtb_model_limit neutral_periodic_isolation_limit -- --exact --ignored --nocapture`.
+Cargo exits 101: at 320 Bohr, Li2/LiH periodic-minus-finite energies retain
+-0.00133511/-0.000456549 Ha, above the unchanged 2e-5 Ha gate. Rank-resolved
+records localize this to the intentional periodic AES DQ/QQ zero channels.
+A physical-model completion must preserve the separately named released
+contract and include scalar/Fock/CN/force/strain responses from the same
+lattice primitive. Residual-based coefficients remain prohibited.
+
+**Other open gates:** doubled graphite remains SCF-unqualified; full coupled
+stability is absent for the larger Li phases; one atomic step does not relax
+any lattice; successive-mesh voltage convergence is absent. Native periodic
+graphite and LiC12 attempts failed, so the successful finite reference tests
+cannot be extended into a native bulk-voltage claim.
+
+**Next exit criteria:** resolve the periodic physical AES definition and
+missing-rank response consistently, independently validate bulk KFOCK and Li/C
+charge transfer, extend reliable coupled root/continuation selection, then
+relax structures and cells and establish the requested 10-20 mV phase-energy
+difference convergence. Do not transfer old certificates to a modified model.
+
+## CPU Γ follow-on checkpoint — 2026-10-09
+
+**Overall:** `FINITE-SCF-PARITY` remains the audited level; physical bulk
+admission is open. This checkpoint adds CPU-only O11/O12 evidence and does
+not close O12/O13 or claim a released periodic functional.
+
+**Current ticket:** consistent per-phase CPU root, geometry and Γ-supercell
+admission. See
+[the detailed checkpoint](../../gxtb-cpu-gamma-exchange-populations-2026-10-09.md)
+and `benchmarks/gxtb-cpu-gamma-20261009/cpu-phase-root-and-sampling-plan.md`.
+
+**Completed evidence:** source-backed physical repulsion self-image repair
+and symmetric-strain anisotropy boundary repair; complete graphite and
+noncommuting Li/C density/replication/response gates; exact balanced R/U
+identity; full-metric population audits; absolute finite-carbon reference
+panels and Li/C table transcription audit. The lower graphite state has no
+resolved negative mode in complete 71/142-dimensional real fixed-spectrum
+restricted/UHF Hessians; unresolved tiny modes and scope limits are explicit.
+All 24 frozen geometry stencils pass with unchanged tolerances.
+
+**First failing gates:** four continued-SCF doubled-graphite derivative
+stencils have an unqualified side; the previously qualified shear now passes
+at 8.57e-8 Ha. Exact continued-SCF command:
+`cargo --config 'source.vendored-sources.directory="target/response-vendor"' test --offline --locked --release -p tb --features gxtb-audit --test gxtb_graphite_gamma_density gxtb_graphite_gamma_force_stress_density_consistency -- --exact --ignored --nocapture`.
+Cargo exited 101 and retains the four failures in
+`graphite-force-stress-symmetric-boundary-after-20261009T040405847893Z.*`.
+The final phase panel also retains one unqualified LiC12 stacking case;
+baseline saddles, forces, stress and spin/sampling differences block voltage.
+
+**Final-source diagnostic rerun:** twelve cases, eleven numerically
+qualified; source
+`ccd886625af5560de6d981882fd0526f39992bc2f3d986544722d8563f1bd702`.
+All cross-cohort energy/population and source guards pass. Two complete
+formal voltage cohorts remain diagnostic; admitted voltage is null.
+The new graphite branch is not mixed into their phase cohort.
+
+**Next ticket and exit thresholds:** implement/validate scalable complete
+physical-Hessian actions against the dense references and an actual
+negative mode, integrate bounded per-phase root comparison with consistent
+spin sectors, then qualify relaxed geometry and successive Γ sampling.
+Dense-audit caps, physical tolerances and independent reference requirements
+remain unchanged. Positive partial-subspace Ritz values do not certify
+unvisited directions. Finite-model periodic extension tests do not close
+released or physical bulk-model parity.
+
 ## Audited status — 2026-07-13
 
 **Overall:** `FINITE-SCF-PARITY`.

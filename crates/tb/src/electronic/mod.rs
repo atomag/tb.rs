@@ -8,6 +8,7 @@ pub mod bondorder;
 pub mod charge;
 pub mod density;
 pub mod fermi;
+pub mod fermi_conserving;
 pub mod guess;
 mod hdf5;
 pub mod integrals;

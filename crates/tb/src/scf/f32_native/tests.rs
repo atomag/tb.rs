@@ -360,8 +360,11 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
     let kernels = wgsl_kernels().collect::<Vec<_>>();
     let mut identities = BTreeSet::new();
     let mut parsed_sources = BTreeSet::new();
-    assert_eq!(kernels.len(), 149);
+    assert_eq!(kernels.len(), 195); // Three terminal-frame kernels.
     for entry in [
+        "spectral_terminal_frame_metric_main",
+        "spectral_terminal_frame_materialize_main",
+        "spectral_terminal_frame_copy_main",
         "gxtb_resident_response_contract_main",
         "gxtb_response_matrix_sources_main",
         "gxtb_response_state_sources_main",
@@ -456,7 +459,7 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
             }
         }
     }
-    assert_eq!(parsed_sources.len(), 132);
+    assert_eq!(parsed_sources.len(), 155); // One terminal-frame source module.
 }
 
 #[test]

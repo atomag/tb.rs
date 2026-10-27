@@ -12,6 +12,7 @@ use crate::electronic::occupation::get_occupation;
 use crate::error::{Error, Result};
 use crate::scf::convergence::ConvergenceStatus;
 use crate::scf::diis::DiisCoefficientSolver;
+use crate::scf::types::ScfGxtbPeriodicPulay;
 use ndarray::{Array1, Array2};
 
 #[path = "fock_diis_packed.rs"]
@@ -307,6 +308,7 @@ pub(crate) struct FockDiisMixer {
     coefficient_solver: DiisCoefficientSolver,
     last_coefficients: Option<Array1<f64>>,
     last_coefficients_accepted: bool,
+    periodic_pulay: Option<ScfGxtbPeriodicPulay>,
 }
 
 impl FockDiisMixer {
@@ -336,6 +338,7 @@ impl FockDiisMixer {
             coefficient_solver: DiisCoefficientSolver::new(max_vectors),
             last_coefficients: None,
             last_coefficients_accepted: false,
+            periodic_pulay: None,
         }
     }
 
@@ -355,6 +358,14 @@ impl FockDiisMixer {
         Self::new(nao, nspin, FockDiisSettings::from_policy(policy))
     }
 
+    /// Changing the iteration policy invalidates the old extrapolation history.
+    pub(crate) fn set_periodic_pulay(&mut self, policy: Option<ScfGxtbPeriodicPulay>) {
+        if self.periodic_pulay != policy {
+            self.reset();
+            self.periodic_pulay = policy;
+        }
+    }
+
     pub(crate) fn last_coefficients(&self) -> Option<&Array1<f64>> {
         self.last_coefficients.as_ref()
     }
@@ -370,7 +381,7 @@ impl FockDiisMixer {
     }
 
     #[cfg(test)]
-    fn ao_workspace_storage_addresses_for_test(&self) -> Vec<usize> {
+    pub(super) fn ao_workspace_storage_addresses_for_test(&self) -> Vec<usize> {
         let mut addresses = self
             .raw_focks
             .iter()
@@ -386,6 +397,35 @@ impl FockDiisMixer {
         addresses
     }
 
+    /// Compare a candidate physical Fock with the retained current mixed operator.
+    /// This check never changes extrapolation history or its residual baseline.
+    pub(crate) fn returned_state_error_rmsd(&self, focks: &[Array2<f64>]) -> Result<f64> {
+        if !self.has_previous_mixed_fock {
+            return Err(Error::InvalidInput(
+                "returned-state Fock check has no mixed operator".into(),
+            ));
+        }
+        let mut candidate = Array1::zeros(self.previous_mixed_fock.len());
+        packed::pack(focks, self.nspin, &mut candidate)?;
+        for (value, previous) in candidate.iter_mut().zip(self.previous_mixed_fock.iter()) {
+            if !value.is_finite() || !previous.is_finite() {
+                return Err(Error::Numerical(
+                    "nonfinite returned-state Fock residual".into(),
+                ));
+            }
+            *value -= *previous;
+        }
+        let rms = (packed::dot(&candidate, &candidate, self.nao, self.nspin)
+            / (self.nspin * self.nao * self.nao) as f64)
+            .sqrt();
+        if !rms.is_finite() {
+            return Err(Error::Numerical(
+                "nonfinite returned-state Fock norm".into(),
+            ));
+        }
+        Ok(rms)
+    }
+
     pub(crate) fn latest_error_rmsd(&self) -> Option<f64> {
         self.has_latest_error.then(|| {
             let error = &self.latest_error;
@@ -397,6 +437,31 @@ impl FockDiisMixer {
                     .sqrt()
             }
         })
+    }
+
+    /// Observe physical Fock changes while an orbital optimizer owns the step.
+    /// Uses the identical packed full-matrix RMS convention without modifying
+    /// the supplied Fock or inserting vectors into the extrapolation history.
+    pub(crate) fn observe_unmixed_fock(&mut self, focks: &[Array2<f64>]) -> Result<()> {
+        packed::pack(focks, self.nspin, &mut self.current_fock)?;
+        if self.has_previous_mixed_fock {
+            for ((error, current), previous) in self
+                .latest_error
+                .iter_mut()
+                .zip(self.current_fock.iter())
+                .zip(self.previous_mixed_fock.iter())
+            {
+                *error = *current - *previous;
+            }
+        } else {
+            self.latest_error.fill(0.0);
+        }
+        self.has_latest_error = true;
+        self.previous_mixed_fock.assign(&self.current_fock);
+        self.has_previous_mixed_fock = true;
+        self.last_coefficients = None;
+        self.last_coefficients_accepted = false;
+        Ok(())
     }
 
     pub(crate) fn extrapolate_for_cycle(
@@ -430,13 +495,22 @@ impl FockDiisMixer {
             self.commit_history();
         }
 
-        if one_based_cycle < self.settings.start_cycle {
+        let startup = one_based_cycle < self.settings.start_cycle;
+        let periodic_linear = self
+            .periodic_pulay
+            .is_some_and(|policy| one_based_cycle % policy.interval() != 0);
+        if startup || periodic_linear {
+            let damping = if startup {
+                self.settings.simple_damping
+            } else {
+                self.periodic_pulay.expect("periodic linear step").mixing()
+            };
             for (mixed, error) in self
                 .previous_mixed_fock
                 .iter_mut()
                 .zip(self.latest_error.iter())
             {
-                *mixed += self.settings.simple_damping * *error;
+                *mixed += damping * *error;
             }
             packed::unpack(&self.previous_mixed_fock, focks, self.nspin)?;
             return Ok(true);
@@ -451,14 +525,22 @@ impl FockDiisMixer {
 
         let coeffs = self
             .coefficient_solver
-            .solve_with_gram(self.history_len, 0.0, |i, j| {
+            .solve_fock_with_gram(self.history_len, |i, j| {
                 packed::dot(&self.errors[i], &self.errors[j], self.nao, self.nspin)
             })?;
 
-        self.previous_mixed_fock.fill(0.0);
-        for (coeff, fock) in coeffs.iter().zip(self.raw_focks[..self.history_len].iter()) {
-            for (mixed, value) in self.previous_mixed_fock.iter_mut().zip(fock.iter()) {
-                *mixed += *coeff * *value;
+        extrapolate_fock_history(&mut self.previous_mixed_fock,
+            &self.raw_focks[..self.history_len], &coeffs);
+        // Banerjee et al. (2016), equations (2)-(5), in equivalent affine
+        // history form: sum_i c_i [F_i - (1-alpha)(F_i-M_i)]. The existing
+        // history already owns both terms. No extra Fock, density or history
+        // allocation is needed. This retains the same affine Pulay objective.
+        if let Some(policy) = self.periodic_pulay.filter(|policy| policy.mixing() != 1.0) {
+            for (coefficient, error) in coeffs.iter().zip(&self.errors[..self.history_len]) {
+                let scale = (1.0 - policy.mixing()) * coefficient;
+                for (mixed, residual) in self.previous_mixed_fock.iter_mut().zip(error.iter()) {
+                    *mixed -= scale * residual;
+                }
             }
         }
         packed::unpack(&self.previous_mixed_fock, focks, self.nspin)?;
@@ -487,6 +569,73 @@ impl FockDiisMixer {
     }
 }
 
+// Pulay's affine constraint is sum(c)=1. Keep the numerical combination
+// separate from solving its small Gram system so its invariants can be tested.
+#[inline]
+fn extrapolate_fock_history(output: &mut Array1<f64>, history: &[Array1<f64>],
+    coefficients: &Array1<f64>) {
+    debug_assert_eq!(history.len(), coefficients.len());
+    let anchor = history.last().expect("nonempty Fock DIIS history");
+    debug_assert_eq!(output.len(), anchor.len());
+    // Sum(c)=1 is the exact Pulay constraint. Carry the common part once:
+    // F_out=F_last + sum_{i<last} c_i (F_i-F_last). Near convergence the
+    // differences are small, so large cancelling coefficients cannot amplify
+    // the common O(1) operator's rounding noise. The newest coefficient is
+    // fixed by the affine constraint rather than multiplying that baseline.
+    // This is the same mathematical extrapolate and needs no AO workspace.
+    output.assign(anchor);
+    for (coefficient, fock) in coefficients.iter().zip(history).take(history.len()-1) {
+        debug_assert_eq!(fock.len(), anchor.len());
+        for ((mixed, value), base) in output.iter_mut().zip(fock.iter()).zip(anchor.iter()) {
+            *mixed += coefficient * (value - base);
+        }
+    }
+}
+
+#[cfg(test)]
+mod affine_history_tests {
+    use super::*;
+    use ndarray::array;
+
+    #[test]
+    fn affine_diis_constant_fock_is_exact() {
+        let operator = array![0.173947213, -1.259369673, 0.051421972, -0.857354646];
+        let history = vec![operator.clone(); 3];
+        let mut result = Array1::zeros(operator.len());
+        // Exactly representable coefficients, with an exact affine sum of 1.
+        let coefficients = array![-31.125, 64.25, -32.125];
+        assert_eq!(coefficients.sum(), 1.0);
+        extrapolate_fock_history(&mut result, &history, &coefficients);
+        assert_eq!(result, operator, "DIIS changed a common operator via cancellation");
+    }
+
+    #[test]
+    fn affine_diis_retains_nonzero_corrections_and_common_shift() {
+        let coefficients = array![-31.125, 64.25, -32.125];
+        let delta = 2.0_f64.powi(-18);
+        let small = [array![delta, -2.0*delta], array![-delta, 4.0*delta],
+            array![2.0*delta, 0.0]];
+        let expected = &small[0]*coefficients[0] + &small[1]*coefficients[1]
+            + &small[2]*coefficients[2];
+        for shift in [0.0, 8.0, 1024.0, -1024.0] {
+            let history: Vec<_> = small.iter().map(|x|x+shift).collect();
+            let mut output = Array1::zeros(2);
+            extrapolate_fock_history(&mut output, &history, &coefficients);
+            assert_eq!(output, &expected+shift);
+        }
+        assert!(expected.iter().any(|x|x.abs()>1e-4));
+    }
+
+    #[test]
+    fn affine_diis_single_history_and_signed_zero_are_finite() {
+        let input=array![0.0, -0.0, 0.137, -1.357];
+        let mut output=Array1::zeros(input.len());
+        extrapolate_fock_history(&mut output, &[input.clone()], &array![1.0]);
+        for (a,b) in input.iter().zip(&output) {assert_eq!(a.to_bits(),b.to_bits());}
+        assert!(output.iter().all(|v|v.is_finite()));
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn gxtb_unrestricted_occupation(
     nao: usize,
@@ -497,8 +646,73 @@ pub(crate) fn gxtb_unrestricted_occupation(
 }
 
 #[cfg(test)]
+#[path = "fock_diis_periodic_tests.rs"]
+mod periodic_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn returned_state_residual_is_current_and_does_not_mutate_mixer() {
+        let mut mixer = FockDiisMixer::from_policy(2, 2, &GxtbScfPolicy::production_defaults());
+        let zero = vec![Array2::zeros((2, 2)); 2];
+        assert!(mixer.returned_state_error_rmsd(&zero).is_err());
+        let mut first = zero.clone();
+        mixer.extrapolate_for_cycle(0, &mut first, None).unwrap();
+        let mut source = vec![Array2::from_elem((2, 2), 1e-9); 2];
+        mixer.extrapolate_for_cycle(1, &mut source, None).unwrap();
+        assert!(mixer.latest_error_rmsd().unwrap() < 1e-8);
+        let before = format!("{mixer:?}");
+        let candidate = vec![Array2::from_elem((2, 2), 1e-7); 2];
+        let residual = mixer.returned_state_error_rmsd(&candidate).unwrap();
+        assert!((residual - 9.98e-8).abs() < 1e-20);
+        assert!(residual >= 1e-8);
+        assert_eq!(format!("{mixer:?}"), before);
+        assert_eq!(mixer.returned_state_error_rmsd(&source).unwrap(), 0.0);
+        let mut invalid = candidate.clone();
+        invalid[1][[0, 1]] = f64::NAN;
+        assert!(mixer.returned_state_error_rmsd(&invalid).is_err());
+        assert_eq!(format!("{mixer:?}"), before);
+        let mut untouched = mixer.clone();
+        let mut a = vec![Array2::from_elem((2, 2), 3e-9); 2];
+        let mut b = a.clone();
+        mixer.extrapolate_for_cycle(2, &mut a, None).unwrap();
+        untouched.extrapolate_for_cycle(2, &mut b, None).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(format!("{mixer:?}"), format!("{untouched:?}"));
+        mixer.reset();
+        assert!(mixer.returned_state_error_rmsd(&candidate).is_err());
+    }
+
+    #[test]
+    fn unmixed_observer_matches_full_fock_rms_without_extrapolation_history() {
+        let policy = GxtbScfPolicy::production_defaults();
+        let mut mixer = FockDiisMixer::from_policy(2, 1, &policy);
+        let a = vec![mat2(1.0, 2.0, 2.0, 3.0)];
+        let b = vec![mat2(2.0, 4.0, 4.0, 7.0)];
+        let saved = b.clone();
+        mixer.observe_unmixed_fock(&a).unwrap();
+        assert_eq!(mixer.latest_error_rmsd(), Some(0.0));
+        mixer.observe_unmixed_fock(&b).unwrap();
+        let expected = ((1.0_f64 + 4.0 + 4.0 + 16.0) / 4.0).sqrt();
+        assert!((mixer.latest_error_rmsd().unwrap() - expected).abs() < 1e-15);
+        assert_eq!(b, saved);
+        assert_eq!(mixer.history_len, 0);
+        assert!(mixer.last_coefficients().is_none());
+        // Rejected trial rotations are never observed; retrying the same
+        // accepted physical source keeps its exact zero Fock change.
+        mixer.observe_unmixed_fock(&b).unwrap();
+        assert_eq!(mixer.latest_error_rmsd(), Some(0.0));
+        mixer.reset();
+        assert!(mixer.latest_error_rmsd().is_none());
+        let mut normal = a.clone();
+        assert!(!mixer.extrapolate_for_cycle(0, &mut normal, None).unwrap());
+        assert_eq!(normal, a);
+        assert_eq!(mixer.latest_error_rmsd(), Some(0.0));
+    }
+
+
     use serde_json::Value;
     #[cfg(feature = "diagnostic-tests")]
     use std::collections::BTreeMap;

@@ -193,8 +193,12 @@ fn gxtb_periodic_tb1_static_main(@builtin(global_invocation_id) gid: vec3<u32>) 
     var sum = 0.0;
     var correction = 0.0;
     for (var source_shell = 0u; source_shell < nsh; source_shell += 1u) {
-        if idata[params.meta3.z + source_shell] == target_atom { continue; }
-        let coupling = static_output[params.meta0.w + source_shell * nsh + target_shell];
+        var coupling = static_output[params.meta0.w + source_shell * nsh + target_shell];
+        // Eq.86 excludes only the central onsite term; retain translated sites.
+        if idata[params.meta3.z + source_shell] == target_atom {
+            coupling -= harmonic_hubbard(scalar_data(params.meta1.y, source_shell),
+                scalar_data(params.meta1.y, target_shell));
+        }
         let value = coupling * scalar_data(params.meta1.z, source_shell);
         let adjusted = value - correction;
         let updated = sum + adjusted;

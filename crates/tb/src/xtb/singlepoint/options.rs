@@ -390,6 +390,10 @@ pub struct ScfOptions {
     /// Absolute SCF energy-change convergence threshold in Hartree.
     pub energy_threshold: Real,
     /// Threshold for the method's density/charge convergence metric.
+    /// Resident g-xTB applies this to historical macrocycle-input Fock-DIIS RMS
+    /// (Hartree), with independently latched stopping criteria. Its optional
+    /// physical terminal orbital certificate has a separate fixed norm/limit;
+    /// this setting does not specify returned-orbital or physical energy accuracy.
     pub density_threshold: Real,
     /// Maximum final-temperature SCF macro-iterations for this operation.
     pub max_iterations: usize,
@@ -411,6 +415,10 @@ pub struct ScfOptions {
     pub include_stabilizers: bool,
     /// Optional override for the xTB SCF mixer damping.
     pub mixer_damping: Option<Real>,
+    /// Explicit periodic full-Fock Pulay for zero-temperature CPU g-xTB.
+    /// `None` preserves the fast released DIIS policy. This option changes
+    /// only the solver iteration; it does not change spin or physical terms.
+    pub gxtb_periodic_pulay: Option<crate::scf::types::ScfGxtbPeriodicPulay>,
     /// Optional explicit SCF mixer settings. `None` preserves native tblite Broyden defaults.
     pub mixer: Option<MixerSettings>,
     /// Low-level decomposition request; concrete operation selection overrides it.
@@ -461,6 +469,7 @@ impl Default for ScfOptions {
             temperature_anneal: None,
             include_stabilizers: false,
             mixer_damping: None,
+            gxtb_periodic_pulay: None,
             mixer: None,
             atom_energy_mode: AtomEnergyMode::Off,
             save_integrals: false,

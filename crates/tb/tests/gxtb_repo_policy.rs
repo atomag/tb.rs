@@ -1489,7 +1489,7 @@ fn removed_compatibility_aliases_stay_removed() {
         fs::read_to_string(root.join("crates/tb/src/scf/mod.rs")).expect("read SCF module owner");
     let repulsion = fs::read_to_string(root.join("crates/tb/src/repulsion/effective.rs"))
         .expect("read repulsion compatibility owner");
-    let gfn2 = fs::read_to_string(root.join("crates/tb/src/xtb/gfn2.rs"))
+    let gfn2 = fs::read_to_string(root.join("crates/tb/src/xtb/gfn2/mod.rs"))
         .expect("read canonical GFN2 owner");
 
     assert!(!h0.contains("pub use crate::electronic::integrals::{"));
@@ -1498,9 +1498,9 @@ fn removed_compatibility_aliases_stay_removed() {
     for source in [&h0, &scf, &repulsion] {
         assert!(!source.contains("#[deprecated(since = \"0.1.0\""));
     }
-    assert!(gfn2.contains("pub mod shell_coulomb;"));
-    assert!(gfn2.contains("pub use adapters::{"));
-    assert!(gfn2.contains("gfn2_rep_alpha"));
+    assert!(gfn2.contains("pub(crate) mod charge;"));
+    assert!(!gfn2.contains("pub use adapters::"));
+    assert!(!gfn2.contains("Gfn2Parameters"));
 
     let forbidden = [
         "scf::shell_coulomb",
@@ -1546,88 +1546,57 @@ fn removed_compatibility_aliases_stay_removed() {
 }
 
 #[test]
-fn gfn2_parameter_binding_is_owned_by_the_method_adapter() {
+fn gfn2_parameter_binding_is_owned_by_physical_components() {
     let root = workspace_root();
-    let adapter_path = root.join("crates/tb/src/xtb/gfn2/adapters.rs");
-    let adapter = fs::read_to_string(&adapter_path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", adapter_path.display()));
-    for required in [
-        "impl BasisSet",
-        "impl ChargeCoulomb",
-        "impl EffectiveCoulomb",
-        "impl EffectiveRepulsion",
-        "pub(crate) fn gfn2_shell_hubbard_derivs",
-        "pub(crate) fn build_gfn2_third_order_interaction",
-        "pub(crate) fn prepare_gfn2_scf_runtime",
-        "pub(crate) const GFN2_REP_ALPHA",
-        "pub(crate) const GFN2_REP_ZEFF",
+    let method = root.join("crates/tb/src/xtb/gfn2");
+    for (file, required) in [
+        ("basis.rs", "impl BasisSet"),
+        ("charge.rs", "impl ChargeCoulomb"),
+        ("charge.rs", "impl EffectiveCoulomb"),
+        ("charge.rs", "pub(crate) fn shell_hubbard_derivatives"),
+        ("charge.rs", "pub(crate) fn third_order_interaction"),
+        ("repulsion.rs", "impl EffectiveRepulsion"),
+        ("repulsion.rs", "pub(crate) fn parameters"),
+        ("scf.rs", "pub(crate) struct Runtime"),
+        ("scf.rs", "pub(crate) fn prepare_runtime"),
+        ("parameters/mod.rs", "pub(crate) struct Parameters"),
+        ("parameters/repulsion.rs", "pub(crate) const ALPHA"),
+        (
+            "parameters/repulsion.rs",
+            "pub(crate) const EFFECTIVE_CHARGE",
+        ),
+        ("charge/shell.rs", "pub(crate) fn potential"),
+        ("charge/shell.rs", "pub(crate) fn energy"),
     ] {
+        let source = fs::read_to_string(method.join(file)).expect("read GFN2 component");
+        assert!(source.contains(required), "{file} must own {required}");
+    }
+    for (file, forbidden) in [
+        ("basis/type.rs", "pub fn new_gfn2"),
+        ("coulomb/charge.rs", "pub fn from_gfn2()"),
+        ("coulomb/effective.rs", "pub fn from_gfn2(structure"),
+        ("repulsion/effective.rs", "pub fn from_gfn2_structure"),
+        ("scf/geometry.rs", "fn shell_hubbard_derivatives"),
+        ("scf/geometry.rs", "fn third_order_interaction"),
+        ("scf/geometry.rs", "fn prepare_runtime"),
+        ("scf/runtime.rs", "struct PreparedGfn2ScfRuntime"),
+    ] {
+        let source = fs::read_to_string(root.join("crates/tb/src").join(file)).unwrap();
         assert!(
-            adapter.contains(required),
-            "GFN2 adapter is missing {required}"
+            !source.contains(forbidden),
+            "{file} retains GFN2 binding {forbidden}"
         );
     }
-
-    for (path, forbidden) in [
-        (
-            "crates/tb/src/basis/type.rs",
-            &["pub fn new_gfn2", "use crate::xtb::gfn2_basis_data"][..],
-        ),
-        (
-            "crates/tb/src/coulomb/charge.rs",
-            &[
-                "pub fn from_gfn2()",
-                "pub fn set_gfn2_hubbard_for_structure",
-                "gfn2_coulomb_data",
-            ][..],
-        ),
-        (
-            "crates/tb/src/coulomb/effective.rs",
-            &["pub fn from_gfn2(structure", "Gfn2Parameters"][..],
-        ),
-        (
-            "crates/tb/src/repulsion/effective.rs",
-            &[
-                "const GFN2_REP_ALPHA",
-                "const GFN2_REP_ZEFF",
-                "pub fn from_gfn2_structure",
-                "Gfn2Parameters",
-            ][..],
-        ),
-        (
-            "crates/tb/src/scf/geometry.rs",
-            &[
-                "fn gfn2_shell_hubbard_derivs",
-                "fn build_gfn2_third_order_interaction",
-                "fn prepare_gfn2_scf_runtime",
-                "GFN2_HUBBARD_DERIVS",
-            ][..],
-        ),
-    ] {
-        let source = fs::read_to_string(root.join(path))
-            .unwrap_or_else(|error| panic!("read {path}: {error}"));
-        for term in forbidden {
-            assert!(
-                !source.contains(term),
-                "{path} retains method binding {term:?}"
-            );
-        }
-    }
-
-    let source_root = root.join("crates/tb/src");
     let mut source = String::new();
-    collect_rs_sources(&source_root, &mut source);
-    assert_eq!(source.matches("const GFN2_REP_ALPHA").count(), 1);
-    assert_eq!(source.matches("const GFN2_REP_ZEFF").count(), 1);
-
-    assert!(
-        !root.join("crates/tb/src/scf/shell_coulomb.rs").exists(),
-        "retired shell-Coulomb compatibility source must remain absent"
+    collect_rs_sources(&method, &mut source);
+    assert_eq!(source.matches("const ALPHA: [Real; 86]").count(), 1);
+    assert_eq!(
+        source.matches("const EFFECTIVE_CHARGE: [Real; 86]").count(),
+        1
     );
-    let shell_owner = fs::read_to_string(root.join("crates/tb/src/xtb/gfn2/shell_coulomb.rs"))
-        .expect("read method-owned shell-Coulomb implementation");
-    assert!(shell_owner.contains("pub fn shell_coulomb_potential"));
-    assert!(shell_owner.contains("pub fn shell_coulomb_energy"));
+    for path in ["adapters.rs", "shell_coulomb.rs"] {
+        assert!(!method.join(path).exists(), "obsolete forwarder {path}");
+    }
 }
 
 #[test]

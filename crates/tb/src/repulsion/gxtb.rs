@@ -9,6 +9,10 @@
 #[path = "gxtb_self_image_tests.rs"]
 mod self_image_tests;
 
+#[cfg(test)]
+#[path = "gxtb_periodic_pair_tests.rs"]
+mod periodic_pair_tests;
+
 #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
 #[path = "gxtb_resident_response.rs"]
 mod resident_response;
@@ -87,6 +91,18 @@ pub struct GxtbRepulsionCache {
     matrix_inputs: Option<GxtbRepulsionMatrixInputs>,
 }
 
+/// Pair-counting convention for periodic repulsion images.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GxtbRepulsionImageConvention {
+    /// Count every unordered periodic atom pair once. A diagonal image has
+    /// half weight in E = 1/2 Z^T M Z, as in checked-in tblite
+    /// repulsion/effective.f90::get_repulsion_energy and get_repulsion_derivs.
+    PeriodicPairs,
+    /// Preserve both diagonal matrix writes of the pinned released x86
+    /// get_repulsion_matrix_.V boundary for explicit binary audits.
+    ReleasedDoubleDiagonal,
+}
+
 /// Exact producing inputs of the cached g-xTB repulsion matrix.
 #[derive(Debug, Clone, PartialEq)]
 struct GxtbRepulsionMatrixInputs {
@@ -96,6 +112,7 @@ struct GxtbRepulsionMatrixInputs {
     atomic_alpha: Array1<Real>,
     pairs: Array2<GxtbRepulsionPairParameters>,
     cutoff: Real,
+    image_convention: GxtbRepulsionImageConvention,
 }
 
 /// Element-wise charge dependence for the g-xTB repulsion effective charge.
@@ -237,6 +254,7 @@ impl GxtbRepulsionCache {
         translations: ArrayView2<Real>,
         element_ids: &[usize],
         parameters: &GxtbRepulsionParameters,
+        image_convention: GxtbRepulsionImageConvention,
     ) -> bool {
         let Some(inputs) = self.matrix_inputs.as_ref() else {
             return false;
@@ -248,6 +266,7 @@ impl GxtbRepulsionCache {
             && inputs.atomic_alpha == self.atomic_alpha
             && inputs.pairs == parameters.pairs
             && inputs.cutoff == parameters.cutoff
+            && inputs.image_convention == image_convention
     }
 }
 
@@ -460,14 +479,18 @@ fn add_atomic_adjoint_strain(
     }
 }
 
-/// Self-image convention for the repulsion derivative.
+/// Explicit scalar and derivative conventions for periodic repulsion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GxtbRepulsionDerivativeConvention {
-    /// Differentiate the maintained energy matrix, including both diagonal writes.
+    /// Differentiate the released double-diagonal energy matrix. This legacy
+    /// audit convention is internally differentiable but fails cell replication.
     EnergyConsistent,
-    /// Preserve the historical half-weight self-image response.
-    /// Its geometry derivative differs from the maintained scalar energy.
+    /// Preserve the released scalar and its historical half-weight geometry
+    /// response. These two released boundaries differ on diagonal images.
     HalfWeightedSelfImages,
+    /// Use tblite's periodic pair counting for the scalar, charge potential,
+    /// pair-distance, CN, and strain derivatives. This is the CPU model path.
+    PeriodicPairEnergy,
 }
 
 /// Add the analytical coordinate and strain derivative of the g-xTB
@@ -546,7 +569,12 @@ pub fn repulsion_gradient_sigma_with_convention(
     );
     assert_eq!(charges.len(), natoms, "missing repulsion charges");
 
-    update_repulsion_cache(
+    let image_convention = match convention {
+        GxtbRepulsionDerivativeConvention::PeriodicPairEnergy =>
+            GxtbRepulsionImageConvention::PeriodicPairs,
+        _ => GxtbRepulsionImageConvention::ReleasedDoubleDiagonal,
+    };
+    update_repulsion_cache_with_convention(
         positions,
         element_ids,
         atomic_numbers,
@@ -556,6 +584,7 @@ pub fn repulsion_gradient_sigma_with_convention(
         translations,
         parameters,
         cache,
+        image_convention,
     );
     update_scaled_zeff_and_matvec(atomic_numbers, charge_law, charges, cache);
     {
@@ -610,13 +639,11 @@ pub fn repulsion_gradient_sigma_with_convention(
                 let (_, d_kernel_dr, d_kernel_dalpha) =
                     repulsion_pair_kernel_derivatives(distance, pair);
                 let charge_factor = cache.scaled_zeff[iat] * cache.scaled_zeff[jat];
-                // The energy matrix writes both symmetric destinations even
-                // for diagonal images. Its 1/2 quadratic contraction leaves
-                // unit weight for each self image and its CN/strain response.
-                // Retain the released derivative worker's distinct half weight
-                // only through an explicit audit convention.
+                // The physical periodic sum is 1/2 sum_{A,B,T}' Z_A Z_B K_AB(T).
+                // Off-diagonal atom pairs are traversed once; diagonal images
+                // retain their half weight, including both CN endpoints.
                 let pair_weight = if iat == jat
-                    && convention == GxtbRepulsionDerivativeConvention::HalfWeightedSelfImages
+                    && convention != GxtbRepulsionDerivativeConvention::EnergyConsistent
                 { 0.5 } else { 1.0 };
 
                 let prefactor = pair_weight * charge_factor * d_kernel_dr / distance;
@@ -676,10 +703,10 @@ pub fn repulsion_gradient_sigma_with_convention(
     energy
 }
 
-/// Fill the non-gradient g-xTB repulsion cache for a geometry.
+/// Fill the released-binary repulsion matrix for an explicit boundary audit.
 ///
-/// This mirrors the decompiled `update` + `get_repulsion_matrix` path after the
-/// coordination numbers have been produced by the g-xTB CN model.
+/// This preserves the decompiled double-diagonal scalar. The CPU model selects
+/// `PeriodicPairs` through [`update_repulsion_cache_with_convention`].
 #[allow(clippy::too_many_arguments)]
 pub fn update_repulsion_cache(
     positions: ArrayView2<Real>,
@@ -691,6 +718,29 @@ pub fn update_repulsion_cache(
     translations: ArrayView2<Real>,
     parameters: &GxtbRepulsionParameters,
     cache: &mut GxtbRepulsionCache,
+) {
+    update_repulsion_cache_with_convention(
+        positions, element_ids, atomic_numbers, coordination_numbers,
+        rep_alpha, rep_cn, translations, parameters, cache,
+        GxtbRepulsionImageConvention::ReleasedDoubleDiagonal,
+    );
+}
+
+/// Fill a geometry cache with an explicit periodic pair-counting convention.
+/// The convention participates in cache identity, so switching between a source
+/// calculation and a released-binary audit cannot reuse a different matrix.
+#[allow(clippy::too_many_arguments)]
+pub fn update_repulsion_cache_with_convention(
+    positions: ArrayView2<Real>,
+    element_ids: &[usize],
+    atomic_numbers: &[usize],
+    coordination_numbers: &[Real],
+    rep_alpha: &[Real],
+    rep_cn: &[Real],
+    translations: ArrayView2<Real>,
+    parameters: &GxtbRepulsionParameters,
+    cache: &mut GxtbRepulsionCache,
+    image_convention: GxtbRepulsionImageConvention,
 ) {
     let natoms = positions.nrows();
     assert_eq!(positions.ncols(), 3, "g-xTB positions must be natoms x 3");
@@ -737,7 +787,7 @@ pub fn update_repulsion_cache(
     // element/pair parameters, and the CN-scaled atomic alphas recomputed just
     // above. None of those change while the SCF varies the charges, so the
     // energy and potential owners share one build per geometry.
-    if cache.matrix_matches(positions, translations, element_ids, parameters) {
+    if cache.matrix_matches(positions, translations, element_ids, parameters, image_convention) {
         return;
     }
     if cache.matrix.dim() != (natoms, natoms) {
@@ -776,15 +826,16 @@ pub fn update_repulsion_cache(
                     damping: pair_parameters.damping,
                 };
                 let value = repulsion_pair_kernel(r2.sqrt(), pair);
-                // Released x86 `get_repulsion_matrix_.V` performs both atomic
-                // symmetric writes unconditionally (0x1d4347a and 0x1d434cf),
-                // so `iat == jat` adds the same diagonal image twice.  This is
-                // binary-only scalar behavior and intentionally differs from
-                // the 0.5 same-image weight in checked-in tblite and in the
-                // released derivative worker.  Ghidra artifact SHA256:
+                // tblite repulsion/effective.f90 counts iat == jat once,
+                // yielding the 1/2 self-image weight in the quadratic energy.
+                // The released x86 get_repulsion_matrix_.V writes twice at
+                // 0x1d4347a/0x1d434cf; preserve that only in the named audit.
+                // Capture SHA256:
                 // 7c50156d6a8622d9908bedbe876400adc8365ae7e1a69dd01b3a5f4d5bbc0e33.
                 cache.matrix[[jat, iat]] += value;
-                cache.matrix[[iat, jat]] += value;
+                if iat != jat || image_convention == GxtbRepulsionImageConvention::ReleasedDoubleDiagonal {
+                    cache.matrix[[iat, jat]] += value;
+                }
             }
         }
     }
@@ -796,6 +847,7 @@ pub fn update_repulsion_cache(
         atomic_alpha: cache.atomic_alpha.clone(),
         pairs: parameters.pairs.clone(),
         cutoff: parameters.cutoff,
+        image_convention,
     });
 }
 

@@ -22,7 +22,7 @@ use super::support::{
 use crate::basis::BasisSet;
 use crate::coulomb::charge::ChargeCoulomb;
 use crate::coulomb::effective::EffectiveCoulomb;
-use crate::coulomb::shell::{shell_coulomb_cache, ShellCoulombCache};
+use crate::coulomb::shell::ShellCoulombCache;
 use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::scf::potential::ScfPotentialScratch;
@@ -215,7 +215,7 @@ pub struct ScreenedCoulombCache {
 impl ScreenedCoulombCache {
     pub fn new(model: &SecondOrder, structure: &Structure, basis: &BasisSet) -> Result<Self> {
         Ok(Self {
-            inner: shell_coulomb_cache(model.effective_coulomb(), structure, basis)?,
+            inner: ShellCoulombCache::new_gxtb(model.effective_coulomb(), structure, basis)?,
         })
     }
 
@@ -571,22 +571,31 @@ impl Expansion {
     }
 
     fn first_order_offsite_potential(&self, basis: &BasisSet) -> Result<Array1<Real>> {
-        // The released `charge` scalar and potential writers both contract the
-        // fixed reference through the central-cell Eq. 86 owner: A != B means
-        // the complete same-atom block of the folded periodic kernel is
-        // excluded.  Neighbor-image terms remain represented in A for distinct
-        // atoms, but same-site image contributions are not reintroduced into
-        // this scalar-only contraction.  This is observable on periodic NaCl:
-        // using the explicit-image helper here shifts the cycle-15 electronic
-        // energy by 5.18611297e-4 Eh while leaving the already-correct Fock
-        // writer unchanged.
-        self.first_order.offsite_potential_from_kernel(
-            basis,
-            self.second_order_cache
-                .as_ref()
-                .expect("Eq.101 cache was ensured before TB1 offsite contraction")
-                .amat(),
-        )
+        let kernel = self.second_order_cache.as_ref()
+            .expect("Eq.101 cache was ensured before TB1 offsite contraction").amat();
+        if self.second_order_structure.periodic == mctc::io::PeriodicBoundary::None {
+            return self.first_order.offsite_potential_from_kernel(basis, kernel);
+        }
+        // SI Eq.86 (rendered p.48): distinct physical sites include translated
+        // copies of an atom. Remove only (same atom, zero translation).
+        // Dropping the entire folded block changes the functional on replication.
+        // The historical central-cell helper remains available to binary audits.
+        // Reuse the dense kernel; the small onsite correction needs no new matrix.
+        let reference = self.first_order.reference_shell_charge();
+        let mut potential = kernel.t().dot(reference);
+        for atom in 0..basis.nsh_at.len() {
+            let start = basis.ish_at[atom];
+            let count = basis.nsh_at[atom];
+            for local_i in 0..count {
+                let ui = self.second_order.shell_hardness[[local_i, atom]];
+                for local_j in 0..count {
+                    let uj = self.second_order.shell_hardness[[local_j, atom]];
+                    potential[start + local_i] -= 2.0 * ui * uj / (ui + uj)
+                        * reference[start + local_j];
+                }
+            }
+        }
+        Ok(potential)
     }
 
     /// Add g-xTB shell/atom TB terms to raw SCF potentials.
@@ -712,13 +721,10 @@ impl Expansion {
         );
 
         let atom_delta = Array1::zeros(atomic_charges.len());
-        let shell_delta = self.first_order.offsite_potential_from_kernel(
-            basis,
-            self.second_order_cache
-                .as_ref()
-                .expect("Eq.101 cache was ensured before traced TB1 contraction")
-                .amat(),
-        )?;
+        // Diagnostics must retain the same periodic image contract as the
+        // normal scalar and Fock owners.
+        self.ensure_first_order_offsite_potential(basis)?;
+        let shell_delta = self.cached_first_order_offsite_potential().clone();
         add_component(
             "tb1_offsite_fixed_reference",
             &atom_delta,
@@ -932,10 +938,9 @@ impl Expansion {
             }
         }
 
-        // TB1 offsite uses the same selected Eq. 101 kernel mode as TB2, and
-        // its derivative is the exact derivative of the scalar/Fock owner.
-        // The bilinear cache contraction excludes the complete folded
-        // same-atom shell blocks, matching `offsite_potential_from_kernel`.
+        // TB1 offsite differentiates the full Eq.101 lattice kernel. Only the
+        // central onsite hardness is removed; it has no fixed-CN coordinate or
+        // strain derivative. Its CN derivative is subtracted below.
         let reference = self.first_order.reference_shell_charge().clone();
         let (tb1_offsite_gradient, tb1_offsite_sigma) = self
             .second_order_cache
@@ -948,15 +953,15 @@ impl Expansion {
                 basis,
                 &fixed_shell_charges,
                 &reference,
-                true,
+                false,
             )?;
         out.first_order_offsite.assign(&tb1_offsite_gradient);
         out.first_order_offsite_sigma.assign(&tb1_offsite_sigma);
 
-        // Differentiate the same folded offsite kernel with respect to the
-        // CN-dependent shell Hubbard parameters.  The lower-triangle
-        // coefficient is q_i r_j + q_j r_i; atom-diagonal blocks are excluded
-        // exactly as in the scalar energy.
+        // Differentiate the same kernel minus central onsite hardness.
+        // Folded self images remain, including diagonal shell entries.
+        // A diagonal entry has weight q_i r_i; each other lower-triangle
+        // entry has weight q_i r_j + q_j r_i.
         let dkernel_dgamma = self
             .second_order_cache
             .as_mut()
@@ -973,11 +978,8 @@ impl Expansion {
                 coordination_numbers[iat],
             )?;
 
-            for jsh in 0..ish {
+            for jsh in 0..=ish {
                 let jat = basis.sh2at[jsh];
-                if iat == jat {
-                    continue;
-                }
                 let local_j = jsh - basis.ish_at[jat];
                 let uj = self.second_order.shell_hardness[[local_j, jat]];
                 let duj_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
@@ -985,12 +987,17 @@ impl Expansion {
                     local_j,
                     coordination_numbers[jat],
                 )?;
-                let pair_weight = fixed_shell_charges[ish] * reference[jsh]
-                    + fixed_shell_charges[jsh] * reference[ish];
+                let pair_weight = if ish == jsh {
+                    fixed_shell_charges[ish] * reference[ish]
+                } else {
+                    fixed_shell_charges[ish] * reference[jsh]
+                        + fixed_shell_charges[jsh] * reference[ish]
+                };
                 if pair_weight == 0.0 {
                     continue;
                 }
-                let d_a_dgamma = dkernel_dgamma[[jsh, ish]];
+                let d_a_dgamma = dkernel_dgamma[[jsh, ish]]
+                    - if iat == jat { 1.0 } else { 0.0 };
                 d_edcn_tb1_offsite[iat] +=
                     pair_weight * d_a_dgamma * harmonic_average_derivative_lhs(ui, uj) * dui_dcn;
                 d_edcn_tb1_offsite[jat] +=
@@ -1058,12 +1065,21 @@ impl Expansion {
                         continue;
                     }
                     let r = r2.sqrt();
+                    let dtau_ij_dr_over_r =
+                        gxtb_tb3_offsite_tau_radial_derivative_over_r(ui, uj, r);
+                    let coeff = current_ij * dtau_ij_dr_over_r;
+                    let pair = [coeff * vec[0], coeff * vec[1], coeff * vec[2]];
                     if iat != jat {
-                        let dtau_ij_dr_over_r =
-                            gxtb_tb3_offsite_tau_radial_derivative_over_r(ui, uj, r);
-                        let coeff = current_ij * dtau_ij_dr_over_r;
-                        let pair = [coeff * vec[0], coeff * vec[1], coeff * vec[2]];
                         add_shell_tb_gradient_pair(&mut out.third_order, iat, jat, &pair);
+                    }
+                    // Differentiate the same directed image sum as E3:
+                    // dE/deps_ab = (dE/dr_a) * (r_i-r_j-T)_b.
+                    // Self images have no atomic force but retain this cell
+                    // derivative. The /3 is already in current_ij; no /2.
+                    for row in 0..3 {
+                        for col in 0..3 {
+                            out.third_order_sigma[[row, col]] += pair[row] * vec[col];
+                        }
                     }
                     dtau_ij_dui += gxtb_tb3_offsite_tau_hardness_derivative_lhs(ui, uj, r);
                     dtau_ij_duj += gxtb_tb3_offsite_tau_hardness_derivative_rhs(ui, uj, r);
@@ -1436,8 +1452,9 @@ impl FirstOrder {
     /// Build the periodic first-order shell-resolved Fock contribution.
     ///
     /// The offsite fixed-reference contraction uses the full periodic shell
-    /// kernel and subtracts only the central same-atom block, matching the
-    /// recovered binary treatment of the first-order source under PBC.
+    /// kernel and subtracts only the central same-atom block. This is the
+    /// image-complete Eq.86 extension; the historical folded-block binary
+    /// convention is a separate audit contract.
     pub fn fock_contribution_from_periodic_kernel(
         &self,
         basis: &BasisSet,

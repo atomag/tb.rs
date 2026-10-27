@@ -134,6 +134,90 @@ impl Default for GxtbResidentConvergenceSettings {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn decode_resident_scf_diagnostics(
+    control: GxtbResidentScfControlGpu,
+    certificate: Option<TerminalCertificateGpu>,
+    canonical_valid: bool,
+    convergence: GxtbResidentConvergenceSettings,
+    solve_generation: u64,
+) -> crate::xtb::gxtb::GxtbResidentScfDiagnostics {
+    use crate::xtb::gxtb::{GxtbResidentScfDiagnostics, GxtbTerminalScfDiagnostics, ScfMetricCheck};
+    let check = |value: f32, limit: f32, unit, norm| ScfMetricCheck {
+        value: f64::from(value), limit: f64::from(limit),
+        passed: value.is_finite() && value >= 0.0 && value <= limit, unit, norm,
+    };
+    let terminal = certificate.filter(|c| c.flags[0] != 0).map(|c| {
+        GxtbTerminalScfDiagnostics {
+            corrections: c.flags[1] as usize,
+            passed: c.flags[3] == 0 && c.residuals[1].is_finite() && c.residuals[1] >= 0.0
+                && c.residuals[1] <= TerminalRefinementGraph::RESIDUAL_LIMIT
+                && (c.flags[1] == 0 || (c.quality[0].is_finite()
+                    && c.quality[0] >= 0.0 && c.quality[0] <= 1e-6
+                    && c.quality[3].is_finite() && c.quality[3] >= 0.0 && c.quality[3] <= 5e-5)),
+            stationarity: check(c.residuals[1], TerminalRefinementGraph::RESIDUAL_LIMIT,
+                "hartree", "maximum AO-row occupation-block 2-norm of S C H_off"),
+            metric: (c.flags[1] > 0).then(|| check(c.quality[0], 1e-6,
+                "dimensionless", "maximum absolute entry of C^T S C - I")),
+            electron_count: (c.flags[1] > 0).then(|| check(c.quality[3], 5e-5,
+                "electrons", "absolute electron-count error")),
+            canonical_residual: canonical_valid.then(|| check(c.residuals[2], 2e-5,
+                "hartree", "maximum absolute entry of F C - S C epsilon")),
+        }
+    });
+    GxtbResidentScfDiagnostics {
+        solve_generation, macrocycle: control.flags[1] as usize,
+        converged: control.flags[2] != 0 && control.flags[3] == 0,
+        input_fock_rms: f64::from(control.diagnostics[1]),
+        input_fock_rms_limit: f64::from(convergence.density_threshold),
+        input_fock_rms_below_limit: control.diagnostics[1].is_finite()
+            && control.diagnostics[1] < convergence.density_threshold,
+        historical_fock_passed: control.latch[1] != 0,
+        historical_energy_passed: control.latch[0] != 0,
+        energy_limit_hartree: f64::from(convergence.energy_threshold),
+        terminal,
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn resident_diagnostics_distinguish_latched_and_unevaluated_checks() {
+    let mut control = GxtbResidentScfControlGpu::zeroed();
+    control.flags = [0, 4, 1, 0];
+    control.latch = [1, 1, 4, 0];
+    control.diagnostics[1] = 3e-5;
+    let settings = GxtbResidentConvergenceSettings::default();
+    let mut certificate = TerminalCertificateGpu::zeroed();
+    let decode = |c, canonical| decode_resident_scf_diagnostics(
+        control, c, canonical, settings, 7);
+    let absent = decode(None, false);
+    assert_eq!(absent.solve_generation, 7);
+    assert!(absent.historical_fock_passed);
+    assert!(!absent.input_fock_rms_below_limit);
+    assert!(absent.terminal.is_none());
+    assert!(decode(Some(certificate), false).terminal.is_none());
+    certificate.flags[0] = 1;
+    certificate.residuals[1] = 1e-6;
+    let initial = decode(Some(certificate), false).terminal.unwrap();
+    assert!(initial.passed);
+    assert!(initial.metric.is_none() && initial.electron_count.is_none());
+    assert!(initial.canonical_residual.is_none());
+    certificate.flags[1] = 1;
+    certificate.flags[3] = 2;
+    certificate.quality[0] = 2e-6;
+    let corrected = decode(Some(certificate), false).terminal.unwrap();
+    assert!(!corrected.passed && !corrected.metric.unwrap().passed);
+    assert!(corrected.electron_count.is_some());
+    assert!(decode(Some(certificate), true).terminal.unwrap().canonical_residual.is_some());
+    certificate.flags[3] = 0;
+    certificate.quality[0] = 0.0;
+    for residual in [-1.0, f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
+        certificate.residuals[1] = residual;
+        let invalid = decode(Some(certificate), false).terminal.unwrap();
+        assert!(!invalid.passed && !invalid.stationarity.passed);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 struct GxtbResidentScfControl {
     _energy_params: wgpu::Buffer,
     _potential_energy_params: wgpu::Buffer,
@@ -505,6 +589,7 @@ pub(super) struct TerminalRefinementGraph {
     params: [wgpu::Buffer; 2],
     state: wgpu::Buffer,
     secant: wgpu::Buffer,
+    orbital_frame: Option<wgpu::Buffer>,
     partials: wgpu::Buffer,
     template: wgpu::Buffer,
     work: wgpu::Buffer,
@@ -576,6 +661,9 @@ impl TerminalRefinementGraph {
                 context.create_mutable_readback_storage("terminal scalar secant state",
                     &[[1.0_f32, 0.0, 0.0, 0.0]])?
             },
+            orbital_frame: if multisecant {
+                Some(context.create_output::<f32>("terminal orthonormal Q", n * n)?)
+            } else { None },
             partials: context
                 .create_output::<f32>("terminal residual and invariant tiles", 4 * full_tiles)?,
             template: context.create_storage("terminal immutable dispatch template", schedule)?,
@@ -1126,6 +1214,7 @@ impl GxtbResidentCanonicalMacrocycle {
             let occupied = input.electron_counts[0].ceil() as u32;
             let virtuals = n as u32 - occupied;
             let square_groups = [div_ceil(square as u32, 64), 1, 1];
+            let multisecant = potential.periodic_aes.is_some();
             // The initial certificate computes only F*Cvirt and Cocc^T*(F*Cvirt).
             // The remaining slots are enabled only if device stationarity fails.
             let mut stages: Vec<ResidentDispatchIndirectArgs> = vec![
@@ -1146,10 +1235,15 @@ impl GxtbResidentCanonicalMacrocycle {
                     matrix,
                     matrix,
                     matrix,
-                    matrix,
                 ]
                 .map(ResidentDispatchIndirectArgs::from),
             );
+            if multisecant {
+                stages.extend([matrix, matrix, matrix, matrix, square_groups,
+                    matrix, matrix, matrix, square_groups, matrix, square_groups]
+                    .map(ResidentDispatchIndirectArgs::from));
+            }
+            stages.push(matrix.into()); // density from the final physical C
             density_fock.append_dispatches(fock, &mut stages)?;
             kfock_coefficients.append_dispatches(&mut stages);
             kfock.append_dispatches(&mut stages);
@@ -1172,7 +1266,6 @@ impl GxtbResidentCanonicalMacrocycle {
             // Collective periodic response can contain several stiff modes.
             // Device residual checks stop early; the physical limits and the
             // SCF macrocycle budget stay unchanged.
-            let multisecant = potential.periodic_aes.is_some();
             let max_steps = if multisecant {
                 TerminalRefinementGraph::MAX_PERIODIC_STEPS
             } else {
@@ -1723,6 +1816,11 @@ impl GxtbResidentCanonicalMacrocycle {
         let Some(terminal) = &self.terminal else {
             return Ok(());
         };
+        // Reconstruct Q from the current generation on every solve, including
+        // continuation, restart and cached geometry. No previous Q is reused.
+        if let Some(frame) = &terminal.orbital_frame {
+            self.spectral.encode_terminal_frame_start(context, encoder, frame)?;
+        }
         terminal.dispatch(
             context,
             encoder,
@@ -1757,6 +1855,7 @@ impl GxtbResidentCanonicalMacrocycle {
                 self.spectral.encode_terminal_multisecant_with_cursor(
                     context, encoder, (step == 0).then_some(self.diis.current_fock()),
                     &terminal.secant, &terminal.partials, &mut cursor,
+                    terminal.orbital_frame.as_ref().expect("periodic orbital frame"),
                 )?;
             } else {
                 self.spectral.encode_terminal_secant_with_cursor(
@@ -1826,6 +1925,25 @@ impl GxtbResidentCanonicalMacrocycle {
                 })?;
                 eprintln!("TERMINAL_STEP n={} step={step} flags={:?} residual={:?} secant={secant:?}",
                     self.n, certificate.flags, certificate.residuals);
+                if std::env::var_os("CTB_TEST_TERMINAL_MATRICES").is_some() && self.n <= 16 {
+                    let [overlap, projected, direction, orthogonalizer] = self.spectral.terminal_diagnostic_buffers();
+                    let square_bytes = self.n * self.n * size_of::<f32>();
+                    let matrices = context.readback_many(&[
+                        (self.diis.current_fock(), square_bytes),
+                        (self.spectral.coefficients(0).unwrap(), square_bytes),
+                        (overlap, square_bytes), (projected, square_bytes),
+                        (direction, square_bytes),
+                        (self.spectral.alpha_occupation(), self.n * size_of::<f32>()),
+                        (orthogonalizer, square_bytes),
+                    ], "test terminal matrices", |s| {
+                        (0..7).map(|i| pod_vec_from_bytes::<f32>(
+                            s[i], if i == 5 { self.n } else { self.n * self.n }, "terminal matrix"
+                        )).collect::<Result<Vec<_>>>()
+                    })?;
+                    eprintln!("TERMINAL_MATRICES step={step} n={} occupied={} f={:?} c={:?} s={:?} h={:?} direction={:?} occupation={:?} x={:?}",
+                        self.n, terminal.shape[1], matrices[0], matrices[1],
+                        matrices[2], matrices[3], matrices[4], matrices[5], matrices[6]);
+                }
             }
         }
         terminal.dispatch(
@@ -2145,6 +2263,31 @@ impl WebGpuContext {
             graph.nuclear_response.as_mut().expect("validated response graph").mark_accepted();
         }
         result
+    }
+
+    pub(crate) fn read_gxtb_resident_scf_diagnostics(
+        &self,
+        solve_generation: u64,
+    ) -> Result<Option<crate::xtb::gxtb::GxtbResidentScfDiagnostics>> {
+        let retained = self.gxtb_resident_scf.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(graph) = retained.as_ref() else { return Ok(None); };
+        let mut sources = vec![(graph.final_control(), size_of::<GxtbResidentScfControlGpu>())];
+        if let Some(terminal) = &graph.terminal {
+            sources.push((&terminal.state, size_of::<TerminalCertificateGpu>()));
+        }
+        self.readback_many(&sources, "explicit resident scalar diagnostics", |s| {
+            let control = pod_slice_from_bytes::<GxtbResidentScfControlGpu>(
+                s[0], 1, "resident diagnostics control")?[0];
+            let certificate = if s.len() > 1 {
+                Some(pod_slice_from_bytes::<TerminalCertificateGpu>(
+                    s[1], 1, "resident diagnostics certificate")?[0])
+            } else { None };
+            Ok(Some(decode_resident_scf_diagnostics(
+                control, certificate, graph.canonical_orbitals_valid,
+                graph.convergence, solve_generation,
+            )))
+        })
     }
 
     pub(crate) fn read_gxtb_resident_orbitals<R>(

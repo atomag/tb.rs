@@ -1,6 +1,11 @@
 // Public SCF entry points and the monomorphized macro-iteration state machine.
 // Included into scf::driver to retain private zero-cost boundaries.
 
+#[cfg(test)]
+thread_local! {
+    static SUPPRESS_SCF_RETURN_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Run SCF iterations
 pub fn scf_iterate(
     structure: &Structure,
@@ -34,7 +39,7 @@ pub fn scf_iterate_with_cn_d4(
 ) -> Result<ScfResult> {
     let mut settings_owned = settings.clone();
     if matches!(hamiltonian.method_kind(), CoreMethod::Gfn2) {
-        let prepared = prepare_gfn2_scf_runtime(structure, basis, hamiltonian, cn)?;
+        let prepared = prepare_runtime(structure, basis, hamiltonian, cn)?;
         return scf_iterate_prepared_gfn2(
             structure,
             basis,
@@ -75,7 +80,7 @@ pub(crate) fn scf_iterate_prepared_gfn2(
     hamiltonian: &CoreHamiltonian,
     settings: &mut ScfSettings,
     cn: Option<&[f64]>,
-    prepared: &PreparedGfn2ScfRuntime,
+    prepared: &crate::xtb::gfn2::scf::Runtime,
     dispersion: Option<&D4Dispersion>,
     dcache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
@@ -311,12 +316,29 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     let mut wfn = RestartWavefunctionGuard::new(&mut settings.restart_wfn, initial_wfn);
     wfn.set_fractional_electron_occupation(target_occupation);
     let resident_orbital_updates = method_hooks.uses_resident_orbital_updates();
+    if settings.gxtb_periodic_pulay.is_some()
+        && (gxtb_scf_policy.is_none()
+            || resident_orbital_updates
+            || temperature != 0.0
+            || settings.kdiis.enabled
+            || settings.auto_trah.enabled
+            || settings.trah.enabled
+            || level_shift.is_some())
+    {
+        return Err(Error::InvalidInput(
+            "periodic Pulay requires zero-temperature CPU g-xTB full-Fock SCF without orbital optimizers or level shifting".into(),
+        ));
+    }
     let mut fock_diis = if resident_orbital_updates {
         None
     } else {
         gxtb_scf_policy
             .as_ref()
-            .map(|policy| FockDiisMixer::from_policy(basis.nao(), wfn.nspin.max(1), policy))
+            .map(|policy| {
+                let mut mixer = FockDiisMixer::from_policy(basis.nao(), wfn.nspin.max(1), policy);
+                mixer.set_periodic_pulay(settings.gxtb_periodic_pulay);
+                mixer
+            })
     };
     let mut kdiis_controller = KdiisOrbitalController::new(settings.kdiis.clone());
     let mut autotrah_monitor = AutoTrahMonitor::new(settings.auto_trah);
@@ -464,6 +486,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     }
 
     let mut subspace_eigensolver = if !eigensolver_diagnostic_requested
+        && !(settings.kdiis.enabled || settings.auto_trah.enabled || settings.trah.enabled)
         && block_eigensolver.is_none()
         && parallel_spin_eigensolvers.is_none()
         && wfn.nspin == 1
@@ -501,7 +524,10 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     let symmetrize_blocks_enabled = settings.symmetrize_blocks;
 
     let mut energy_prev = 0.0;
+    let mut last_delta_e = f64::INFINITY;
+    // Solver selection retains the historical input-map residual.
     let mut previous_delta_p: Option<f64> = None;
+    let mut last_reported_delta_p: Option<f64> = None;
     let mut previous_gap: Option<f64> = None;
     let mut gxtb_convergence_latch = GxtbConvergenceLatch::default();
     let mut range_i_last_limits: Vec<Option<usize>> = vec![None; wfn.nspin.max(1)];
@@ -523,7 +549,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 .begin_iteration_limit_audit();
             gxtb_convergence_latch = GxtbConvergenceLatch::default();
         }
-        let translation_block_cycle = translation_block_solver
+        let mut translation_block_cycle = translation_block_solver
             .as_ref()
             .map(PeriodicTranslationBlockSolver::cycle);
         let mut translation_block_density_current = false;
@@ -604,7 +630,9 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         let orbital_update_requested =
             settings.kdiis.enabled || settings.auto_trah.enabled || trah_active;
         let orbital_update_rollback_wfn = orbital_update_requested.then(|| wfn.clone());
-        let orbital_update_reference = if orbital_update_requested {
+        let orbital_update_reference = if orbital_update_requested
+            && (iter > 0 || initial_orbital_reference_is_coherent(&wfn, overlap)?)
+        {
             Some(capture_orbital_update_reference(&wfn)?)
         } else {
             None
@@ -857,6 +885,14 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 fock_diis.is_some(),
                 trah_phase.allow_fock_diis(),
             );
+        }
+        if !trah_phase.allow_fock_diis() {
+            if let Some(fock_diis) = fock_diis.as_mut() {
+                // This is the Fock of the accepted source density, before any
+                // trial rotation. Rejected trials never enter this baseline.
+                fock_diis.observe_unmixed_fock(&wfn.coeff[..trace_nspin])?;
+                gxtb_fock_error_rmsd = fock_diis.latest_error_rmsd();
+            }
         }
         if trah_phase.allow_fock_diis() {
             if let Some(fock_diis) = fock_diis.as_mut() {
@@ -1153,7 +1189,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                                 rotated_projected_fock_diagonal(focks, &rotated, nspin)?;
                             assign_rotated_orbital_update(&mut wfn, rotated, orbital_energies)?;
                             orbital_update_occupations =
-                                Some(reference.occupations.iter().take(nspin).cloned().collect());
+                                Some(reference.raw_occupations.clone());
                         }
                         trah_step_diagnostics = proposed_trah_diagnostics;
                         for slot in range_i_last_limits.iter_mut().take(nspin) {
@@ -1183,6 +1219,16 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         if resident_eigensolve_replaced {
             for slot in range_i_last_limits.iter_mut().take(wfn.nspin.max(1)) {
                 *slot = Some(overlap.nrows());
+            }
+        }
+        // A geometric symmetry may be spontaneously broken by the current
+        // electronic state. Automatic acceleration must preserve the original
+        // pencil and every spin density, including explicit negative-mode seeds.
+        // Check both spins before either Fock buffer is overwritten.
+        if let Some(solver)=translation_block_solver.as_mut() {
+            if solver.release_noninvariant_iterate(&wfn.coeff,&wfn.density)? {
+                translation_block_cycle=Some(TranslationBlockCycle::CanonicalValidation);
+                gxtb_convergence_latch=GxtbConvergenceLatch::default();
             }
         }
         let parallel_spin_solve_active = wfn.nspin == 2
@@ -1357,7 +1403,14 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 // use only occupied columns.  The sygvd route still computes
                 // every f64 eigenvalue, but this opt-in avoids forming and
                 // backtransforming virtual eigenvectors.
-                let range_i_iu = if block_eigensolver.is_some()
+                // Orbital gradients and rotations require a complete virtual
+                // frame. Occupied-only columns can falsely report stationarity.
+                let range_i_iu = if orbital_update_requested
+                    // The physical g-xTB Fermi solve conserves the actual real
+                    // population over the full spectrum. Historical rounded-
+                    // frontier tail selection remains confined to compatibility paths.
+                    || temperature > 0.0 && matches!(hamiltonian.method_kind(), CoreMethod::Gxtb)
+                    || block_eigensolver.is_some()
                     || !M::SUPPORTS_RANGE_I
                     || unrestricted_solver && !M::SUPPORTS_UNRESTRICTED_RANGE_I
                     || temperature != 0.0 && !M::SUPPORTS_FINITE_TEMPERATURE_RANGE_I
@@ -1602,8 +1655,16 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 assign_orbital_update_occupations(&mut wfn, occupations)?;
             }
         } else if trah_diagonalization_suspended {
+        } else if temperature == 0.0 && matches!(hamiltonian.method_kind(), CoreMethod::Gxtb) {
+            crate::electronic::fermi_conserving::apply_target_aufbau_occupation(&mut wfn)?;
         } else if temperature > 0.0 {
-            apply_fermi_occupation(&mut wfn, temperature);
+            if matches!(hamiltonian.method_kind(), CoreMethod::Gxtb) {
+                crate::electronic::fermi_conserving::apply_conserving_fermi_occupation(
+                    &mut wfn, temperature,
+                )?;
+            } else {
+                apply_fermi_occupation(&mut wfn, temperature);
+            }
         }
         for (ispin, limit) in range_i_limits.iter().enumerate() {
             if let Some(limit) = *limit {
@@ -1851,7 +1912,35 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                     trust_radius: diagnostics.trust_radius,
                     trust_radius_hit: diagnostics.trust_radius_hit,
                 };
-                let decision = trah_step_acceptance(acceptance_input);
+                let decision = trah_step_acceptance_for_density(
+                    acceptance_input,
+                    TrahDensityEnergyContext {
+                        hamiltonian,
+                        structure,
+                        basis,
+                        h0: h0_matrix,
+                        overlap,
+                        integrals: integral_bundle,
+                        sparse_cache: sparse_kernel_cache,
+                        projection_cache: mulliken_projection_cache,
+                        method_hooks: &*method_hooks,
+                        cn,
+                        dispersion,
+                        external_electric_field,
+                        include_stabilizers: settings.include_stabilizers,
+                        unsupported_extra_owners: coulomb.is_some()
+                            || generic_spin_polarization.is_some()
+                            || third_order.is_some()
+                            || effective_multipole.is_some()
+                            || multipole.is_some()
+                            || interactions.is_some(),
+                        dense_fock: dense_fock_reborrow(&mut dense_fock),
+                    },
+                    orbital_update_rollback_wfn.as_ref(),
+                    &wfn,
+                    orbital_fock_snapshot.as_deref(),
+                    &evaluation.post_step.post_build.focks,
+                );
                 record_trah_step_monitor(&mut scf_info, iter + 1, 0, acceptance_input, decision);
                 trah_phase.apply_acceptance(decision);
                 if !decision.accept {
@@ -2005,7 +2094,35 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                                     trust_radius: retry_diagnostics.trust_radius,
                                     trust_radius_hit: retry_diagnostics.trust_radius_hit,
                                 };
-                                let retry_decision = trah_step_acceptance(retry_input);
+                                let retry_decision = trah_step_acceptance_for_density(
+                                    retry_input,
+                                    TrahDensityEnergyContext {
+                                        hamiltonian,
+                                        structure,
+                                        basis,
+                                        h0: h0_matrix,
+                                        overlap,
+                                        integrals: integral_bundle,
+                                        sparse_cache: sparse_kernel_cache,
+                                        projection_cache: mulliken_projection_cache,
+                                        method_hooks: &*method_hooks,
+                                        cn,
+                                        dispersion,
+                                        external_electric_field,
+                                        include_stabilizers: settings.include_stabilizers,
+                                        unsupported_extra_owners: coulomb.is_some()
+                                            || generic_spin_polarization.is_some()
+                                            || third_order.is_some()
+                                            || effective_multipole.is_some()
+                                            || multipole.is_some()
+                                            || interactions.is_some(),
+                                        dense_fock: dense_fock_reborrow(&mut dense_fock),
+                                    },
+                                    Some(rollback_wfn),
+                                    &trial_wfn,
+                                    Some(focks),
+                                    &retry_evaluation.post_step.post_build.focks,
+                                );
                                 record_trah_step_monitor(
                                     &mut scf_info,
                                     iter + 1,
@@ -2058,6 +2175,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         }
 
         let delta_e = (energy - energy_prev).abs();
+        last_delta_e = delta_e;
 
         let label = format!("iter-{}-pre-mix", iter + 1);
         debug_print_atomic_multipoles_if_requested(
@@ -2081,13 +2199,13 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
 
         let mixer_diff_started = timing.as_ref().map(|_| Instant::now());
         let previous_delta_p_for_guard = previous_delta_p;
-        let state_delta_p = if !M::USE_GENERIC_STATE_MIXER {
+        let state_delta_p = if orbital_update_rejected {
+            f64::INFINITY
+        } else if !M::USE_GENERIC_STATE_MIXER {
             // Released g-xTB owns convergence through the full-Fock residual;
             // its solved density/charge state is handed directly to the next
             // cycle and never enters the generic SCC state mixer.
             0.0
-        } else if orbital_update_rejected {
-            f64::INFINITY
         } else if trah_phase.suspend_mixer_extrapolation() {
             let error = orbital_update_rollback_wfn
                 .as_ref()
@@ -2101,7 +2219,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             let error = mixer.get_error();
             error
         };
-        let delta_p = if !M::USE_GENERIC_STATE_MIXER && !orbital_update_rejected {
+        let mut delta_p = if !M::USE_GENERIC_STATE_MIXER && !orbital_update_rejected {
             gxtb_fock_error_rmsd.ok_or_else(|| {
                 Error::InvalidInput(
                     "missing released g-xTB full-Fock convergence residual".to_string(),
@@ -2110,7 +2228,147 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         } else {
             state_delta_p
         };
-        previous_delta_p = Some(delta_p);
+        let input_delta_p = delta_p;
+        let base_status = M::base_convergence_status(
+            iter + 1,
+            delta_e,
+            delta_p,
+            convergence_energy,
+            convergence_density,
+        );
+        let energy_converged = matches!(
+            base_status,
+            ConvergenceStatus::FullyConverged | ConvergenceStatus::EnergyConverged
+        );
+        let density_converged = matches!(
+            base_status,
+            ConvergenceStatus::FullyConverged | ConvergenceStatus::DensityConverged
+        );
+        let trah_gradient_converged =
+            trah_active && orbital_gradient < settings.trah.gradient_tolerance;
+        let trah_zero_rotation_converged = trah_active
+            && trah_diagonalization_suspended
+            && !orbital_update_applied
+            && !orbital_update_rejected
+            && trah_gradient_converged;
+        let trah_step_converged = trah_active
+            && (accepted_trah_step_norm
+                .map(|step_norm| step_norm < settings.trah.step_tolerance)
+                .unwrap_or(false)
+                || trah_zero_rotation_converged);
+        let trah_scc_guard_converged = trah_active
+            && trah_scc_guard_allows_convergence(
+                density_converged,
+                delta_p,
+                previous_delta_p_for_guard,
+                convergence_density,
+            );
+        let trah_orbital_state_converged =
+            trah_gradient_converged && trah_step_converged && trah_scc_guard_converged;
+        let mut status = scf_convergence_status(
+            energy_converged,
+            density_converged,
+            trah_active,
+            trah_orbital_state_converged,
+        );
+        let mut convergence_accepted = M::convergence_accepted(
+            iter + 1,
+            status,
+            translation_block_cycle,
+            &mut gxtb_convergence_latch,
+            &mut translation_block_solver,
+        );
+
+        #[cfg(test)]
+        if SUPPRESS_SCF_RETURN_FOR_TEST.with(|value| value.get()) {
+            convergence_accepted = false;
+        }
+        let mut returned_state_fock_rmsd = None;
+        // The released input-map residual proposes a return, but does not
+        // certify the density just produced by diagonalizing the mixed Fock.
+        // Initial scope: ordinary unshifted CPU-f64 g-xTB. Orbital optimizers
+        // and GPU/resident execution have different operator ownership.
+        if convergence_accepted
+            && M::GXTB_FOCK_STORAGE
+            && method_hooks.supports_returned_state_fock_check()
+            && !conflicting_scf_solver
+            && !level_shift_projection_requested
+            && !generation_pipeline_enabled
+            && !method_owns_dense_fock
+            && !resident_orbital_updates
+        {
+            let check_started = Instant::now();
+            let mut physical = build_raw_focks_for_wavefunction_with_method_hooks(
+                &wfn,
+                hamiltonian,
+                M::GFN2_MULTIPOLE_FALLBACK,
+                M::GXTB_FOCK_STORAGE,
+                structure,
+                basis,
+                h0_matrix,
+                overlap,
+                integral_bundle,
+                sparse_kernel_cache,
+                coulomb,
+                shell_cache.as_deref_mut(),
+                generic_spin_polarization,
+                &mut *method_hooks,
+                cn,
+                third_order,
+                multipole,
+                interactions,
+                settings.include_stabilizers,
+                dispersion,
+                external_electric_field,
+                dcache.as_deref_mut(),
+                icache.as_deref_mut(),
+            )?;
+            if let Some(contribution) = dense_fock.as_deref_mut() {
+                add_dense_fock_contribution_to_channels(
+                    contribution,
+                    structure,
+                    basis,
+                    overlap,
+                    &wfn.density,
+                    wfn.nspin.max(1),
+                    wfn.qsh.first().map(|charges| charges.view()),
+                    None,
+                    &mut physical.focks,
+                )?;
+            }
+            let physical_rms = fock_diis
+                .as_ref()
+                .ok_or_else(|| {
+                    Error::InvalidInput(
+                        "returned-state guard requires its retained mixed Fock".into(),
+                    )
+                })?
+                .returned_state_error_rmsd(&physical.focks)?;
+            returned_state_fock_rmsd = Some(physical_rms);
+            let input_rms = delta_p;
+            delta_p = physical_rms;
+            let physical_density_converged = physical_rms < convergence_density;
+            convergence_accepted &= physical_density_converged;
+            status =
+                scf_convergence_status(energy_converged, physical_density_converged, false, false);
+            if let Some(stats) = timing.as_mut() {
+                stats.fock_build_time += check_started.elapsed();
+                stats.fock_calls += 1;
+            }
+            if diagnostic_env_var_os!("TB_DEBUG_SCF_CONV").is_some() {
+                eprintln!("DBG_GXTB_RETURNED_STATE iter={} input_rms={input_rms:.16e} returned_rms={physical_rms:.16e} accepted={convergence_accepted} elapsed_seconds={:.6}",
+                    iter + 1, check_started.elapsed().as_secs_f64());
+            }
+            // The candidate build is outside the normal generation pipeline.
+            // Continuing must not reuse a pre-certification exchange tag.
+            if let Some(contribution) = dense_fock.as_deref_mut() {
+                contribution.clear_transient_cache();
+            }
+            next_dense_fock_generation = None;
+        }
+
+        previous_delta_p = Some(input_delta_p);
+        last_reported_delta_p = Some(delta_p);
         if M::USE_GENERIC_STATE_MIXER
             && !orbital_update_rejected
             && !trah_phase.suspend_mixer_extrapolation()
@@ -2152,6 +2410,8 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 energy,
                 delta_energy: delta_e,
                 density_rmsd: delta_p,
+                input_fock_rmsd: gxtb_fock_error_rmsd,
+                returned_state_fock_rmsd,
                 homo_lumo_gap: current_gap,
                 diis_applied: trace_diis_applied,
                 diis_coefficients_accepted: trace_diis_coefficients_accepted,
@@ -2173,56 +2433,6 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             &label,
             Some(iter + 1),
             "post_mix",
-        );
-
-        let base_status = M::base_convergence_status(
-            iter + 1,
-            delta_e,
-            delta_p,
-            convergence_energy,
-            convergence_density,
-        );
-        let energy_converged = matches!(
-            base_status,
-            ConvergenceStatus::FullyConverged | ConvergenceStatus::EnergyConverged
-        );
-        let density_converged = matches!(
-            base_status,
-            ConvergenceStatus::FullyConverged | ConvergenceStatus::DensityConverged
-        );
-        let trah_gradient_converged =
-            trah_active && orbital_gradient < settings.trah.gradient_tolerance;
-        let trah_zero_rotation_converged = trah_active
-            && trah_diagonalization_suspended
-            && !orbital_update_applied
-            && !orbital_update_rejected
-            && trah_gradient_converged;
-        let trah_step_converged = trah_active
-            && (accepted_trah_step_norm
-                .map(|step_norm| step_norm < settings.trah.step_tolerance)
-                .unwrap_or(false)
-                || trah_zero_rotation_converged);
-        let trah_scc_guard_converged = trah_active
-            && trah_scc_guard_allows_convergence(
-                density_converged,
-                delta_p,
-                previous_delta_p_for_guard,
-                convergence_density,
-            );
-        let trah_orbital_state_converged =
-            trah_gradient_converged && trah_step_converged && trah_scc_guard_converged;
-        let status = scf_convergence_status(
-            energy_converged,
-            density_converged,
-            trah_active,
-            trah_orbital_state_converged,
-        );
-        let convergence_accepted = M::convergence_accepted(
-            iter + 1,
-            status,
-            translation_block_cycle,
-            &mut gxtb_convergence_latch,
-            &mut translation_block_solver,
         );
 
         if let Some(callback) = settings.progress_callback.as_ref() {
@@ -2472,6 +2682,8 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             stats.dipole_diagnostics_time += started.elapsed();
         }
         scf_info.finalize(energy_prev, &wfn, Some(final_dipole));
+        // Retain final observables without labeling an exhausted run converged.
+        scf_info.converged = false;
     }
     if let Some(contribution) = dense_fock.as_deref_mut() {
         contribution.clear_transient_cache();
@@ -2527,8 +2739,8 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         total_energy: None,
         wavefunction: wfn_final,
         final_potential,
-        delta_e: 0.0,
-        delta_p: 0.0,
+        delta_e: last_delta_e,
+        delta_p: last_reported_delta_p.unwrap_or(f64::INFINITY),
         info: scf_info,
     })
 }

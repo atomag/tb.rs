@@ -117,20 +117,22 @@ fn gxtb_periodic_aes_static_main(@builtin(global_invocation_id) gid: vec3<u32>) 
             let expk = fac * exp(-0.25 * g2 / alpha2) / g2;
             let sink = sin(gv) * expk;
             let cosk = cos(gv) * expk;
-            local[0u] += k3 * 2.0 * g.x * sink;
-            local[1u] += k3 * 2.0 * g.y * sink;
-            local[2u] += k3 * 2.0 * g.z * sink;
+            // Full +/-G grid: SD=-grad(B), DD=-Hess(B), SQ=Hess(B)/3.
+            // Physical coefficients match coulomb::gxtb_amat_sdq_rec_3d.
+            local[0u] += k3 * g.x * sink;
+            local[1u] += k3 * g.y * sink;
+            local[2u] += k3 * g.z * sink;
             for (var a = 0u; a < 3u; a += 1u) {
                 for (var b = 0u; b < 3u; b += 1u) {
                     local[3u + a * 3u + b] += k5 * g[a] * g[b] * cosk;
                 }
             }
-            local[12u] += k5 * g.x * g.x * cosk;
-            local[13u] += k5 * 2.0 * g.x * g.y * cosk;
-            local[14u] += k5 * g.y * g.y * cosk;
-            local[15u] += k5 * 2.0 * g.x * g.z * cosk;
-            local[16u] += k5 * 2.0 * g.y * g.z * cosk;
-            local[17u] += k5 * g.z * g.z * cosk;
+            local[12u] -= k5 * g.x * g.x * cosk / 3.0;
+            local[13u] -= k5 * 2.0 * g.x * g.y * cosk / 3.0;
+            local[14u] -= k5 * g.y * g.y * cosk / 3.0;
+            local[15u] -= k5 * 2.0 * g.x * g.z * cosk / 3.0;
+            local[16u] -= k5 * 2.0 * g.y * g.z * cosk / 3.0;
+            local[17u] -= k5 * g.z * g.z * cosk / 3.0;
         }
 
         for (var itr = 0u; itr < params.meta1.y; itr += 1u) {

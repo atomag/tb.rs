@@ -118,29 +118,34 @@ fn coordinate_owner_case(target: usize) {
     h1_values[0] = 1.0;
     let h1_gradient = h1_values[rows.post_gradient + 3 * target + 2]
         + jac.evaluate(&h1_values)[1 + 3 * target + 2];
-    let mut field_difference = ndarray::Array2::zeros((structure.natoms, 3));
-    for atom in 0..structure.natoms {
-        for axis in 0..3 {
-            let mut unit = ndarray::Array2::zeros((structure.natoms, 3));
-            unit[[atom, axis]] = 1.0;
-            let (_,matrix)=crate::scf::geometry::build_integral_bundle_and_local_centered_vector_matrix_for_structure(normal,&structure,unit.view()).unwrap();
-            let exact = matrix.iter().zip(density).map(|(m, p)| m * p).sum::<f64>();
-            let actual = h1_values[rows.anisotropy_adjoint + 3 * atom + axis];
-            field_difference[[atom, axis]] = exact - actual;
-            assert!(
-                (exact - actual).abs() < 1e-11,
-                "H1 field endpoint ({atom},{axis}) is missing a forward image contribution"
-            );
-            eprintln!("PBC_H1_FIELD atom={atom} axis={axis} exact={exact:e} adjoint={actual:e} missing={:e}",exact-actual);
+    // This audit covers all atom/component endpoints at the same unperturbed
+    // density and geometry, independently of the later displaced atom. Do it
+    // once; both target-specific energy/gradient FD cases below remain intact.
+    if target == 0 {
+        let mut field_difference = ndarray::Array2::zeros((structure.natoms, 3));
+        for atom in 0..structure.natoms {
+            for axis in 0..3 {
+                let mut unit = ndarray::Array2::zeros((structure.natoms, 3));
+                unit[[atom, axis]] = 1.0;
+                let (_,matrix)=crate::scf::geometry::build_integral_bundle_and_local_centered_vector_matrix_for_structure(normal,&structure,unit.view()).unwrap();
+                let exact = matrix.iter().zip(density).map(|(m, p)| m * p).sum::<f64>();
+                let actual = h1_values[rows.anisotropy_adjoint + 3 * atom + axis];
+                field_difference[[atom, axis]] = exact - actual;
+                assert!(
+                    (exact - actual).abs() < 1e-11,
+                    "H1 field endpoint ({atom},{axis}) is missing a forward image contribution"
+                );
+                eprintln!("PBC_H1_FIELD atom={atom} axis={axis} exact={exact:e} adjoint={actual:e} missing={:e}",exact-actual);
+            }
         }
+        let missing =
+            crate::xtb::h0::gxtb_h0_anisotropy_field_gradient(&structure, field_difference.view())
+                .unwrap();
+        eprintln!(
+            "PBC_H1_FIELD_MISSING gradient_0z={:e}",
+            missing.gradient[[0, 2]]
+        );
     }
-    let missing =
-        crate::xtb::h0::gxtb_h0_anisotropy_field_gradient(&structure, field_difference.view())
-            .unwrap();
-    eprintln!(
-        "PBC_H1_FIELD_MISSING gradient_0z={:e}",
-        missing.gradient[[0, 2]]
-    );
     use crate::repulsion::gxtb::{
         repulsion_charge_potential, repulsion_energy, update_repulsion_cache, GxtbRepulsionCache,
         GxtbRepulsionChargeLaw,
@@ -378,6 +383,7 @@ fn coordinate_owner_case(target: usize) {
         - h0_gradient;
     for h in [1e-4, 2e-4] {
         let mut energies = Vec::new();
+        let mut moved_components = Vec::with_capacity(2);
         for delta in [-h, h] {
             let mut moved = structure.clone();
             moved.positions[target].z += delta;
@@ -385,6 +391,7 @@ fn coordinate_owner_case(target: usize) {
                 .prepare_pre_scf_components_with_gxtb_defaults(&moved, 0.0)
                 .unwrap();
             energies.push(fixed_energy(&moved, &p));
+            moved_components.push((moved, p));
         }
         for (i, (label, g)) in [
             ("H0_H1", h0_gradient),
@@ -407,12 +414,9 @@ fn coordinate_owner_case(target: usize) {
             );
         }
         let mut fixed_density_energies = Vec::new();
-        for delta in [-h, h] {
-            let mut moved = structure.clone();
-            moved.positions[target].z += delta;
-            let p = model
-                .prepare_pre_scf_components_with_gxtb_defaults(&moved, 0.0)
-                .unwrap();
+        // Both audits use exactly these same +/-h geometries and integral
+        // bundles. Reuse preparation, retaining every independent contraction.
+        for (moved, p) in &moved_components {
             let c = model
                 .fixed_density_electronic_component_set_from_pre_scf_state(
                     &moved,

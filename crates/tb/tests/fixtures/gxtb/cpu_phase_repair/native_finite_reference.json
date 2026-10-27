@@ -1,0 +1,65 @@
+{
+  "li2": {
+    "binary_sha256": "874673d108e5d30c0989e972b3e3596ba2624395a159c8c6ee4d6248aa7979bf",
+    "input_sha256": "57bd0b0cd00904641e8c6479746f638b41fe0c40338cd9c98dde777d36a97825",
+    "returncode": 0,
+    "total_energy_hartree": -14.984739288379,
+    "atomic_charges": [
+      -0.0,
+      0.0
+    ],
+    "input_xyz": "2\nLi2 controlled finite reference, Angstrom\nLi 0 0 0\nLi 0 0 2.75\n",
+    "stdout_sha256": "faaaed1427d9ddfc1e513ffbf44951ea4be2e583f67441cff5920f267595cd54",
+    "stderr_sha256": "db41edc1c74dad5a3527d5c6e4a48bfce3c2cabc0f0ad20acb5e420ad2a68ea9",
+    "native_controls": {
+      "etemp_K": 0,
+      "acc": 0.01,
+      "iterations": 250,
+      "printed_energy_threshold_Ha": 1e-08,
+      "printed_density_threshold": 2e-07
+    }
+  },
+  "lih": {
+    "binary_sha256": "874673d108e5d30c0989e972b3e3596ba2624395a159c8c6ee4d6248aa7979bf",
+    "input_sha256": "95f166b682d76f6d1f91c2cf19160c934cc55c73e6efed1114ec1ac85757de81",
+    "returncode": 0,
+    "total_energy_hartree": -8.0692014043233,
+    "atomic_charges": [
+      0.39217438,
+      -0.39217438
+    ],
+    "input_xyz": "2\nLiH controlled finite reference, Angstrom\nLi 0 0 0\nH 0 0 1.6\n",
+    "stdout_sha256": "1f1d576a420cd08147f143f0d9bea052373fff102f55cdcad427430d986194f8",
+    "stderr_sha256": "bf5c9cdf23d8dc7f60f20a1cdf60b45c7cc958ef85a6fe89265db432612f6da9",
+    "native_controls": {
+      "etemp_K": 0,
+      "acc": 0.01,
+      "iterations": 250,
+      "printed_energy_threshold_Ha": 1e-08,
+      "printed_density_threshold": 2e-07
+    }
+  },
+  "methane": {
+    "binary_sha256": "874673d108e5d30c0989e972b3e3596ba2624395a159c8c6ee4d6248aa7979bf",
+    "input_sha256": "4817d816fb492d869616fad102fb048727260e93b12e8dfe293cf54bcf45fd07",
+    "returncode": 0,
+    "total_energy_hartree": -40.494472048354,
+    "atomic_charges": [
+      -0.35883789,
+      0.08970947,
+      0.08970947,
+      0.08970947,
+      0.08970947
+    ],
+    "input_xyz": "5\nMethane finite control, Angstrom\nC 0 0 0\nH 0.62931179475 0.62931179475 0.62931179475\nH 0.62931179475 -0.62931179475 -0.62931179475\nH -0.62931179475 0.62931179475 -0.62931179475\nH -0.62931179475 -0.62931179475 0.62931179475\n",
+    "stdout_sha256": "f843bfa92a6a278b654a37ca344a106dc154e5cd9a85084c9f8c8d26f6ab5e70",
+    "stderr_sha256": "bf5c9cdf23d8dc7f60f20a1cdf60b45c7cc958ef85a6fe89265db432612f6da9",
+    "native_controls": {
+      "etemp_K": 0,
+      "acc": 0.01,
+      "iterations": 250,
+      "printed_energy_threshold_Ha": 1e-08,
+      "printed_density_threshold": 2e-07
+    }
+  }
+}

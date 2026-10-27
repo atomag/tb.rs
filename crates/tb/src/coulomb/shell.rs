@@ -14,6 +14,14 @@ use crate::parallel::{balanced_ranges, thread_count};
 use crate::wignerseitz::WignerSeitzCell;
 
 const EWD_TOL: f64 = 1.490_116_119_384_765_6e-8;
+// Summation accuracy is separate from alpha search and near-zero guards.
+// See ref/tblite/src/tblite/coulomb/ewald.f90: get_*_cutoff(alpha, conv).
+// Tight g-xTB strain derivatives require support below the SCF energy tolerance.
+const GXTB_EWALD_CONVERGENCE: f64 = 1.0e-12;
+
+#[cfg(test)]
+#[path = "shell_ewald_tests.rs"]
+mod ewald_support_tests;
 const SHELL_COULOMB_GRADIENT_MIN_WORK_PER_THREAD: usize = 150_000;
 
 /// Shared shell-resolved Coulomb cache for the SCF effective Coulomb path.
@@ -21,6 +29,7 @@ const SHELL_COULOMB_GRADIENT_MIN_WORK_PER_THREAD: usize = 150_000;
 pub struct ShellCoulombCache {
     amat: Array2<f64>,
     periodic_geometry: Option<ShellPeriodicGeometry>,
+    ewald_convergence: f64,
     work_qsh: Vec<f64>,
     work_vsh: Array1<f64>,
     work_n: usize,
@@ -51,9 +60,12 @@ pub(crate) struct PeriodicShellCoulombGeometryF32 {
 pub(crate) fn periodic_shell_coulomb_geometry_f32(
     structure: &Structure,
 ) -> crate::error::Result<PeriodicShellCoulombGeometryF32> {
-    let geometry = build_shell_periodic_geometry(structure)?.ok_or_else(|| {
-        Error::InvalidInput("resident periodic shell Coulomb geometry requires PBC".into())
-    })?;
+    // All resident consumers of this compact geometry are physical g-xTB.
+    let geometry =
+        build_shell_periodic_geometry_with_convergence(structure, GXTB_EWALD_CONVERGENCE)?
+            .ok_or_else(|| {
+                Error::InvalidInput("resident periodic shell Coulomb geometry requires PBC".into())
+            })?;
     let nat = structure.natoms;
     let lattice = structure
         .lattice
@@ -152,11 +164,25 @@ impl ShellCoulombCache {
         structure: &Structure,
         basis: &BasisSet,
     ) -> crate::error::Result<Self> {
-        let periodic_geometry = if structure.periodic != mctc::io::PeriodicBoundary::None {
-            build_shell_periodic_geometry(structure)?
-        } else {
-            None
-        };
+        Self::new_with_ewald_convergence(model, structure, basis, EWD_TOL)
+    }
+
+    pub(crate) fn new_gxtb(
+        model: &EffectiveCoulomb,
+        structure: &Structure,
+        basis: &BasisSet,
+    ) -> crate::error::Result<Self> {
+        Self::new_with_ewald_convergence(model, structure, basis, GXTB_EWALD_CONVERGENCE)
+    }
+
+    fn new_with_ewald_convergence(
+        model: &EffectiveCoulomb,
+        structure: &Structure,
+        basis: &BasisSet,
+        ewald_convergence: f64,
+    ) -> crate::error::Result<Self> {
+        let periodic_geometry =
+            build_shell_periodic_geometry_with_convergence(structure, ewald_convergence)?;
         let amat = build_shell_coulomb_matrix(model, structure, basis, periodic_geometry.as_ref())?;
         if amat.dim() != (basis.nsh, basis.nsh) {
             return Err(Error::InvalidInput(format!(
@@ -170,6 +196,7 @@ impl ShellCoulombCache {
         Ok(Self {
             amat,
             periodic_geometry,
+            ewald_convergence,
             work_qsh: vec![0.0; dim],
             work_vsh: Array1::zeros(dim),
             work_n: 0,
@@ -330,9 +357,9 @@ impl ShellCoulombCache {
     /// polarization is kept for the periodic Ewald kernel.
     ///
     /// When `exclude_same_atom_blocks` is set, every atom-diagonal shell block
-    /// `A_AA` is removed explicitly.  This is the periodic TB1 offsite
-    /// semantics: translated self images belong to the folded atom-diagonal
-    /// block and must be excluded together with the central onsite block.  In
+    /// `A_AA` is removed explicitly, including translated self images. This
+    /// retains the historical folded-block audit convention. Image-complete
+    /// physical TB1 uses `false` and handles the central CN term separately. In
     /// a molecular system the atom-diagonal block of `A` is the bare Hubbard
     /// average (see `build_amat_0d`), which carries no nuclear-coordinate
     /// dependence, so its derivative vanishes identically and the flag is a
@@ -522,17 +549,27 @@ impl ShellCoulombCache {
         let geometry = self.periodic_geometry(structure)?.ok_or_else(|| {
             Error::InvalidInput("resident shell response requires a periodic lattice".into())
         })?;
-        let volume = structure.lattice.as_ref().ok_or_else(|| {
-            Error::InvalidInput("resident shell response requires a lattice".into())
-        })?.vectors.determinant().abs();
+        let volume = structure
+            .lattice
+            .as_ref()
+            .ok_or_else(|| {
+                Error::InvalidInput("resident shell response requires a lattice".into())
+            })?
+            .vectors
+            .determinant()
+            .abs();
         if !volume.is_finite() || volume <= EWD_TOL {
-            return Err(Error::InvalidInput("resident shell response lattice has invalid volume".into()));
+            return Err(Error::InvalidInput(
+                "resident shell response lattice has invalid volume".into(),
+            ));
         }
         let ws = &geometry.ws;
         for iat in 0..structure.natoms {
             for jat in 0..iat {
                 let nimg = ws.nimg[[iat, jat]];
-                if nimg == 0 { continue; }
+                if nimg == 0 {
+                    continue;
+                }
                 let ni = basis.nsh_at[iat];
                 let nj = basis.nsh_at[jat];
                 let mut pair = vec![[0.0; 3]; ni * nj];
@@ -543,23 +580,36 @@ impl ShellCoulombCache {
                         structure.positions[iat].y - structure.positions[jat].y - ws.trans[[1, tr]],
                         structure.positions[iat].z - structure.positions[jat].z - ws.trans[[2, tr]],
                     ];
-                    let (reciprocal, _) = damat_rec_3d(vec, volume, geometry.alpha, &geometry.rtrans);
+                    let (reciprocal, _) =
+                        damat_rec_3d(vec, volume, geometry.alpha, &geometry.rtrans);
                     for li in 0..ni {
                         for lj in 0..nj {
-                            let gamma = shell_pair_hubbard(hubbard, atom_types, basis, structure, iat, jat, li, lj);
+                            let gamma = shell_pair_hubbard(
+                                hubbard, atom_types, basis, structure, iat, jat, li, lj,
+                            );
                             let (direct, _) = damat_dir_3d(
-                                vec, gamma, model.charge.gexp, model.charge.hubbard_screening,
-                                model.charge.rcut, geometry.alpha, &geometry.dtrans,
+                                vec,
+                                gamma,
+                                model.charge.gexp,
+                                model.charge.hubbard_screening,
+                                model.charge.rcut,
+                                geometry.alpha,
+                                &geometry.dtrans,
                             );
                             for axis in 0..3 {
-                                pair[li * nj + lj][axis] += (direct[axis] + reciprocal[axis]) / nimg as f64;
+                                pair[li * nj + lj][axis] +=
+                                    (direct[axis] + reciprocal[axis]) / nimg as f64;
                             }
                         }
                     }
                 }
                 for li in 0..ni {
                     for lj in 0..nj {
-                        emit(basis.ish_at[iat] + li, basis.ish_at[jat] + lj, pair[li * nj + lj])?;
+                        emit(
+                            basis.ish_at[iat] + li,
+                            basis.ish_at[jat] + lj,
+                            pair[li * nj + lj],
+                        )?;
                     }
                 }
             }
@@ -580,11 +630,8 @@ impl ShellCoulombCache {
         structure: &Structure,
         basis: &BasisSet,
     ) -> crate::error::Result<()> {
-        let periodic_geometry = if structure.periodic != mctc::io::PeriodicBoundary::None {
-            build_shell_periodic_geometry(structure)?
-        } else {
-            None
-        };
+        let periodic_geometry =
+            build_shell_periodic_geometry_with_convergence(structure, self.ewald_convergence)?;
         let amat = build_shell_coulomb_matrix(model, structure, basis, periodic_geometry.as_ref())?;
         if amat.dim() != (basis.nsh, basis.nsh) {
             return Err(Error::InvalidInput(format!(
@@ -631,7 +678,8 @@ impl ShellCoulombCache {
             .map(|geometry| geometry.signature != signature)
             .unwrap_or(true);
         if rebuild {
-            self.periodic_geometry = build_shell_periodic_geometry(structure)?;
+            self.periodic_geometry =
+                build_shell_periodic_geometry_with_convergence(structure, self.ewald_convergence)?;
         }
         Ok(self.periodic_geometry.as_ref())
     }
@@ -2607,6 +2655,13 @@ fn matrix_frobenius3(mat: &[[f64; 3]; 3]) -> f64 {
 fn build_shell_periodic_geometry(
     structure: &Structure,
 ) -> crate::error::Result<Option<ShellPeriodicGeometry>> {
+    build_shell_periodic_geometry_with_convergence(structure, EWD_TOL)
+}
+
+fn build_shell_periodic_geometry_with_convergence(
+    structure: &Structure,
+    convergence: f64,
+) -> crate::error::Result<Option<ShellPeriodicGeometry>> {
     if structure.periodic == mctc::io::PeriodicBoundary::None {
         return Ok(None);
     }
@@ -2631,8 +2686,8 @@ fn build_shell_periodic_geometry(
             "failed to determine periodic shell Coulomb Ewald splitting parameter".to_string(),
         )
     })?;
-    let dir_cutoff = get_dir_cutoff(alpha, EWD_TOL);
-    let rec_cutoff = get_rec_cutoff(alpha, volume, EWD_TOL);
+    let dir_cutoff = get_dir_cutoff(alpha, convergence);
+    let rec_cutoff = get_rec_cutoff(alpha, volume, convergence);
     let periodic = [true, true, true];
     let dtrans =
         mctc::lattice::get_lattice_points_cutoff(&periodic, lattice_arr.view(), dir_cutoff)
@@ -2881,7 +2936,7 @@ mod tests {
     use super::*;
     use crate::xtb::common::PreparedXtbSystem;
     use crate::xtb::gfn2;
-    use crate::xtb::gfn2_coulomb_data::{GFN2_HUBBARD_PARAMETER, GFN2_SHELL_HUBBARD_DELTA};
+    use crate::xtb::gfn2::parameters::coulomb::{GFN2_HUBBARD_PARAMETER, GFN2_SHELL_HUBBARD_DELTA};
     use mctc::io::Element;
     use mctc::io::{read_structure, CoordinateUnit, PeriodicBoundary};
     use nalgebra::{Matrix3, Point3, Vector3};
@@ -3215,13 +3270,13 @@ mod tests {
             }
 
             let new_potential = shell_coulomb_potential(&mut cache, &wfn).unwrap();
-            let legacy_potential = gfn2::shell_coulomb::shell_coulomb_potential(&structure, &basis, &wfn);
+            let legacy_potential = gfn2::charge::shell::potential(&structure, &basis, &wfn);
             for (lhs, rhs) in new_potential.iter().zip(legacy_potential.iter()) {
                 assert!((lhs - rhs).abs() < 1.0e-12);
             }
 
             let new_energy = shell_coulomb_energy(&mut cache, &wfn).unwrap();
-            let legacy_energy = gfn2::shell_coulomb::shell_coulomb_energy(&structure, &basis, &wfn);
+            let legacy_energy = gfn2::charge::shell::energy(&structure, &basis, &wfn);
             assert!((new_energy - legacy_energy).abs() < 1.0e-12);
         }
     }
@@ -3259,7 +3314,7 @@ mod tests {
         }
 
         let new_potential = shell_coulomb_potential(&mut cache, &wfn).unwrap();
-        let legacy_potential = gfn2::shell_coulomb::shell_coulomb_potential(&structure, &basis, &wfn);
+        let legacy_potential = gfn2::charge::shell::potential(&structure, &basis, &wfn);
         for (lhs, rhs) in new_potential.iter().zip(legacy_potential.iter()) {
             assert!(
                 (lhs - rhs).abs() < 1.0e-10,
@@ -3268,7 +3323,7 @@ mod tests {
         }
 
         let new_energy = shell_coulomb_energy(&mut cache, &wfn).unwrap();
-        let legacy_energy = gfn2::shell_coulomb::shell_coulomb_energy(&structure, &basis, &wfn);
+        let legacy_energy = gfn2::charge::shell::energy(&structure, &basis, &wfn);
         assert!(
             (new_energy - legacy_energy).abs() < 1.0e-10,
             "periodic shell energy mismatch: lhs={new_energy:.16e} rhs={legacy_energy:.16e}"

@@ -205,16 +205,13 @@ fn compute_final_derivatives(
                 &wfn.density,
                 charge_shell_charges,
             )?;
-            if mol.periodic == PeriodicBoundary::None {
-                // The released finite `get_kgrad` direct destination owns
-                // only gamma/Mulliken and BO response. Its overlap destination
-                // is the AO adjoint seeded into wdensity and consumed once by
-                // the downstream H0/Pulay traversal below.
-                gradient += &exchange.explicit_mulliken_bocorr.gradient;
-                sigma += &exchange.explicit_mulliken_bocorr.sigma;
-            } else {
-                assign_gxtb_periodic_exchange_sigma(&gradient, &mut sigma)?;
-            }
+            // Gamma/MFX and BO now have image-complete bulk owners as well.
+            // Their direct response is additive; the overlap adjoint enters
+            // wdensity and the H0/Pulay traversal exactly once below.
+            gradient += &exchange.explicit_mulliken_bocorr.gradient;
+            sigma += &exchange.explicit_mulliken_bocorr.sigma;
+            // Preserve the previously accumulated physical strain response.
+            // The historical 3D gradient-to-sigma copy is isolated in audits.
             gxtb_exchange_overlap_handoff_adjoint = Some(exchange.overlap_handoff_adjoint);
             // The released H0/q-vSZP derivative writers consume the shell
             // source committed by the final Fock-producing call.  Rebuilding
@@ -305,9 +302,9 @@ fn compute_final_derivatives(
         debug_print_sigma_snapshot("after_gxtb_repulsion_route_b", &sigma);
     }
 
-    // Released g-xTB writer order is D4 -> exchange -> interaction list.  The
-    // order is numerically observable in 3D because the exchange worker
-    // assigns raw sigma before the repulsion writer adds its contribution.
+    // Keep the established D4 -> exchange -> interaction-list ordering, but
+    // each physical derivative contribution is additive. Historical binary
+    // exchange sigma assignment is confined to the explicit audit helper.
     if gradient_components.interactions {
         let interactions_started = timing.as_ref().map(|_| Instant::now());
         xtb_calc.interactions.get_gradient_for_scf(
@@ -497,7 +494,7 @@ fn compute_final_derivatives(
                 // finite static-field response therefore remains a finite-only
                 // owner; the periodic fixed-field integral is already fused
                 // into `get_gxtb_hamiltonian_gradient_into_dual_basis` above.
-                if mol.periodic == PeriodicBoundary::None {
+                {
                     let acp_started = timing.as_ref().map(|_| Instant::now());
                     let charge_density =
                         grad_stage("acp.borrow_or_materialize_charge_density", || {
@@ -549,15 +546,6 @@ fn compute_final_derivatives(
                     if let (Some(stats), Some(started)) = (timing.as_mut(), acp_started) {
                         stats.acp_time += started.elapsed();
                     }
-                } else {
-                    // The released periodic ACP producer is the recovered
-                    // ZeroPeriodicContribution forward owner. Its fixed-density
-                    // derivative is therefore the same exact zero; do not run
-                    // the finite auxiliary-projector or CN response here.
-                    debug_assert_eq!(
-                        crate::xtb::acp::GxtbPbcAcpContraction::for_structure(mol),
-                        crate::xtb::acp::GxtbPbcAcpContraction::ZeroPeriodicContribution
-                    );
                 }
                 debug_print_gradient_snapshot("after_acp", &gradient);
                 debug_print_sigma_snapshot("after_acp", &sigma);
@@ -855,7 +843,22 @@ fn compute_final_derivatives(
             let anisotropy =
                 gxtb_h0_anisotropy_fixed_density_field_response(mol, components, &wfn.density)?;
             gradient += &anisotropy.gradient;
-            sigma += &anisotropy.sigma;
+            // The normal H0 boundary accumulates the covector for symmetric
+            // strain: ref/tblite/src/tblite/xtb/h0.f90:450-452 stores
+            // 0.5 * (dG outer vec + vec outer dG). The field API instead
+            // returns the full affine covector G = dE/dA. For symmetric
+            // epsilon, G:epsilon = sym(G):epsilon, so convert this owner
+            // here before adding it to the shared strain tensor. Keeping
+            // the raw field API unchanged preserves its independent affine
+            // scalar derivative, including the nonzero rotational component.
+            // Mixing the two conventions otherwise adds a spurious torque;
+            // the frozen graphite rotation/shear regression pins this boundary.
+            for row in 0..3 {
+                for col in 0..3 {
+                    sigma[[row, col]] += 0.5
+                        * (anisotropy.sigma[[row, col]] + anisotropy.sigma[[col, row]]);
+                }
+            }
             debug_print_gradient_snapshot("after_post_h0_anisotropy", &gradient);
             debug_print_sigma_snapshot("after_post_h0_anisotropy", &sigma);
             gxtb_periodic_writer_ledger.record(

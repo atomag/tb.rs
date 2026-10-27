@@ -382,6 +382,7 @@ fn gxtb_scaled_mfx_fock_for_density(
 /// fixed/Eq.156 KFOCK constructors remain explicit diagnostic APIs.
 #[derive(Debug, Clone)]
 pub struct Fock {
+    local_response: Option<gxtb::local_response::LocalResponse>,
     storage: GxtbExchangeStorage,
     term_weights: GxtbExchangeTermWeights,
     /// Exact shell source committed by the latest successful `add_fock` call.
@@ -438,6 +439,16 @@ impl GxtbNextFockCache {
 }
 
 impl Fock {
+    pub(crate) fn with_local_response(mut self, table: Option<&gxtb::LocalResponseTable>, basis: &BasisSet, structure:&Structure, qeff:&[Real]) -> Result<Self> {
+        if let Some(table) = table {
+            if !self.uses_combined_exchange_topology() {
+                return Err(Error::InvalidInput("local response requires the exclusive production exchange owner".into()));
+            }
+            self.local_response = Some(gxtb::local_response::LocalResponse::new(table, basis, structure, qeff)?);
+        }
+        Ok(self)
+    }
+
     /// Publish the source read from the same resident SCF generation as X/P.
     /// The derivative ladder must consume this value without a host Fock rebuild.
     pub(crate) fn retain_resident_derivative_handoff(
@@ -490,6 +501,7 @@ impl Fock {
             )));
         }
         Ok(Self {
+            local_response: None,
             storage: GxtbExchangeStorage::Diagnostic { mfx, ofx, kfock },
             term_weights,
             last_shell_potential_handoff: None,
@@ -565,6 +577,7 @@ impl Fock {
         let term_weights = GxtbExchangeTermWeights::production_defaults();
         term_weights.validate(true)?;
         Ok(Self {
+            local_response: None,
             storage: GxtbExchangeStorage::Combined {
                 kfock: GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(
                     structure, basis,
@@ -755,7 +768,10 @@ impl Fock {
         }
 
         let combined_weight = self.term_weights.combined_exchange;
-        let e_combined = kfock_hadamard_energy(self.kfock_mut(), input, combined_weight)?;
+        let mut e_combined = kfock_hadamard_energy(self.kfock_mut(), input, combined_weight)?;
+        if let Some(local) = &self.local_response {
+            e_combined += local.energy(input.overlap, &input.density[..input.nspin])?;
+        }
         let separate_exchange_total = self.term_weights.mfx * e_mfx + self.term_weights.ofx * e_ofx;
         let total = separate_exchange_total + self.term_weights.combined_exchange * e_combined;
         Ok(Energy {
@@ -893,6 +909,13 @@ impl Fock {
             nspin,
             charge_shell_charges,
         };
+        let transverse_derivative=self.local_response.as_ref().and_then(|r|r.transverse.as_ref())
+            .map(|r|r.derivatives(&density[..nspin])).transpose()?;
+        let local_overlap = if let Some(local) = &self.local_response {
+            let mut value = Array2::zeros(overlap.dim());
+            local.add_overlap_adjoint(overlap, &density[..nspin], &mut value, -1.0)?;
+            Some(value)
+        } else { None };
         let combined_weight = self.term_weights.combined_exchange;
         let kfock = self.kfock_mut().ok_or_else(|| {
             Error::InvalidInput(
@@ -914,12 +937,15 @@ impl Fock {
             );
         }
         let stage_started = collect_timing.then(crate::time::Instant::now);
-        let overlap_handoff_adjoint = kfock_overlap_handoff_adjoint_for_input(
+        let mut overlap_handoff_adjoint = kfock_overlap_handoff_adjoint_for_input(
             kfock,
             input,
             combined_weight,
             Some(&prepared_density_evaluations),
         )?;
+        if let Some(local_overlap) = local_overlap {
+            overlap_handoff_adjoint += &local_overlap;
+        }
         if let Some(started) = stage_started {
             eprintln!(
                 "DBG_GXTB_EXCHANGE_DERIV_BUCKET name=overlap_adjoint total_ms={:.3}",
@@ -932,8 +958,8 @@ impl Fock {
             // Its subsequent orbital DGEMM uses beta=1, so H0 consumes the
             // accumulated AO adjoint.
             return Ok(GxtbKfockDerivativeComponents {
-                explicit_mulliken_bocorr_gradient: Array2::zeros((structure.natoms, 3)),
-                explicit_mulliken_bocorr_sigma: Array2::zeros((3, 3)),
+                explicit_mulliken_bocorr_gradient: transverse_derivative.as_ref().map(|v|v.0.clone()).unwrap_or_else(||Array2::zeros((structure.natoms,3))),
+                explicit_mulliken_bocorr_sigma: transverse_derivative.as_ref().map(|v|v.1.clone()).unwrap_or_else(||Array2::zeros((3,3))),
                 overlap_handoff_gradient: Array2::zeros((structure.natoms, 3)),
                 overlap_handoff_sigma: Array2::zeros((3, 3)),
                 overlap_handoff_adjoint,
@@ -975,6 +1001,9 @@ impl Fock {
                 1.0e3 * started.elapsed().as_secs_f64()
             );
         }
+        let mut explicit_mulliken_bocorr_gradient=explicit_mulliken_bocorr_gradient;
+        let mut explicit_mulliken_bocorr_sigma=explicit_mulliken_bocorr_sigma;
+        if let Some((g,s,_))=transverse_derivative {explicit_mulliken_bocorr_gradient+=&g;explicit_mulliken_bocorr_sigma+=&s;}
         Ok(GxtbKfockDerivativeComponents {
             explicit_mulliken_bocorr_gradient,
             explicit_mulliken_bocorr_sigma,
@@ -996,6 +1025,8 @@ impl Fock {
         nspin: usize,
         charge_shell_charges: Option<ArrayView1<'_, Real>>,
     ) -> Result<GxtbKfockRuntimeDerivative> {
+        let transverse_derivative=self.local_response.as_ref().and_then(|r|r.transverse.as_ref())
+            .map(|r|r.derivatives(&density[..nspin])).transpose()?;
         if self.term_weights.mfx != 0.0 || self.term_weights.ofx != 0.0 {
             return Err(Error::InvalidInput(format!(
                 "released get_kgrad runtime derivative requires exclusive KFOCK ownership, got MFX/OFX weights ({}, {})",
@@ -1030,11 +1061,14 @@ impl Fock {
             );
         }
         let stage_started = collect_timing.then(crate::time::Instant::now);
-        let overlap_handoff_adjoint = kfock_overlap_handoff_adjoint_for_compact_input(
+        let mut overlap_handoff_adjoint = kfock_overlap_handoff_adjoint_for_compact_input(
             input,
             self.term_weights.combined_exchange,
             &prepared_density_evaluations,
         )?;
+        if let Some(local) = &self.local_response {
+            local.add_overlap_adjoint(overlap, &density[..nspin], &mut overlap_handoff_adjoint, -1.0)?;
+        }
         if let Some(started) = stage_started {
             eprintln!(
                 "DBG_GXTB_EXCHANGE_DERIV_BUCKET name=runtime.overlap_adjoint total_ms={:.3}",
@@ -1043,7 +1077,7 @@ impl Fock {
         }
         let stage_started = collect_timing.then(crate::time::Instant::now);
         let (explicit_mulliken_bocorr_gradient, explicit_mulliken_bocorr_sigma) =
-            if structure.periodic == PeriodicBoundary::None {
+            if matches!(structure.periodic, PeriodicBoundary::None | PeriodicBoundary::Bulk) {
                 kfock_explicit_adjoint_gradient_sigma_for_compact_input(
                     input,
                     self.term_weights.combined_exchange,
@@ -1064,6 +1098,9 @@ impl Fock {
                 1.0e3 * started.elapsed().as_secs_f64()
             );
         }
+        let mut explicit_mulliken_bocorr_gradient=explicit_mulliken_bocorr_gradient;
+        let mut explicit_mulliken_bocorr_sigma=explicit_mulliken_bocorr_sigma;
+        if let Some((g,s,_))=transverse_derivative {explicit_mulliken_bocorr_gradient+=&g;explicit_mulliken_bocorr_sigma+=&s;}
         Ok(GxtbKfockRuntimeDerivative {
             explicit_mulliken_bocorr_gradient,
             explicit_mulliken_bocorr_sigma,
@@ -1152,7 +1189,7 @@ impl Fock {
         } else {
             None
         };
-        let combined_overlap_adjoint = if self.term_weights.combined_exchange != 0.0 {
+        let mut combined_overlap_adjoint = if self.term_weights.combined_exchange != 0.0 {
             let kfock = self.kfock().ok_or_else(|| {
                 Error::InvalidInput(
                     "g-xTB batched overlap derivative lost recovered KFOCK state".to_string(),
@@ -1167,6 +1204,9 @@ impl Fock {
         } else {
             None
         };
+        if let (Some(local), Some(adjoint)) = (&self.local_response, combined_overlap_adjoint.as_mut()) {
+            local.add_overlap_adjoint(overlap, &density[..nspin], adjoint, -1.0)?;
+        }
         let zero_gamma_derivative = Array2::<Real>::zeros((nao, nao));
         let zero_lambda_derivative = Array2::<Real>::zeros((nao, nao));
         let mut values = Vec::with_capacity(overlap_derivatives.len());
@@ -1375,6 +1415,9 @@ impl Fock {
             &mut assembled_result,
             scale,
         )?;
+        if let Some(local) = &self.local_response {
+            local.add_fock(overlap, &density[..nspin], &mut assembled_result)?;
+        }
         for spin in 0..nspin {
             output.kao_exchange[spin] += &assembled_result[spin];
             output.combined_exchange[spin].assign(&assembled_result[spin]);
@@ -2953,7 +2996,7 @@ fn kfock_gradient_intermediates_for_input(
                 input.structure.periodic,
                 &exact_blocks,
             )?;
-        let density_hadamard_source = if input.structure.periodic == PeriodicBoundary::None {
+        let density_hadamard_source = if matches!(input.structure.periodic, PeriodicBoundary::None | PeriodicBoundary::Bulk) {
             gxtb_kfock_invariant_product_source_from_prepared_fields_in_blocks(
                 input.basis,
                 density.view(),
@@ -3271,10 +3314,9 @@ fn kfock_explicit_adjoint_gradient_sigma_for_compact_input(
             Array2::zeros((3, 3)),
         ));
     }
-    if input.structure.periodic != PeriodicBoundary::None {
+    if !matches!(input.structure.periodic, PeriodicBoundary::None | PeriodicBoundary::Bulk) {
         return Err(Error::InvalidInput(
-            "g-xTB scalar-adjoint KFOCK gradients are defined for finite molecules only"
-                .to_string(),
+            "g-xTB scalar-adjoint KFOCK gradients require finite or bulk geometry".into(),
         ));
     }
     let explicit = kfock_explicit_source_adjoints_for_compact_input(
@@ -3296,6 +3338,15 @@ fn kfock_explicit_adjoint_gradient_sigma_from_source_adjoints(
     explicit: GxtbKfockExplicitSourceAdjoints,
     collect_timing: bool,
 ) -> Result<(Array2<Real>, Array2<Real>)> {
+    if input.structure.periodic == PeriodicBoundary::Bulk {
+        let (_, mut gradient, mut sigma) = crate::xtb::gxtb::exchange::periodic::mfx(
+            input.structure, input.basis, Some(explicit.gamma.view()))?;
+        let (_, bo_gradient, bo_sigma) = crate::xtb::gxtb::exchange::periodic::bocorr(
+            input.structure, Some(explicit.atom_bond_order_damping.view()))?;
+        gradient += &bo_gradient;
+        sigma += &bo_sigma;
+        return Ok((gradient, sigma));
+    }
     let nat = input.structure.natoms;
     let mut gradient = Array2::<Real>::zeros((nat, 3));
     let mut sigma = Array2::<Real>::zeros((3, 3));
@@ -4026,6 +4077,15 @@ impl DenseFockContribution for Fock {
         fock: &mut [Array2<Real>],
         generation: Option<DenseFockStateGeneration>,
     ) -> Result<()> {
+        if self.uses_combined_exchange_topology() {
+            if let Some(local) = &self.local_response {
+                let densities = input.density.get(..input.nspin).ok_or_else(||
+                    Error::InvalidInput("local-response spin count exceeds density channels".into()))?;
+                let matrices = fock.get_mut(..input.nspin).ok_or_else(||
+                    Error::InvalidInput("local-response spin count exceeds Fock channels".into()))?;
+                local.add_fock(input.overlap, densities, matrices)?;
+            }
+        }
         // Released default topology: the paper MFX/OFX diagnostic owners are
         // inactive and the final KFOCK cache is the sole dense owner.  Apply
         // that cache and its shell-potential handoff directly to the caller's
@@ -4177,6 +4237,11 @@ impl DenseFockContribution for Fock {
         input: DenseFockInput<'_>,
         generation: Option<DenseFockStateGeneration>,
     ) -> Result<Real> {
+        let local_energy = match &self.local_response {
+            Some(local) => local.energy(input.overlap, input.density.get(..input.nspin).ok_or_else(||
+                Error::InvalidInput("local-response spin count exceeds density channels".into()))?)?,
+            None => 0.0,
+        };
         self.next_fock_cache = None;
         if let Some(external) = self
             .exchange_generation_result
@@ -4191,7 +4256,7 @@ impl DenseFockContribution for Fock {
                 )));
             }
             self.last_shell_potential_handoff = Some(external.shell_potential_handoff);
-            return Ok(external.energy);
+            return Ok(external.energy + local_energy);
         }
         if self.uses_combined_exchange_topology() {
             input.charge_shell_charges.ok_or_else(|| {
@@ -4232,7 +4297,7 @@ impl DenseFockContribution for Fock {
                     scalar_responses,
                 });
             }
-            return Ok(energy);
+            return Ok(energy + local_energy);
         }
 
         let e_mfx = if self.term_weights.mfx == 0.0 {

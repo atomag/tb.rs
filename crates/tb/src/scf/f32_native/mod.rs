@@ -602,6 +602,36 @@ const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
         workgroup_size: [8, 8, 1],
     },
     WgslKernelSource {
+        source_name: "spectral_terminal_frame.wgsl",
+        canonical_source_name: "spectral_terminal_frame.wgsl",
+        entry_point: "spectral_terminal_frame_metric_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/spectral_terminal_frame.wgsl"
+        )),
+        workgroup_size: [8, 8, 1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_terminal_frame.wgsl",
+        canonical_source_name: "spectral_terminal_frame.wgsl",
+        entry_point: "spectral_terminal_frame_materialize_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/spectral_terminal_frame.wgsl"
+        )),
+        workgroup_size: [8, 8, 1],
+    },
+    WgslKernelSource {
+        source_name: "spectral_terminal_frame.wgsl",
+        canonical_source_name: "spectral_terminal_frame.wgsl",
+        entry_point: "spectral_terminal_frame_copy_main",
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/shaders/native_f32/wgsl/spectral_terminal_frame.wgsl"
+        )),
+        workgroup_size: [64, 1, 1],
+    },
+    WgslKernelSource {
         source_name: "block_jacobi_init_main.wgsl",
         canonical_source_name: "block_jacobi_init_main.wgsl",
         entry_point: "block_jacobi_init_main",

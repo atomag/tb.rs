@@ -85,6 +85,8 @@ pub(crate) mod helpers;
 pub(crate) mod kernel;
 pub mod mulliken;
 pub mod onsite;
+pub(crate) mod periodic;
+pub(crate) mod wigner_seitz;
 pub(crate) mod onsite_cache;
 pub(crate) mod source_field;
 

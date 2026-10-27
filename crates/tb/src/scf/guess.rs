@@ -10,7 +10,7 @@ use crate::scf::fock::build_fock_matrix_into;
 use crate::scf::problem::ScfProblem;
 use crate::scf::solver::{GeneralizedEigenSolver, ScfEigensolver};
 use crate::scf::spin::{apply_spin_occupation_to_wavefunction, SpinOccupation};
-use crate::xtb::h0::CoreHamiltonian;
+use crate::xtb::h0::{CoreHamiltonian, CoreMethod};
 use mctc::env::Real;
 use mctc::io::Structure;
 
@@ -327,6 +327,7 @@ pub(crate) fn reference_electron_occupation(
         "reference electron count needs shell counts for every atom"
     );
     let mut nocc = -structure.total_charge;
+    let exact_valence = hamiltonian.method_kind() == CoreMethod::Gxtb;
 
     for iat in 0..structure.natoms {
         let element = structure.elements[iat];
@@ -348,8 +349,25 @@ pub(crate) fn reference_electron_occupation(
             "reference-occupation tables do not cover atom {iat}"
         );
 
-        for local_ish in 0..nsh_local {
-            nocc += hamiltonian.refocc[[local_ish, type_i]];
+        if exact_valence {
+            // Fractional reference shell populations sum to an exact neutral
+            // valence count. The released table truncates each atom's sum by
+            // about 5e-11 electron. Large supercells must conserve particles.
+            let mut atom_ref = 0.0;
+            for local_ish in 0..nsh_local {
+                atom_ref += hamiltonian.refocc[[local_ish, type_i]];
+            }
+            let nominal = atom_ref.round();
+            assert!(
+                atom_ref.is_finite() && (atom_ref - nominal).abs() <= 1e-9,
+                "g-xTB reference shell populations violate neutral valence for {element:?}"
+            );
+            nocc += nominal;
+        } else {
+            // Retain the existing GFN2 summation order.
+            for local_ish in 0..nsh_local {
+                nocc += hamiltonian.refocc[[local_ish, type_i]];
+            }
         }
     }
 
@@ -569,6 +587,35 @@ mod tests {
     use crate::xtb::h0::CoreHamiltonian;
     use mctc::io::{Element, Lattice, PeriodicBoundary};
     use nalgebra::{Matrix3, Point3};
+
+    #[test]
+    fn all_gxtb_reference_shell_tables_obey_integer_valence() {
+        use crate::xtb::gxtb_xtb_param_data::{H0_REFERENCE_OCC, NSHELL};
+        for (z0, (shells, &count)) in H0_REFERENCE_OCC.iter().zip(&NSHELL).enumerate() {
+            let total: f64 = shells[..count].iter().copied().sum();
+            assert!(total.is_finite() && (total - total.round()).abs() < 1e-9,
+                "Z={} reference occupancy sum={total:e}", z0 + 1);
+        }
+    }
+
+    #[test]
+    fn gxtb_reference_shell_roundoff_does_not_change_particle_number() {
+        let elements = vec![
+            Element::C, Element::C, Element::C, Element::C, Element::Lithium,
+        ];
+        let positions = (0..elements.len())
+            .map(|index| Point3::new(index as f64 * 5.0, 0.0, 0.0))
+            .collect();
+        let mut structure = Structure::new(elements, positions).unwrap();
+        let calc = crate::xtb::Gxtb::default().prepare(structure.clone()).unwrap();
+        let electrons = reference_electron_occupation(calc.h0(), calc.basis(), &structure);
+        assert_eq!(electrons, 17.0);
+        structure.total_charge = 0.25;
+        let charged = crate::xtb::Gxtb::default().prepare(structure.clone()).unwrap();
+        let charged_electrons =
+            reference_electron_occupation(charged.h0(), charged.basis(), &structure);
+        assert_eq!(charged_electrons, 16.75);
+    }
 
     #[test]
     fn gxtb_initial_seed_partitions_binary_water_eeqbc_charge_to_reference_shells() {

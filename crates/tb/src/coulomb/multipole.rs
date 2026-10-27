@@ -11,6 +11,7 @@ pub use tblite_impl::Multipole;
 pub(crate) use tblite_impl::periodic_multipole_response_coefficients;
 pub(crate) use tblite_impl::{
     build_periodic_multipole_matrices_with_damping, periodic_multipole_geometry_f32,
+    periodic_multipole_geometry_f32_with_convention,
     periodic_multipole_gradient_sigma_with_pair_damping,
     periodic_multipole_rank_derivatives_with_pair_damping,
     GxtbPeriodicMultipoleDerivativeConvention, PeriodicMultipoleMatrices,
@@ -108,7 +109,7 @@ mod tblite_impl {
     use crate::parallel::{balanced_ranges, thread_count};
     use crate::scf::potential::{Potential, ScfPotentialScratch};
     use crate::wignerseitz::WignerSeitzCell;
-    use crate::xtb::gfn2_coulomb_data::{
+    use crate::xtb::gfn2::parameters::coulomb::{
         GFN2_MP_DKERNEL, GFN2_MP_DMP3, GFN2_MP_DMP5, GFN2_MP_KEXP, GFN2_MP_QKERNEL, GFN2_MP_RAD,
         GFN2_MP_RMAX, GFN2_MP_SHIFT, GFN2_MP_VCN,
     };
@@ -812,8 +813,19 @@ mod tblite_impl {
     pub(crate) fn periodic_multipole_geometry_f32(
         structure: &Structure,
     ) -> Result<PeriodicMultipoleGeometryF32> {
+        periodic_multipole_geometry_f32_with_convention(
+            structure, GxtbPeriodicMultipoleDerivativeConvention::Variational,
+        )
+    }
+
+    pub(crate) fn periodic_multipole_geometry_f32_with_convention(
+        structure: &Structure,
+        convention: GxtbPeriodicMultipoleDerivativeConvention,
+    ) -> Result<PeriodicMultipoleGeometryF32> {
         let nat = structure.natoms;
-        let geometry = Multipole::build_periodic_geometry(structure)?.ok_or_else(|| {
+        let geometry = Multipole::build_gxtb_periodic_geometry(
+            structure, convention,
+        )?.ok_or_else(|| {
             Error::InvalidInput("resident periodic multipole geometry requires bulk PBC".into())
         })?;
         let lattice = structure
@@ -929,6 +941,7 @@ mod tblite_impl {
         dipole_response_scale: &[f64],
         ewald_asymptote_sd: f64,
         ewald_asymptote_d2: f64,
+        convention: GxtbPeriodicMultipoleDerivativeConvention,
         mut damping: F,
     ) -> Result<PeriodicMultipoleMatrices>
     where
@@ -955,7 +968,7 @@ mod tblite_impl {
         if nat == 0 {
             return Ok(matrices);
         }
-        let geometry = Multipole::build_periodic_geometry(structure)?.ok_or_else(|| {
+        let geometry = Multipole::build_gxtb_periodic_geometry(structure, convention)?.ok_or_else(|| {
             mctc::Error::InvalidInput("missing lattice for periodic multipole".to_string())
         })?;
         let lattice = structure
@@ -995,8 +1008,9 @@ mod tblite_impl {
                             - geometry.wsc.trans[[2, tr]],
                     ];
                     let reference_distance = reference_distances[[iat, jat]];
-                    let (r_sd, r_dd, r_sq) =
-                        amat_sdq_rec_3d(vec, volume, geometry.alpha, &geometry.rtrans);
+                    let (r_sd, r_dd, r_sq) = gxtb_amat_sdq_rec_3d(
+                        vec, volume, geometry.alpha, &geometry.rtrans, convention,
+                    );
                     let (d_sd, d_dd, d_sq) = amat_sdq_dir_3d_with_pair_damping(
                         vec,
                         reference_distance,
@@ -1117,7 +1131,7 @@ mod tblite_impl {
         if nat == 0 {
             return Ok(vec![0.0; nat]);
         }
-        let geometry = Multipole::build_periodic_geometry(structure)?.ok_or_else(|| {
+        let geometry = Multipole::build_gxtb_periodic_geometry(structure, derivative_convention)?.ok_or_else(|| {
             mctc::Error::InvalidInput("missing lattice for periodic multipole".to_string())
         })?;
         let lattice = structure
@@ -1201,6 +1215,7 @@ mod tblite_impl {
                         alpha_sd * ewald_asymptote_sd,
                         alpha_dd * ewald_asymptote_d2,
                         alpha_sq * ewald_asymptote_d2,
+                        derivative_convention,
                     );
                     let (dgd, dsd, endpoint_i, endpoint_j) =
                         get_damat_sdq_dir_gradient_3d_with_pair_damping(
@@ -1281,6 +1296,7 @@ mod tblite_impl {
                     alpha_sd * ewald_asymptote_sd,
                     alpha_dd * ewald_asymptote_d2,
                     alpha_sq * ewald_asymptote_d2,
+                    derivative_convention,
                 );
                 let (_, dsd, endpoint_i, _) = get_damat_sdq_dir_gradient_3d_with_pair_damping(
                     vec,
@@ -1327,7 +1343,37 @@ mod tblite_impl {
                     * raw_norm2;
             }
         }
+        if matches!(derivative_convention, GxtbPeriodicMultipoleDerivativeConvention::Variational) {
+            let (dd, sq) = periodic_multipole_volume_energies(volume,
+                ewald_asymptote_d2, dipole_response_scale, charges, dpat, qpat);
+            for axis in 0..3 {
+                sigma[[axis, axis]] -= alpha_dd * dd + alpha_sq * sq;
+            }
+        }
         Ok(scale_adjoint)
+    }
+
+    // Differentiate the forward reciprocal k=0 constants and the explicit
+    // vacuum surface term, all proportional to V^{-1}. The DD coefficient
+    // is 4pi/V * (1/12 + 1/6): half the reciprocal matrix plus half the
+    // vacuum matrix. SQ contracts the complete charge/quadrupole matrix.
+    fn periodic_multipole_volume_energies(
+        volume: f64, asymptote: f64, scales: &[f64], charges: &[f64],
+        dipoles: &Array2<f64>, quadrupoles: &Array2<f64>,
+    ) -> (f64, f64) {
+        let mut total_dipole = [0.0; 3];
+        let mut total_charge = 0.0;
+        let mut total_trace = 0.0;
+        for atom in 0..charges.len() {
+            total_charge += charges[atom];
+            total_trace += quadrupoles[[0,atom]] + quadrupoles[[2,atom]] + quadrupoles[[5,atom]];
+            for axis in 0..3 {
+                total_dipole[axis] += scales[atom] * dipoles[[axis,atom]];
+            }
+        }
+        let factor = asymptote * 4.0 * PI / volume;
+        (factor * dot3(total_dipole, total_dipole) / 4.0,
+            -factor * total_charge * total_trace / 9.0)
     }
 
     pub(crate) struct PeriodicMultipoleRankDerivatives {
@@ -1378,7 +1424,7 @@ mod tblite_impl {
         if nat == 0 {
             return Ok(output);
         }
-        let geometry = Multipole::build_periodic_geometry(structure)?.ok_or_else(|| {
+        let geometry = Multipole::build_gxtb_periodic_geometry(structure, derivative_convention)?.ok_or_else(|| {
             mctc::Error::InvalidInput("missing lattice for periodic multipole".to_string())
         })?;
         let lattice = structure
@@ -1459,6 +1505,7 @@ mod tblite_impl {
                         &geometry.rtrans,
                         ewald_asymptote_sd,
                         ewald_asymptote_d2,
+                        derivative_convention,
                     );
                     let (dgd, dsd, endpoints) =
                         get_damat_sdq_dir_gradient_3d_ranks_with_pair_damping(
@@ -1539,6 +1586,7 @@ mod tblite_impl {
                     &geometry.rtrans,
                     ewald_asymptote_sd,
                     ewald_asymptote_d2,
+                    derivative_convention,
                 );
                 let (_, dsd, endpoints) = get_damat_sdq_dir_gradient_3d_ranks_with_pair_damping(
                     vec,
@@ -1576,6 +1624,14 @@ mod tblite_impl {
                 .sum::<f64>();
             output.scale_adjoint[1][iat] +=
                 ewald_asymptote_d2 * 2.0 * rr_dd * dipole_response_scale[iat] * raw_norm2;
+        }
+        if matches!(derivative_convention, GxtbPeriodicMultipoleDerivativeConvention::Variational) {
+            let (dd, sq) = periodic_multipole_volume_energies(volume,
+                ewald_asymptote_d2, dipole_response_scale, charges, dpat, qpat);
+            for axis in 0..3 {
+                output.sigma[1][[axis, axis]] -= dd;
+                output.sigma[2][[axis, axis]] -= sq;
+            }
         }
         Ok(output)
     }
@@ -1809,6 +1865,24 @@ mod tblite_impl {
         fn build_periodic_geometry(
             structure: &Structure,
         ) -> Result<Option<MultipolePeriodicGeometry>> {
+            Self::build_periodic_geometry_with_convergence(structure, CONV)
+        }
+
+        fn build_gxtb_periodic_geometry(
+            structure: &Structure,
+            convention: GxtbPeriodicMultipoleDerivativeConvention,
+        ) -> Result<Option<MultipolePeriodicGeometry>> {
+            let convergence = match convention {
+                GxtbPeriodicMultipoleDerivativeConvention::Variational => 1.0e-12,
+                GxtbPeriodicMultipoleDerivativeConvention::UnscaledFirstDipoleNoTrace => CONV,
+            };
+            Self::build_periodic_geometry_with_convergence(structure, convergence)
+        }
+
+        fn build_periodic_geometry_with_convergence(
+            structure: &Structure,
+            convergence: f64,
+        ) -> Result<Option<MultipolePeriodicGeometry>> {
             if !is_periodic_3d(structure) {
                 return Ok(None);
             }
@@ -1833,8 +1907,8 @@ mod tblite_impl {
                     "failed to determine periodic multipole Ewald splitting parameter".to_string(),
                 )
             })?;
-            let dtrans = get_dir_trans(&lattice_arr, alpha)?;
-            let rtrans = get_rec_trans(&lattice, alpha, volume)?;
+            let dtrans = get_dir_trans(&lattice_arr, alpha, convergence)?;
+            let rtrans = get_rec_trans(&lattice, alpha, volume, convergence)?;
             let wsc = WignerSeitzCell::new(structure)?;
             Ok(Some(MultipolePeriodicGeometry {
                 signature: Self::structure_signature(structure),
@@ -3720,6 +3794,34 @@ mod tblite_impl {
         Ok(())
     }
 
+    /// Physical g-xTB Fourier ranks, separate from the historical tblite kernel.
+    ///
+    /// Stamm et al., arXiv:1805.10363v2, rendered Eqs. (6)-(7), give the
+    /// nonzero-G scalar K=(4*pi/V) sum exp(-G^2/(4*alpha^2))*cos(G.r)/G^2.
+    /// The checked-in direct kernels (ref/tblite .../multipole.f90:646-695)
+    /// define SD=-grad B, DD=-Hess B and SQ=Hess B/3, B=erfc(alpha*r)/r.
+    /// Hence their reciprocal coefficients are +G*sin, +GG*cos and
+    /// -GG*cos/3. The full +/-G grid needs no additional factor of two.
+    /// Preserve the separately owned alpha-independent zero-mode constants.
+    fn gxtb_amat_sdq_rec_3d(
+        rij: [f64; 3],
+        volume: f64,
+        alpha: f64,
+        trans: &Array2<f64>,
+        convention: GxtbPeriodicMultipoleDerivativeConvention,
+    ) -> ([f64; 3], [[f64; 3]; 3], [f64; 6]) {
+        let (mut sd, dd, mut sq) = amat_sdq_rec_3d(rij, volume, alpha, trans);
+        if matches!(convention, GxtbPeriodicMultipoleDerivativeConvention::Variational) {
+            for value in &mut sd { *value *= 0.5; }
+            let diagonal_shift = -(4.0 * PI / volume) / 9.0;
+            for (index, value) in sq.iter_mut().enumerate() {
+                let shift = if matches!(index, 0 | 2 | 5) { diagonal_shift } else { 0.0 };
+                *value = shift - (*value - shift) / 3.0;
+            }
+        }
+        (sd, dd, sq)
+    }
+
     fn amat_sdq_rec_3d(
         rij: [f64; 3],
         volume: f64,
@@ -3906,9 +4008,9 @@ mod tblite_impl {
         (amat_sd, amat_dd, amat_sq)
     }
 
-    fn get_dir_trans(lattice: &Array2<f64>, alpha: f64) -> Result<Array2<f64>> {
+    fn get_dir_trans(lattice: &Array2<f64>, alpha: f64, convergence: f64) -> Result<Array2<f64>> {
         let periodic = [true, true, true];
-        let cutoff = get_dir_cutoff_charge(alpha, CONV);
+        let cutoff = get_dir_cutoff_charge(alpha, convergence);
         Ok(get_lattice_points_cutoff(
             &periodic,
             lattice.view(),
@@ -3916,14 +4018,14 @@ mod tblite_impl {
         )?)
     }
 
-    fn get_rec_trans(lattice: &Matrix3<f64>, alpha: f64, volume: f64) -> Result<Array2<f64>> {
+    fn get_rec_trans(lattice: &Matrix3<f64>, alpha: f64, volume: f64, convergence: f64) -> Result<Array2<f64>> {
         let inv = lattice
             .try_inverse()
             .ok_or_else(|| mctc::Error::InvalidInput("singular lattice".to_string()))?;
         let rec = TWO_PI * inv.transpose();
         let rec_arr = matrix3_to_array2(&rec);
         let periodic = [true, true, true];
-        let cutoff = get_rec_cutoff_charge(alpha, volume, CONV);
+        let cutoff = get_rec_cutoff_charge(alpha, volume, convergence);
         let full = get_lattice_points_cutoff(&periodic, rec_arr.view(), cutoff)?;
         if full.ncols() > 1 {
             Ok(full.slice(s![.., 1..]).to_owned())
@@ -4439,11 +4541,17 @@ mod tblite_impl {
         alpha_sd: f64,
         alpha_dd: f64,
         alpha_sq: f64,
+        convention: GxtbPeriodicMultipoleDerivativeConvention,
     ) -> ([f64; 3], [[f64; 3]; 3]) {
+        // The variational reciprocal ranks differentiate the same scalar as
+        // the direct kernels. Historical released weights remain explicit.
+        let alpha_sd = if matches!(convention, GxtbPeriodicMultipoleDerivativeConvention::Variational) { 0.5 * alpha_sd } else { alpha_sd };
+        let alpha_sq = if matches!(convention, GxtbPeriodicMultipoleDerivativeConvention::Variational) { -alpha_sq / 3.0 } else { alpha_sq };
         let mut dg = [0.0; 3];
         let mut ds = [[0.0; 3]; 3];
         let fac = 4.0 * PI / volume;
         let alpha2 = alpha * alpha;
+        let projection = if matches!(convention, GxtbPeriodicMultipoleDerivativeConvention::Variational) { 1.0 } else { 0.0 };
 
         for itr in 0..trans.ncols() {
             let vec = [trans[[0, itr]], trans[[1, itr]], trans[[2, itr]]];
@@ -4465,7 +4573,10 @@ mod tblite_impl {
                 for row in 0..3 {
                     for col in 0..3 {
                         let delta = if row == col { 1.0 } else { 0.0 };
-                        ds[row][col] += 2.0 * sink * value * (factor * vec[row] * vec[col] - delta);
+                        let sd_row = mi[row] * qj - mj[row] * qi;
+                        let sd_col = mi[col] * qj - mj[col] * qi;
+                        ds[row][col] += 2.0 * sink * value * (factor * vec[row] * vec[col] - delta)
+                            - projection * alpha_sd * sink * (vec[row] * sd_col + sd_row * vec[col]);
                     }
                 }
             }
@@ -4478,14 +4589,17 @@ mod tblite_impl {
                 for row in 0..3 {
                     for col in 0..3 {
                         let delta = if row == col { 1.0 } else { 0.0 };
-                        ds[row][col] += cosk * value * (factor * vec[row] * vec[col] - delta);
+                        let dd_row = mi[row] * dot3(mj, vec) + mj[row] * dot3(mi, vec);
+                        let dd_col = mi[col] * dot3(mj, vec) + mj[col] * dot3(mi, vec);
+                        ds[row][col] += cosk * (value * (factor * vec[row] * vec[col] - delta)
+                            - projection * 0.5 * alpha_dd * (vec[row] * dd_col + dd_row * vec[col]));
                     }
                 }
             }
 
             if alpha_sq != 0.0 {
-                let (ti_scalar, _) = quadrupole_scalar_and_vector(&ti, &vec);
-                let (tj_scalar, _) = quadrupole_scalar_and_vector(&tj, &vec);
+                let (ti_scalar, ti_vector) = quadrupole_scalar_and_vector(&ti, &vec);
+                let (tj_scalar, tj_vector) = quadrupole_scalar_and_vector(&tj, &vec);
                 let value = alpha_sq * (qi * tj_scalar + qj * ti_scalar);
                 for k in 0..3 {
                     dg[k] += vec[k] * sink * value;
@@ -4493,7 +4607,10 @@ mod tblite_impl {
                 for row in 0..3 {
                     for col in 0..3 {
                         let delta = if row == col { 1.0 } else { 0.0 };
-                        ds[row][col] += cosk * value * (factor * vec[row] * vec[col] - delta);
+                        let sq_row = qi * tj_vector[row] + qj * ti_vector[row];
+                        let sq_col = qi * tj_vector[col] + qj * ti_vector[col];
+                        ds[row][col] += cosk * (value * (factor * vec[row] * vec[col] - delta)
+                            - projection * alpha_sq * (vec[row] * sq_col + sq_row * vec[col]));
                     }
                 }
             }
@@ -4515,11 +4632,13 @@ mod tblite_impl {
         trans: &Array2<f64>,
         ewald_asymptote_sd: f64,
         ewald_asymptote_d2: f64,
+        convention: GxtbPeriodicMultipoleDerivativeConvention,
     ) -> ([[f64; 3]; 3], [[[f64; 3]; 3]; 3]) {
         let mut dg = [[0.0; 3]; 3];
         let mut ds = [[[0.0; 3]; 3]; 3];
         let fac = 4.0 * PI / volume;
         let alpha2 = alpha * alpha;
+        let projection = if matches!(convention, GxtbPeriodicMultipoleDerivativeConvention::Variational) { 1.0 } else { 0.0 };
 
         for itr in 0..trans.ncols() {
             let vec = [trans[[0, itr]], trans[[1, itr]], trans[[2, itr]]];
@@ -4540,8 +4659,15 @@ mod tblite_impl {
             for row in 0..3 {
                 for col in 0..3 {
                     let delta = if row == col { 1.0 } else { 0.0 };
+                    // At fixed fractional coordinates k -> F^{-T} k.
+                    // Differentiate the multipole projections as well as
+                    // exp(-k^2/4alpha^2)/(V k^2), as in the unweighted owner.
+                    let sd_row = mi[row] * qj - mj[row] * qi;
+                    let sd_col = mi[col] * qj - mj[col] * qi;
                     ds[0][row][col] +=
-                        2.0 * sink * sd_value * (factor * vec[row] * vec[col] - delta);
+                        2.0 * sink * sd_value * (factor * vec[row] * vec[col] - delta)
+                            - projection * ewald_asymptote_sd * sink
+                                * (vec[row] * sd_col + sd_row * vec[col]);
                 }
             }
 
@@ -4552,12 +4678,17 @@ mod tblite_impl {
             for row in 0..3 {
                 for col in 0..3 {
                     let delta = if row == col { 1.0 } else { 0.0 };
-                    ds[1][row][col] += cosk * dd_value * (factor * vec[row] * vec[col] - delta);
+                    let dd_row = mi[row] * dot3(mj, vec) + mj[row] * dot3(mi, vec);
+                    let dd_col = mi[col] * dot3(mj, vec) + mj[col] * dot3(mi, vec);
+                    ds[1][row][col] += cosk
+                        * (dd_value * (factor * vec[row] * vec[col] - delta)
+                            - projection * 0.5 * ewald_asymptote_d2
+                                * (vec[row] * dd_col + dd_row * vec[col]));
                 }
             }
 
-            let (ti_scalar, _) = quadrupole_scalar_and_vector(&ti, &vec);
-            let (tj_scalar, _) = quadrupole_scalar_and_vector(&tj, &vec);
+            let (ti_scalar, ti_vector) = quadrupole_scalar_and_vector(&ti, &vec);
+            let (tj_scalar, tj_vector) = quadrupole_scalar_and_vector(&tj, &vec);
             let sq_value = ewald_asymptote_d2 * (qi * tj_scalar + qj * ti_scalar);
             for k in 0..3 {
                 dg[2][k] += vec[k] * sink * sq_value;
@@ -4565,7 +4696,22 @@ mod tblite_impl {
             for row in 0..3 {
                 for col in 0..3 {
                     let delta = if row == col { 1.0 } else { 0.0 };
-                    ds[2][row][col] += cosk * sq_value * (factor * vec[row] * vec[col] - delta);
+                    let sq_row = qi * tj_vector[row] + qj * ti_vector[row];
+                    let sq_col = qi * tj_vector[col] + qj * ti_vector[col];
+                    ds[2][row][col] += cosk
+                        * (sq_value * (factor * vec[row] * vec[col] - delta)
+                            - projection * ewald_asymptote_d2
+                                * (vec[row] * sq_col + sq_row * vec[col]));
+                }
+            }
+        }
+        if matches!(convention, GxtbPeriodicMultipoleDerivativeConvention::Variational) {
+            for (rank, scale) in [(0, 0.5), (2, -1.0 / 3.0)] {
+                for axis in 0..3 {
+                    dg[rank][axis] *= scale;
+                    for col in 0..3 {
+                        ds[rank][axis][col] *= scale;
+                    }
                 }
             }
         }
@@ -5124,6 +5270,7 @@ mod tblite_impl {
     #[cfg(test)]
     mod tests {
         use super::*;
+        include!("multipole_alpha_tests.rs");
         use std::alloc::{GlobalAlloc, Layout, System};
         use std::cell::Cell;
 
@@ -6235,6 +6382,7 @@ mod tblite_impl {
                 &dipole_response_scale,
                 1.0,
                 1.0,
+                GxtbPeriodicMultipoleDerivativeConvention::Variational,
                 |_r, _r0| (1.0, 1.0),
             )
             .unwrap();
@@ -6247,6 +6395,7 @@ mod tblite_impl {
                 &dipole_response_scale,
                 c3,
                 c5,
+                GxtbPeriodicMultipoleDerivativeConvention::Variational,
                 |_r, _r0| (c3, c5),
             )
             .unwrap();
@@ -6282,6 +6431,7 @@ mod tblite_impl {
                 &dipole_response_scale,
                 1.0,
                 1.0,
+                GxtbPeriodicMultipoleDerivativeConvention::UnscaledFirstDipoleNoTrace,
                 |_r, _r0| (c3, c5),
             )
             .unwrap();

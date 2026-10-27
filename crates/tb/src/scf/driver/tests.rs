@@ -1,4 +1,482 @@
 #![allow(dead_code)]
+
+#[test]
+fn orbital_descent_prefilter_is_invariant_to_independent_scales() {
+    let template = OrbitalRotationProblem::build(
+        &[ndarray::array![
+            [0.0, 0.1, 0.2],
+            [0.1, 1.0, 0.0],
+            [0.2, 0.0, 2.0]
+        ]],
+        &[Array2::eye(3)],
+        &[ndarray::array![0.0, 1.0, 2.0]],
+        &[ndarray::array![2.0, 0.0, 0.0]],
+        1,
+        1e-6,
+    )
+    .unwrap();
+    assert_eq!(template.layout.len(), 2);
+    for gradient_scale in [1.0, 1e-7, 1e-200, 1e200] {
+        for step_scale in [0.1, 1e-6, 1e-200, 1e200] {
+            let mut problem = template.clone();
+            problem.gradient = ndarray::array![gradient_scale, 2.0 * gradient_scale];
+            let step = ndarray::array![-0.5 * step_scale, -step_scale];
+            assert!(
+                orbital_step_is_acceptable(&problem, step.view(), f64::INFINITY),
+                "descent must be scale invariant: gradient={gradient_scale:e}, step={step_scale:e}"
+            );
+            assert!(orbital_step_is_acceptable(
+                &problem,
+                step.view(),
+                2.0 * step_scale
+            ));
+            assert!(!orbital_step_is_acceptable(
+                &problem,
+                step.view(),
+                0.5 * step_scale
+            ));
+            assert!(!orbital_step_is_acceptable(
+                &problem,
+                (-&step).view(),
+                f64::INFINITY
+            ));
+            let orthogonal = ndarray::array![2.0 * step_scale, -step_scale];
+            assert!(!orbital_step_is_acceptable(
+                &problem,
+                orthogonal.view(),
+                f64::INFINITY
+            ));
+        }
+    }
+}
+
+#[test]
+fn orbital_descent_prefilter_rejects_invalid_or_ambiguous_directions() {
+    let mut problem = OrbitalRotationProblem::build(
+        &[ndarray::array![
+            [0.0, 0.1, 0.2],
+            [0.1, 1.0, 0.0],
+            [0.2, 0.0, 2.0]
+        ]],
+        &[Array2::eye(3)],
+        &[ndarray::array![0.0, 1.0, 2.0]],
+        &[ndarray::array![2.0, 0.0, 0.0]],
+        1,
+        1e-6,
+    )
+    .unwrap();
+    problem.gradient = ndarray::array![1.0, 0.0];
+    for step in [
+        ndarray::array![0.0, 0.0],
+        ndarray::array![f64::NAN, 0.0],
+        ndarray::array![-f64::INFINITY, 0.0],
+        ndarray::array![-1e-14, 1.0],
+    ] {
+        assert!(!orbital_step_is_acceptable(
+            &problem,
+            step.view(),
+            f64::INFINITY
+        ));
+    }
+    let step = ndarray::array![-1.0, 0.0];
+    for radius in [0.0, -1.0, f64::NAN] {
+        assert!(!orbital_step_is_acceptable(&problem, step.view(), radius));
+    }
+    for gradient in [ndarray::array![0.0, 0.0], ndarray::array![f64::NAN, 0.0]] {
+        problem.gradient = gradient;
+        assert!(!orbital_step_is_acceptable(&problem, step.view(), 2.0));
+    }
+}
+
+#[test]
+fn gxtb_orbital_optimizers_materialize_complete_virtual_frame() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/gxtb/battery_derivatives/lic12.poscar");
+    let primitive = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+    let mut cell = primitive.lattice.as_ref().unwrap().vectors;
+    let shift = cell.column(0).into_owned();
+    let mut positions = primitive.positions.clone();
+    positions.extend(primitive.positions.iter().map(|p| p + shift));
+    let mut elements = primitive.elements.clone();
+    elements.extend_from_slice(&primitive.elements);
+    cell.column_mut(0).scale_mut(2.0);
+    let structure = Structure::new(elements, positions)
+        .unwrap()
+        .with_lattice(Lattice::new(cell), PeriodicBoundary::Bulk);
+    for trah in [false, true] {
+        let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
+        assert_eq!(basis.nao(), 104, "exercise profitable occupied-only range");
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 3;
+        settings.convergence.energy = 1e-10;
+        settings.convergence.density = 1e-8;
+        settings.temperature = 0.0;
+        settings.execution.range_i_enabled = true;
+        settings.trah.enabled = trah;
+        settings.trah.max_reduced_dimension = 6;
+        settings.trah.randomize = false;
+        settings.kdiis.enabled = !trah;
+        let result = run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            None,
+            None,
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let overlap = &prepared.geometry().unwrap().integrals.overlap;
+        assert!(
+            initial_orbital_reference_is_coherent(&result.wavefunction, overlap).unwrap(),
+            "TRAH={trah}: occupied-only zeros must never enter the virtual rotation frame"
+        );
+        let calc = crate::xtb::Gxtb::default()
+            .prepare(structure.clone())
+            .unwrap();
+        let ledger = calc
+            .fixed_density_full_ledger(&result.wavefunction, &crate::xtb::ScfOptions::default())
+            .unwrap();
+        let f = &ledger.matrices.hamiltonian.as_ref().unwrap()[0];
+        let p = &result.wavefunction.density[0];
+        let commutator = f.dot(p).dot(overlap) - overlap.dot(p).dot(f);
+        let physical_residual = commutator.iter().map(|v| v.abs()).fold(0.0, f64::max);
+        assert!(
+            !result.status.is_fully_converged() || physical_residual < 1e-8,
+            "TRAH={trah}: incomplete projected gradient must not imply physical convergence"
+        );
+        let electrons: f64 = p.iter().zip(overlap.iter()).map(|(p, s)| p * s).sum();
+        assert!((electrons - result.wavefunction.nel.iter().sum::<f64>()).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn orbital_startup_coherence_preserves_valid_restart_and_rejects_charge_seed() {
+    let structure = water_structure_for_gfn2_trace();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    let overlap = Array2::eye(basis.nao());
+    for nspin in [1, 2] {
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
+        wfn.initialize_occupation(3, nspin);
+        wfn.focc[0][0] = 1.0;
+        wfn.focc[1][0] = 0.5;
+        wfn.update_density();
+        assert!(initial_orbital_reference_is_coherent(&wfn, &overlap).unwrap());
+        wfn.density[0].fill(0.0);
+        assert!(!initial_orbital_reference_is_coherent(&wfn, &overlap).unwrap());
+        wfn.update_density();
+        wfn.coeff[0][[0, 0]] = 2.0;
+        wfn.update_density();
+        assert!(!initial_orbital_reference_is_coherent(&wfn, &overlap).unwrap());
+        wfn.coeff[0][[0, 0]] = f64::NAN;
+        assert!(initial_orbital_reference_is_coherent(&wfn, &overlap).is_err());
+    }
+}
+
+#[test]
+fn gxtb_cold_trah_bootstraps_density_before_orbital_rotation() {
+    let structure = water_structure_for_gxtb_trace();
+    let run = |trah: bool, restart: Option<ElectronicState>| {
+        let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 1;
+        settings.temperature = 0.0;
+        settings.trah.enabled = trah;
+        settings.restart_wfn = restart;
+        settings.trah.max_reduced_dimension = 6;
+        settings.trah.randomize = false;
+        run_prepared_coulomb_scf(
+            &structure,
+            &basis,
+            &h0,
+            None,
+            None,
+            &mut settings,
+            &mut prepared,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    let normal = run(false, None);
+    let trah = run(true, None);
+    assert!(
+        (normal.energy - trah.energy).abs() < 1e-10,
+        "cold charge seed needs first eigensolve: normal={}, directTRAH={}",
+        normal.energy,
+        trah.energy
+    );
+    assert!(
+        max_abs_matrix_diff(
+            &normal.wavefunction.density[0],
+            &trah.wavefunction.density[0]
+        ) < 1e-10
+    );
+    // The default density-only route may omit virtual columns. The cold TRAH
+    // seed above owns the complete frame required for a direct restart.
+    let restarted = run(true, Some(trah.wavefunction.clone()));
+    assert!(
+        !restarted.info.trah_step_history.is_empty(),
+        "coherent saved restart must enter TRAH on its first cycle"
+    );
+    assert_eq!(restarted.wavefunction.focc, trah.wavefunction.focc);
+    let normal_again = run(false, Some(restarted.wavefunction));
+    assert_eq!(
+        normal_again.delta_p, 0.0,
+        "TRAH-to-unshifted restart must use a fresh full-Fock residual baseline"
+    );
+    assert!(normal_again.info.trah_step_history.is_empty());
+    assert!(normal_again.energy.is_finite());
+}
+
+#[test]
+fn orbital_update_raw_snapshot_restore_rejects_partial_or_nonfinite_input() {
+    let structure = water_structure_for_gfn2_trace();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    for nspin in [1, 2] {
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
+        wfn.initialize_occupation(3, nspin);
+        wfn.focc[0][0] = 1.0;
+        wfn.focc[1][0] = 0.5;
+        let reference = capture_orbital_update_reference(&wfn).unwrap();
+        // KDIIS uses this same raw restoration after assigning rotated orbitals.
+        wfn.focc[0].fill(0.0);
+        wfn.focc[1].fill(0.0);
+        assign_orbital_update_occupations(&mut wfn, &reference.raw_occupations).unwrap();
+        assert_eq!(wfn.focc, reference.raw_occupations);
+        let before = wfn.focc.clone();
+        for malformed in 0..3 {
+            let mut raw = before.clone();
+            raw[0].fill(0.125);
+            match malformed {
+                0 => {
+                    raw.pop();
+                }
+                1 => {
+                    raw[1] = Array1::zeros(0);
+                }
+                _ => {
+                    raw[1][0] = f64::NAN;
+                }
+            }
+            assert!(assign_orbital_update_occupations(&mut wfn, &raw).is_err());
+            assert_eq!(
+                wfn.focc, before,
+                "invalid snapshot must not partially restore"
+            );
+        }
+    }
+}
+
+#[test]
+fn orbital_update_zero_step_preserves_raw_occupations_and_density() {
+    let structure = water_structure_for_gfn2_trace();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    for nspin in [1, 2] {
+        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
+        wfn.initialize_occupation(3, nspin);
+        wfn.focc[0].fill(0.0);
+        wfn.focc[1].fill(0.0);
+        wfn.focc[0][0] = 1.0;
+        wfn.focc[1][0] = 1.0;
+        wfn.focc[0][1] = 0.5;
+        wfn.focc[1][1] = 0.25;
+        wfn.update_density();
+        let reference = capture_orbital_update_reference(&wfn).unwrap();
+        let focks = (0..nspin)
+            .map(|_| Array2::from_diag(&Array1::from_shape_fn(basis.nao(), |i| 0.1 * i as f64)))
+            .collect::<Vec<_>>();
+        let problem = OrbitalRotationProblem::build(
+            &focks,
+            &wfn.coeff,
+            &wfn.emo,
+            &reference.occupations,
+            nspin,
+            1e-6,
+        )
+        .unwrap();
+        let zero = Array1::zeros(problem.layout.len());
+        for inactive_mos in [ScfTrahInactiveMOs::NotSet, ScfTrahInactiveMOs::Canonical] {
+            let settings = ScfTrahSettings {
+                inactive_mos,
+                ..ScfTrahSettings::default()
+            };
+            let trial = trah_trial_wavefunction_from_step(
+                &wfn,
+                &reference,
+                &focks,
+                &problem,
+                zero.view(),
+                nspin,
+                settings,
+            )
+            .unwrap();
+            for spin in 0..wfn.raw_spin_channels() {
+                assert_eq!(
+                    trial.focc[spin], wfn.focc[spin],
+                    "zero-step raw occupation channel {spin}, nspin={nspin}"
+                );
+            }
+            for spin in 0..nspin {
+                assert!(
+                    max_abs_matrix_diff(&trial.density[spin], &wfn.density[spin]) < 1e-12,
+                    "zero-step density nspin={nspin}"
+                );
+            }
+        }
+    }
+}
+
+
+#[test]
+fn inactive_gauge_successive_trials_preserve_raw_state_and_metric_density() {
+    let structure = water_structure_for_gfn2_trace();
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    let n = basis.nao();
+    let scale = Array1::from_shape_fn(n, |i| 1.0 + 0.07 * i as f64);
+    let y = Array2::from_diag(&scale);
+    let overlap = y.dot(&y);
+    for nspin in [1, 2] {
+        let mut state = ElectronicState::new(&basis, &structure).unwrap();
+        state.initialize_occupation(2, nspin);
+        state.focc[0].fill(0.0);
+        state.focc[1].fill(0.0);
+        state.focc[0][0] = 0.5;
+        state.focc[0][1] = if nspin == 1 { 0.25 } else { 0.5 };
+        state.focc[1][0] = 0.25;
+        state.focc[1][1] = if nspin == 1 { 0.5 } else { 0.25 };
+        // Restricted C/P represent the logical sum; unequal raw alpha/beta
+        // arrays are preserved, not interpreted as separately stored densities.
+        for c in &mut state.coeff {
+            *c = Array2::from_diag(&scale.mapv(|v| 1.0 / v));
+        }
+        state.update_density();
+        let raw = state.focc.clone();
+        let mut h = Array2::from_diag(&Array1::from_shape_fn(n, |i| 0.2 * i as f64));
+        h[[0, 1]] = 0.15;
+        h[[1, 0]] = 0.15;
+        let focks = (0..nspin).map(|_| y.dot(&h).dot(&y)).collect::<Vec<_>>();
+        let settings = ScfTrahSettings::default();
+        for magnitude in [0.0, 0.0, 1e-8] {
+            let reference = capture_orbital_update_reference(&state).unwrap();
+            let problem = OrbitalRotationProblem::build(
+                &focks,
+                &state.coeff,
+                &state.emo,
+                &reference.occupations,
+                nspin,
+                1e-6,
+            )
+            .unwrap();
+            let mut step = Array1::zeros(problem.layout.len());
+            assert!(!step.is_empty());
+            step[0] = magnitude;
+            let trial = trah_trial_wavefunction_from_step(
+                &state,
+                &reference,
+                &focks,
+                &problem,
+                step.view(),
+                nspin,
+                settings,
+            )
+            .unwrap();
+            let mut materialized = trial.clone();
+            materialized.update_density();
+            assert_eq!(materialized.density, trial.density);
+            assert_eq!(trial.focc, raw);
+            for spin in 0..nspin {
+                let occ = trial.logical_occupation(spin).unwrap();
+                let reconstructed = trial.coeff[spin]
+                    .dot(&Array2::from_diag(&occ))
+                    .dot(&trial.coeff[spin].t());
+                let mismatch = &trial.density[spin] - &reconstructed;
+                let energy_mismatch = focks[spin]
+                    .iter()
+                    .zip(mismatch.iter())
+                    .map(|(f, p)| f * p)
+                    .sum::<f64>();
+                assert!(energy_mismatch.abs() < 1e-13);
+                assert!(mismatch.iter().all(|v| v.abs() < 1e-13));
+                let metric = trial.coeff[spin].t().dot(&overlap).dot(&trial.coeff[spin]);
+                assert!((&metric - &Array2::<f64>::eye(n))
+                    .iter()
+                    .all(|v| v.abs() < 1e-13));
+                let count = overlap
+                    .iter()
+                    .zip(trial.density[spin].iter())
+                    .map(|(a, b)| a * b)
+                    .sum::<f64>();
+                assert!((count - occ.sum()).abs() < 1e-13);
+                if magnitude == 0.0 {
+                    assert!(
+                        max_abs_matrix_diff(&trial.density[spin], &state.density[spin]) < 1e-13
+                    );
+                }
+            }
+            state = trial;
+        }
+        let path = std::env::temp_dir().join(format!(
+            "tb-gauge-restart-{}-{nspin}.npz",
+            std::process::id()
+        ));
+        crate::electronic::save_wavefunction(&path, &state, &structure, &basis).unwrap();
+        let mut loaded = crate::electronic::load_wavefunction(&path, &basis, &structure).unwrap();
+        assert_eq!(loaded.focc, state.focc);
+        assert_eq!(loaded.coeff, state.coeff);
+        assert_eq!(loaded.density, state.density);
+        loaded.update_density();
+        assert_eq!(loaded.density, state.density);
+    }
+}
+
+#[test]
+fn returned_state_fock_capability_excludes_gpu_and_unknown_hooks() {
+    assert!(!NoScfMethodHooks.supports_returned_state_fock_check());
+    let s = water_structure_for_gfn2_trace();
+    let (_, _, mut prepared) = prepare_gxtb_trace_state(&s);
+    let runtime = prepared.runtime_view_mut().unwrap();
+    let PreparedMethodScfRuntimeMut::Gxtb(gxtb) = runtime.method else {
+        panic!("gxtb")
+    };
+    for (policy, expected) in [
+        (crate::xtb::gxtb::scf::IterationPolicy::CpuF64, true),
+        (
+            crate::xtb::gxtb::scf::IterationPolicy::WebGpuF32Required,
+            false,
+        ),
+        (
+            crate::xtb::gxtb::scf::IterationPolicy::WebGpuF32FusedHybridRequired,
+            false,
+        ),
+    ] {
+        let hooks = GxtbScfHooks::new(
+            &gxtb.aes,
+            &mut gxtb.shell_tb_runtime,
+            &gxtb.spin_polarization,
+            gxtb.pre_scf_components.as_deref(),
+            &gxtb.model,
+            &mut gxtb.model_cache,
+            policy,
+            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            None,
+        );
+        assert_eq!(hooks.supports_returned_state_fock_check(), expected);
+    }
+}
+
+#[cfg(feature = "diagnostic-tests")]
+include!("lic12_robustness_probe.rs");
+#[cfg(feature = "diagnostic-tests")]
+include!("robust_fock_probe.rs");
+#[cfg(all(feature = "diagnostic-tests", feature = "webgpu", not(target_arch = "wasm32")))]
+include!("public_li_precision_probe.rs");
 use super::*;
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
@@ -14,7 +492,7 @@ use crate::scf::fock::prepare_shell_potential_for_fock;
 use crate::scf::geometry::build_scf_geometry_cache;
 use crate::scf::runtime::PreparedSinglepointScfState;
 use crate::scf::scc_potential::build_scc_potential_with_coulomb;
-use crate::xtb::gfn2::adapters::prepare_gfn2_scf_runtime;
+use crate::xtb::gfn2::scf::prepare_runtime;
 use crate::xtb::gxtb::charge::Expansion;
 use crate::xtb::gxtb::exchange::Fock as ExchangeFock;
 use crate::xtb::gxtb::repulsion::Input as RepulsionInput;
@@ -2892,6 +3370,44 @@ fn ce2o3_cycle1_unrestricted_fock_matches_released_x86() {
 }
 
 #[test]
+fn gxtb_exhausted_scf_retains_terminal_residuals_with_and_without_info() {
+    use std::sync::{Arc, Mutex};
+    for collect_info in [true, false] {
+        let structure = water_structure_for_gxtb_trace();
+        let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
+        let terminal = Arc::new(Mutex::new(None));
+        let collected = terminal.clone();
+        let mut settings = ScfSettings::default();
+        settings.convergence.max_iter = 2;
+        settings.convergence.energy = 1e-30;
+        settings.convergence.density = 1e-30;
+        settings.collect_info = collect_info;
+        settings.progress_callback = Some(crate::scf::ScfProgressCallback::new(move |row| {
+            *collected.lock().unwrap() = Some(row);
+        }));
+        let result = run_prepared_coulomb_scf(
+            &structure, &basis, &h0, None, None, &mut settings, &mut prepared,
+            None, None, None, None,
+        ).unwrap();
+        let last = terminal.lock().unwrap().unwrap();
+        assert_eq!(result.status, ConvergenceStatus::MaxIterationsReached);
+        assert!(!result.info.converged);
+        assert_eq!(result.iterations, 2);
+        assert!(last.delta_e > 1e-8 && last.density_rmsd > 1e-8);
+        assert_eq!(result.delta_e, last.delta_e);
+        assert_eq!(result.delta_p, last.density_rmsd);
+        if collect_info {
+            let record = result.info.convergence_history.last().unwrap();
+            assert_eq!(result.delta_e, record.delta_energy);
+            assert_eq!(result.delta_p, record.density_rmsd);
+            assert_eq!(result.info.final_energy, Some(result.energy));
+        } else {
+            assert!(result.info.convergence_history.is_empty());
+        }
+    }
+}
+
+#[test]
 fn gxtb_explicit_level_shift_is_after_diis_and_before_eigensolve() {
     let structure = water_structure_for_gxtb_trace();
     let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
@@ -3695,7 +4211,7 @@ fn gfn2_water_analytic_sigma_matches_finite_difference_reference() {
     }
     let density_response = vec![ao_density_response];
     let prepared_runtime =
-        prepare_gfn2_scf_runtime(&structure, &basis, &h0, None).expect("prepare GFN2 runtime");
+        prepare_runtime(&structure, &basis, &h0, None).expect("prepare GFN2 runtime");
     let geometry = prepared_runtime.geometry();
 
     let mut analytic_response = ScfAoSigmaResponse::new(
@@ -3847,7 +4363,7 @@ fn gfn2_water_analytic_sigma_with_d4_matches_finite_difference_reference() {
     }
     let density_response = vec![ao_density_response];
     let prepared_runtime =
-        prepare_gfn2_scf_runtime(&structure, &basis, &h0, None).expect("prepare GFN2 runtime");
+        prepare_runtime(&structure, &basis, &h0, None).expect("prepare GFN2 runtime");
     let geometry = prepared_runtime.geometry();
 
     let mut analytic_response = ScfAoSigmaResponse::new(
@@ -3966,8 +4482,7 @@ fn gfn2_trah_ao_sigma_zero_step_cancels_constant_potential_terms() {
         1.0e-6,
     )
     .expect("build orbital response problem");
-    let prepared =
-        prepare_gfn2_scf_runtime(&structure, &basis, &h0, None).expect("prepare GFN2 runtime");
+    let prepared = prepare_runtime(&structure, &basis, &h0, None).expect("prepare GFN2 runtime");
     let geometry = prepared.geometry();
     let mut ao_response = ScfAoSigmaResponse::new(
         &result.wavefunction,
@@ -4021,8 +4536,7 @@ fn trah_ao_sigma_includes_active_dense_fock_response() {
     .unwrap();
     let basis = BasisSet::new_gfn2(&structure).unwrap();
     let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
-    let prepared =
-        prepare_gfn2_scf_runtime(&structure, &basis, &h0, None).expect("prepare GFN2 runtime");
+    let prepared = prepare_runtime(&structure, &basis, &h0, None).expect("prepare GFN2 runtime");
     let geometry = prepared.geometry();
     let nao = basis.nao();
     assert!(

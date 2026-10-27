@@ -49,8 +49,6 @@ pub(crate) fn apply_gxtb_tb_aes(
         &response.aes_charge_dipole,
         &response.aes_dipole_dipole,
         &response.aes_charge_quadrupole,
-        &response.aes_dipole_quadrupole,
-        &response.aes_quadrupole_quadrupole,
     ];
     if mol.periodic != PeriodicBoundary::None {
         owners.splice(
@@ -61,6 +59,26 @@ pub(crate) fn apply_gxtb_tb_aes(
     for owner in owners {
         *gradient += &owner.gradient;
         *sigma += &owner.sigma;
+    }
+    for owner in [
+        &response.aes_dipole_quadrupole,
+        &response.aes_quadrupole_quadrupole,
+    ] {
+        *gradient += &owner.gradient;
+        if mol.periodic == PeriodicBoundary::None {
+            *sigma += &owner.sigma;
+        } else {
+            // The new SI 116 pair API returns the full affine covector dE/dA.
+            // Normal H0 uses symmetric strain (ref/tblite/src/tblite/xtb/h0.f90
+            // lines 450-452), as does the post-H0 anisotropy integration.
+            // G:epsilon = sym(G):epsilon for symmetric epsilon. Convert here;
+            // retain the physical fixed-moment affine API and its torque tests.
+            for a in 0..3 {
+                for b in 0..3 {
+                    sigma[[a, b]] += 0.5 * (owner.sigma[[a, b]] + owner.sigma[[b, a]]);
+                }
+            }
+        }
     }
     Ok((mol.periodic == PeriodicBoundary::None).then_some(response))
 }

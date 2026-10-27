@@ -17,6 +17,9 @@
 //! tables recovered from the binary; it keeps the same matrix equations but
 //! changes the fitted table, `kcnrad`, `kbc`, and the vdW-radius scaling.
 
+#[path = "eeqbc_fragment.rs"]
+pub mod fragment;
+
 use crate::error::{Error, Result};
 use crate::lapack;
 use mctc::data::{pauling_en, vdw_pair_radius};
@@ -27,6 +30,11 @@ use ndarray::{s, Array1, Array2, Array3, ArrayView1, ArrayView2};
 const SELF_DISTANCE_EPS2: Real = 1.0e-12;
 const EEQBC_EPS: Real = 1.490_116_119_384_765_6e-8;
 const WIGNER_SEITZ_TOL: Real = 0.01;
+// Numerical support for the Gaussian capacity tail, independent of cell size.
+// ref/multicharge/model/eeqbc.f90:get_cpair/get_amat_dir_3d supplies the
+// erfc[kbc*(r/rvdw-1)] kernel. At argument 8, erfc is below 1.2e-29.
+// This changes summation convergence only; all fitted parameters stay fixed.
+const CAPACITY_TAIL_ARGUMENT: Real = 8.0;
 
 /// Geometry input required by the legacy EEQBC2025 preprocessing path.
 #[derive(Debug, Clone, Copy)]
@@ -247,6 +255,52 @@ impl Eeqbc2025Model {
 
     pub fn natoms(&self) -> usize {
         self.atomic_numbers.len()
+    }
+
+    fn periodic_capacity_repetitions(
+        &self,
+        positions: ArrayView2<'_, Real>,
+        lattice: ArrayView2<'_, Real>,
+        parameters: &Eeqbc2025Parameters,
+        wigner: &WignerSeitzCell,
+    ) -> Result<[usize; 3]> {
+        let decay = parameters.global.bond_capacity_decay;
+        if !decay.is_finite() || decay <= 0.0 {
+            return Err(Error::InvalidInput("periodic EEQBC capacity decay must be finite and positive".into()));
+        }
+        let mut present = self.atomic_numbers.clone();
+        present.sort_unstable();
+        present.dedup();
+        let mut radius = 0.0_f64;
+        for (i, &zi) in present.iter().enumerate() {
+            for &zj in &present[..=i] {
+                radius = radius.max(eeqbc_pair_vdw_radius(zi, zj,
+                    parameters.element(zi)?, parameters.element(zj)?)?);
+            }
+        }
+        radius *= 1.0 + CAPACITY_TAIL_ARGUMENT / decay;
+        // The source kernel evaluates displacement + translation. Include a
+        // bound on every WS representative so a shifted origin cannot truncate
+        // an appreciable pair. Lattice heights also cover skew cells.
+        let mut shift = 0.0_f64;
+        for i in 0..self.natoms() {
+            for j in 0..=i {
+                for &image in wigner.indices(j, i)? {
+                    let d = if i == j { wigner.translation(image)? } else {
+                        sub_vec(position_difference(positions, i, j), wigner.translation(image)?)
+                    };
+                    shift = shift.max(norm(d));
+                }
+            }
+        }
+        let repetitions = lattice_repetitions(lattice, radius + shift)?;
+        let count = repetitions.iter().try_fold(1usize, |n, &r| {
+            r.checked_mul(2).and_then(|v| v.checked_add(1)).and_then(|v| n.checked_mul(v))
+        }).ok_or_else(|| Error::InvalidInput("periodic EEQBC image count overflow".into()))?;
+        if count > 2_000_000 {
+            return Err(Error::InvalidInput("periodic EEQBC image support exceeds two million translations; inspect the lattice".into()));
+        }
+        Ok(repetitions)
     }
 
     pub fn atomic_numbers(&self) -> &[usize] {
@@ -1115,7 +1169,9 @@ impl Eeqbc2025Model {
         copy_slice_to_array(&mut cache.local_charges, local_charges);
         cache.total_charge = total_charge;
 
-        let dtrans = direction_lattice_points(lattice)?;
+        let repetitions = self.periodic_capacity_repetitions(
+            positions, lattice, parameters, wigner_seitz)?;
+        let dtrans = lattice_points_from_repetitions(lattice, repetitions, true);
         let mut atom_parameters = Vec::with_capacity(natoms);
         let mut radii = Vec::with_capacity(natoms);
         let mut hardness = Vec::with_capacity(natoms);
@@ -1604,6 +1660,29 @@ impl Eeqbc2025Model {
         Ok(lapack::getrs(factors, &rhs, pivots)?.column(0).to_owned())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn periodic_charge_response_rhs_direction(
+        &self,
+        positions: ArrayView2<'_, Real>,
+        lattice: ArrayView2<'_, Real>,
+        parameters: &Eeqbc2025Parameters,
+        wigner_seitz: &WignerSeitzCell,
+        cache: &Eeqbc2025Cache,
+        solution: &[Real],
+        dcn: ArrayView1<'_, Real>,
+        dqloc: ArrayView1<'_, Real>,
+        direction: EeqbcDerivativeDirection,
+    ) -> Result<Array1<Real>> {
+        let geometry = self.periodic_response_geometry(
+            positions,
+            lattice,
+            parameters,
+            wigner_seitz,
+            cache,
+        )?;
+        self.periodic_charge_response_rhs(&geometry, parameters, cache, solution, dcn, dqloc, direction)
+    }
+
     /// Evaluate every exp/erf lattice sum of the charge-response right-hand
     /// side once. All derivative directions reuse the result.
     fn periodic_response_geometry(
@@ -1615,7 +1694,9 @@ impl Eeqbc2025Model {
         cache: &Eeqbc2025Cache,
     ) -> Result<EeqbcPeriodicResponseGeometry> {
         let natoms = self.natoms();
-        let dtrans = direction_lattice_points(lattice)?;
+        let repetitions = self.periodic_capacity_repetitions(
+            positions, lattice, parameters, wigner_seitz)?;
+        let dtrans = lattice_points_from_repetitions(lattice, repetitions, true);
         let kbc = parameters.global.bond_capacity_decay;
         let mut atom_parameters = Vec::with_capacity(natoms);
         let mut radii = Vec::with_capacity(natoms);
@@ -2468,7 +2549,9 @@ impl Eeqbc2025Model {
             parameters.global.coordination_cutoff,
         )?;
         let cn_images = integer_images_from_repetitions(cn_repetitions, true)?;
-        let direct_images = integer_images_from_repetitions([2, 2, 2], true)?;
+        let repetitions = self.periodic_capacity_repetitions(
+            positions.view(), lattice.view(), parameters, &wigner)?;
+        let direct_images = integer_images_from_repetitions(repetitions, true)?;
         let mut pair_offsets = Vec::with_capacity(nat * nat + 1);
         let mut pair_images = Vec::new();
         pair_offsets.push(0);
@@ -2558,11 +2641,6 @@ fn lattice_points_for_cutoff(
 
     let repetitions = lattice_repetitions(lattice, cutoff)?;
     Ok(lattice_points_from_repetitions(lattice, repetitions, true))
-}
-
-fn direction_lattice_points(lattice: ArrayView2<'_, Real>) -> Result<Vec<[Real; 3]>> {
-    validate_lattice(lattice)?;
-    Ok(lattice_points_from_repetitions(lattice, [2, 2, 2], true))
 }
 
 fn lattice_repetitions(lattice: ArrayView2<'_, Real>, cutoff: Real) -> Result<[usize; 3]> {
@@ -2685,6 +2763,33 @@ fn eeqbc_bond_capacity_dir(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn eeqbc_bond_capacity_dir_derivative(
+    kbc: Real,
+    displacement: [Real; 3],
+    translations: &[[Real; 3]],
+    vdw_radius: Real,
+    capacitance_i: Real,
+    capacitance_j: Real,
+    direction: EeqbcDerivativeDirection,
+    coordinate_atoms: Option<(usize, usize)>,
+) -> Real {
+    let prefactor = (capacitance_i * capacitance_j).sqrt();
+    let sqrt_pi = std::f64::consts::PI.sqrt();
+    let mut derivative = 0.0;
+    for &translation in translations {
+        let vec = add_vec(displacement, translation);
+        let distance = norm(vec);
+        if distance < EEQBC_EPS {
+            continue;
+        }
+        let argument = -kbc * (distance - vdw_radius) / vdw_radius;
+        let dc_dr = -prefactor * kbc / (sqrt_pi * vdw_radius) * (-(argument * argument)).exp();
+        derivative +=
+            dc_dr * periodic_distance_derivative(vec, distance, direction, coordinate_atoms);
+    }
+    derivative
+}
+
 fn eeqbc_amat_dir_3d(
     displacement: [Real; 3],
     gamma: Real,
@@ -2708,6 +2813,29 @@ fn eeqbc_amat_dir_3d(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn periodic_distance_derivative(
+    vector: [Real; 3],
+    distance: Real,
+    direction: EeqbcDerivativeDirection,
+    coordinate_atoms: Option<(usize, usize)>,
+) -> Real {
+    match direction {
+        EeqbcDerivativeDirection::Cartesian { atom, cart } => {
+            let Some((lhs, rhs)) = coordinate_atoms else {
+                return 0.0;
+            };
+            if atom == lhs {
+                vector[cart] / distance
+            } else if atom == rhs {
+                -vector[cart] / distance
+            } else {
+                0.0
+            }
+        }
+        EeqbcDerivativeDirection::Strain { row, col } => vector[row] * vector[col] / distance,
+    }
+}
+
 fn finite_pair_distance(positions: ArrayView2<'_, Real>, iat: usize, jat: usize) -> Result<Real> {
     let distance = direct_distance(positions, iat, jat, [0.0, 0.0, 0.0]);
     if distance.is_finite() && distance * distance >= SELF_DISTANCE_EPS2 {

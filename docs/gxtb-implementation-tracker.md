@@ -8,6 +8,680 @@
 
 Date started: 2026-06-10
 
+## 2026-10-12 — Molecular theory versus periodic-model attribution, LiC6 spin-odd Hessian
+
+The [source-grounded theory/periodic implementation report](gxtb-theory-vs-periodic-implementation-2026-10-12.md)
+compares user-provided 2025 g-xTB SI Eqs. 15/101/117/120/149/153,
+the current table-derived finite code, released-binary behavior, and
+our separately chosen finite-BvK/WS periodization. No authoritative
+periodic-metal model guarantee or same-system DFT ground-state comparison
+was established.
+
+An additional opt-in LiC6 108-C/18-Li test, preserved in
+`benchmarks/gxtb-spin-theory-isolation-20261012/`, probes the
+scalar energy second derivative along an actual opposite-spin negative
+orbital direction at exact Nalpha=Nbeta=225. At h=0.01 rad the full
+curvature is **-0.015259256543 Ha/rad2**; independent energy-owner
+ledger closure is **5.29e-9 Ha/rad2**. Main contributions in this fixed
+direction are combined KFOCK **-0.080553741313**, EHT **+0.064830973088**,
+onsite spin **-0.006985258635**, TB1 **+0.004868181396**, and AES
+**+0.003075612109** Ha/rad2; TB2 is only -0.000265562196.
+The negative sign persists at h=0.02. The Ritz residual is **2.21e-4**
+and not converged, but the independent scalar stencils prove an
+actual negative direction, not a resolved lowest Hessian eigenvalue.
+Combined KFOCK includes MFX and onsite/BO corrections; this term
+cannot be blamed wholly on MFX and its algebraic contribution does
+not predict voltage changes under re-self-consistency.
+
+Translation covariance and E/F/Hessian duality passed the existing
+tests, reducing the likelihood of an elementary diagonalizer,
+particle-number or Fock-derivative bug. The molecular SI does not
+uniquely specify the chosen WS nearest-image periodization or
+complex-k bulk response. Published training generally omitted
+small-gap (<2 eV) or difficult-SCF references; beta<0 in current
+released finite MFX kernel produces an exponentially damped rather
+than Coulombic far tail. Whether this model choice causes bad solid
+formation energies is still unproven. A fully independent complex-k
+periodic exchange E/F/Hessian and matched solid-state DFT benchmark
+are the decisive remaining discrimination gates.
+
+The 0.97936 V formal average remains **unadmitted**, ~0.82336 V above
+the referenced 300-K ~0.156 V average. No production physics/SCF
+thresholds, voltage coefficients or admission flags changed; no
+commit/deployment.
+
+## 2026-10-12 — Translation covariance and finite-wavevector/spin instability established
+
+The [three-step LiC6 symmetry/voltage report](gxtb-translation-symmetry-voltage-2026-10-12.md)
+records complete physical translation-covariance and symmetric/broken-root
+comparisons, plus three actual LiC6 grids. The full matched battery voltage
+panel remains incomplete and unaccepted.
+
+On the recovered 108-C broken density, all three primitive translations
+preserve full energy within 3.638e-12 Ha and physical Fock covariance within
+3.109e-15 Ha. No translation-indexing error was found in this test.
+An audit-only complex Bloch k/-k Slater construction now permits exact
+primitive-symmetry orbital Newton optimization without density averaging.
+All symmetric roots on common-host 2x2x2, 3x3x1 and 3x3x2 pass ordinary
+SCF and independent restart, with final primitive density errors ~1e-14.
+
+The symmetric 3x3x1 LiC6 root is a scalar-energy-verified finite-q saddle:
+curvature -0.18159531 Ha/rad2, Ritz residual 8.508e-7. The 3x3x2 root
+also has verified negative curvature -0.11475232; its 2.009e-3 Ritz residual
+remains unresolved, which limits eigenmode identification, not the scalar
+proof of a negative direction. The coarse 2x2x2 fixed-spin real search gives
++0.21091550 with residual 3.202e-7; it supplies no global or spin certificate.
+
+The previously recovered broken RHF root is lower than the symmetric root
+by 0.14390812 eV/C6, but a new unrestricted-real test confirms an opposite-spin
+negative direction (-0.01526292 Ha/rad2, alpha/beta overlap -0.99999989).
+Its residual 7.818e-5 remains unresolved; independent scalar stencils verify
+the negative sign. A metric Fourier density analysis resolves period-three
+in-plane and doubled-layer order. Neither candidate qualifies as a stable
+LiC6 endpoint.
+
+Symmetric LiC6 energy per C6: 2x2x2 -236.26087108192533 Ha;
+3x3x1 -236.24453068201487 Ha; 3x3x2 -236.24958120615455 Ha.
+The latter two differ by 0.13743176 eV/C6; 2x2x2 to 3x3x2 differs by
++0.30721317 eV/C6. WS domain and electronic mesh both change.
+At fixed other endpoints, charge-order relaxation alone would raise total
+voltage by 0.14390812 V and stage II by 0.28781624 V. These are conditional
+sensitivities, not new equilibrium predictions. Graphite/LiC12 were not
+recomputed on this panel; the old ~0.979 V remains unadmitted.
+
+New cfg(test) audit modules: translation_probe.rs and translation_space.rs.
+Three unit controls validate complex eigenvalues, the nonorthogonal metric,
+Slater idempotency and allowed translation-preserving rotations. All physical
+cases and initial rejected audit attempts are preserved under
+benchmarks/gxtb-translation-three-step-20261012/, with source manifests and
+summary.json. Production parameters, default SCF, thresholds and deployment
+remain unchanged. No commit was made.
+
+## 2026-10-11 — In-plane LiC6 full-response orbital recovery verified
+
+The [in-plane orbital recovery report](gxtb-inplane-orbital-recovery-2026-10-11.md)
+closes the specified 108-C/18-Li 3x3x1 *electronic root recovery* failure.
+It does not qualify the recovered state as the original LiC6 phase or a
+stable global minimum, and no voltage is admitted.
+
+Source inspection and independent terminal reconstruction show valid
+450-electron Slater densities, exact coefficient/density agreement and
+well-conditioned S (condition ~33.65), while physical commutators remain
+~5.52e-5. Disabling translation blocks still fails. A measured soft
+orbital direction has fixed-Fock curvature +0.4475925557 Ha/rad² and
+induced-potential response -0.4473786969, leaving +2.138588e-4.
+Independent scalar second differences agree within 1.029e-7 Ha/rad²;
+h/2 response difference is 2.627e-10. This establishes ~99.95%
+response cancellation; it is a directional curvature at a nonstationary
+state, not a lowest Hessian eigenvalue. Directional SCF-map gains near
+one also have explicitly limited (non-eigenvalue) interpretation.
+
+The new explicit GxtbCpuRootSearch::try_orbital_newton_candidate API
+uses a private Slater state, full physical Hessian-vector actions and
+bounded Steihaug trust-region rotations, then the existing ordinary
+zero-T SCF and independent root certificate. Frame::from_slater admits
+valid nonstationary determinants; Frame::new retains the original strict
+stationarity guard for stability analysis. The formerly test-only Newton
+kernel is now compiled for explicit recovery. No default SCF work,
+Hamiltonian coefficient, smearing, level shift or qualification threshold
+was introduced or changed.
+
+The public integration test starts from the actual cold input, reproduces
+250-cycle nonconvergence, then completes 21 outer steps, 318 total
+Hessian products and 682 optimization Fock evaluations. Ordinary SCF
+and independent restart each converge in two cycles. Final energy is
+-4252.496745741642 Ha (-236.24981920786902 Ha/C6), lower by
+0.003397382581170 Ha. Restart density error is 3.2539e-11, energy
+error 9.09495e-13 Ha, terminal Fock RMS 7.3230e-15. The complete
+immutable-density gradient check also passes.
+
+The original crystallographic phase is correctly REJECTED: a/c primitive
+translations change the AO density by ~0.06550/~0.12085, against 1e-7.
+Initial failed states already broke in-plane symmetry. The recovered
+root has real_stability=NotAssessed; lower energy plus stationarity gives
+no material or global-minimum certificate. Three-dimensional same-phase
+sampling, periodic physical model, structure/free-energy and voltage
+acceptance remain open.
+
+Four new recovery tests pass; the enclosing orbital-stability/Newton
+suite has 14 passing tests and eight deliberately ignored large probes.
+Ten stationary/derivative tests pass (with overlap between groups), and
+the independent Li2/LiH/methane released regression remains within
+2.6292e-11 Ha. The live integration and independent soft-response audit
+both pass. Raw logs, matrix captures, exact command/source provenance
+and regenerable summary.json live under
+benchmarks/gxtb-inplane-repair-20261011/ and crates/tb/target/gxtb-inplane-repair-20261011/.
+No commit, deployment, GPU, whole-workspace or performance claim.
+
+## 2026-10-11 — Affine DIIS repair, positive phase admission and in-plane falsification
+
+The [periodic discrimination/repair report](gxtb-periodic-discrimination-repair-2026-10-11.md)
+records two red/green implementation fixes and a retained nonlinear SCF failure.
+The production Fock-DIIS sum now uses its exact affine constraint in the
+form F_last + sum_i c_i (F_i-F_last), avoiding cancellation of a common
+Fock baseline. The Gram solver, physical model, occupations, convergence
+thresholds and work budget are unchanged. Three new numerical invariants
+and all 25 Fock-DIIS regressions pass. Independent released Li2/LiH/methane
+energy checks pass with maximum error 2.6292e-11 Ha; eight stationary
+state/Cartesian/strain derivative checks also pass.
+
+The audit's reference_phase_qualified flag previously admitted both
+NotAssessed and Inconclusive orbital stability when translation symmetry
+passed. A failing regression demonstrates that false positive. The flag now
+requires NoNegativeModeResolved plus preserved primitive translations,
+with an explicit real-orbital scope. Four associated tests pass. This is
+no global-ground-state or equilibrium-voltage certificate; old saved
+flags retain their historical semantics and require requalification.
+
+A full 96-C LiC6 2x2x2 repeat passes SCF, independent restart and immutable
+derivative checks at -236.26087108192505 Ha/C6, differing from the archived
+root by only -7.13385e-11 Ha/C6. It now correctly reports electronic
+qualified=true with real_stability=NotAssessed and reference_phase_qualified=false.
+The new 108-C LiC6 3x3x1 input fails strict zero-temperature qualification
+with original DIIS, anchored DIIS, and an explicit existing Periodic Pulay
+3/0.2 policy. Cold final Fock residuals remain about 1.6e-7 Ha against
+1e-12; no failed candidate enters any voltage. All three controls are retained.
+This exposes missing in-plane/three-dimensional sampling validation beyond
+the earlier 2x2xN panels. WS domain and electronic sampling both change.
+
+Independent real-space and Fourier zero-momentum-transfer MFX checks on
+11 archived states agree within 3.43495e-12 Ha. The q=0 term contributes
+about 2.4-2.5 eV to the 2x2x2 frozen frontier splitting. Its magnitude
+falls substantially across the layer-direction mesh ladder. A uniform
+0.01-Ha kernel provides a decisive attribution negative control: it shifts
+occupied levels by -0.01 Ha yet adds only -c*N_e/2 to the Slater energy,
+which cancels exactly in a stoichiometrically balanced reaction. Thus the
+earlier frozen MFX gap ablation alone cannot identify the cause of the
+~0.82-V voltage error. No q=0 term was deleted or screening coefficient fitted.
+
+Raw logs, commands, source hashes, q0-first/q0-size and summary.json are
+in benchmarks/gxtb-periodic-discrimination-20261011/. Remaining gates:
+in-plane nonlinear root recovery, three-dimensional same-phase sampling,
+physical periodic interaction definition, geometry and equilibrium free energy.
+No bulk band gap, stable global root, performance, GPU or voltage validation
+is claimed. No commit or deployment occurred.
+
+## 2026-10-11 — P0 voltage physicality diagnosis: MFX/metal/electronic branch
+
+The [source-checked graphite-voltage root cause report](gxtb-voltage-physical-root-cause-2026-10-11.md)
+and benchmarks/gxtb-voltage-cause-20261011/diagnosis.json distinguish
+different mechanisms for the excessive (~0.82336 V on 2x2x3) *unadmitted*
+formal graphite→LiC6 intercalation voltage.
+
+The reaction identity V=-(E_LiC6-E_graphite-mu_Li) proves that changing
+LiC12 alone cannot fix total voltage. On 2x2x2 an SCF-qualified LiC12 UHF
+saddle shifts stage voltages to 0.97658/0.99140 V, while an **unconverged**
+escape candidate would shift them algebraically to 1.04011/0.92786 V;
+both leave V_total=0.98399 V. A magnetic 96-C graphite root is 0.19293
+eV/C6 below a restricted root, which lowers (masks) voltage by 0.19293 V.
+
+An independently executed strict neutral Li doublet and the archived
+54-Li bulk reference give **1.62148749 eV/Li cohesive energy**,
+near the published 1.63 eV/Li experimental value. Shifting only
+mu_Li to hide the 2x2x3 overvoltage would raise cohesive energy to
+~2.44485 eV/Li and is not a physically supported correction.
+
+The independently reconstructed original MFX SI153 exchange Fock fully
+reproduces archived model energy and full orbital eigenspectra. At the
+SAME frozen density, removing this term from Fock changes 2x2x2
+finite-grid HOMO-LUMO spacings: restricted graphite 3.42243 eV→~0,
+UHF graphite 4.24827→0.79275 eV, RHF LiC6 5.05446→1.48616 eV,
+UHF LiC12 3.45433→0.58040 eV. These are **BvK discrete frontiers,
+not certified bulk band gaps**. MFX contributes +1.32053 V of the
+2x2x3 total *algebraic ledger* and about ±0.35 V of adjacent stage-II
+sampling changes. This strongly motivates independent self-consistent
+periodic complex-k exchange validation, not an arbitrary MFX deletion,
+screening-sign reversal or parameter fit. The published molecular g-xTB
+work does not establish a correct metallic solid-state k extension.
+
+The 2x2x3 LiC12/LiC6 input maximum forces remain ~1.115/~0.573
+eV/Angstrom; the chosen graphite UHF branch breaks the original
+primitive symmetry and LiC12 has no certified stable orbital minimum.
+The 300-K experimental voltage compares with current frozen-geometry
+zero-K energies, so no quantified temperature correction is claimed.
+All source-file hashes, full term-wise Li/graphite/LiC6/LiC12 voltage
+closure, original-gamma asymptotic MFX test, atom-Li SCF logs and
+frozen-orbital ablations are archived. **No production coefficients,
+SCF settings or installed engine were modified, and no voltage is
+admitted.**
+
+## 2026-10-11 — Theory-constrained E/F/Hessian and finite BvK Bloch audit
+
+The dedicated [g-xTB theory-limited variational report](gxtb-theory-limited-variational-2026-10-11.md)
+defines an explicit finite-system mathematical implementation gate, keeping
+periodic model extension and parameter/theory accuracy as separate questions.
+No production Hamiltonian coefficient, SCF convergence policy or deployed
+Atomli module was changed.
+
+A new opt-in `gxtb_variational_theory_gate` test passed 2/2 in offline
+release mode. Seven physically integer-electron Slater-state families and
+29 occupied-virtual directions include mixed alpha/beta rotations and atom
+charge transfer: LiH, LiC, bcc Li, LiC6, primitive odd-electron LiC12,
+a spin-balanced **26-atom LiC12 double cell**, and balanced-spin graphite.
+The complete g-xTB energy versus physical Fock first derivative has maximum
+two-step Richardson error **9.2863e-11 Ha/rad**; the independent scalar
+orbital curvature versus full response Hessian has maximum error
+**6.2572e-8 Ha/rad²**. The LiC12 double-cell charge-transfer mode has
+nonzero current-charge repulsion (~-2.31549e-4 Ha/rad), revD4 pair
+(~-8.85224e-5 Ha/rad) and KFOCK (~-2.56600e-3 Ha/rad) derivatives.
+These contributions are now explicitly protected by nonvacuity assertions.
+
+The real Li bcc primitive/2-cell BvK one-electron k=0,pi generalized
+eigenvalue spectra agree within **5.8176e-14 Ha**; a four-electron
+Slater density gives physical Fock translation covariance
+**1.8627e-15 Ha**. Existing independent gates also pass:
+24 Li/graphite/LiC6 primitive Gamma foldings (max 3.6415e-14),
+periodic component energy/Fock differences (max 6.8440e-11 Ha),
+and 9 fixed-shell-charge TB1-4 extensivity cases
+(max 2.5674e-16 Ha per primitive cell). Raw logs, source hashes and
+structured evidence are under
+`benchmarks/gxtb-theory-variational-20261011/`.
+
+**Still unqualified**: independent self-consistent complex-k AES/MFX/BO
+functional and thermodynamic-limit periodization, 96-C LiC12 minimum,
+graphite spin-phase identity, relaxed/size-converged Li voltage.
+The finite BvK Bloch transform is a representation check of the *same*
+one-electron operator, not an independent bulk g-xTB exchange oracle.
+All prior formal voltage numbers remain unadmitted.
+
+## 2026-10-11 — P0 CPU electron population, derivative-root and orbital-Ritz repair
+
+**Status: numerical implementation repairs locally verified; electronic ground-state
+and Li insertion voltage acceptance remain open.** No MFX/BO/kernel parameter or
+SCF physical convergence threshold was changed. No commit, installation, publication,
+or Atomli deployment is part of this work.
+
+The g-xTB shell occupations in the released tables have a per-atom sum that
+differs from each integer neutral valence count by up to ~5.3e-11 electrons.
+`scf/guess.rs::reference_electron_occupation` now validates and uses that
+integer neutral count for physical g-xTB electrons, then applies the exact
+supplied system charge. The fractional reference shell occupations themselves
+are retained for density and shell-charge initialization; GFN2's electron
+count path is unchanged. Before the repair, the 96-C LiC12 UHF snapshot
+carried ~195.999999997405 electrons per spin instead of 196. A red/green
+4C+Li control, 103-element table invariant, fractional-charge case, and all
+14 `scf::guess::tests` pass without altered tolerances.
+
+The qualified 96-C LiC12 UHF root formerly failed gradient continuity with
+an AO-metric density distance 2.3527972e-8 at an unchanged 1e-8 limit.
+An independent canonical-eigensolver experiment had the same UHF energy
+and passed the gradient certificate; automatic periodic translation-sector
+validation induced additional full-Fock DIIS cycles, with coefficients of
+absolute sum ~96 at numerical convergence. The transactional
+`GxtbCpuRootSearch::qualified_gradient_with_polish` now disables translation
+blocks **only for the cloned derivative replay**; the protected incumbent,
+normal production SCF policy, physical Hamiltonian, occupations, zero
+temperature, 1e-11 Ha energy and 1e-12 Ha Fock criteria are unchanged.
+The original 96-C sampled UHF calculation now passes gradient qualification
+and primitive-cell translation identity. The graphite root-coherence and
+rejected-derivative owner regressions pass. This does not establish the
+validity of that electronic phase.
+
+Exact particle conservation also removes 390 spurious weak unequal-occupation
+directions in the 96-C UHF real-orbital Hessian (86,630 -> 86,240).
+The explicit matrix-free Davidson/Rayleigh-Ritz search now begins with a
+soft orbital direction, also explores broad spin modes, expands secondary
+unconverged Ritz pairs, and incrementally maintains the projected Hessian.
+Seven dedicated tests pass, including a hidden coupled negative mode and
+bounded-work residual behavior. On the actual 96-C low-energy UHF root,
+16 products change the Ritz residual from 0.154048 to 0.000650711 Ha
+and expose a scalar-energy-verified negative curvature
+-0.0389646 Ha/rad^2. This is an **orbital saddle**;
+`reference_phase_qualified=false` and
+`global_stability_certified=false`. The 1e-6 Ritz convergence target is
+still unmet.
+
+A lower-energy spin-preserving escape candidate reached about
+-3719.649562318 Ha versus the original -3719.630884133 Ha for the
+96-C supercell, but **failed standard SCF convergence** after 992 cycles
+even with four explicit energy-descending orbital preconditioning steps.
+The ordinary strict 250-cycle trial also failed after 242 candidate cycles.
+The existing primitive 13-atom LiC12 force/stress continuation test separately
+still fails during its initial default cold SCF qualification; the failure was
+reproduced with both ordinary and full-spectrum constructors and precedes
+any gradient evaluation. It is an unresolved pre-existing cold-root gate,
+separate from the qualified 96-C UHF derivative replay. The original
+regression constructor was restored after this diagnostic.
+The incumbent remains retained. Additional cycles do not establish a
+qualified low-energy branch, and none of these candidates enters a battery
+voltage total. The opt-in `gxtb_ws_matched_phase` audit can explicitly
+allocate up to 1500 root cycles and require derivative and negative-mode
+checks; its defaults remain unchanged. The next scientific gates are a
+qualified local minimum (or explicit unresolved status), a converged
+low-mode Ritz residual, consistent phase identity across LiC12/LiC6/
+graphite meshes, and segmented voltage-size convergence. The previous
+formal mean voltage ~0.979 V remains unadmitted.
+
+## 2026-10-10 — P0 follow-up: graphite spin-branch continuation and three-mesh phase panel
+
+The [P0 electronic-branch report](gxtb-p0-branch-continuation-2026-10-10.md)
+documents new **explicit audit-only** 12-C magnetic-seed controls, verified against
+qualified 48-C/96-C UHF snapshots and protected zero-temperature root certificates.
+A direct UHF initialization qualifies 144-C graphite, whose restricted cold and
+Pulay runs previously failed. An independently repeated 96-C direct UHF state
+agrees with the accepted incumbent-competition state to 1e-12 Ha.
+Reverse 96-C to 48-C continuation finds a further 0.586 meV/C6 reduction.
+All these graphite branches break primitive 4-C translation symmetry; the
+experimental graphite phase remains unqualified. No production solver defaults
+or MFX/BO coefficients were changed.
+
+The graphite 2x2x1/2x2x2/2x2x3 magnetic energy sequence is
+-228.694746991/-228.693261750/-228.693467800 Ha/C6. The last two
+magnetic patterns differ by at most 0.009681 e per 12-C site; 96→144 energy
+changes by -5.607 meV/C6. The same explicit seed also qualifies
+192-C graphite (2x2x4), energy -228.693453793 Ha/C6. The nested 96→192
+change is -5.226 meV/C6 (MFX +9.373 meV/C6); 144→192 is +0.381 meV/C6,
+with an atom-spin-pattern maximum difference of 0.001229 e. The magnetic
+branch remains primitive-translation broken, and no fourth-size LiC voltage
+panel is certified. LiC6 and LiC12 are independently qualified and
+primitive-translation symmetric on all three corresponding meshes.
+
+Formal average insertion voltages are 0.813134/0.983987/0.979360 V across
+these meshes; their stage-II intervals are 0.778874/1.318456/0.998137 V.
+Thus the seemingly 4.63 mV converged overall average conceals a 320.32 mV
+stage-II size difference. The stage-II drift is dominated by MFX: +0.349061 V
+for first mesh increment and -0.354467 V for second. The first increment
+separates into -0.393648 V fixed-large-density WS-domain and +0.742709 V
+density/representation response, with precise algebraic closure. LiC12
+changes its hull position with mesh. All voltage admission flags remain null.
+Evidence: benchmarks/gxtb-p0-20261010/three-mesh-voltage-evidence.json,
+lic-stage2-size-decomposition.json, lic-stage2-third-mesh-decomposition.json,
+graphite-three-mesh-spin-order.json. No Atomli redeployment or commit in this turn.
+
+## 2026-10-10 — Periodic BO repair, voltage reruns and installed Atomli CPU
+
+The [BO repair report](gxtb-ws-bo-repair-2026-10-10.md) records the production
+WS restriction of the finite BO radial kernel and its matching force/strain
+response. Historical BO image sums are audit-only. Finite parameters, MFX,
+KFOCK contractions and shell-charge/spin rules are unchanged. Four new BO
+controls, three MFX controls, graphite and mixed-spin LiC density regressions,
+all 24 full graphite geometry stencils, finite reference/isolation checks,
+and 10 plain-CPU doctests pass without changed tolerances.
+
+Matched 2x2x1 / 2x2x2 native total formal voltages are +0.891795 / +1.176916 V.
+The larger graphite cold start failed; a recorded warm-start followed by real
+zero-temperature cooling and independent qualification recovered it. No warm
+or failed energy enters the voltages. The 0.285121 V mesh drift, unrelaxed
+geometries and large-cell LiC12 above its endpoint tie line prevent bulk
+voltage admission. The experimental comparison uses the 300 K free-energy
+values cited by Hazrati et al. (PRB 90, 155448): +0.227/+0.085 V interval means,
++0.156 V overall. Screening-asymptote provenance remains unresolved.
+
+The rebuilt Atomli TB engine (SHA256 b821afd92f07d5c9977152c39d2eb5a766815bac360f3e6081ee2cd804e7eda8)
+was staged, qualified through the public CPU interface, installed with backup,
+and verified by normal-import LiC6. Other checked native engines/initializers
+are unchanged. Public default hard-cutoff total voltage is +0.890642 V in the
+smaller matched panel; the native audit uses separately declared smooth
+cutoffs. Evidence: benchmarks/gxtb-bo-repair-20261010/evidence.json. CPU-only
+numerical acceptance; no GPU, full-workspace, new wall-time or equilibrium
+battery-accuracy claim. Changes remain uncommitted.
+
+## 2026-10-10 — CPU WS exchange repair and measured cost
+
+The [WS repair report](gxtb-ws-exchange-repair-2026-10-10.md) closes the identified
+localized-band MFX alias. Production periodic MFX now uses a WS-restricted
+point kernel, with exact triclinic closest-image geometry and the same analytic
+coefficient derivative. All four SI153 placements and the dense KFOCK writer
+remain unchanged. The historical image sum is audit-only. No parameter sign,
+empirical coefficient or charge clamp was changed.
+
+All eight localized-density energy/Fock controls have zero observed error;
+the former ignored physical-limit test now passes routinely. Independent
+four-index, skew-cell, translation, density and full geometry tests pass;
+all 24 graphite geometry stencils, finite controls and 10 doctests pass.
+Cell-dependent WS exchange changes are predicted by a separate SI153 test;
+other covariance and all fixed-cell derivative tolerances remain unchanged.
+
+The MFX preparation median falls from 104.535 ms to 0.002167 ms for primitive
+graphite and from 681.206 ms to 0.060188 ms for 2x2x1 LiC6. Across 12 reversed
+batches per variant, warm-writer median changes range from -2.780% to +0.151%.
+No extra SCF AO matrix or density transform is introduced. These are isolated
+kernel/writer measurements, with no whole-SCF or per-variant RSS claim.
+
+Original-cell 2x2x2 formal voltage improves from -368.314419 to -34.878229 V;
+LiC6/LiC12 Li charges become +0.903369/+0.841488. An independently executed
+matched-C12-host panel gives -2.807543 V overall and a LiC12 point below the
+endpoint tie line. Voltage admission remains null: geometries are unrelaxed,
+primitive LiC12 fails qualification, and graphite fails the larger matched
+sampling panel. The separate LiC6 Lowdin audit gives Li charge +0.843732 and
+only 0.069313 Li p electrons. Evidence is under
+`benchmarks/gxtb-ws-exchange-20261010/`. Changes remain CPU-only and uncommitted.
+
+## 2026-10-10 — Theory-only Gamma exchange diagnosis
+
+The [theory/source audit](gxtb-exchange-theory-diagnosis-2026-10-10.md) adds
+`gxtb_exchange_theory`: three mathematical controls pass, while the opt-in
+infinite-crystal localized-band gate fails by 15.0826706063 Ha/C in its stated
+orthogonal MFX limit. The raw Gamma image term creates an additional s-to-p
+occupation bias of -13.6572946829 Ha/C and -4.5114271780 Ha/Li in those controlled
+models. These are component diagnostics, not actual phase promotion energies.
+An independent nonorthogonal, image-indexed circular-convolution MFX test agrees
+with dense Eq.153 to 5.55e-17. Thus finite BvK multiplication and uncontrolled
+infinite-crystal exchange sampling must be distinguished. The confirmed target
+is exchange locality/finite-size handling, followed by full onsite and charge
+response verification. The exponential recovered-kernel asymptote also conflicts
+with the SI's stated long-range/decaying-screening intent; existing source
+recovery does not justify an isolated sign flip. No production coefficient or
+voltage is changed. Logs and source hashes are retained in
+`benchmarks/gxtb-theory-audit-20261010/`.
+
+## 2026-10-09 — Physical periodic AES repair and exchange-voltage attribution
+
+The [periodic Hamiltonian repair](gxtb-periodic-hamiltonian-repair-2026-10-09.md)
+implements the missing physical DQ/QQ lattice terms from rendered SI 116/117,
+with one scalar/Fock/moment/CN/force/strain contract, correct self-image weights,
+a smooth 80/10 Bohr cutoff and an explicit component-level radius control.
+Historical periodic replay keeps its separately named zero higher-rank contract.
+An affine-to-symmetric conversion is applied only where the new high-rank
+responses enter normal H0 strain assembly; the independent affine API remains.
+
+The former 320 Bohr Li2/LiH isolation errors fall from 1.335e-3/4.565e-4 Ha to
+1.314e-10/2.300e-7 Ha. The unchanged isolation test passes. Four higher-rank
+response tests, all 24 complete frozen-density graphite geometry stencils,
+shared CPU density and mixed-spin replication tests pass. Native finite
+Li2/LiH/methane reference agreement is unchanged. Source manifest is
+`f25356e2cf290ab19f456d18417b0451ceb7c00d12f36275be629c1669e8a471`.
+
+Twelve final-source phase calculations are numerically qualified. The formal
+overall voltages remain -1478.047093, -663.390386 and -368.314419 V for primitive,
+2x2x1 and 2x2x2 panels. Primitive uses bounded root search; the even-copy panels
+share baseline SCF policy and zero total spin. No orbital-minimum, relaxed-cell
+or converged-voltage claim follows. The old lower primitive Li root was not
+recovered after the Hamiltonian change, so cross-version voltage shifts include
+root-selection effects. Physical voltage admission stays null.
+
+Frozen-density decomposition attributes -1457.195892 V of the primitive total
+to KFOCK, including -1262.577250 V from noncentral gamma images. An independent
+integer-lattice sum reproduces tested Li image coefficients within 9.34e-12 Ha;
+that test detects no multiplicity double count. The repaired DQ/QQ ranks change
+the overall frozen-density voltage by -0.132144 V; their 80-to-160 Bohr cutoff
+change is -0.038316 mV. The electrostatic omission cannot explain the kilovolt
+scale. Full image-resolved exchange correctness and sufficiently sampled,
+stable electronic roots remain the leading scientific repair targets.
+
+Evidence is under `benchmarks/gxtb-periodic-hamiltonian-20261009/` and the
+`final-hamiltonian-*` runs in the preceding CPU benchmark directory. Five new
+report-policy tests pass. Existing failed experiments remain preserved. No
+coefficient fitting, charge clamping, GPU delivery, installed Python update,
+commit or full-workspace/performance acceptance is claimed.
+
+## 2026-10-09 — Four-workstream CPU repair and measured voltage effects
+
+The [new repair checkpoint](gxtb-cpu-four-spot-repair-2026-10-09.md) adds a
+shared complete CPU density objective with fresh populations, lazy canonical
+component geometry and physical Focks. Three duality/spin/cache-lifecycle tests
+pass, and the plain CPU library compiles. The opt-in phase runner now applies
+bounded cold, periodic-Pulay, magnetic, actual warm/cool and geodesic root
+comparison to every phase, with translation checks and guarded initial atomic
+descent. Ten helper/policy controls and nine voltage-summary tests pass.
+
+Eight primitive/2x1x1 phase cases completed on source manifest
+`782d1a6aaa487c75e2dca9d124405e632a9c3d901529d5c6aa0aa9de0065878d`;
+seven selected roots qualified, and doubled graphite remains an explicit
+failure. The primitive graphite and lithium-metal energies fall by 21.543013
+and 17.348893 Ha per respective input cell. The Li compounds retain their
+primitive roots and strongly negative Li charges. One accepted atomic step
+lowers LiC6 by 0.00563305 Ha and LiC12 by 0.00287762 Ha; no cell is relaxed.
+The primitive formal overall voltage changes from -598.591919 to -1713.958502 V
+under root selection, then to -1713.805219 V after initial atomic steps.
+These remain unphysical diagnostic differences; admitted voltage is null.
+
+Independent native ARM64 reference runs on Li2, LiH and methane agree with
+Rust energies within 1.9e-11 Ha and printed charges within 2.2e-8 electrons.
+LiH gives positive Li charge +0.392174358. Input/output/binary provenance is
+frozen in a new finite fixture. Native periodic graphite aborts and LiC12
+fails convergence, so no complete native four-phase voltage is available.
+
+A new neutral periodic-to-finite isolation test fails reproducibly at L=320
+Bohr. Its offsets, -0.00133511 Ha for Li2 and -0.000456549 Ha for LiH, localize
+to the explicitly omitted periodic dipole-quadrupole and quadrupole-quadrupole
+AES channels. Shared lower-rank and exchange limits converge. This is an
+identified finite/periodic model-definition gap, distinct from a proven typo.
+No unvalidated higher-rank term, fitted coefficient or charge clamp was added.
+The exact failing test is `gxtb_model_limit::neutral_periodic_isolation_limit`
+with `--ignored`; its full-energy gate remains 2e-5 Ha and Cargo exits 101.
+
+The new CPU objective and phase harness are implemented. Scalable complete
+coupled stability, missing-rank periodic response closure, bulk KFOCK physical
+validation, full lattice relaxation and voltage sampling convergence remain
+open. Existing mixed-spin LiC and graphite fixed-density regressions pass on
+the final source. No GPU, installed Python delivery, commit or performance
+claim is made. Full evidence and exact commands are under
+`benchmarks/gxtb-cpu-phase-repair-20261009/`.
+
+## 2026-10-09 — CPU Γ exchange, Li/C populations and root admission
+
+The [CPU Γ investigation](gxtb-cpu-gamma-exchange-populations-2026-10-09.md)
+records two source-backed CPU periodic repairs. Repulsion now counts each
+diagonal periodic image pair once, with the matching energy, shell-potential
+and coordinate/CN/strain weights and convention-aware cache identity.
+The normal post-H0 anisotropy boundary now converts its full affine field
+covector to the symmetric-strain convention used by the checked-in tblite
+H0 owner. Its raw affine API is preserved. No KFOCK coefficient or Li/C
+reference occupation was retuned, and no GPU/Python runtime delivery is
+claimed.
+
+The graphite complete density test passes at 8.3e-12 Ha per input cell for
+replication and 8.8e-10 for the full density derivative. Two noncommuting
+Li/C alpha/beta centers pass every component, direct exchange and live shell
+chain check (worst 1.65e-9). Balanced R[P] and U[P/2,P/2] energies, Focks
+and exchange responses are bitwise equal. Four full-metric Löwdin audits
+retain large negative Li populations while passing particle and Pauli
+checks. The phase reporter's replicated-Li classification defect is fixed.
+
+Absolute released finite-reference panels, including methane, pass ten
+physical-spin KFOCK matrices and 48 named electronic components plus six
+subtotals at 1e-10. A read-only comparison of 44 tables and 176 Li/C/global
+entries finds every active value bitwise exact; eight inactive padding
+entries differ only as signed zero. There is no retained finite Li response
+capture in the inspected panel. Static periodic-wrapper/zero-fill evidence
+does not establish a supported top-level released PBC calculation or justify
+zeroing exchange. The finite-kernel lattice extension remains a separate
+bulk-model validation surface.
+
+A bounded diagnostic orbital search escapes the primitive graphite saddle:
+−251.02807360278024 → −261.81819834402944 → −272.57108665349915 Ha/C4.
+Complete real fixed-native-spectrum restricted and balanced-unrestricted
+Hessians cover 71/142 directions with 285/569 Fock calls. Neither resolves a
+negative mode; seven/fourteen tiny-difference modes remain unresolved.
+Restricted and summed unrestricted charge blocks agree to 2.51e-11 per
+entry. This is scoped local evidence, not a global or geometry certificate.
+
+The unchanged 24-stencil frozen geometry test now passes (maximum
+metric-transport error 2.88e-7). The qualified continued-SCF doubled shear
+error falls from 3.74e-5 to 8.57e-8 Ha. Independent records show exactly
+unchanged energies, Focks, populations, Cartesian forces and 48 displaced
+scalar/source/metric records across the stress correction. The continued-SCF
+test still fails four stencils solely for unqualified displaced sides;
+all failed attempts remain retained.
+
+The final twelve-case Γ rerun covers Li bcc, C4, LiC12 and LiC6 at 1×1×1,
+2×2×1 and 1×1×2. Eleven baseline states are numerically qualified, with the
+same LiC12 stacking failure. Final source SHA is
+`ccd886625af5560de6d981882fd0526f39992bc2f3d986544722d8563f1bd702`;
+all source/binary/fixture guards and exact cross-cohort energy/population
+comparisons pass. Formal voltages remain inadmissible and LiC12 remains
+above the sampled endpoint tie line. Strong forces/stress, unresolved phase
+roots, spin-sector differences and unconverged sampling prevent relaxation
+and voltage admission.
+
+The linked CPU phase plan defines the next scalable Hessian and per-phase
+root pipeline; those larger-phase algorithms are explicitly design-only.
+General complex k points remain deferred. Full parity and a credible
+battery-voltage prediction remain open.
+
+## 2026-10-05 — Explicit CPU periodic-Pulay root qualification
+
+The [CPU convergence investigation](gxtb-cpu-periodic-pulay-2026-10-05.md) adds opt-in periodic full-Fock Pulay while preserving default DIIS. At identical zero-temperature 1e-11 Ha energy/1e-12 Fock thresholds, six doubled-LiC12 spin-broken cold repeats converge in 242 cycles; six legacy repeats fail at 250. A fresh legacy-solver restart takes three cycles at identical energy. Independent commutator/projector checks and two strain stencils pass. The preparation-plus-SCF median is 0.7810 s versus 0.8131 s for the failed legacy attempts. Default trajectories are bitwise unchanged; a +5.30% LiC12 timing difference reverses to -4.38% in BAAB repetition, so sub-percent performance remains unresolved. Final available mixer tests, two physical/API tests, eight doctests and CPU feature checks pass; six historical missing-capture failures remain unchanged. The mode is explicit because it can harm other cases. No GPU run or Python-plugin replacement occurred; public Python option/restart wiring, global state ordering and thermal acceptance remain open.
+
+## 2026-10-05 — Stress repair delivered to the battery interpreter
+
+The [runtime-delivery investigation](gxtb-stress-delivery-2026-10-05.md) traced the repeated 13--53 GPa CPU errors to the old installed extension, while the physical strain fixes already existed in ctb.rs. Current source rebuilt to plugin a0af7fc48f6e747e, now installed in the project virtual environment with the old binary backed up. Six native stress/component controls and 31 normal-import public tests pass. New public regression cases fail on the old engine and pass on the repaired engine, including pressure, shear, property ordering and cell-cache invalidation. The validator now supports normal installed resolution and an expected-producer hash guard. At h=5e-5, Li/graphite errors are 1.991e-6/2.930e-4 GPa. Original LiC12/LiC6 remain cold-SCF failures; thermal and GPU accuracy remain separate gates. g-xTB's method-default electronic temperature is zero, correcting the earlier 300 K interpretation.
+
+## 2026-10-02 — Physical periodic stress re-admission
+
+**Follow-on checkpoint:** own-model probes subsequently exposed a revD4 hard
+pair-cutoff discontinuity and an AES Ewald-partition inconsistency. Explicit
+revD4 numerical cutoff policy and lifecycle tests pass 5/5; default settings
+remain unchanged. See [the cutoff/control report](gxtb-cutoff-and-thermal-controls-2026-10-02.md)
+for source-backed corrections, direct scalar localization, range convergence,
+and the distinction between initial and current producer identities. Corrected
+AES coefficients plus converged physical support close the AES alpha jump.
+The later GPU gate passes 233 resource-sensitive and 1,145 CPU tests, with only
+doubled LiC12 SCF failing; see
+[its exact checkpoint](../plans/gxtb-gpu-cutoff-and-aes-2026-10-02.md).
+An independently localized frozen TB support jump still blocks saved LiC6's
+strict strain gate. Final combined CPU and isolated-plugin gates remain open.
+Physical thermal admission remains closed; earlier checkpoint counts below are not transferred
+to later source snapshots or to unverified phonon models.
+
+The lithium-battery finite-strain admission probe reopened physical stress
+acceptance independently of the historical released-binary parity records below.
+Native CPU fixes preserve additive pre-exchange sigma, include TB3 image/self-image
+virials and its CN lattice tensor, retain the periodic H0 field virial, and
+differentiate reciprocal AES multipole projections plus zero-mode/vacuum volume
+terms. No energy parameters, experimental voltage fit, or tolerance relaxation
+was used. Explicit historical derivative conventions remain separate.
+
+The complete new CPU workflow suite passes 10/10, including all symmetric strain
+components on Li, graphite, LiC12 and LiC6, fresh-SCF Li, independent forces,
+non-vacuous self-image/CN and field tests, and charged/polarized fixed-moment AES.
+Maximum raw strain errors are 9.87e-9, 1.25e-8, 9.23e-7 and 5.79e-8 Ha,
+respectively. Forty-two relevant existing CPU tests and seven doctests also pass.
+The isolated rebuilt Python plugin passes its CPU public/D4 parity checks; the
+installed engine remains unchanged. The separately maintained native GPU gate
+passes 230 GPU/resource-sensitive and 1137 complementary CPU tests; see
+[GPU evidence](../plans/gxtb-gpu-physical-stress-2026-10-02.md).
+
+See [the detailed investigation](gxtb-stress-consistency-2026-10-02.md) and
+`benchmarks/gxtb-stress-consistency-20261002/` for exact source/binary/input
+provenance, step-size and SCF-branch controls, and raw results. Public-default
+SCF retains up to 0.044 GPa sampled step sensitivity and cannot express the
+accepted tight native thresholds/restart controls. Physical phonon/voltage
+admission remains closed pending supercell, force-stencil and branch convergence;
+implementation derivative consistency is not a physical model-accuracy claim.
+
+## 2026-09-30 — GFN2 method layout and private implementation boundary
+
+GFN2 now uses a 30-line facade and method-owned basis, charge, repulsion,
+parameters, and SCF modules. Internal parameter storage and raw data are no
+longer downstream public API. Seven files moved without compatibility
+forwarders. The public method/calculation/system vocabulary matches g-xTB,
+while their distinct physical and backend capabilities remain separate.
+
+Final all-target CPU/WebGPU/CLI/sTDA compilation passes. Validation records
+102 passing Rust regressions, seven documentation tests (including two
+privacy compile-fail checks), and four benchmark harness tests. Twelve CPU
+release A/B scenarios pass the unchanged 3% nominal upper-confidence timing
+criterion; the worst upper bound is +2.65%. All 77,184 calculations preserve
+numerical outputs and SCF iteration counts. Original samples and confirmation
+batches are retained. This does not close the earlier GPU runtime/build gate.
+
+`docs/method-layout.md` documents the source-level API changes, exact test
+scope, benchmark sampling, and remaining GPU acceptance boundary. Evidence is
+under `target/method-unification/`. Unrelated allocator edits and dependency
+sources remain unchanged; no commit was created.
+
 ## 2026-09-29 — Semantic naming and obsolete-alias removal
 
 Canonical physical namespaces, tool roles, and test categories are documented

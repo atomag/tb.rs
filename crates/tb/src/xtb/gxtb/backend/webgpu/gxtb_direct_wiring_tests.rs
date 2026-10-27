@@ -47,7 +47,7 @@ fn direct_wiring_classical_intermediates_match_cpu_owners() {
         .unwrap()
         .add_periodic_resident_response(&structure, cn, sources, rows, &mut reference)
         .unwrap();
-    let (d4_cn, _) = D4Dispersion::from_gxtb(&structure)
+    let (d4_cn, d4_lattice) = D4Dispersion::from_gxtb(&structure)
         .add_periodic_resident_response(
             &structure,
             &mut ContainerCache::new(),
@@ -116,6 +116,10 @@ fn direct_wiring_classical_intermediates_match_cpu_owners() {
     let d4 = D4Dispersion::from_gxtb(&structure)
         .prepare_d4srev_resident_f32(&structure, &mut ContainerCache::new())
         .unwrap();
+    // This heteronuclear fixture distinguishes the energy owner's erf CN
+    // from the historical EN-weighted diagnostic channel in prepared.state.
+    assert!(d4.direct_coordination_numbers.iter().zip(prepared.state.coordination_numbers().d4s_rev())
+        .any(|(&a, &b)| (f64::from(a)-b).abs() > 1.0e-2));
     let input = context
         .create_output::<[f32; 2]>("wiring accepted sources", sources.len)
         .unwrap();
@@ -230,6 +234,24 @@ fn direct_wiring_classical_intermediates_match_cpu_owners() {
         assert_eq!(graph.descriptor_primal_ready, was_ready, "encoding cannot certify a primal cache");
         graph.mark_accepted();
         eprintln!("WIRING_PRIMAL_CACHE reused={was_ready} saved_dispatches={skipped} dispatches={}", io.dispatches);
+        if std::env::var_os("CTB_STRESS_STAGE_DIAGNOSTIC").is_some() {
+            let mut previous = [0.0; 9];
+            for &(label, end) in &graph.stress_stages {
+                let mut encoder = context.device.create_command_encoder(&Default::default());
+                encoder.clear_buffer(&output, 0, None);
+                encoder.clear_buffer(&graph.status, 0, None);
+                encoder.copy_buffer_to_buffer(&input, 0, &output, 0, 8);
+                for step in &graph.steps[..end] { step.encode(&context, &mut encoder); }
+                let sigma = context.begin_readback_many(encoder, &[(&output, rows.len * 8)], "stress stage")
+                    .unwrap().wait_decode(|s| {
+                        let data = pod_slice_from_bytes::<[f32; 2]>(s[0], rows.len, "stage")?;
+                        Ok(std::array::from_fn::<_, 9, _>(|c| f64::from(data[rows.post_sigma+c][0])+f64::from(data[rows.post_sigma+c][1])))
+                    }).unwrap();
+                let delta = std::array::from_fn::<_, 9, _>(|c| sigma[c]-previous[c]);
+                eprintln!("STRESS_STAGE {label} delta={delta:?}");
+                previous = sigma;
+            }
+        }
         let mut expected = reference.evaluate(&values);
         expected[0] = 1.0;
         // Linear programs multiply by their explicit constant source at slot zero.
@@ -270,11 +292,49 @@ fn direct_wiring_classical_intermediates_match_cpu_owners() {
                     .sum::<f64>();
             }
         }
+        // The historical sparse reference above supplied only Cartesian/CN
+        // rows for TB/AES/D4 and anisotropy. Obtain physical virials directly
+        // from their independently implemented f64 owners, not GPU records.
+        let nat = structure.natoms;
+        let qat = ndarray::Array1::from_vec(values[sources.atom_charge..sources.atom_charge + nat].to_vec());
+        let qsh = ndarray::Array1::from_vec(values[sources.shell_charge..sources.shell_charge + basis.nsh].to_vec());
+        let zero_cartesian = ndarray::Array3::zeros((3, nat, nat));
+        let zero_lattice = ndarray::Array3::zeros((3, 3, nat));
+        let tb_response = tb.fixed_charge_explicit_gradient_with_cn_lattice_derivatives(
+            &structure, basis, cn, zero_cartesian.view(), zero_lattice.view(), qat.view(), qsh.view(),
+        ).unwrap();
+        let dipoles = ndarray::Array2::from_shape_fn((3, nat), |(axis, atom)| values[sources.dipole + 3 * atom + axis]);
+        let quadrupoles = ndarray::Array2::from_shape_fn((6, nat), |(axis, atom)| values[sources.quadrupole + 6 * atom + axis]);
+        let aes_response = model.aes_from_pre_scf_state_with_gxtb_defaults(&structure, &prepared.state).unwrap()
+            .periodic_rank_gradient_sigma_and_scale_adjoints(&structure, qat.as_slice().unwrap(), &dipoles, &quadrupoles).unwrap();
+        let mut d4_cache = ContainerCache::new();
+        let d4_owner = D4Dispersion::from_gxtb(&structure);
+        let (_, atm_sigma) = d4_owner.non_scf_gradient_sigma(&structure, &mut d4_cache).unwrap();
+        let mut state = crate::electronic::ElectronicState::default();
+        state.qat = vec![qat];
+        let (_, pair_sigma) = d4_owner.scf_gradient_sigma(&structure, &mut d4_cache, &state).unwrap();
+        let adjoints = ndarray::Array2::from_shape_fn((nat, 3), |(atom, axis)| expected[rows.anisotropy_adjoint + 3 * atom + axis]);
+        let anisotropy_response = crate::xtb::h0::gxtb_h0_anisotropy_field_gradient(&structure, adjoints.view()).unwrap();
+        if std::env::var_os("CTB_STRESS_STAGE_DIAGNOSTIC").is_some() {
+            eprintln!("STRESS_CPU tb={:?} aes={:?} d4={:?} anisotropy={:?}", tb_response.total_sigma,
+                aes_response.sigma, &atm_sigma + &pair_sigma, anisotropy_response.sigma);
+            let internal_sigma = ndarray::Array2::from_shape_fn((3,3), |(a,b)| (0..nat).map(|s|
+                (expected[rows.pre_cn+s]+expected[rows.post_cn+s])*lattice[[a,b,s]]).sum::<f64>());
+            let actual_internal_sigma = ndarray::Array2::from_shape_fn((3,3), |(a,b)| (0..nat).map(|s|
+                (actual[rows.pre_cn+s]+actual[rows.post_cn+s])*lattice[[a,b,s]]).sum::<f64>());
+            let actual_d4_sigma = ndarray::Array2::from_shape_fn((3,3), |(a,b)| (0..nat).map(|s|
+                actual[rows.d4_cn+s]*d4_lattice[[a,b,s]]).sum::<f64>());
+            eprintln!("STRESS_CN expected_internal={internal_sigma:?} actual_internal={actual_internal_sigma:?} actual_d4_cpu_jac={actual_d4_sigma:?}");
+            eprintln!("STRESS_D4_CN actual={:?} expected_pair_only={:?}", &actual[rows.d4_cn..rows.d4_cn+nat], &expected[rows.d4_cn..rows.d4_cn+nat]);
+        }
         for axis in 0..3 {
             for other in 0..3 {
-                expected[rows.post_sigma + 3 * axis + other] += (0..structure.natoms)
-                    .map(|source| expected[rows.post_cn + source] * lattice[[axis, other, source]])
-                    .sum::<f64>();
+                expected[rows.post_sigma + 3 * axis + other] += tb_response.total_sigma[[axis, other]]
+                    + aes_response.sigma.iter().map(|s| s[[axis, other]]).sum::<f64>()
+                    + atm_sigma[[axis, other]] + pair_sigma[[axis, other]]
+                    + anisotropy_response.sigma[[axis, other]]
+                    + (0..nat).map(|source| (expected[rows.pre_cn + source] + expected[rows.post_cn + source])
+                        * lattice[[axis, other, source]]).sum::<f64>();
             }
         }
         let mut maximum = 0.0_f64;
@@ -386,12 +446,9 @@ fn direct_wiring_final_routes_preserve_short_tail_and_twofold_values() {
         }
         for a in 0..3 {
             for b in 0..3 {
-                expected[1 + 3 * nat + 3 * a + b] = value(rows.post_sigma + 3 * a + b)
-                    + if b < nat {
-                        value(rows.pre_gradient + 3 * b + a)
-                    } else {
-                        0.0
-                    };
+                // Stress is the accumulated physical strain derivative. Atomic
+                // gradient rows are unrelated even for a one- or two-atom cell.
+                expected[1 + 3 * nat + 3 * a + b] = value(rows.post_sigma + 3 * a + b);
             }
         }
         for replay in 0..2 {

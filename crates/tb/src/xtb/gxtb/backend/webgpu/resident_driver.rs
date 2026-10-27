@@ -520,6 +520,31 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         let integrals = geometry.integrals;
         let overlap = &integrals.overlap;
         let h0_matrix = geometry.h0_matrix;
+        #[cfg(test)]
+        if std::env::var_os("CTB_TEST_RETURNED_CONTRACT").is_some() {
+            let raw = Array2::from_shape_vec((n,n), resident.next_raw_fock.iter()
+                .copied().map(f64::from).collect()).unwrap();
+            let mixed = Array2::from_shape_vec((n,n), resident.mixed_fock.iter()
+                .copied().map(f64::from).collect()).unwrap();
+            let rms = ((&raw-&mixed).iter().map(|v|v*v).sum::<f64>() / (n*n) as f64).sqrt();
+            let fc = raw.dot(&wfn.coeff[0]);
+            let sc = overlap.dot(&wfn.coeff[0]);
+            let h = wfn.coeff[0].t().dot(&fc);
+            let nocc = target_electrons / 2;
+            let mut ov = 0.0_f64;
+            let mut ao = 0.0_f64;
+            for i in 0..n { for j in 0..n {
+                if (i<nocc)!=(j<nocc) { ov=ov.max(h[[i,j]].abs()); }
+                ao=ao.max((fc[[i,j]]-sc[[i,j]]*wfn.emo[0][j]).abs());
+            }}
+            eprintln!("RETURNED_CONTRACT {}", serde_json::json!({
+                "n":n, "periodic":structure.periodic==PeriodicBoundary::Bulk,
+                "converged":resident.converged, "cycles":resident.cycles,
+                "requested_rms":density_threshold, "reported_historical_rms":resident.density_rmsd,
+                "physical_f_minus_last_m_rms":rms, "physical_ov_max":ov,
+                "physical_ao_residual_max":ao, "energy":resident.total_energy
+            }));
+        }
         let same_charge_tb = shell_tb_runtime.energy(basis, &wfn)?;
         eprintln!("RESIDENT_SHELL_TB_SAME_CHARGE first={:.12} second={:.12} third={:.12} fourth={:.12} total={:.12}",
             same_charge_tb.first_order_onsite + same_charge_tb.first_order_offsite,

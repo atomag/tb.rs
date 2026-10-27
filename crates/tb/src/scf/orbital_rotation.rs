@@ -661,7 +661,9 @@ pub(crate) fn canonicalize_inactive_orbitals(
         // second projection of the rotated frame would duplicate cubic work.
         let mut rotated = Array2::<f64>::zeros(coeff.dim());
         let mut levels = Array1::<f64>::zeros(coeff.ncols());
-        for range in equal_occupation_ranges(&occupations[spin], DEFAULT_OCCUPATION_THRESHOLD) {
+        // A layout threshold may discard tiny active rotations, but it cannot
+        // make unequal occupations commute with an inactive gauge rotation.
+        for range in equal_occupation_ranges(&occupations[spin], 0.0) {
             let columns = coeff.slice(s![.., range.clone()]);
             let product = fock.dot(&columns);
             let mut block = columns.t().dot(&product);
@@ -902,6 +904,31 @@ mod tests {
         assert!(projected[[0, 1]].abs() < 1.0e-12);
         assert!(projected[[1, 0]].abs() < 1.0e-12);
         assert!((energies[0][2] - 2.0).abs() < 1.0e-12);
+    }
+
+
+    #[test]
+    fn inactive_canonicalization_near_equal_occupations_are_not_gauge() {
+        let c = Array2::eye(3);
+        let f = array![[0.0, 0.3, 0.0], [0.3, 0.0, 0.0], [0.0, 0.0, 2.0]];
+        for value in [1.0, 0.5] {
+            let occ = array![value, value - 5e-11, 0.0];
+            let (out, _) =
+                canonicalize_inactive_orbitals(&[f.clone()], &[c.clone()], &[occ.clone()], 1).unwrap();
+            assert_eq!(out[0], c, "unequal occupations cannot share a gauge block");
+            let p = out[0].dot(&Array2::from_diag(&occ)).dot(&out[0].t());
+            assert_eq!(p, Array2::from_diag(&occ));
+        }
+        for value in [1.0, 0.5] {
+            let occ = array![value, value, 0.0];
+            let (out, _) =
+                canonicalize_inactive_orbitals(&[f.clone()], &[c.clone()], &[occ.clone()], 1).unwrap();
+            assert!(out[0][[0, 1]].abs() > 0.1);
+            let p = out[0].dot(&Array2::from_diag(&occ)).dot(&out[0].t());
+            assert!((&p - &Array2::from_diag(&occ))
+                .iter()
+                .all(|v| v.abs() < 1e-14));
+        }
     }
 
     #[test]

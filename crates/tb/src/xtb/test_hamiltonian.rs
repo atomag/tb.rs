@@ -6,7 +6,7 @@ use crate::basis::slater::slater_to_gaussian;
 use crate::basis::BasisSet;
 use crate::ncoord::{Gfn2NCoord, NCoordType};
 use crate::scf::geometry::compute_shell_selfenergy_from_cn;
-use crate::xtb::gfn2_basis_data::{ANG_SHELL, NSHELL, PRINCIPAL_QN, ZETA};
+use crate::xtb::gfn2::parameters::basis::{ANG_SHELL, NSHELL, PRINCIPAL_QN, ZETA};
 use mctc::env::Real;
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;

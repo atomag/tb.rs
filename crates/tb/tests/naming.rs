@@ -186,3 +186,40 @@ fn developer_tools_have_role_specific_paths_without_forwarders() {
         .join("crates/tb/tests/gxtb_exchange_recovery.rs")
         .exists());
 }
+
+#[test]
+fn method_facades_share_roles_and_keep_gfn2_details_internal() {
+    let root = root();
+    for (module, prefix) in [("gfn2", "Gfn2"), ("gxtb", "Gxtb")] {
+        let directory = root.join("crates/tb/src/xtb").join(module);
+        let facade = fs::read_to_string(directory.join("mod.rs")).unwrap();
+        for role in ["method", "calculation", "system"] {
+            assert!(directory.join(format!("{role}.rs")).is_file());
+            assert!(facade.contains(&format!("mod {role};")));
+        }
+        assert!(facade.contains(&format!("pub use calculation::{prefix}Calculation;")));
+        assert!(facade.contains(&format!(
+            "pub use method::{{{prefix}, {prefix}Dispersion}};"
+        )));
+    }
+    let facade = fs::read_to_string(root.join("crates/tb/src/xtb/gfn2/mod.rs")).unwrap();
+    for internal in ["parameters", "charge", "repulsion", "scf"] {
+        assert!(facade.contains(&format!("pub(crate) mod {internal};")));
+        assert!(!facade.contains(&format!("pub mod {internal};")));
+    }
+    assert!(
+        facade.lines().count() < 80,
+        "method facade must remain a small API boundary"
+    );
+    let xtb = fs::read_to_string(root.join("crates/tb/src/xtb/mod.rs")).unwrap();
+    for retired in [
+        "Gfn2Parameters",
+        "gfn2_basis_data",
+        "gfn2_coulomb_data",
+        "gfn2_h0_data",
+    ] {
+        assert!(!xtb.contains(retired), "retired root export: {retired}");
+    }
+    assert!(!root.join("crates/tb/src/xtb/gfn2.rs").exists());
+    assert!(!root.join("crates/tb/src/xtb/gfn2/adapters.rs").exists());
+}

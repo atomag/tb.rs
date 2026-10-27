@@ -5,7 +5,12 @@
 // Every pivot is selected on device; host encodes the known extent only.
 // Pivot is one 64-lane workgroup; the Schur update is a 2D parallel dispatch.
 // General nonsymmetric matrices are supported so the transpose contract is tested.
-struct Params {counts:vec4<u32>,values:vec4<f32>,}; // n,k,transpose,preserve-primal; absolute pivot floor,residual tolerance,relative pivot floor,0
+// Explicit KKT mode validates A=[B,1;1^T,0]. For either solve, subtracting
+// c from every atomic RHS and restoring c to the multiplier is exact:
+// A*[0,...,0,c]^T = [c,...,c,0]^T, also for A^T. This removes the large
+// common RHS before cancellation-prone triangular solves; original A/b and
+// their residual thresholds remain unchanged.
+struct Params {counts:vec4<u32>,values:vec4<f32>,}; // n,k,transpose,preserve-primal; absolute pivot floor,residual tolerance,relative pivot floor,KKT gauge mode (0/1)
 struct State {descriptor:vec4<f32>,chain:vec4<f32>,solve:vec4<f32>,adjoints:vec4<f32>,};
 @group(0) @binding(0) var<uniform> params:Params;
 @group(0) @binding(1) var<storage,read> matrix:array<f32>;
@@ -21,7 +26,8 @@ fn finite(x:f32)->bool {return (bitcast<u32>(x)&0x7f800000u)!=0x7f800000u;}
 fn valid()->bool {
     let n=params.counts.x;
     return n>0u&&n<=arrayLength(&states)&&n<=arrayLength(&pivots)&&n<=arrayLength(&matrix)/n&&n<=arrayLength(&factors)/n
-        &&params.values.x>0.0&&params.values.y>0.0&&finite(params.values.x)&&finite(params.values.y);
+        &&params.values.x>0.0&&params.values.y>0.0&&finite(params.values.x)&&finite(params.values.y)
+        &&(params.values.w==0.0||(params.values.w==1.0&&n>=2u));
 }
 fn solution(i:u32,transpose:bool)->f32 {if transpose {return states[i].solve.w;}return states[i].solve.z;}
 fn write_solution(i:u32,transpose:bool,x:f32) {if transpose {states[i].solve.w=x;} else {states[i].solve.z=x;}}
@@ -29,7 +35,14 @@ fn write_solution(i:u32,transpose:bool,x:f32) {if transpose {states[i].solve.w=x
 fn gxtb_response_lu_copy_main(@builtin(global_invocation_id) gid:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>) {
     if !valid() {atomicOr(&status,1u);return;}let n=params.counts.x;let i=gid.x+gid.y*grid.x*64u;if i>=n*n {return;}
     let value=matrix[i];if !finite(value) {atomicOr(&status,4u);}factors[i]=value;
-    if i<n {pivots[i]=i;if params.counts.w==0u {states[i].solve.z=0.0;}states[i].solve.w=0.0;}
+    if i<n {
+        pivots[i]=i;if params.counts.w==0u {states[i].solve.z=0.0;}states[i].solve.w=0.0;
+        if params.values.w==1.0 {
+            if i+1u<n {
+                if matrix[i*n+n-1u]!=1.0||matrix[(n-1u)*n+i]!=1.0 {atomicOr(&status,2u);}
+            } else if matrix[n*n-1u]!=0.0 {atomicOr(&status,2u);}
+        }
+    }
 }
 @compute @workgroup_size(64,1,1)
 fn gxtb_response_lu_pivot_main(@builtin(local_invocation_index) lane:u32) {
@@ -71,7 +84,13 @@ fn gxtb_response_lu_update_main(@builtin(global_invocation_id) gid:vec3<u32>) {
 fn gxtb_response_lu_solve_main(@builtin(local_invocation_index) lane:u32,@builtin(workgroup_id) group:vec3<u32>) {
     if !valid() {atomicOr(&status,1u);return;}let n=params.counts.x;let transpose=params.counts.z==1u;
     if group.x>=1u {return;}
-    for(var row=lane;row<n;row+=64u) {let b=select(states[row].solve.x,states[row].solve.y,transpose);write_solution(row,transpose,b);}
+    var rhs_gauge=0.0;
+    if params.values.w==1.0 {rhs_gauge=select(states[0].solve.x,states[0].solve.y,transpose);}
+    for(var row=lane;row<n;row+=64u) {
+        var b=select(states[row].solve.x,states[row].solve.y,transpose);
+        if params.values.w==1.0&&row+1u<n {b-=rhs_gauge;}
+        write_solution(row,transpose,b);
+    }
     storageBarrier();workgroupBarrier();
     if !transpose && lane==0u {
         for(var k=0u;k<n;k+=1u) {let p=pivots[k];if p>=n {atomicOr(&status,1u);continue;}
@@ -107,6 +126,10 @@ fn gxtb_response_lu_solve_main(@builtin(local_invocation_index) lane:u32,@builti
         for(var step=0u;step<n;step+=1u) {let k=n-1u-step;let p=pivots[k];if p>=n {continue;}
             let b=solution(k,true);write_solution(k,true,solution(p,true));write_solution(p,true,b);
         }
+    }
+    storageBarrier();workgroupBarrier();
+    if params.values.w==1.0&&lane==0u {
+        write_solution(n-1u,transpose,solution(n-1u,transpose)+rhs_gauge);
     }
     storageBarrier();workgroupBarrier();
     for(var row=lane;row<n;row+=64u) {

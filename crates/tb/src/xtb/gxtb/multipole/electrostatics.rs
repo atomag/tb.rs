@@ -14,6 +14,9 @@
 #[path = "resident_response.rs"]
 mod resident_response;
 
+#[path = "periodic_higher.rs"]
+mod periodic_higher;
+
 use super::super::support::{arithmetic_average, vdw_pair_radius};
 use crate::coulomb::multipole::{
     build_periodic_multipole_matrices_with_damping,
@@ -83,7 +86,8 @@ pub struct DampingValues {
 /// Explicit multipliers for the five SI Eq. 116 groups.
 ///
 /// Energy and Fock weights are stored separately for controlled equation-level
-/// tests. Released binary parity activates all five paper channels in both.
+/// tests. Finite reference parity and the physical periodic extension use all
+/// five channels. The explicit historical periodic replay keeps its zero DQ/QQ.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TermWeights {
     pub charge_dipole: Real,
@@ -103,7 +107,9 @@ pub struct EnergyTerms {
     pub quadrupole_quadrupole: Real,
 }
 
-/// Finite-system g-xTB AES model.
+/// Finite and physical periodic g-xTB AES model.
+/// Periodic DQ/QQ use a smooth 80-Bohr real-space cutoff by default; numerical
+/// cutoff convergence is independent of electronic and Brillouin-zone convergence.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Electrostatics {
     reference_distances: Array2<Real>,
@@ -113,6 +119,8 @@ pub struct Electrostatics {
     dipole_response_scale: Vec<Real>,
     periodic_convention: GxtbAesPeriodicConvention,
     periodic_matrices: RefCell<Option<GxtbAesPeriodicMatrixCache>>,
+    higher_rank_cutoff: [Real; 2],
+    higher_rank_cache: RefCell<Option<periodic_higher::HigherRankCache>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -289,6 +297,8 @@ impl Electrostatics {
             dipole_response_scale,
             periodic_convention: GxtbAesPeriodicConvention::Variational,
             periodic_matrices: RefCell::new(None),
+            higher_rank_cutoff: [80.0, 10.0],
+            higher_rank_cache: RefCell::new(None),
         })
     }
 
@@ -320,7 +330,8 @@ impl Electrostatics {
     /// The released Ewald split uses unit reciprocal/self asymptotes and its
     /// Cartesian worker omits two terms needed to differentiate SI Eq. 116/117.
     /// Production constructors intentionally retain the paper-variational
-    /// convention; this opt-in route exists only for explicit binary parity.
+    /// convention. This replay also retains the released zero DQ/QQ channels;
+    /// it exists only for explicit binary parity.
     pub fn with_unscaled_dipole_no_trace_periodic_derivatives(mut self) -> Self {
         self.periodic_convention = GxtbAesPeriodicConvention::UnscaledFirstDipoleNoTrace;
         self.periodic_matrices.get_mut().take();
@@ -368,6 +379,14 @@ impl Electrostatics {
     /// Production resident preparation builds the same operator directly on the GPU.
     #[cfg(all(test, feature = "webgpu", not(target_arch = "wasm32")))]
     pub(crate) fn resident_periodic_kernel_f32(&self, structure: &Structure) -> Result<Vec<f32>> {
+        if self.periodic_convention == GxtbAesPeriodicConvention::Variational
+            && (self.fock_weights.dipole_quadrupole != 0.0
+                || self.fock_weights.quadrupole_quadrupole != 0.0)
+        {
+            return Err(Error::InvalidInput(
+                "resident periodic AES lacks physical DQ/QQ kernels; use the validated CPU-f64 Hamiltonian".into(),
+            ));
+        }
         if structure.periodic != PeriodicBoundary::Bulk {
             return Err(Error::InvalidInput(
                 "resident periodic AES requires bulk PBC".into(),
@@ -434,6 +453,7 @@ impl Electrostatics {
                 &self.dipole_response_scale,
                 ewald_asymptote_sd,
                 ewald_asymptote_d2,
+                self.periodic_derivative_convention(),
                 |distance, reference_distance| {
                     let values = self.damping.damping_values(distance, reference_distance);
                     (values.f3, values.f5)
@@ -540,7 +560,7 @@ impl Electrostatics {
         quadrupoles: &Array2<Real>,
         nat: usize,
     ) -> Result<EnergyTerms> {
-        self.with_periodic_matrices(structure, |matrices| {
+        let mut terms = self.with_periodic_matrices(structure, |matrices| {
             let mut terms = EnergyTerms::default();
             for source in 0..nat {
                 for target in 0..nat {
@@ -562,13 +582,14 @@ impl Electrostatics {
                     }
                 }
             }
-            // The released 3D dispatcher initializes but never mutates the DQ
-            // and QQ matrices. Their periodic energy and potential ownership
-            // is exact zero, independent of the finite-system paper route.
-            terms.dipole_quadrupole = 0.0;
-            terms.quadrupole_quadrupole = 0.0;
             terms
-        })
+        })?;
+        // Physical SI 116 completion. The explicit released-convention route
+        // still has zero DQ/QQ; it is independent historical parity evidence.
+        let (dq, qq, _) = self.higher_rank_energy_and_scale(structure, dipoles, quadrupoles)?;
+        terms.dipole_quadrupole = dq;
+        terms.quadrupole_quadrupole = qq;
+        Ok(terms)
     }
 
     /// Exact derivative of the periodic q-mu and mu-mu energy with respect
@@ -715,9 +736,12 @@ impl Electrostatics {
     ) -> Result<Array1<Real>> {
         let nat = self.validated_natoms(structure, charges, dipoles, quadrupoles)?;
         if structure.periodic != PeriodicBoundary::None {
-            return self.periodic_dipole_response_scale_energy_adjoint_from_matrices(
+            let mut adjoint = self.periodic_dipole_response_scale_energy_adjoint_from_matrices(
                 structure, charges, dipoles, nat,
-            );
+            )?;
+            let high = self.higher_rank_energy_and_scale(structure, dipoles, quadrupoles)?.2;
+            adjoint.scaled_add(self.energy_weights.dipole_quadrupole, &high);
+            return Ok(adjoint);
         }
         let translations =
             aes_lattice_translations(structure, GXTB_AES_PERIODIC_TRANSLATION_CUTOFF)?;
@@ -890,11 +914,16 @@ impl Electrostatics {
                 gradient,
                 sigma,
             )?;
+            let mut higher = RankDerivatives::zeros(nat);
+            self.higher_rank_derivatives(structure, dipoles, quadrupoles, &mut higher)?;
+            for (rank, weight) in [(3, self.energy_weights.dipole_quadrupole),
+                                   (4, self.energy_weights.quadrupole_quadrupole)] {
+                gradient.scaled_add(weight, &higher.gradient[rank]);
+                sigma.scaled_add(weight, &higher.sigma[rank]);
+            }
             return match self.periodic_convention {
                 GxtbAesPeriodicConvention::Variational => self
-                    .periodic_dipole_response_scale_energy_adjoint_from_matrices(
-                        structure, charges, dipoles, nat,
-                    ),
+                    .dipole_response_scale_energy_adjoint(structure, charges, dipoles, quadrupoles),
                 GxtbAesPeriodicConvention::UnscaledFirstDipoleNoTrace => {
                     Ok(Array1::from_vec(exchange_scale_adjoint))
                 }
@@ -1061,8 +1090,8 @@ impl Electrostatics {
         Ok(ranks)
     }
 
-    /// Evaluate the three active periodic Ewald ranks and the two
-    /// dispatcher-defined zero ranks in one direct/reciprocal traversal.
+    /// Evaluate three Ewald ranks and two absolutely convergent DQ/QQ ranks.
+    /// The explicitly selected historical convention keeps its zero high ranks.
     pub fn periodic_rank_gradient_sigma_and_scale_adjoints(
         &self,
         structure: &Structure,
@@ -1132,6 +1161,7 @@ impl Electrostatics {
                 }
             }
         }
+        self.higher_rank_derivatives(structure, dipoles, quadrupoles, &mut ranks)?;
         Ok(ranks)
     }
 
@@ -1382,7 +1412,8 @@ impl Electrostatics {
                     potential.vat[[source, ispin]] += charge_potential;
                 }
             }
-        })
+        })?;
+        self.higher_rank_potential(structure, dipoles, quadrupoles, potential, ispin)
     }
 
     fn validated_natoms(
@@ -2972,7 +3003,7 @@ mod tests {
     }
 
     #[test]
-    fn periodic_aes_uses_ewald_shared_terms_and_keeps_released_dq_qq_zero() {
+    fn historical_periodic_aes_keeps_released_dq_qq_zero() {
         let finite_structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen],
             vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.7, 0.4, -0.2)],
@@ -2996,7 +3027,8 @@ mod tests {
             DampingParameters::gxtb_2025_defaults(),
             TermWeights::all_multipole_terms(),
         )
-        .unwrap();
+        .unwrap()
+        .with_unscaled_dipole_no_trace_periodic_derivatives();
         let charges = [0.31, -0.27];
         let dipoles = array![[0.18, -0.11], [-0.07, 0.16], [0.05, 0.09]];
         let quadrupoles = array![

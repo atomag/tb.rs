@@ -3,7 +3,7 @@
 // Sources: coulomb/multipole.rs, xtb/gxtb/multipole/electrostatics.rs and
 // gxtb_periodic_aes_static_main.wgsl. No CPU Ewald matrices or derivatives.
 // Mode 0: fixed-Cartesian-moment energy derivative including all affine strain.
-// Mode 1: maintained variational Cartesian/CN with the maintained writer sigma.
+// Mode 1: variational Cartesian/CN and symmetric physical strain derivative.
 // Mode 2: explicit released unscaled-first-dipole/no-short-trace convention;
 //         unit Ewald asymptotes, direct+self CN response, maintained writer sigma.
 // Task i>=j is unordered and preserves the endpoint order in the released route.
@@ -135,17 +135,21 @@ fn gxtb_response_aes_main(@builtin(global_invocation_id) gid:vec3<u32>,@builtin(
             let phase=dot(rij,g);let pref=ws_weight*fac*exp(-0.25*g2/(alpha*alpha))/g2;
             let sink=sin(phase)*pref;let cosk=cos(phase)*pref;
             let ag=dot(a,g);let ig=dot(mi,g);let jg=dot(mj,g);let qg=qj*qmul(ti,g)+qi*qmul(tj,g);let gqg=dot(g,qg);
-            let sd=weights.x*asym.x*ag;let dd=weights.y*asym.y*ig*jg;let sq=weights.z*asym.y*gqg;
-            let energy=2.0*sink*sd+cosk*(dd+sq);
-            let gradient=g*(-2.0*cosk*sd+sink*(dd+sq));add(&sums,0u,vec4<f32>(gradient,energy));
-            let differentiable_g=2.0*weights.x*asym.x*sink*a+asym.y*cosk*(weights.y*(mi*jg+mj*ig)+2.0*weights.z*qg);
+            // Full +/-G grid: differentiate B once for SD and twice/3 for SQ.
+            // Mode 2 retains the explicitly historical coefficients.
+            let sd_factor=select(1.0,2.0,mode==2u);let sq_factor=select(-1.0/3.0,1.0,mode==2u);
+            let sd=weights.x*asym.x*ag;let dd=weights.y*asym.y*ig*jg;let sq=sq_factor*weights.z*asym.y*gqg;
+            let energy=sd_factor*sink*sd+cosk*(dd+sq);
+            let gradient=g*(-sd_factor*cosk*sd+sink*(dd+sq));add(&sums,0u,vec4<f32>(gradient,energy));
+            let differentiable_g=sd_factor*weights.x*asym.x*sink*a+asym.y*cosk*(weights.y*(mi*jg+mj*ig)+2.0*sq_factor*weights.z*qg);
             for(var row=0u;row<3u;row+=1u) {
                 var sigma=energy*(2.0/g2+0.5/(alpha*alpha))*g[row]*g;sigma[row]-=energy;
                 if mode==0u {sigma-=g[row]*differentiable_g;}
+                if mode==1u {sigma-=0.5*(g[row]*differentiable_g+differentiable_g[row]*g);}
                 add(&sums,1u+row,vec4<f32>(sigma,0.0));
             }
             if mode!=2u {
-                let endpoint=2.0*weights.x*asym.x*sink*vec2<f32>(qj*dot(ri,g),-qi*dot(rj,g))
+                let endpoint=sd_factor*weights.x*asym.x*sink*vec2<f32>(qj*dot(ri,g),-qi*dot(rj,g))
                     +weights.y*asym.y*cosk*vec2<f32>(dot(ri,g)*jg,ig*dot(rj,g));
                 add(&sums,4u,vec4<f32>(endpoint,0.0,0.0));
             }
@@ -154,7 +158,7 @@ fn gxtb_response_aes_main(@builtin(global_invocation_id) gid:vec3<u32>,@builtin(
     // Volume-dependent isotropic matrix and vacuum surface contributions.
     let constant=pair_weight*asym.y*fac*(0.5*weights.y*mm-weights.z*trace/9.0);
     add(&sums,0u,vec4<f32>(0.0,0.0,0.0,constant));
-    if mode==0u {for(var axis=0u;axis<3u;axis+=1u) {var row=vec4<f32>(0.0);row[axis]=-constant;add(&sums,1u+axis,row);}}
+    if mode!=2u {for(var axis=0u;axis<3u;axis+=1u) {var row=vec4<f32>(0.0);row[axis]=-constant;add(&sums,1u+axis,row);}}
     if mode!=2u {add(&sums,4u,vec4<f32>(pair_weight*0.5*weights.y*asym.y*fac*vec2<f32>(dot(ri,mj),dot(mi,rj)),0.0,0.0));}
     if same {
         let alpha3=alpha*alpha*alpha;let self_dd=-4.0*asym.y*alpha3/(3.0*SQRT_PI);let self_sq=4.0*asym.y*alpha3/(9.0*SQRT_PI);
