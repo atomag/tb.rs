@@ -36,6 +36,99 @@ pub struct GxtbCpuDensityEvaluation {
 }
 
 impl GxtbCalculation {
+    /// Private scalar workspace with the same independent energy owners as the
+    /// fresh audit ledger. Only geometry-dependent objects are retained.
+    /// The borrow prevents replacing this geometry during response/optimization.
+    pub(crate) fn cpu_density_energy_evaluator(&self)
+        -> Result<impl FnMut(&[Array2<Real>]) -> Result<GxtbCpuDensityEvaluation> + '_> {
+        use crate::container::ContainerCache;
+        use crate::xtb::gxtb::spin::Polarization;
+        let structure = self.system.prepared_structure();
+        let execution = self.method.execution();
+        if execution.one_electron.resolve_for_geometry(0, structure.periodic) != OneElectronPolicy::CpuF64
+            || execution.scf.resolve_for_geometry(0, structure.periodic) != IterationPolicy::CpuF64
+            || self.has_interactions() {
+            return Err(Error::InvalidInput("scalar workspace requires native CPU g-xTB".into()));
+        }
+        let dispersion = self.system.dispersion.scf_d4().ok_or_else(||
+            Error::InvalidInput("scalar workspace requires native revD4".into()))?;
+        let model = self.method.model_for_structure(structure)?;
+        let prepared = model.prepare_pre_scf_components_with_gxtb_defaults(structure, structure.total_charge)?;
+        let overlap = self.overlap()?;
+        if prepared.scf_integrals.overlap.dim() != overlap.dim()
+            || prepared.scf_integrals.overlap.iter().zip(overlap).any(|(a,b)| (a-b).abs()>1e-12) {
+            return Err(Error::Numerical("scalar workspace changed the active AO metric".into()));
+        }
+        let mut shell = model.shell_tb_runtime_from_pre_scf_state(structure, &prepared.acp_basis, &prepared.state)?;
+        let offsite = shell.retained_first_order_offsite_potential(&prepared.acp_basis)?.clone();
+        let spin = Polarization::from_gxtb_tables(structure, &prepared.acp_basis)?;
+        let aes = model.aes_from_pre_scf_state_with_gxtb_defaults(structure, &prepared.state)?;
+        let mut exchange = model.mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(
+            structure, &prepared.acp_basis, &prepared.state)?;
+        let weights = exchange.term_weights();
+        let mut repulsion_cache = model.new_cache();
+        // Match d4_summary_source's geometry convention and the selected radii.
+        let d4_structure = self.system.structure.central_cell_canonicalized()?;
+        let mut d4_cache = ContainerCache::new();
+        dispersion.update(&d4_structure, &mut d4_cache)?;
+        let d4_atm = dispersion.non_scf_energy(&d4_structure, &mut d4_cache)?;
+        let n = prepared.acp_basis.nao();
+        let mut total_density = Array2::<Real>::zeros((n,n));
+        Ok(move |density: &[Array2<Real>]| {
+            if !matches!(density.len(),1|2) || n==0 {
+                return Err(Error::InvalidInput("invalid scalar density channels".into()));
+            }
+            for p in density {
+                if p.dim()!=(n,n) || p.iter().any(|v|!v.is_finite()) {
+                    return Err(Error::InvalidInput("invalid scalar density matrix".into()));
+                }
+                let scale = p.iter().map(|x| x.abs()).fold(1.0_f64,f64::max);
+                for i in 0..n { for j in 0..i {
+                    if (p[[i,j]]-p[[j,i]]).abs()>1e-12*scale {
+                        return Err(Error::InvalidInput("asymmetric scalar density".into()));
+                    }
+                }}
+            }
+            let basis = &prepared.acp_basis;
+            let state = model.fixed_density_wavefunction_from_density_channels(
+                structure, basis, &prepared.scf_integrals, density)?;
+            let qsh = &state.qsh[0]; let qat = &state.qat[0];
+            total_density.fill(0.0);
+            for channel in density { total_density += channel; }
+            let one = prepared.one_electron.energy(total_density.view())?;
+            let e1 = shell.first_order().onsite_energy(basis, qat.view(), qsh.view())?;
+            let e2 = shell.first_order().offsite_energy_from_potential(qsh.view(), offsite.view())?
+                + shell.second_order_cache_mut().energy(qsh)?;
+            let e3 = shell.third_order().energy(basis, qat.view(), qsh.view())?;
+            let e4 = shell.fourth_order().shell_resolved_energy(basis, qsh.view())?;
+            let espin = spin.energy(&state)?;
+            let charges = qat.as_slice().ok_or_else(|| Error::InvalidInput("noncontiguous scalar charges".into()))?;
+            let eaes = aes.energy(structure, charges, &state.dpat[0], &state.qpat[0])?;
+            let ex = exchange.component_energy_for_density_with_shell_charges(
+                structure,basis,&prepared.scf_integrals.overlap,density,density.len(),Some(qsh.view()))?;
+            let emfx=weights.mfx*ex.mfx;
+            let eofx=weights.ofx*ex.ofx;
+            let combined=weights.combined_exchange*ex.combined_exchange;
+            let repulsion=model.repulsion_energy_from_pre_scf_state_with_charges(
+                &prepared.state,charges,&mut repulsion_cache)?;
+            let d4_pair=dispersion.scf_energy(&d4_structure,&mut d4_cache,&state)?;
+            // Preserve the audit ledger's summation order as well as its owners.
+            let electronic=one.e_eht+one.e_h1_anisotropy+one.e_acp+e1+e2+espin+eaes+e3+e4+emfx+eofx+combined;
+            let total_energy=electronic+repulsion+(d4_pair+d4_atm)+prepared.atomic_increment_energy;
+            let energy_terms=BTreeMap::from([
+                ("eht",one.e_eht),("h1_static",one.e_h1_anisotropy),("acp",one.e_acp),
+                ("tb1",e1),("tb2",e2),("tb3",e3),("tb4",e4),("aes",eaes),("spin",espin),
+                ("mfx",emfx),("ofx",eofx),("combined_exchange",combined),
+                ("current_charge_repulsion",repulsion),("d4_pair",d4_pair),("d4_atm",d4_atm),
+                ("atomic_increment",prepared.atomic_increment_energy),
+            ]);
+            if !total_energy.is_finite() || energy_terms.values().any(|v|!v.is_finite()) {
+                return Err(Error::Numerical("nonfinite scalar workspace energy".into()));
+            }
+            Ok(GxtbCpuDensityEvaluation {total_energy,energy_terms,state,fock:None})
+        })
+    }
+
     /// Private fixed-geometry physical-Fock response workspace. Its borrow
     /// prevents geometry/state replacement until all response probes finish.
     pub(crate) fn cpu_density_fock_evaluator<'a>(&'a self, options:&ScfOptions)
@@ -244,6 +337,47 @@ mod response_workspace_tests {
     use mctc::io::{read_poscar,CoordinateUnit,Element};
     use nalgebra::Point3;
     use std::{fs::File,path::PathBuf};
+
+    #[test]
+    fn scalar_workspace_matches_independent_ledger_after_density_and_geometry_changes() {
+        let molecule=Structure::new(vec![Element::Oxygen,Element::Hydrogen,Element::Hydrogen],
+            vec![Point3::new(0.1,0.2,0.3),Point3::new(1.5,0.1,0.9),Point3::new(-0.4,1.6,-0.1)]).unwrap();
+        let path=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb/battery_derivatives/lic12.poscar");
+        let periodic=read_poscar(File::open(path).unwrap(),CoordinateUnit::Angstrom).unwrap();
+        for mut geometry in [molecule,periodic] { for moved in [false,true] {
+            if moved {geometry.positions[1].y+=0.01;}
+            for unrestricted in [false,true] {
+                let method=if unrestricted {Gxtb::default().with_spin_polarization()}else{Gxtb::default()};
+                let method=method.with_dispersion_cutoff(crate::disp::d4::RealspaceCutoff {
+                    cn:30.0,disp2:50.0,disp3:25.0},[5.0,5.0]).unwrap();
+                let mut calc=method.prepare(geometry.clone()).unwrap();
+                let controls=ScfOptions{max_iterations:5,..Default::default()};
+                calc.energy(&controls).unwrap();
+                let original=calc.state().unwrap().unwrap().density.clone();
+                let mut evaluate=calc.cpu_density_energy_evaluator().unwrap();
+                let mut first=None;
+                for step in [0.0,1e-3,-1e-3,0.0] {
+                    let mut density=original.clone();
+                    for (s,p) in density.iter_mut().enumerate() {
+                        let x=step*if s==0 {1.0}else{-1.0};p[[0,1]]+=x;p[[1,0]]+=x;
+                    }
+                    let got=evaluate(&density).unwrap();
+                    let expected=calc.evaluate_cpu_density(&density,&controls,CpuDensityRequest::Energy).unwrap();
+                    for (key,value) in &expected.energy_terms {
+                        assert!((got.energy_terms[key]-value).abs()<2e-12,"{key}: {} vs {value}",got.energy_terms[key]);
+                    }
+                    assert!((got.total_energy-expected.total_energy).abs()<2e-12);
+                    assert_eq!(got.state.qat,expected.state.qat);
+                    if step==0.0 {if let Some(old)=first {assert_eq!(got.total_energy,old);}else{first=Some(got.total_energy);}}
+                }
+                assert!(evaluate(&[]).is_err());
+                let mut bad=original.clone();bad[0][[0,1]]+=0.1;assert!(evaluate(&bad).is_err());
+                bad[0][[0,0]]=f64::NAN;assert!(evaluate(&bad).is_err());
+                assert_eq!(evaluate(&original).unwrap().total_energy,first.unwrap());
+                assert_eq!(calc.state().unwrap().unwrap().density,original);
+            }
+        }}
+    }
 
     #[test]
     fn response_workspace_matches_fresh_fock_and_retains_no_stale_density() {

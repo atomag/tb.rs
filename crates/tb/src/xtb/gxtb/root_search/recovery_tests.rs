@@ -50,17 +50,28 @@ fn explicit_spin_candidates_preserve_population_and_derivative_state() {
     let initial=search.result().unwrap().total;
     let populations=search.current.state().unwrap().unwrap().nel.clone();
     assert_eq!(search.current.state().unwrap().unwrap().nspin,1);
+    let stability=search.probe_real_stability(CpuRealStabilityOptions::default()).unwrap();
+    println!("STRETCHED_H2_STABILITY {stability:?}");
+    assert!(stability.negative_mode_confirmed);
+    assert!(stability.lowest_curvature < -1e-3);
+    assert!(stability.spin_mode_overlap.unwrap() < -0.9);
+    assert_eq!(search.result().unwrap().total.to_bits(),initial.to_bits());
     let report=search.try_candidate(CpuRootSeed::MagneticMoments(vec![1.0,-1.0]),None,250).unwrap();
     println!("SPIN_CANDIDATE {report:?}");
-    // This real candidate returns the same singlet. Its different storage
-    // representation is valid; the unchanged tie rule retains the incumbent.
-    assert_eq!(report.decision,CpuRootDecision::NotLower);
-    assert!(report.reason.is_none());
-    assert_eq!(search.result().unwrap().total.to_bits(),initial.to_bits());
-    assert_eq!(search.current.state().unwrap().unwrap().nspin,1);
+    // The stretched restricted singlet has a scalar-confirmed opposite-spin
+    // instability. A lower broken-symmetry determinant has the SAME populations.
+    assert_eq!(report.decision,CpuRootDecision::Improved);
+    assert!(report.reason.is_none() && report.certificate.is_some());
+    let selected=search.result().unwrap().total;
+    assert!(selected < initial-1e-3);
+    assert_eq!(search.current.state().unwrap().unwrap().nspin,2);
+    assert_eq!(search.current.state().unwrap().unwrap().nel,populations);
+    let repeated=search.try_candidate(CpuRootSeed::MagneticMoments(vec![1.0,-1.0]),None,250).unwrap();
+    assert_eq!(repeated.decision,CpuRootDecision::NotLower);
+    assert_eq!(search.result().unwrap().total.to_bits(),selected.to_bits());
     let bad=search.try_candidate(CpuRootSeed::MagneticMoments(vec![1.0,0.0]),None,250).unwrap();
     assert_eq!(bad.decision,CpuRootDecision::Error);
-    assert_eq!(search.result().unwrap().total.to_bits(),initial.to_bits());
+    assert_eq!(search.result().unwrap().total.to_bits(),selected.to_bits());
     // Inject ONLY the missing-incumbent certificate. The replacement solve,
     // physical qualification and derivative round trip are live calculations.
     search.certificate=None;

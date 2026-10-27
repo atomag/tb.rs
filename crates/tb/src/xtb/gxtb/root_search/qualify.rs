@@ -10,14 +10,15 @@ pub(super) fn certify(
     restart_budget: usize,
     work: &mut CpuRootWork,
 ) -> Result<CpuRootCertificate> {
-    if !energy.convergence.converged
-        || ![energy.total, energy.electronic, energy.pre_scf]
-            .iter()
-            .all(|v| v.is_finite())
-    {
-        return Err(Error::Numerical(
-            "root has no finite converged SCF result".into(),
-        ));
+    if ![energy.total, energy.electronic, energy.pre_scf].iter().all(|v| v.is_finite()) {
+        return Err(Error::Numerical(format!(
+            "root SCF contains nonfinite energy after {} iterations: total={:e}, electronic={:e}, pre_scf={:e}",
+            energy.convergence.iterations, energy.total, energy.electronic, energy.pre_scf)));
+    }
+    if !energy.convergence.converged {
+        return Err(Error::Numerical(format!(
+            "finite root SCF failed to converge after {} iterations: total={:.17e} Ha, required energy_change<{:e} Ha and Fock_rms<{:e} Ha",
+            energy.convergence.iterations, energy.total, options.energy_threshold, options.density_threshold)));
     }
     let state = physical_checks(calc, options, work)?;
     let seed = calc

@@ -207,6 +207,7 @@ pub struct GxtbCpuRootSearch {
     current: GxtbCalculation,
     primary_attempted: bool,
     primary_failure: Option<(bool, String)>,
+    primary_history: Vec<ScfProgress>,
     result: Option<EnergyResult>,
     certificate: Option<CpuRootCertificate>,
     qualification_error: Option<String>,
@@ -215,6 +216,7 @@ pub struct GxtbCpuRootSearch {
 }
 
 mod continuation;
+mod reference_recovery;
 pub use continuation::{CpuRootContinuation, CpuRootReference, CPU_ROOT_CONTINUATION_DISTANCE_LIMIT};
 
 impl GxtbCpuRootSearch {
@@ -230,6 +232,7 @@ impl GxtbCpuRootSearch {
             current,
             primary_attempted: false,
             primary_failure: None,
+            primary_history: Vec::new(),
             result: None,
             certificate: None,
             qualification_error: None,
@@ -245,14 +248,7 @@ impl GxtbCpuRootSearch {
     #[inline]
     pub fn solve_primary(&mut self) -> Result<&EnergyResult> {
         if !self.primary_attempted {
-            self.primary_attempted = true;
-            match observed_energy(&mut self.current, &self.options, &mut self.work.primary_cycles) {
-                Ok(value) => self.result = Some(value),
-                Err(error) => {
-                    self.record_primary_failure(&error);
-                    return Err(error);
-                }
-            }
+            self.run_primary(&self.options.clone())?;
         }
         self.result.as_ref().ok_or_else(|| {
             match self.primary_failure.as_ref() {
@@ -262,6 +258,40 @@ impl GxtbCpuRootSearch {
             }
         })
     }
+
+    fn run_primary(&mut self, options: &ScfOptions) -> Result<()> {
+        debug_assert!(!self.primary_attempted);
+        self.primary_attempted = true;
+        let history = Arc::new(Mutex::new(Vec::new()));
+        let capture = history.clone();
+        let callback = options.scf_progress.clone();
+        let mut controls = options.clone();
+        controls.scf_progress = Some(ScfProgressCallback::new(move |row| {
+            capture.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(row);
+            if let Some(callback) = &callback { callback.emit(row); }
+        }));
+        let result = observed_energy(&mut self.current, &controls, &mut self.work.primary_cycles);
+        self.primary_history = std::mem::take(&mut *history.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner));
+        match result {
+            Ok(value) => {
+                if !value.convergence.converged {
+                    let terminal = self.primary_history.last();
+                    self.primary_failure = Some((true, format!(
+                        "SCF did not converge in {} iterations: total_energy={:.17e} Ha, finite_energy={}, terminal={terminal:?}",
+                        value.convergence.iterations, value.total,
+                        [value.total,value.electronic,value.pre_scf].iter().all(|v|v.is_finite()))));
+                }
+                self.result = Some(value);
+                Ok(())
+            }
+            Err(error) => { self.record_primary_failure(&error); Err(error) }
+        }
+    }
+
+    /// All completed primary macrocycles, including a finite failed trajectory.
+    /// Reading this evidence performs no solve and never changes the incumbent.
+    pub fn primary_history(&self) -> &[ScfProgress] { &self.primary_history }
 
     fn record_primary_failure(&mut self, error: &Error) {
         let recoverable = matches!(error, Error::Numerical(_) | Error::Convergence(_)

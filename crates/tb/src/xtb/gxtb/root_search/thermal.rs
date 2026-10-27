@@ -199,6 +199,18 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "explicit thermal success/failure and retained-state diagnosis"]
+    fn thermal_stage_outcomes_probe() {
+        for phase in ["liBcc","lic6","lic12"] {
+            let mut s=search(phase);
+            let primary=s.solve_primary().unwrap().clone();
+            if primary.convergence.converged {s.qualify_current().unwrap();}
+            let report=s.try_thermal_candidate(0.001,128,250).unwrap();
+            println!("THERMAL_STAGE phase={phase} primary={primary:?} report={report:?}");
+        }
+    }
+
+    #[test]
     fn thermal_request_rejects_invalid_inputs_before_scf() {
         let mut s = search("liBcc");
         for temperature in [0.0, -1.0, f64::NAN, f64::INFINITY] {
@@ -212,24 +224,54 @@ mod tests {
     }
 
     #[test]
-    fn lic6_thermal_candidate_returns_only_a_qualified_zero_temperature_root() {
-        qualified_thermal_root("lic6");
+    fn lic6_thermal_candidate_rejects_higher_zero_temperature_root() {
+        let mut s=search("lic6");
+        s.qualify_current().unwrap();
+        let energy=s.result().unwrap().total;
+        let state=s.current.state().unwrap().unwrap().clone();
+        let certificate=s.certificate().unwrap().clone();
+        let report=s.try_thermal_candidate(0.001,128,250).unwrap();
+        assert_eq!(report.decision,CpuRootDecision::NotLower);
+        let cooled=report.cooling_result.as_ref().unwrap();
+        assert!(cooled.convergence.converged && cooled.total>energy+1e-5);
+        assert!(report.work.completed_cycles()<=250);
+        assert_eq!(s.result().unwrap().total.to_bits(),energy.to_bits());
+        assert_eq!(s.current.state().unwrap().unwrap().density,state.density);
+        assert_eq!(s.certificate().unwrap(),&certificate);
     }
 
     #[test]
-    fn lic12_thermal_candidate_returns_only_a_qualified_zero_temperature_root() {
-        qualified_thermal_root("lic12");
+    fn lic12_thermal_candidate_rejects_unconverged_cooling() {
+        let mut s=search("lic12");
+        let energy=s.solve_primary().unwrap().total;
+        let state=s.current.state().unwrap().unwrap().clone();
+        let report=s.try_thermal_candidate(0.001,128,250).unwrap();
+        assert!(report.warm_result.as_ref().unwrap().convergence.converged);
+        assert!(!report.cooling_result.as_ref().unwrap().convergence.converged);
+        assert_eq!(report.decision,CpuRootDecision::Nonconverged);
+        assert!(report.selection.is_none() && report.work.completed_cycles()<=250);
+        assert_eq!(s.result().unwrap().total.to_bits(),energy.to_bits());
+        assert_eq!(s.current.state().unwrap().unwrap().density,state.density);
+        assert_eq!(s.current.state().unwrap().unwrap().focc,state.focc);
+        assert_eq!(s.current.state().unwrap().unwrap().kt,0.0);
+        assert!(s.certificate().is_none() && s.reference().is_err());
+        // Finite-temperature convergence cannot certify the zero-T objective.
+        // Its failed determinant still supports an explicitly budgeted physical
+        // variational recovery, followed by the ordinary independent certificate.
+        s.qualify_reference_with_recovery(250).unwrap();
+        assert!(s.certificate().is_some());
     }
 
-    fn qualified_thermal_root(phase: &str) {
-        let mut s = search(phase);
-        let primary = s.solve_primary();
-        assert!(
-            primary.is_err() || !primary.unwrap().convergence.converged,
-            "this fixture must continue to exercise primary recovery"
-        );
+    #[test]
+    fn bounded_thermal_recovery_returns_only_qualified_zero_temperature_root() {
+        let mut s = search("liBcc");
+        // A one-cycle primary supplies a genuine finite failed state. Its failure
+        // is independent of changes to the default cold solver's convergence rate.
+        s.options.max_iterations=1;
+        assert!(!s.solve_primary().unwrap().convergence.converged);
+        s.options.max_iterations=250;
         let report = s.try_thermal_candidate(0.001, 128, 250).unwrap();
-        println!("THERMAL_RECOVERY phase={phase} report={report:?}");
+        println!("THERMAL_RECOVERY report={report:?}");
         assert_eq!(report.decision, CpuRootDecision::Recovered);
         assert!(report.warm_result.as_ref().unwrap().convergence.converged);
         assert!(
