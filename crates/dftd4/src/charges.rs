@@ -10,6 +10,8 @@ use nalgebra::{distance, DMatrix, DVector, Vector3};
 
 #[path = "charges/periodic.rs"]
 mod periodic;
+mod projected;
+mod schur;
 mod response;
 pub use response::{Eeq2019State, EeqChargeResponse};
 
@@ -337,6 +339,7 @@ pub fn solve_eeq2019_charges(structure: &Structure, total_charge: f64) -> Option
 fn eeq2019_system(
     structure: &Structure,
     total_charge: f64,
+    ewald: Option<&periodic::Ewald>,
 ) -> Option<(DMatrix<f64>, DVector<f64>, Vec<f64>)> {
     let nat = structure.natoms;
     if nat == 0 || !total_charge.is_finite() {
@@ -358,6 +361,7 @@ fn eeq2019_system(
         b[i] = -chi_i + kcnchi_i * cn[i] / (cn[i] + EEQ_REG).sqrt();
         a[(i, i)] = eta_i + SQRT_2_OVER_PI / rad_i;
 
+        if structure.periodic == PeriodicBoundary::None {
         for j in (i + 1)..nat {
             let zj = structure.elements[j].atomic_number();
             let rad_j = get_eeq_rad(zj);
@@ -367,13 +371,14 @@ fn eeq2019_system(
             a[(i, j)] = value;
             a[(j, i)] = value;
         }
+        }
     }
 
     if structure.periodic != PeriodicBoundary::None {
         if structure.periodic != PeriodicBoundary::Bulk {
             return None;
         }
-        periodic::fill_coulomb_matrix(structure, &mut a)?;
+        periodic::fill_coulomb_matrix(structure, &mut a, ewald?)?;
     }
 
     for i in 0..nat {

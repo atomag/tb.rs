@@ -14,6 +14,11 @@ struct Response { gi: vec4<f32>, gj: vec4<f32>, gk: vec4<f32>, sigma0: vec4<f32>
 @group(0) @binding(3) var<storage,read_write> output: array<Response>;
 @group(0) @binding(4) var<storage,read_write> status: atomic<u32>;
 @group(0) @binding(5) var<storage,read> factors: array<vec4<f32>>;
+// Standalone periodic image metadata; unused by legacy explicit-task entry points.
+@group(0) @binding(6) var<storage,read> periodic: array<vec4<f32>>;
+// Compact GPU-resident bit adjacency, N*ceil(N/32) words. Each row stores
+// physical ATM neighbors, with no staging/readback or atom-pair list upload.
+@group(0) @binding(7) var<storage,read_write> neighbor_bits: array<u32>;
 fn finite4(x: vec4<f32>) -> bool {return all((bitcast<vec4<u32>>(x)&vec4<u32>(0x7f800000u))!=vec4<u32>(0x7f800000u));}
 fn portable_erf(x:f32)->f32 {
     let a=abs(x); if a==0.0 {return 0.0;} let t=1.0/(1.0+0.3275911*a);
@@ -62,7 +67,41 @@ fn charge_factor(a:Atom,live:bool)->vec2<f32> {
     let e=exp(-2.0*abs(arg)); let derivative=4.0*p.y*p.z*e/((1.0+e)*(1.0+e));
     return vec2<f32>(p.x+p.y*th,derivative);
 }
+// Internal EEQ/D4 feature mode: O(N * M) retained per-atom weights.
+// The immutable C6 reference matrix is aliased into binding 6 on molecules;
+// the result exactly contracts the same reference weights as the dense kernel.
+fn compact_c6(i:u32,j:u32,live:bool)->vec4<f32> {
+    let m=(params.counts.w>>8u)&255u;
+    let base_i=i*(2u*m+1u);let base_j=j*(2u*m+1u);
+    let ai=bitcast<vec4<u32>>(factors[base_i]);
+    let aj=bitcast<vec4<u32>>(factors[base_j]);
+    if m==0u||ai.y>m||aj.y>m||ai.w!=aj.w||ai.z!=aj.z {
+        atomicOr(&status,1u);return vec4<f32>(0.0);
+    }
+    let neutral=(params.counts.w&4u)!=0u&&!live;
+    var sum:D4Sum4;
+    for(var r=0u;r<ai.y;r+=1u) {
+        let wi=factors[base_i+1u+2u*r];
+        let ni=factors[base_i+2u+2u*r].x;
+        let x=select(wi.x,wi.w,neutral);
+        let dx=select(wi.y,ni,neutral);
+        let dq=select(wi.z,0.0,neutral);
+        for(var t=0u;t<aj.y;t+=1u) {
+            let wj=factors[base_j+1u+2u*t];
+            let nj=factors[base_j+2u+2u*t].x;
+            let y=select(wj.x,wj.w,neutral);
+            let dy=select(wj.y,nj,neutral);
+            let offset=ai.z+(ai.x+r)*ai.w+aj.x+t;
+            let index=offset/4u;
+            if index>=arrayLength(&periodic) {atomicOr(&status,1u);return vec4<f32>(0.0);}
+            let reference_c6=periodic[index][offset%4u];
+            sum=d4_accumulate4(sum,reference_c6*vec4<f32>(x*y,dx*y,x*dy,dq*y),0u);
+        }
+    }
+    return d4_round4(sum.hi+sum.lo,0u);
+}
 fn read_c6(i:u32,j:u32,live:bool)->vec4<f32> {
+    if params.counts.z==3u {return compact_c6(i,j,live);}
     let n=params.counts.y;
     if params.counts.z!=0u {
         let plane=select(n*n,0u,live||params.counts.z==2u);
@@ -81,12 +120,18 @@ fn store(index:u32,v:Response) {
 fn evaluate_task(t:Task,arity:u32)->Response {
     var result:Response;
     let n=params.counts.y;let planes=select(1u,2u,params.counts.z==1u);
-    if n==0u||n>arrayLength(&atoms)||n>arrayLength(&factors)/planes/n {atomicOr(&status,1u);return result;}
+    let compact=params.counts.z==3u;
+    let m=(params.counts.w>>8u)&255u;
+    if n==0u||n>arrayLength(&atoms)
+        || (!compact&&n>arrayLength(&factors)/planes/n)
+        || (compact&&(m==0u||n>arrayLength(&factors)/(2u*m+1u))) {
+        atomicOr(&status,1u);return result;
+    }
     if t.atoms.w!=arity||t.atoms.x>=n||t.atoms.y>=n||(arity==3u&&t.atoms.z>=n) {atomicOr(&status,1u);return result;}
     if !finite4(t.p0)||!finite4(t.p1)||!finite4(t.p2)||!finite4(t.p3)||!finite4(params.cell0)||!finite4(params.cell1)||!finite4(params.cell2) {
         atomicOr(&status,4u);return result;
     }
-    if t.p3.x<=0.0||t.p2.y<0.0||t.p2.y>t.p3.x||(t.p2.x!=0.0&&t.p2.x!=1.0)||params.counts.w>1u||params.counts.z>2u {atomicOr(&status,2u);return result;}
+    if t.p3.x<=0.0||t.p2.y<0.0||t.p2.y>t.p3.x||(t.p2.x!=0.0&&t.p2.x!=1.0)||(params.counts.w&~0xff07u)!=0u||params.counts.z>3u {atomicOr(&status,2u);return result;}
     for(var endpoint=0u;endpoint<arity;endpoint+=1u) {
         let a=atoms[t.atoms[endpoint]];
         if !finite4(a.position)||!finite4(a.descriptor)||!finite4(a.coefficients)||a.descriptor.z<=0.0 {atomicOr(&status,4u);return result;}
@@ -99,7 +144,7 @@ fn evaluate_task(t:Task,arity:u32)->Response {
     let cij=read_c6(i,j,arity==2u);
     if !finite4(cij)||cij.x<0.0 {atomicOr(&status,4u);return result;}
     if arity==2u {
-        let kernel=pair_kernel(dij,rdij,t);let w=select(1.0,0.5,i==j);
+        let kernel=pair_kernel(dij,rdij,t);let w=select(1.0,0.5,i==j&&t.p3.z==0.0);
         let g=-w*cij.x*kernel.y/dij*rij;
         if i!=j {result.gi=vec4<f32>(g,0.0);result.gj=vec4<f32>(-g,0.0);}
         result.gi.w=-w*cij.x*kernel.x;
@@ -154,19 +199,21 @@ fn evaluate_task(t:Task,arity:u32)->Response {
     log_damping=log_damping*product+damping*distances*ds*vec3<f32>(sw.y*sw.z,sw.x*sw.z,sw.x*sw.y);
     damping*=product;
     var weight=1.0;
-    if i==j&&j==k {weight=1.0/6.0;} else if i==j||i==k||j==k {weight=0.5;}
+    if t.p3.z==0.0 {
+        if i==j&&j==k {weight=1.0/6.0;} else if i==j||i==k||j==k {weight=0.5;}
+    }
     let c9=sqrt(cij.x)*sqrt(cik.x)*sqrt(cjk.x);
     let energy=weight*c9*angle*damping;
     let radial=c9*(log_angle*damping+angle*log_damping)/vec3<f32>(a,b,c);
     let gij=radial.x*rij;let gik=radial.y*rik;let gjk=radial.z*rjk;
-    let cart_weight=select(weight,1.0,params.counts.w==1u);
+    let cart_weight=select(weight,1.0,(params.counts.w&1u)==1u);
     result.gi=vec4<f32>(cart_weight*(gij+gik),energy);
     result.gj=vec4<f32>(cart_weight*(-gij+gjk),0.0);result.gk=vec4<f32>(cart_weight*(-gik-gjk),0.0);
     result.sigma0=vec4<f32>(weight*(gij.x*rij+gik.x*rik+gjk.x*rjk),0.0);
     result.sigma1=vec4<f32>(weight*(gij.y*rij+gik.y*rik+gjk.y*rjk),0.0);
     result.sigma2=vec4<f32>(weight*(gij.z*rij+gik.z*rik+gjk.z*rjk),0.0);
     result.cn=0.5*energy*vec4<f32>(cij.y/cij.x+cik.y/cik.x,cij.z/cij.x+cjk.y/cjk.x,cik.z/cik.x+cjk.z/cjk.x,0.0);
-    if params.counts.z==2u {
+    if params.counts.z==2u||(params.counts.z==3u&&(params.counts.w&4u)==0u) {
         result.q=0.5*energy*vec4<f32>(cij.w/cij.x+cik.w/cik.x,
             read_c6(j,i,true).w/cij.x+cjk.w/cjk.x,
             read_c6(k,i,true).w/cik.x+read_c6(k,j,true).w/cjk.x,0.0);
@@ -218,21 +265,80 @@ fn expand_owned(v:Owned)->Response {
     result.sigma0=v.sigma0;result.sigma1=v.sigma1;result.sigma2=v.sigma2;
     return result;
 }
+// Ordered physical neighbors (atom,lattice image). The central endpoint owns
+// its derivative; 1/2 pair and 1/3 unordered-neighbor ATM weights count each
+// interaction once per cell. Repeated base indices are distinct physical sites.
+fn periodic_sum(i:u32,lane:u32,n:u32)->Expansion {
+    var sum:Expansion;let images=u32(params.cell1.w);
+    let all_images=u32(tasks[0].p3.w);
+    if images==0u||images>all_images||all_images>(arrayLength(&periodic)-n)/2u {atomicOr(&status,1u);return sum;}
+    let sites=n*images;let pi=atoms[i].position.xyz;
+    let pair_template=tasks[0];let atm_template=tasks[1];
+    let pair2=pair_template.p3.x*pair_template.p3.x;let atm2=atm_template.p3.x*atm_template.p3.x;
+    for(var b=lane;b<sites;b+=64u) {
+        let j=b%n;let tj=b/n;let ij=bitcast<vec4<i32>>(periodic[n+all_images+tj]);
+        if j==i&&all(ij.xyz==vec3<i32>(0)) {continue;}
+        let rij=pi-atoms[j].position.xyz-shift(ij);let a=dot(rij,rij);
+        if a<=pair2&&a>=1.0e-4 {
+            var pair=pair_template;pair.atoms=vec4<u32>(i,j,0u,2u);pair.image_j=ij;
+            sum=accumulate(sum,owned_response(evaluate_task(pair,2u),2u));
+        }
+        if atm_template.p1.z==0.0||a>atm2||a<1.0e-4 {continue;}
+        for(var c=0u;c<b;c+=1u) {
+            let k=c%n;let tk=c/n;let ik=bitcast<vec4<i32>>(periodic[n+all_images+tk]);
+            if k==i&&all(ik.xyz==vec3<i32>(0)) {continue;}
+            let rik=pi-atoms[k].position.xyz-shift(ik);let b2=dot(rik,rik);
+            if b2>atm2||b2<1.0e-4 {continue;}
+            let rjk=rik-rij;let c2=dot(rjk,rjk);if c2>atm2||c2<1.0e-4 {continue;}
+            var triple=atm_template;triple.atoms=vec4<u32>(i,j,k,3u);triple.image_j=ij;triple.image_k=ik;
+            sum=accumulate(sum,owned_response(evaluate_task(triple,3u),3u));
+        }
+    }
+    return sum;
+}
+// Build local ATM neighbor masks after the D4 CN stage has populated atoms.
+// Each invocation owns one 32-atom word and writes exactly once. N*N/8 bytes
+// replaces repeated dense inner-k scans; geometry updates rebuild it on GPU.
+@compute @workgroup_size(64,1,1)
+fn d4_molecular_neighbors_main(@builtin(global_invocation_id) id:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>) {
+    let n=params.counts.y;
+    if params.cell1.w!=0.0 || arrayLength(&tasks)<2u {return;}
+    let words=(n+31u)/32u;
+    let ordinal=id.x+id.y*grid.x*64u;
+    if ordinal>=n*words || arrayLength(&neighbor_bits)<n*words{return;}
+    let i=ordinal/words;let word=ordinal%words;
+    let pos_i=atoms[i].position.xyz;
+    let cutoff2=tasks[1].p3.x*tasks[1].p3.x;
+    var bits=0u;
+    for(var b=0u;b<32u;b+=1u) {
+        let j=32u*word+b;
+        if j>=n {break;}
+        if i==j {continue;}
+        let d=pos_i-atoms[j].position.xyz;
+        let r2=dot(d,d);
+        if r2<=cutoff2 && r2>=1.0e-4 {bits|=1u<<b;}
+    }
+    neighbor_bits[ordinal]=bits;
+}
 var<workgroup> partial_hi:array<Owned,64>;
 var<workgroup> partial_lo:array<Owned,64>;
 @compute @workgroup_size(64,1,1)
-fn d4_molecular_main(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocation_id) local:vec3<u32>) {
-    let i=group.x;let lane=local.x;let n=params.counts.y;
+fn d4_molecular_main(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocation_id) local:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>) {
+    let i=group.x+group.y*grid.x;let lane=local.x;let n=params.counts.y;
     // Uniform guards precede the first barrier.
     if i>=n {return;}
     if params.counts.z==0u||arrayLength(&tasks)<2u||n>arrayLength(&atoms)||n>arrayLength(&output)/2u {
         atomicOr(&status,1u);return;
     }
     var sum:Expansion;
+    if params.cell1.w!=0.0 {sum=periodic_sum(i,lane,n);} else {
     let pi=atoms[i].position.xyz;
     let pair_template=tasks[0];let atm_template=tasks[1];
     let pair_radius2=pair_template.p3.x*pair_template.p3.x;
     let atm_radius2=atm_template.p3.x*atm_template.p3.x;
+    let words=(n+31u)/32u;
+    let has_neighbors=(params.counts.w&2u)!=0u && atm_template.p1.z!=0.0
+        && arrayLength(&neighbor_bits)>=n*words;
     for(var j=lane;j<n;j+=64u) {
         if i==j {continue;}
         let pj=atoms[j].position.xyz;let rij=pi-pj;
@@ -242,16 +348,34 @@ fn d4_molecular_main(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invoc
             sum=accumulate(sum,owned_response(evaluate_task(pair,2u),2u));
         }
         if atm_template.p1.z==0.0||distance2>atm_radius2 {continue;}
-        for(var k=0u;k<j;k+=1u) {
-            if k==i {continue;}
-            let pk=atoms[k].position.xyz;let rik=pi-pk;
-            if dot(rik,rik)>atm_radius2 {continue;}
-            // Use the same edge construction and comparisons as evaluate_task.
-            let rjk=rik-rij;
-            if dot(rjk,rjk)>atm_radius2 {continue;}
-            var triple=atm_template;triple.atoms=vec4<u32>(i,j,k,3u);
-            sum=accumulate(sum,owned_response(evaluate_task(triple,3u),3u));
+        if has_neighbors {
+            // Enumerate only k<j within both i's and j's ATM neighbor rows.
+            // Increasing word/bit order preserves the original k reduction order.
+            for(var word=0u;word*32u<j;word+=1u) {
+                var bits=neighbor_bits[i*words+word]&neighbor_bits[j*words+word];
+                if word==j/32u {bits&=(1u<<(j%32u))-1u;}
+                loop {
+                    if bits==0u {break;}
+                    let bit=firstTrailingBit(bits);
+                    bits&=bits-1u;
+                    let k=32u*word+bit;
+                    var triple=atm_template;triple.atoms=vec4<u32>(i,j,k,3u);
+                    sum=accumulate(sum,owned_response(evaluate_task(triple,3u),3u));
+                }
+            }
+        } else {
+            // Unchanged dense reference path for small molecules and fallback.
+            for(var k=0u;k<j;k+=1u) {
+                if k==i {continue;}
+                let pk=atoms[k].position.xyz;let rik=pi-pk;
+                if dot(rik,rik)>atm_radius2 {continue;}
+                let rjk=rik-rij;
+                if dot(rjk,rjk)>atm_radius2 {continue;}
+                var triple=atm_template;triple.atoms=vec4<u32>(i,j,k,3u);
+                sum=accumulate(sum,owned_response(evaluate_task(triple,3u),3u));
+            }
         }
+    }
     }
     partial_hi[lane]=sum.hi;partial_lo[lane]=sum.lo;workgroupBarrier();
     for(var stride=32u;stride>0u;stride/=2u) {
