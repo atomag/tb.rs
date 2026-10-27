@@ -219,12 +219,18 @@ pub(super) fn orbital_seed_from_state(calc:&GxtbCalculation, controls:&ScfOption
     state.clear_energy_weighted_density();
     let mut radius=options.trust_radius;
     report.trust_radius=radius;
+    // One immutable geometry owns all physical Fock probes, including center
+    // and trial points. Reuse its runtime across outer steps; every call still
+    // rebuilds all density-dependent sources. The independent scalar ledger
+    // remains the energy acceptance owner.
+    let mut evaluate=calc.cpu_density_fock_evaluator(controls)?;
+    let mut scalar=calc.cpu_density_energy_evaluator()?;
     for _ in 0..options.max_steps {
         report.fock_evaluations+=1;
-        let center=calc.evaluate_cpu_density(&state.density,controls,CpuDensityRequest::EnergyAndFock)?;
+        let center=scalar(&state.density)?;
         let energy=center.total_energy;
         if !energy.is_finite() {return Err(fail("nonfinite orbital recovery energy"));}
-        let focks=center.fock.ok_or_else(||fail("missing recovery Fock"))?;
+        let focks=evaluate(&state.density)?;
         let frame=Frame::from_slater(state.coeff.clone(),occupations.clone(),state.density.clone(),overlap,&focks)?;
         let gradient=orbital_gradient(&frame);let gn=norm(&gradient);
         if !gn.is_finite() {return Err(fail("nonfinite orbital recovery gradient"));}
@@ -246,7 +252,6 @@ pub(super) fn orbital_seed_from_state(calc:&GxtbCalculation, controls:&ScfOption
         report.attempted_steps+=1;
         let diagonal=frame.directions.iter().map(|d|2.0*d.df*
             (frame.fm[d.spin][[d.j,d.j]]-frame.fm[d.spin][[d.i,d.i]])).collect::<Vec<_>>();
-        let mut evaluate=calc.cpu_density_fock_evaluator(controls)?;
         let mut response=|density:&[Array2<f64>]|{report.fock_evaluations+=1;evaluate(density)};
         let mut products=0;
         let step=orbital_polish::truncated_newton(&gradient,&diagonal,radius,
@@ -272,9 +277,9 @@ pub(super) fn orbital_seed_from_state(calc:&GxtbCalculation, controls:&ScfOption
             let alpha=0.5_f64.powi(backtrack);
             let (coeff,density)=frame.rotated(&unit,length*alpha)?;
             report.fock_evaluations+=1;
-            let trial=calc.evaluate_cpu_density(&density,controls,CpuDensityRequest::EnergyAndFock)?;
-            let fock=trial.fock.as_ref().ok_or_else(||fail("missing trial Fock"))?;
-            let fm=coeff.iter().zip(fock).map(|(c,f)|c.t().dot(f).dot(c)).collect::<Vec<_>>();
+            let trial=scalar(&density)?;
+            let fock=evaluate(&density)?;
+            let fm=coeff.iter().zip(&fock).map(|(c,f)|c.t().dot(f).dot(c)).collect::<Vec<_>>();
             let ng=frame.directions.iter().map(|d|2.0*d.df*fm[d.spin][[d.j,d.i]]).collect::<Vec<_>>();
             let next_gn=norm(&ng);let de=trial.total_energy-energy;
             let predicted=alpha*slope+0.5*alpha*alpha*quadratic;

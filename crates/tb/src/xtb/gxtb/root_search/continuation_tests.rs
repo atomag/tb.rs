@@ -1,5 +1,6 @@
 //! Independent local-branch checks for the Li/graphite derivative boundary.
 use super::*;
+use crate::xtb::gxtb::CpuDensityRequest;
 use mctc::io::{read_poscar, CoordinateUnit};
 use std::{fs::File, path::PathBuf};
 
@@ -27,16 +28,186 @@ fn density_distance(a: &ElectronicState, b: &ElectronicState) -> f64 {
 }
 
 #[test]
+#[ignore = "explicit fixed-density recovery cost decomposition"]
+fn lic12_fixed_density_cost_probe() {
+    let mut calc=Gxtb::default().prepare(fixture("lic12")).unwrap();
+    let mut options=controls();options.max_iterations=32;options.execution.range_i_enabled=false;
+    calc.energy(&options).unwrap();
+    let density=calc.state().unwrap().unwrap().density.clone();
+    let mut fock=calc.cpu_density_fock_evaluator(&options).unwrap();
+    for request in [CpuDensityRequest::Energy,CpuDensityRequest::EnergyAndFock] {
+        calc.evaluate_cpu_density(&density,&options,request).unwrap();
+        let tick=std::time::Instant::now();
+        for _ in 0..16 {std::hint::black_box(calc.evaluate_cpu_density(&density,&options,request).unwrap());}
+        println!("DENSITY_COST {request:?} ms_per_call={}",tick.elapsed().as_secs_f64()*1000.0/16.0);
+    }
+    fock(&density).unwrap();let tick=std::time::Instant::now();
+    for _ in 0..32 {std::hint::black_box(fock(&density).unwrap());}
+    println!("DENSITY_COST FockWorkspace ms_per_call={}",tick.elapsed().as_secs_f64()*1000.0/32.0);
+    let mut scalar=calc.cpu_density_energy_evaluator().unwrap();
+    scalar(&density).unwrap();let tick=std::time::Instant::now();
+    for _ in 0..32 {std::hint::black_box(scalar(&density).unwrap());}
+    println!("DENSITY_COST ScalarWorkspace ms_per_call={}",tick.elapsed().as_secs_f64()*1000.0/32.0);
+}
+
+#[test]
+#[ignore = "explicit native/public geometry and cold-root provenance probe"]
+fn lic12_entrypoint_geometry_probe() {
+    let original = fixture("lic12");
+    let directory=PathBuf::from(std::env::var("CTB_PARITY_DIR").unwrap());
+    let input:serde_json::Value=serde_json::from_slice(&std::fs::read(directory.join("python-geometry.json")).unwrap()).unwrap();
+    for label in ["native","boundary"] {
+        let mut structure=original.clone();
+        if label=="boundary" {
+            for (i,p) in structure.positions.iter_mut().enumerate() {
+                for j in 0..3 {p[j]=input["positions"][i][j].as_f64().unwrap()*(1.0/0.52917721092);}
+            }
+            for i in 0..3 {for j in 0..3 {
+                structure.lattice.as_mut().unwrap().vectors[(j,i)]=input["cell"][i][j].as_f64().unwrap()*(1.0/0.52917721092);
+            }}
+        }
+        let positions=structure.positions.iter().map(|p|[p.x,p.y,p.z]).collect::<Vec<_>>();
+        let cell=(0..3).map(|i|(0..3).map(|j|structure.lattice.as_ref().unwrap().vectors[(j,i)]).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let mut search=GxtbCpuRootSearch::new_coherent(Gxtb::default(),structure,controls()).unwrap();
+        let tick=std::time::Instant::now();
+        let recovery=search.qualify_reference_with_recovery(250).unwrap();
+        let time=tick.elapsed().as_secs_f64();
+        let gradient=search.qualified_gradient().unwrap();
+        let state=search.current.state().unwrap().unwrap();
+        let flatten=|a:&ndarray::Array2<f64>|a.iter().copied().collect::<Vec<_>>();
+        let result=serde_json::json!({"label":label,"positions_bohr":positions,"cell_bohr":cell,
+            "energy_ha":gradient.energy.total,"force_ev_angstrom":flatten(&gradient.gradient.mapv(|g|-g*27.211386245988/0.529177210903)),
+            "density":state.density.iter().map(flatten).collect::<Vec<_>>(),
+            "coefficients":state.coeff.iter().map(flatten).collect::<Vec<_>>(),
+            "charges":state.qat.iter().map(|q|q.to_vec()).collect::<Vec<_>>(),"seconds":time,"work":format!("{:?}",search.work()),
+            "history":search.primary_history().iter().map(|r|[r.energy,r.delta_e,r.density_rmsd]).collect::<Vec<_>>(),
+            "recovery":format!("{recovery:?}")});
+        std::fs::write(directory.join(format!("{label}-root.json")),serde_json::to_vec_pretty(&result).unwrap()).unwrap();
+        println!("ENTRYPOINT {label} energy={:.16e} force_y={:.16e} seconds={time}",gradient.energy.total,-gradient.gradient[[6,1]]*27.211386245988/0.529177210903);
+    }
+}
+
+#[test]
+#[ignore = "explicit LiC12 primary SCF iteration and numerical-state diagnostic"]
+fn lic12_primary_scf_diagnostic() {
+    let original = fixture("lic12");
+    let mut options = controls();
+    if std::env::var_os("CTB_LIC12_FULL_SPECTRUM").is_some() {
+        options.execution.range_i_enabled = false;
+    }
+    if let Ok(cycles) = std::env::var("CTB_LIC12_DIAGNOSTIC_CYCLES") {
+        options.max_iterations = cycles.parse().unwrap();
+    }
+    if let Ok(interval) = std::env::var("CTB_LIC12_PULAY_INTERVAL") {
+        let mixing = std::env::var("CTB_LIC12_PULAY_MIXING").unwrap_or_else(|_| "1".into());
+        options.gxtb_periodic_pulay = Some(crate::scf::ScfGxtbPeriodicPulay::new(
+            interval.parse().unwrap(), mixing.parse().unwrap()).unwrap());
+    }
+    options.scf_progress = Some(ScfProgressCallback::new(|row| {
+        println!("LIC12_SCF,{},{:.17e},{:.17e},{:.17e},{:.17e},{:?}",
+            row.iteration, row.energy, row.delta_e, row.density_rmsd,
+            row.orbital_gradient, row.status);
+    }));
+    println!("LIC12_CONTROLS range_i={} energy={:e} fock={:e} max_iter={}",
+        options.execution.range_i_enabled, options.energy_threshold,
+        options.density_threshold, options.max_iterations);
+    let mut search = GxtbCpuRootSearch::new(Gxtb::default(), original, options.clone()).unwrap();
+    println!("LIC12_PRIMARY {:?}", search.solve_primary());
+    let state = search.current.state().unwrap().unwrap();
+    println!("LIC12_STATE nspin={} nel={:?} finite_density={} finite_coeff={} finite_emo={} max_abs_density={:e}",
+        state.nspin, state.nel,
+        state.density.iter().all(|p|p.iter().all(|v|v.is_finite())),
+        state.coeff.iter().all(|p|p.iter().all(|v|v.is_finite())),
+        state.emo.iter().all(|p|p.iter().all(|v|v.is_finite())),
+        state.density.iter().flat_map(|p|p.iter()).map(|v|v.abs()).fold(0.0_f64,f64::max));
+    let overlap = search.current.overlap().unwrap();
+    let n=overlap.nrows();
+    if std::env::var_os("CTB_LIC12_DIAGNOSTIC_MATRICES").is_some() {
+        println!("LIC12_OVERLAP_VALUES {:?}", overlap.iter().copied().collect::<Vec<_>>());
+    }
+    for spin in 0..state.nspin {
+        let occ = state.logical_occupation(spin).unwrap();
+        let gaps: Vec<_> = (1..n).filter(|&i| occ[i-1] != occ[i])
+            .map(|i| (i, state.emo[spin][i]-state.emo[spin][i-1])).collect();
+        println!("LIC12_FRONTIER spin={spin} gaps={gaps:?}");
+    }
+    let s=nalgebra::DMatrix::from_fn(n,n,|i,j|overlap[[i,j]]);
+    let eigenvalues=s.symmetric_eigen().eigenvalues;
+    println!("LIC12_OVERLAP min={:e} max={:e}",eigenvalues.min(),eigenvalues.max());
+    println!("LIC12_PHYSICAL {:?}", qualify::physical_checks(&search.current,&options,&mut search.work));
+    println!("LIC12_QUALIFICATION {:?}", search.qualify_current());
+}
+
+#[test]
+fn lic12_reference_recovery_angstrom_stencil() {
+    let original = fixture("lic12");
+    let mut options = controls();
+    options.scf_progress = Some(ScfProgressCallback::new(|r| {
+        println!("LIC12_RECOVERY_SCF,{},{:.17e},{:.17e},{:.17e},{:?}",r.iteration,r.energy,r.delta_e,r.density_rmsd,r.status);
+    }));
+    let mut search = GxtbCpuRootSearch::new_coherent(Gxtb::default(), original.clone(), options).unwrap();
+    let recovery = search.qualify_reference_with_recovery(250).unwrap().unwrap();
+    println!("LIC12_NEWTON {recovery:?}");
+    assert_eq!(search.options.max_iterations,250);
+    assert_eq!(search.primary_history().len(),32);
+    assert!(search.primary_history().iter().all(|r|r.energy.is_finite() && r.density_rmsd.is_finite()));
+    assert!(search.primary_history().last().unwrap().density_rmsd>1e-12);
+    assert!(search.primary_failure_reason().unwrap().contains("finite_energy=true"));
+    assert!(recovery.negative_curvature_steps>0 && recovery.hessian_products<=96);
+    assert!(recovery.energies.last().unwrap()< &(recovery.energies[0]-1e-3));
+    println!("LIC12_WORK {:?}", search.work());
+    assert!(search.certificate().is_some(), "bounded orbital recovery failed: {recovery:?}");
+    let certificate=search.certificate().unwrap();
+    assert_eq!(certificate.energy_threshold,1e-11);
+    assert_eq!(certificate.fock_threshold,1e-12);
+    let work=search.work();
+    let state=search.current.state().unwrap().unwrap().clone();
+    assert!(search.qualify_reference_with_recovery(250).unwrap().is_none());
+    assert_eq!(search.work(),work);
+    assert_eq!(search.current.state().unwrap().unwrap().density,state.density);
+    let derivative = search.qualified_gradient().unwrap();
+    let reference = search.reference().unwrap();
+    let reference_energy=reference.energy().total;
+    let h = 1e-4 / 0.529177210903;
+    let force = -derivative.gradient[[6,1]]*27.211386245988/0.529177210903;
+    let mut values = Vec::new();
+    for sign in [1.0,-1.0,-1.0,1.0] {
+        let mut moved=original.clone(); moved.positions[6].y += sign*h;
+        let next=reference.continue_at(moved,CPU_ROOT_CONTINUATION_DISTANCE_LIMIT);
+        match next {
+            Ok(next)=>{
+                let e=next.result().unwrap().total*27.211386245988;
+                println!("LIC12_ANGSTROM sign={sign} energy_ev={e:.17e} work={:?} continuation={:?}",next.work(),next.continuation());
+                assert!(next.certificate().is_some());
+                assert!(next.continuation().unwrap().density_distance<0.01);
+                values.push(e);
+            },
+            Err(error)=>panic!("LIC12_ANGSTROM sign={sign} error={error:?}"),
+        }
+    }
+    let numeric=-(values[0]-values[1])/2e-4;
+    println!("LIC12_FORCE analytic={force:.17e} numeric={numeric:.17e} error={:.17e}",(force-numeric).abs());
+    assert!((values[0]-values[3]).abs()<1e-10 && (values[1]-values[2]).abs()<1e-10);
+    assert!(force.abs()>0.1);
+    assert!((force-numeric).abs()<2e-5);
+    assert_eq!(reference.energy().total.to_bits(),reference_energy.to_bits());
+    let restored=reference.continue_at(original,CPU_ROOT_CONTINUATION_DISTANCE_LIMIT).unwrap();
+    assert_eq!(restored.result().unwrap().total.to_bits(),reference_energy.to_bits());
+    assert_eq!(restored.work(),CpuRootWork::default());
+}
+
+#[test]
 fn continuation_lic12_derivatives_and_order_are_consistent() {
     let original = fixture("lic12");
-    let mut search = GxtbCpuRootSearch::new(Gxtb::default(), original.clone(), controls()).unwrap();
+    let mut search = GxtbCpuRootSearch::new_coherent(Gxtb::default(), original.clone(), controls()).unwrap();
     assert!(search.reference().is_err());
-    search.qualify_current().unwrap();
+    search.qualify_reference_with_recovery(250).unwrap();
     let derivative = search.qualified_gradient().unwrap();
     let reference = search.reference().unwrap();
     let initial = reference.energy().total;
     let mut last = [0.0; 2];
-    for h in [1e-3, 1e-4] {
+    let mut coarse_fd = 0.0;
+    for h in [1e-3, 5e-4, 1e-4] {
         let mut energy = [0.0; 2];
         for (index, sign) in [-1.0, 1.0].into_iter().enumerate() {
             let mut moved = original.clone();
@@ -50,7 +221,19 @@ fn continuation_lic12_derivatives_and_order_are_consistent() {
         let error = (fd-derivative.gradient[[6,1]]).abs();
         println!("CONTINUATION_FORCE h={h:e} error_ha_bohr={error:e}");
         assert!(derivative.gradient[[6,1]].abs() > 1e-3);
-        assert!(error < 5e-8);
+        if h == 1e-3 {
+            coarse_fd = fd;
+        } else if h == 5e-4 {
+            // Central differences have an O(h^2) truncation term. Retain the
+            // original coarse stencil and test its Richardson limit at the
+            // unchanged derivative tolerance instead of treating h as zero.
+            let richardson = (4.0*fd-coarse_fd)/3.0;
+            assert!((richardson-derivative.gradient[[6,1]]).abs() < 5e-8);
+            let coarse_error = (coarse_fd-derivative.gradient[[6,1]]).abs();
+            assert!(error < 0.3*coarse_error);
+        } else {
+            assert!(error < 5e-8);
+        }
         last = energy;
     }
     for (index, sign) in [(1,1.0),(0,-1.0)] {
@@ -76,6 +259,26 @@ fn continuation_lic12_derivatives_and_order_are_consistent() {
     assert!(analytic.abs()>1e-3);
     assert!(error_gpa<1e-3);
     assert_eq!(reference.energy().total.to_bits(), initial.to_bits());
+}
+
+#[test]
+fn initial_reference_zero_recovery_budget_preserves_failed_finite_state() {
+    let mut options=controls(); options.max_iterations=1;
+    let mut search=GxtbCpuRootSearch::new_coherent(Gxtb::default(),fixture("lic12"),options).unwrap();
+    let error=search.qualify_reference_with_recovery(0).unwrap_err().to_string();
+    assert!(error.contains("finite root SCF failed to converge after 1 iterations"));
+    assert_eq!(search.primary_history().len(),1);
+    assert!(search.primary_history()[0].energy.is_finite());
+    assert_eq!(search.work().primary_cycles,1);
+    assert_eq!(search.work().candidate_cycles,0);
+    assert_eq!(search.work().physical_fock_checks,0);
+    assert!(search.certificate().is_none() && search.reference().is_err());
+    let state=search.current.state().unwrap().unwrap().clone();
+    let work=search.work();
+    assert!(search.qualify_reference_with_recovery(0).is_err());
+    assert_eq!(search.work(),work);
+    assert_eq!(search.current.state().unwrap().unwrap().density,state.density);
+    assert_eq!(search.current.state().unwrap().unwrap().coeff,state.coeff);
 }
 
 #[test]
