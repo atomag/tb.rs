@@ -108,7 +108,6 @@ pub(super) struct GxtbAcpResidentBufferF32 {
 impl WebGpuContext {
     /// Execute finite q-vSZP basis preparation through HACP while retaining
     /// the completed Hamiltonian buffer on the device.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn gxtb_acp_from_qvszp_buffer_f32(
         &self,
         atoms: &[GxtbQvszpAtomF32],
@@ -401,7 +400,6 @@ impl WebGpuContext {
     ///
     /// AO shell roots and normalized ACP projector primitives share one shell
     /// buffer. The first host synchronization is the final `H_ACP` readback.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_acp_from_qvszp_f32(
         &self,
         atoms: &[GxtbQvszpAtomF32],

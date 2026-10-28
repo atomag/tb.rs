@@ -86,7 +86,7 @@ fn gxtb_resident_scf_control_main(@builtin(local_invocation_id) local: vec3<u32>
         clear_from = dispatch_limit;
     }
     workgroupBarrier();
-    if (cycle_active == 0u) {
+    if (workgroupUniformLoad(&cycle_active) == 0u) {
         return;
     }
 
@@ -116,10 +116,16 @@ fn gxtb_resident_scf_control_main(@builtin(local_invocation_id) local: vec3<u32>
 
         var energy_passed = control.latch.x;
         var density_passed = control.latch.y;
+        if params.thresholds.z > 0.0 {
+            energy_passed = 0u;
+            density_passed = 0u;
+        }
         if (delta_energy < params.thresholds.x) {
             energy_passed = 1u;
         }
-        if (cycle > 1u && residual < params.thresholds.y) {
+        let physical_passed = params.thresholds.z == 0.0
+            || (finite_value(diis_state.reserved0) && diis_state.reserved0 <= params.thresholds.z);
+        if (cycle > 1u && residual < params.thresholds.y && physical_passed) {
             density_passed = 1u;
         }
         let converged = error_code == 0u && energy_passed != 0u && density_passed != 0u;

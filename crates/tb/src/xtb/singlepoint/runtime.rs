@@ -22,7 +22,7 @@ struct ClassicalPreScfOutput {
     sigma: Option<Array2<Real>>,
 }
 
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 struct GxtbWebGpuPreparedCache {
     source: Arc<PreparedSystem>,
     hamiltonian: Arc<Array2<Real>>,
@@ -213,9 +213,9 @@ pub(crate) struct SinglepointExecutionRuntime {
     dispersion_cache: ContainerCache,
     interaction_cache: ContainerCache,
     final_derivative_scratch: FinalDerivativeScratch,
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     pub(crate) webgpu: Option<crate::scf::f32_native::WebGpuContext>,
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     gxtb_webgpu_prepared: Option<GxtbWebGpuPreparedCache>,
 }
 
@@ -228,7 +228,7 @@ impl SinglepointExecutionRuntime {
         }
     }
 
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     pub(crate) fn gxtb_preparation_context(
         &self,
     ) -> Option<&crate::scf::f32_native::WebGpuContext> {
@@ -242,14 +242,14 @@ impl SinglepointExecutionRuntime {
     }
 
     pub(crate) fn gpu_telemetry(&self) -> Option<crate::diagnostics::WebGpuTelemetrySnapshot> {
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         {
             self.scf
                 .gxtb_webgpu_context()
                 .or(self.webgpu.as_ref())
                 .and_then(|context| context.lifetime_telemetry())
         }
-        #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
+        #[cfg(not(feature = "webgpu"))]
         {
             None
         }
@@ -269,7 +269,7 @@ impl SinglepointExecutionRuntime {
     /// Discard geometry products while retaining the device and reusable work buffers.
     pub(crate) fn replace_geometry(&mut self, interaction_cache: ContainerCache) {
         self.preparation = None;
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         {
             if let Some(context) = self.scf.take_gxtb_webgpu_context() {
                 self.webgpu = Some(context);
@@ -307,9 +307,9 @@ impl Default for SinglepointExecutionRuntime {
             dispersion_cache: ContainerCache::new(),
             interaction_cache: ContainerCache::new(),
             final_derivative_scratch: FinalDerivativeScratch::default(),
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             webgpu: None,
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             gxtb_webgpu_prepared: None,
         }
     }

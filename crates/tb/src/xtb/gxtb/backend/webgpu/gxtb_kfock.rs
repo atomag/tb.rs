@@ -849,14 +849,12 @@ struct KfockCoefficientAoStaticGpu {
     coefficients: [f32; 4],
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct KfockResidentPass {
     pipeline: wgpu::ComputePipeline,
     bind_group: wgpu::BindGroup,
     workgroups: [u32; 3],
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct GxtbKfockCoefficientResident {
     _params: wgpu::Buffer,
     _pair_base_sp: wgpu::Buffer,
@@ -868,7 +866,6 @@ pub(super) struct GxtbKfockCoefficientResident {
 }
 
 // The energy pass index is recorded when the size-specialized graph is built.
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct GxtbKfockResident {
     pub(super) n: usize,
     pub(super) shell_count: usize,
@@ -906,7 +903,6 @@ pub(super) struct GxtbKfockResident {
     energy_pass: usize,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn resident_bind_group(
     context: &WebGpuContext,
     label: &'static str,
@@ -930,7 +926,6 @@ fn resident_bind_group(
         })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn resident_kfock_pass(
     context: &WebGpuContext,
     entry_point: &'static str,
@@ -946,7 +941,6 @@ fn resident_kfock_pass(
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl GxtbKfockCoefficientResident {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
@@ -1086,7 +1080,6 @@ impl GxtbKfockCoefficientResident {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl GxtbKfockResident {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
@@ -1697,7 +1690,6 @@ impl GxtbKfockResident {
 }
 
 impl WebGpuContext {
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_kfock_direct_f32(
         &self,
         input: GxtbKfockDirectInputF32<'_>,
@@ -1944,7 +1936,6 @@ impl WebGpuContext {
         })
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn square_matmul_kernel_f32(
         &self,
         left: &[f32],
@@ -1983,7 +1974,6 @@ impl WebGpuContext {
         .wait_decode(|slices| pod_vec_from_bytes::<f32>(slices[0], square, "square matmul output"))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn square_matmul_naive_f32(
         &self,
         left: &[f32],
@@ -1993,7 +1983,6 @@ impl WebGpuContext {
         self.square_matmul_kernel_f32(left, right, n, "square_matmul_main", 8)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn square_matmul_tiled_f32(
         &self,
         left: &[f32],
@@ -2115,7 +2104,6 @@ impl WebGpuContext {
     ///
     /// in one command buffer. The host scales the final mapped `SPS` values by
     /// one half while decoding, avoiding an additional dispatch.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_kfock_products_f32(
         &self,
         density: &[f32],
@@ -2215,7 +2203,6 @@ impl WebGpuContext {
 }
 
 impl WebGpuContext {
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_kfock_resident_coefficients_f32(
         &self,
         shell_state: &[[f32; 4]],

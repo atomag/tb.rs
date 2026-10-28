@@ -407,7 +407,6 @@ impl WebGpuContext {
     /// Source: integral/multipole.rs and ref/tblite integral/multipole.f90.
     /// Only shell primitives and canonical atom/image metadata cross this boundary.
     /// The shared WGSL recurrence owns all dense overlap/multipole/H1 outputs.
-    #[cfg(not(target_arch = "wasm32"))]
     fn periodic_integrals_f32(
         &self,
         structure: &mctc::io::Structure,
@@ -566,7 +565,6 @@ impl WebGpuContext {
         Ok((overlap, integrals, h1, integral_tiles))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn periodic_h0_f32(
         &self,
         basis: &crate::basis::BasisSet,
@@ -620,7 +618,6 @@ impl WebGpuContext {
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn prepare_periodic_one_electron_f32(
         &self,
         structure: &mctc::io::Structure,
@@ -673,7 +670,6 @@ impl WebGpuContext {
     /// Upload the maintained image-complete Gamma-point geometry exactly once.
     /// The explicit CPU geometry producer owns lattice sums; no SCF density is
     /// passed to this boundary and no device matrix is read back here.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn upload_gxtb_periodic_one_electron(
         &self,
         prepared: &PreparedSystem,
@@ -723,7 +719,6 @@ impl WebGpuContext {
     }
 
     /// Use the same complete lattice-image repulsion matrix as the CPU owner.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn upload_gxtb_periodic_repulsion(
         &self,
         model: &Model,
@@ -748,7 +743,6 @@ impl WebGpuContext {
         self.create_storage("periodic image-complete repulsion kernel", &matrix)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_periodic_tb_static_f32(
         &self,
         structure: &mctc::io::Structure,
@@ -944,7 +938,6 @@ impl WebGpuContext {
         ))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_periodic_aes_kernel_f32(
         &self,
         structure: &mctc::io::Structure,
@@ -1072,7 +1065,6 @@ impl WebGpuContext {
         Ok(output)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn prepare_gxtb_periodic_aes_f32(
         &self,
         structure: &mctc::io::Structure,
@@ -1104,7 +1096,6 @@ impl WebGpuContext {
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn install_gxtb_periodic_aes(&self, kernel: &[f32], nat: usize) -> Result<()> {
         let extent = nat
             .checked_mul(nat)

@@ -1,5 +1,81 @@
 # Resident g-xTB GPU: executable tracklist — 2026-09-07
 
+## Molecular force stationarity through occupied factors — 2026-10-28
+
+The caffeine force discrepancy is an ordinary-SCF accuracy issue on both CPU
+and resident GPU at default stopping tolerances. Independent CPU energy central
+differences at 0.001/0.0005 Angstrom qualify the tight CPU reference; they do not
+qualify the earlier default CPU force. The new maintained regression pins that
+distinction and the displaced-geometry case.
+
+Molecular GPU force calls now evaluate R=F C_o-S C_o(C_o^T F C_o) on the current
+density's Fock in each macrocycle, and require its maximum entry <=1e-6 Ha
+together with current energy and DIIS criteria. The existing iteration continues
+until accepted: no separate terminal orbital correction is used for this path.
+Metric maintenance occurs in the ordinary orbital update. The Pulay matrix is
+formed as W=2 C_o(C_o^T F C_o)C_o^T without occupied/virtual canonicalization.
+Occupied rank is exact; rectangular contractions use existing compensated f32
+dot arithmetic, with f32 orbital storage. CPU restricted integer-occupation
+forces use the same factor residual; other CPU occupation layouts retain the
+commutator check. Energy-only controls remain unchanged.
+
+Scope: this implements occupied-factor residuals and the invariant Pulay source.
+It does not introduce incremental charge/energy differences, truncate orbital
+rank, replace the DIIS algorithm, or certify arbitrarily tight f32 energy targets.
+
+Focused validation: occupied kernel versus a noncanonical f64 matrix oracle,
+CPU-default caffeine force, and displaced-caffeine resident force: all pass
+(7.69 s combined, each below 8 s). Chromium caffeine lifecycle passes including
+energy-to-force upgrade, geometry changes, reset and device loss; maximum force
+error 8.39e-4 eV/Angstrom at the unchanged 2e-3 limit. Short ABBA timing (12 calls
+per process) has resident energy changes -0.17% water/-0.55% caffeine, repeated
+forces -11.61%/-18.33%. This is fixture-specific and does not certify geometry
+timing or large-system scaling. Evidence is `target/gxtb-browser-20261028/occupied-
+{tests.log,speed.json}` and Tako `target/gxtb-browser/occupied-caffeine-transition.json`.
+
+## Browser execution checkpoint — 2026-10-28
+
+TB now compiles its resident execution and analytical response path for wasm32.
+The `tb_browser.yield_now` JSPI import suspends pending adapter/readback work;
+native device sharing, blocking waits and device-limit negotiation are retained.
+Canonical WGSL convergence decisions use uniform workgroup broadcasts, and the
+Jacobi failure sentinel is runtime-dependent. No equations or SCF tolerances
+changed. Tako no longer patches TB/ASE source for browser admission and can
+package TB without QC precision or buffer-packing interception.
+
+Chromium 149 / Apple Metal validates all 195 registered entry points verbatim.
+The first 166-entry receipt missed 29 single-line registry declarations; the
+corrected harness covers both forms. Runtime compensated-cancellation and NaN
+sentinel probes pass. Full Tako water and caffeine energy/gradient comparisons
+pass against CPU f64 at the existing 2e-5 Ha / 2e-3 eV/Angstrom limits. Water
+also uses independent native-energy finite differences. Water reset, geometry,
+invalid-input recovery, fresh sessions and device-loss rejection pass; repeated
+warm calls allocate no new buffers. Caffeine geometry force acceptance remains
+OPEN: the 0.01-Angstrom displaced benchmark can differ by about 0.02 eV/Angstrom
+despite converged energy. Fresh geometry also exhibits it. The independent
+native localization audit produces identical cold/warm/displaced energies,
+cycles and force errors on original and candidate. This predates browser
+support; scalar acceptance does not establish force accuracy.
+
+Native performance uses original revision `b87791ecf3938185253badfc5bf62da035ecc335`
+and identical extended benchmark drivers. Four reversed A/B process pairs per
+case, 21 evaluations per process, one Rayon thread, include wall time, RSS,
+cycles and GPU telemetry. Caffeine median changes: iterative energy +0.81%,
+resident energy +0.49%, gradient -0.57%, reset +0.05%, geometry gradient -0.58%.
+Water changes range from -5.03% to +0.89%. No material regression is observed
+for these fixtures; this is not a universal performance claim.
+
+Validation: 22 affected native GPU tests pass in 4.13 s, 15 doctests pass,
+and the no-default-features CPU library check passes. The full maintained gate
+remains OPEN: periodic response audit times out on both original and candidate
+at the unchanged 8 s limit; two Fe3O4 tests fail on both original and candidate.
+Do not raise time limits or report the whole gate as passing.
+
+Evidence: `target/gxtb-browser-20261028/{speed-comparison.json,source-identity.json,
+affected-native-tests-final.json,periodic-failure-localization.json,
+gate-timeout-localization.json}`; browser receipts are in Tako's
+`target/gxtb-browser/`. Changes remain local and uncommitted.
+
 ## Current verified repair — 2026-09-10: canonical accuracy and history ownership
 
 Final binary: `target/gpu-native-memory-canonical-final`, SHA-256

@@ -176,7 +176,11 @@ fn resident_fock_diis_main(@builtin(local_invocation_id) local: vec3<u32>) {
     }
     workgroupBarrier();
 
-    if (one_based_cycle_shared == 1u) {
+    let cycle = workgroupUniformLoad(&one_based_cycle_shared);
+    let history_len = workgroupUniformLoad(&history_len_shared);
+    let history_head = workgroupUniformLoad(&history_head_shared);
+    let history_destination = workgroupUniformLoad(&history_destination_shared);
+    if (cycle == 1u) {
         var index = lane;
         loop {
             if (index >= params.vector_len) {
@@ -242,7 +246,7 @@ fn resident_fock_diis_main(@builtin(local_invocation_id) local: vec3<u32>) {
     }
     workgroupBarrier();
 
-    if (one_based_cycle_shared < params.start_cycle) {
+    if (cycle < params.start_cycle) {
         element = lane;
         loop {
             if (element >= params.vector_len) {
@@ -273,14 +277,14 @@ fn resident_fock_diis_main(@builtin(local_invocation_id) local: vec3<u32>) {
 
     // One compensated dot uses all lanes instead of serializing an AO-square
     // scan in one lane. The Gram matrix is symmetric; retain each pair once.
-    for (var logical_i = 0u; logical_i < history_len_shared; logical_i += 1u) {
-        let physical_i = physical_history_index(logical_i);
-        for (var logical_j = logical_i; logical_j < history_len_shared; logical_j += 1u) {
-            let physical_j = physical_history_index(logical_j);
+    for (var logical_i = 0u; logical_i < history_len; logical_i += 1u) {
+        let physical_i = (history_head + logical_i) % params.max_vectors;
+        for (var logical_j = logical_i; logical_j < history_len; logical_j += 1u) {
+            let physical_j = (history_head + logical_j) % params.max_vectors;
             let gram_index = physical_i * params.max_vectors + physical_j;
-            if (one_based_cycle_shared <= max(params.start_cycle, 2u)
-                || physical_i == history_destination_shared
-                || physical_j == history_destination_shared) {
+            if (cycle <= max(params.start_cycle, 2u)
+                || physical_i == history_destination
+                || physical_j == history_destination) {
                 var sum = make_ds(0.0, 0.0);
                 for (var k = lane; k < params.vector_len; k += 256u) {
                     let packed_k = history_element(k);

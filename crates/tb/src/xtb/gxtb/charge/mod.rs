@@ -12,7 +12,7 @@
 //! shell-resolved fourth-order source remains separately selectable because the
 //! released executable writes that shell potential directly.
 
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 mod resident_response;
 
 use super::support::{

@@ -21,7 +21,6 @@ struct GxtbH1AtomGpu {
 
 impl WebGpuContext {
     /// Evaluate the separately named released static g-xTB H1 AO matrix.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_h1_local_centered_matrix_f32(
         &self,
         input: &GxtbH1LocalCenteredInputF32,

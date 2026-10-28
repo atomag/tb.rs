@@ -217,7 +217,7 @@ fn jacobi_eigensolve_main(@builtin(local_invocation_id) local_id: vec3<u32>) {
             );
         }
         workgroupBarrier();
-        if converged != 0u {
+        if workgroupUniformLoad(&converged) != 0u {
             break;
         }
     }

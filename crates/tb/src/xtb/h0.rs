@@ -196,7 +196,7 @@ include!("h0/assembly.rs");
 include!("h0/derivative_methods.rs");
 
 include!("h0/derivatives.rs");
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 include!("h0/resident_response.rs");
 
 impl HamiltonianSpec for CoreHamiltonian {

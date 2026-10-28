@@ -66,7 +66,6 @@ pub(super) struct AtomPotentialGpu {
     pub(super) quadrupole_magnet1: [f32; 4],
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct GxtbScfFockResident {
     pub(super) signature: u64,
     pub(super) n: usize,
@@ -87,7 +86,6 @@ pub(super) struct GxtbScfFockResident {
     pub(super) bind_group: wgpu::BindGroup,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl GxtbScfFockResident {
     fn dispatch_workgroups(&self) -> Result<[u32; 3]> {
         let groups = div_ceil(to_u32(self.n, "resident SCF Fock AO dimension")?, 8);
@@ -156,19 +154,16 @@ impl GxtbScfFockResident {
 }
 
 /// Submitted resident Fock work joined after independent CPU contributions finish.
-#[cfg(not(target_arch = "wasm32"))]
 enum GxtbScfFockTicketLayout {
     Base { square: usize, nspin: usize },
     RestrictedGeneration { square: usize, shell_count: usize },
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct GxtbScfFockTicket {
     readback: ReadbackTicket,
     layout: GxtbScfFockTicketLayout,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl GxtbScfFockTicket {
     pub(super) fn new(readback: ReadbackTicket, square: usize, nspin: usize) -> Self {
         Self {
@@ -274,7 +269,6 @@ fn all_finite(values: impl IntoIterator<Item = f32>) -> bool {
 
 impl WebGpuContext {
     /// Evaluate the finite SI Eq. 116/117 AES potential without atomics.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_aes_atom_potential_f32(
         &self,
         positions: &[[f32; 3]],
@@ -419,7 +413,6 @@ impl WebGpuContext {
     }
 
     /// Drop geometry-scoped Fock resources before preparing a different structure.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn clear_gxtb_scf_fock_resident(&self) {
         self.clear_gxtb_fused_potential_fock_resident();
         *self
@@ -428,7 +421,6 @@ impl WebGpuContext {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_scf_fock_resident_matches(
         &self,
         signature: u64,
@@ -452,7 +444,6 @@ impl WebGpuContext {
     }
 
     /// Upload geometry-static Fock data once and retain its bind group and output buffers.
-    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_gxtb_scf_fock_resident_f32(
         &self,
@@ -538,7 +529,6 @@ impl WebGpuContext {
         )
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_gxtb_scf_fock_from_buffers_f32(
         &self,
@@ -679,7 +669,6 @@ impl WebGpuContext {
     }
 
     /// Update only iteration-dependent potentials and execute the retained Fock graph.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn begin_gxtb_scf_fock_resident_f32(
         &self,
         shell_potential: &[[f32; 2]],
@@ -767,7 +756,6 @@ impl WebGpuContext {
     }
 
     /// Synchronous resident Fock compatibility path.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_scf_fock_resident_f32(
         &self,
         shell_potential: &[[f32; 2]],
@@ -783,7 +771,6 @@ impl WebGpuContext {
     }
 
     /// Compatibility entry point for isolated tests and non-resident callers.
-    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn gxtb_scf_fock_f32(
         &self,

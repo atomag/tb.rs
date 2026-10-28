@@ -10,9 +10,11 @@ struct State { flags: vec4<u32>, norms: vec4<f32> };
 @group(0) @binding(2) var<storage, read_write> state: State;
 @group(0) @binding(3) var<storage, read_write> work: array<u32>;
 var<workgroup> values: array<vec4<f32>, 128>;
+var<workgroup> active_shared: u32;
 @compute @workgroup_size(128, 1, 1)
 fn block_jacobi_control_main(@builtin(local_invocation_id) local: vec3<u32>) {
-    if state.flags.y == 0u { return; }
+    if local.x == 0u { active_shared = state.flags.y; }
+    if workgroupUniformLoad(&active_shared) == 0u { return; }
     let lane = local.x;
     var value = vec4<f32>(0.0);
     for (var i = lane; i < arrayLength(&partials); i += 128u) { value = max(value, partials[i]); }

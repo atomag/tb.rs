@@ -38,7 +38,6 @@ struct GxtbEhtPairOutputGpu {
 
 impl WebGpuContext {
     /// Execute the maintained g-xTB EHT shell-pair scalar kernel on WebGPU.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_eht_shell_pair_factors_f32(
         &self,
         shells: &[GxtbEhtShellF32],

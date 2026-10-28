@@ -7,7 +7,7 @@ use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 
 pub use tblite_impl::Multipole;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 pub(crate) use tblite_impl::periodic_multipole_response_coefficients;
 pub(crate) use tblite_impl::{
     build_periodic_multipole_matrices_with_damping, periodic_multipole_geometry_f32,
@@ -1636,7 +1636,7 @@ mod tblite_impl {
         Ok(output)
     }
 
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     include!("multipole_resident_response.rs");
 
     include!("multipole_periodic_packed.rs");

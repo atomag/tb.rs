@@ -157,7 +157,7 @@ macro_rules! webgpu_counter_fields {
         }
     };
 }
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 pub(crate) use webgpu_counter_fields;
 
 macro_rules! define_webgpu_snapshot {

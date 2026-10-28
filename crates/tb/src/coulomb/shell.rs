@@ -534,7 +534,7 @@ impl ShellCoulombCache {
     /// Geometry-only Cartesian derivative of each offsite shell-kernel element.
     /// Uses the identical Wigner-Seitz, direct and reciprocal owners as the
     /// fixed-charge response below, but has no electronic-state input.
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     pub(crate) fn for_each_periodic_cartesian_pair_response(
         &mut self,
         model: &EffectiveCoulomb,

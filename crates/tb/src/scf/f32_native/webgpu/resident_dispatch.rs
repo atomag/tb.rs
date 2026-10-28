@@ -1,14 +1,12 @@
 use super::*;
 use crate::error::Result;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct ResidentDispatch {
     pub(super) pipeline: wgpu::ComputePipeline,
     pub(super) bind_group: wgpu::BindGroup,
     pub(super) workgroups: [u32; 3],
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn resident_dispatch(
     context: &WebGpuContext,
     label: &'static str,

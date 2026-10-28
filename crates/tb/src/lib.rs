@@ -184,3 +184,6 @@ pub use xtb::{
     Gfn2, Gfn2Calculation, Gfn2Dispersion, Gxtb, GxtbCalculation, GxtbDispersion, XtbCalculation,
     XtbModel,
 };
+
+#[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+mod browser;

@@ -40,7 +40,7 @@ fn block_jacobi_sort_main(@builtin(workgroup_id) group: vec3<u32>, @builtin(loca
     let col = group.x;
     let lane = local.x;
     if state.flags.x != 0u {
-        if lane == 0u { eigenvalues[col] = bitcast<f32>(0x7fc00000u); }
+        if lane == 0u { eigenvalues[col] = bitcast<f32>(0x7fc00000u ^ params.reserved); }
         for (var row = lane; row < params.n; row += 128u) {
             sorted_vectors[row * params.n + col] = select(0.0, 1.0, row == col);
         }

@@ -63,7 +63,6 @@ fn base_params(shell_count: usize) -> Result<GxtbChargeParamsGpu> {
 
 impl WebGpuContext {
     /// Execute the released-finite TB1 shell energy and its local/atom-wide potential owners.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_first_order_energy_potential_f32(
         &self,
         shell_charge: &[f32],
@@ -194,7 +193,6 @@ impl WebGpuContext {
     }
 
     /// Execute the quadratic TB2 shell energy and potential.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_second_order_energy_potential_f32(
         &self,
         shell_charge: &[f32],
@@ -234,7 +232,6 @@ impl WebGpuContext {
     }
 
     /// Execute the released-finite shell-only cubic TB3 energy and potential.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_third_order_energy_potential_f32(
         &self,
         shell_charge: &[f32],
@@ -278,7 +275,6 @@ impl WebGpuContext {
     }
 
     /// Execute the production shell-resolved quartic TB4 confinement.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_fourth_order_shell_energy_potential_f32(
         &self,
         shell_charge: &[f32],

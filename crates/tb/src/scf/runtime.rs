@@ -82,7 +82,7 @@ pub(crate) struct GxtbSinglepointScfRuntime {
     pub(crate) dispersion: Option<D4Dispersion>,
     pub(crate) dispersion_cache: Option<ContainerCache>,
     /// Static factors belong to this geometry; `prepare` rebuilds this owner.
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     pub(crate) resident_d4: Option<crate::disp::d4::GxtbD4SRevResidentF32>,
     pub(crate) pre_scf_components: Option<Arc<PreparedSystem>>,
     pub(crate) model: Model,
@@ -93,7 +93,7 @@ pub(crate) struct GxtbSinglepointScfRuntime {
     pub(crate) defer_resident_state: bool,
     pub(crate) resident_restart: bool,
     pub(crate) resident_state_pending: bool,
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     pub(crate) webgpu: Option<crate::scf::f32_native::WebGpuContext>,
 }
 
@@ -239,7 +239,7 @@ impl PreparedSinglepointScfState {
         let runtime = self.gxtb_runtime_mut().ok_or_else(|| {
             Error::InvalidInput("WebGPU SCF policy requires a prepared g-xTB runtime".to_string())
         })?;
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         if !policy.uses_resident_scf()
             && runtime
                 .pre_scf_components
@@ -255,7 +255,7 @@ impl PreparedSinglepointScfState {
             ));
         }
         runtime.webgpu_policy = policy;
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         {
             if !policy.uses_webgpu() {
                 runtime.webgpu = None;
@@ -277,7 +277,7 @@ impl PreparedSinglepointScfState {
                 Err(error) => Err(error),
             }
         }
-        #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
+        #[cfg(not(feature = "webgpu"))]
         {
             if policy.allows_cpu_fallback() {
                 runtime.webgpu_policy = gxtb::scf::IterationPolicy::CpuF64;
@@ -292,7 +292,7 @@ impl PreparedSinglepointScfState {
         }
     }
 
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     pub(crate) fn configure_gxtb_webgpu_scf_with_context(
         &mut self,
         policy: gxtb::scf::IterationPolicy,
@@ -310,7 +310,7 @@ impl PreparedSinglepointScfState {
         self.configure_gxtb_webgpu_scf(policy, adapter)
     }
 
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     pub(crate) fn ensure_gxtb_webgpu_geometry_signature(&mut self, signature: u64) {
         if let Some(context) = self
             .gxtb_runtime()
@@ -320,13 +320,13 @@ impl PreparedSinglepointScfState {
         }
     }
 
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     pub(crate) fn gxtb_webgpu_context(&self) -> Option<&crate::scf::f32_native::WebGpuContext> {
         self.gxtb_runtime()
             .and_then(|runtime| runtime.webgpu.as_ref())
     }
 
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     pub(crate) fn take_gxtb_webgpu_context(
         &mut self,
     ) -> Option<crate::scf::f32_native::WebGpuContext> {
@@ -423,7 +423,7 @@ impl PreparedSinglepointScfState {
             // slot is cleared after successful handoff; it never mirrors a live runtime.
             let pre_scf_components = incoming_prepared.clone();
             let mut previous_runtime = self.method_runtime.take();
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             let retained_gxtb_webgpu = match previous_runtime.as_mut() {
                 Some(PreparedMethodScfRuntime::Gxtb(runtime)) => runtime.webgpu.take(),
                 _ => None,
@@ -462,13 +462,13 @@ impl PreparedSinglepointScfState {
                                 .to_string(),
                         )
                     })?;
-                    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+                    #[cfg(feature = "webgpu")]
                     let defer_second_order_cache = structure.periodic == PeriodicBoundary::Bulk
                         && pre_scf_components.as_ref().is_some_and(|components| {
                             components.device_one_electron.is_some()
                                 && components.one_electron.hamiltonian.is_empty()
                         });
-                    #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
+                    #[cfg(not(feature = "webgpu"))]
                     let defer_second_order_cache = false;
                     let shell_tb_runtime = match pre_scf_components.as_ref() {
                         Some(components) if defer_second_order_cache => {
@@ -538,7 +538,7 @@ impl PreparedSinglepointScfState {
                             )?,
                             dispersion: Some(D4Dispersion::from_gxtb(structure)),
                             dispersion_cache: None,
-                            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+                            #[cfg(feature = "webgpu")]
                             resident_d4: None,
                             pre_scf_components,
                             model,
@@ -549,14 +549,14 @@ impl PreparedSinglepointScfState {
                             defer_resident_state: false,
                             resident_restart: false,
                             resident_state_pending: false,
-                            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+                            #[cfg(feature = "webgpu")]
                             webgpu: retained_gxtb_webgpu,
                         }));
                     self.pending_gxtb_pre_scf_components = None;
                 }
             }
 
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             if self
                 .gxtb_runtime()
                 .and_then(|runtime| runtime.pre_scf_components.as_deref())

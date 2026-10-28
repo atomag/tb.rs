@@ -1,5 +1,4 @@
 use super::super::{GeneralizedEigenOutputF32, GxtbMullikenInputF32, ScfSpectralOutputF32};
-#[cfg(not(target_arch = "wasm32"))]
 use super::block_jacobi::{BlockJacobiGraph, MAX_BLOCK_JACOBI_N};
 use super::*;
 use crate::error::{Error, Result};
@@ -14,7 +13,6 @@ mod metric_ablation;
 /// Local polar refinement of an approximate S-orthonormal orbital basis.
 /// For E=C^T S C-I, C'=C(I-E/2) gives E'=-3E^2/4+E^3/4 in exact arithmetic.
 /// The twofold product and residual avoid cancellation at the identity.
-#[cfg(not(target_arch = "wasm32"))]
 struct MetricRepairGraph {
     overlap: wgpu::Buffer,
     product: wgpu::Buffer,
@@ -22,7 +20,6 @@ struct MetricRepairGraph {
     n: usize,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl MetricRepairGraph {
     fn new(
         context: &WebGpuContext,
@@ -1538,7 +1535,6 @@ fn round_robin_schedule(n: usize) -> Result<(usize, usize, Vec<[u32; 2]>, Vec<[u
     Ok((rounds, pairs_per_round, pairs, mapping))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[path = "canonical.rs"]
 mod canonical;
 
@@ -1547,7 +1543,6 @@ pub(super) struct ScfSpectralChannelResident {
     basis: wgpu::Buffer,
     temp: wgpu::Buffer,
     projected: wgpu::Buffer,
-    #[cfg(not(target_arch = "wasm32"))]
     jacobi: BlockJacobiGraph,
     jacobi_vectors: wgpu::Buffer,
     sorted_vectors: wgpu::Buffer,
@@ -1576,7 +1571,6 @@ pub(super) struct ScfSpectralResident {
     pub(super) terminal_scratch: Option<super::gxtb_resident_scf::TerminalRefinementGraph>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl ScfSpectralResident {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new_with_fock_buffers(
@@ -2660,7 +2654,6 @@ impl ScfSpectralResident {
 }
 
 impl WebGpuContext {
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn lowdin_from_overlap_f32(
         &self,
         overlap: &wgpu::Buffer,
@@ -2798,7 +2791,6 @@ impl WebGpuContext {
 
     /// Solve `F C = S C ε` with a static host-prepared `X = S⁻¹ᐟ²` and a
     /// storage-resident cyclic Jacobi diagonalization of `Xᵀ F X`.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn generalized_eigh_with_orthogonalizer_f32(
         &self,
         fock: &[f32],
@@ -2962,7 +2954,6 @@ impl WebGpuContext {
     /// Execute the bounded spectral SCF graph using session-resident static and
     /// channel work buffers. This first resident boundary excludes the optional
     /// Mulliken tail; that tail is integrated after the spectral state is pinned.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn generalized_scf_spectral_step_resident_f32(
         &self,
         fock_channels: &[&[f32]],
@@ -3125,7 +3116,6 @@ impl WebGpuContext {
     /// Execute generalized diagonalization, zero-temperature Aufbau occupation,
     /// density construction, and energy-weighted density construction as one
     /// WebGPU submission.  The only readback contains final SCF observables.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn generalized_scf_spectral_step_f32(
         &self,
         fock_channels: &[&[f32]],

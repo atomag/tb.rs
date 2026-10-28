@@ -25,7 +25,6 @@ struct GxtbDiatomicBlockGpu {
 
 impl WebGpuContext {
     /// Transform cumulative g-xTB atom-pair overlap blocks on WebGPU.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_diatomic_scaled_overlap_blocks_f32(
         &self,
         blocks: &[GxtbDiatomicOverlapBlockF32],

@@ -1367,7 +1367,7 @@ pub struct PreparedSystem {
     pub acp_source: Option<AcpProjectorSource>,
     /// Paper-level `H_EHT + H_H1_aniso + H_ACP` component matrix.
     pub one_electron: Hamiltonian,
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     pub(crate) device_one_electron: Option<crate::scf::f32_native::GxtbOneElectronResident>,
     /// Atom-resolved main-text Eq. 13 / SI Eq. 15 frozen-core increments.
     pub atomic_increment_energies: Array1<Real>,
@@ -2039,12 +2039,12 @@ impl Model {
             translations.view(),
             derivative_capability,
             retention,
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             None,
         )
     }
 
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     pub(crate) fn prepare_resident_pre_scf_components(
         &self,
         structure: &Structure,
@@ -2382,7 +2382,7 @@ impl Model {
             translations,
             derivative_capability,
             PreparationScope::FullLedger,
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             None,
         )
     }
@@ -2394,7 +2394,7 @@ impl Model {
         translations: ArrayView2<'_, Real>,
         derivative_capability: ResponseLevel,
         retention: PreparationScope,
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))] webgpu: Option<
+        #[cfg(feature = "webgpu")] webgpu: Option<
             &crate::scf::f32_native::WebGpuContext,
         >,
     ) -> Result<PreparedSystem> {
@@ -2465,10 +2465,10 @@ impl Model {
         let acp_basis = self
             .qvszp_descriptor_basis_set_from_pre_scf_state_with_gxtb_defaults(structure, &state)?;
         mark_stage!("dual_bases");
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         let mut device_one_electron = None;
         let device_geometry: Option<()> = {
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             {
                 if let Some(context) = webgpu {
                     let buffers = context.gxtb_prepared_one_electron_buffers_f32(
@@ -2480,7 +2480,7 @@ impl Model {
                     None
                 }
             }
-            #[cfg(not(all(feature = "webgpu", not(target_arch = "wasm32"))))]
+            #[cfg(not(feature = "webgpu"))]
             {
                 None
             }
@@ -2701,7 +2701,7 @@ impl Model {
             scf_integrals,
             acp_source,
             one_electron,
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             device_one_electron,
             atomic_increment_energies,
             repulsion_energies,

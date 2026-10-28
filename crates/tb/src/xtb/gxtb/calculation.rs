@@ -80,12 +80,12 @@ impl GxtbCalculation {
     pub(crate) fn from_system(
         method: Gxtb,
         system: GxtbSystem,
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))] context: Option<
+        #[cfg(feature = "webgpu")] context: Option<
             crate::scf::f32_native::WebGpuContext,
         >,
     ) -> Self {
         let mut work = SinglepointExecutionRuntime::for_session();
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         {
             work.webgpu = context;
         }
@@ -123,7 +123,7 @@ impl GxtbCalculation {
         if !self.diagnostics_valid.load(std::sync::atomic::Ordering::Relaxed) {
             return Ok(None);
         }
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         {
             let Some(context) = self.work.gxtb_preparation_context() else { return Ok(None); };
             context.read_gxtb_resident_scf_diagnostics(self.solve_generation).map_err(|error| {
@@ -131,7 +131,7 @@ impl GxtbCalculation {
                 error
             })
         }
-        #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
+        #[cfg(not(feature = "webgpu"))]
         { Ok(None) }
     }
 
@@ -142,11 +142,11 @@ impl GxtbCalculation {
     /// Reading it performs no GPU synchronization. `None` means no resident
     /// periodic response has been prepared for the current geometry.
     pub fn gpu_response_storage_bytes(&self) -> Option<u64> {
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         {
             self.work.gxtb_preparation_context()?.gxtb_resident_response_storage_bytes()
         }
-        #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
+        #[cfg(not(feature = "webgpu"))]
         { None }
     }
 
@@ -506,14 +506,14 @@ impl GxtbCalculation {
     pub fn replace_structure(&mut self, structure: Structure, reuse: StateReuse) -> Result<()> {
         self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
         validate_replacement_topology(&self.system.structure, &structure, reuse)?;
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         if let Some(context) = self.work.gxtb_preparation_context() {
             context.begin_gxtb_geometry_update();
         }
         let replacement = (|| -> Result<_> {
             let next_system = self.method.prepare_system(
                 structure,
-                #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+                #[cfg(feature = "webgpu")]
                 self.work.gxtb_preparation_context(),
             )?;
             let pending = self
@@ -535,7 +535,7 @@ impl GxtbCalculation {
         let (mut next_system, interaction_cache) = match replacement {
             Ok(replacement) => replacement,
             Err(error) => {
-                #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+                #[cfg(feature = "webgpu")]
                 if let Some(context) = self.work.gxtb_preparation_context() {
                     context.abort_gxtb_geometry_update();
                 }
@@ -544,7 +544,7 @@ impl GxtbCalculation {
         };
         // All fallible preparation completed. Commit the inactive prepared-output
         // slot before moving the new system into the calculation.
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         if let Some(context) = self.work.gxtb_preparation_context() {
             context.commit_gxtb_geometry_update();
         }
@@ -574,7 +574,7 @@ impl GxtbCalculation {
     /// geometry-owned host cache and do not synchronize the device again.
     pub fn overlap(&self) -> Result<&Array2<Real>> {
         self.system.overlap(
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             self.work.gxtb_preparation_context(),
         )
     }
@@ -594,7 +594,7 @@ impl GxtbCalculation {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(state) = pending.as_mut() {
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             {
                 let context = self.work.gxtb_preparation_context().ok_or_else(|| {
                     self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -650,14 +650,14 @@ impl GxtbCalculation {
                     error
                 })?;
             }
-            #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
+            #[cfg(not(feature = "webgpu"))]
             {
                 let _ = state;
                 return Err(Error::InvalidInput(
                     "resident state is unavailable on this target".into(),
                 ));
             }
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             {
                 let state = pending.take().expect("pending state held under its lock");
                 assert!(

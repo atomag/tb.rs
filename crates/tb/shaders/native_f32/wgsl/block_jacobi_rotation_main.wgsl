@@ -60,7 +60,7 @@ fn block_jacobi_rotation_main(@builtin(workgroup_id) group: vec3<u32>, @builtin(
         rotations[params.pairs * 1024u + group.x] = select(1.0, 0.0, done != 0u);
     }
     workgroupBarrier();
-    if done != 0u {
+    if workgroupUniformLoad(&done) != 0u {
         for (var index = lane; index < 1024u; index += 128u) {
             rotations[group.x * 1024u + index] = u[index];
         }
@@ -130,7 +130,7 @@ fn block_jacobi_rotation_main(@builtin(workgroup_id) group: vec3<u32>, @builtin(
         }
         if lane == 0u { done = select(0u, 1u, norms[0].x <= 0.125 * params.tolerance * (1.0 + norms[0].y)); }
         workgroupBarrier();
-        if done != 0u { break; }
+        if workgroupUniformLoad(&done) != 0u { break; }
     }
     for (var index = lane; index < 1024u; index += 128u) {
         rotations[group.x * 1024u + index] = u[index];

@@ -17,7 +17,6 @@ struct GxtbH1FieldParamsGpu {
 }
 
 impl WebGpuContext {
-    #[cfg(not(target_arch = "wasm32"))]
     fn dispatch_gxtb_h1_anisotropy_field(
         &self,
         params: GxtbH1FieldParamsGpu,
@@ -47,7 +46,6 @@ impl WebGpuContext {
     }
 
     /// Evaluate the released static-H1 atom field and retain its vec4 buffer.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn gxtb_h1_anisotropy_field_buffer_f32(
         &self,
         input: &GxtbH1FieldInputF32,
@@ -114,7 +112,6 @@ impl WebGpuContext {
         )
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn gxtb_h1_anisotropy_field_indexed_buffer_f32(
         &self,
         input: &GxtbH1FieldInputF32,
@@ -206,7 +203,6 @@ impl WebGpuContext {
     }
 
     /// Evaluate the separately named released static-H1 atom field on WebGPU.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_h1_anisotropy_field_f32(
         &self,
         input: &GxtbH1FieldInputF32,

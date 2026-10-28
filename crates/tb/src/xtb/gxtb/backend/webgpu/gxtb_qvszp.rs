@@ -48,7 +48,6 @@ struct QvszpPrimitiveOutputGpu {
 
 impl WebGpuContext {
     /// Materialize source/binary g-xTB q-vSZP shells and local coefficient responses.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_qvszp_prepare_shells_f32(
         &self,
         atoms: &[GxtbQvszpAtomF32],

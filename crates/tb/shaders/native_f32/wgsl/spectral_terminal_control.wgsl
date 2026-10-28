@@ -45,8 +45,9 @@ fn spectral_terminal_start_main(@builtin(local_invocation_index) lane:u32) {
 // normalization and electron count.
 @compute @workgroup_size(256)
 fn spectral_terminal_check_main(@builtin(local_invocation_index) lane:u32) {
-    if certificate.flags.x==0u {write_work(false,lane);return;}
-    if params.thresholds.w!=0.0 && certificate.flags.z==0u {write_work(false,lane);return;}
+    if lane==0u {run_shared=select(0u,1u,certificate.flags.x!=0u
+        && (params.thresholds.w==0.0 || certificate.flags.z!=0u));}
+    if workgroupUniformLoad(&run_shared)==0u {write_work(false,lane);return;}
     var value=vec4<f32>(0.0);
     for(var i=lane;i<params.counts.x;i+=256u){
         var entry=vec4<f32>(partials[4u*i],partials[4u*i+1u],partials[4u*i+2u],partials[4u*i+3u]);

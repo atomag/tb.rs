@@ -8,13 +8,14 @@ use std::mem::size_of;
 use std::ops::{Deref, Range};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use wgpu::util::{DeviceExt, StagingBelt};
+#[cfg(target_arch = "wasm32")]
+use crate::browser::block_on;
+#[cfg(not(target_arch = "wasm32"))]
+use pollster::block_on;
 
-#[cfg(not(target_arch = "wasm32"))]
 const UPLOAD_BELT_CHUNK_SIZE: u64 = 1 << 20;
-#[cfg(not(target_arch = "wasm32"))]
 // Resident terminal state, parity/energy components, weighted density and timestamps.
-const MAX_READBACK_RANGES: usize = 22;
-#[cfg(not(target_arch = "wasm32"))]
+const MAX_READBACK_RANGES: usize = 24;
 pub(super) const DISPATCH_INDIRECT_ARGUMENT_BYTES: u64 = 3 * size_of::<u32>() as u64;
 
 #[repr(C)]
@@ -31,7 +32,6 @@ impl From<[u32; 3]> for ResidentDispatchIndirectArgs {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 enum ResidentDispatchMode<'a> {
     Direct,
     Indirect {
@@ -40,13 +40,11 @@ enum ResidentDispatchMode<'a> {
     },
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct ResidentDispatchCursor<'a> {
     mode: ResidentDispatchMode<'a>,
     count: usize,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl<'a> ResidentDispatchCursor<'a> {
     pub(super) fn direct() -> Self {
         Self {
@@ -106,10 +104,10 @@ impl<'a> ResidentDispatchCursor<'a> {
 }
 
 mod telemetry;
+mod completion;
 use telemetry::WebGpuTelemetry;
 pub(crate) use telemetry::WebGpuTelemetrySnapshot;
 
-#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 #[repr(C)]
@@ -171,7 +169,6 @@ pub(crate) struct WebGpuShared {
     pipelines: Mutex<HashMap<(&'static str, &'static str), wgpu::ComputePipeline>>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 enum ReadbackSignalState {
     Idle,
     Pending,
@@ -179,13 +176,11 @@ enum ReadbackSignalState {
     Failed(String),
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct ReadbackSignal {
     state: Mutex<ReadbackSignalState>,
     ready: Condvar,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl ReadbackSignal {
     fn new() -> Self {
         Self {
@@ -256,16 +251,28 @@ impl ReadbackSignal {
                     )));
                 }
                 ReadbackSignalState::Pending => {
-                    let (next, timeout) = self
-                        .ready
-                        .wait_timeout(state, Duration::from_secs(30))
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    state = next;
-                    if timeout.timed_out() && matches!(*state, ReadbackSignalState::Pending) {
-                        *state = ReadbackSignalState::Idle;
-                        return Err(Error::External(format!(
-                            "wait for WebGPU readback {label}: timed out"
-                        )));
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        drop(state);
+                        crate::browser::yield_pending();
+                        state = self
+                            .state
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let (next, timeout) = self
+                            .ready
+                            .wait_timeout(state, Duration::from_secs(30))
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        state = next;
+                        if timeout.timed_out() && matches!(*state, ReadbackSignalState::Pending) {
+                            *state = ReadbackSignalState::Idle;
+                            return Err(Error::External(format!(
+                                "wait for WebGPU readback {label}: timed out"
+                            )));
+                        }
                     }
                 }
                 ReadbackSignalState::Idle => {
@@ -278,21 +285,18 @@ impl ReadbackSignal {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct ReadbackStaging {
     buffer: wgpu::Buffer,
     capacity: usize,
     signal: Arc<ReadbackSignal>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct ReadbackPool {
     free: Vec<ReadbackStaging>,
     pending: Vec<ReadbackStaging>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl ReadbackPool {
     fn reclaim_completed(&mut self) {
         let mut index = 0;
@@ -310,7 +314,6 @@ impl ReadbackPool {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct GeometryBufferEntry {
     size: u64,
@@ -320,13 +323,11 @@ struct GeometryBufferEntry {
     cursor: usize,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct GeometryBufferPool {
     entries: HashMap<String, Vec<GeometryBufferEntry>>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl GeometryBufferPool {
     fn entry_mut(&mut self, label: &str, size: u64, usage: u32) -> &mut GeometryBufferEntry {
         if !self.entries.contains_key(label) {
@@ -361,21 +362,18 @@ impl GeometryBufferPool {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct GeometryStaticBufferEntry {
     key: Box<[u8]>,
     size: u64,
     buffer: wgpu::Buffer,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct PreparedGeometryBufferEntry {
     size: u64,
     usage: u32,
     buffers: [wgpu::Buffer; 2],
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct PreparedGeometryBufferPool {
     active: usize,
@@ -384,7 +382,6 @@ struct PreparedGeometryBufferPool {
     entries: HashMap<String, PreparedGeometryBufferEntry>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn geometry_reusable_label(label: &str) -> bool {
     // Algebra graphs survive a geometry rewind. Their Jacobi metadata must
     // remain private when a canonical subproblem is constructed afterwards;
@@ -392,7 +389,6 @@ fn geometry_reusable_label(label: &str) -> bool {
     label.starts_with("resident ") || label.starts_with("g-xTB ") || label.starts_with("Löwdin ")
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn prepared_geometry_output_label(label: &str) -> bool {
     matches!(
         label,
@@ -406,7 +402,6 @@ fn prepared_geometry_output_label(label: &str) -> bool {
 ///
 /// The ticket is deliberately raw: callers choose the typed decoder at the join
 /// point, allowing CPU work to proceed while the GPU completes the copy.
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct ReadbackTicket {
     shared: Arc<WebGpuShared>,
     telemetry: Arc<WebGpuTelemetry>,
@@ -420,14 +415,14 @@ pub(super) struct ReadbackTicket {
     mapped: bool,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl ReadbackTicket {
     fn ensure_mapped(&mut self) -> Result<()> {
         if self.mapped {
             return Ok(());
         }
         self.telemetry.record_hard_wait();
-        let wait_started = std::time::Instant::now();
+        let wait_started = crate::time::Instant::now();
+        #[cfg(not(target_arch = "wasm32"))]
         self.shared
             .device
             .poll(wgpu::PollType::Wait {
@@ -458,7 +453,7 @@ impl ReadbackTicket {
 
     fn decode_mapped<R>(&self, decode: impl FnOnce(&[&[u8]]) -> Result<R>) -> Result<R> {
         debug_assert!(self.mapped);
-        let decode_started = std::time::Instant::now();
+        let decode_started = crate::time::Instant::now();
         let staging = self
             .staging
             .as_ref()
@@ -518,7 +513,6 @@ impl ReadbackTicket {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Drop for ReadbackTicket {
     fn drop(&mut self) {
         let Some(staging) = self.staging.take() else {
@@ -552,37 +546,22 @@ pub(crate) struct WebGpuContext {
     // Immutable parameters survive geometry invalidation. Keys include every
     // byte and the length; equal payloads are safe across uniform layouts.
     uniforms: Mutex<HashMap<Box<[u8]>, wgpu::Buffer>>,
-    #[cfg(not(target_arch = "wasm32"))]
     geometry_buffers: Mutex<GeometryBufferPool>,
-    #[cfg(not(target_arch = "wasm32"))]
     geometry_static_buffers: Mutex<HashMap<String, GeometryStaticBufferEntry>>,
-    #[cfg(not(target_arch = "wasm32"))]
     prepared_geometry_buffers: Mutex<PreparedGeometryBufferPool>,
     projector_resident: Mutex<Option<ProjectorResident>>,
-    #[cfg(not(target_arch = "wasm32"))]
     spectral_resident: Mutex<Option<eigensolver::ScfSpectralResident>>,
-    #[cfg(not(target_arch = "wasm32"))]
     resident_fock_diis: Mutex<Option<diis::ResidentFockDiisGraph>>,
-    #[cfg(not(target_arch = "wasm32"))]
     gxtb_scf_fock: Mutex<Option<gxtb_scf::GxtbScfFockResident>>,
-    #[cfg(not(target_arch = "wasm32"))]
     gxtb_potential: Mutex<Option<gxtb_potential::GxtbPotentialResident>>,
-    #[cfg(not(target_arch = "wasm32"))]
     gxtb_fused_potential_fock: Mutex<Option<gxtb_fused::GxtbFusedPotentialFockResident>>,
-    #[cfg(not(target_arch = "wasm32"))]
     gxtb_resident_density_fock: Mutex<Option<gxtb_resident_fock::GxtbResidentDensityFockGraph>>,
-    #[cfg(not(target_arch = "wasm32"))]
     gxtb_geometry_signature: Mutex<Option<u64>>,
-    #[cfg(not(target_arch = "wasm32"))]
     gxtb_resident_scf: Mutex<Option<gxtb_resident_scf::GxtbResidentCanonicalMacrocycle>>,
-    #[cfg(not(target_arch = "wasm32"))]
     gxtb_restart_density: Mutex<Option<wgpu::Buffer>>,
-    #[cfg(not(target_arch = "wasm32"))]
     gxtb_last_resident_cycles: Mutex<Option<usize>>,
     telemetry: Arc<WebGpuTelemetry>,
-    #[cfg(not(target_arch = "wasm32"))]
     readback_pool: Arc<Mutex<ReadbackPool>>,
-    #[cfg(not(target_arch = "wasm32"))]
     upload_belt: Mutex<StagingBelt>,
 }
 
@@ -675,6 +654,7 @@ impl WebGpuContext {
 
     async fn request_shared(selector: &gxtb::scf::AdapterSelector) -> Result<WebGpuShared> {
         let descriptor = Self::instance_descriptor();
+        #[cfg(not(target_arch = "wasm32"))]
         let backends = descriptor.backends;
         let instance = wgpu::Instance::new(descriptor);
         #[cfg(target_arch = "wasm32")]
@@ -730,6 +710,8 @@ impl WebGpuContext {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("tb native-f32 WebGPU device"),
                 required_features,
+                #[cfg(target_arch = "wasm32")]
+                required_limits: adapter.limits(),
                 ..Default::default()
             })
             .await
@@ -754,45 +736,29 @@ impl WebGpuContext {
     }
 
     fn from_shared(shared: Arc<WebGpuShared>, device_requests: u64) -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
         let upload_belt = StagingBelt::new(shared.device.clone(), UPLOAD_BELT_CHUNK_SIZE);
         Self {
             shared,
             uniforms: Mutex::new(HashMap::new()),
-            #[cfg(not(target_arch = "wasm32"))]
             geometry_buffers: Mutex::new(GeometryBufferPool::default()),
-            #[cfg(not(target_arch = "wasm32"))]
             geometry_static_buffers: Mutex::new(HashMap::new()),
-            #[cfg(not(target_arch = "wasm32"))]
             prepared_geometry_buffers: Mutex::new(PreparedGeometryBufferPool::default()),
             projector_resident: Mutex::new(None),
-            #[cfg(not(target_arch = "wasm32"))]
             spectral_resident: Mutex::new(None),
-            #[cfg(not(target_arch = "wasm32"))]
             resident_fock_diis: Mutex::new(None),
-            #[cfg(not(target_arch = "wasm32"))]
             gxtb_scf_fock: Mutex::new(None),
-            #[cfg(not(target_arch = "wasm32"))]
             gxtb_potential: Mutex::new(None),
-            #[cfg(not(target_arch = "wasm32"))]
             gxtb_fused_potential_fock: Mutex::new(None),
-            #[cfg(not(target_arch = "wasm32"))]
             gxtb_resident_density_fock: Mutex::new(None),
-            #[cfg(not(target_arch = "wasm32"))]
             gxtb_geometry_signature: Mutex::new(None),
-            #[cfg(not(target_arch = "wasm32"))]
             gxtb_resident_scf: Mutex::new(None),
-            #[cfg(not(target_arch = "wasm32"))]
             gxtb_restart_density: Mutex::new(None),
-            #[cfg(not(target_arch = "wasm32"))]
             gxtb_last_resident_cycles: Mutex::new(None),
             telemetry: Arc::new(WebGpuTelemetry::new(
                 cfg!(test) || crate::diagnostics::flag("TB_DEBUG_WEBGPU_TELEMETRY"),
                 device_requests,
             )),
-            #[cfg(not(target_arch = "wasm32"))]
             readback_pool: Arc::new(Mutex::new(ReadbackPool::default())),
-            #[cfg(not(target_arch = "wasm32"))]
             upload_belt: Mutex::new(upload_belt),
         }
     }
@@ -813,6 +779,17 @@ impl WebGpuContext {
             .telemetry
             .record_device_initialization(started.elapsed());
         Ok(context)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn request_blocking() -> Result<Self> {
+        Self::request_blocking_with_selector(&gxtb::scf::AdapterSelector::Default)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn request_blocking_with_selector(selector: &gxtb::scf::AdapterSelector) -> Result<Self> {
+        let shared = crate::browser::block_on(Self::request_shared(selector))?;
+        Ok(Self::from_shared(Arc::new(shared), 1))
     }
 
     /// Request a native calculation context backed by the process-shared device.
@@ -842,14 +819,12 @@ impl WebGpuContext {
         Ok(context)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn shared_device_identity(&self) -> usize {
         Arc::as_ptr(&self.shared) as usize
     }
 
     /// Create a calculation session sharing the device and pipeline cache while
     /// owning independent resident graphs, staging storage, and telemetry.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn fork_session(&self) -> Self {
         Self::from_shared(Arc::clone(&self.shared), 0)
     }
@@ -953,7 +928,6 @@ impl WebGpuContext {
     }
 
     fn create_buffer(&self, descriptor: &wgpu::BufferDescriptor<'_>) -> wgpu::Buffer {
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(label) = descriptor.label.filter(|label| {
             geometry_reusable_label(label)
                 && !prepared_geometry_output_label(label)
@@ -983,7 +957,6 @@ impl WebGpuContext {
         &self,
         descriptor: &wgpu::util::BufferInitDescriptor<'_>,
     ) -> wgpu::Buffer {
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(label) = descriptor
             .label
             .filter(|label| geometry_reusable_label(label))
@@ -1044,7 +1017,6 @@ impl WebGpuContext {
             contents,
             usage: wgpu::BufferUsages::UNIFORM,
         };
-        #[cfg(not(target_arch = "wasm32"))]
         if geometry_reusable_label(label) {
             return self.create_buffer_init(&descriptor);
         }
@@ -1068,7 +1040,6 @@ impl WebGpuContext {
         buffer
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn create_geometry_static_storage_with<T: Pod>(
         &self,
         label: &str,
@@ -1188,7 +1159,6 @@ impl WebGpuContext {
         let usage = wgpu::BufferUsages::STORAGE
             | wgpu::BufferUsages::COPY_SRC
             | wgpu::BufferUsages::COPY_DST;
-        #[cfg(not(target_arch = "wasm32"))]
         if prepared_geometry_output_label(label) {
             let mut pool = self
                 .prepared_geometry_buffers
@@ -1248,7 +1218,6 @@ impl WebGpuContext {
         self.encode_dispatch_with_cursor(encoder, kernel, bindings, workgroups, &mut cursor);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn encode_dispatch_with_cursor(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1298,7 +1267,6 @@ impl WebGpuContext {
         self.queue.submit(Some(command_buffer))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn encode_upload(
         &self,
         belt: &mut StagingBelt,
@@ -1387,7 +1355,6 @@ impl WebGpuContext {
         self.submit(encoder.finish())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn ensure_readback_staging_capacity(&self, total_bytes: usize, label: &str) {
         let mut pool = self
             .readback_pool
@@ -1418,7 +1385,6 @@ impl WebGpuContext {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn acquire_readback_staging(&self, total_bytes: usize, label: &str) -> ReadbackStaging {
         let mut pool = self
             .readback_pool
@@ -1450,7 +1416,6 @@ impl WebGpuContext {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn readback_layout(
         &self,
         sources: &[(&wgpu::Buffer, usize)],
@@ -1497,7 +1462,6 @@ impl WebGpuContext {
         Ok((ranges, sources.len(), payload_bytes, total_bytes))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn begin_readback_many_after_submit_impl(
         &self,
         sources: &[(&wgpu::Buffer, usize)],
@@ -1508,7 +1472,7 @@ impl WebGpuContext {
         self.telemetry.record_readback(payload_bytes, total_bytes);
         let staging = self.acquire_readback_staging(total_bytes, &label);
         staging.signal.arm(&label)?;
-        let encode_started = std::time::Instant::now();
+        let encode_started = crate::time::Instant::now();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1547,7 +1511,6 @@ impl WebGpuContext {
         })
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn begin_readback_many_after_submit(
         &self,
         sources: &[(&wgpu::Buffer, usize)],
@@ -1556,7 +1519,6 @@ impl WebGpuContext {
         self.begin_readback_many_after_submit_impl(sources, Cow::Owned(label.to_string()))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn begin_readback_many_after_submit_static(
         &self,
         sources: &[(&wgpu::Buffer, usize)],
@@ -1565,7 +1527,6 @@ impl WebGpuContext {
         self.begin_readback_many_after_submit_impl(sources, Cow::Borrowed(label))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn begin_readback_many_impl(
         &self,
         mut encoder: wgpu::CommandEncoder,
@@ -1578,7 +1539,7 @@ impl WebGpuContext {
         self.telemetry.record_readback(payload_bytes, total_bytes);
         let staging = self.acquire_readback_staging(total_bytes, &label);
         staging.signal.arm(&label)?;
-        let encode_started = std::time::Instant::now();
+        let encode_started = crate::time::Instant::now();
         for (index, (source, bytes)) in sources.iter().enumerate() {
             encoder.copy_buffer_to_buffer(
                 source,
@@ -1615,7 +1576,6 @@ impl WebGpuContext {
         })
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn begin_readback_many(
         &self,
         encoder: wgpu::CommandEncoder,
@@ -1625,7 +1585,6 @@ impl WebGpuContext {
         self.begin_readback_many_impl(encoder, sources, Vec::new(), Cow::Owned(label.to_string()))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn begin_readback_many_static(
         &self,
         encoder: wgpu::CommandEncoder,
@@ -1635,7 +1594,6 @@ impl WebGpuContext {
         self.begin_readback_many_impl(encoder, sources, Vec::new(), Cow::Borrowed(label))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn readback_many<R>(
         &self,
         sources: &[(&wgpu::Buffer, usize)],
@@ -1649,7 +1607,6 @@ impl WebGpuContext {
             .finish(decode)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn readback<T: Pod>(&self, source: &wgpu::Buffer, len: usize, label: &str) -> Result<Vec<T>> {
         let bytes = len.checked_mul(size_of::<T>()).ok_or_else(|| {
             Error::InvalidInput(format!("WebGPU readback {label} size overflows usize"))
@@ -1664,7 +1621,6 @@ impl WebGpuContext {
 
     /// Start a same-topology geometry replacement. Temporary buffers rewind to
     /// their first occurrence and prepared outputs target the inactive slot.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn begin_gxtb_geometry_update(&self) {
         self.geometry_buffers
             .lock()
@@ -1685,7 +1641,6 @@ impl WebGpuContext {
     /// Restore the previous geometry identity after a fallible replacement step.
     /// Resident graphs are already invalidated by a changed signature and will be
     /// rebuilt from the active prepared-output slot on the next operation.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn abort_gxtb_geometry_update(&self) {
         self.geometry_buffers
             .lock()
@@ -1708,7 +1663,6 @@ impl WebGpuContext {
 
     /// Commit the prepared-output slot only after every fallible replacement
     /// check has succeeded. A failed preparation leaves the active slot intact.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn commit_gxtb_geometry_update(&self) {
         let mut pool = self
             .prepared_geometry_buffers
@@ -1735,7 +1689,6 @@ impl WebGpuContext {
 
     /// Retain resident SCF resources for one authoritative prepared graph.
     /// A changed graph identity invalidates every geometry-dependent device buffer.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn ensure_gxtb_geometry_signature(&self, signature: u64) {
         let changed = {
             let mut current = self
@@ -1755,7 +1708,6 @@ impl WebGpuContext {
     }
 
     /// Invalidate geometry products while retaining compatible algebra work and pipelines.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn reset_gxtb_scf_resident(&self) {
         let previous = self
             .gxtb_resident_scf
@@ -1792,7 +1744,6 @@ impl WebGpuContext {
     }
 
     /// Execute directed pair geometry on WebGPU and return packed f32 results.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn pair_geometry_f32(
         &self,
         positions: &[[f32; 3]],
@@ -1884,7 +1835,6 @@ impl WebGpuContext {
     }
 
     /// Evaluate the q-vSZP effective-charge descriptor for every atom on WebGPU.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn qvszp_effective_charges_f32(
         &self,
         charges: &[f32],
@@ -1943,7 +1893,6 @@ impl WebGpuContext {
     }
 
     /// Evaluate environment-dependent q-vSZP contraction coefficients on WebGPU.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn qvszp_contractions_f32(
         &self,
         base: &[f32],
@@ -2009,7 +1958,6 @@ impl WebGpuContext {
     }
 
     /// Symmetrize and diagonally equilibrate an AO metric on WebGPU.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn condition_metric_f32(
         &self,
         overlap: &[f32],
@@ -2093,7 +2041,6 @@ impl WebGpuContext {
     }
 
     /// Construct `P = Q diag(f) Qᵀ` on WebGPU.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn density_from_subspace_f32(
         &self,
         q: &[f32],
@@ -2147,7 +2094,6 @@ impl WebGpuContext {
     }
 
     /// Construct all logical-spin density channels in one command buffer and one readback.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn density_channels_from_subspace_f32(
         &self,
         channels: &[(&[f32], &[f32], usize)],
@@ -2238,7 +2184,6 @@ impl WebGpuContext {
     }
 
     /// Construct one or two logical-spin density channels in one submission and one map.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn density_channels_from_subspaces_f32(
         &self,
         channels: &[(&[f32], &[f32])],
@@ -2362,7 +2307,6 @@ impl WebGpuContext {
 
     /// Construct the analytical-gradient energy-weighted density
     /// `W = Q diag(f_i * epsilon_i) Qᵀ` on WebGPU.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn energy_weighted_density_from_subspace_f32(
         &self,
         q: &[f32],
@@ -2426,7 +2370,6 @@ impl WebGpuContext {
     }
 
     /// Form `Q + αD` on WebGPU after the host trust-region controller selects `α`.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn apply_trust_step_f32(
         &self,
         q: &[f32],
@@ -2478,7 +2421,6 @@ impl WebGpuContext {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 mod block_jacobi;
 pub(crate) use block_jacobi::resident_block_jacobi_sweep_budget;
 mod diis;
@@ -2520,14 +2462,13 @@ mod gxtb_multipole;
 mod gxtb_one_electron;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_pair.rs"]
 mod gxtb_pair;
-#[cfg(not(target_arch = "wasm32"))]
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_periodic.rs"]
 mod gxtb_periodic;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_potential.rs"]
 mod gxtb_potential;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_prepared.rs"]
 mod gxtb_prepared;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 pub(crate) use gxtb_prepared::GxtbOneElectronResident;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_qvszp.rs"]
 mod gxtb_qvszp;
@@ -2537,10 +2478,8 @@ mod gxtb_resident_d4;
 mod gxtb_resident_fock;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_resident_repulsion.rs"]
 mod gxtb_resident_repulsion;
-#[cfg(not(target_arch = "wasm32"))]
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_resident_response.rs"]
 mod gxtb_resident_response;
-#[cfg(not(target_arch = "wasm32"))]
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_direct_resident_response.rs"]
 mod gxtb_direct_resident_response;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_resident_scf.rs"]
@@ -2558,7 +2497,7 @@ mod linalg;
 #[cfg(test)]
 mod optimizer;
 mod resident_dispatch;
-#[cfg(not(target_arch = "wasm32"))]
+mod occupied;
 mod stage_timing;
 
 fn align_up(value: usize, alignment: usize) -> Option<usize> {

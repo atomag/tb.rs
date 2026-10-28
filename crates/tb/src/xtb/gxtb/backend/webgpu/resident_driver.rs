@@ -3,59 +3,56 @@ use crate::scf::types::{ScfSettings, ScfTranslationBlockPolicy};
 use crate::xtb::gxtb;
 use mctc::io::{PeriodicBoundary, Structure};
 
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 use crate::basis::BasisSet;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 use crate::container::{ContainerCache, InteractionList};
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 use crate::coulomb::multipole::MultipoleInputScratch;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 use crate::coulomb::EffectiveCoulomb;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 use crate::disp::D4Dispersion;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 use crate::scf::convergence::ConvergenceStatus;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 use crate::scf::dense_fock::DenseFockInput;
 #[cfg(all(
     feature = "webgpu",
-    feature = "runtime-diagnostics",
-    not(target_arch = "wasm32")
+    feature = "runtime-diagnostics"
 ))]
 use crate::scf::dense_fock::DenseFockStateGeneration;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 use crate::scf::f32_native::{GxtbKfockShellMetaF32, GxtbResidentScfExecutionInputF32};
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 use crate::scf::info::ScfInfo;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 use crate::scf::model::ScfMethodInput;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 use crate::scf::problem::ScfProblem;
 #[cfg(all(
     feature = "webgpu",
-    feature = "runtime-diagnostics",
-    not(target_arch = "wasm32")
+    feature = "runtime-diagnostics"
 ))]
 use crate::scf::runtime::ScfScratch;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 use crate::scf::runtime::{GxtbSinglepointScfRuntime, RestartWavefunctionGuard};
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 use crate::scf::types::{InitialGuess, ScfResult};
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 use crate::spin::SpinPolarization;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 use crate::xtb::gxtb::exchange::GxtbKfockDirectPreparedF32;
 #[cfg(all(
     feature = "webgpu",
-    feature = "runtime-diagnostics",
-    not(target_arch = "wasm32")
+    feature = "runtime-diagnostics"
 ))]
 use crate::xtb::gxtb::scf::hooks::GxtbScfHooks;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 use crate::xtb::h0::CoreHamiltonian;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 use mctc::env::Real;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 use ndarray::{Array1, Array2};
 
 pub(super) const RESIDENT_SCF_MAX_NAO: usize = 1088;
@@ -70,7 +67,7 @@ mod pbc_resident_tests;
 /// prepared-runtime dependency here lets later phases replace the temporary
 /// boundary error with a single device-owned recurrence without re-entering
 /// method hooks between macrocycles.
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 pub(super) struct ResidentScfRunInput<'a> {
     pub(super) structure: &'a Structure,
     pub(super) basis: &'a BasisSet,
@@ -87,7 +84,7 @@ pub(super) struct ResidentScfRunInput<'a> {
     pub(super) icache: Option<&'a mut ContainerCache>,
 }
 
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 fn checked_f32_vec(values: impl IntoIterator<Item = Real>, label: &str) -> Result<Vec<f32>> {
     values
         .into_iter()
@@ -105,7 +102,7 @@ fn checked_f32_vec(values: impl IntoIterator<Item = Real>, label: &str) -> Resul
         .collect()
 }
 
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 fn checked_u32_vec(values: impl IntoIterator<Item = usize>, label: &str) -> Result<Vec<u32>> {
     values
         .into_iter()
@@ -118,13 +115,13 @@ fn checked_u32_vec(values: impl IntoIterator<Item = usize>, label: &str) -> Resu
         .collect()
 }
 
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 fn array2_from_f32(values: &[f32], n: usize, label: &str) -> Result<Array2<Real>> {
     Array2::from_shape_vec((n, n), values.iter().copied().map(Real::from).collect())
         .map_err(|error| Error::InvalidInput(format!("reshape resident {label}: {error}")))
 }
 
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 fn resident_repulsion_charge_parameters(model: &crate::xtb::gxtb::Model) -> Result<Vec<[f32; 4]>> {
     let element = &model.repulsion().element;
     model
@@ -163,7 +160,7 @@ fn resident_repulsion_charge_parameters(model: &crate::xtb::gxtb::Model) -> Resu
 /// into one indirect-dispatch budget, and the accepted device energy, potential,
 /// and electronic state are decoded by one terminal readback. Explicit parity
 /// diagnostics may independently evaluate the CPU reference after acceptance.
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 #[allow(clippy::too_many_lines)]
 pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<ScfResult> {
     let ResidentScfRunInput {
@@ -236,7 +233,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         model_cache,
         dense_fock,
         resident_state_pending,
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         webgpu,
         ..
     } = runtime;

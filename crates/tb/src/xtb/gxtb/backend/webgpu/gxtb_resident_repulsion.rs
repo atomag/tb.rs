@@ -18,7 +18,6 @@ pub(super) struct GxtbResidentRepulsionInputF32<'a> {
     pub(super) atom_count: usize,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct GxtbResidentRepulsionGraph {
     atom_count: usize,
     _params: wgpu::Buffer,
@@ -30,7 +29,6 @@ pub(super) struct GxtbResidentRepulsionGraph {
     bind_group: wgpu::BindGroup,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl GxtbResidentRepulsionGraph {
     pub(super) fn new(
         context: &WebGpuContext,

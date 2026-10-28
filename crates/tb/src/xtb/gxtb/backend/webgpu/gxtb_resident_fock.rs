@@ -37,7 +37,6 @@ fn mulliken_signature(input: GxtbMullikenReferenceF32<'_>) -> u64 {
     state
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct GxtbResidentDensityFockGraph {
     potential_signature: u64,
     fock_signature: u64,
@@ -61,7 +60,6 @@ pub(super) struct GxtbResidentDensityFockGraph {
     final_atom_scalar_dispatch: ResidentDispatch,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl GxtbResidentDensityFockGraph {
     pub(super) fn matches(
         &self,
@@ -579,7 +577,6 @@ impl GxtbResidentDensityFockGraph {
 }
 
 impl WebGpuContext {
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn clear_gxtb_resident_density_fock(&self) {
         *self
             .gxtb_resident_density_fock
@@ -590,7 +587,6 @@ impl WebGpuContext {
     /// Build restricted g-xTB Fock directly from an AO density. Mulliken state,
     /// first- through fourth-order potentials, AES, and Fock lowering remain on
     /// the device in one command submission.
-    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn gxtb_resident_density_fock_f32(
         &self,

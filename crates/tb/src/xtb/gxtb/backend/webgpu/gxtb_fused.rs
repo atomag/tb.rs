@@ -114,7 +114,6 @@ struct CompactShellParamsGpu {
     switch_values: [f32; 4],
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct CompactFusedPotentialFockResident {
     _shell_params: wgpu::Buffer,
     shell_state: wgpu::Buffer,
@@ -124,7 +123,6 @@ struct CompactFusedPotentialFockResident {
     shell_bind_group: wgpu::BindGroup,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct GxtbFusedPotentialFockResident {
     potential_signature: u64,
     fock_signature: u64,
@@ -153,7 +151,6 @@ pub(super) struct GxtbFusedPotentialFockResident {
     host_cpu_atom: Box<[AtomPotentialGpu]>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl GxtbFusedPotentialFockResident {
     fn matches(&self, potential: &GxtbPotentialResident, fock: &GxtbScfFockResident) -> bool {
         self.potential_signature == potential.signature
@@ -169,7 +166,6 @@ impl GxtbFusedPotentialFockResident {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn create_bind_group(
     context: &WebGpuContext,
     label: &'static str,
@@ -193,7 +189,6 @@ fn create_bind_group(
         })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn pack_aes_atoms_into(atoms: &[GxtbAesAtomF32], output: &mut [PotentialAesAtomGpu]) {
     debug_assert_eq!(atoms.len(), output.len());
     for (atom, packed) in atoms.iter().zip(output) {
@@ -211,7 +206,6 @@ fn pack_aes_atoms_into(atoms: &[GxtbAesAtomF32], output: &mut [PotentialAesAtomG
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn pack_cpu_residual_into(
     shell_potential: &[[f32; 2]],
     atom_dipole_potential: &[[[f32; 3]; 2]],
@@ -252,7 +246,6 @@ fn pack_cpu_residual_into(
 }
 
 impl WebGpuContext {
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn clear_gxtb_fused_potential_fock_resident(&self) {
         *self
             .gxtb_fused_potential_fock
@@ -260,7 +253,6 @@ impl WebGpuContext {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn prepare_gxtb_fused_potential_fock_resident(&self) -> Result<()> {
         let potential_guard = self
             .gxtb_potential
@@ -472,7 +464,6 @@ impl WebGpuContext {
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_gxtb_fused_generation_kfock_resident_f32(
         &self,
@@ -548,7 +539,6 @@ impl WebGpuContext {
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_gxtb_fused_potential_fock_resident_f32(
         &self,
@@ -572,7 +562,6 @@ impl WebGpuContext {
         )
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_gxtb_fused_generation_fock_resident_f32(
         &self,
@@ -596,7 +585,6 @@ impl WebGpuContext {
         )
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     fn begin_gxtb_fused_potential_fock_resident_impl(
         &self,
@@ -996,7 +984,6 @@ impl WebGpuContext {
         Ok(GxtbScfFockTicket::new(readback, square, nspin))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn gxtb_fused_potential_fock_resident_f32(
         &self,

@@ -32,15 +32,15 @@ pub(crate) struct GxtbScfHooks<'a> {
     include_repulsion: bool,
     #[cfg_attr(any(not(feature = "webgpu"), target_arch = "wasm32"), allow(dead_code))]
     webgpu_policy: gxtb::scf::IterationPolicy,
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     webgpu: Option<&'a mut crate::scf::f32_native::WebGpuContext>,
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     fused_dynamic: super::webgpu::GxtbFusedDynamicInputs,
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     fused_dynamic_ready: bool,
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     fused_fock_scratch: super::webgpu::GxtbFockDynamicScratch,
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     fused_kfock_scratch: super::webgpu::GxtbKfockDynamicScratch,
 }
 
@@ -53,11 +53,11 @@ impl<'a> GxtbScfHooks<'a> {
         model: &'a Model,
         model_cache: &'a mut RuntimeCache,
         webgpu_policy: gxtb::scf::IterationPolicy,
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))] mut webgpu: Option<
+        #[cfg(feature = "webgpu")] mut webgpu: Option<
             &'a mut crate::scf::f32_native::WebGpuContext,
         >,
     ) -> Self {
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         if let Some(context) = webgpu.as_deref_mut() {
             context.reset_telemetry();
         }
@@ -70,15 +70,15 @@ impl<'a> GxtbScfHooks<'a> {
             model_cache,
             include_repulsion: true,
             webgpu_policy,
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             webgpu,
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             fused_dynamic: super::webgpu::GxtbFusedDynamicInputs::default(),
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             fused_dynamic_ready: false,
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             fused_fock_scratch: super::webgpu::GxtbFockDynamicScratch::default(),
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             fused_kfock_scratch: super::webgpu::GxtbKfockDynamicScratch::default(),
         }
     }
@@ -91,7 +91,7 @@ impl<'a> GxtbScfHooks<'a> {
 
 impl Drop for GxtbScfHooks<'_> {
     fn drop(&mut self) {
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         if let Some(context) = self.webgpu.as_deref() {
             context.emit_telemetry("gxtb_scf");
         }
@@ -406,7 +406,7 @@ impl ScfExecutionHooks for GxtbScfHooks<'_> {
         channels: &mut [Array2<f64>],
         dense_fock: Option<&mut dyn crate::scf::dense_fock::DenseFockContribution>,
     ) -> Result<Option<Box<dyn PendingScfFockChannels>>> {
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         {
             if self.webgpu_policy.uses_async_fock_overlap()
                 && input.basis.nao() >= GENERATION_FOCK_PIPELINE_MIN_NAO
@@ -466,7 +466,7 @@ impl ScfExecutionHooks for GxtbScfHooks<'_> {
             }
             return Ok(None);
         }
-        #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
+        #[cfg(not(feature = "webgpu"))]
         {
             let _ = (input, channels, dense_fock);
             if self.webgpu_policy.uses_fused_hybrid() {
@@ -484,7 +484,7 @@ impl ScfExecutionHooks for GxtbScfHooks<'_> {
         input: ScfExecutionFockInput<'_>,
         channels: &mut [ndarray::Array2<Real>],
     ) -> Result<bool> {
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         {
             if self.webgpu_policy.uses_fused_hybrid() {
                 let context = self.webgpu.as_deref().ok_or_else(|| {
@@ -531,7 +531,7 @@ impl ScfExecutionHooks for GxtbScfHooks<'_> {
         &mut self,
         wavefunction: &mut crate::electronic::ElectronicState,
     ) -> Result<bool> {
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         if self.webgpu_policy.uses_gpu_density_and_xmat() {
             if let Some(context) = self.webgpu.as_deref() {
                 return match super::webgpu::update_density(context, wavefunction) {
@@ -553,7 +553,7 @@ impl ScfExecutionHooks for GxtbScfHooks<'_> {
         &mut self,
         wavefunction: &mut crate::electronic::ElectronicState,
     ) -> Result<bool> {
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         if self.webgpu_policy.uses_gpu_density_and_xmat() {
             if let Some(context) = self.webgpu.as_deref() {
                 return match super::webgpu::update_energy_weighted_density(context, wavefunction) {
@@ -600,7 +600,7 @@ impl ScfMethodHooks for GxtbScfHooks<'_> {
         multipole_input: &mut crate::coulomb::multipole::MultipoleInputScratch,
         atom_buffer: &mut ndarray::Array1<Real>,
     ) -> Result<()> {
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         {
             self.fused_dynamic_ready = false;
             if self.webgpu_policy.uses_fused_hybrid() {

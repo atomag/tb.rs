@@ -52,11 +52,13 @@ def run(command, timeout, env=None):
     }
 
 
-def test_executable(build_timeout, cargo_config=(), profile=None):
+def test_executable(build_timeout, cargo_config=(), profile=None, manifest=None):
     command = [
         "cargo", "test", "--offline", "-p", "tb", "--lib", "--features", "webgpu",
         "--no-run", "--message-format=json",
     ]
+    if manifest is not None:
+        command.extend(["--manifest-path", str(manifest)])
     for config in cargo_config:
         command.extend(["--config", config])
     if profile is not None:
@@ -101,9 +103,10 @@ def main():
     parser.add_argument("--evidence", type=Path)
     parser.add_argument("--cargo-config", action="append", default=[], help="Cargo configuration override")
     parser.add_argument("--profile", help="Cargo build profile; the default remains the test profile")
+    parser.add_argument("--manifest-path", type=Path, help="Explicit workspace manifest when invoked outside the checkout")
     args = parser.parse_args()
 
-    executable, build = test_executable(args.build_timeout, args.cargo_config, args.profile)
+    executable, build = test_executable(args.build_timeout, args.cargo_config, args.profile, args.manifest_path)
     record = {"build": build}
     if not executable:
         print(json.dumps({"stage": "build", "passed": False, "record": record}, indent=2))

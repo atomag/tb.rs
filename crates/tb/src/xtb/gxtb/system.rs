@@ -38,7 +38,7 @@ pub(crate) struct GxtbSystem {
     // inverse/forward lattice transform can change the last floating-point bit.
     prepared_structure: Structure,
     h0_digest: [u8; 32],
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     host_overlap: std::sync::OnceLock<ndarray::Array2<Real>>,
 }
 
@@ -90,7 +90,7 @@ impl GxtbSystem {
             structure: structure.clone(),
             prepared_structure: canonical_structure,
             h0_digest,
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             host_overlap: std::sync::OnceLock::new(),
         })
     }
@@ -153,11 +153,11 @@ impl GxtbSystem {
 
     pub(crate) fn overlap(
         &self,
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))] context: Option<
+        #[cfg(feature = "webgpu")] context: Option<
             &crate::scf::f32_native::WebGpuContext,
         >,
     ) -> Result<&ndarray::Array2<Real>> {
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         if let Some(device) = self.prepared.device_one_electron.as_ref() {
             if let Some(overlap) = self.host_overlap.get() {
                 return Ok(overlap);

@@ -50,7 +50,6 @@ pub(super) struct PotentialAesAtomGpu {
     pub(super) quadrupole1: [f32; 4],
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct PotentialPass {
     pub(super) label: &'static str,
     pub(super) pipeline: wgpu::ComputePipeline,
@@ -58,7 +57,6 @@ pub(super) struct PotentialPass {
     pub(super) workgroups: [u32; 3],
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct GxtbPotentialResident {
     pub(super) signature: u64,
     pub(super) shell_count: usize,
@@ -93,7 +91,6 @@ pub(super) struct GxtbPotentialResident {
     _static_buffers: Vec<wgpu::Buffer>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl GxtbPotentialResident {
     pub(super) fn encode_in_pass(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>) {
         for resident_pass in &self.passes {
@@ -148,7 +145,6 @@ pub(crate) struct GxtbPotentialBundleF32 {
     pub(crate) aes: GxtbAesPotentialF32,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn append_static_block(
     target: &mut Vec<f32>,
     values: &[f32],
@@ -165,7 +161,6 @@ fn append_static_block(
     Ok(offset)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn resident_pass(
     context: &WebGpuContext,
     entry_point: &str,
@@ -202,7 +197,6 @@ fn resident_pass(
 }
 
 impl WebGpuContext {
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_potential_resident_matches(
         &self,
         signature: u64,
@@ -226,7 +220,6 @@ impl WebGpuContext {
     }
 
     /// Retain all geometry/model-static potential resources and bind groups.
-    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_gxtb_potential_resident_f32(
         &self,
@@ -767,7 +760,6 @@ impl WebGpuContext {
     }
 
     /// Update SCF-dependent state, execute all potential passes once, and map all outputs once.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_potential_resident_f32(
         &self,
         shell_charge: &[f32],
