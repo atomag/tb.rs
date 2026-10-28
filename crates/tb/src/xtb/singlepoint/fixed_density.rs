@@ -759,7 +759,7 @@ fn fixed_density_ledger_in_runtime(
             &gxtb.model,
             &mut gxtb.model_cache,
             gxtb::scf::IterationPolicy::CpuF64,
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             None,
         );
         if !include_classical_dynamic_hooks {

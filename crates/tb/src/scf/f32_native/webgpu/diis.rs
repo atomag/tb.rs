@@ -38,7 +38,6 @@ pub(crate) struct ResidentFockDiisStepF32 {
     pub(crate) solve_succeeded: bool,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct ResidentFockDiisGraph {
     settings: FockDiisSettings,
     vector_len: usize,
@@ -56,7 +55,6 @@ pub(super) struct ResidentFockDiisGraph {
     bind_group: wgpu::BindGroup,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl ResidentFockDiisGraph {
     pub(super) fn new(
         context: &WebGpuContext,
@@ -410,7 +408,6 @@ fn packed_gpu_diis_matches_dense_history_bitwise_through_rollover_and_reset() {
 }
 
 impl WebGpuContext {
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn resident_fock_diis_sequence_f32(
         &self,
         raw_focks: &[&[f32]],

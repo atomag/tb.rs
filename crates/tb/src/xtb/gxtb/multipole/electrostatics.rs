@@ -10,7 +10,7 @@
 //! - Released `get_multipole_matrix/get_potential` ownership for the full
 //!   five-channel Eq. 116 Fock source, including internal-CN dipole scaling.
 
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 #[path = "resident_response.rs"]
 mod resident_response;
 

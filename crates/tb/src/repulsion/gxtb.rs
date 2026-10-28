@@ -13,10 +13,10 @@ mod self_image_tests;
 #[path = "gxtb_periodic_pair_tests.rs"]
 mod periodic_pair_tests;
 
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 #[path = "gxtb_resident_response.rs"]
 mod resident_response;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 pub(crate) use resident_response::add_periodic_resident_repulsion_response;
 
 use mctc::env::Real;

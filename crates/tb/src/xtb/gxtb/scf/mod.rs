@@ -2,7 +2,7 @@
 
 pub(crate) mod hooks;
 pub mod policy;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 pub(crate) mod webgpu;
 
 pub use super::model::RuntimeCache;

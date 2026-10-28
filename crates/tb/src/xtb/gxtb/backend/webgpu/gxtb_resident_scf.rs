@@ -6,13 +6,11 @@ use super::gxtb_kfock::{
 };
 use super::gxtb_mulliken::AtomMullikenStateGpu;
 use super::gxtb_potential::GxtbPotentialResident;
-#[cfg(not(target_arch = "wasm32"))]
 use super::gxtb_resident_d4::GxtbResidentClassicalGraph;
 use super::gxtb_resident_d4::GxtbResidentD4InputF32;
 use super::gxtb_resident_fock::GxtbResidentDensityFockGraph;
 use super::gxtb_resident_repulsion::GxtbResidentRepulsionInputF32;
 use super::gxtb_scf::GxtbScfFockResident;
-#[cfg(not(target_arch = "wasm32"))]
 use super::stage_timing::GpuStageTimestampQueries;
 use super::*;
 use crate::error::{Error, Result};
@@ -26,7 +24,6 @@ use wgpu::util::DeviceExt;
 
 // A scheduling hint controls only checkpoint spacing. A missed prediction
 // continues through the complete unchanged SCF iteration budget.
-#[cfg(not(target_arch = "wasm32"))]
 fn resident_command_batch_cycles(trace: bool, restart: bool, previous: usize, n: usize) -> usize {
     if trace {
         1
@@ -68,7 +65,6 @@ fn resident_command_batch_hint_preserves_full_budget() {
 const RESIDENT_EXTRA_ENERGY_SLOTS: usize = 4;
 const RESIDENT_REPULSION_ENERGY_SLOT: usize = 0;
 const RESIDENT_D4_ENERGY_SLOT: usize = 1;
-#[cfg(not(target_arch = "wasm32"))]
 const RESIDENT_SCF_TIMESTAMP_STAGES: &[&str] = &[
     "diis",
     "canonical_eigensolve_and_density",
@@ -133,7 +129,6 @@ impl Default for GxtbResidentConvergenceSettings {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn decode_resident_scf_diagnostics(
     control: GxtbResidentScfControlGpu,
     certificate: Option<TerminalCertificateGpu>,
@@ -217,7 +212,6 @@ fn resident_diagnostics_distinguish_latched_and_unevaluated_checks() {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct GxtbResidentScfControl {
     _energy_params: wgpu::Buffer,
     _potential_energy_params: wgpu::Buffer,
@@ -235,7 +229,6 @@ struct GxtbResidentScfControl {
     control_bind_group: wgpu::BindGroup,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl GxtbResidentScfControl {
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -251,6 +244,7 @@ impl GxtbResidentScfControl {
         indirect_dispatches: &wgpu::Buffer,
         dispatches_per_cycle: usize,
         settings: GxtbResidentConvergenceSettings,
+        occupied_force: bool,
     ) -> Result<Self> {
         if settings.max_cycles == 0
             || !settings.energy_threshold.is_finite()
@@ -296,7 +290,7 @@ impl GxtbResidentScfControl {
             thresholds: [
                 settings.energy_threshold,
                 settings.density_threshold,
-                0.0,
+                if occupied_force { 1e-6 } else { 0.0 },
                 0.0,
             ],
         };
@@ -584,7 +578,6 @@ struct TerminalCertificateGpu {
     quality: [f32; 4],
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct TerminalRefinementGraph {
     params: [wgpu::Buffer; 2],
     state: wgpu::Buffer,
@@ -601,7 +594,6 @@ pub(super) struct TerminalRefinementGraph {
     schedule: Vec<ResidentDispatchIndirectArgs>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl TerminalRefinementGraph {
     const MAX_STEPS: usize = 4;
     // Four history slots learn multiple response modes. Actual corrections
@@ -915,6 +907,7 @@ pub(super) struct GxtbResidentCanonicalMacrocycleInput<'a> {
     pub(super) max_local_shells: usize,
     pub(super) kfock_coefficients: GxtbKfockResidentCoefficientInputF32<'a>,
     pub(super) convergence: GxtbResidentConvergenceSettings,
+    pub(super) force_stationarity: bool,
 }
 
 /// One canonical restricted closed-shell g-xTB SCF state transition.
@@ -929,8 +922,9 @@ pub(super) struct GxtbResidentCanonicalMacrocycleInput<'a> {
 ///
 /// without submitting work or mapping a buffer. The final device copy makes
 /// the complete generated Fock the input of the following encoded cycle.
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct GxtbResidentCanonicalMacrocycle {
+    force_stationarity: bool,
+    occupied: Option<super::occupied::OccupiedGraph>,
     n: usize,
     square: usize,
     potential_signature: u64,
@@ -961,7 +955,6 @@ pub(super) struct GxtbResidentCanonicalMacrocycle {
     nuclear_response: Option<super::gxtb_resident_response::ResidentNuclearResponse>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl GxtbResidentCanonicalMacrocycle {
     pub(super) fn new(
         context: &WebGpuContext,
@@ -1062,11 +1055,10 @@ impl GxtbResidentCanonicalMacrocycle {
                 ResidentFockDiisGraph::new_symmetric_with_current(context, &raw_fock, n, settings)?
             }
         };
-        // A small periodic cell still needs raw-Fock certification after a
-        // lattice change. Keep the established finite small-system policy;
-        // require metric/terminal refinement for every periodic AO dimension.
-        let metric_repair_required =
-            ScfSpectralResident::precision_aware_dimension(n) || potential.periodic_aes.is_some();
+        // Molecular forces require the same physical metric and terminal
+        // stationarity contract as periodic and large-system execution.
+        let metric_repair_required = input.force_stationarity
+            || ScfSpectralResident::precision_aware_dimension(n) || potential.periodic_aes.is_some();
         let mut cached_spectral = context
             .spectral_resident
             .lock()
@@ -1138,6 +1130,11 @@ impl GxtbResidentCanonicalMacrocycle {
             input.kfock_coefficients,
         )?;
 
+        let occupied = if input.force_stationarity && potential.periodic_aes.is_none() {
+            Some(super::occupied::OccupiedGraph::new(context,n,input.electron_counts[0] as usize,
+                spectral.coefficients(0).unwrap(),diis.current_fock(),&fock.overlap_buffer,diis.state())?)
+        } else { None };
+
         let mut cycle_dispatches = Vec::with_capacity(30);
         diis.append_dispatches(&mut cycle_dispatches);
         spectral.append_dispatches(&mut cycle_dispatches)?;
@@ -1146,6 +1143,7 @@ impl GxtbResidentCanonicalMacrocycle {
         kfock.append_dispatches(&mut cycle_dispatches);
         cycle_dispatches.push([div_ceil(to_u32(square, "SCF Fock extent")?, 64), 1, 1].into());
         GxtbResidentScfControl::append_reduction_dispatches(&mut cycle_dispatches);
+        if let Some(graph) = &occupied { graph.append_dispatches(&mut cycle_dispatches); }
         let cycle_dispatch_template =
             context.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("resident SCF immutable dispatch template"),
@@ -1175,6 +1173,7 @@ impl GxtbResidentCanonicalMacrocycle {
             &indirect_dispatches,
             dispatches_per_cycle,
             input.convergence,
+            occupied.is_some(),
         )?;
         let handoff_pipeline = context.pipeline(find_kernel("gxtb_resident_scf_handoff_main")?);
         let handoff_bind_group = context
@@ -1209,7 +1208,7 @@ impl GxtbResidentCanonicalMacrocycle {
                 ],
             });
 
-        let terminal = if spectral.precision_reconditioned() {
+        let terminal = if spectral.precision_reconditioned() && occupied.is_none() {
             let matrix = [div_ceil(n as u32, 16), div_ceil(n as u32, 16), 1];
             let occupied = input.electron_counts[0].ceil() as u32;
             let virtuals = n as u32 - occupied;
@@ -1299,6 +1298,8 @@ impl GxtbResidentCanonicalMacrocycle {
         };
 
         Ok(Self {
+            force_stationarity: input.force_stationarity,
+            occupied,
             n,
             square,
             potential_signature: potential.signature,
@@ -1347,6 +1348,7 @@ impl GxtbResidentCanonicalMacrocycle {
 
     fn matches_request(&self, input: &GxtbResidentScfExecutionInputF32<'_>) -> bool {
         self.n == input.mulliken.ao_to_shell.len()
+            && (!input.build_xmat || self.force_stationarity)
             && self.convergence.max_cycles == input.max_cycles
             && self.convergence.energy_threshold == input.energy_threshold
             && self.convergence.density_threshold == input.density_threshold
@@ -1578,14 +1580,9 @@ impl GxtbResidentCanonicalMacrocycle {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         let commands = std::mem::replace(encoder, replacement).finish();
-        let started = std::time::Instant::now();
+        let started = crate::time::Instant::now();
         let submission = context.queue.submit([commands]);
-        context
-            .device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
-                timeout: Some(std::time::Duration::from_secs(30)),
-            })
+        context.wait_submission(submission)
             .map_err(|error| Error::External(format!("diagnostic GPU stage fence: {error}")))?;
         eprintln!(
             "DBG_WEBGPU_STAGE_FENCE stage={label} wall_ms={:.6}",
@@ -1669,6 +1666,10 @@ impl GxtbResidentCanonicalMacrocycle {
                 }
                 self.control
                     .encode_reductions_with_cursor(context, encoder, &mut cursor);
+                if let Some(graph) = &self.occupied {
+                    let mut pass = encoder.begin_compute_pass(&Default::default());
+                    graph.encode_cycle(context,&mut pass,&mut cursor);
+                }
                 self.control.encode_convergence(context, encoder);
                 if let Some(timestamps) = stage_timestamps {
                     timestamps.write_end(encoder, 5)?;
@@ -1748,6 +1749,7 @@ impl GxtbResidentCanonicalMacrocycle {
                     cursor.dispatch(&mut pass, [1, 1, 1]);
                     context.telemetry.record_dispatch();
                 }
+                if let Some(graph) = &self.occupied { graph.encode_cycle(context,&mut pass,&mut cursor); }
                 pass.set_pipeline(&self.control.control_pipeline);
                 pass.set_bind_group(0, &self.control.control_bind_group, &[]);
                 pass.dispatch_workgroups(1, 1, 1);
@@ -1970,6 +1972,7 @@ impl GxtbResidentCanonicalMacrocycle {
     }
 
     pub(super) fn weighted_density(&self) -> &wgpu::Buffer {
+        if let Some(graph) = &self.occupied { return &graph.density; }
         self.spectral
             .weighted_density(0)
             .expect("restricted canonical macrocycle always has one weighted density")
@@ -2158,7 +2161,6 @@ pub(crate) struct GxtbResidentScfExecutionOutputF32 {
     pub(crate) error_code: u32,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl WebGpuContext {
     pub(crate) fn gxtb_resident_response_storage_bytes(&self) -> Option<u64> {
         let retained = self.gxtb_resident_scf.lock()
@@ -2631,6 +2633,7 @@ impl WebGpuContext {
             *retained = Some(GxtbResidentCanonicalMacrocycle::new_with_physics(
                 self,
                 GxtbResidentCanonicalMacrocycleInput {
+                    force_stationarity: input.build_xmat,
                     orthogonalizer: &orthogonalizer,
                     orthogonalizer_status: &orthogonalizer_status,
                     electron_counts: input.electron_counts,
@@ -2887,9 +2890,9 @@ impl WebGpuContext {
             }
         }
         if let Some(output) = checkpoint_output {
-            let validation = pollster::block_on(validation_scope.pop());
-            let memory = pollster::block_on(memory_scope.pop());
-            let internal = pollster::block_on(internal_scope.pop());
+            let validation = super::block_on(validation_scope.pop());
+            let memory = super::block_on(memory_scope.pop());
+            let internal = super::block_on(internal_scope.pop());
             if let Some(error) = validation.or(memory).or(internal) {
                 return Err(Error::External(format!(
                     "resident g-xTB SCF command submission failed: {error}"
@@ -2933,8 +2936,12 @@ impl WebGpuContext {
             timestamps.resolve(&mut encoder);
         }
         if input.build_xmat {
-            graph.spectral.prepare_weighted_density(self)?;
-            graph.spectral.encode_weighted_density(self, &mut encoder)?;
+            if let Some(occupied) = &graph.occupied {
+                occupied.encode_weighted(self, &mut encoder);
+            } else {
+                graph.spectral.prepare_weighted_density(self)?;
+                graph.spectral.encode_weighted_density(self, &mut encoder)?;
+            }
         }
         let mut sources = vec![
             (graph.final_orbital_energies(), n * size_of::<f32>()),
@@ -3033,9 +3040,9 @@ impl WebGpuContext {
             commands,
             Cow::Borrowed("production resident g-xTB SCF terminal state"),
         )?;
-        let validation = pollster::block_on(validation_scope.pop());
-        let memory = pollster::block_on(memory_scope.pop());
-        let internal = pollster::block_on(internal_scope.pop());
+        let validation = super::block_on(validation_scope.pop());
+        let memory = super::block_on(memory_scope.pop());
+        let internal = super::block_on(internal_scope.pop());
         if let Some(error) = validation.or(memory).or(internal) {
             return Err(Error::External(format!(
                 "resident g-xTB SCF command submission failed: {error}"
@@ -3493,6 +3500,7 @@ mod tests {
         let graph = GxtbResidentCanonicalMacrocycle::new_with_repulsion(
             context,
             GxtbResidentCanonicalMacrocycleInput {
+                force_stationarity: false,
                 orthogonalizer: &orthogonalizer,
                 orthogonalizer_status: &orthogonalizer_status,
                 electron_counts: [1.0, 1.0],
@@ -3950,6 +3958,7 @@ mod tests {
         let graph = GxtbResidentCanonicalMacrocycle::new_with_repulsion(
             &context,
             GxtbResidentCanonicalMacrocycleInput {
+                force_stationarity: false,
                 orthogonalizer: &orthogonalizer_buffer,
                 orthogonalizer_status: &orthogonalizer_status,
                 electron_counts: [1.0, 1.0],

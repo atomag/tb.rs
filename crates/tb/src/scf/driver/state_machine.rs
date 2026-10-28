@@ -2349,6 +2349,33 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             delta_p = physical_rms;
             let physical_density_converged = physical_rms < convergence_density;
             convergence_accepted &= physical_density_converged;
+            if build_xmat && structure.periodic == mctc::io::PeriodicBoundary::None {
+                // A mixed-Fock iteration RMS is not the variational condition
+                // required by the analytical gradient. Use the occupied factor
+                // residual for integer restricted states, otherwise FPS-SPF.
+                // g-xTB stores the physical operator in its upper triangle.
+                for fock in &mut physical.focks {
+                    for row in 0..fock.nrows() {
+                        for col in 0..row { fock[[row,col]] = fock[[col,row]]; }
+                    }
+                }
+                let integer_restricted = wfn.nspin == 1 && wfn.focc.len() == 2
+                    && wfn.focc[0].iter().zip(wfn.focc[1].iter())
+                        .all(|(&a,&b)| a == b && (a == 0.0 || a == 1.0))
+                    && wfn.focc[0].iter().any(|&a| a == 1.0)
+                    && wfn.focc[0].iter().zip(wfn.focc[0].iter().skip(1)).all(|(a,b)| a >= b);
+                let physical_gradient = if integer_restricted {
+                    let occupied = wfn.focc[0].iter().filter(|&&v| v == 1.0).count();
+                    crate::scf::orbital_gradient::occupied_stationarity_max(
+                        physical.focks[0].view(), wfn.coeff[0].view(), overlap.view(), occupied,
+                    )?
+                } else {
+                    crate::scf::orbital_gradient::spin_orbital_gradient_stats(
+                        &physical.focks, &wfn.density, overlap.view(), wfn.nspin,
+                    )?.max_abs
+                };
+                convergence_accepted &= energy_converged && physical_gradient <= 1e-6;
+            }
             status =
                 scf_convergence_status(energy_converged, physical_density_converged, false, false);
             if let Some(stats) = timing.as_mut() {
@@ -2796,13 +2823,13 @@ pub(crate) fn run_prepared_coulomb_scf(
                         interactions.is_some(),
                         dispersion.is_some(),
                         runtime.dense_fock.is_some(),
-                        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+                        #[cfg(feature = "webgpu")]
                         runtime.webgpu.is_some(),
-                        #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
+                        #[cfg(not(feature = "webgpu"))]
                         false,
                     ),
                 )?;
-                #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+                #[cfg(feature = "webgpu")]
                 return resident_gpu::run_gxtb_resident_scf(resident_gpu::ResidentScfRunInput {
                     structure,
                     basis,
@@ -2818,7 +2845,7 @@ pub(crate) fn run_prepared_coulomb_scf(
                     dcache,
                     icache,
                 });
-                #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
+                #[cfg(not(feature = "webgpu"))]
                 return Err(Error::InvalidInput(
                     "required resident g-xTB WebGPU SCF is unavailable on this build or target"
                         .to_string(),
@@ -2836,7 +2863,7 @@ pub(crate) fn run_prepared_coulomb_scf(
                 model_cache,
                 dense_fock,
                 webgpu_policy,
-                #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+                #[cfg(feature = "webgpu")]
                 webgpu,
                 ..
             } = runtime;
@@ -2856,7 +2883,7 @@ pub(crate) fn run_prepared_coulomb_scf(
                 model,
                 model_cache,
                 *webgpu_policy,
-                #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+                #[cfg(feature = "webgpu")]
                 webgpu.as_mut(),
             );
             let dense_fock = dense_fock

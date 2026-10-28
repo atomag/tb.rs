@@ -38,7 +38,6 @@ struct GxtbAcpHamiltonianParamsGpu {
 
 impl WebGpuContext {
     /// Evaluate signed g-xTB ACP levels and their Eq. 80 CN derivatives.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_acp_weights_f32(
         &self,
         inputs: &[GxtbAcpWeightInputF32],
@@ -88,7 +87,6 @@ impl WebGpuContext {
     }
 
     /// Build the finite g-xTB ACP Hamiltonian on WebGPU.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_acp_hamiltonian_f32(
         &self,
         input: &GxtbAcpContractionF32,

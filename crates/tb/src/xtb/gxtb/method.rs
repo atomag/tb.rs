@@ -184,7 +184,7 @@ impl Gxtb {
     /// geometry, unsupported elements or solvation preparation errors yield no session.
     pub fn prepare(self, structure: Structure) -> Result<GxtbCalculation> {
         self.validate_periodic_execution(&structure)?;
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         let context = if self.execution.scf == gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired {
             Some(crate::scf::f32_native::WebGpuContext::request_blocking_with_selector(
                 &self.adapter,
@@ -194,12 +194,12 @@ impl Gxtb {
         };
         let system = self.prepare_system(
             structure,
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             context.as_ref(),
         )?;
         Ok(GxtbCalculation::from_system(
             self, system,
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             context,
         ))
     }
@@ -239,13 +239,13 @@ impl Gxtb {
     pub(super) fn prepare_system(
         &self,
         structure: Structure,
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))] context: Option<
+        #[cfg(feature = "webgpu")] context: Option<
             &crate::scf::f32_native::WebGpuContext,
         >,
     ) -> Result<GxtbSystem> {
         self.validate_periodic_execution(&structure)?;
         let device_system: Option<GxtbSystem> = {
-            #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+            #[cfg(feature = "webgpu")]
             {
                 if let Some(context) = context.filter(|_| self.execution.scf == gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired) {
                     if !matches!(self.dispersion, GxtbDispersion::NativeRevD4) {
@@ -259,7 +259,7 @@ impl Gxtb {
                     None
                 }
             }
-            #[cfg(not(all(feature = "webgpu", not(target_arch = "wasm32"))))]
+            #[cfg(not(feature = "webgpu"))]
             { None }
         };
         let mut system = if let Some(system) = device_system {

@@ -38,6 +38,37 @@ pub(crate) fn commutator_orbital_gradient(
     Ok(f_p_s - s_p_f)
 }
 
+/// Restricted integer-occupation stationarity in occupied-factor form.
+/// R=F C_o-S C_o(C_o^T F C_o) avoids the dense FPS-SPF products and never
+/// subtracts two rounded density matrices. No occupied rank is truncated.
+pub(crate) fn occupied_stationarity_max(
+    fock: ArrayView2<'_, f64>,
+    coefficients: ArrayView2<'_, f64>,
+    overlap: ArrayView2<'_, f64>,
+    occupied: usize,
+) -> Result<f64> {
+    let n = overlap.nrows();
+    validate_square("occupied overlap", overlap)?;
+    validate_square_same_shape("occupied Fock", fock, n)?;
+    validate_square_same_shape("occupied coefficients", coefficients, n)?;
+    if occupied == 0 || occupied > n {
+        return Err(Error::InvalidInput(
+            "invalid occupied subspace extent".into(),
+        ));
+    }
+    let c = coefficients.slice(ndarray::s![.., ..occupied]);
+    let fc = fock.dot(&c);
+    let sc = overlap.dot(&c);
+    let projected = c.t().dot(&fc);
+    let residual = fc - sc.dot(&projected);
+    if !residual.iter().all(|value| value.is_finite()) {
+        return Err(Error::Numerical(
+            "nonfinite occupied stationarity residual".into(),
+        ));
+    }
+    Ok(residual.iter().map(|value| value.abs()).fold(0.0, f64::max))
+}
+
 pub(crate) fn spin_orbital_gradient_stats(
     focks: &[Array2<f64>],
     densities: &[Array2<f64>],

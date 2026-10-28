@@ -2,7 +2,7 @@
 
 pub use super::model::{CoordinationDerivatives, ResponseLevel};
 
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 pub(crate) mod resident;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 pub(crate) mod geometry;

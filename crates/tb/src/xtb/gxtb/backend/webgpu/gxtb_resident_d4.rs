@@ -20,7 +20,6 @@ struct GxtbResidentClassicalParamsGpu {
     cutoff: [f32; 4],
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct GxtbResidentClassicalGraph {
     atom_groups: u32,
     _buffers: [wgpu::Buffer; 5],
@@ -31,7 +30,6 @@ pub(super) struct GxtbResidentClassicalGraph {
     total_bind_group: wgpu::BindGroup,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl GxtbResidentClassicalGraph {
     pub(super) fn new(
         context: &WebGpuContext,
@@ -203,7 +201,6 @@ pub(super) struct GxtbResidentD4InputF32<'a> {
     pub(super) atom_count: usize,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct GxtbResidentD4Graph {
     atom_count: usize,
     _params: wgpu::Buffer,
@@ -215,7 +212,6 @@ pub(super) struct GxtbResidentD4Graph {
     bind_group: wgpu::BindGroup,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl GxtbResidentD4Graph {
     pub(super) fn new(
         context: &WebGpuContext,

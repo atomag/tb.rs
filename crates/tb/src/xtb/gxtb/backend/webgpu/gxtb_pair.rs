@@ -83,7 +83,6 @@ struct AesPairOutputGpu {
     terms1: [f32; 4],
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct GxtbRepulsionResident {
     atom_count: usize,
     pair_count: usize,
@@ -134,7 +133,6 @@ fn validate_pairs(pairs: &[[u32; 2]], atom_count: usize, label: &str) -> Result<
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl GxtbRepulsionResident {
     pub(super) fn new(
         context: &WebGpuContext,
@@ -482,7 +480,6 @@ fn decode_repulsion_outputs(
 }
 
 impl WebGpuContext {
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_prepared_repulsion_kernel_f32(
         &self,
         model: &crate::xtb::gxtb::Model,
@@ -612,7 +609,6 @@ impl WebGpuContext {
     }
 
     /// Execute the g-xTB error-function coordination number on WebGPU.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_coordination_numbers_f32(
         &self,
         positions: &[[f32; 3]],
@@ -665,7 +661,6 @@ impl WebGpuContext {
     }
 
     /// Execute the finite pair-list g-xTB semi-classical repulsion on WebGPU.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_repulsion_f32(
         &self,
         positions: &[[f32; 3]],
@@ -706,7 +701,6 @@ impl WebGpuContext {
         })
     }
     /// Execute all five finite-system g-xTB AES pair ranks on WebGPU.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_aes_pair_energy_f32(
         &self,
         positions: &[[f32; 3]],

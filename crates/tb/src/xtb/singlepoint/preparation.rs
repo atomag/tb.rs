@@ -1,7 +1,7 @@
 use super::*;
 use crate::xtb::gxtb;
 
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 #[inline]
 fn gxtb_prepared_identity(components: &Arc<PreparedSystem>) -> u64 {
     Arc::as_ptr(components) as usize as u64
@@ -56,7 +56,7 @@ fn prepare_h0(
     // integrals, ACP and response products retain the original prepared owner.
     // No clone-on-write of the full prepared graph is permitted here.
 
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     {
         let signature = gxtb_prepared_identity(&components);
         if let Some(context) = runtime.webgpu.as_ref() {
@@ -117,7 +117,7 @@ fn prepare_h0(
         Ok(())
     }
 
-    #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
+    #[cfg(not(feature = "webgpu"))]
     {
         let _ = (runtime, components);
         if fallback {
@@ -175,9 +175,9 @@ pub(super) fn prepare_singlepoint_runtime(
     runtime.preparation = None;
     runtime.scf.set_h0_override(None);
     runtime.scf.set_gxtb_pre_scf_components(None);
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     let mut gxtb_webgpu_signature = None;
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     if calc.family() == XtbFamily::Gxtb && gxtb_scf_policy.uses_webgpu() && runtime.webgpu.is_none()
     {
         runtime.webgpu = runtime.scf.take_gxtb_webgpu_context();
@@ -189,7 +189,7 @@ pub(super) fn prepare_singlepoint_runtime(
         } else {
             Arc::new(gxtb_runtime_pre_scf_components(mol, requested)?)
         };
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         let components = if ((compute_derivatives && mol.periodic != PeriodicBoundary::Bulk)
             || !gxtb_scf_policy.uses_resident_scf())
             && components.device_one_electron.is_some()
@@ -217,7 +217,7 @@ pub(super) fn prepare_singlepoint_runtime(
         } else {
             components
         };
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         {
             gxtb_webgpu_signature = Some(gxtb_prepared_identity(&components));
         }
@@ -282,9 +282,9 @@ pub(super) fn prepare_singlepoint_runtime(
             .map(|dispersion| dispersion.rebuilt_for_geometry(mol))
             .transpose()?;
         prepared.dispersion_cache = None;
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         { prepared.resident_d4 = None; }
-        #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(feature = "webgpu")]
         if gxtb_scf_policy.uses_webgpu() {
             let context = runtime.webgpu.take();
             runtime
@@ -302,7 +302,7 @@ pub(super) fn prepare_singlepoint_runtime(
                 .scf
                 .configure_gxtb_webgpu_scf(gxtb_scf_policy, gxtb_adapter)?;
         }
-        #[cfg(any(not(feature = "webgpu"), target_arch = "wasm32"))]
+        #[cfg(not(feature = "webgpu"))]
         runtime
             .scf
             .configure_gxtb_webgpu_scf(gxtb_scf_policy, gxtb_adapter)?;

@@ -3,7 +3,7 @@
 fn resident_periodic_response_requested(
     mol: &Structure, calc: &impl PreparedXtbSystem, accuracy: &ScfOptions,
 ) -> bool {
-    cfg!(all(feature = "webgpu", not(target_arch = "wasm32")))
+    cfg!(feature = "webgpu")
         && calc.h0.is_gxtb() && mol.periodic == PeriodicBoundary::Bulk
         && accuracy.gxtb_execution.scf.resolve_for_geometry(calc.basis.nao(), mol.periodic)
             .uses_resident_scf()
@@ -20,7 +20,7 @@ fn compute_final_derivatives(
     capture_periodic_trace: bool,
     exchange_shell_potential_handoff: Option<ArrayView1<'_, Real>>,
 ) -> Result<FinalDerivativeOutput> {
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     if resident_periodic_response_requested(mol, calc, accuracy) {
         if capture_periodic_trace {
             return Err(Error::InvalidInput("resident response does not materialize the CPU writer trace".into()));

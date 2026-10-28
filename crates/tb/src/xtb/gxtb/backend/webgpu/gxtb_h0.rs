@@ -23,7 +23,6 @@ struct GxtbEhtAoBlockGpu {
 
 impl WebGpuContext {
     /// Assemble offsite g-xTB EHT/H0 AO blocks on WebGPU.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_eht_assemble_ao_blocks_f32(
         &self,
         blocks: &[GxtbEhtAoBlockF32],

@@ -45,7 +45,6 @@ struct MultipoleValueGpu {
 
 impl WebGpuContext {
     /// Evaluate source-backed overlap, dipole, and quadrupole shell blocks on WebGPU.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_multipole_shell_pairs_f32(
         &self,
         shells: &[GxtbGaussianShellF32],

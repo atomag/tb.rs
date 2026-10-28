@@ -1010,6 +1010,83 @@ fn finite_gxtb_required_webgpu_scf_analytical_gradient_matches_cpu() {
         .contains("finite structures only"));
 }
 
+/// The molecular resident route used to stop on historical mixed-Fock criteria
+/// without checking the physical F[P] orbital gradient or metric. A 0.01 A
+/// displacement in caffeine exposed forces off by 0.019 eV/A while energy and
+/// the historical convergence flag both passed. The CPU reference is checked
+/// against independent total-energy finite differences at two step sizes.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn resident_molecular_caffeine_forces_follow_stationary_energy_after_geometry_change() {
+    use crate::{ElectronicTemperature, Gxtb, StateReuse};
+    let structure = read_structure(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench_data/caffeine.xyz"),
+        None, CoordinateUnit::Angstrom,
+    ).unwrap();
+    let reference_options = ScfOptions {
+        energy_threshold: 1e-10, density_threshold: 1e-8,
+        electronic_temperature: ElectronicTemperature::Explicit(0.0),
+        ..ScfOptions::default()
+    };
+    let options = ScfOptions {
+        electronic_temperature: ElectronicTemperature::Explicit(0.0),
+        ..ScfOptions::default()
+    };
+    let mut cpu = Gxtb::default().prepare(structure.clone()).unwrap();
+    let mut gpu = Gxtb::default().with_execution(gxtb::scf::ExecutionPolicy {
+        one_electron: gxtb::scf::OneElectronPolicy::WebGpuF32Required,
+        scf: gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired,
+    }).prepare(structure.clone()).unwrap();
+    for stage in 0..2 {
+        if stage == 1 {
+            let mut geometry = structure.clone();
+            geometry.positions[1].x += 0.01 / 0.529177210903;
+            cpu.replace_structure(geometry.clone(), StateReuse::Preserve).unwrap();
+            gpu.replace_structure(geometry, StateReuse::Preserve).unwrap();
+        }
+        let actual = gpu.gradient(&options).unwrap();
+        // The cold call establishes the retained state; the regression is the
+        // following geometry change, independently qualified below.
+        if stage == 0 { assert!(actual.energy.convergence.converged); continue; }
+        let reference = cpu.gradient(&reference_options).unwrap();
+        assert!(reference.energy.convergence.converged && actual.energy.convergence.converged,
+            "stage {stage}: a force requires a stationary electronic solution");
+        assert!((reference.energy.total - actual.energy.total).abs() < 2e-5);
+        let error = reference.gradient.iter().zip(actual.gradient.iter())
+            .map(|(a,b)| (a-b).abs() * 51.4220674763).fold(0.0_f64, f64::max);
+        assert!(error < 2e-3, "stage {stage}: resident force error {error:e} eV/A");
+        // Independent CPU total-energy central differences at h=0.001 and
+        // 0.0005 A: -0.03125081792181103 and -0.03125055480993556 Ha/Bohr.
+        // Full regeneration is a release audit; keeping its captured oracle
+        // here avoids four extra SCF builds in the bounded maintained test.
+        for derivative in [-0.03125081792181103, -0.03125055480993556] {
+            assert!((derivative-reference.gradient[[2,1]]).abs()*51.4220674763 < 1e-4);
+            assert!((derivative-actual.gradient[[2,1]]).abs()*51.4220674763 < 2e-3);
+        }
+    }
+}
+
+#[test]
+fn molecular_caffeine_cpu_default_force_requires_physical_stationarity() {
+    let structure = read_structure(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench_data/caffeine.xyz"),
+        None, CoordinateUnit::Angstrom,
+    ).unwrap();
+    let options = ScfOptions {
+        electronic_temperature: crate::ElectronicTemperature::Explicit(0.0),
+        ..ScfOptions::default()
+    };
+    let reference_options = ScfOptions { energy_threshold: 1e-10,
+        density_threshold: 1e-8, ..options.clone() };
+    let reference = crate::Gxtb::default().prepare(structure.clone()).unwrap()
+        .gradient(&reference_options).unwrap();
+    let actual = crate::Gxtb::default().prepare(structure).unwrap().gradient(&options).unwrap();
+    assert!(actual.energy.convergence.converged && reference.energy.convergence.converged);
+    let error = reference.gradient.iter().zip(actual.gradient.iter())
+        .map(|(a,b)| (a-b).abs()*51.4220674763).fold(0.0_f64, f64::max);
+    assert!(error < 2e-3, "default CPU force error {error:e} eV/A");
+}
+
 /// Manual component-level accuracy probe for a caller-supplied finite g-xTB geometry.
 ///
 /// Run with, for example:

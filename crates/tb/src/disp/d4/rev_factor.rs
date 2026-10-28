@@ -193,7 +193,7 @@ impl RevD4Factors {
         }
     }
 
-    #[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "webgpu")]
     pub(super) fn response_coefficients(&self) -> (&Array2<Real>, &Array2<Real>) {
         (&self.c6, &self.dc6dcn)
     }

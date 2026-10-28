@@ -14,7 +14,6 @@ struct GxtbOneElectronParamsGpu {
 
 impl WebGpuContext {
     /// Recompose the prepared g-xTB one-electron Hamiltonian on WebGPU.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_one_electron_hamiltonian_f32(
         &self,
         input: &GxtbOneElectronInputF32,

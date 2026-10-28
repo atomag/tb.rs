@@ -30,7 +30,6 @@ fn reduce_energy_potential(packed: Vec<[f32; 2]>) -> GxtbEnergyPotentialF32 {
 
 impl WebGpuContext {
     /// Execute g-xTB SI Eqs. 120/124 onsite spin energy and shell potential.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_spin_energy_potential_f32(
         &self,
         shell_magnetization: &[f32],
@@ -90,7 +89,6 @@ impl WebGpuContext {
     }
 
     /// Execute g-xTB SI Eqs. 140b/143 fourth-order charge confinement.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_fourth_order_energy_potential_f32(
         &self,
         atomic_charge: &[f32],

@@ -134,7 +134,6 @@ impl WebGpuContext {
         Ok(matrix)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn materialize_gxtb_overlap(
         &self,
         resident: &GxtbOneElectronResident,
@@ -156,7 +155,6 @@ impl WebGpuContext {
         )
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn materialize_gxtb_one_electron(
         &self,
         basis: &crate::basis::BasisSet,
@@ -216,7 +214,6 @@ impl WebGpuContext {
         )
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn gxtb_prepared_h1_buffer_f32(
         &self,
         plan: &super::super::GxtbPreparedOneElectronPlanF32,
@@ -404,7 +401,6 @@ impl WebGpuContext {
     /// assembles global AO placement on the host, then dispatches the final ordered
     /// one-electron recomposition. No primitive, shell-root, overlap, or ACP weight
     /// intermediate is copied to the host.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_prepared_one_electron_f32(
         &self,
         structure: &Structure,
@@ -455,7 +451,6 @@ impl WebGpuContext {
     /// placement, ACP overlap/weights/contraction, and final ordered component
     /// sum remain device-resident. Queue submission order provides all inter-pass
     /// dependencies; the host waits only for the completed one-electron matrix.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_prepared_one_electron_resident_f32(
         &self,
         structure: &Structure,
@@ -483,7 +478,6 @@ impl WebGpuContext {
         })
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_prepared_one_electron_buffers_f32(
         &self,
         structure: &Structure,

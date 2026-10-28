@@ -131,7 +131,6 @@ struct EhtAoBlockGpu {
 impl WebGpuContext {
     /// Execute the complete offsite q-vSZP-to-H0 atom-pair pipeline and retain
     /// the completed packed AO-block buffer on the device.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn gxtb_qvszp_h0_atom_pairs_buffer_f32(
         &self,
         atoms: &[GxtbQvszpAtomF32],
@@ -537,7 +536,6 @@ impl WebGpuContext {
     ///
     /// No intermediate buffer is mapped or copied to the host. The first host
     /// synchronization is the final H0 AO-block readback.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn gxtb_qvszp_h0_atom_pairs_f32(
         &self,
         atoms: &[GxtbQvszpAtomF32],

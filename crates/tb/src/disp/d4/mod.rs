@@ -8,7 +8,7 @@
 use std::borrow::Cow;
 
 mod rev_factor;
-#[cfg(all(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(feature = "webgpu")]
 mod resident_response;
 use rev_factor::RevD4Factors;
 
