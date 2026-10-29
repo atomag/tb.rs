@@ -139,6 +139,13 @@ impl<'a> PairHarness<'a> {
             (4, &status),
         ];
         bindings.extend_from_slice(extra);
+        if matches!(entry, "gxtb_response_d4_pair_main" | "gxtb_response_d4_atm_main")
+            && !extra.iter().any(|(binding, _)| *binding == 6)
+        {
+            // This harness uses dense factors, so binding 6 is statically
+            // required by the shared shader but never read in these tests.
+            bindings.push((6, extra.iter().find(|(binding, _)| *binding == 5).expect("D4 factors").1));
+        }
         let step = shader_step(
             context,
             entry,

@@ -42,7 +42,7 @@ struct GaussianPrimitive {
 };
 
 struct OverlapPair {
-    // row shell, column shell, reserved, reserved
+    // row shell, column shell, image offset, image count
     shell_indices_reserved: vec4<u32>,
     // overlap block base, row stride, local row AO offset, local column AO offset
     overlap_target: vec4<u32>,
@@ -56,6 +56,7 @@ struct OverlapPair {
 @group(0) @binding(3) var<storage, read> pairs: array<OverlapPair>;
 @group(0) @binding(4) var<storage, read> positions: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read_write> overlap_values: array<f32>;
+@group(0) @binding(6) var<storage, read> images: array<vec4<f32>>;
 
 var<workgroup> cartesian_overlap: array<f32, 100>;
 
@@ -195,10 +196,10 @@ fn gxtb_overlap_shell_pair_positions_main(
         let cart_col = element - cart_row * cart_cols;
         let lj = cartesian_exponents(row_shell.z, cart_row);
         let li = cartesian_exponents(col_shell.z, cart_col);
-        let displacement = positions[col_shell.w].xyz - positions[row_shell.w].xyz;
-        let r2 = dot(displacement, displacement);
         var value = 0.0;
-
+        for(var image=0u;image<pair.shell_indices_reserved.w;image+=1u){
+        let displacement = positions[col_shell.w].xyz - positions[row_shell.w].xyz + images[pair.shell_indices_reserved.z+image].xyz;
+        let r2 = dot(displacement, displacement);
         var ip = 0u;
         while ip < col_shell.y {
             let primitive_i = primitives[col_shell.x + ip].exponent_coefficient;
@@ -223,6 +224,7 @@ fn gxtb_overlap_shell_pair_positions_main(
                 jp += 1u;
             }
             ip += 1u;
+        }
         }
         cartesian_overlap[element] = value;
         element += 64u;

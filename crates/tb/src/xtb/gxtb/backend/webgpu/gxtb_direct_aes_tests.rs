@@ -137,6 +137,45 @@ impl AesFixture {
         }
     }
 }
+#[test]
+fn direct_wgsl_aes_higher_matches_independent_energy_derivatives() {
+    use mctc::io::{Element,Lattice,PeriodicBoundary,Structure};
+    use nalgebra::{Matrix3,Point3};
+    use ndarray::Array2;
+    let context=WebGpuContext::request_blocking().unwrap();
+    let mut f=AesFixture::synthetic(1);
+    f.atoms.truncate(2);f.moments.truncate(2);
+    let cell=Matrix3::new(7.0,0.3,0.1,0.0,8.0,0.2,0.0,0.0,9.0);
+    f.params.cell=std::array::from_fn(|a|[cell[(0,a)] as f32,cell[(1,a)] as f32,cell[(2,a)] as f32,0.0]);
+    let structure=Structure::new(vec![Element::Hydrogen;2],f.atoms.iter().map(|a|Point3::new(a.position[0] as f64,a.position[1] as f64,a.position[2] as f64)).collect()).unwrap()
+        .with_lattice(Lattice::new(Matrix3::from_fn(|i,j|f.params.cell[j][i] as f64)),PeriodicBoundary::Bulk);
+    f.images=(-3..=3).flat_map(|x|(-3..=3).flat_map(move |y|(-3..=3).map(move |z|[x,y,z,0]))).collect();
+    f.tasks=(0..2).flat_map(|i|(0..=i).map(move |j|AesTask{atom_ws:[i,j,0,343],parameters:[1.9,0.0,0.0,0.0]})).collect();
+    f.params.counts=[3,2,343,0];f.params.damping=[0.17,0.11,0.71,0.53];f.params.weights=[1.0,1.0,13.0,3.0];
+    let scales=f.atoms.iter().map(|a|1.0+a.coefficients[0] as f64*((a.descriptor[0] as f64+1e-12).sqrt()-1e-6)).collect::<Vec<_>>();
+    let damping=DampingParameters{k7:f.params.damping[0] as f64,k9:f.params.damping[1] as f64,k7s:f.params.damping[2] as f64,k9s:f.params.damping[3] as f64,..DampingParameters::gxtb_2025_defaults()};
+    let model=Electrostatics::from_reference_distances_with_dipole_response_scales(Array2::from_elem((2,2),1.9_f32 as f64),damping,TermWeights::all_multipole_terms(),scales.clone()).unwrap().with_periodic_higher_rank_cutoff(13.0,3.0).unwrap();
+    let mu=Array2::from_shape_fn((3,2),|(c,a)|f.moments[a].dipole[c] as f64);
+    let q=Array2::from_shape_fn((6,2),|(c,a)|if c<4 {f.moments[a].q0[c] as f64}else{f.moments[a].q1[c-4] as f64});
+    let energy=|s:&Structure,m:&Electrostatics|{let e=m.variational_energy_terms(s,&[0.0;2],&mu,&q).unwrap();e.dipole_quadrupole+e.quadrupole_quadrupole};
+    let (actual,status)=AesHarness::with_entry(&context,&f,"gxtb_response_aes_higher_main").run();assert_eq!(status,0);
+    assert_eq!(actual[f.tasks.len()],[123.25;32]);
+    let scalar=actual[..f.tasks.len()].iter().map(|r|r[3] as f64).sum::<f64>();
+    assert!((scalar-energy(&structure,&model)).abs()<2e-8,"higher AES energy {scalar:e} != {:e}",energy(&structure,&model));
+    let reference=model.periodic_rank_gradient_sigma_and_scale_adjoints(&structure,&[0.0;2],&mu,&q).unwrap();
+    let mut gradient=Array2::<f64>::zeros((2,3));let mut sigma=Array2::<f64>::zeros((3,3));let mut cn=[0.0;2];
+    for (t,r) in f.tasks.iter().zip(&actual){for a in 0..3{gradient[[t.atom_ws[0] as usize,a]]+=r[a] as f64;gradient[[t.atom_ws[1] as usize,a]]+=r[4+a] as f64;for b in 0..3{sigma[[a,b]]+=r[12+4*a+b] as f64;}}cn[t.atom_ws[0] as usize]+=r[24] as f64;cn[t.atom_ws[1] as usize]+=r[25] as f64;}
+    let h=1e-4;
+    for a in 0..3{let mut plus=structure.clone();plus.positions[1][a]+=h;let mut minus=structure.clone();minus.positions[1][a]-=h;let fd=(energy(&plus,&model)-energy(&minus,&model))/(2.0*h);assert!((gradient[[1,a]]-fd).abs()<2e-8,"higher AES gradient");}
+    for a in 0..3{for b in 0..3{let expected=reference.sigma[3][[a,b]]+reference.sigma[4][[a,b]];assert!((sigma[[a,b]]-expected).abs()<3e-8,"higher AES strain {} {}: {:e} != {expected:e}",a,b,sigma[[a,b]]);}}
+    for a in 0..2{let ds=0.5*f.atoms[a].coefficients[0] as f64/(f.atoms[a].descriptor[0] as f64+1e-12).sqrt();assert!((cn[a]-ds*reference.scale_adjoint[3][a]).abs()<2e-8,"higher AES CN");}
+    let mut invalid=f;
+    invalid.params.weights[3]=0.0;
+    let (records,status)=AesHarness::with_entry(&context,&invalid,"gxtb_response_aes_higher_main").run();
+    assert_ne!(status,0);
+    assert!(records[..invalid.tasks.len()].iter().flatten().all(|&v|v==0.0));
+}
+
 struct AesHarness<'a> {
     context: &'a WebGpuContext,
     output: wgpu::Buffer,
@@ -150,6 +189,9 @@ struct AesHarness<'a> {
 }
 impl<'a> AesHarness<'a> {
     fn new(context: &'a WebGpuContext, f: &AesFixture) -> Self {
+        Self::with_entry(context, f, "gxtb_response_aes_main")
+    }
+    fn with_entry(context: &'a WebGpuContext, f: &AesFixture, entry: &'static str) -> Self {
         assert_eq!(size_of::<AesParams>(), 112);
         assert_eq!(size_of::<AesMoment>(), 48);
         assert_eq!(size_of::<AesTask>(), 32);
@@ -183,7 +225,7 @@ impl<'a> AesHarness<'a> {
         let status = context.create_output::<u32>("AES status", 1).unwrap();
         let step = shader_step(
             context,
-            "gxtb_response_aes_main",
+            entry,
             &[
                 (0, &params),
                 (1, &atoms),
@@ -605,15 +647,15 @@ fn direct_wgsl_aes_matches_maintained_cpu_gradient_sigma_and_scale_owners() {
         for a in 0..3 {
             for c in 0..3 {
                 maxg = maxg.max(
-                    (gradient[[a, c]] - expected.gradient.iter().map(|v| v[[a, c]]).sum::<f64>())
+                    (gradient[[a, c]] - expected.gradient[..3].iter().map(|v| v[[a, c]]).sum::<f64>())
                         .abs(),
                 );
                 maxs = maxs.max(
-                    (sigma[[a, c]] - expected.sigma.iter().map(|v| v[[a, c]]).sum::<f64>()).abs(),
+                    (sigma[[a, c]] - expected.sigma[..3].iter().map(|v| v[[a, c]]).sum::<f64>()).abs(),
                 );
             }
             maxcn = maxcn.max(
-                (cn[a] - ds[a] * expected.scale_adjoint.iter().map(|v| v[a]).sum::<f64>()).abs(),
+                (cn[a] - ds[a] * expected.scale_adjoint[..3].iter().map(|v| v[a]).sum::<f64>()).abs(),
             );
         }
         eprintln!(

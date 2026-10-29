@@ -911,7 +911,8 @@ impl AcpModel {
                 Ok(Array2::zeros((basis.nao, basis.nao)))
             }
             GxtbPbcAcpContraction::CentralOnly => {
-                self.hamiltonian(structure, basis, coordination_numbers)
+                let overlap = self.overlap_matrix(structure, basis, coordination_numbers)?;
+                acp_hamiltonian_from_weighted_overlap(overlap.view(), &weights)
             }
         }
     }

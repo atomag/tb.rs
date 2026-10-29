@@ -2464,6 +2464,8 @@ mod gxtb_one_electron;
 mod gxtb_pair;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_periodic.rs"]
 mod gxtb_periodic;
+#[path = "../../xtb/gxtb/backend/webgpu/gxtb_bloch.rs"]
+mod gxtb_bloch;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_potential.rs"]
 mod gxtb_potential;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_prepared.rs"]

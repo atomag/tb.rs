@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Direct periodic SD/DD/SQ response; DQ/QQ are zero in the maintained bulk model.
+// Direct periodic SD/DD/SQ response. Physical DQ/QQ response is composed from
+// gxtb_response_aes_higher.wgsl with independent real-space image support.
 // Sources: coulomb/multipole.rs, xtb/gxtb/multipole/electrostatics.rs and
 // gxtb_periodic_aes_static_main.wgsl. No CPU Ewald matrices or derivatives.
 // Mode 0: fixed-Cartesian-moment energy derivative including all affine strain.

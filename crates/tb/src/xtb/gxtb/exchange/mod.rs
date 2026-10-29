@@ -86,6 +86,11 @@ pub(crate) mod kernel;
 pub mod mulliken;
 pub mod onsite;
 pub(crate) mod periodic;
+pub mod bloch;
+mod bloch_onsite;
+#[cfg(feature = "gxtb-audit")]
+pub mod translation_functional;
+#[cfg(any(test, feature = "gxtb-audit"))]
 pub(crate) mod wigner_seitz;
 pub(crate) mod onsite_cache;
 pub(crate) mod source_field;

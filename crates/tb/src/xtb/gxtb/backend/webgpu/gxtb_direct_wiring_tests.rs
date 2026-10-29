@@ -241,7 +241,13 @@ fn direct_wiring_classical_intermediates_match_cpu_owners() {
                 encoder.clear_buffer(&output, 0, None);
                 encoder.clear_buffer(&graph.status, 0, None);
                 encoder.copy_buffer_to_buffer(&input, 0, &output, 0, 8);
-                for step in &graph.steps[..end] { step.encode(&context, &mut encoder); }
+                for (index,step) in graph.steps[..end].iter().enumerate() {
+                    step.encode(&context, &mut encoder);
+                    if (index+1)%128==0 {
+                        context.queue.submit(Some(encoder.finish()));
+                        encoder=context.device.create_command_encoder(&Default::default());
+                    }
+                }
                 let sigma = context.begin_readback_many(encoder, &[(&output, rows.len * 8)], "stress stage")
                     .unwrap().wait_decode(|s| {
                         let data = pod_slice_from_bytes::<[f32; 2]>(s[0], rows.len, "stage")?;
@@ -254,6 +260,33 @@ fn direct_wiring_classical_intermediates_match_cpu_owners() {
         }
         let mut expected = reference.evaluate(&values);
         expected[0] = 1.0;
+        let acp_owner=crate::xtb::acp::AcpModel::new(crate::xtb::acp::AcpParameters::from_gxtb_tables()).unwrap();
+        let p=ndarray::Array2::from_shape_fn((basis.nao,basis.nao),|(i,j)|nalgebra::Complex::new(values[sources.p(i,j)],0.0));
+        let mesh=crate::xtb::gxtb::exchange::bloch::Mesh::new([1;3]).unwrap();
+        let derivative_basis=crate::xtb::qvszp::qvszp_descriptor_derivative_cgtos(&structure,prepared.state.qvszp_effective_charges(),false).unwrap();
+        let acp=acp_owner.periodic_bloch_response_with_basis(&structure,basis,cn,&mesh,&[p],Some(&derivative_basis)).unwrap();
+        if std::env::var_os("CTB_STRESS_STAGE_DIAGNOSTIC").is_some(){eprintln!("STRESS_CPU_ACP {:?}",acp.deformation_derivative);}
+        for a in 0..structure.natoms {
+            for c in 0..3 {expected[rows.post_gradient+3*a+c]+=acp.gradient[[a,c]];}
+            expected[rows.post_cn+a]+=acp.coordination_number_derivative[a];
+            expected[rows.normal_qeff+a]+=acp.basis_coefficient_derivative[a];
+        }
+        for a in 0..3{for b in 0..3{expected[rows.post_sigma+3*a+b]+=acp.deformation_derivative[[a,b]];}}
+        // Replace the historical SD/DD/SQ sparse oracle with the independent
+        // complete physical AES owner, including the DQ/QQ geometry and CN chain.
+        let aes_owner = model.aes_from_pre_scf_state_with_gxtb_defaults(&structure, &prepared.state).unwrap();
+        let mut old_aes = Builder::new(sources.len, rows.len).unwrap();
+        aes_owner.add_periodic_resident_response(&structure, cn, sources, rows, &mut old_aes).unwrap();
+        let old_aes = old_aes.finish().unwrap().evaluate(&values);
+        let mu = ndarray::Array2::from_shape_fn((3, structure.natoms), |(c,a)| values[sources.dipole+3*a+c]);
+        let quad = ndarray::Array2::from_shape_fn((6, structure.natoms), |(c,a)| values[sources.quadrupole+6*a+c]);
+        let full_aes = aes_owner.periodic_rank_gradient_sigma_and_scale_adjoints(&structure,
+            &values[sources.atom_charge..sources.atom_charge+structure.natoms], &mu, &quad).unwrap();
+        let scale_cn = crate::xtb::gxtb::multipole::electrostatics::gxtb_aes_dipole_response_scale_cn_derivatives(&structure, cn).unwrap();
+        for a in 0..structure.natoms {
+            for c in 0..3 { expected[rows.pre_gradient+3*a+c] += full_aes.gradient.iter().map(|g|g[[a,c]]).sum::<f64>()-old_aes[rows.pre_gradient+3*a+c]; }
+            expected[rows.pre_cn+a] += scale_cn[a]*full_aes.scale_adjoint.iter().map(|v|v[a]).sum::<f64>()-old_aes[rows.pre_cn+a];
+        }
         // Linear programs multiply by their explicit constant source at slot zero.
         let mut jacobian_input = expected.clone();
         jacobian_input[0] = 1.0;

@@ -10,6 +10,20 @@ use nalgebra::{Matrix3, Point3};
 use ndarray::{array, Array2};
 
 #[test]
+fn periodic_one_electron_includes_image_complete_acp() {
+    let context=WebGpuContext::request_blocking().unwrap();
+    let structure=Structure::new(vec![Element::Oxygen,Element::Hydrogen,Element::Hydrogen],
+        vec![Point3::origin(),Point3::new(1.8,0.1,0.0),Point3::new(-0.5,1.7,0.2)]).unwrap()
+        .with_lattice(Lattice::new(Matrix3::new(7.0,0.3,0.2,0.0,8.0,0.4,0.0,0.0,9.0)),PeriodicBoundary::Bulk);
+    let prepared=gxtb::Model::from_gxtb_tables(&structure).unwrap().prepare_pre_scf_components_with_gxtb_defaults(&structure,0.0).unwrap();
+    let resident=context.prepare_periodic_one_electron_f32(&structure,&prepared.state,&prepared.h0_basis,&prepared.acp_basis).unwrap();
+    let actual=context.readback::<f32>(&resident.hamiltonian,resident.nao*resident.nao,"periodic full H0").unwrap();
+    let error=actual.iter().zip(prepared.one_electron.hamiltonian.iter()).map(|(a,b)|(*a as f64-*b).abs()).fold(0.0,f64::max);
+    assert!(prepared.one_electron.h_acp.iter().any(|x|x.abs()>1e-4));
+    assert!(error<2e-5,"periodic complete one-electron error {error:e}");
+}
+
+#[test]
 fn periodic_resident_ewald_matches_independent_f64_nonzero_multipoles() {
     let context = WebGpuContext::request_blocking().expect("native WebGPU required");
     let charges = [0.31_f32, -0.27];
@@ -50,7 +64,7 @@ fn periodic_resident_ewald_matches_independent_f64_nonzero_multipoles() {
             )
             .unwrap();
         let values = model.resident_periodic_kernel_f32(&structure).unwrap();
-        assert_eq!(values.len(), 2 * 2 * 18);
+        assert_eq!(values.len(), 2 * 2 * 72);
         assert!(
             values[3..12].iter().any(|value| value.abs() > 1.0e-8),
             "nonzero Ewald self term"

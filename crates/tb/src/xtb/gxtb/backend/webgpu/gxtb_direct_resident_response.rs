@@ -1155,6 +1155,8 @@ impl D4GeometryGraph {
                 (3, &output),
                 (4, &status),
                 (5, factors),
+                // Dense revD4 mode does not access compact reference tables.
+                (6, factors),
             ],
             dispatch_1d(tasks.len())?,
         )?;

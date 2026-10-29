@@ -2,6 +2,8 @@
 // Geometry-static periodic g-xTB AES producer. Each invocation owns one
 // target/source atom pair and reconstructs the sd/dd/sq Ewald operator directly
 // from compact Wigner-Seitz, direct-space, and reciprocal-space geometry.
+// DQ/QQ follow SI116 and multipole/periodic_higher.rs with separate 80/10-Bohr
+// real-space support. Packed pair layout: SD3, DD9, SQ6, DQ18, QQ36.
 
 const PI: f32 = 3.14159265358979323846;
 const SQRT_PI: f32 = 1.7724538509055160273;
@@ -20,6 +22,8 @@ struct Params {
     value0: vec4<u32>, // alpha, volume, k3, k5 as f32 bits
     value1: vec4<u32>, // k3s, k5s, weight_sd, weight_dd as f32 bits
     value2: vec4<u32>, // weight_sq, reserved...
+    higher0: vec4<u32>, // real-space image offset/count, k7,k9
+    higher1: vec4<u32>, // k7s,k9s,weight_dq,weight_qq
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -200,7 +204,7 @@ fn gxtb_periodic_aes_static_main(@builtin(global_invocation_id) gid: vec3<u32>) 
     sums[7u] += surface_dd;
     sums[11u] += surface_dd;
 
-    let base = pair * 18u;
+    let base = pair * 72u;
     for (var component = 0u; component < 18u; component += 1u) {
         var value = sums[component] - corrections[component];
         if component < 3u { value *= weight_sd; }
@@ -208,4 +212,26 @@ fn gxtb_periodic_aes_static_main(@builtin(global_invocation_id) gid: vec3<u32>) 
         else { value *= weight_sq; }
         output[base + component] = value;
     }
+    var high:array<f32,54>;var errors:array<f32,54>;
+    for(var image=0u;image<params.higher0.y;image+=1u){
+        let r=atom_displacement+fdata[params.higher0.x+image].xyz;
+        let r2=dot(r,r);if r2<1e-20 {continue;}
+        let distance=sqrt(r2);if distance>=80.0 {continue;}
+        var window=1.0;if distance>70.0 {let z=(80.0-distance)/10.0;window=z*z*z*(10.0+z*(-15.0+6.0*z));}
+        let f7=window*damping(bitcast<f32>(params.higher0.z),bitcast<f32>(params.higher1.x),distance,reference);
+        let f9=window*damping(bitcast<f32>(params.higher0.w),bitcast<f32>(params.higher1.y),distance,reference);
+        let ir=1.0/distance;let ir2=ir*ir;let ir7=ir*ir2*ir2*ir2;let ir9=ir7*ir2;
+        let v=array<vec3<f32>,6>(vec3<f32>(r.x,0.0,0.0),vec3<f32>(r.y,r.x,0.0),vec3<f32>(0.0,r.y,0.0),vec3<f32>(r.z,0.0,r.x),vec3<f32>(0.0,r.z,r.y),vec3<f32>(0.0,0.0,r.z));
+        let u=array<f32,6>(r.x*r.x,2.0*r.x*r.y,r.y*r.y,2.0*r.x*r.z,2.0*r.y*r.z,r.z*r.z);
+        for(var a=0u;a<3u;a+=1u){for(var b=0u;b<6u;b+=1u){
+            let index=a*6u+b;let value=target_scale*bitcast<f32>(params.higher1.z)*f7*ir7*(5.0*r[a]*u[b]-2.0*r2*v[b][a]);
+            let y=value-errors[index];let t=high[index]+y;errors[index]=(t-high[index])-y;high[index]=t;
+        }}
+        for(var a=0u;a<6u;a+=1u){for(var b=0u;b<6u;b+=1u){
+            var trace=0.0;if a==b {trace=select(1.0,2.0,a==1u||a==3u||a==4u);}
+            let index=18u+a*6u+b;let value=bitcast<f32>(params.higher1.w)*f9*ir9/3.0*(35.0*u[a]*u[b]-20.0*r2*dot(v[a],v[b])+3.0*r2*r2*trace);
+            let y=value-errors[index];let t=high[index]+y;errors[index]=(t-high[index])-y;high[index]=t;
+        }}
+    }
+    for(var c=0u;c<54u;c+=1u){output[base+18u+c]=high[c]-errors[c];}
 }

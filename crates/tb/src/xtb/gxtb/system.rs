@@ -64,6 +64,14 @@ impl GxtbSystem {
         canonical_structure: Structure,
         prepared: super::PreparedSystem,
     ) -> Result<Self> {
+        Self::from_shared_prepared(structure, canonical_structure, Arc::new(prepared))
+    }
+
+    pub(super) fn from_shared_prepared(
+        structure: &Structure,
+        canonical_structure: Structure,
+        prepared: Arc<super::PreparedSystem>,
+    ) -> Result<Self> {
         let basis = prepared.acp_basis.clone();
         let h0 = CoreHamiltonian::new_gxtb(&canonical_structure, &basis)?;
         let target_electrons = reference_electron_count(&h0, &basis, &canonical_structure);
@@ -86,7 +94,7 @@ impl GxtbSystem {
                 solvation_model_label: None,
                 spin_polarization,
             },
-            prepared: Arc::new(prepared),
+            prepared,
             structure: structure.clone(),
             prepared_structure: canonical_structure,
             h0_digest,
@@ -323,7 +331,21 @@ impl PreparedXtbSystem for GxtbSystem {
         structure: &Structure,
         requested: ResponseLevel,
     ) -> Result<Option<Arc<PreparedSystem>>> {
-        self.prepared_components(structure, requested)
+        if let Some(prepared) = self.prepared_components(structure, requested)? {
+            return Ok(Some(prepared));
+        }
+        // A capability upgrade must retain the energy definition from preparation.
+        // Reusing the exact canonical geometry also avoids a second wrapping roundoff.
+        let canonical = if structure == &self.structure || structure == &self.prepared_structure {
+            self.prepared_structure.clone()
+        } else {
+            structure.central_cell_canonicalized()?
+        };
+        let model = Model::from_prepared_source(&canonical, &self.prepared)?;
+        let prepared = model.prepare_runtime_pre_scf_components_with_gxtb_defaults_for_capability(
+            &canonical, canonical.total_charge, requested,
+        )?;
+        Ok(Some(Arc::new(prepared)))
     }
 }
 

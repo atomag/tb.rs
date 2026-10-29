@@ -1,4 +1,4 @@
-// Periodic Gamma-point AES: geometry-static Ewald sd/dd/sq matrices.
+// Periodic AES: geometry-static Ewald SD/DD/SQ and real-space DQ/QQ matrices.
 // Mirrors electrostatics.rs::accumulate_periodic_ewald_potential_into.
 // Self, reciprocal and surface terms belong to the supplied operator.
 struct Params { atom_count:u32, r0:u32, r1:u32, r2:u32 };
@@ -28,8 +28,8 @@ fn gxtb_scf_periodic_atom_potential_main(@builtin(global_invocation_id) gid:vec3
     var sums:array<f32,10>;
     var corrections:array<f32,10>;
     for (var source=0u; source<n; source+=1u) {
-        let pair=(target_atom*n+source)*18u;
-        let transpose=(source*n+target_atom)*18u;
+        let pair=(target_atom*n+source)*72u;
+        let transpose=(source*n+target_atom)*72u;
         let state=atoms[source];
         var terms:array<f32,10>;
         for (var axis=0u; axis<3u; axis+=1u) {
@@ -45,6 +45,14 @@ fn gxtb_scf_periodic_atom_potential_main(@builtin(global_invocation_id) gid:vec3
             else { q=state.quadrupole_charge1[c-4u]; }
             terms[0]+=kernel[transpose+12u+c]*q;
             terms[4u+QMAP[c]]=kernel[pair+12u+c]*state.charge_magnet.x;
+        }
+        for(var c=0u;c<6u;c+=1u){
+            var quad=0.0;if c<4u {quad=state.quadrupole_charge0[c];}else{quad=state.quadrupole_charge1[c-4u];}
+            for(var axis=0u;axis<3u;axis+=1u){
+                terms[1u+axis]+=kernel[pair+18u+axis*6u+c]*quad;
+                terms[4u+QMAP[c]]+=kernel[transpose+18u+axis*6u+c]*state.dipole_charge[axis];
+            }
+            for(var b=0u;b<6u;b+=1u){terms[4u+QMAP[b]]+=kernel[pair+36u+b*6u+c]*quad;}
         }
         for (var c=0u; c<10u; c+=1u) {
             let adjusted=terms[c]-corrections[c];

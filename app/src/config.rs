@@ -172,7 +172,11 @@ pub(super) fn build_calculation(
     spin_pol: bool,
     u_input: &ShellLocalizationUInput,
     response_level: ResponseLevel,
+    gamma_exchange_radii: Option<[Real; 2]>,
 ) -> Result<AppCalculation> {
+    if gamma_exchange_radii.is_some() && !matches!(method, Method::Gxtb) {
+        return Err(anyhow!("--gxtb-exchange-radii requires --method gxtb"));
+    }
     let mut calculation = match method {
         Method::Gfn2 => {
             let method = if spin_pol {
@@ -193,6 +197,16 @@ pub(super) fn build_calculation(
                 ));
             }
             let method = Gxtb::default().with_response_level(response_level);
+            let method = if let Some([rd, rc]) = gamma_exchange_radii {
+                method.with_gamma_exchange_truncation(rd, rc)?
+            } else {
+                if structure.periodic == PeriodicBoundary::Bulk {
+                    return Err(anyhow!(
+                        "periodic g-xTB requires --gxtb-exchange-radii RD_BOHR RC_BOHR"
+                    ));
+                }
+                method
+            };
             let method = if spin_pol {
                 method.with_spin_polarization()
             } else {
@@ -318,13 +332,11 @@ pub(super) fn scf_execution_policy_from_environment() -> ScfExecutionPolicy {
     subspace.max_residual = env_f64("TB_SCF_SUBSPACE_RESIDUAL").unwrap_or(subspace.max_residual);
     subspace.algorithm = std::env::var("TB_SCF_SUBSPACE_ALGORITHM")
         .ok()
-        .and_then(|value| {
-            match value.trim().to_ascii_lowercase().as_str() {
+        .and_then(|value| match value.trim().to_ascii_lowercase().as_str() {
             "ritz" => Some(ScfSubspaceAlgorithm::Ritz),
             "davidson" => Some(ScfSubspaceAlgorithm::Davidson),
             "lobpcg" => Some(ScfSubspaceAlgorithm::Lobpcg),
             _ => None,
-        }
         })
         .or_else(|| env_flag("TB_SCF_SUBSPACE_DAVIDSON").then_some(ScfSubspaceAlgorithm::Davidson))
         .or_else(|| env_flag("TB_SCF_SUBSPACE_LOBPCG").then_some(ScfSubspaceAlgorithm::Lobpcg))

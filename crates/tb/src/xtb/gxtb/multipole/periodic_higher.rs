@@ -37,6 +37,28 @@ fn window(r: Real, cutoff: [Real; 2]) -> (Real, Real) {
 }
 
 impl Electrostatics {
+    #[cfg(all(test, feature="webgpu", not(target_arch="wasm32")))]
+    pub(super) fn pack_higher_rank_kernel(&self, structure:&Structure, packed:&mut [f32])->Result<()> {
+        if !self.physical_higher_ranks(){return Ok(());}
+        let n=structure.natoms;
+        for pair in &self.higher_rank_pairs(structure)?.pairs {
+            let (i,j)=(pair.i,pair.j);
+            for a in 0..3{for b in 0..6{
+                let value=self.fock_weights.dipole_quadrupole*pair.dq[6*a+b];
+                packed[(i*n+j)*72+18+6*a+b]+=(self.dipole_response_scale[i]*value) as f32;
+                packed[(j*n+i)*72+18+6*a+b]-=(self.dipole_response_scale[j]*value) as f32;
+            }}
+            for a in 0..6{for b in 0..6{
+                let value=(self.fock_weights.quadrupole_quadrupole*pair.qq[6*a+b]) as f32;
+                packed[(i*n+j)*72+36+6*a+b]+=value;
+                packed[(j*n+i)*72+36+6*b+a]+=value;
+            }}
+        }
+        Ok(())
+    }
+    pub(crate) fn periodic_higher_rank_cutoff(&self) -> [Real; 2] {
+        self.higher_rank_cutoff
+    }
     /// Set the DQ/QQ radial cutoff and quintic window width, both in Bohr.
     /// The default is 80/10 Bohr. This is an explicit numerical truncation of
     /// absolutely convergent lattice sums and needs independent convergence.
@@ -56,7 +78,7 @@ impl Electrostatics {
         self.periodic_convention == GxtbAesPeriodicConvention::Variational
     }
 
-    fn higher_rank_images(&self, structure: &Structure) -> Result<Vec<[Real; 3]>> {
+    pub(crate) fn higher_rank_images(&self, structure: &Structure) -> Result<Vec<[Real; 3]>> {
         if structure.periodic != PeriodicBoundary::Bulk {
             return Err(Error::InvalidInput(
                 "physical periodic DQ/QQ currently requires bulk PBC".into(),
@@ -81,7 +103,10 @@ impl Electrostatics {
                 hi[a] = hi[a].max(r[a]);
             }
         }
-        let search = self.higher_rank_cutoff[0] + (hi - lo).norm();
+        // If |T| > cutoff + diameter, every |r_j-r_i+T| exceeds the cutoff.
+        // The small relative margin covers rounding in the norm comparisons.
+        let search = (self.higher_rank_cutoff[0] + (hi - lo).norm())
+            * (1.0 + 64.0 * Real::EPSILON);
         let mut count = 1usize;
         for a in 0..3 {
             let bound = (inv.row(a).norm() * search).ceil() + 1.0;
@@ -97,13 +122,19 @@ impl Electrostatics {
             .checked_mul(structure.natoms + 1)
             .and_then(|x| x.checked_div(2))
             .ok_or_else(|| Error::InvalidInput("DQ/QQ pair count overflow".into()))?;
-        if count > 2_000_000 || count.checked_mul(pairs).is_none_or(|x| x > 200_000_000) {
+        if count > 2_000_000 {
             return Err(Error::InvalidInput(
                 "DQ/QQ lattice work exceeds declared image/pair budget".into(),
             ));
         }
-        mctc::lattice::lattice_translations_for_cutoff(structure, search)
-            .map_err(|e| Error::InvalidInput(format!("DQ/QQ images: {e}")))
+        let images = mctc::lattice::bounded_lattice_translations_for_cutoff(structure, search)
+            .map_err(|e| Error::InvalidInput(format!("DQ/QQ images: {e}")))?;
+        if images.len().checked_mul(pairs).is_none_or(|x| x > 200_000_000) {
+            return Err(Error::InvalidInput(
+                "DQ/QQ lattice work exceeds declared image/pair budget".into(),
+            ));
+        }
+        Ok(images)
     }
 
     fn higher_rank_pairs(
@@ -292,6 +323,165 @@ impl Electrostatics {
         }
         ranks.scale_adjoint[3] = self.higher_rank_energy_and_scale(structure, mu, q)?.2;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+    use mctc::io::{Element, Lattice};
+    use nalgebra::{Matrix3, Point3, Vector3};
+
+    fn model(n: usize) -> Electrostatics {
+        Electrostatics::from_reference_distances(
+            Array2::from_elem((n, n), 3.0),
+            DampingParameters::gxtb_2025_defaults(),
+            TermWeights::all_multipole_terms(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn higher_rank_images_preserve_every_contributing_pair_image() {
+        for lattice in [
+            Matrix3::identity() * 12.0,
+            Matrix3::new(8.5, 2.3, -1.4, 0.0, 7.9, 1.8, 0.0, 0.0, 9.2),
+            Matrix3::from_diagonal(&Vector3::new(5.5, 14.0, 27.0)),
+        ] {
+            let positions = [
+                Vector3::new(0.1, 0.2, 0.3),
+                Vector3::new(0.9, 0.8, 0.7),
+                Vector3::new(-0.25, 1.3, 0.4),
+            ]
+            .map(|fractional| Point3::from(lattice * fractional));
+            let structure = Structure::new(vec![Element::Hydrogen; 3], positions.to_vec())
+                .unwrap()
+                .with_lattice(Lattice::new(lattice), PeriodicBoundary::Bulk);
+            let model = model(3).with_periodic_higher_rank_cutoff(11.0, 2.0).unwrap();
+            let kept = model.higher_rank_images(&structure).unwrap();
+            let mut lo = positions[0].coords;
+            let mut hi = lo;
+            for p in positions {
+                lo = lo.inf(&p.coords);
+                hi = hi.sup(&p.coords);
+            }
+            let reference = mctc::lattice::lattice_translations_for_cutoff(
+                &structure, 11.0 + (hi - lo).norm(),
+            )
+            .unwrap();
+            assert!(kept.len() < reference.len());
+            let mut contributing_count = 0;
+            for i in 0..3 {
+                for j in i..3 {
+                    let contributing = |images: &[[Real; 3]]| {
+                        images.iter().copied().filter(|t| {
+                            !(i == j && t.iter().all(|v| v.abs() <= 1e-14))
+                                && (structure.positions[j] - structure.positions[i]
+                                    + Vector3::from(*t)).norm() < 11.0
+                        }).collect::<Vec<_>>()
+                    };
+                    let expected = contributing(&reference);
+                    contributing_count += expected.len();
+                    assert_eq!(contributing(&kept), expected);
+                }
+            }
+            assert!(contributing_count > 0);
+        }
+    }
+
+    #[test]
+    fn higher_rank_images_budget_counts_retained_work_and_still_rejects_excess() {
+        let mut positions = Vec::new();
+        for x in 0..8 {
+            for y in 0..8 {
+                for z in 0..8 {
+                    for offset in [0.0, 0.5] {
+                        positions.push(Point3::new(
+                            (x as Real + offset) * 8.5,
+                            (y as Real + offset) * 8.5,
+                            (z as Real + offset) * 8.5,
+                        ));
+                    }
+                }
+            }
+        }
+        let mut structure = Structure::new(vec![Element::Hydrogen; positions.len()], positions)
+            .unwrap()
+            .with_lattice(Lattice::new(Matrix3::identity() * 68.0), PeriodicBoundary::Bulk);
+        let model = model(structure.natoms);
+        let pairs = structure.natoms * (structure.natoms + 1) / 2;
+        assert!(729 * pairs > 200_000_000);
+        let images = model.higher_rank_images(&structure).unwrap();
+        assert_eq!(images.len(), 81);
+        assert_eq!(images.len() * pairs, 42_508_800);
+        for point in &mut structure.positions {
+            *point = Point3::from(point.coords * 0.25);
+        }
+        structure.lattice = Some(Lattice::new(Matrix3::identity() * 17.0));
+        let error = model.higher_rank_images(&structure).unwrap_err();
+        assert!(error.to_string().contains("image/pair budget"));
+    }
+
+    #[test]
+    fn higher_rank_images_keep_a_rounding_boundary_contribution() {
+        let structure = Structure::new(
+            vec![Element::Hydrogen; 2],
+            vec![Point3::new(1.0, 1.0, 1.0), Point3::origin()],
+        ).unwrap().with_lattice(Lattice::new(Matrix3::identity() * 12.0), PeriodicBoundary::Bulk);
+        let translation = [12.0, 12.0, 12.0];
+        let distance = (structure.positions[1] - structure.positions[0]
+            + Vector3::from(translation)).norm();
+        let cutoff = distance.next_up();
+        let model = model(2).with_periodic_higher_rank_cutoff(cutoff, 2.0).unwrap();
+        assert!(distance < cutoff);
+        let images = model.higher_rank_images(&structure).unwrap();
+        assert!(images.contains(&translation));
+        assert!(images.contains(&translation.map(|value| -value)));
+    }
+
+    #[test]
+    fn higher_rank_filtered_images_keep_coordinate_and_strain_derivatives() {
+        let lattice = Matrix3::new(8.5, 2.3, -1.4, 0.0, 7.9, 1.8, 0.0, 0.0, 9.2);
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen, Element::Fluorine],
+            vec![Point3::new(-0.3, 0.2, 0.1), Point3::new(1.4, -0.5, 0.8), Point3::new(-0.7, 1.1, -0.9)],
+        ).unwrap().with_lattice(Lattice::new(lattice), PeriodicBoundary::Bulk);
+        let weights = TermWeights { charge_dipole: 0.0, dipole_dipole: 0.0,
+            charge_quadrupole: 0.0, dipole_quadrupole: 1.0, quadrupole_quadrupole: 1.0 };
+        let model = Electrostatics::from_reference_distances(
+            Array2::from_elem((3, 3), 3.0), DampingParameters::gxtb_2025_defaults(), weights,
+        ).unwrap().with_periodic_higher_rank_cutoff(11.0, 2.0).unwrap();
+        let mu = Array2::from_shape_fn((3, 3), |(axis, atom)| 0.1 * ((axis + 2 * atom + 1) as Real).sin());
+        let q = Array2::from_shape_fn((6, 3), |(axis, atom)| 0.08 * ((2 * axis + atom + 1) as Real).cos());
+        let energy = |s: &Structure| model.energy(s, &[0.0; 3], &mu, &q).unwrap();
+        let mut gradient = Array2::zeros((3, 3));
+        let mut sigma = Array2::zeros((3, 3));
+        model.gradient_sigma_into(&structure, &[0.0; 3], &mu, &q, &mut gradient, &mut sigma).unwrap();
+        assert!(energy(&structure).abs() > 1e-8);
+        assert!(gradient.iter().any(|value| value.abs() > 1e-8));
+        let h = 2e-5;
+        for atom in 0..3 {
+            for axis in 0..3 {
+                let mut plus = structure.clone();
+                let mut minus = structure.clone();
+                plus.positions[atom][axis] += h;
+                minus.positions[atom][axis] -= h;
+                let finite_difference = (energy(&plus) - energy(&minus)) / (2.0 * h);
+                assert!((finite_difference - gradient[[atom, axis]]).abs() < 2e-8);
+            }
+        }
+        for (a, b) in [(0, 1), (2, 2)] {
+            let deform = |step| {
+                let mut f = Matrix3::identity();
+                f[(a, b)] += step;
+                let mut changed = structure.clone();
+                changed.lattice = Some(Lattice::new(f * lattice));
+                for point in &mut changed.positions { *point = Point3::from(f * point.coords); }
+                changed
+            };
+            let finite_difference = (energy(&deform(h)) - energy(&deform(-h))) / (2.0 * h);
+            assert!((finite_difference - sigma[[a, b]]).abs() < 2e-8);
+        }
     }
 }
 

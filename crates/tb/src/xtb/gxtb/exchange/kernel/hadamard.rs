@@ -32,8 +32,9 @@ pub struct GxtbKfockHadamardScaleViews<'a> {
 /// The reviewed `get_kfock` cluster-1 calls read BO, onsite-FX, and onsite-RI
 /// scales from the primary exchange object as `iVar43 + 0x350`,
 /// `iVar43 + 0x1a0`, and `iVar43 + 0x290`. The onsite slots have table-backed
-/// Rust builders. The BO matrix is the current finite `get_gbocorr_0d` table
-/// wrapper for the BO correction scale descriptor; x64 stores that descriptor
+/// Rust builders. The molecular BO matrix uses the finite `get_gbocorr_0d`
+/// table wrapper; bulk Gamma uses the captured zero `get_gbocorr_3d` branch.
+/// For the BO correction scale descriptor, x64 stores that descriptor
 /// at `+0x350`, while ARM64 stores the same source-level role at `+0x310`.
 /// The shell-pair scale is passed as visible arg4 `iStack_d0 + 0x140` and
 /// remains explicit because that descriptor is current workspace state, while

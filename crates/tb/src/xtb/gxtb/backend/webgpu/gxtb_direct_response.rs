@@ -10,6 +10,8 @@ mod d4_response;
 mod descriptor_response;
 #[path = "gxtb_direct_h0_response.rs"]
 mod h0_response;
+#[path = "gxtb_direct_acp_response.rs"]
+mod acp_response;
 #[cfg(test)]
 #[path = "gxtb_direct_wiring_tests.rs"]
 mod tests;
@@ -536,6 +538,30 @@ impl PhysicalResponse {
             );
         }
         build.gather(&routes, product(tasks.len(), 32)?, &records, output, true)?;
+        // DQ/QQ are absolutely convergent real-space sums with their own
+        // numerical support, independent of the lower-rank Ewald mesh.
+        let higher_images = aes.higher_rank_images(structure)?.into_iter()
+            .map(|r| integer_image(&inverse, r)).collect::<Result<Vec<_>>>()?;
+        let higher_image_count = u32n(higher_images.len())?;
+        let cutoff = aes.periodic_higher_rank_cutoff();
+        let higher_tasks = tasks.iter().map(|t| AesTask {
+            atoms: [t.atoms[0], t.atoms[1], 0, higher_image_count],
+            parameters: t.parameters,
+        }).collect::<Vec<_>>();
+        let higher_params = build.uniform("direct AES DQ/QQ parameters", &AesParams {
+            // Match higher_rank_derivatives' full deformation tensor; any
+            // physical symmetric-strain projection belongs after composition.
+            counts: [u32n(higher_tasks.len())?, u32n(nat)?, u32n(higher_images.len())?, 0],
+            ewald: [0;4], damping: [d.k7 as f32,d.k9 as f32,d.k7s as f32,d.k9s as f32],
+            weights: [w.dipole_quadrupole as f32,w.quadrupole_quadrupole as f32,cutoff[0] as f32,cutoff[1] as f32], cell,
+        });
+        let higher_tasks_buffer=build.storage("direct AES DQ/QQ tasks",&higher_tasks)?;
+        let higher_images_buffer=build.storage("direct AES DQ/QQ images",&higher_images)?;
+        build.invocations("gxtb_response_aes_higher_main", &[
+            (0,&higher_params),(1,&aes_atoms),(2,&aes_moments),(3,&higher_tasks_buffer),
+            (4,&higher_images_buffer),(5,&records),(6,&status),
+        ],higher_tasks.len())?;
+        build.gather(&routes,product(higher_tasks.len(),32)?,&records,output,true)?;
         #[cfg(test)]
         stress_stages.push(("aes", build.steps.len()));
         d4_response::append(&mut build, structure, d4, &d4_atoms, cell, rows, output)?;
@@ -558,6 +584,11 @@ impl PhysicalResponse {
             cell,
             &descriptors.basis_atoms,
         )?;
+        #[cfg(test)]
+        stress_stages.push(("h0", build.steps.len()));
+        acp_response::append(&mut build, structure, prepared, sources, input, rows, output, cell)?;
+        #[cfg(test)]
+        stress_stages.push(("acp", build.steps.len()));
         cn_response::append(
             &mut build, structure, prepared, &rep_atoms, cell, rows, output,
         )?;

@@ -8,6 +8,7 @@ pub use crate::xtb::gxtb::exchange::wigner_seitz::mfx as gxtb_mfx_wigner_seitz;
 pub use crate::xtb::gxtb::exchange::wigner_seitz::bocorr as gxtb_bocorr_wigner_seitz;
 pub use crate::xtb::gxtb::exchange::periodic::mfx_lattice_sum as gxtb_mfx_untruncated_lattice_sum;
 pub use crate::xtb::gxtb::exchange::periodic::bocorr_lattice_sum as gxtb_bocorr_untruncated_lattice_sum;
+pub use crate::xtb::gxtb::exchange::periodic::truncated::diagnostics::{response_bounds as gxtb_gamma_truncation_response_bounds, ResponseBounds as GxtbGammaTruncationResponseBounds};
 
 pub use crate::xtb::gxtb::exchange::dense_fock::{
     gxtb_apply_exchange_sources_to_fock, gxtb_apply_exchange_sources_to_spin_fock,

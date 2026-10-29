@@ -312,10 +312,58 @@ mod tests {
             false,
             &ShellLocalizationUInput::default(),
             ResponseLevel::Energy,
+            None,
         )
         .expect("build energy-only CLI g-xTB session");
         let gxtb = calculation.as_gxtb().expect("concrete g-xTB session");
         assert_eq!(gxtb.response_level(), ResponseLevel::Energy);
+    }
+
+    #[test]
+    fn cli_gamma_exchange_radii_reach_periodic_preparation() {
+        use mctc::io::{Element, Lattice};
+        use nalgebra::{Matrix3, Point3};
+        for command in ["run", "energy", "optimize"] {
+            let cli = Cli::try_parse_from([
+                "tb",
+                command,
+                "cell.poscar",
+                "--method",
+                "gxtb",
+                "--gxtb-exchange-radii",
+                "2",
+                "4.9",
+            ])
+            .unwrap();
+            assert_eq!(cli.gamma_exchange_radii, Some([2.0, 4.9]));
+        }
+        assert!(
+            Cli::try_parse_from(["tb", "run", "cell.poscar", "--gxtb-exchange-radii", "2",])
+                .is_err()
+        );
+        let structure = Structure::new(
+            vec![Element::Hydrogen; 2],
+            vec![Point3::origin(), Point3::new(1.4, 0.0, 0.0)],
+        )
+        .unwrap()
+        .with_lattice(
+            Lattice::new(Matrix3::identity() * 10.0),
+            PeriodicBoundary::Bulk,
+        );
+        let prepare = |method, radii| {
+            build_calculation(
+                method,
+                structure.clone(),
+                false,
+                &ShellLocalizationUInput::default(),
+                ResponseLevel::Energy,
+                radii,
+            )
+        };
+        assert!(prepare(Method::Gxtb, None).is_err());
+        assert!(prepare(Method::Gxtb, Some([2.0, 5.0])).is_err());
+        assert!(prepare(Method::Gfn2, Some([2.0, 4.9])).is_err());
+        assert!(prepare(Method::Gxtb, Some([2.0, 4.9])).is_ok());
     }
 
     #[test]

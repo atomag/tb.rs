@@ -3,6 +3,7 @@ use super::*;
 /// tb.rs - Extended Tight-Binding Quantum Chemistry
 pub(super) struct Cli {
     pub(super) command: Commands,
+    pub(super) gamma_exchange_radii: Option<[Real; 2]>,
 }
 
 pub(super) enum Commands {
@@ -188,6 +189,12 @@ impl Cli {
         let (command, matches) = matches
             .subcommand()
             .expect("clap requires a subcommand before dispatch");
+        let gamma_exchange_radii = matches
+            .get_many::<Real>("gamma_exchange_radii")
+            .map(|values| {
+                let values = values.copied().collect::<Vec<_>>();
+                [values[0], values[1]]
+            });
         let command = match command {
             "run" => Commands::Run {
                 input: path_arg(matches, "input"),
@@ -275,7 +282,10 @@ impl Cli {
             },
             other => unreachable!("unknown clap subcommand '{other}'"),
         };
-        Self { command }
+        Self {
+            command,
+            gamma_exchange_radii,
+        }
     }
 }
 
@@ -375,6 +385,13 @@ pub(super) fn cli_cmd() -> ClapCommand {
         .version(env!("CARGO_PKG_VERSION"))
         .subcommand_required(true)
         .arg_required_else_help(true)
+        .arg(Arg::new("gamma_exchange_radii")
+            .long("gxtb-exchange-radii")
+            .value_names(["RD_BOHR", "RC_BOHR"])
+            .num_args(2)
+            .value_parser(value_parser!(Real))
+            .global(true)
+            .help("Fixed Gamma exchange radii in bohr; converge with the periodic g-xTB supercell"))
         .subcommand(run_cmd())
         .subcommand(energy_cmd())
         .subcommand(opt_cmd())

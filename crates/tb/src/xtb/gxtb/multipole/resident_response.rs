@@ -1,4 +1,5 @@
-//! Geometry-static AES response; no density or live atomic moment input.
+//! Geometry-static SD/DD/SQ response; no density or live atomic moment input.
+//! Physical DQ/QQ are composed by the direct response graph in their own kernel.
 use super::*;
 use crate::xtb::gxtb::response::resident::{Builder, Rows, Sources};
 
@@ -76,7 +77,7 @@ mod tests {
     use nalgebra::{Matrix3, Point3};
 
     #[test]
-    fn resident_response_aes_matches_nonzero_periodic_rank_owner() {
+    fn resident_response_aes_matches_nonzero_periodic_lower_rank_owner() {
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
             vec![Point3::new(0.1, 0.2, 0.3), Point3::new(1.8, -0.4, 0.1), Point3::new(-0.7, 1.6, -0.3)],
@@ -104,10 +105,10 @@ mod tests {
             let actual = program.evaluate(&values);
             for atom in 0..3 {
                 for axis in 0..3 {
-                    let expected = reference.gradient.iter().map(|g| g[[atom, axis]]).sum::<f64>();
+                    let expected = reference.gradient[..3].iter().map(|g| g[[atom, axis]]).sum::<f64>();
                     assert!((actual[rows.pre_gradient + 3 * atom + axis] - expected).abs() < 3.0e-12);
                 }
-                let expected = reference.scale_adjoint.iter().map(|v| v[atom]).sum::<f64>() * scale_cn[atom];
+                let expected = reference.scale_adjoint[..3].iter().map(|v| v[atom]).sum::<f64>() * scale_cn[atom];
                 assert!((actual[rows.pre_cn + atom] - expected).abs() < 3.0e-12);
             }
             assert!(actual.iter().any(|v| v.abs() > 1.0e-5));

@@ -3,6 +3,7 @@ use crate::calculation::AppCalculation;
 
 pub(super) fn run() -> Result<()> {
     let cli = Cli::parse();
+    let gamma_exchange_radii = cli.gamma_exchange_radii;
 
     match cli.command {
         Commands::Run {
@@ -82,8 +83,14 @@ pub(super) fn run() -> Result<()> {
             let mut structure = input_structure.structure;
             apply_electronic_state(&mut structure, charge, unpaired);
             let response_level = ResponseLevel::for_nuclear_derivatives(grad.is_some());
-            let mut calculation =
-                build_calculation(method, structure, spin_pol, &u_input, response_level)?;
+            let mut calculation = build_calculation(
+                method,
+                structure,
+                spin_pol,
+                &u_input,
+                response_level,
+                gamma_exchange_radii,
+            )?;
             if xtb_only_features && !calculation.is_xtb() {
                 return Err(anyhow!(
                     "state, density, Molden, cube, and electronic-temperature options require an xTB method"
@@ -191,8 +198,14 @@ pub(super) fn run() -> Result<()> {
             let mut settings = accuracy_settings(accuracy);
             settings.initial_guess = Some(map_initial_guess(guess));
             validate_poscar_shell_localization_u_for_singlepoint(&u_input, &settings)?;
-            let mut calculation =
-                build_calculation(method, structure, spin_pol, &u_input, ResponseLevel::Energy)?;
+            let mut calculation = build_calculation(
+                method,
+                structure,
+                spin_pol,
+                &u_input,
+                ResponseLevel::Energy,
+                gamma_exchange_radii,
+            )?;
             let result = calculation
                 .energy(&settings)
                 .map_err(|error| anyhow!("single-point energy failed: {error}"))?;
@@ -230,6 +243,7 @@ pub(super) fn run() -> Result<()> {
                 spin_pol,
                 &u_input,
                 ResponseLevel::Gradient,
+                gamma_exchange_radii,
             )?;
             let mut optimization = OptimizationSettings {
                 max_cycles,
@@ -287,8 +301,14 @@ pub(super) fn run() -> Result<()> {
                     "frequency workflow is only implemented for non-periodic systems"
                 ));
             }
-            let mut calculation =
-                build_calculation(method, structure, false, &u_input, ResponseLevel::Gradient)?;
+            let mut calculation = build_calculation(
+                method,
+                structure,
+                false,
+                &u_input,
+                ResponseLevel::Gradient,
+                gamma_exchange_radii,
+            )?;
             let hessian = finite_difference_hessian(&mut calculation, step_size)?;
             print_hessian_summary(&hessian);
             if let Some(path) = output {
@@ -321,8 +341,14 @@ pub(super) fn run() -> Result<()> {
             }
             let mut structure = input_structure.structure;
             apply_electronic_state(&mut structure, charge, unpaired);
-            let mut calculation =
-                build_calculation(method, structure, spin_pol, &u_input, ResponseLevel::Energy)?;
+            let mut calculation = build_calculation(
+                method,
+                structure,
+                spin_pol,
+                &u_input,
+                ResponseLevel::Energy,
+                gamma_exchange_radii,
+            )?;
             let request = property_request(method, kind, field, states)?;
             let result = match request {
                 PropertyRequest::Excitations(request)
@@ -395,8 +421,14 @@ pub(super) fn run() -> Result<()> {
                     "MD is currently implemented only for non-periodic systems"
                 ));
             }
-            let mut calculation =
-                build_calculation(method, structure, false, &u_input, ResponseLevel::Gradient)?;
+            let mut calculation = build_calculation(
+                method,
+                structure,
+                false,
+                &u_input,
+                ResponseLevel::Gradient,
+                gamma_exchange_radii,
+            )?;
             run_molecular_dynamics(&mut calculation, time, temperature, timestep, trajectory)?;
         }
     }

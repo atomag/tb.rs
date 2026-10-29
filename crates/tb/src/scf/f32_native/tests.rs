@@ -360,8 +360,19 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
     let kernels = wgsl_kernels().collect::<Vec<_>>();
     let mut identities = BTreeSet::new();
     let mut parsed_sources = BTreeSet::new();
-    assert_eq!(kernels.len(), 195); // Three terminal-frame kernels.
+    assert_eq!(kernels.len(), 206); // Includes periodic DQ/QQ, ACP and Bloch exchange.
     for entry in [
+        "gxtb_bloch_algebra_main",
+        "gxtb_bloch_transform_main",
+        "gxtb_response_acp_project_main",
+        "gxtb_response_acp_contract_main",
+        "gxtb_response_aes_higher_main",
+        "occupied_products_main",
+        "occupied_projection_main",
+        "occupied_residual_main",
+        "occupied_residual_reduce_main",
+        "occupied_weighted_factor_main",
+        "occupied_weighted_density_main",
         "spectral_terminal_frame_metric_main",
         "spectral_terminal_frame_materialize_main",
         "spectral_terminal_frame_copy_main",
@@ -459,7 +470,7 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
             }
         }
     }
-    assert_eq!(parsed_sources.len(), 155); // One terminal-frame source module.
+    assert_eq!(parsed_sources.len(), 159); // Includes occupied stationarity, DQ/QQ, ACP and Bloch exchange.
 }
 
 #[test]

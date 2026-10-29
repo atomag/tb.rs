@@ -198,10 +198,11 @@ fn coordinate_owner_case(target: usize) {
     let fixed_energy = |s: &Structure, p: &PreparedSystem| {
         let one = p
             .one_electron
-            .hamiltonian
+            .h_eht
             .iter()
+            .zip(p.one_electron.h_h1_anisotropy.iter())
             .zip(density)
-            .map(|(h, p)| h * p)
+            .map(|((eht, h1), p)| (eht + h1) * p)
             .sum::<f64>();
         let mut tb = model
             .shell_tb_runtime_from_pre_scf_state(s, normal, &p.state)
@@ -210,14 +211,17 @@ fn coordinate_owner_case(target: usize) {
         let aes = model
             .aes_from_pre_scf_state_with_gxtb_defaults(s, &p.state)
             .unwrap();
-        let aes_energy = aes
-            .energy(
+        let aes_terms = aes
+            .variational_energy_terms(
                 s,
                 state.qat[0].as_slice().unwrap(),
                 &state.dpat[0],
                 &state.qpat[0],
             )
             .unwrap();
+        // The sparse geometry audit here covers SD/DD/SQ only. The physical
+        // DQ/QQ kernel and complete graph have independent derivative tests.
+        let aes_energy = aes_terms.charge_dipole + aes_terms.dipole_dipole + aes_terms.charge_quadrupole;
         let h1 = p
             .one_electron
             .h_h1_anisotropy
@@ -283,6 +287,12 @@ fn coordinate_owner_case(target: usize) {
         + (0..structure.natoms)
             .map(|a| aes_values[rows.pre_cn + a] * cn.cartesian_derivatives()[[2, target, a]])
             .sum::<f64>();
+    let higher = aes.periodic_rank_gradient_sigma_and_scale_adjoints(&structure,
+        state.qat[0].as_slice().unwrap(), &state.dpat[0], &state.qpat[0]).unwrap();
+    let scale_cn = crate::xtb::gxtb::multipole::electrostatics::gxtb_aes_dipole_response_scale_cn_derivatives(
+        &structure, cn.coordination_numbers()).unwrap();
+    let higher_gradient = higher.gradient[3][[target,2]] + higher.gradient[4][[target,2]]
+        + (0..structure.natoms).map(|a| higher.scale_adjoint[3][a]*scale_cn[a]*cn.cartesian_derivatives()[[2,target,a]]).sum::<f64>();
     let d4 = crate::disp::D4Dispersion::from_gxtb(&structure)
         .d4srev_fixed_charge_derivative_components(&structure, &state.qat[0])
         .unwrap();
@@ -364,6 +374,13 @@ fn coordinate_owner_case(target: usize) {
         &state.density,
     )
     .unwrap();
+    // The split above documents historical get_kgrad destinations. Its bulk
+    // explicit worker is the released zero stub; use the physical runtime
+    // kernel derivative when checking the current energy functional.
+    let mut physical_exchange = model.mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(
+        &structure, normal, &prepared.state).unwrap();
+    let physical_exchange = physical_exchange.kfock_runtime_derivative_for_density_with_shell_charges(
+        &structure,normal,&prepared.scf_integrals.overlap,&state.density,state.density.len(),Some(state.qsh[0].view())).unwrap();
     let mut exchange_input = source.clone();
     for s in 0..normal.nsh {
         exchange_input[sources.scalar_potential + s] = exchange.shell_potential_handoff[s];
@@ -380,7 +397,8 @@ fn coordinate_owner_case(target: usize) {
         + (0..structure.natoms)
             .map(|a| v[rows.post_cn + a] * cn.cartesian_derivatives()[[2, target, a]])
             .sum::<f64>()
-        - h0_gradient;
+        - h0_gradient
+        + physical_exchange.explicit_mulliken_bocorr_gradient[[target,2]];
     for h in [1e-4, 2e-4] {
         let mut energies = Vec::new();
         let mut moved_components = Vec::with_capacity(2);
@@ -453,7 +471,7 @@ fn coordinate_owner_case(target: usize) {
         }
         for (i, (label, g)) in [
             ("TB_population", tb.total[[target, 2]] + tb_chain),
-            ("AES_population", aes_gradient + aes_chain),
+            ("AES_population", aes_gradient + higher_gradient + aes_chain),
             ("KFOCK", exchange_gradient),
             ("D4_population", pair + d4_chain),
             ("Repulsion_population", rep_gradient + rep_chain),

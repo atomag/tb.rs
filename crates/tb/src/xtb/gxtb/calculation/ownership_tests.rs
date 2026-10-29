@@ -5,7 +5,7 @@ use mctc::io::{Lattice, PeriodicBoundary};
 use nalgebra::{Matrix3, Point3};
 
 #[test]
-fn concrete_session_matches_direct_scf_for_stda_geometries() {
+fn concrete_session_matches_direct_scf_for_supported_geometries() {
     for periodicity in [
         PeriodicBoundary::None,
         PeriodicBoundary::Chain,
@@ -27,7 +27,20 @@ fn concrete_session_matches_direct_scf_for_stda_geometries() {
                 periodicity,
             );
         }
-        let mut calculation = crate::xtb::Gxtb::default().prepare(structure).unwrap();
+        if matches!(periodicity, PeriodicBoundary::Chain | PeriodicBoundary::Slab) {
+            let error = match crate::xtb::Gxtb::default().prepare(structure) {
+                Ok(_) => panic!("partial periodic ACP must remain unsupported"),
+                Err(error) => error,
+            };
+            assert!(error.to_string().contains("bulk"));
+            continue;
+        }
+        let method = if periodicity == PeriodicBoundary::Bulk {
+            crate::xtb::Gxtb::default().with_gamma_exchange_truncation(10.0, 20.0).unwrap()
+        } else {
+            crate::xtb::Gxtb::default()
+        };
+        let mut calculation = method.prepare(structure).unwrap();
         let mut direct_state =
             ElectronicState::new(calculation.basis(), calculation.structure()).unwrap();
         let direct = crate::xtb::singlepoint::xtb_singlepoint(
@@ -41,9 +54,7 @@ fn concrete_session_matches_direct_scf_for_stda_geometries() {
         eprintln!("{periodicity:?}: direct converged={} cycles={} energy={:.16e}; session converged={} cycles={} energy={:.16e}",
             direct.converged, direct.iterations, direct.energy,
             session.convergence.converged, session.convergence.iterations, session.total);
-        if periodicity == PeriodicBoundary::None {
-            assert!(direct.converged, "molecular positive control must converge");
-        }
+        assert!(direct.converged, "each supported positive control must converge");
         assert_eq!(session.convergence.converged, direct.converged);
         assert_eq!(session.convergence.iterations, direct.iterations);
         assert!((session.total - direct.energy).abs() <= 1.0e-12);
