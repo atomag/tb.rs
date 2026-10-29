@@ -123,6 +123,65 @@ fn recycled_finite_cache_matches_full_replay_for_both_spin_counts() {
 }
 
 #[test]
+#[cfg(feature = "gxtb-audit")]
+fn canonical_bulk_cache() {
+    use mctc::io::Lattice;
+    use nalgebra::Matrix3;
+
+    let (molecule, _, _) = fixture();
+    let structure = molecule.with_lattice(
+        Lattice::new(Matrix3::new(26.0, 3.0, 1.0, 0.0, 27.0, 2.0, 0.0, 0.0, 28.0)),
+        PeriodicBoundary::Bulk,
+    );
+    let basis = BasisSet::new_gfn2(&structure).unwrap();
+    let q = Array1::from_shape_fn(basis.nsh, |i| (i as f64 - 2.0) / 32.0);
+    let mut kernel = GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges(
+        &structure, &basis, q.view(),
+    ).unwrap();
+    kernel.local_correction_scales.as_mut().unwrap()
+        .atom_bond_order_damping_matrix.fill(0.0);
+    assert!(!kernel.periodic_translation_blocks_active);
+    assert_ne!(kernel.parameter_table.as_ref().unwrap().density[[0, basis.nsh - 1]], 0.0);
+    assert!(kernel.local_correction_scales.as_ref().unwrap()
+        .atom_bond_order_damping_matrix.iter().all(|x| *x == 0.0));
+
+    let n = basis.nao;
+    let overlap = Array2::from_shape_fn((n, n), |(i, j)| {
+        if i == j { 1.0 } else { 0.03 / (1 + i.abs_diff(j)) as f64 }
+    });
+    for nspin in [1, 2] {
+        for symmetric in [true, false] {
+            let mut density = Array2::from_shape_fn((n, n), |(i, j)| {
+                if i == j { 0.3 + i as f64 / 64.0 }
+                else { 0.02 / (1 + i.abs_diff(j)) as f64 }
+            });
+            if !symmetric { density[[0, 1]] += 0.001; }
+            let blocks = GxtbExactAoBlocks::from_joint_support(density.view(), overlap.view()).unwrap();
+            reset_gxtb_kfock_symmetric_product_call_count();
+            let (actual, response) = kernel
+                .production_cache_and_scalar_response_with_nspin_and_exact_blocks(
+                    &structure, &basis, overlap.view(), density.view(), nspin, Some(&blocks),
+                ).unwrap();
+            let product_count = gxtb_kfock_symmetric_product_call_count();
+            let expected = kernel.fock_matrix_for_density_with_nspin(
+                &structure, &basis, overlap.view(), density.view(), nspin,
+            ).unwrap();
+            let expected_response = gxtb_kfock_shell_charge_response_with_blocks(
+                &basis, density.view(), overlap.view(), kernel.live_cache_fields.as_ref().unwrap(),
+                gxtb_get_kfock_spin_scale(nspin).unwrap(), Some(&blocks),
+            ).unwrap();
+            for (actual, expected) in actual.iter().zip(expected.iter()) {
+                assert!((actual - expected).abs() < 2e-13, "cache {actual} != {expected}");
+            }
+            for (actual, expected) in response.iter().zip(expected_response.iter()) {
+                assert!((actual - expected).abs() < 2e-13, "response {actual} != {expected}");
+            }
+            assert_eq!(product_count, usize::from(symmetric));
+        }
+    }
+}
+
+#[test]
 fn recycled_invariant_rejects_invalid_destination_and_nonfinite_source() {
     let (_mol, basis, kernel) = fixture();
     let n = basis.nao;
