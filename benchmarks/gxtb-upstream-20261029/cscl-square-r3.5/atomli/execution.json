@@ -1,0 +1,46 @@
+{
+  "command": [
+    "/Users/boyu/code/tako/target/gamma-release/verify-venv/bin/python",
+    "/Users/boyu/code/ctb.rs/benchmarks/gxtb-upstream-20261029/compare.py",
+    "worker",
+    "/Users/boyu/code/ctb.rs/benchmarks/gxtb-upstream-20261029/cscl-square-r3.5/atomli/input.json",
+    "/Users/boyu/code/ctb.rs/benchmarks/gxtb-upstream-20261029/cscl-square-r3.5/atomli/result.json"
+  ],
+  "reference": {
+    "backend": "PySCF CPU RHF",
+    "version": "2.13.1",
+    "hardware": "arm64",
+    "threads": 1,
+    "atoms": 16,
+    "ao_count": 160,
+    "basis": "LANL2DZ with ECP",
+    "spin": 0,
+    "grid": "none (Hartree-Fock)",
+    "k_points": "none (finite cluster)",
+    "cycle_equivalents": 3,
+    "setup_seconds": 0.5940174159768503,
+    "cycle_seconds": [
+      2.0854263750079554,
+      2.078425542014884,
+      2.084746416978305
+    ],
+    "total_seconds": 6.8426552079909015,
+    "scope": "Execution budget only. The cluster has the Gamma supercell coordinates. Cubic AO scaling estimates larger cases. This is not a periodic accuracy or speed comparison."
+  },
+  "reference_ao_count_estimate": 40,
+  "ao_count_expected": 26,
+  "basis": "q-vSZP",
+  "grid": "none",
+  "spin": 0,
+  "k_points": "none",
+  "cycle_equivalents": 250,
+  "timeout_seconds": 9,
+  "reference_budget_seconds": 8.183322865873379,
+  "execution_cap_seconds": 180,
+  "input_sha256": "f4ec91502df509c79d7eb9a606c07753d1452b742c5b912e7a6902fe16731a91",
+  "runner_sha256": "7163ea6f8e1dc8272c93fe6a7a86d93db0f6590f473bcf40bb47e0a4e13cadc0",
+  "original_binary_sha256": "874673d108e5d30c0989e972b3e3596ba2624395a159c8c6ee4d6248aa7979bf",
+  "exit_code": 0,
+  "wall_seconds": 0.11621554102748632,
+  "normal_termination": true
+}

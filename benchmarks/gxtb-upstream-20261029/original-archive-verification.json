@@ -1,0 +1,56 @@
+{
+  "archive": "/Users/boyu/code/ctb.rs/ref/xtb-6.7.1-gxtb-140526-macos-arm64.tar.gz",
+  "archive_sha256": "035a37f241a24067eb854177ea0dd3e1d1b48aca2155cf934aae315351e098af",
+  "members": [
+    {
+      "member": "xtb-bleed-macos-arm64/lib/libomp.dylib",
+      "local": "/Users/boyu/code/ctb.rs/ref/xtb-gxtb/gxtb_arm64_parity_test/lib/libomp.dylib",
+      "archive_member_sha256": "a85a4c3c828bc7c527b8d21c5d71c2a5f1f4288c78cb12fb3aac88f319977832",
+      "local_sha256": "a85a4c3c828bc7c527b8d21c5d71c2a5f1f4288c78cb12fb3aac88f319977832",
+      "matched": true
+    },
+    {
+      "member": "xtb-bleed-macos-arm64/lib/libgfortran.5.dylib",
+      "local": "/Users/boyu/code/ctb.rs/ref/xtb-gxtb/gxtb_arm64_parity_test/lib/libgfortran.5.dylib",
+      "archive_member_sha256": "66402e1806421ba620d0f93bbbbf3416949ec3dd7416de7ed51d1a71d2f77558",
+      "local_sha256": "66402e1806421ba620d0f93bbbbf3416949ec3dd7416de7ed51d1a71d2f77558",
+      "matched": true
+    },
+    {
+      "member": "xtb-bleed-macos-arm64/lib/libquadmath.0.dylib",
+      "local": "/Users/boyu/code/ctb.rs/ref/xtb-gxtb/gxtb_arm64_parity_test/lib/libquadmath.0.dylib",
+      "archive_member_sha256": "b298271e4f6d1e7187b3bb227887dd588e5737db5eef3bea3331189cf7c40859",
+      "local_sha256": "b298271e4f6d1e7187b3bb227887dd588e5737db5eef3bea3331189cf7c40859",
+      "matched": true
+    },
+    {
+      "member": "xtb-bleed-macos-arm64/lib/libxtb.6.dylib",
+      "local": "/Users/boyu/code/ctb.rs/ref/xtb-gxtb/gxtb_arm64_parity_test/lib/libxtb.6.dylib",
+      "archive_member_sha256": "e1b15d12d30e368221517f51e0f2b295b3e900f7acf2879f7d28d2636fb87e4d",
+      "local_sha256": "e1b15d12d30e368221517f51e0f2b295b3e900f7acf2879f7d28d2636fb87e4d",
+      "matched": true
+    },
+    {
+      "member": "xtb-bleed-macos-arm64/lib/libgomp.1.dylib",
+      "local": "/Users/boyu/code/ctb.rs/ref/xtb-gxtb/gxtb_arm64_parity_test/lib/libgomp.1.dylib",
+      "archive_member_sha256": "ffbc4322b89588f0060d8fc0602fe2b595236bed87cd15d5c18937d1356b3c46",
+      "local_sha256": "ffbc4322b89588f0060d8fc0602fe2b595236bed87cd15d5c18937d1356b3c46",
+      "matched": true
+    },
+    {
+      "member": "xtb-bleed-macos-arm64/lib/libopenblas.0.dylib",
+      "local": "/Users/boyu/code/ctb.rs/ref/xtb-gxtb/gxtb_arm64_parity_test/lib/libopenblas.0.dylib",
+      "archive_member_sha256": "16eeabb0fdf78db477a3207f378eea3aa73c22e3feb86d9c9ee9c6cc4cf2d4bb",
+      "local_sha256": "16eeabb0fdf78db477a3207f378eea3aa73c22e3feb86d9c9ee9c6cc4cf2d4bb",
+      "matched": true
+    },
+    {
+      "member": "xtb-bleed-macos-arm64/bin/xtb",
+      "local": "/Users/boyu/code/ctb.rs/ref/xtb-gxtb/gxtb_arm64_parity_test/bin/xtb",
+      "archive_member_sha256": "874673d108e5d30c0989e972b3e3596ba2624395a159c8c6ee4d6248aa7979bf",
+      "local_sha256": "874673d108e5d30c0989e972b3e3596ba2624395a159c8c6ee4d6248aa7979bf",
+      "matched": true
+    }
+  ],
+  "all_matched": true
+}

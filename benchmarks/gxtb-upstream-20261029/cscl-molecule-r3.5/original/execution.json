@@ -1,0 +1,53 @@
+{
+  "binary": "/Users/boyu/code/ctb.rs/ref/xtb-gxtb/gxtb_arm64_parity_test/bin/xtb",
+  "binary_sha256": "874673d108e5d30c0989e972b3e3596ba2624395a159c8c6ee4d6248aa7979bf",
+  "command": [
+    "/Users/boyu/code/ctb.rs/ref/xtb-gxtb/gxtb_arm64_parity_test/bin/xtb",
+    "geometry.xyz",
+    "--gxtb",
+    "--etemp",
+    "0",
+    "--acc",
+    "0.001",
+    "--grad",
+    "--json",
+    "--norestart",
+    "--verbose"
+  ],
+  "atoms": 2,
+  "gxtb_ao_count_expected": 13,
+  "reference": {
+    "backend": "PySCF CPU RHF",
+    "version": "2.13.1",
+    "hardware": "arm64",
+    "threads": 1,
+    "atoms": 16,
+    "ao_count": 160,
+    "basis": "LANL2DZ with ECP",
+    "spin": 0,
+    "grid": "none (Hartree-Fock)",
+    "k_points": "none (finite cluster)",
+    "cycle_equivalents": 3,
+    "setup_seconds": 0.5940174159768503,
+    "cycle_seconds": [
+      2.0854263750079554,
+      2.078425542014884,
+      2.084746416978305
+    ],
+    "total_seconds": 6.8426552079909015,
+    "scope": "Execution budget only. The cluster has the Gamma supercell coordinates. Cubic AO scaling estimates larger cases. This is not a periodic accuracy or speed comparison."
+  },
+  "estimated_reference_ao_count": 20,
+  "cycle_equivalents": 250,
+  "timeout_seconds": 2,
+  "basis": "q-vSZP (g-xTB); LANL2DZ/ECP (timing reference)",
+  "spin": 0,
+  "electronic_temperature_kelvin": 0,
+  "grid": "none",
+  "k_points": "none",
+  "geometry_sha256": "3c5cbab7e09fd7eea0c09e5656a1881786be7270b6c321e5bd8d157244102685",
+  "exit_code": 0,
+  "wall_seconds": 0.011922959005460143,
+  "normal_termination": true,
+  "total_energy_ha": -480.355781842012
+}

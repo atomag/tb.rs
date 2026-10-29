@@ -1,0 +1,61 @@
+{
+  "binary": "/Users/boyu/code/ctb.rs/target/gxtb-upstream-baseline-tests",
+  "binary_sha256": "8c2bd4a86a6e3f44dcfa41fd63818133f4f6f63fb525044d1df0f69f6d286a4b",
+  "command": [
+    "/Users/boyu/code/ctb.rs/target/gxtb-upstream-baseline-tests",
+    "gamma_truncated_bulk_probe",
+    "--ignored",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "backend": "native CPU f64",
+  "hardware": "Apple M4 Max",
+  "basis": "q-vSZP",
+  "atoms": 250,
+  "ao_count": 1625,
+  "spin": 0,
+  "grid": "none",
+  "k_points": "one explicit-supercell Gamma state",
+  "electronic_temperature_ha": 0,
+  "radii_bohr": [
+    19,
+    21
+  ],
+  "eigensolver": "native full spectrum",
+  "energy_threshold_ha": 1e-10,
+  "density_threshold": 1e-08,
+  "one_dense_matrix_bytes": 21125000,
+  "reference": {
+    "backend": "PySCF CPU RHF",
+    "version": "2.13.1",
+    "hardware": "arm64",
+    "threads": 1,
+    "atoms": 16,
+    "ao_count": 160,
+    "basis": "LANL2DZ with ECP",
+    "spin": 0,
+    "grid": "none (Hartree-Fock)",
+    "k_points": "none (finite cluster)",
+    "cycle_equivalents": 3,
+    "setup_seconds": 0.5940174159768503,
+    "cycle_seconds": [
+      2.0854263750079554,
+      2.078425542014884,
+      2.084746416978305
+    ],
+    "total_seconds": 6.8426552079909015,
+    "scope": "Execution budget only. The cluster has the Gamma supercell coordinates. Cubic AO scaling estimates larger cases. This is not a periodic accuracy or speed comparison."
+  },
+  "reference_cycle_seconds_estimate": 2184.7161035025015,
+  "cycle_equivalents": 250,
+  "reference_budget_seconds": 546241,
+  "timeout_seconds": 180,
+  "compilation_separate": true,
+  "runner_sha256": "957c4b6156ea4499a56c4bf6d665432f15ff3065c30afa738dcfbdcdc71db6a4",
+  "exit_code": 0,
+  "wall_seconds": 54.468558666005265,
+  "peak_rss_bytes": 1320615936,
+  "scf_iterations": [
+    10
+  ]
+}

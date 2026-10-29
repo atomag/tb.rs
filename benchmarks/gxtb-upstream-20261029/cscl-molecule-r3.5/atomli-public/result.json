@@ -1,0 +1,28 @@
+{
+  "energy_ha": -480.35578184204223,
+  "gradient_ha_bohr": [
+    [
+      -0.006331049181423489,
+      -5.768317888826813e-19,
+      6.37263949269937e-19
+    ],
+    [
+      0.006331049181423486,
+      5.768317888826815e-19,
+      -6.372639492699413e-19
+    ]
+  ],
+  "wall_seconds": 0.022399083012714982,
+  "versions": {
+    "atomli": "0.1.12",
+    "atomli-tb": "0.1.12"
+  },
+  "native_binary_sha256": "52a10b6f4c0da7c8dddceae33e89539d6200664c788f172c2f8b1eb5f2a38ea0",
+  "result_keys": [
+    "energy",
+    "free_energy",
+    "forces",
+    "converged",
+    "scf_iterations"
+  ]
+}

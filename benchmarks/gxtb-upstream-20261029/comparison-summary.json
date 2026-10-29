@@ -1,0 +1,413 @@
+{
+  "date": "2026-10-29",
+  "status": "Molecular agreement passed. Periodic model equivalence was not established. The local CPU optimization passed numerical and performance checks.",
+  "original": {
+    "version": "xtb 6.7.1 (30c6303), 2026-05-14, g-xTB",
+    "path": "/Users/boyu/code/ctb.rs/ref/xtb-gxtb/gxtb_arm64_parity_test/bin/xtb",
+    "binary_sha256": "874673d108e5d30c0989e972b3e3596ba2624395a159c8c6ee4d6248aa7979bf",
+    "archive_and_shared_libraries_match": true,
+    "electronic_temperature_kelvin": 0,
+    "accuracy_factor": 0.001,
+    "threads": 1
+  },
+  "molecular_controls": [
+    {
+      "case": "cscl-molecule-r3.0",
+      "atoms": 2,
+      "original_energy_ha": -480.355348951038,
+      "atomli_energy_ha": -480.35534895106645,
+      "energy_error_ha": -2.8421709430404007e-11,
+      "maximum_gradient_error_ha_bohr": 1.6083584117310146e-11,
+      "maximum_force_error_ev_angstrom": 8.270511477414856e-10,
+      "energy_tolerance_ha": 1e-06,
+      "gradient_tolerance_ha_bohr": 2e-06,
+      "passed": true,
+      "original_result_sha256": "bd2ab513dfe3d90a495a0aa260d22accf0f543257bbf1a4efc6c6e647e795783",
+      "atomli_result_sha256": "56a3811b829f940ea5f015ee78adaedfbff341fcb30450d1d4ab3e62c4d82b55"
+    },
+    {
+      "case": "cscl-molecule-r3.5",
+      "atoms": 2,
+      "original_energy_ha": -480.355781842012,
+      "atomli_energy_ha": -480.35578184204223,
+      "energy_error_ha": -3.0240698833949864e-11,
+      "maximum_gradient_error_ha_bohr": 4.942348873909763e-11,
+      "maximum_force_error_ev_angstrom": 2.541457972857311e-09,
+      "energy_tolerance_ha": 1e-06,
+      "gradient_tolerance_ha_bohr": 2e-06,
+      "passed": true,
+      "original_result_sha256": "6550cc8ab8c9e0ad40a4614f38efd65817b856074eaa9984526f8d78deefdd53",
+      "atomli_result_sha256": "dc50965a60f4f67a3be64a79501bc4c74f972894e4b6339bdd3153551ad74c30"
+    },
+    {
+      "case": "cscl-square-r3.5",
+      "atoms": 4,
+      "original_energy_ha": -960.778940817488,
+      "atomli_energy_ha": -960.7789408175571,
+      "energy_error_ha": -6.912159733474255e-11,
+      "maximum_gradient_error_ha_bohr": 5.758414656567568e-10,
+      "maximum_force_error_ev_angstrom": 2.961095870266814e-08,
+      "energy_tolerance_ha": 1e-06,
+      "gradient_tolerance_ha_bohr": 2e-06,
+      "passed": true,
+      "original_result_sha256": "99b943edcc6bdde748a07bf3655dfb47f0aae9aca311ef5b87764f3cbeec3749",
+      "atomli_result_sha256": "b53c17853803ce1e2928d174fc24af3fd14b6aa4ace70743a151268cb5d22f1c"
+    }
+  ],
+  "periodic_comparison": {
+    "atoms": 16,
+    "ao_count": 104,
+    "a_angstrom": 4.478423669,
+    "atomli_radii_angstrom": [
+      3.175063265418,
+      4.233417687224
+    ],
+    "original_energy_ha_per_formula": -477.26436897308025,
+    "atomli_energy_ha_per_formula": -480.4217795629324,
+    "energy_difference_ha_per_formula": -3.157410589852134,
+    "energy_difference_ev_per_formula": -85.91751909763921,
+    "original_periodic_mfx_coefficients": "The periodic branch zeros the MFX matrix. The finite branch computes its radial coefficients.",
+    "original_periodic_bo_coefficients": "The periodic branch zeros the BO matrix.",
+    "atomli_periodic_coefficients": "The current extension retains smooth truncated MFX and the original zero BO contract.",
+    "interpretation": "These periodic calculations use different operators. The absolute energy difference alone does not measure physical accuracy.",
+    "original_cubic_force_norm_ev_angstrom_at_a4_123": 0.031118407545697436,
+    "original_cubic_gap_ev_at_a4_123": 0.810040479008,
+    "original_failed_runs": [
+      {
+        "case": "cscl-cluster-a4.123-n2/original",
+        "exit_code": 1,
+        "record": "/Users/boyu/code/ctb.rs/benchmarks/gxtb-upstream-20261029/cscl-cluster-a4.123-n2/original/execution.json",
+        "sha256": "7199b94e7ab6a60f937a1c4ca5524ae90ba316bf4de1a83265c284a690ed8c3d"
+      },
+      {
+        "case": "cscl-bulk-a4.478423669-n1/original-energy",
+        "exit_code": 1,
+        "record": "/Users/boyu/code/ctb.rs/benchmarks/gxtb-upstream-20261029/cscl-bulk-a4.478423669-n1/original-energy/execution.json",
+        "sha256": "e911d14f9db84d69ddd9898c78c7b6d5746a6cd1a4d5fef60a224eb906d0e545"
+      },
+      {
+        "case": "cscl-bulk-a4.123-n2/original-energy",
+        "exit_code": 1,
+        "record": "/Users/boyu/code/ctb.rs/benchmarks/gxtb-upstream-20261029/cscl-bulk-a4.123-n2/original-energy/execution.json",
+        "sha256": "2f89ca40569d1d9d9782036076ea82f40c631b30a3b104a1107b75d14039f0d1"
+      },
+      {
+        "case": "cscl-bulk-a4.478423669-n2/original",
+        "exit_code": -5,
+        "record": "/Users/boyu/code/ctb.rs/benchmarks/gxtb-upstream-20261029/cscl-bulk-a4.478423669-n2/original/execution.json",
+        "sha256": "fdcd196d2556cd4cdcad4aa9763f240a5f5356f87c6f5ba287229baf2477be07"
+      },
+      {
+        "case": "cscl-bulk-a4.473947483797-n2/original-energy",
+        "exit_code": -11,
+        "record": "/Users/boyu/code/ctb.rs/benchmarks/gxtb-upstream-20261029/cscl-bulk-a4.473947483797-n2/original-energy/execution.json",
+        "sha256": "c56117581f930977421350120a5fffb24de0eb951dbe73a76b74de3d09efeeae"
+      }
+    ],
+    "volume_derivative_comparison": "Not established. The negative-strain original energy run converged its SCF and then crashed before producing a complete result.",
+    "bulk_physical_accuracy_validated": false
+  },
+  "cpu_change": {
+    "source": "/Users/boyu/code/ctb.rs/crates/tb/src/xtb/gxtb/exchange/kernel/dense_fock.rs",
+    "test": "/Users/boyu/code/ctb.rs/crates/tb/src/xtb/gxtb/exchange/kernel/dense_fock_memory_tests.rs",
+    "behavior": "Use the existing compact full-MFX contractions for canonical Bulk input with symmetric density and overlap and explicit exact support.",
+    "removed_work": "Avoid the diagnostic matrix products and retained matrix planes. Reuse SP as the transpose of PS and compute the symmetric SPS product by its lower triangle.",
+    "scope": "The change preserves the current energy model, radii, SCF thresholds, eigensolver policy, and resource limits.",
+    "numerical_tests": [
+      {
+        "log": "/Users/boyu/code/ctb.rs/benchmarks/gxtb-upstream-20261029/test-canonical_bulk_cache.log",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "sha256": "5e894b5fa6f7bd5b2124c0b0090354a488e84fbb5fd35982854bfdbef1f542c5"
+      },
+      {
+        "log": "/Users/boyu/code/ctb.rs/benchmarks/gxtb-upstream-20261029/test-gamma_truncated_.log",
+        "passed": 9,
+        "failed": 0,
+        "ignored": 6,
+        "sha256": "81847f65858222043fc7475de71eb288481dcdc627cde062b5c4e1d8ab366729"
+      },
+      {
+        "log": "/Users/boyu/code/ctb.rs/benchmarks/gxtb-upstream-20261029/test-production_kfock_cache_matches_the_full_diagnostic_replay.log",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "sha256": "c6e47839f9520817cd3b70ab645b8d486e0a24980f7c06ac7969fd38e7fcfadd"
+      },
+      {
+        "log": "/Users/boyu/code/ctb.rs/benchmarks/gxtb-upstream-20261029/test-recycled_.log",
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0,
+        "sha256": "94111de8055eba4f688bfda792c8d186f0a5078131fca93a518f3bf1ff105793"
+      }
+    ],
+    "focused_tests_passed": 14,
+    "equivalence_limits": {
+      "energy_per_formula_ha": 1e-09,
+      "pressure_ha_bohr3": 1e-10,
+      "max_gradient_ha_bohr": 2e-08,
+      "cl_gradient_x_ha_bohr": 2e-08,
+      "gap_ha": 1e-08,
+      "sigma_per_formula_ha": 1e-07
+    },
+    "full_scf_equivalence": [
+      {
+        "case": "n2",
+        "absolute_errors": {
+          "energy_per_formula_ha": 0.0,
+          "pressure_ha_bohr3": 0.0,
+          "max_gradient_ha_bohr": 0.0,
+          "cl_gradient_x_ha_bohr": 0.0,
+          "gap_ha": 0.0,
+          "sigma_per_formula_ha": 0.0
+        },
+        "passed": true
+      },
+      {
+        "case": "n2-reverse",
+        "absolute_errors": {
+          "energy_per_formula_ha": 0.0,
+          "pressure_ha_bohr3": 0.0,
+          "max_gradient_ha_bohr": 0.0,
+          "cl_gradient_x_ha_bohr": 0.0,
+          "gap_ha": 0.0,
+          "sigma_per_formula_ha": 0.0
+        },
+        "passed": true
+      },
+      {
+        "case": "n3",
+        "absolute_errors": {
+          "energy_per_formula_ha": 0.0,
+          "pressure_ha_bohr3": 2.0481256664608982e-18,
+          "max_gradient_ha_bohr": 4.604259343037563e-18,
+          "cl_gradient_x_ha_bohr": 9.557002157791332e-19,
+          "gap_ha": 9.992007221626409e-16,
+          "sigma_per_formula_ha": 1.2836953722228372e-15
+        },
+        "passed": true
+      },
+      {
+        "case": "n3-reverse",
+        "absolute_errors": {
+          "energy_per_formula_ha": 0.0,
+          "pressure_ha_bohr3": 2.0481256664608982e-18,
+          "max_gradient_ha_bohr": 4.604259343037563e-18,
+          "cl_gradient_x_ha_bohr": 9.557002157791332e-19,
+          "gap_ha": 9.992007221626409e-16,
+          "sigma_per_formula_ha": 1.2836953722228372e-15
+        },
+        "passed": true
+      },
+      {
+        "case": "n5",
+        "absolute_errors": {
+          "energy_per_formula_ha": 0.0,
+          "pressure_ha_bohr3": 1.8651665498539693e-18,
+          "max_gradient_ha_bohr": 5.710381351642488e-17,
+          "cl_gradient_x_ha_bohr": 3.625153630515502e-18,
+          "gap_ha": 2.1094237467877974e-15,
+          "sigma_per_formula_ha": 1.2177758801357186e-15
+        },
+        "passed": true
+      },
+      {
+        "case": "n5-reverse",
+        "absolute_errors": {
+          "energy_per_formula_ha": 0.0,
+          "pressure_ha_bohr3": 1.8651665498539693e-18,
+          "max_gradient_ha_bohr": 5.710381351642488e-17,
+          "cl_gradient_x_ha_bohr": 3.625153630515502e-18,
+          "gap_ha": 2.1094237467877974e-15,
+          "sigma_per_formula_ha": 1.2177758801357186e-15
+        },
+        "passed": true
+      },
+      {
+        "case": "optical",
+        "baseline_curvature": 0.0006797854756896457,
+        "candidate_curvature": 0.0006797854756896457,
+        "curvature_error": 0.0,
+        "curvature_tolerance": 1e-07,
+        "passed": true,
+        "scope": "Numerical equivalence for a uniform optical displacement."
+      },
+      {
+        "case": "shear",
+        "baseline_curvature": -0.07392406628282477,
+        "candidate_curvature": -0.07392406628282477,
+        "curvature_error": 0.0,
+        "curvature_tolerance": 1e-07,
+        "passed": true,
+        "scope": "Numerical equivalence only. The small-cell shear curvature is negative before and after the change."
+      }
+    ],
+    "performance": [
+      {
+        "atoms": 16,
+        "ao_count": 104,
+        "baseline_wall_seconds": [
+          0.4914072090177797,
+          0.5531705829780549
+        ],
+        "candidate_wall_seconds": [
+          0.5291175000020303,
+          0.5106704169884324
+        ],
+        "baseline_mean_seconds": 0.5222888959979173,
+        "candidate_mean_seconds": 0.5198939584952313,
+        "elapsed_time_reduction_percent": 0.4585465096113176,
+        "baseline_peak_rss_bytes": [
+          17907712,
+          18251776
+        ],
+        "candidate_peak_rss_bytes": [
+          17793024,
+          17940480
+        ],
+        "peak_rss_reduction_percent": 1.1780697779791571,
+        "baseline_mean_peak_rss_bytes": 18079744,
+        "candidate_mean_peak_rss_bytes": 17866752,
+        "baseline_scf_iterations": [
+          [
+            11
+          ],
+          [
+            11
+          ]
+        ],
+        "candidate_scf_iterations": [
+          [
+            11
+          ],
+          [
+            11
+          ]
+        ],
+        "one_dense_matrix_bytes": 86528
+      },
+      {
+        "atoms": 54,
+        "ao_count": 351,
+        "baseline_wall_seconds": [
+          2.2865530839771964,
+          2.33736400003545
+        ],
+        "candidate_wall_seconds": [
+          2.1898017499479465,
+          2.1795745409908704
+        ],
+        "baseline_mean_seconds": 2.311958542006323,
+        "candidate_mean_seconds": 2.1846881454694085,
+        "elapsed_time_reduction_percent": 5.504873648230261,
+        "baseline_peak_rss_bytes": [
+          76660736,
+          76677120
+        ],
+        "candidate_peak_rss_bytes": [
+          78692352,
+          75923456
+        ],
+        "peak_rss_reduction_percent": -0.8334223741852762,
+        "baseline_mean_peak_rss_bytes": 76668928,
+        "candidate_mean_peak_rss_bytes": 77307904,
+        "baseline_scf_iterations": [
+          [
+            10
+          ],
+          [
+            10
+          ]
+        ],
+        "candidate_scf_iterations": [
+          [
+            10
+          ],
+          [
+            10
+          ]
+        ],
+        "one_dense_matrix_bytes": 985608
+      },
+      {
+        "atoms": 250,
+        "ao_count": 1625,
+        "baseline_wall_seconds": [
+          54.468558666005265,
+          55.75037808297202
+        ],
+        "candidate_wall_seconds": [
+          41.9612698329729,
+          43.691254500008654
+        ],
+        "baseline_mean_seconds": 55.10946837448864,
+        "candidate_mean_seconds": 42.82626216649078,
+        "elapsed_time_reduction_percent": 22.288740157188712,
+        "baseline_peak_rss_bytes": [
+          1320615936,
+          1316814848
+        ],
+        "candidate_peak_rss_bytes": [
+          1046904832,
+          1032323072
+        ],
+        "peak_rss_reduction_percent": 21.164645661465062,
+        "baseline_mean_peak_rss_bytes": 1318715392,
+        "candidate_mean_peak_rss_bytes": 1039613952,
+        "baseline_scf_iterations": [
+          [
+            10
+          ],
+          [
+            10
+          ]
+        ],
+        "candidate_scf_iterations": [
+          [
+            10
+          ],
+          [
+            10
+          ]
+        ],
+        "one_dense_matrix_bytes": 21125000
+      }
+    ],
+    "measurement_conditions": "Fresh serial processes in A/B then B/A order on Apple M4 Max. One thread, zero temperature, full spectrum, no SCF restart. Compilation was separate.",
+    "derivative_measurement_scope": "Optical and shear runs establish numerical equivalence. Their elapsed times are not performance evidence.",
+    "source_manifest_sha256": "89354c712b5f716dbd29187e9ff10eddfea07ae75210e580719b0a5689499dd9",
+    "deployed": false,
+    "minimal_wasm_compilation": {
+      "command": [
+        "cargo",
+        "check",
+        "--release",
+        "--locked",
+        "--offline",
+        "--config",
+        "source.vendored-sources.directory=\"target/response-vendor\"",
+        "-p",
+        "tb",
+        "--no-default-features",
+        "--target",
+        "wasm32-unknown-unknown"
+      ],
+      "timeout_seconds": 240,
+      "compile_seconds": 21.5810565839638,
+      "exit_code": 0,
+      "scope": "Minimal WASM compilation. This does not rebuild or validate the deployed application.",
+      "log_sha256": "08a89aee4d01328c4342995f74b87d26ee9cbb48627c4223d8008ae2b1dc3ff1"
+    },
+    "diff_whitespace_check_passed": true
+  },
+  "limitations": [
+    "The molecular controls do not validate a periodic g-xTB model.",
+    "The original periodic failures prevent a complete equation-of-state and derivative comparison.",
+    "The speed change does not correct the CsCl lattice error.",
+    "The speed change is local. The deployed WASM and Python packages were not rebuilt.",
+    "The 16-atom timing difference is within the observed run variation. The 54-atom improvement is small."
+  ],
+  "accuracy_decision": "No model-accuracy correction follows from these results. Matching the zero MFX branch would remove a term from the current extension."
+}

@@ -1,0 +1,20 @@
+{
+  "symbols": [
+    "Cs",
+    "Cl"
+  ],
+  "positions": [
+    [
+      0,
+      0,
+      0
+    ],
+    [
+      3.0,
+      0,
+      0
+    ]
+  ],
+  "periodic": false,
+  "formula_units": 1
+}

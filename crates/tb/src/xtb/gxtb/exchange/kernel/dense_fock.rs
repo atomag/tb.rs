@@ -1792,12 +1792,16 @@ impl GxtbKfockDenseFock {
     ) -> Result<(Array2<Real>, Array1<Real>)> {
         let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_KFOCK_TIMING").is_some();
         let total_started = crate::time::Instant::now();
-        // This state is set by the SCF owner after it has successfully
-        // constructed the translation-sector solver. Keeping the two algebraic
-        // decisions identical avoids applying the compact periodic exchange
-        // route to an ineligible canonical calculation.
+        // Bulk uses the full MFX contractions below, which do not require translation symmetry.
+        // Preserve the full replay for nonsymmetric diagnostic inputs and other periodic geometries.
+        let canonical_bulk = structure.periodic == PeriodicBoundary::Bulk
+            && exact_blocks
+                .map(|blocks| blocks.can_reuse_symmetric_reverse_product(density, overlap))
+                .transpose()?
+                .unwrap_or(false);
         if (structure.periodic != PeriodicBoundary::None
-            && !self.periodic_translation_blocks_active)
+            && !self.periodic_translation_blocks_active
+            && !canonical_bulk)
             || self.live_cache_fields.is_none()
             || self.live_rotational_shell_scales.is_none()
             || self.parameter_table.is_none()

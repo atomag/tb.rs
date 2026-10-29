@@ -1,0 +1,24 @@
+{
+  "command": [
+    "cargo",
+    "test",
+    "--release",
+    "--locked",
+    "--offline",
+    "--config",
+    "source.vendored-sources.directory=\"target/response-vendor\"",
+    "-p",
+    "tb",
+    "--features",
+    "gxtb-audit",
+    "--lib",
+    "--no-run",
+    "--message-format=json"
+  ],
+  "timeout_seconds": 300,
+  "compile_seconds": 32.93958491599187,
+  "exit_code": 0,
+  "kernel_sha256": "66d134a627000803b2b19c1db2d271aa638eb80508d921abe11b46e3ed038a8f",
+  "binary": "/Users/boyu/code/ctb.rs/target/gxtb-upstream-candidate-tests",
+  "binary_sha256": "0a3f1421bb3be6ae886b7b335a41c0b73ea2c2fe4767e40a07f5491006811c56"
+}

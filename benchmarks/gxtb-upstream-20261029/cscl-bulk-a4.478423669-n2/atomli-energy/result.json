@@ -1,0 +1,13 @@
+{
+  "energy_ha": -3843.374236503459,
+  "gradient_ha_bohr": null,
+  "scf_iterations": 12,
+  "converged": true,
+  "wall_seconds": 0.347638042003382,
+  "versions": {
+    "atomli": "0.1.12",
+    "atomli-tb": "0.1.12"
+  },
+  "native_binary": "/Users/boyu/code/tako/target/gamma-release/verify-venv/lib/python3.14/site-packages/atomli_tb/__init__.py",
+  "native_binary_sha256": "52a10b6f4c0da7c8dddceae33e89539d6200664c788f172c2f8b1eb5f2a38ea0"
+}

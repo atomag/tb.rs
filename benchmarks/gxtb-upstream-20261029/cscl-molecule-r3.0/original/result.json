@@ -1,0 +1,22 @@
+{
+  "energy_ha": -480.355348951038,
+  "gradient_ha_bohr": [
+    [
+      0.011271230921,
+      -0.0,
+      -0.0
+    ],
+    [
+      -0.011271230921,
+      0.0,
+      0.0
+    ]
+  ],
+  "gap_ev": 7.510175158728,
+  "scf_iterations": 12,
+  "components": {
+    "core_increment_energy_ha": -474.7105261642,
+    "electronic_energy_ha": -5.6448227868378
+  },
+  "converged": true
+}

@@ -1,0 +1,20 @@
+{
+  "command": [
+    "cargo",
+    "check",
+    "--release",
+    "--locked",
+    "--offline",
+    "--config",
+    "source.vendored-sources.directory=\"target/response-vendor\"",
+    "-p",
+    "tb",
+    "--no-default-features",
+    "--target",
+    "wasm32-unknown-unknown"
+  ],
+  "timeout_seconds": 240,
+  "compile_seconds": 21.5810565839638,
+  "exit_code": 0,
+  "scope": "Minimal WASM compilation. This does not rebuild or validate the deployed application."
+}

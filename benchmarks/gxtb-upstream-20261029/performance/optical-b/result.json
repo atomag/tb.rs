@@ -1,0 +1,64 @@
+{
+  "a_bohr": 8.5,
+  "ao_count": 104,
+  "atoms": 16,
+  "curvature_per_formula": 0.0006797854756896457,
+  "derivative_even_part": -1.6971517414145665e-16,
+  "index_range_eigensolver": false,
+  "k_points": 1,
+  "mode": "optical",
+  "points": [
+    {
+      "cl_gradient_x_ha_bohr": 6.797854755199306e-7,
+      "converged": true,
+      "derivative_per_formula": 6.797854755199306e-7,
+      "energy_per_formula_ha": -480.42167456134155,
+      "gap_ha": 0.32144553239247087,
+      "iterations": 12,
+      "max_gradient_ha_bohr": 6.797854756628839e-7,
+      "pressure_ha_bohr3": -0.000020583708385378804,
+      "sigma_per_formula_ha": [
+        0.012640969863085664,
+        2.108354851926992e-17,
+        2.166421648305085e-18,
+        2.1482531181826342e-17,
+        0.012640969936713209,
+        -3.778886540701082e-18,
+        2.106018580051746e-18,
+        -3.778886540701082e-18,
+        0.0126409699367134
+      ],
+      "step": 0.001
+    },
+    {
+      "cl_gradient_x_ha_bohr": -6.79785475859361e-7,
+      "converged": true,
+      "derivative_per_formula": -6.79785475859361e-7,
+      "energy_per_formula_ha": -480.42167456134155,
+      "gap_ha": 0.3214455323904722,
+      "iterations": 7,
+      "max_gradient_ha_bohr": 6.797854758977014e-7,
+      "pressure_ha_bohr3": -0.000020583708383410083,
+      "sigma_per_formula_ha": [
+        0.012640969861870537,
+        -1.2836215926000485e-17,
+        3.8728577803118194e-17,
+        -1.2280795858424587e-17,
+        0.012640969935507281,
+        -1.1433453762121913e-17,
+        3.8589956071129325e-17,
+        -1.1433453762121913e-17,
+        0.012640969935507335
+      ],
+      "step": -0.001
+    }
+  ],
+  "rc_bohr": 8.0,
+  "rd_bohr": 6.0,
+  "repeats": 2,
+  "seed_a_bohr": 8.5,
+  "spin": 0,
+  "step": 0.001,
+  "temperature_ha": 0.0,
+  "wall_seconds": 1.010889875
+}

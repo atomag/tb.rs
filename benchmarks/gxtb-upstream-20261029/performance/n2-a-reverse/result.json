@@ -1,0 +1,43 @@
+{
+  "a_bohr": 8.5,
+  "ao_count": 104,
+  "atoms": 16,
+  "base": {
+    "cl_gradient_x_ha_bohr": 1.6984705929220796e-18,
+    "converged": true,
+    "energy_per_formula_ha": -480.42167456168147,
+    "gap_ha": 0.3214455363280672,
+    "iterations": 11,
+    "max_gradient_ha_bohr": 1.0871837284598396e-16,
+    "pressure_ha_bohr3": -0.000020583773293869198,
+    "sigma_per_formula_ha": [
+      0.012641009774097406,
+      2.5628846016900312e-17,
+      2.5633743377703186e-17,
+      2.5628846016900312e-17,
+      0.012641009774097328,
+      -1.3128259373889716e-17,
+      2.5633743377703186e-17,
+      -1.3128259373889716e-17,
+      0.012641009774097529
+    ]
+  },
+  "index_range_eigensolver": false,
+  "k_points": 1,
+  "mode": "base",
+  "radial_bounds": {
+    "curvature_bound_per_formula_ha": 0.18690900606659422,
+    "deformation_bound_per_formula_ha": 0.011105009901388447,
+    "energy_bound_per_formula_ha": 0.0020995176620346835,
+    "energy_change_per_formula_ha": 0.001515842862395882,
+    "largest_energy_change_distance_bohr": 8.5,
+    "max_atom_gradient_bound_ha_bohr": 0.0015228882848134448
+  },
+  "rc_bohr": 8.0,
+  "rd_bohr": 6.0,
+  "repeats": 2,
+  "seed_a_bohr": 8.5,
+  "spin": 0,
+  "temperature_ha": 0.0,
+  "wall_seconds": 0.443972584
+}

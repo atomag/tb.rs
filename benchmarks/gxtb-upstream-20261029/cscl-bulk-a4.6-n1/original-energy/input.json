@@ -1,0 +1,39 @@
+{
+  "symbols": [
+    "Cs",
+    "Cl"
+  ],
+  "positions": [
+    [
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      2.3,
+      2.3,
+      2.3
+    ]
+  ],
+  "periodic": true,
+  "cell": [
+    [
+      4.6,
+      0,
+      0
+    ],
+    [
+      0,
+      4.6,
+      0
+    ],
+    [
+      0,
+      0,
+      4.6
+    ]
+  ],
+  "formula_units": 1,
+  "a_angstrom": 4.6,
+  "energy_only": true
+}
