@@ -9,6 +9,9 @@ pub enum HamiltonianMatrixInput<'a> {
     Difference(&'a Array2<Real>, &'a Array2<Real>),
     Sum3(&'a Array2<Real>, &'a Array2<Real>, &'a Array2<Real>),
     DifferencePlus(&'a Array2<Real>, &'a Array2<Real>, &'a Array2<Real>),
+    /// Real translation blocks for a uniform Bloch mesh. The current block
+    /// defaults to R=0; periodic pair workers select their actual image.
+    Periodic { blocks: &'a [Array2<Real>], mesh: [usize; 3], current: usize },
 }
 
 impl<'a> HamiltonianMatrixInput<'a> {
@@ -35,6 +38,7 @@ impl<'a> HamiltonianMatrixInput<'a> {
             Self::Sum3(_, _, _) | Self::DifferencePlus(_, _, _) => {
                 panic!("Hamiltonian matrix input supports one appended adjoint")
             }
+            Self::Periodic { .. } => panic!("periodic adjoints must be combined per image before contraction"),
         }
     }
 
@@ -46,6 +50,7 @@ impl<'a> HamiltonianMatrixInput<'a> {
             | Self::Difference(left, _)
             | Self::Sum3(left, _, _)
             | Self::DifferencePlus(left, _, _) => left.dim(),
+            Self::Periodic { blocks, current, .. } => blocks[current].dim(),
         }
     }
 
@@ -61,8 +66,30 @@ impl<'a> HamiltonianMatrixInput<'a> {
             Self::DifferencePlus(left, right, third) => {
                 left[[row, col]] - right[[row, col]] + third[[row, col]]
             }
+            Self::Periodic { blocks, current, .. } => blocks[current][[row,col]],
         }
     }
+
+    pub fn periodic(blocks:&'a [Array2<Real>],mesh:[usize;3])->Result<Self> {
+        let count=mesh.iter().try_fold(1usize,|n,&m|if m==0{None}else{n.checked_mul(m)});
+        let n=blocks.first().map_or(0,|b|b.nrows());
+        if n==0 || count!=Some(blocks.len()) || blocks.iter().any(|b|b.dim()!=(n,n) || b.iter().any(|x|!x.is_finite())) {
+            return Err(Error::InvalidInput("invalid image-resolved Hamiltonian density".into()));
+        }
+        Ok(Self::Periodic {blocks,mesh,current:0})
+    }
+
+    fn at_image(self,image:[i32;3])->Self {
+        match self {
+            Self::Periodic {blocks,mesh,..}=>{
+                let r:[usize;3]=std::array::from_fn(|a|(image[a] as i64).rem_euclid(mesh[a] as i64) as usize);
+                Self::Periodic {blocks,mesh,current:(r[0]*mesh[1]+r[1])*mesh[2]+r[2]}
+            }
+            _=>self,
+        }
+    }
+
+    fn is_image_resolved(self)->bool {matches!(self,Self::Periodic{..})}
 }
 
 /// Spin-resolved density/X-matrix views for Hamiltonian derivatives.
@@ -684,7 +711,7 @@ fn gxtb_eht_derivative_components_for_range(
                         for nu in 0..nao_j {
                             let row = jj + nu;
                             let col = ii + mu;
-                            let density = charge_density.value(row, col);
+                            let density = charge_density.at_image(pair.image.map(|v|-v)).value(row, col);
                             let block_row = jaosh + nu;
                             let block_col = iaosh + mu;
                             let overlap = overlap_block.scaled_overlap[[block_row, block_col]];
@@ -703,9 +730,13 @@ fn gxtb_eht_derivative_components_for_range(
                     d_edcn[iat] += dcni;
                     d_edcn[jat] += dcnj;
                     scaled_overlap.add_gradient_pair(iat, jat, &overlap_force);
-                    scaled_overlap.add_sigma_pair(&vec, &overlap_force);
+                    if charge_density.is_image_resolved() {
+                        for a in 0..3 {for b in 0..3 {scaled_overlap.sigma[3*a+b]+=overlap_force[a]*vec[b];}}
+                    } else {scaled_overlap.add_sigma_pair(&vec, &overlap_force);}
                     shell_distance_polynomial.add_gradient_pair(iat, jat, &polynomial_force);
-                    shell_distance_polynomial.add_sigma_pair(&vec, &polynomial_force);
+                    if charge_density.is_image_resolved() {
+                        for a in 0..3 {for b in 0..3 {shell_distance_polynomial.sigma[3*a+b]+=polynomial_force[a]*vec[b];}}
+                    } else {shell_distance_polynomial.add_sigma_pair(&vec, &polynomial_force);}
                 }
             }
         }
@@ -742,6 +773,52 @@ fn gxtb_eht_derivative_components_for_range(
         shell_distance_polynomial: shell_polynomial_result,
         cn_shell_energy_d_edcn: d_edcn,
     })
+}
+
+/// Descriptor coefficient adjoint for image-resolved EHT density. Uses the
+/// same diatomic-frame derivative blocks as the existing fused H0 response.
+pub(crate) fn gxtb_eht_image_basis_response(
+    h0:&CoreHamiltonian,structure:&Structure,basis:&BasisSet,context:&HamiltonianDerivativeContext,
+    density:HamiltonianMatrixInput<'_>,levels:&[Real],derivatives:&[Vec<Cgto>],
+)->Result<Array1<Real>> {
+    if levels.len()!=basis.nsh || derivatives.len()!=structure.natoms {
+        return Err(Error::InvalidInput("invalid EHT image basis response".into()));
+    }
+    let mut types=Vec::new();prepare_atom_type_indices(structure,basis,h0,&mut types)?;
+    let mut out=Array1::zeros(structure.natoms);
+    for iat in 0..structure.natoms {for &pair in context.atom_pairs_for_atom(iat) {
+        let(jat,v)=context.atom_pair_vector(structure,iat,pair);let r2=v.iter().map(|x|x*x).sum::<Real>();
+        if r2<1e-24{continue;}
+        let block=gxtb_diatomic_scaled_overlap_block_with_raw_gradient_and_basis_derivatives(
+            basis,iat,jat,types[iat],types[jat],r2,&v,h0,Some(derivatives))?;
+        let di=block.h0_basis_derivative_i.as_ref().expect("requested derivative");
+        let dj=block.h0_basis_derivative_j.as_ref().expect("requested derivative");
+        let(sa,la,qa)=CoreHamiltonian::shell_polynomial_factors(r2.sqrt(),h0.rad[types[iat]]+h0.rad[types[jat]]);
+        for il in 0..basis.nsh_at[iat] {for jl in 0..basis.nsh_at[jat] {
+            let i=basis.ish_at[iat]+il;let j=basis.ish_at[jat]+jl;
+            let hij=0.5*(levels[i]+levels[j])*h0.get_hscale(types[jat],types[iat],jl,il)
+                *h0.shell_polynomial_value(types[iat],il,sa,la,qa)*h0.shell_polynomial_value(types[jat],jl,sa,la,qa);
+            for mu in 0..basis.nao_sh[i] {for nu in 0..basis.nao_sh[j] {
+                let row=basis.iao_sh[j]+nu;let col=basis.iao_sh[i]+mu;
+                let mut weight=density.at_image(pair.image.map(|v|-v)).value(row,col);
+                if iat!=jat {weight+=density.at_image(pair.image).value(col,row);}
+                out[iat]+=weight*hij*di[[SMAP[jl]+nu,SMAP[il]+mu]];
+                out[jat]+=weight*hij*dj[[SMAP[jl]+nu,SMAP[il]+mu]];
+            }}
+        }}
+    }}
+    // Central overlaps also depend on contraction coefficients; evaluate both
+    // endpoints rather than assuming unit normalization under a variation.
+    let types_count=basis.nsh_id.len();
+    for atom in 0..structure.natoms {for il in 0..basis.nsh_at[atom] {for jl in 0..basis.nsh_at[atom] {
+        let i=basis.ish_at[atom]+il;let j=basis.ish_at[atom]+jl;
+        let ci=&basis.cgtos[il*types_count+basis.sh2type[i]][0];let cj=&basis.cgtos[jl*types_count+basis.sh2type[j]][0];
+        let left=overlap_cgto(&derivatives[atom][jl],ci,0.0,&[0.0;3],basis.intcut);
+        let right=overlap_cgto(cj,&derivatives[atom][il],0.0,&[0.0;3],basis.intcut);
+        for ((nu,mu),&v) in left.indexed_iter(){out[atom]+=0.5*(levels[i]+levels[j])
+            *density.at_image([0;3]).value(basis.iao_sh[j]+nu,basis.iao_sh[i]+mu)*(v+right[[nu,mu]]);}
+    }}}
+    Ok(out)
 }
 
 #[allow(clippy::too_many_arguments)]

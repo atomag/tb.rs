@@ -64,8 +64,9 @@ use mctc::lattice::periodic_flags;
 use ndarray::{Array1, Array2};
 use std::{
     collections::HashMap,
-    time::{Duration, Instant},
+    time::Duration,
 };
+use crate::time::Instant;
 
 const FRACTIONAL_MATCH_TOL: f64 = 1.0e-8;
 

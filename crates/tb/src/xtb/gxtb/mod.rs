@@ -1,5 +1,10 @@
 //! g-xTB physical model namespace.
 //!
+//! Periodic g-xTB is Gamma-only (k = 0). Lattice-image sums describe periodic
+//! interactions at Gamma; they do not imply k-point sampling support.
+//! The local sampled/Bloch prototypes are experimental work outside this
+//! supported contract and are not the Gamma-only repair or release path.
+//!
 //! Production concepts are organized by their role in the maintained current-release
 //! g-xTB energy expression. Default preparation preserves the current-release
 //! EEQBC2025 contract. An explicit EEQBC-Fragment prototype selects continuous
@@ -12,6 +17,8 @@ mod calculation;
 mod diagnostics;
 mod root_search;
 mod sampling;
+mod periodic_calculation;
+pub use periodic_calculation::{GxtbPeriodicCalculation,PeriodicSampling};
 pub mod charge;
 pub mod exchange;
 pub mod multipole;
@@ -45,6 +52,11 @@ pub use root_search::{GxtbCpuRootSearch, CpuRootSeed, CpuRootDecision, CpuRootTr
 pub use diagnostics::{GxtbResidentScfDiagnostics, GxtbTerminalScfDiagnostics, ScfMetricCheck};
 pub use environment::GeometryInput;
 pub use method::{Gxtb, GxtbDispersion};
+pub use exchange::periodic::truncated::Truncation as GammaExchangeTruncation;
+pub use exchange::periodic::truncated::diagnostics::{
+    response_bounds as gamma_exchange_response_bounds,
+    ResponseBounds as GammaExchangeResponseBounds,
+};
 pub use model::{Model, PreparedSystem, ResponseLevel};
 pub use parameters::Parameters;
 pub use prepare::PrepareOptions;

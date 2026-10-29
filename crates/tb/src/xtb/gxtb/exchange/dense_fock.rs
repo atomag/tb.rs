@@ -560,8 +560,19 @@ impl Fock {
         structure: &Structure,
         basis: &BasisSet,
     ) -> Result<Self> {
-        let mfx = MullikenFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?;
-        let kfock = GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(structure, basis)?;
+        Self::from_gxtb_tables_with_gxtb_defaults_and_truncation(structure, basis, None)
+    }
+
+    pub(crate) fn from_gxtb_tables_with_gxtb_defaults_and_truncation(
+        structure: &Structure,
+        basis: &BasisSet,
+        radii: Option<gxtb::GammaExchangeTruncation>,
+    ) -> Result<Self> {
+        let mfx = match radii {
+            Some(radii) => MullikenFock::from_ao_gamma(periodic::ao_gamma_with_truncation(structure, basis, Some(radii))?)?,
+            None => MullikenFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?,
+        };
+        let kfock = GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges_and_truncation(structure, basis, radii)?;
         Self::with_optional_kfock(
             mfx,
             gxtb::exchange::onsite::Fock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?,
@@ -574,13 +585,21 @@ impl Fock {
         structure: &Structure,
         basis: &BasisSet,
     ) -> Result<Self> {
+        Self::from_gxtb_tables_with_gxtb_production_defaults_and_truncation(structure, basis, None)
+    }
+
+    pub(crate) fn from_gxtb_tables_with_gxtb_production_defaults_and_truncation(
+        structure: &Structure,
+        basis: &BasisSet,
+        radii: Option<gxtb::GammaExchangeTruncation>,
+    ) -> Result<Self> {
         let term_weights = GxtbExchangeTermWeights::production_defaults();
         term_weights.validate(true)?;
         Ok(Self {
             local_response: None,
             storage: GxtbExchangeStorage::Combined {
-                kfock: GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges(
-                    structure, basis,
+                kfock: GxtbKfockDenseFock::from_gxtb_tables_with_live_shell_charges_and_truncation(
+                    structure, basis, radii,
                 )?,
             },
             term_weights,
@@ -957,9 +976,21 @@ impl Fock {
             // but the normal driver retains the overlap matrix in wdensity.
             // Its subsequent orbital DGEMM uses beta=1, so H0 consumes the
             // accumulated AO adjoint.
+            let (mut explicit_gradient, mut explicit_sigma) = if kfock.gamma_exchange_truncation.is_some() {
+                let compact = kfock_gradient_intermediates_for_input(kfock, input)?;
+                kfock_explicit_adjoint_gradient_sigma_for_compact_input(
+                    input, combined_weight, &compact, kfock.gamma_exchange_truncation,
+                )?
+            } else {
+                (Array2::zeros((structure.natoms, 3)), Array2::zeros((3, 3)))
+            };
+            if let Some((gradient, sigma, _)) = transverse_derivative {
+                explicit_gradient += &gradient;
+                explicit_sigma += &sigma;
+            }
             return Ok(GxtbKfockDerivativeComponents {
-                explicit_mulliken_bocorr_gradient: transverse_derivative.as_ref().map(|v|v.0.clone()).unwrap_or_else(||Array2::zeros((structure.natoms,3))),
-                explicit_mulliken_bocorr_sigma: transverse_derivative.as_ref().map(|v|v.1.clone()).unwrap_or_else(||Array2::zeros((3,3))),
+                explicit_mulliken_bocorr_gradient: explicit_gradient,
+                explicit_mulliken_bocorr_sigma: explicit_sigma,
                 overlap_handoff_gradient: Array2::zeros((structure.natoms, 3)),
                 overlap_handoff_sigma: Array2::zeros((3, 3)),
                 overlap_handoff_adjoint,
@@ -1052,6 +1083,7 @@ impl Fock {
         let total_started = collect_timing.then(crate::time::Instant::now);
         kfock.refresh_live_shell_charge_source_from_input(input, true)?;
         kfock.validate_input(input, None)?;
+        let gamma_exchange_truncation = kfock.gamma_exchange_truncation;
         let stage_started = collect_timing.then(crate::time::Instant::now);
         let prepared_density_evaluations = kfock_gradient_intermediates_for_input(kfock, input)?;
         if let Some(started) = stage_started {
@@ -1082,6 +1114,7 @@ impl Fock {
                     input,
                     self.term_weights.combined_exchange,
                     &prepared_density_evaluations,
+                    gamma_exchange_truncation,
                 )?
             } else {
                 (Array2::zeros((structure.natoms, 3)), Array2::zeros((3, 3)))
@@ -3305,6 +3338,7 @@ fn kfock_explicit_adjoint_gradient_sigma_for_compact_input(
     input: DenseFockInput<'_>,
     scale: Real,
     prepared_density_evaluations: &[GxtbKfockGradientIntermediates],
+    radii: Option<gxtb::GammaExchangeTruncation>,
 ) -> Result<(Array2<Real>, Array2<Real>)> {
     let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_EXCHANGE_DERIV_TIMING").is_some();
     let explicit_started = collect_timing.then(crate::time::Instant::now);
@@ -3330,17 +3364,18 @@ fn kfock_explicit_adjoint_gradient_sigma_for_compact_input(
             1.0e3 * started.elapsed().as_secs_f64()
         );
     }
-    kfock_explicit_adjoint_gradient_sigma_from_source_adjoints(input, explicit, collect_timing)
+    kfock_explicit_adjoint_gradient_sigma_from_source_adjoints(input, explicit, collect_timing, radii)
 }
 
 fn kfock_explicit_adjoint_gradient_sigma_from_source_adjoints(
     input: DenseFockInput<'_>,
     explicit: GxtbKfockExplicitSourceAdjoints,
     collect_timing: bool,
+    radii: Option<gxtb::GammaExchangeTruncation>,
 ) -> Result<(Array2<Real>, Array2<Real>)> {
     if input.structure.periodic == PeriodicBoundary::Bulk {
-        let (_, mut gradient, mut sigma) = crate::xtb::gxtb::exchange::periodic::mfx(
-            input.structure, input.basis, Some(explicit.gamma.view()))?;
+        let (_, mut gradient, mut sigma) = crate::xtb::gxtb::exchange::periodic::mfx_with_truncation(
+            input.structure, input.basis, radii, Some(explicit.gamma.view()))?;
         let (_, bo_gradient, bo_sigma) = crate::xtb::gxtb::exchange::periodic::bocorr(
             input.structure, Some(explicit.atom_bond_order_damping.view()))?;
         gradient += &bo_gradient;

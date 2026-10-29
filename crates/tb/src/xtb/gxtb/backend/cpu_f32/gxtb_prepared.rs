@@ -604,6 +604,67 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
         h0_pair_ao_offsets.push([atom_ao_start(h0_basis, jat)?, atom_ao_start(h0_basis, iat)?]);
     }
 
+    let (acp_atoms, acp_shells, projectors) = gxtb_acp_prepared_inputs_f32(structure,state,acp_basis)?;
+
+    let positions = structure
+        .positions
+        .iter()
+        .map(|position| [position.x as f32, position.y as f32, position.z as f32])
+        .collect::<Vec<_>>();
+    let h_h1_anisotropy = h1_reference.map_or_else(
+        || vec![0.0; nao * nao],
+        |matrix| matrix.iter().map(|value| *value as f32).collect(),
+    );
+    let acp_shell_ao_offsets = acp_basis.iao_sh.clone();
+    let acp_shell_ao_counts = acp_basis.nao_sh.clone();
+    if acp_shell_ao_offsets.len() != acp_shells.len()
+        || acp_shell_ao_counts.len() != acp_shells.len()
+    {
+        return Err(Error::InvalidInput(format!(
+            "prepared native-f32 normal basis has {} q-vSZP shells, {} AO offsets, and {} AO counts",
+            acp_shells.len(),
+            acp_shell_ao_offsets.len(),
+            acp_shell_ao_counts.len()
+        )));
+    }
+    let ao_atoms = ao_atom_map(acp_basis, structure.natoms)?;
+    let (h1_field, h1_field_pair_indices, h1_field_pairs, h1_field_pair_displacements) =
+        finite_h1_field_input(structure)?;
+
+    Ok(GxtbPreparedOneElectronPlanF32 {
+        nao,
+        h0_atoms,
+        h0_shells,
+        eht_shells,
+        h0_pairs,
+        h0_pair_ao_offsets,
+        h0_onsite,
+        acp_atoms,
+        positions,
+        acp_shells,
+        acp_shell_ao_offsets,
+        acp_shell_ao_counts,
+        ao_atoms,
+        h1_field,
+        h1_field_pair_indices,
+        h1_field_pairs,
+        h1_field_pair_displacements,
+        projectors,
+        acp_intcut: acp_basis.intcut as f32,
+        h_h1_anisotropy,
+        component_planes_available,
+    })
+}
+
+pub(crate) fn gxtb_acp_prepared_inputs_f32(
+    structure:&Structure,state:&crate::xtb::gxtb::environment::AtomicEnvironment,acp_basis:&BasisSet,
+)->Result<(Vec<GxtbQvszpAtomF32>,Vec<GxtbQvszpShellInputF32>,Vec<GxtbAcpProjectorF32>)> {
+    let qvszp_cn=state.coordination_numbers().qvszp();
+    let internal_cn=state.coordination_numbers().internal();
+    let qvszp_charges=state.qvszp_charges();
+    let eeqbc_charges=state.eeqbc_charges();
+    let base_parameters=gxtb_qvszp_effective_charge_parameters();
+    let basis_table=gxtb_qvszp_basis_table();
     let mut acp_atoms = Vec::with_capacity(structure.natoms);
     let mut acp_shells = Vec::with_capacity(acp_basis.nsh);
     for atom in 0..structure.natoms {
@@ -673,54 +734,7 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
         }
     }
 
-    let positions = structure
-        .positions
-        .iter()
-        .map(|position| [position.x as f32, position.y as f32, position.z as f32])
-        .collect::<Vec<_>>();
-    let h_h1_anisotropy = h1_reference.map_or_else(
-        || vec![0.0; nao * nao],
-        |matrix| matrix.iter().map(|value| *value as f32).collect(),
-    );
-    let acp_shell_ao_offsets = acp_basis.iao_sh.clone();
-    let acp_shell_ao_counts = acp_basis.nao_sh.clone();
-    if acp_shell_ao_offsets.len() != acp_shells.len()
-        || acp_shell_ao_counts.len() != acp_shells.len()
-    {
-        return Err(Error::InvalidInput(format!(
-            "prepared native-f32 normal basis has {} q-vSZP shells, {} AO offsets, and {} AO counts",
-            acp_shells.len(),
-            acp_shell_ao_offsets.len(),
-            acp_shell_ao_counts.len()
-        )));
-    }
-    let ao_atoms = ao_atom_map(acp_basis, structure.natoms)?;
-    let (h1_field, h1_field_pair_indices, h1_field_pairs, h1_field_pair_displacements) =
-        finite_h1_field_input(structure)?;
-
-    Ok(GxtbPreparedOneElectronPlanF32 {
-        nao,
-        h0_atoms,
-        h0_shells,
-        eht_shells,
-        h0_pairs,
-        h0_pair_ao_offsets,
-        h0_onsite,
-        acp_atoms,
-        positions,
-        acp_shells,
-        acp_shell_ao_offsets,
-        acp_shell_ao_counts,
-        ao_atoms,
-        h1_field,
-        h1_field_pair_indices,
-        h1_field_pairs,
-        h1_field_pair_displacements,
-        component_planes_available,
-        projectors,
-        acp_intcut: acp_basis.intcut as f32,
-        h_h1_anisotropy,
-    })
+    Ok((acp_atoms,acp_shells,projectors))
 }
 
 pub(crate) fn finish_prepared_one_electron_f32(

@@ -4,7 +4,7 @@
 
 use mctc::env::{Error as MctcError, Real};
 use mctc::io::{Lattice, Structure};
-use ndarray::{Array2, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView2};
 use std::array::from_fn;
 use std::sync::OnceLock;
 
@@ -816,18 +816,22 @@ fn materialize_multipole_owner(
 ///
 /// This function computes overlap, dipole, and quadrupole integrals in a single
 /// pass over shell pairs, using the fused multipole_cgto_into kernel.
-fn compute_multipole_fused_impl(
+fn compute_multipole_fused_impl<F>(
     basis: &BasisSet,
     structure: &Structure,
     lattice: Option<&Lattice>,
     local_centered_vector_field: Option<ArrayView2<'_, Real>>,
     local_centered_vector_density: Option<ArrayView2<'_, Real>>,
     parallel_workers: usize,
+    mut image_sink: F,
 ) -> mctc::env::Result<(
     MultipoleIntegrals,
     Option<Array2<Real>>,
     Option<Array2<Real>>,
-)> {
+)>
+where
+    F: FnMut([Real; 3], usize, usize, usize, usize, &[Real; 3], &MultipoleCgtoWorkspace, bool),
+{
     use mctc::lattice::get_lattice_points_cutoff;
 
     BasisAdapter::validate_for_structure(basis, structure)?;
@@ -979,6 +983,13 @@ fn compute_multipole_fused_impl(
                             .expect("basis internal CGTO missing");
 
                         multipole_cgto_into(cgto_j, cgto_i, r2, &vec, intcut, &mut workspace);
+                        // A_(j0,iR): the recurrence's j center is translated by
+                        // +T, so the column image relative to the row is -T.
+                        // A zero-sized no-op sink compiles out in ordinary calls.
+                        image_sink(
+                            [-translations_arr[[0, itr]], -translations_arr[[1, itr]], -translations_arr[[2, itr]]],
+                            jj, ii, jat, iat, &vec, &workspace, iat != jat,
+                        );
                         let s_block = &workspace.overlap;
                         let d_block = &workspace.dipole;
                         let q_block = &workspace.quadrupole;
@@ -1314,6 +1325,7 @@ fn compute_multipole_fused_impl(
                     .expect("basis internal CGTO missing");
 
                 multipole_cgto_into(cgto_j, cgto_i, 0.0, &vec0, intcut, &mut workspace);
+                image_sink([0.0; 3], jj, ii, iat, iat, &vec0, &workspace, local_ish != local_jsh);
                 let s_block = &workspace.overlap;
                 let d_block = &workspace.dipole;
                 let q_block = &workspace.quadrupole;
@@ -1390,7 +1402,166 @@ pub fn compute_multipole_fused(
     structure: &Structure,
     lattice: Option<&Lattice>,
 ) -> mctc::env::Result<MultipoleIntegrals> {
-    Ok(compute_multipole_fused_impl(basis, structure, lattice, None, None, 1)?.0)
+    Ok(compute_multipole_fused_impl(basis, structure, lattice, None, None, 1, |_, _, _, _, _, _, _, _| {})?.0)
+}
+
+/// One directed shell/image block before Gamma folding. Dipoles and
+/// quadrupoles use the same column-center convention as the fused writer.
+#[derive(Debug, Clone)]
+pub struct ImageMultipoleBlock {
+    pub translation: [i32; 3],
+    pub row_start: usize,
+    pub col_start: usize,
+    pub overlap: Array2<Real>,
+    pub dipole: [Array2<Real>; 3],
+    pub quadrupole: [Array2<Real>; 6],
+    pub local_vector_h0: Array2<Real>,
+}
+
+/// Coordinate/strain derivative of a scalar linear in the image integrals.
+/// The callback supplies overlap, three dipole and six quadrupole weights
+/// for A_(row0,colR). Integral descriptors/basis coefficients are held fixed.
+/// Every shell/image recurrence is evaluated once for all ten components.
+pub fn image_multipole_response<F>(
+    basis:&BasisSet,structure:&Structure,mut weight:F,
+)->mctc::env::Result<(Array2<Real>,Array2<Real>)>
+where F:FnMut([i32;3],usize,usize)->[Real;10],
+{
+    BasisAdapter::validate_for_structure(basis,structure)?;
+    let pairs=crate::periodic_pair::PeriodicPairList::new(structure,basis.realspace_cutoff(None))?;
+    let mut gradient=Array2::<Real>::zeros((structure.natoms,3));
+    let mut sigma=Array2::<Real>::zeros((3,3));
+    let types=basis.nsh_id.len();
+    for iat in 0..structure.natoms {for pair in pairs.pairs_for_atom(iat) {
+        if pair.is_central_self(){continue;}
+        let jat=pair.jat;let v=pair.displacement(structure);let r2=v.iter().map(|x|x*x).sum();
+        for il in 0..basis.nsh_at[iat] {for jl in 0..basis.nsh_at[jat] {
+            let ish=basis.ish_at[iat]+il;let jsh=basis.ish_at[jat]+jl;
+            let ci=&basis.cgtos[il*types+basis.sh2type[ish]][0];
+            let cj=&basis.cgtos[jl*types+basis.sh2type[jsh]][0];
+            let(_,_,_,ds,di,dj,qi,qj)=crate::integral::multipole_grad::multipole_grad_cgto_gxtb_ordered(cj,ci,r2,&v,basis.intcut);
+            for mu in 0..basis.nao_sh[ish] {for nu in 0..basis.nao_sh[jsh] {
+                let row=basis.iao_sh[jsh]+nu;let col=basis.iao_sh[ish]+mu;
+                let direct=weight(pair.image.map(|x|-x),row,col);
+                let reverse=if iat!=jat {weight(pair.image,col,row)}else{[0.0;10]};
+                if direct.iter().chain(reverse.iter()).any(|x|!x.is_finite()) {
+                    return Err(MctcError::InvalidInput("nonfinite image integral adjoint".into()));
+                }
+                for axis in 0..3 {
+                    let mut g=(direct[0]+reverse[0])*ds[axis][[nu,mu]];
+                    for a in 0..3 {g+=direct[1+a]*di[axis][a][[nu,mu]]+reverse[1+a]*dj[axis][a][[nu,mu]];}
+                    for a in 0..6 {g+=direct[4+a]*qi[axis][a][[nu,mu]]+reverse[4+a]*qj[axis][a][[nu,mu]];}
+                    gradient[[iat,axis]]+=g;gradient[[jat,axis]]-=g;
+                    for b in 0..3 {sigma[[axis,b]]+=g*v[b];}
+                }
+            }}
+        }}
+    }}
+    Ok((gradient,sigma))
+}
+
+/// Contract the exact coefficient derivative of each atom's local basis with
+/// image-integral weights. Gaussian integrals are bilinear in the two CGTO
+/// coefficient vectors, so replacing one endpoint by dC gives its derivative
+/// without a difference step or an additional SCF.
+pub fn image_multipole_basis_response<F>(
+    basis:&BasisSet,structure:&Structure,derivatives:&[Vec<Cgto>],mut weight:F,
+)->mctc::env::Result<Array1<Real>>
+where F:FnMut([i32;3],usize,usize)->[Real;10],
+{
+    BasisAdapter::validate_for_structure(basis,structure)?;
+    if derivatives.len()!=structure.natoms || derivatives.iter().enumerate().any(|(a,d)|d.len()!=basis.nsh_at[a]) {
+        return Err(MctcError::InvalidInput("invalid image basis derivative layout".into()));
+    }
+    let pairs=crate::periodic_pair::PeriodicPairList::new(structure,basis.realspace_cutoff(None))?;
+    let types=basis.nsh_id.len();let mut result=Array1::zeros(structure.natoms);
+    let mut work=MultipoleCgtoWorkspace::default();
+    for iat in 0..structure.natoms {for pair in pairs.pairs_for_atom(iat) {
+        let jat=pair.jat;let v=pair.displacement(structure);let r2=v.iter().map(|x|x*x).sum();
+        for il in 0..basis.nsh_at[iat] {for jl in 0..basis.nsh_at[jat] {
+            let ish=basis.ish_at[iat]+il;let jsh=basis.ish_at[jat]+jl;
+            let ci=&basis.cgtos[il*types+basis.sh2type[ish]][0];
+            let cj=&basis.cgtos[jl*types+basis.sh2type[jsh]][0];
+            for (owner,left,right) in [(iat,cj,&derivatives[iat][il]),(jat,&derivatives[jat][jl],ci)] {
+                multipole_cgto_into(left,right,r2,&v,basis.intcut,&mut work);
+                for ((nu,mu),&s) in work.overlap.indexed_iter() {
+                    let row=basis.iao_sh[jsh]+nu;let col=basis.iao_sh[ish]+mu;
+                    let w=weight(pair.image.map(|x|-x),row,col);
+                    let d=std::array::from_fn(|a|work.dipole[a][[nu,mu]]);
+                    let q=std::array::from_fn(|a|work.quadrupole[a][[nu,mu]]);
+                    let mut value=w[0]*s+(0..3).map(|a|w[1+a]*d[a]).sum::<Real>()+(0..6).map(|a|w[4+a]*q[a]).sum::<Real>();
+                    if iat!=jat {
+                        let w=weight(pair.image,col,row);let(d,q)=shift_operator_values(&v,s,&d,&q);
+                        value+=w[0]*s+(0..3).map(|a|w[1+a]*d[a]).sum::<Real>()+(0..6).map(|a|w[4+a]*q[a]).sum::<Real>();
+                    }
+                    result[owner]+=value;
+                }
+            }
+        }}
+    }}
+    Ok(result)
+}
+
+/// Retain shell/image products during their existing recurrence evaluation.
+/// The returned dense bundle is the sum of the captured directed blocks.
+/// No second integral pass or inferred decomposition of a Gamma matrix occurs.
+/// Serial capture currently uses the canonical serial recurrence order.
+pub fn compute_multipole_fused_images(
+    basis: &BasisSet,
+    structure: &Structure,
+    field: Option<ArrayView2<'_, Real>>,
+) -> mctc::env::Result<(MultipoleIntegrals, Vec<ImageMultipoleBlock>)> {
+    let inverse = match structure.lattice.as_ref() {
+        Some(cell) => Some(cell.vectors.try_inverse().ok_or_else(||
+            MctcError::InvalidInput("singular image-integral lattice".into()))?),
+        None => None,
+    };
+    let mut blocks = Vec::new();
+    let mut invalid_translation = false;
+    let (integrals, _, _) = compute_multipole_fused_impl(
+        basis, structure, structure.lattice.as_ref(), field, None, 1,
+        |cartesian, row, col, row_atom, col_atom, delta, work, mirror| {
+            let fractional = inverse.map_or(nalgebra::Vector3::zeros(), |inverse|
+                inverse * nalgebra::Vector3::from(cartesian));
+            if fractional.iter().any(|x| !x.is_finite() || x.abs() > (i32::MAX - 1) as f64
+                || (x - x.round()).abs() > 1e-8) {
+                invalid_translation = true;
+                return;
+            }
+            let translation = std::array::from_fn(|a| fractional[a].round() as i32);
+            let shape = work.overlap.dim();
+            let mut reverse_d = zeros_array2::<3>(shape.1, shape.0);
+            let mut reverse_q = zeros_array2::<6>(shape.1, shape.0);
+            let mut h1 = Array2::zeros(shape);
+            for ((i, j), &s) in work.overlap.indexed_iter() {
+                let di = std::array::from_fn(|a| work.dipole[a][[i, j]]);
+                let qi = std::array::from_fn(|a| work.quadrupole[a][[i, j]]);
+                let (dj, qj) = shift_operator_values(delta, s, &di, &qi);
+                for a in 0..3 { reverse_d[a][[j, i]] = dj[a]; }
+                for a in 0..6 { reverse_q[a][[j, i]] = qj[a]; }
+                if let Some(field) = field {
+                    h1[[i, j]] = -0.5 * (0..3).map(|a|
+                        field[[col_atom, a]] * di[a] + field[[row_atom, a]] * dj[a]).sum::<Real>();
+                }
+            }
+            if mirror {
+                blocks.push(ImageMultipoleBlock {
+                    translation: translation.map(|x| -x), row_start: col, col_start: row,
+                    overlap: work.overlap.t().to_owned(), dipole: reverse_d,
+                    quadrupole: reverse_q, local_vector_h0: h1.t().to_owned(),
+                });
+            }
+            blocks.push(ImageMultipoleBlock {
+                translation, row_start: row, col_start: col,
+                overlap: work.overlap.clone(), dipole: work.dipole.clone(),
+                quadrupole: work.quadrupole.clone(), local_vector_h0: h1,
+            });
+        },
+    )?;
+    if invalid_translation {
+        return Err(MctcError::InvalidInput("image integral translation is not a finite lattice integer".into()));
+    }
+    Ok((integrals, blocks))
 }
 
 /// Compute the normal multipole bundle and the released-binary H0 vector
@@ -1409,7 +1580,7 @@ pub(crate) fn compute_multipole_fused_with_local_centered_vector_field_and_worke
     workers: usize,
 ) -> mctc::env::Result<(MultipoleIntegrals, Array2<Real>)> {
     let (integrals, matrix, _) =
-        compute_multipole_fused_impl(basis, structure, lattice, Some(field), None, workers)?;
+        compute_multipole_fused_impl(basis, structure, lattice, Some(field), None, workers, |_, _, _, _, _, _, _, _| {})?;
     Ok((
         integrals,
         matrix.expect("local-centered vector matrix requested from fused traversal"),
@@ -1432,7 +1603,7 @@ pub(crate) fn compute_multipole_fused_local_centered_vector_field_adjoint(
     density: ArrayView2<'_, Real>,
 ) -> mctc::env::Result<Array2<Real>> {
     let (_, _, adjoint) =
-        compute_multipole_fused_impl(basis, structure, lattice, None, Some(density), 1)?;
+        compute_multipole_fused_impl(basis, structure, lattice, None, Some(density), 1, |_, _, _, _, _, _, _, _| {})?;
     Ok(adjoint.expect("local-centered vector adjoint requested from fused traversal"))
 }
 
@@ -1482,6 +1653,96 @@ mod tests {
     use crate::integral::quadrupole::quadrupole_cgto;
     use mctc::io::Element;
     use nalgebra::Point3;
+
+    #[test]
+    fn image_capture_folds_to_existing_integrals_and_reverses_overlap() {
+        use nalgebra::Matrix3;
+        let structure = Structure::new(
+            vec![Element::C, Element::Hydrogen],
+            vec![Point3::new(0.3, 0.2, 0.1), Point3::new(2.0, 0.7, 0.4)],
+        ).unwrap().with_lattice(
+            Lattice::new(Matrix3::new(7.0, 0.4, 0.2, 0.0, 8.0, 0.3, 0.0, 0.0, 9.0)),
+            mctc::io::PeriodicBoundary::Bulk,
+        );
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let field = ndarray::array![[0.02, -0.03, 0.01], [-0.01, 0.04, 0.03]];
+        let (reference, reference_h1) = compute_multipole_fused_with_local_centered_vector_field_and_workers(
+            &basis, &structure, structure.lattice.as_ref(), field.view(), 1,
+        ).unwrap();
+        let (captured, images) = compute_multipole_fused_images(&basis, &structure, Some(field.view())).unwrap();
+        assert!(images.iter().any(|b| b.translation != [0; 3]));
+        let n = basis.nao;
+        let mut folded = vec![Array2::<Real>::zeros((n, n)); 11];
+        let mut overlap_blocks = std::collections::BTreeMap::<[i32; 3], Array2<Real>>::new();
+        for b in images {
+            let block = overlap_blocks.entry(b.translation).or_insert_with(|| Array2::zeros((n, n)));
+            for ((i, j), &s) in b.overlap.indexed_iter() {
+                let index = [b.row_start + i, b.col_start + j];
+                block[index] += s;
+                folded[0][index] += s;
+                for a in 0..3 { folded[1 + a][index] += b.dipole[a][[i, j]]; }
+                for a in 0..6 { folded[4 + a][index] += b.quadrupole[a][[i, j]]; }
+                folded[10][index] += b.local_vector_h0[[i, j]];
+            }
+        }
+        let compare = |a: &Array2<Real>, b: &Array2<Real>| {
+            let error = a.iter().zip(b).map(|(a, b)| (a-b).abs()).fold(0.0, Real::max);
+            assert!(error < 1e-12, "image folding error {error:e}");
+        };
+        compare(&captured.overlap, &reference.overlap);
+        compare(&folded[0], &reference.overlap);
+        for a in 0..3 { compare(&folded[1+a], &reference.dipole[a]); }
+        for a in 0..6 { compare(&folded[4+a], &reference.quadrupole[a]); }
+        compare(&folded[10], &reference_h1);
+        for (r, a) in &overlap_blocks {
+            compare(a, &overlap_blocks[&r.map(|x| -x)].t().to_owned());
+        }
+        let weight=|r:[i32;3],i:usize,j:usize|std::array::from_fn(|c|
+            0.01*((r[0]*3+r[1]*5+r[2]*7) as f64+0.4*i as f64+0.7*j as f64+c as f64).cos());
+        let(g,sigma)=image_multipole_response(&basis,&structure,weight).unwrap();
+        let scalar=|s:&Structure|{
+            let(_,images)=compute_multipole_fused_images(&basis,s,None).unwrap();
+            images.iter().map(|b|b.overlap.indexed_iter().map(|((i,j),&v)|{
+                let w=weight(b.translation,b.row_start+i,b.col_start+j);
+                w[0]*v+(0..3).map(|a|w[1+a]*b.dipole[a][[i,j]]).sum::<f64>()
+                    +(0..6).map(|a|w[4+a]*b.quadrupole[a][[i,j]]).sum::<f64>()
+            }).sum::<f64>()).sum::<f64>()
+        };
+        let h=1e-5;let mut plus=structure.clone();plus.positions[1].x+=h;
+        let mut minus=structure.clone();minus.positions[1].x-=h;
+        let fd=(scalar(&plus)-scalar(&minus))/(2.0*h);
+        for component in 0..10 {
+            let wc=|r,i,j|{let mut w=weight(r,i,j);for c in 0..10{if c!=component{w[c]=0.0;}}w};
+            let gc=image_multipole_response(&basis,&structure,wc).unwrap().0[[1,0]];
+            let ec=|s:&Structure|{
+                let(_,images)=compute_multipole_fused_images(&basis,s,None).unwrap();
+                images.iter().map(|b|b.overlap.indexed_iter().map(|((i,j),&v)|{
+                    let w=wc(b.translation,b.row_start+i,b.col_start+j);
+                    w[0]*v+(0..3).map(|a|w[1+a]*b.dipole[a][[i,j]]).sum::<f64>()+(0..6).map(|a|w[4+a]*b.quadrupole[a][[i,j]]).sum::<f64>()
+                }).sum::<f64>()).sum::<f64>()
+            };
+            let fd=(ec(&plus)-ec(&minus))/(2.0*h);
+            assert!((fd-gc).abs()<1e-8,"image component {component}: {fd:e} != {gc:e}");
+        }
+        assert!((fd-g[[1,0]]).abs()<1e-8,"multipole image derivative {fd:e} != {:e}",g[[1,0]]);
+        let strained=|sign:f64|{
+            let mut f=Matrix3::identity();f[(0,1)]+=sign*h;let mut s=structure.clone();
+            s.lattice.as_mut().unwrap().vectors=f*structure.lattice.as_ref().unwrap().vectors;
+            for p in &mut s.positions{*p=Point3::from(f*p.coords);}
+            scalar(&s)
+        };
+        assert!(((strained(1.0)-strained(-1.0))/(2.0*h)-sigma[[0,1]]).abs()<1e-8);
+        let derivatives:Vec<_>=(0..structure.natoms).map(|a|(0..basis.nsh_at[a]).map(|l|{
+            let shell=basis.ish_at[a]+l;
+            let mut cgto=basis.cgtos[l*basis.nsh_id.len()+basis.sh2type[shell]][0].clone();
+            for c in &mut cgto.coefficients{*c*=0.13;}
+            cgto
+        }).collect()).collect();
+        let response=image_multipole_basis_response(&basis,&structure,&derivatives,weight).unwrap();
+        // Scale every AO coefficient together. Bilinearity makes this an
+        // independent exact derivative of the entire image-integral scalar.
+        assert!((response.sum()-0.26*scalar(&structure)).abs()<1e-10);
+    }
 
     #[test]
     fn test_multipole_fails_on_missing_cgto_mapping() {

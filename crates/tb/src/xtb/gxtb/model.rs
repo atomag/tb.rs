@@ -1346,6 +1346,8 @@ pub struct PreparedSystem {
     pub eeqbc_fragment_spec: Option<EeqbcFragmentSpec>,
     /// Explicit fixed atomic angular-response residual table, retained for all rebuilds.
     pub local_response_table: Option<super::LocalResponseTable>,
+    /// Fixed Gamma exchange radii retained by geometry and response rebuilds.
+    pub gamma_exchange_truncation: Option<super::GammaExchangeTruncation>,
     /// Derivative products retained while constructing this prepared graph.
     pub derivative_capability: ResponseLevel,
     /// Shared internal-CN values and derivatives for derivative-capable
@@ -1618,6 +1620,7 @@ pub struct Model {
     eeqbc2025_parameters: Eeqbc2025Parameters,
     eeqbc_fragment: Option<EeqbcFragmentModel>,
     local_response: Option<super::LocalResponseTable>,
+    gamma_exchange_truncation: Option<super::GammaExchangeTruncation>,
     repulsion: RepulsionModel,
 }
 
@@ -1904,6 +1907,7 @@ impl Model {
             eeqbc2025_parameters,
             eeqbc_fragment: None,
             local_response: None,
+            gamma_exchange_truncation: None,
             repulsion,
         })
     }
@@ -1932,6 +1936,7 @@ impl Model {
             None => Self::from_gxtb_tables(structure)?,
         };
         model.local_response = prepared.local_response_table.clone();
+        model.gamma_exchange_truncation = prepared.gamma_exchange_truncation;
         Ok(model)
     }
 
@@ -1946,6 +1951,10 @@ impl Model {
         self.local_response = table;
     }
 
+    pub(crate) fn set_gamma_exchange_truncation(&mut self, radii: Option<super::GammaExchangeTruncation>) {
+        self.gamma_exchange_truncation = radii;
+    }
+
     pub fn from_repulsion_model(structure: &Structure, repulsion: RepulsionModel) -> Result<Self> {
         let atom_map = AtomMap::from_structure(structure)?;
         let eeqbc2025 = Eeqbc2025Model::from_structure(structure)?;
@@ -1957,6 +1966,7 @@ impl Model {
             eeqbc2025_parameters: Eeqbc2025Parameters::gxtb_2025(),
             eeqbc_fragment: None,
             local_response: None,
+            gamma_exchange_truncation: None,
             repulsion,
         })
     }
@@ -2028,6 +2038,9 @@ impl Model {
         derivative_capability: ResponseLevel,
         retention: PreparationScope,
     ) -> Result<PreparedSystem> {
+        if let Some(radii) = self.gamma_exchange_truncation {
+            radii.validate_cell(structure)?;
+        }
         let translations = if structure.periodic == PeriodicBoundary::None {
             Array2::zeros((1, 3))
         } else {
@@ -2692,6 +2705,7 @@ impl Model {
         Ok(PreparedSystem {
             eeqbc_fragment_spec: self.eeqbc_fragment_spec().cloned(),
             local_response_table: self.local_response.clone(),
+            gamma_exchange_truncation: self.gamma_exchange_truncation,
             derivative_capability,
             internal_coordination_derivatives,
             state,
@@ -3621,6 +3635,11 @@ impl Model {
         reference_distances: ArrayView2<'_, Real>,
         parameters: MullikenKernel,
     ) -> Result<MullikenFock> {
+        if self.gamma_exchange_truncation.is_some() {
+            return Err(Error::InvalidInput(
+                "Gamma exchange truncation requires the recovered g-xTB kernel defaults".into(),
+            ));
+        }
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
         MullikenFock::from_gxtb_tables(structure, basis, reference_distances, parameters)
@@ -3639,6 +3658,11 @@ impl Model {
     ) -> Result<MullikenFock> {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
+        if let Some(radii) = self.gamma_exchange_truncation {
+            return MullikenFock::from_ao_gamma(super::exchange::periodic::ao_gamma_with_truncation(
+                structure, basis, Some(radii),
+            )?);
+        }
         MullikenFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)
     }
 
@@ -3691,6 +3715,11 @@ impl Model {
         parameters: MullikenKernel,
         fock_exchange_fraction: Real,
     ) -> Result<ExchangeFock> {
+        if self.gamma_exchange_truncation.is_some() {
+            return Err(Error::InvalidInput(
+                "Gamma exchange truncation requires the recovered g-xTB kernel defaults".into(),
+            ));
+        }
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
         ExchangeFock::from_gxtb_tables(
@@ -3718,7 +3747,7 @@ impl Model {
     ) -> Result<ExchangeFock> {
         self.atom_map.validate_structure(structure)?;
         self.validate_pre_scf_state(state)?;
-        ExchangeFock::from_gxtb_tables_with_gxtb_defaults(structure, basis)?
+        ExchangeFock::from_gxtb_tables_with_gxtb_defaults_and_truncation(structure, basis, self.gamma_exchange_truncation)?
             .with_local_response(self.local_response.as_ref(), basis, structure, state.qvszp_effective_charges())
     }
 
@@ -4852,10 +4881,9 @@ impl Model {
     /// Build `H_EHT + H_ACP` with separate binary-observed AO bases and
     /// caller-supplied periodic images.
 
-    /// The default ACP contraction is binary-facing: finite systems use the
-    /// finite ACP projector generator, while periodic systems use the recovered
-    /// zero ACP gate. Use [`Self::hamiltonian_with_acp`] to request a
-    /// paper/Gamma lattice contraction explicitly.
+    /// The default ACP contraction sums projector overlaps before contraction.
+    /// The historical periodic zero stub is available only through an explicit
+    /// [`Self::hamiltonian_with_acp`] audit selection.
     pub fn hamiltonian_with_images(
         &self,
         structure: &Structure,

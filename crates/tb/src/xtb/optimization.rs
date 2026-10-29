@@ -997,6 +997,46 @@ fn lbfgs_settings(settings: &OptimizationSettings) -> LbfgsSettings {
     }
 }
 
+/// Use the existing coordinate mapper, cell filter and L-BFGS implementation
+/// with the sampled periodic functional. The declared mesh stays fixed for
+/// every accepted and rejected geometry; no Gamma-state transport is used.
+pub(crate) fn optimize_sampled_periodic(
+    method:&crate::xtb::gxtb::Gxtb,structure:&Structure,settings:&OptimizationSettings,
+    kt: Real,
+)->Result<OptimizationResult> {
+    validate_optimization_inputs(structure,settings)?;
+    let sampling=method.periodic_sampling().ok_or_else(||Error::InvalidInput("missing periodic sampling".into()))?;
+    let controls=crate::xtb::gxtb::exchange::bloch::ScfControls {max_iterations:settings.accuracy.max_iterations,
+        energy_tolerance:settings.accuracy.energy_threshold,residual_tolerance:settings.accuracy.density_threshold.min(1e-6),history:6};
+    let mapper=CoordinateMapper::new(structure,settings.optimize_cell,&settings.fixed_atoms,settings.cell_mask,settings.cell_factor)?;
+    let x0=mapper.encode(structure)?;
+    struct State {structure:Structure,result:GradientResult,metrics:OptimizationMetrics,force_norm:f64,cell_norm:f64}
+    impl Clone for State {
+        fn clone(&self)->Self {Self {structure:self.structure.clone(),metrics:self.metrics.clone(),force_norm:self.force_norm,cell_norm:self.cell_norm,
+            result:GradientResult {energy:self.result.energy.clone(),gradient:self.result.gradient.clone(),stress:self.result.stress.clone(),
+                deformation_derivative:self.result.deformation_derivative.clone()}}}
+    }
+    let evaluate=|coordinates:&[f64]|->Result<LbfgsEvaluation<State>> {
+        let mut trial=structure.clone();mapper.apply(&mut trial,coordinates)?;
+        let mut calculation=method.clone().prepare_periodic(trial.clone(),sampling)?;
+        let result=calculation.gradient_at_temperature(&controls,kt)?;
+        let(metrics,force_norm,cell_norm)=mapper.metrics(&trial,&result.gradient,result.deformation_derivative.as_ref())?;
+        let gradient=mapper.flatten_gradient(&trial,&result.gradient,result.deformation_derivative.as_ref())?;
+        if !result.energy.total.is_finite() || gradient.iter().any(|x|!x.is_finite()) {return Err(Error::Numerical("nonfinite sampled optimization objective".into()));}
+        Ok(LbfgsEvaluation {value:result.energy.total,gradient,aux:State {structure:trial,result,metrics,force_norm,cell_norm}})
+    };
+    let initial=evaluate(&x0)?;
+    let controller=XtbStepController {mapper:mapper.clone(),max_atom_step:settings.max_atom_step,max_cell_step_fraction:settings.max_cell_step_fraction};
+    let result=minimize(&x0,initial,&lbfgs_settings(settings),&controller,evaluate,|eval,_,_|{
+        let m=&eval.aux.metrics;
+        m.force_rms<=settings.force_rms_tolerance && m.force_max<=settings.force_max_tolerance
+            && (!settings.optimize_cell || m.cell_gradient_rms<=settings.cell_rms_tolerance && m.cell_gradient_max<=settings.cell_max_tolerance)
+    })?;
+    Ok(OptimizationResult {structure:result.aux.structure,final_result:result.aux.result,converged:result.converged,
+        cycles:result.iterations,evaluations:result.evaluations,trace:result.trace,final_gradient_norm:result.aux.force_norm,
+        final_cell_gradient_norm:result.aux.cell_norm,metrics:result.aux.metrics})
+}
+
 fn finish_optimization(
     structure: &mut Structure,
     mapper: &CoordinateMapper,

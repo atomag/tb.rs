@@ -20,6 +20,47 @@ use ndarray::{array, Array1, Array2, ArrayView1, ArrayView2};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[test]
+fn gxtb_eht_image_capture_matches_folded_production_matrix() {
+    let structure = Structure::new(vec![Element::C,Element::Hydrogen],
+        vec![Point3::new(0.2,0.3,0.1),Point3::new(2.0,0.6,0.4)]).unwrap()
+        .with_lattice(Lattice::new(Matrix3::new(8.0,0.4,0.2,0.0,9.0,0.3,0.0,0.0,10.0)),PeriodicBoundary::Bulk);
+    let basis=BasisSet::new_gfn2(&structure).unwrap();
+    let h0=CoreHamiltonian::new_gxtb(&structure,&basis).unwrap();
+    let energies:Vec<_>=(0..basis.nsh).map(|i| -0.3-0.02*i as f64).collect();
+    let cutoff=12.0;
+    let reference=h0.build_gxtb_hamiltonian_only_at_cutoff(&structure,&basis,&energies,cutoff).unwrap();
+    let(folded,images)=h0.build_gxtb_hamiltonian_images_at_cutoff(&structure,&basis,&energies,cutoff).unwrap();
+    let mut sum=Array2::<Real>::zeros(reference.dim());
+    assert!(images.keys().any(|r|*r != [0;3]));
+    for(r,a)in &images{
+        sum+=a;
+        let reverse=&images[&r.map(|v|-v)];
+        assert!(a.indexed_iter().all(|((i,j),v)|(v-reverse[[j,i]]).abs()<1e-12));
+    }
+    assert!(folded.iter().zip(&reference).all(|(a,b)|a==b));
+    assert!(sum.iter().zip(&reference).all(|(a,b)|(a-b).abs()<1e-12));
+    let mesh=[3,1,1];
+    let densities:Vec<_>=(0..3).map(|r|Array2::from_shape_fn((basis.nao,basis.nao),|(i,j)|{
+        let raw=|r:usize,i:usize,j:usize|0.02*((r*7+i*3+j*5+1) as f64).sin();
+        0.5*(raw(r,i,j)+raw((3-r)%3,j,i))+if r==0 && i==j {0.7}else{0.0}
+    })).collect();
+    let density=HamiltonianMatrixInput::periodic(&densities,mesh).unwrap();
+    let context=build_hamiltonian_derivative_context_with_cutoff(&structure,&basis,cutoff).unwrap();
+    let response=h0.gxtb_fixed_density_eht_derivative_components(&structure,&context,&basis,density,&energies,&vec![0.0;basis.nsh]).unwrap();
+    let scalar=|s:&Structure|{
+        let(_,images)=h0.build_gxtb_hamiltonian_images_at_cutoff(s,&basis,&energies,cutoff).unwrap();
+        images.iter().map(|(r,a)|{
+            let p=&densities[r[0].rem_euclid(3) as usize];(a*p).sum()
+        }).sum::<f64>()
+    };
+    let h=1e-5;let mut plus=structure.clone();plus.positions[1].x+=h;
+    let mut minus=structure.clone();minus.positions[1].x-=h;
+    let fd=(scalar(&plus)-scalar(&minus))/(2.0*h);
+    let analytic=response.scaled_overlap.gradient[[1,0]]+response.shell_distance_polynomial.gradient[[1,0]];
+    assert!((fd-analytic).abs()<1e-8,"image EHT derivative {fd:e} != {analytic:e}");
+}
+
 /// Pins the two invariants the s/p/d forward kernel's index narrowing relies
 /// on: no Cartesian exponent component of an angular-`L` shell exceeds `L`
 /// (so the moment-cube clamp never fires), and no s/p/d Cartesian block offset

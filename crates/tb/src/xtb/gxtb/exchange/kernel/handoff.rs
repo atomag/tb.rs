@@ -571,9 +571,17 @@ pub fn gxtb_kfock_default_parameter_table(
     structure: &Structure,
     basis: &BasisSet,
 ) -> Result<GxtbParameterTable> {
+    gxtb_kfock_parameter_table_with_truncation(structure, basis, None)
+}
+
+pub(crate) fn gxtb_kfock_parameter_table_with_truncation(
+    structure: &Structure,
+    basis: &BasisSet,
+    radii: Option<gxtb::GammaExchangeTruncation>,
+) -> Result<GxtbParameterTable> {
     gxtb_kfock_validate_global_source_producer_inputs(structure, basis)?;
     if structure.periodic == PeriodicBoundary::Bulk {
-        let gamma = crate::xtb::gxtb::exchange::periodic::ao_gamma(structure, basis)?;
+        let gamma = crate::xtb::gxtb::exchange::periodic::ao_gamma_with_truncation(structure, basis, radii)?;
         return gxtb_kfock_parameter_table_from_ao_gamma(basis, gamma.view());
     }
     let reference_distances = gxtb_mfx_reference_distances_from_tables(structure)?;

@@ -190,6 +190,9 @@ pub(super) fn append(
                     (3, &records),
                     (4, &status),
                     (5, &factors),
+                    // Dense revD4 factors (counts.z=0) do not read the compact
+                    // reference-table binding, but the shared shader declares it.
+                    (6, &factors),
                 ],
                 count,
             )?;

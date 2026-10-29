@@ -184,6 +184,7 @@ impl GxtbCalculation {
         options: &ScfOptions,
         request: CpuDensityRequest,
     ) -> Result<GxtbCpuDensityEvaluation> {
+        self.require_gamma_state()?;
         let structure = self.system.prepared_structure();
         let execution = self.method.execution();
         if execution
@@ -409,4 +410,3 @@ mod response_workspace_tests {
         }}
     }
 }
-

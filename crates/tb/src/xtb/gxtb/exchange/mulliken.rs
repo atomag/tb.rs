@@ -909,6 +909,53 @@ pub fn mfx_screened_gamma_radial_derivative_from_effective_hardness(
     Ok((dnumerator * denominator - numerator * ddenominator) / (denominator * denominator))
 }
 
+/// Second radial derivative of SI149 for the recovered radial power of one.
+///
+/// With gamma = A/D, differentiation gives
+/// gamma'' = A''/D - 2(D'/D) gamma' - (D''/D) gamma.
+/// The periodic Hermite boundary uses this derivative at its fixed inner radius.
+pub(crate) fn mfx_screened_gamma_radial_second_derivative_from_effective_hardness(
+    distance: Real,
+    reference_distance: Real,
+    effective_hardness: Real,
+    parameters: Kernel,
+) -> Result<Real> {
+    if parameters.radial_power != 1.0 {
+        return Err(Error::InvalidInput(
+            "MFX second radial derivative requires radial power one".into(),
+        ));
+    }
+    let value = mfx_screened_gamma_from_effective_hardness(
+        distance,
+        reference_distance,
+        effective_hardness,
+        parameters,
+    )?;
+    let derivative = mfx_screened_gamma_radial_derivative_from_effective_hardness(
+        distance,
+        reference_distance,
+        effective_hardness,
+        parameters,
+    )?;
+    let omega = parameters.range_separation;
+    let numerator_derivative = (1.0 - parameters.fock_exchange_fraction) * 2.0 * omega
+        / std::f64::consts::PI.sqrt()
+        * (-(omega * distance).powi(2)).exp();
+    let numerator_second = -2.0 * omega * omega * distance * numerator_derivative;
+    let beta = parameters.screening_intercept
+        + parameters.screening_reference_distance_slope * reference_distance;
+    let q = (-beta * distance).exp() / effective_hardness;
+    let denominator = distance + q;
+    let second = (numerator_second - 2.0 * (1.0 - beta * q) * derivative - beta * beta * q * value)
+        / denominator;
+    if !second.is_finite() {
+        return Err(Error::Numerical(
+            "MFX second radial derivative is nonfinite".into(),
+        ));
+    }
+    Ok(second)
+}
+
 /// Radial derivative of the paper-average compatibility kernel.
 pub fn mfx_screened_gamma_radial_derivative(
     distance: Real,

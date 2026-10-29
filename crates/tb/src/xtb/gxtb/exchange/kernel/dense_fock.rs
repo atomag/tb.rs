@@ -1,5 +1,6 @@
 #![cfg_attr(feature = "gxtb-audit", allow(dead_code))]
 use super::*;
+use crate::xtb::gxtb;
 use super::{hadamard::*, handoff::*, source_stage::*};
 
 #[cfg(test)]
@@ -25,6 +26,7 @@ pub struct GxtbKfockDenseFock {
     pub(crate) live_cache_fields: Option<GxtbOnsiteExchangeCache>,
     pub(crate) live_rotational_shell_scales: Option<Array1<Real>>,
     pub(crate) parameter_table: Option<GxtbParameterTable>,
+    pub(crate) gamma_exchange_truncation: Option<gxtb::GammaExchangeTruncation>,
     pub(crate) local_correction_scales: Option<GxtbKfockLocalCorrectionScales>,
     periodic_translation_blocks_active: bool,
     /// Monotone exact AO support shared by SCF energy/Fock and final KFOCK
@@ -940,6 +942,7 @@ impl GxtbKfockDenseFock {
             live_cache_fields: None,
             live_rotational_shell_scales: None,
             parameter_table: None,
+            gamma_exchange_truncation: None,
             local_correction_scales: None,
             periodic_translation_blocks_active: false,
             exact_ao_support: None,
@@ -953,11 +956,20 @@ impl GxtbKfockDenseFock {
     /// `x6` producer used by the active SCC runtime. Production construction
     /// uses `from_gxtb_tables_with_live_shell_charges`.
     pub fn from_gxtb_tables(structure: &Structure, basis: &BasisSet) -> Result<Self> {
+        Self::from_gxtb_tables_with_truncation(structure, basis, None)
+    }
+
+    fn from_gxtb_tables_with_truncation(
+        structure: &Structure,
+        basis: &BasisSet,
+        radii: Option<gxtb::GammaExchangeTruncation>,
+    ) -> Result<Self> {
         let mut onecenter_shell_tensor =
             gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;
         onecenter_shell_tensor.mapv_inplace(|value| GXTB_MFX_FOCK_EXCHANGE_FRACTION * value);
         let mut runtime = Self::from_onecenter_shell_tensor(onecenter_shell_tensor)?
-            .with_parameter_table(gxtb_kfock_default_parameter_table(structure, basis)?);
+            .with_parameter_table(gxtb_kfock_parameter_table_with_truncation(structure, basis, radii)?);
+        runtime.gamma_exchange_truncation = radii;
         runtime.local_correction_scales = Some(GxtbKfockLocalCorrectionScales::from_gxtb_tables(
             structure, basis,
         )?);
@@ -974,7 +986,15 @@ impl GxtbKfockDenseFock {
         structure: &Structure,
         basis: &BasisSet,
     ) -> Result<Self> {
-        let mut runtime = Self::from_gxtb_tables(structure, basis)?;
+        Self::from_gxtb_tables_with_live_shell_charges_and_truncation(structure, basis, None)
+    }
+
+    pub(crate) fn from_gxtb_tables_with_live_shell_charges_and_truncation(
+        structure: &Structure,
+        basis: &BasisSet,
+        radii: Option<gxtb::GammaExchangeTruncation>,
+    ) -> Result<Self> {
+        let mut runtime = Self::from_gxtb_tables_with_truncation(structure, basis, radii)?;
         runtime.onecenter_shell_tensor_source = GxtbKfockOnecenterSource::LiveShellCharges;
         Ok(runtime)
     }
@@ -1929,8 +1949,9 @@ impl GxtbKfockDenseFock {
             gxtb_get_kfock_spin_scale(nspin)?,
         )?;
 
-        // Bulk now carries nonzero image-complete MFX and BO coefficients.
-        // Its contractions have the same full support as the finite owner.
+        // Bulk carries the Gamma-only MFX coefficient and the captured zero BO
+        // coefficient. Its MFX contractions still need the finite owner's full
+        // matrix support; zero BO alone does not select the compact branch.
         let periodic_compact = !matches!(structure.periodic, PeriodicBoundary::None | PeriodicBoundary::Bulk);
         let overlap_density_term_started = crate::time::Instant::now();
         let overlap_density_terms =

@@ -375,18 +375,10 @@ impl Electrostatics {
     }
 
     /// Test oracle that packs the CPU periodic Ewald operator in target/source order.
-    /// Each pair stores sd[3], dd[3][3], sq[6] in the Fortran quadrupole order.
+    /// Each pair stores SD[3], DD[9], SQ[6], DQ[18], QQ[36], with Fortran quadrupole order.
     /// Production resident preparation builds the same operator directly on the GPU.
     #[cfg(all(test, feature = "webgpu", not(target_arch = "wasm32")))]
     pub(crate) fn resident_periodic_kernel_f32(&self, structure: &Structure) -> Result<Vec<f32>> {
-        if self.periodic_convention == GxtbAesPeriodicConvention::Variational
-            && (self.fock_weights.dipole_quadrupole != 0.0
-                || self.fock_weights.quadrupole_quadrupole != 0.0)
-        {
-            return Err(Error::InvalidInput(
-                "resident periodic AES lacks physical DQ/QQ kernels; use the validated CPU-f64 Hamiltonian".into(),
-            ));
-        }
         if structure.periodic != PeriodicBoundary::Bulk {
             return Err(Error::InvalidInput(
                 "resident periodic AES requires bulk PBC".into(),
@@ -395,13 +387,13 @@ impl Electrostatics {
         let nat = structure.natoms;
         let extent = nat
             .checked_mul(nat)
-            .and_then(|n| n.checked_mul(18))
+            .and_then(|n| n.checked_mul(72))
             .ok_or_else(|| Error::InvalidInput("periodic AES matrix extent overflow".into()))?;
-        let packed = self.with_periodic_matrices(structure, |matrices| {
+        let mut packed = self.with_periodic_matrices(structure, |matrices| {
             let mut packed = vec![0.0_f32; extent];
             for target in 0..nat {
                 for source in 0..nat {
-                    let pair = &mut packed[(target * nat + source) * 18..][..18];
+                    let pair = &mut packed[(target * nat + source) * 72..][..72];
                     for axis in 0..3 {
                         pair[axis] = (self.fock_weights.charge_dipole
                             * matrices.amat_sd[[axis, target, source]])
@@ -421,6 +413,7 @@ impl Electrostatics {
             }
             packed
         })?;
+        self.pack_higher_rank_kernel(structure, &mut packed)?;
         if packed.iter().any(|value| !value.is_finite()) {
             return Err(Error::InvalidInput(
                 "periodic Ewald operator exceeds finite f32 range".into(),

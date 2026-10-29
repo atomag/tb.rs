@@ -1540,7 +1540,8 @@ fn model_prepares_periodic_unrestricted_prescf_component_bundle_for_fe3o4() {
     // The optimized preparation path supplies H_EHT and H1 directly from
     // their fused integral producers. Replay the former helper fallback to
     // pin exact numerical ownership while keeping duplicate traversals out
-    // of the production path.
+    // of the production path. Both producers must use the physical periodic
+    // projector product; the released zero stub has its own audit below.
     let fallback_integrals =
         crate::scf::geometry::build_integral_bundle_for_structure(&prepared.h0_basis, &structure)
             .expect("build former periodic H0 input bundle");
@@ -1552,7 +1553,7 @@ fn model_prepares_periodic_unrestricted_prescf_component_bundle_for_fe3o4() {
             &prepared.acp_basis,
             &prepared.state,
             prepared.state.translations(),
-            GxtbPbcAcpContraction::ZeroPeriodicContribution,
+            GxtbPbcAcpContraction::SumOverlapThenContract,
         )
         .expect("replay former periodic one-electron fallback");
     for (label, actual, expected) in [
@@ -1880,8 +1881,8 @@ fn one_electron_eht_acp_uses_explicit_pbc_images_for_fe3o4() {
             &prepared.state,
             central.view(),
             GxtbPbcAcpContraction::SumOverlapThenContract,
-        )
-        .expect("build paper-central one-electron bundle from same PBC state");
+        );
+    assert!(central_one.is_err(), "a different H0 image list must not reuse the accepted periodic preparation");
 
     let acp_central_direct = model
         .acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
@@ -1889,33 +1890,16 @@ fn one_electron_eht_acp_uses_explicit_pbc_images_for_fe3o4() {
             &prepared.acp_basis,
             &prepared.state,
             central.view(),
-            GxtbPbcAcpContraction::SumOverlapThenContract,
+            GxtbPbcAcpContraction::CentralOnly,
         )
         .expect("build paper-central ACP directly");
-    let acp_legacy = model
-        .acp_hamiltonian_from_pre_scf_state(&structure, &prepared.acp_basis, &prepared.state)
-        .expect("build legacy finite-cell ACP");
     assert!(
-        matrix_frobenius_diff(acp_central_direct.view(), acp_legacy.view()) < 1.0e-12,
-        "explicit zero-translation paper ACP must replay the finite-cell overlap-product producer"
-    );
-    assert!(
-        prepared
-            .one_electron
-            .h_acp
-            .iter()
-            .all(|value| *value == 0.0),
-        "binary-facing PBC ACP default must remain the recovered zero gate"
+        matrix_frobenius_diff(prepared.one_electron.h_acp.view(), paper_periodic_one.h_acp.view()) < 1.0e-12,
+        "periodic ACP default must use the physical projector product"
     );
 
-    let eht_delta =
-        matrix_frobenius_diff(paper_periodic_one.h_eht.view(), central_one.h_eht.view());
     let acp_delta =
-        matrix_frobenius_diff(paper_periodic_one.h_acp.view(), central_one.h_acp.view());
-    assert!(
-        eht_delta > 1.0e-8,
-        "periodic EHT image producer should modify Fe3O4 H_EHT; delta={eht_delta:e}"
-    );
+        matrix_frobenius_diff(paper_periodic_one.h_acp.view(), acp_central_direct.view());
     assert!(
         acp_delta > 1.0e-8,
         "paper-periodic ACP image producer should modify Fe3O4 H_ACP; delta={acp_delta:e}"

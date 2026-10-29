@@ -516,8 +516,9 @@ impl PreparedSinglepointScfState {
                         Some(contribution) => (Some(contribution), false),
                         None => (
                             Some(Box::new(
-                                ExchangeFock::from_gxtb_tables_with_gxtb_production_defaults(
+                                ExchangeFock::from_gxtb_tables_with_gxtb_production_defaults_and_truncation(
                                     structure, basis,
+                                    pre_scf_components.as_ref().and_then(|p| p.gamma_exchange_truncation),
                                 )?.with_local_response(
                                     pre_scf_components.as_ref().and_then(|p| p.local_response_table.as_ref()), basis, structure,
                                     pre_scf_components.as_ref().map(|p|p.state.qvszp_effective_charges()).unwrap_or(&[]),

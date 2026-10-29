@@ -91,6 +91,11 @@ include!(concat!(env!("OUT_DIR"), "/native_f32_spirv_manifest.rs"));
 
 #[cfg(not(feature = "precompiled-shaders"))]
 const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
+    WgslKernelSource { source_name: "gxtb_bloch_exchange.wgsl", canonical_source_name: "gxtb_bloch_exchange.wgsl", entry_point: "gxtb_bloch_algebra_main", source: include_str!("../../../shaders/native_f32/wgsl/gxtb_bloch_exchange.wgsl"), workgroup_size: [64,1,1] },
+    WgslKernelSource { source_name: "gxtb_bloch_exchange.wgsl", canonical_source_name: "gxtb_bloch_exchange.wgsl", entry_point: "gxtb_bloch_transform_main", source: include_str!("../../../shaders/native_f32/wgsl/gxtb_bloch_exchange.wgsl"), workgroup_size: [64,1,1] },
+    WgslKernelSource { source_name: "gxtb_response_acp.wgsl", canonical_source_name: "gxtb_response_acp.wgsl", entry_point: "gxtb_response_acp_project_main", source: include_str!("../../../shaders/native_f32/wgsl/gxtb_response_acp.wgsl"), workgroup_size: [64,1,1] },
+    WgslKernelSource { source_name: "gxtb_response_acp.wgsl", canonical_source_name: "gxtb_response_acp.wgsl", entry_point: "gxtb_response_acp_contract_main", source: include_str!("../../../shaders/native_f32/wgsl/gxtb_response_acp.wgsl"), workgroup_size: [64,1,1] },
+    WgslKernelSource { source_name: "gxtb_response_aes_higher.wgsl", canonical_source_name: "gxtb_response_aes_higher.wgsl", entry_point: "gxtb_response_aes_higher_main", source: include_str!("../../../shaders/native_f32/wgsl/gxtb_response_aes_higher.wgsl"), workgroup_size: [64,1,1] },
     WgslKernelSource { source_name: "occupied_stationarity.wgsl", canonical_source_name: "occupied_stationarity.wgsl", entry_point: "occupied_products_main", source: include_str!("../../../shaders/native_f32/wgsl/occupied_stationarity.wgsl"), workgroup_size: [64,1,1] },
     WgslKernelSource { source_name: "occupied_stationarity.wgsl", canonical_source_name: "occupied_stationarity.wgsl", entry_point: "occupied_projection_main", source: include_str!("../../../shaders/native_f32/wgsl/occupied_stationarity.wgsl"), workgroup_size: [64,1,1] },
     WgslKernelSource { source_name: "occupied_stationarity.wgsl", canonical_source_name: "occupied_stationarity.wgsl", entry_point: "occupied_residual_main", source: include_str!("../../../shaders/native_f32/wgsl/occupied_stationarity.wgsl"), workgroup_size: [64,1,1] },

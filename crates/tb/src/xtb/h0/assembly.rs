@@ -1553,11 +1553,12 @@ impl CoreHamiltonian {
         realspace_cutoff: Real,
     ) -> Result<(HamiltonianIntegrals, Array2<Real>)> {
         let (integrals, hamiltonian) = self
-            .build_gxtb_overlap_and_hamiltonian_at_cutoff_impl::<true>(
+            .build_gxtb_overlap_and_hamiltonian_at_cutoff_impl::<true, _>(
                 structure,
                 basis,
                 shell_selfenergy,
                 realspace_cutoff,
+                |_, _, _, _| {},
             )?;
         Ok((
             integrals.expect("retained-overlap H0 traversal must return its integral bundle"),
@@ -1579,23 +1580,45 @@ impl CoreHamiltonian {
         realspace_cutoff: Real,
     ) -> Result<Array2<Real>> {
         let (integrals, hamiltonian) = self
-            .build_gxtb_overlap_and_hamiltonian_at_cutoff_impl::<false>(
+            .build_gxtb_overlap_and_hamiltonian_at_cutoff_impl::<false, _>(
                 structure,
                 basis,
                 shell_selfenergy,
                 realspace_cutoff,
+                |_, _, _, _| {},
             )?;
         debug_assert!(integrals.is_none());
         Ok(hamiltonian)
     }
 
-    fn build_gxtb_overlap_and_hamiltonian_at_cutoff_impl<const RETAIN_OVERLAP: bool>(
+    /// Retain the EHT image coefficients in the original diatomic traversal.
+    /// This is the EHT term only; ACP and the local vector term have their own
+    /// integral owners and must be included before a complete Bloch SCF solve.
+    pub fn build_gxtb_hamiltonian_images_at_cutoff(
+        &self, structure: &Structure, basis: &BasisSet,
+        shell_selfenergy: &[Real], realspace_cutoff: Real,
+    ) -> Result<(Array2<Real>, std::collections::BTreeMap<[i32; 3], Array2<Real>>)> {
+        let mut images = std::collections::BTreeMap::new();
+        let (_, folded) = self.build_gxtb_overlap_and_hamiltonian_at_cutoff_impl::<false, _>(
+            structure, basis, shell_selfenergy, realspace_cutoff,
+            |r, row, col, value| {
+                let block = images.entry(r).or_insert_with(|| Array2::zeros((basis.nao, basis.nao)));
+                block[[row,col]] += value;
+            },
+        )?;
+        Ok((folded,images))
+    }
+
+    fn build_gxtb_overlap_and_hamiltonian_at_cutoff_impl<const RETAIN_OVERLAP: bool, F>(
         &self,
         structure: &Structure,
         basis: &BasisSet,
         shell_selfenergy: &[Real],
         realspace_cutoff: Real,
-    ) -> Result<(Option<HamiltonianIntegrals>, Array2<Real>)> {
+        mut image_sink: F,
+    ) -> Result<(Option<HamiltonianIntegrals>, Array2<Real>)>
+    where F: FnMut([i32; 3], usize, usize, Real),
+    {
         if !realspace_cutoff.is_finite() || realspace_cutoff <= 0.0 {
             return Err(Error::InvalidInput(format!(
                 "g-xTB H0 cutoff must be positive and finite, got {realspace_cutoff}"
@@ -1718,6 +1741,7 @@ impl CoreHamiltonian {
                                 }
                                 let value = hij * scaled[[block_row, block_col]];
                                 hamiltonian[[row, col]] += value;
+                                image_sink(pair.image.map(|v| -v), row, col, value);
                                 if iat != jat {
                                     if RETAIN_OVERLAP {
                                         let raw_value = raw.as_ref().expect(
@@ -1728,6 +1752,7 @@ impl CoreHamiltonian {
                                         )[[col, row]] += raw_value;
                                     }
                                     hamiltonian[[col, row]] += value;
+                                    image_sink(pair.image, col, row, value);
                                 }
                             }
                         }
@@ -1806,6 +1831,7 @@ impl CoreHamiltonian {
                                 nonzero |= value != 0.0;
                             }
                             hamiltonian[[row, col]] += hij * value;
+                            image_sink([0; 3], row, col, hij * value);
                             if local_ish != local_jsh {
                                 if RETAIN_OVERLAP {
                                     overlap
@@ -1814,6 +1840,7 @@ impl CoreHamiltonian {
                                         [[col, row]] += value;
                                 }
                                 hamiltonian[[col, row]] += hij * value;
+                                image_sink([0; 3], col, row, hij * value);
                             }
                         }
                     }

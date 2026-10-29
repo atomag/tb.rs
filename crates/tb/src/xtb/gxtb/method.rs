@@ -1,5 +1,8 @@
 //! Geometry-independent g-xTB configuration.
 //!
+//! Periodic g-xTB is Gamma-only (k = 0); k-point meshes are not supported
+//! product functionality. Periodic image support is a real-space control.
+//!
 //! Physical model choices and backend policy belong here. Convergence thresholds,
 //! temperatures and iteration budgets belong to [`crate::xtb::ScfOptions`].
 
@@ -28,9 +31,13 @@ pub enum GxtbDispersion {
 
 /// g-xTB model configuration with no geometry-dependent matrix storage.
 ///
+/// Periodic calculations are Gamma-only. The experimental sampled APIs below
+/// are outside that contract and must not be used as the production repair.
+///
 /// The production physics is the maintained current-release g-xTB contract. There is no
 /// paper/binary theory selector: audit/replay variants are intentionally outside this API.
 /// Defaults select revD4, gradient-capable preparation and the CPU reference backend.
+/// Bulk Gamma calculations require explicit fixed exchange radii.
 /// Clone this small configuration to prepare independent sessions; prepared integrals and
 /// electronic state belong exclusively to those sessions.
 #[derive(Debug, Clone)]
@@ -44,6 +51,8 @@ pub struct Gxtb {
     solvation: Option<SolvationInput>,
     eeqbc_fragment: Option<crate::multicharge::EeqbcFragmentSpec>,
     local_response: Option<super::LocalResponseTable>,
+    periodic_sampling: Option<super::PeriodicSampling>,
+    gamma_exchange_truncation: Option<super::GammaExchangeTruncation>,
 }
 
 impl Default for Gxtb {
@@ -58,11 +67,80 @@ impl Default for Gxtb {
             solvation: None,
             eeqbc_fragment: None,
             local_response: None,
+            periodic_sampling: None,
+            gamma_exchange_truncation: None,
         }
     }
 }
 
 impl Gxtb {
+    /// Set fixed Gamma exchange radii Rd and Rc, in bohr.
+    ///
+    /// The kernel matches its value and first two derivatives at Rd.
+    /// All three quantities reach zero at Rc. Every cell must satisfy
+    /// `2 Rc < shortest nonzero lattice translation`.
+    /// Geometry replacement and optimization retain both radii.
+    /// Converge these radii together with the explicit Gamma supercell size.
+    ///
+    /// ```no_run
+    /// # fn calculate(structure: mctc::io::Structure) -> tb::error::Result<()> {
+    /// let mut calculation = tb::xtb::Gxtb::default()
+    ///     .with_gamma_exchange_truncation(8.0, 12.0)?
+    ///     .prepare(structure)?;
+    /// let result = calculation.gradient(&tb::xtb::ScfOptions::default())?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_gamma_exchange_truncation(mut self, rd: f64, rc: f64) -> Result<Self> {
+        self.gamma_exchange_truncation = Some(super::GammaExchangeTruncation::new(rd, rc)?);
+        Ok(self)
+    }
+
+    /// Experimental sampled-functional prototype, outside Gamma-only g-xTB support.
+    /// This local prototype changes the electronic sampling and is not the
+    /// supported periodic repair or a production configuration recommendation.
+    /// Its current implementation is restricted native CPU-f64 revD4.
+    ///
+    /// ```no_run
+    /// use tb::xtb::{Gxtb, ScfOptions, ElectronicTemperature};
+    /// use tb::xtb::gxtb::PeriodicSampling;
+    /// # fn calculate(structure: mctc::io::Structure) -> tb::error::Result<()> {
+    /// let mut calculation = Gxtb::default()
+    ///     .with_periodic_sampling(PeriodicSampling {
+    ///         mesh: [4, 4, 4], // Example quadrature; converge for the material.
+    ///         interaction_tail: 1e-12,
+    ///     })
+    ///     .prepare(structure)?;
+    /// let options = ScfOptions {
+    ///     electronic_temperature: ElectronicTemperature::Explicit(0.0),
+    ///     temperature_anneal: None,
+    ///     ..Default::default()
+    /// };
+    /// let result = calculation.gradient(&options)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_periodic_sampling(mut self,sampling:super::PeriodicSampling)->Self {
+        self.periodic_sampling=Some(sampling);self
+    }
+
+    pub(crate) fn periodic_sampling(&self)->Option<super::PeriodicSampling>{self.periodic_sampling}
+    /// Prepare the experimental sampled prototype, outside Gamma-only g-xTB support.
+    /// This currently requires CPU f64, native revD4, zero
+    /// spin excess and the default descriptor model; unsupported configurations
+    /// return errors rather than selecting a different functional.
+    pub fn prepare_periodic(self,structure:Structure,sampling:super::PeriodicSampling)->Result<super::GxtbPeriodicCalculation> {
+        if self.gamma_exchange_truncation.is_some() {
+            return Err(crate::error::Error::InvalidInput("Gamma exchange truncation cannot be combined with sampled periodic exchange".into()));
+        }
+        self.validate_periodic_execution(&structure)?;
+        if !matches!(self.dispersion,GxtbDispersion::NativeRevD4) || self.dispersion_cutoff.is_some()
+            || self.spin_polarized || self.solvation.is_some() || self.eeqbc_fragment.is_some() || self.local_response.is_some() {
+            return Err(crate::error::Error::InvalidInput("sampled periodic g-xTB requires the native restricted revD4 model".into()));
+        }
+        super::GxtbPeriodicCalculation::new(structure,sampling)
+    }
+
     /// Select the continuous EEQBC-Fragment preprocessing prototype.
     ///
     /// Sectors and integer asymptotic charges refer to this calculation's exact
@@ -88,6 +166,7 @@ impl Gxtb {
             None => super::Model::from_gxtb_tables(structure)?,
         };
         model.set_local_response(self.local_response.clone());
+        model.set_gamma_exchange_truncation(self.gamma_exchange_truncation);
         Ok(model)
     }
 
@@ -184,6 +263,9 @@ impl Gxtb {
     /// geometry, unsupported elements or solvation preparation errors yield no session.
     pub fn prepare(self, structure: Structure) -> Result<GxtbCalculation> {
         self.validate_periodic_execution(&structure)?;
+        let periodic=if let Some(sampling)=self.periodic_sampling {
+            Some(self.clone().prepare_periodic(structure.clone(),sampling)?)
+        }else{None};
         #[cfg(feature = "webgpu")]
         let context = if self.execution.scf == gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired {
             Some(crate::scf::f32_native::WebGpuContext::request_blocking_with_selector(
@@ -192,19 +274,31 @@ impl Gxtb {
         } else {
             None
         };
-        let system = self.prepare_system(
+        let system = if let Some(periodic) = &periodic {
+            periodic.shared_system(&structure)?
+        } else { self.prepare_system(
             structure,
             #[cfg(feature = "webgpu")]
             context.as_ref(),
-        )?;
-        Ok(GxtbCalculation::from_system(
+        )? };
+        let mut calculation=GxtbCalculation::from_system(
             self, system,
             #[cfg(feature = "webgpu")]
             context,
-        ))
+        );
+        calculation.install_periodic(periodic);
+        Ok(calculation)
     }
 
     fn validate_periodic_execution(&self, structure: &Structure) -> Result<()> {
+        if let Some(radii) = self.gamma_exchange_truncation {
+            if self.periodic_sampling.is_some() {
+                return Err(crate::error::Error::InvalidInput(
+                    "Gamma exchange truncation cannot be combined with sampled periodic exchange".into(),
+                ));
+            }
+            radii.validate_cell(structure)?;
+        }
         if self.eeqbc_fragment.is_some() || self.local_response.is_some() {
             let one = self.execution.one_electron.resolve_for_geometry(0, structure.periodic);
             let scf = self.execution.scf.resolve_for_geometry(0, structure.periodic);
@@ -243,6 +337,11 @@ impl Gxtb {
             &crate::scf::f32_native::WebGpuContext,
         >,
     ) -> Result<GxtbSystem> {
+        if structure.periodic == mctc::io::PeriodicBoundary::Bulk && self.gamma_exchange_truncation.is_none() {
+            return Err(crate::error::Error::InvalidInput(
+                "Gamma-only periodic g-xTB requires fixed exchange radii; use with_gamma_exchange_truncation(Rd, Rc) and converge the explicit supercell and radii".into(),
+            ));
+        }
         self.validate_periodic_execution(&structure)?;
         let device_system: Option<GxtbSystem> = {
             #[cfg(feature = "webgpu")]

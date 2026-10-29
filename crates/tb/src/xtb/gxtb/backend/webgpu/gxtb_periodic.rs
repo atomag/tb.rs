@@ -659,6 +659,14 @@ impl WebGpuContext {
             &[(0, &params), (9, &h1), (10, &dense_eht)],
             [div_ceil(to_u32(square, "Hamiltonian extent")?, 64), 1, 1],
         );
+        let (atoms,shells,projectors)=super::super::gxtb_acp_prepared_inputs_f32(structure,state,basis)?;
+        let positions=structure.positions.iter().map(|p|[p.x as f32,p.y as f32,p.z as f32]).collect::<Vec<_>>();
+        let model=crate::xtb::acp::AcpModel::new(crate::xtb::acp::AcpParameters::from_gxtb_tables())?;
+        let images=model.periodic_projector_images(structure,basis)?.into_iter().map(|r|r.map(|x|x as f32)).collect::<Vec<_>>();
+        let acp=self.gxtb_acp_from_qvszp_images_buffer_f32(&atoms,&positions,&shells,&projectors,basis.intcut as f32,&images)?;
+        self.dispatch(find_kernel("gxtb_periodic_h0_h1_sum_main")?,
+            &[(0,&params),(9,&h1),(10,&acp.hamiltonian)],
+            [div_ceil(to_u32(square,"Hamiltonian extent")?,64),1,1]);
         Ok(GxtbOneElectronResident {
             nao: n,
             hamiltonian: h1,
@@ -950,7 +958,7 @@ impl WebGpuContext {
         let pair_count = nat.checked_mul(nat).ok_or_else(|| {
             Error::InvalidInput("periodic AES pair extent overflows usize".into())
         })?;
-        let output_count = pair_count.checked_mul(18).ok_or_else(|| {
+        let output_count = pair_count.checked_mul(72).ok_or_else(|| {
             Error::InvalidInput("periodic AES operator extent overflows usize".into())
         })?;
         if structure.periodic != mctc::io::PeriodicBoundary::Bulk
@@ -1012,6 +1020,11 @@ impl WebGpuContext {
         fdata.extend_from_slice(&geometry.reciprocal_translations);
         let ws_offset = fdata.len();
         fdata.extend_from_slice(&geometry.ws_translations);
+        // Same independently bounded support as the physical CPU DQ/QQ owner.
+        let higher_owner=crate::xtb::gxtb::multipole::electrostatics::Electrostatics::from_gxtb_tables(structure)?;
+        let higher_images=higher_owner.higher_rank_images(structure)?;
+        let higher_offset=fdata.len();
+        fdata.extend(higher_images.iter().map(|r|[r[0] as f32,r[1] as f32,r[2] as f32,0.0]));
 
         let mut idata = geometry.pair_offsets;
         let image_base = idata.len();
@@ -1048,6 +1061,8 @@ impl WebGpuContext {
                 weights.dipole_dipole.to_bits(),
             ],
             [weights.charge_quadrupole.to_bits(), 0, 0, 0],
+            [to_u32(higher_offset,"AES higher image offset")?,to_u32(higher_images.len(),"AES higher image count")?,damping.amplitudes[2].to_bits(),damping.amplitudes[3].to_bits()],
+            [damping.slopes[2].to_bits(),damping.slopes[3].to_bits(),weights.dipole_quadrupole.to_bits(),weights.quadrupole_quadrupole.to_bits()],
         ];
         let params = self.create_uniform("periodic AES static producer parameters", &params);
         let fdata = self.create_storage("periodic AES compact geometry values", &fdata)?;
@@ -1099,7 +1114,7 @@ impl WebGpuContext {
     pub(crate) fn install_gxtb_periodic_aes(&self, kernel: &[f32], nat: usize) -> Result<()> {
         let extent = nat
             .checked_mul(nat)
-            .and_then(|value| value.checked_mul(18))
+            .and_then(|value| value.checked_mul(72))
             .ok_or_else(|| Error::InvalidInput("periodic AES extent overflows usize".into()))?;
         if nat == 0 || kernel.len() != extent || kernel.iter().any(|x| !x.is_finite()) {
             return Err(Error::InvalidInput(

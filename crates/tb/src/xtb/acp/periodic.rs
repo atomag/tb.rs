@@ -32,6 +32,126 @@ impl AcpModel {
         basis: &BasisSet,
         cn: &[Real],
     ) -> Result<AcpProjectorSource> {
+        self.periodic_projector_source_with_images(structure, basis, cn, |_, _, _, _| {})
+    }
+
+    /// Build the actual Bloch ACP operator B(k) W B(k)^dagger. The phase is
+    /// attached before quadratic contraction, retaining cross-image terms.
+    pub fn periodic_bloch_hamiltonian(
+        &self, structure: &Structure, basis: &BasisSet, cn: &[Real],
+        mesh: &crate::xtb::gxtb::exchange::bloch::Mesh,
+    ) -> Result<Vec<crate::xtb::gxtb::exchange::bloch::Matrix>> {
+        let(projectors,weights)=self.periodic_bloch_projectors(structure,basis,cn,mesh)?;
+        let mut result=Vec::with_capacity(mesh.len());
+        for b in projectors {
+            let mut weighted=b.clone();
+            for ((_,a),value) in weighted.indexed_iter_mut() { *value*=weights[a]; }
+            result.push(weighted.dot(&b.t().mapv(|v|v.conj())));
+        }
+        Ok(result)
+    }
+
+    fn periodic_bloch_projectors(
+        &self,structure:&Structure,basis:&BasisSet,cn:&[Real],
+        mesh:&crate::xtb::gxtb::exchange::bloch::Mesh,
+    )->Result<(Vec<crate::xtb::gxtb::exchange::bloch::Matrix>,Array1<Real>)> {
+        use nalgebra::Complex;
+        let naux=self.auxiliary_count(structure)?;
+        let inverse=structure.lattice.as_ref().and_then(|l|l.vectors.try_inverse())
+            .ok_or_else(||Error::InvalidInput("invalid Bloch ACP cell".into()))?;
+        let mut projectors=vec![Array2::<Complex<Real>>::zeros((basis.nao,naux));mesh.len()];
+        let mut invalid=false;
+        let source=self.periodic_projector_source_with_images(structure,basis,cn,|image,ao,aux,block|{
+            let r=inverse*nalgebra::Vector3::from(image);
+            if r.iter().any(|x|!x.is_finite() || x.abs()>(i32::MAX-1) as f64 || (x-x.round()).abs()>1e-8) {
+                invalid=true; return;
+            }
+            let r=std::array::from_fn(|a|r[a].round() as i32);
+            let slot=mesh.residue(r);let b=&mut projectors[slot];
+            for ((a,i),&value) in block.indexed_iter() {b[[ao+i,aux+a]]+=Complex::new(value,0.0);}
+        })?;
+        if invalid {return Err(Error::InvalidInput("noninteger ACP image".into()));}
+        mesh.transform_rectangular(&mut projectors,false).map_err(|e|Error::InvalidInput(e.to_string()))?;
+        Ok((projectors,source.weights))
+    }
+
+    /// Bloch ACP coordinate, strain and CN-level response at fixed AO basis.
+    /// Derivatives of AO basis coefficients belong to the descriptor owner.
+    pub(crate) fn periodic_bloch_response(
+        &self,structure:&Structure,basis:&BasisSet,cn:&[Real],
+        mesh:&crate::xtb::gxtb::exchange::bloch::Mesh,
+        density:&[crate::xtb::gxtb::exchange::bloch::Matrix],
+    )->Result<AcpPeriodicResponse> {
+        self.periodic_bloch_response_with_basis(structure,basis,cn,mesh,density,None)
+    }
+
+    pub(crate) fn periodic_bloch_response_with_basis(
+        &self,structure:&Structure,basis:&BasisSet,cn:&[Real],
+        mesh:&crate::xtb::gxtb::exchange::bloch::Mesh,
+        density:&[crate::xtb::gxtb::exchange::bloch::Matrix],derivatives:Option<&[Vec<Cgto>]>,
+    )->Result<AcpPeriodicResponse> {
+        if derivatives.is_some_and(|d|d.len()!=structure.natoms || d.iter().enumerate().any(|(a,d)|d.len()!=basis.nsh_at[a])) {
+            return Err(Error::InvalidInput("invalid ACP Bloch coefficient derivative".into()));
+        }
+        let(projectors,weights)=self.periodic_bloch_projectors(structure,basis,cn,mesh)?;
+        if density.len()!=mesh.len() || density.iter().any(|p|p.dim()!=(basis.nao,basis.nao)
+            || p.iter().any(|v|!v.re.is_finite() || !v.im.is_finite())) {
+            return Err(Error::InvalidInput("invalid Bloch ACP response density".into()));
+        }
+        let projected:Vec<_>=density.iter().zip(&projectors).map(|(p,b)|p.dot(b)).collect();
+        let mut projected_images=projected.clone();
+        mesh.transform_rectangular(&mut projected_images,true).map_err(|e|Error::InvalidInput(e.to_string()))?;
+        let inverse=structure.lattice.as_ref().and_then(|l|l.vectors.try_inverse())
+            .ok_or_else(||Error::InvalidInput("invalid Bloch ACP response cell".into()))?;
+        let images=self.periodic_projector_images(structure,basis)?;
+        let level_derivatives=self.auxiliary_weight_cn_derivatives(structure)?;
+        let mut response=AcpPeriodicResponse {gradient:Array2::zeros((structure.natoms,3)),
+            deformation_derivative:Array2::zeros((3,3)),coordination_number_derivative:Array1::zeros(structure.natoms),
+            basis_coefficient_derivative:Array1::zeros(structure.natoms)};
+        let mut aux_offset=0;
+        let ntypes=basis.nsh_id.len().max(1);
+        for aux_atom in 0..structure.natoms {
+            for channel in &self.element_parameters(structure.elements[aux_atom].atomic_number() as usize)?.channels {
+                let aux=auxiliary_cgto(channel)?;let naux=MSAO[channel.angular];
+                for a in 0..naux {
+                    let column=aux_offset+a;
+                    let population=(0..mesh.len()).map(|k|(0..basis.nao).map(|i|
+                        (projectors[k][[i,column]].conj()*projected[k][[i,column]]).re).sum::<f64>()).sum::<f64>()/mesh.len() as f64;
+                    response.coordination_number_derivative[aux_atom]+=population*level_derivatives[[aux_atom,column]];
+                }
+                for ao_atom in 0..structure.natoms {for local in 0..basis.nsh_at[ao_atom] {
+                    let shell=basis.ish_at[ao_atom]+local;
+                    let ao=&basis.cgtos[local*ntypes+basis.sh2type[shell]][0];
+                    for &image in &images {
+                        let v=translated_difference(structure,ao_atom,aux_atom,&image);let r2=dot(v,v);
+                        if acp_cgto_pair_fully_screened(&aux,ao,r2,basis.intcut){continue;}
+                        let fractional=inverse*nalgebra::Vector3::from(image);
+                        let r=std::array::from_fn(|a|fractional[a].round() as i32);
+                        let(_,derivative)=overlap_grad_cgto(&aux,ao,r2,&v,basis.intcut);
+                        let basis_derivative=derivatives.map(|d|overlap_cgto(&aux,&d[ao_atom][local],r2,&v,basis.intcut));
+                        for a in 0..naux {for mu in 0..basis.nao_sh[shell] {
+                            let row=basis.iao_sh[shell]+mu;let column=aux_offset+a;
+                            let weight=projected_images[mesh.residue(r)][[row,column]].re*2.0*weights[column];
+                            if let Some(d)=&basis_derivative {response.basis_coefficient_derivative[ao_atom]+=weight*d[[a,mu]];}
+                            for d in 0..3 {
+                                let g=weight*derivative[d][[a,mu]];
+                                response.gradient[[ao_atom,d]]+=g;response.gradient[[aux_atom,d]]-=g;
+                                for e in 0..3 {response.deformation_derivative[[d,e]]+=g*v[e];}
+                            }
+                        }}
+                    }
+                }}
+                aux_offset+=naux;
+            }
+        }
+        Ok(response)
+    }
+
+    fn periodic_projector_source_with_images<F>(
+        &self, structure: &Structure, basis: &BasisSet, cn: &[Real], mut image_sink:F,
+    ) -> Result<AcpProjectorSource>
+    where F:FnMut([Real;3],usize,usize,&Array2<Real>),
+    {
         self.validate_inputs(structure, basis, cn)?;
         let images = self.periodic_projector_images(structure, basis)?;
         let naux = self.auxiliary_count(structure)?;
@@ -63,6 +183,7 @@ impl AcpModel {
                                 continue;
                             }
                             let block = overlap_cgto(&aux, ao, r2, &v, basis.intcut);
+                            image_sink(*image,basis.iao_sh[shell],aux_offset,&block);
                             if let Some(sum) = sum.as_mut() {
                                 *sum += &block;
                             } else {
@@ -94,7 +215,7 @@ impl AcpModel {
         })
     }
 
-    fn periodic_projector_images(
+    pub(crate) fn periodic_projector_images(
         &self,
         structure: &Structure,
         basis: &BasisSet,
@@ -344,6 +465,34 @@ mod tests {
     use mctc::io::{Element, Lattice};
     use nalgebra::{Matrix3, Point3};
     use ndarray::array;
+
+    #[test]
+    fn bloch_acp_response_matches_image_resolved_energy_derivatives() {
+        use crate::xtb::gxtb::exchange::bloch::{Mesh,Matrix};
+        use nalgebra::Complex;
+        let(m,s,b,_)=fixture();let cn=[1.2,0.7];let mesh=Mesh::new([3,1,1]).unwrap();
+        let p:Vec<_>=(0..3).map(|k|Matrix::from_shape_fn((2,2),|(i,j)|{
+            if i==j {Complex::new(0.6,0.0)}else{Complex::new(0.1,0.02*(i as f64-j as f64)*k as f64)}
+        })).collect();
+        let response=m.periodic_bloch_response(&s,&b,&cn,&mesh,&p).unwrap();
+        let scalar=|s:&Structure,cn:&[f64]|{
+            let h=m.periodic_bloch_hamiltonian(s,&b,cn,&mesh).unwrap();
+            p.iter().zip(h).map(|(p,h)|p.indexed_iter().map(|((i,j),v)|(v*h[[j,i]]).re).sum::<f64>()).sum::<f64>()/3.0
+        };
+        let h=1e-5;
+        let mut plus=s.clone();plus.positions[1].x+=h;let mut minus=s.clone();minus.positions[1].x-=h;
+        let fd=(scalar(&plus,&cn)-scalar(&minus,&cn))/(2.0*h);
+        assert!((fd-response.gradient[[1,0]]).abs()<1e-9);
+        let fd=(scalar(&s,&[cn[0]+h,cn[1]])-scalar(&s,&[cn[0]-h,cn[1]]))/(2.0*h);
+        assert!((fd-response.coordination_number_derivative[0]).abs()<1e-9);
+        let strain=|sign:f64|{
+            let mut f=Matrix3::identity();f[(0,1)]+=sign*h;let mut value=s.clone();
+            value.lattice.as_mut().unwrap().vectors=f*s.lattice.as_ref().unwrap().vectors;
+            for p in &mut value.positions{*p=Point3::from(f*p.coords);}
+            scalar(&value,&cn)
+        };
+        assert!(((strain(1.0)-strain(-1.0))/(2.0*h)-response.deformation_derivative[[0,1]]).abs()<1e-9);
+    }
 
     fn fixture() -> (AcpModel, Structure, BasisSet, Vec<Vec<Cgto>>) {
         let s = Structure::new(
