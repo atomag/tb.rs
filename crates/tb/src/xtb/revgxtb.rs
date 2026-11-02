@@ -19,8 +19,30 @@ mod response_compression;
 pub use response_compression::{StableResponseCompression, CompressedResponseEvaluation};
 mod physical_rhf;
 pub use physical_rhf::PhysicalRHF;
+mod gaussian_integrals;
+pub use gaussian_integrals::{AoGridEvaluation, PhysicalExternalSpace};
+mod dft_grid;
+pub use dft_grid::MolecularGrid;
+mod vv10;
+pub use vv10::{Vv10Diagnostics, Vv10Output, Vv10Parameters, Vv10Plan};
+mod wb97mv_xc;
+pub use wb97mv_xc::{
+    evaluate_wb97mv_unpolarized, Wb97mvUnpolarizedOutput, WB97M_V_HF_LONG_RANGE,
+    WB97M_V_HF_SHORT_RANGE, WB97M_V_OMEGA,
+};
+mod wb97mv;
+pub use wb97mv::{MatchedExternalWb97mV, PhysicalWb97mV, Wb97mVExternalSpace};
 mod external_matching;
 pub use external_matching::{MatchedExternalRHF, MatchedExternalEvaluation};
+
+/// Primary `revgxtb` variational external-space $\omega$B97M-V model.
+pub type RevGxtb<'a> = MatchedExternalWb97mV<'a>;
+
+/// Enlarged physical AO + external polarization space for `revgxtb`.
+pub type RevGxtbSpace = Wb97mVExternalSpace;
+
+/// Result of evaluating or minimizing [`RevGxtb`].
+pub type RevGxtbEvaluation = MatchedExternalEvaluation;
 mod hydrogenic_sternheimer;
 pub use hydrogenic_sternheimer::HydrogenicSternheimer;
 mod downfold;
@@ -70,6 +92,51 @@ pub struct ResponseMinimum {
     pub relaxation_hartree: f64,
     /// Euclidean norm of `g + H x`, in the supplied coordinates.
     pub residual_norm: f64,
+}
+
+/// Unshifted row-major Cholesky factorization `A = L L^T` for strict positive-definite blocks.
+pub(crate) fn cholesky_lower(
+    matrix: &[f64],
+    n: usize,
+    min_scale: f64,
+    on_unstable: impl FnOnce() -> Error,
+) -> Result<Vec<f64>> {
+    let scale = matrix.iter().map(|v| v.abs()).fold(min_scale, f64::max);
+    let threshold = scale * f64::EPSILON * (32.0 * n as f64);
+    let mut lower = vec![0.0; n * n];
+    for i in 0..n {
+        for j in 0..=i {
+            let mut value = 0.5 * matrix[i * n + j] + 0.5 * matrix[j * n + i];
+            for k in 0..j {
+                value -= lower[i * n + k] * lower[j * n + k];
+            }
+            lower[i * n + j] = if i == j {
+                if !value.is_finite() || value <= threshold {
+                    return Err(on_unstable());
+                }
+                value.sqrt()
+            } else {
+                value / lower[j * n + j]
+            };
+        }
+    }
+    Ok(lower)
+}
+
+/// Solve `L L^T x = rhs` in-place using a validated lower-triangular Cholesky factor.
+pub(crate) fn solve_cholesky(lower: &[f64], n: usize, rhs: &mut [f64]) {
+    for i in 0..n {
+        let row = &lower[i * n..i * n + i];
+        let dot: f64 = row.iter().zip(&rhs[..i]).map(|(a, b)| a * b).sum();
+        rhs[i] = (rhs[i] - dot) / lower[i * n + i];
+    }
+    for i in (0..n).rev() {
+        let mut value = rhs[i];
+        for j in i + 1..n {
+            value -= lower[j * n + i] * rhs[j];
+        }
+        rhs[i] = value / lower[i * n + i];
+    }
 }
 
 impl RevGxtbResponse {
@@ -163,42 +230,11 @@ impl RevGxtbResponse {
     /// Factorization is preparation work; repeated energy evaluations need none.
     pub fn minimum(&self) -> Result<ResponseMinimum> {
         let n = self.dimension();
-        let scale = self.hessian.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-        let threshold = scale * f64::EPSILON * (32.0 * n as f64);
-        let mut lower = vec![0.0; self.hessian.len()];
-        for i in 0..n {
-            for j in 0..=i {
-                let mut value = self.hessian[i * n + j];
-                for k in 0..j {
-                    value -= lower[i * n + k] * lower[j * n + k];
-                }
-                lower[i * n + j] = if i == j {
-                    if !value.is_finite() || value <= threshold {
-                        return Err(Error::Numerical(
-                            "revgxtb: response curvature requires explicit low-energy modes".into(),
-                        ));
-                    }
-                    value.sqrt()
-                } else {
-                    value / lower[j * n + j]
-                };
-            }
-        }
-        let mut x = vec![0.0; n];
-        for i in 0..n {
-            let mut value = -self.gradient[i];
-            for j in 0..i {
-                value -= lower[i * n + j] * x[j];
-            }
-            x[i] = value / lower[i * n + i];
-        }
-        for i in (0..n).rev() {
-            let mut value = x[i];
-            for j in i + 1..n {
-                value -= lower[j * n + i] * x[j];
-            }
-            x[i] = value / lower[i * n + i];
-        }
+        let lower = cholesky_lower(&self.hessian, n, 0.0, || {
+            Error::Numerical("revgxtb: response curvature requires explicit low-energy modes".into())
+        })?;
+        let mut x: Vec<f64> = self.gradient.iter().map(|&g| -g).collect();
+        solve_cholesky(&lower, n, &mut x);
         let relaxation = 0.5
             * self
                 .gradient

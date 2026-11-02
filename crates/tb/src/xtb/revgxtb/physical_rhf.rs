@@ -84,17 +84,21 @@ impl PhysicalRHF {
         }
         let index = |i, j, k, l| ((i * n + j) * n + k) * n + l;
         for i in 0..n {
-            for j in 0..n {
-                for k in 0..n {
-                    for l in 0..n {
+            for j in 0..=i {
+                for k in 0..=i {
+                    let l_max = if k == i { j } else { k };
+                    for l in 0..=l_max {
                         let a = eri[index(i, j, k, l)];
-                        for b in [
-                            eri[index(j, i, k, l)],
-                            eri[index(i, j, l, k)],
-                            eri[index(k, l, i, j)],
-                        ] {
-                            if (a - b).abs() > 1e-10 * (1.0 + a.abs().max(b.abs())) {
-                                return Err(invalid("Coulomb permutation symmetry violated"));
+                        let tol = 1e-10 * (1.0 + a.abs());
+                        for &(p0, q0) in &[(i, j), (j, i)] {
+                            for &(r0, s0) in &[(k, l), (l, k)] {
+                                let b1 = eri[index(p0, q0, r0, s0)];
+                                let b2 = eri[index(r0, s0, p0, q0)];
+                                if (a - b1).abs() > tol.max(1e-10 * (1.0 + b1.abs()))
+                                    || (a - b2).abs() > tol.max(1e-10 * (1.0 + b2.abs()))
+                                {
+                                    return Err(invalid("Coulomb permutation symmetry violated"));
+                                }
                             }
                         }
                     }
@@ -151,16 +155,19 @@ impl PhysicalRHF {
         }
         let mut f = self.hcore.clone();
         for i in 0..n {
-            for j in 0..n {
+            for j in 0..=i {
                 let mut value = 0.0;
                 let coulomb = &self.eri[(i * n + j) * n * n..(i * n + j + 1) * n * n];
                 for k in 0..n {
+                    let exchange = &self.eri[((i * n + k) * n + j) * n..((i * n + k) * n + j + 1) * n];
                     for l in 0..n {
-                        value += p[[k, l]]
-                            * (coulomb[k * n + l] - 0.5 * self.eri[((i * n + k) * n + j) * n + l]);
+                        value += p[[k, l]] * (coulomb[k * n + l] - 0.5 * exchange[l]);
                     }
                 }
                 f[[i, j]] += value;
+                if i != j {
+                    f[[j, i]] = f[[i, j]];
+                }
             }
         }
         let e = self.nuclear

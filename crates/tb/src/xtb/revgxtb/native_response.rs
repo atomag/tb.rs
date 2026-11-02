@@ -344,60 +344,97 @@ impl<'a> NativeOrbitalResponse<'a> {
             },
         };
         let mut evaluator = calculation.cpu_density_fock_evaluator(options)?;
-        let mut direction = vec![0.0; m];
+        let mut occ_lists: Vec<Vec<usize>> = vec![Vec::new(); state.nspin];
+        let mut mode_occ_col = Vec::with_capacity(m);
+        for d in &result.modes {
+            let list = &mut occ_lists[d.spin];
+            let pos = list.iter().position(|&o| o == d.occupied).unwrap_or_else(|| {
+                list.push(d.occupied);
+                list.len() - 1
+            });
+            mode_occ_col.push(pos);
+        }
+        let c_occ: Vec<Array2<f64>> = (0..state.nspin)
+            .map(|sp| {
+                let cols = &occ_lists[sp];
+                Array2::from_shape_fn((n, cols.len()), |(r, c)| state.coeff[sp][[r, cols[c]]])
+            })
+            .collect();
+        let mut plus = state.density.clone();
+        let mut minus = state.density.clone();
+        let mut dp_s = Array2::<f64>::zeros((n, n));
+        let mut moved = vec![0.0; m];
+        let mut columns = [vec![0.0; m], vec![0.0; m]];
         for j in 0..m {
-            direction[j] = 1.0;
-            let dp = result.density_tangent(&direction)?;
-            let ks = result.generators(&direction)?;
-            let moved: Vec<_> = fm
-                .iter()
-                .zip(&ks)
-                .map(|(f, k)| f.dot(k) - k.dot(f))
-                .collect();
-            let mut columns = Vec::with_capacity(2);
-            for h in [accuracy.density_step, accuracy.density_step * 0.5] {
-                let plus: Vec<_> = state
-                    .density
-                    .iter()
-                    .zip(&dp)
-                    .map(|(p, d)| p + &(d * h))
-                    .collect();
-                let minus: Vec<_> = state
-                    .density
-                    .iter()
-                    .zip(&dp)
-                    .map(|(p, d)| p - &(d * h))
-                    .collect();
+            let mode_j = result.modes[j];
+            let s = mode_j.spin;
+            let occ = mode_j.occupied;
+            let virt = mode_j.virtual_orbital;
+            let occ_val = result.occupations[s][occ];
+            let cs = &state.coeff[s];
+            for r in 0..n {
+                let cv_r = cs[[r, virt]];
+                let co_r = cs[[r, occ]];
+                for c in 0..=r {
+                    let val = occ_val * (cv_r * cs[[c, occ]] + co_r * cs[[c, virt]]);
+                    dp_s[[r, c]] = val;
+                    dp_s[[c, r]] = val;
+                }
+            }
+            if dp_s.iter().any(|x| !x.is_finite()) {
+                return Err(numerical("density response overflow"));
+            }
+            for (i, d) in result.modes.iter().enumerate() {
+                moved[i] = if d.spin == s {
+                    let term1 = if d.occupied == occ {
+                        fm[s][[d.virtual_orbital, virt]]
+                    } else {
+                        0.0
+                    };
+                    let term2 = if d.virtual_orbital == virt {
+                        fm[s][[occ, d.occupied]]
+                    } else {
+                        0.0
+                    };
+                    term1 - term2
+                } else {
+                    0.0
+                };
+            }
+            for (step_idx, h) in [accuracy.density_step, accuracy.density_step * 0.5]
+                .into_iter()
+                .enumerate()
+            {
+                plus[s].assign(&state.density[s]);
+                minus[s].assign(&state.density[s]);
+                plus[s].scaled_add(h, &dp_s);
+                minus[s].scaled_add(-h, &dp_s);
                 let fp = evaluator(&plus)?;
                 let fn_ = evaluator(&minus)?;
                 result.numerics.fock_evaluations += 2;
-                let response: Vec<_> = state
-                    .coeff
-                    .iter()
-                    .enumerate()
-                    .map(|(sp, c)| {
-                        let df = (&fp[sp] - &fn_[sp]) / (2.0 * h);
-                        c.t().dot(&df).dot(c) + &moved[sp]
+                let inv_2h = 1.0 / (2.0 * h);
+                let df_c_occ: Vec<Array2<f64>> = (0..state.nspin)
+                    .map(|sp| {
+                        let df = (&fp[sp] - &fn_[sp]) * inv_2h;
+                        df.dot(&c_occ[sp])
                     })
                     .collect();
-                columns.push(
-                    result
-                        .modes
-                        .iter()
-                        .map(|d| {
-                            2.0 * result.occupations[d.spin][d.occupied]
-                                * response[d.spin][[d.virtual_orbital, d.occupied]]
-                        })
-                        .collect::<Vec<_>>(),
-                );
+                for (i, d) in result.modes.iter().enumerate() {
+                    let induced = state.coeff[d.spin]
+                        .column(d.virtual_orbital)
+                        .dot(&df_c_occ[d.spin].column(mode_occ_col[i]));
+                    columns[step_idx][i] =
+                        2.0 * result.occupations[d.spin][d.occupied] * (induced + moved[i]);
+                }
             }
+            plus[s].assign(&state.density[s]);
+            minus[s].assign(&state.density[s]);
             for i in 0..m {
                 let correction = (columns[1][i] - columns[0][i]) / 3.0;
                 result.numerics.max_step_change =
                     result.numerics.max_step_change.max(correction.abs());
                 result.quadratic.hessian[i * m + j] = columns[1][i] + correction;
             }
-            direction[j] = 0.0;
         }
         drop(evaluator);
         for i in 0..m {

@@ -11,7 +11,7 @@
 //! The caller must derive every block from one consistent electronic-energy
 //! functional. The quadratic approximation does not certify full SCF
 //! stationarity, geometry derivatives, or cancellation of existing TB terms.
-use super::RevGxtbResponse;
+use super::{cholesky_lower, solve_cholesky, RevGxtbResponse};
 use crate::error::{Error, Result};
 
 /// Hessian blocks measured in common, orthonormal orbital-rotation coordinates.
@@ -63,22 +63,6 @@ fn is_symmetric(a: &[f64], n: usize) -> bool {
     (0..n).all(|i| (0..i).all(|j| (a[i * n + j] - a[j * n + i]).abs() <= 1e-12 * scale))
 }
 
-/// Solve L L^T x = rhs in-place, with a validated lower-triangular factor.
-fn solve_lower(lower: &[f64], n: usize, rhs: &mut [f64]) {
-    for i in 0..n {
-        let row = &lower[i * n..i * n + i];
-        let dot: f64 = row.iter().zip(&rhs[..i]).map(|(a, b)| a * b).sum();
-        rhs[i] = (rhs[i] - dot) / lower[i * n + i];
-    }
-    for i in (0..n).rev() {
-        let mut value = rhs[i];
-        for j in i + 1..n {
-            value -= lower[j * n + i] * rhs[j];
-        }
-        rhs[i] = value / lower[i * n + i];
-    }
-}
-
 impl StableSchurDownfold {
     /// Build a reduced response directly from physical energy/Fock/Hessian blocks.
     ///
@@ -116,39 +100,17 @@ impl StableSchurDownfold {
         }
 
         // Factor only the stable external block. This is the sole cubic setup.
-        let scale = b
-            .eliminated_hessian
-            .iter()
-            .map(|x| x.abs())
-            .fold(0.0_f64, f64::max);
-        let threshold = scale.max(1.0) * f64::EPSILON * (32.0 * q as f64);
-        let mut lower = vec![0.0; q * q];
-        for i in 0..q {
-            for j in 0..=i {
-                let mut value = b.eliminated_hessian[i * q + j];
-                for k in 0..j {
-                    value -= lower[i * q + k] * lower[j * q + k];
-                }
-                if i == j {
-                    if !value.is_finite() || value <= threshold {
-                        return Err(unstable());
-                    }
-                    lower[i * q + i] = value.sqrt();
-                } else {
-                    lower[i * q + j] = value / lower[j * q + j];
-                }
-            }
-        }
+        let lower = cholesky_lower(b.eliminated_hessian, q, 1.0, unstable)?;
 
         let mut q_origin = b.eliminated_gradient.to_vec();
-        solve_lower(&lower, q, &mut q_origin);
+        solve_cholesky(&lower, q, &mut q_origin);
         let mut q_linear = vec![0.0; q * p];
         let mut rhs = vec![0.0; q];
         for j in 0..p {
             for i in 0..q {
                 rhs[i] = b.coupling_qp[i * p + j];
             }
-            solve_lower(&lower, q, &mut rhs);
+            solve_cholesky(&lower, q, &mut rhs);
             for i in 0..q {
                 q_linear[i * p + j] = rhs[i];
             }
@@ -349,8 +311,6 @@ impl RevGxtbResponse {
             marked[index] = true;
         }
         let eliminated: Vec<usize> = (0..n).filter(|&i| !marked[i]).collect();
-        let p = retained.len();
-        let q = eliminated.len();
         let gp: Vec<f64> = retained.iter().map(|&i| self.gradient[i]).collect();
         let gq: Vec<f64> = eliminated.iter().map(|&i| self.gradient[i]).collect();
         let pp: Vec<f64> = retained

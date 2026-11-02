@@ -6,6 +6,7 @@
 //! E_r-E_full=||(I-U_r U_r^T)W a||^2/2 >= 0.
 //! No molecular energies, densities, learned coefficients or response snapshots
 //! select this basis. Inputs are live physical K and B at one declared anchor.
+use super::cholesky_lower;
 use crate::error::{Error, Result};
 use nalgebra::DMatrix;
 
@@ -73,26 +74,16 @@ impl StableResponseCompression {
             return Err(invalid("invalid dimensions, coefficients or tail budget"));
         }
         let scale = k.iter().map(|v| v.abs()).fold(1.0_f64, f64::max);
-        let mut l = vec![0.; k.len()];
         for i in 0..modes {
-            for j in 0..=i {
+            for j in 0..i {
                 if (k[i * modes + j] - k[j * modes + i]).abs() > 1e-12 * scale {
                     return Err(invalid("asymmetric physical stiffness"));
                 }
-                let mut v = 0.5 * k[i * modes + j] + 0.5 * k[j * modes + i];
-                for t in 0..j {
-                    v -= l[i * modes + t] * l[j * modes + t];
-                }
-                if i == j {
-                    if !v.is_finite() || v <= scale * f64::EPSILON * (32. * modes as f64) {
-                        return Err(invalid("soft/unstable modes require explicit treatment"));
-                    }
-                    l[i * modes + j] = v.sqrt();
-                } else {
-                    l[i * modes + j] = v / l[j * modes + j];
-                }
             }
         }
+        let l = cholesky_lower(k, modes, 1.0, || {
+            invalid("soft/unstable modes require explicit treatment")
+        })?;
         let mut w = b.to_vec();
         for i in 0..modes {
             for c in 0..channels {
