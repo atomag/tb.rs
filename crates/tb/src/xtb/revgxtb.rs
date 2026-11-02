@@ -31,11 +31,19 @@ pub use wb97mv_xc::{
     WB97M_V_HF_SHORT_RANGE, WB97M_V_OMEGA,
 };
 mod wb97mv;
-pub use wb97mv::{MatchedExternalWb97mV, PhysicalWb97mV, Wb97mVExternalSpace};
+pub use wb97mv::{
+    MatchedExternalWb97mV, PhysicalWb97mV, QuasiparticleBandgap, Wb97mVExternalSpace,
+};
+mod ccsd;
+pub use ccsd::{
+    build_rccsd_rdm1, ccsd_t, d1_diagnostic, d2_diagnostic, rccsd_gamma1_unrelaxed, t1_diagnostic,
+    CcDiis, Rccsd, RccsdAmplitudes, RccsdEris, RccsdGamma1, RccsdOptions, RccsdResult,
+};
 mod external_matching;
 pub use external_matching::{MatchedExternalRHF, MatchedExternalEvaluation};
 
-/// Primary `revgxtb` variational external-space $\omega$B97M-V model.
+/// Primary `revgxtb` $\Delta$-matched external-space $\omega$B97M-V + active-space `RCCSD(T)` model
+/// (coupled-cluster correlation and 1-RDM density correction enabled by default).
 pub type RevGxtb<'a> = MatchedExternalWb97mV<'a>;
 
 /// Enlarged physical AO + external polarization space for `revgxtb`.
