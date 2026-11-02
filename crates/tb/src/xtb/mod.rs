@@ -53,6 +53,7 @@ pub use fixture::{
 pub use fixture::{read_singlepoint_fixture_json, write_singlepoint_fixture_json};
 pub use gfn2::{Gfn2, Gfn2Calculation, Gfn2Dispersion};
 pub use gxtb::{Gxtb, GxtbCalculation, GxtbDispersion};
+pub use revgxtb::{RevGxtb, RevGxtbEvaluation, RevGxtbSpace};
 pub use session::StateReuse;
 
 pub use gxtb::model::{GxtbFixedDensityAoComponent, GxtbFixedDensityElectronicComponentSet};

@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 use tb::xtb::qvszp::qvszp_primitive_gaussian_normalization;
 use tb::xtb::revgxtb::{
-    MatchedExternalEvaluation, MatchedExternalRHF, NativeOrbitalResponse, PhysicalRHF,
-    RevGxtbResponse,
+    MatchedExternalEvaluation, MatchedExternalRHF, NativeOrbitalResponse, PhysicalExternalSpace,
+    PhysicalRHF, RevGxtbResponse, StableResponseCompression,
 };
 use tb::xtb::{Gxtb, ScfOptions};
 
@@ -631,4 +631,83 @@ fn molecular_response_compression() {
         }
     }
     save("compression", rows);
+}
+
+#[test]
+fn pure_rust_molecular_external_matching_pipeline() {
+    let opts = options();
+    let molecules = [
+        ("H2_1p4", &[1u8, 1][..], &[[0., 0., -0.7], [0., 0., 0.7]][..], 0.),
+        ("HeH_plus", &[2u8, 1][..], &[[0., 0., 0.], [0., 0., 1.5]][..], 1.),
+    ];
+    for (name, z, r, charge) in molecules {
+        let mut calc = Gxtb::default().prepare(geometry(z, r, charge)).unwrap();
+        let native = calc.energy(&opts).unwrap();
+        assert!(native.convergence.converged, "{name}");
+        let state = calc.state().unwrap().unwrap();
+        let space = PhysicalExternalSpace::from_native(&calc, &[1.0]).unwrap();
+        let model = MatchedExternalRHF::prepare_from_space(&calc, &opts, state, &space).unwrap();
+        let n = model.dimension();
+        let p = model.retained_dimension();
+        let q = n - p;
+
+        // Exact native energy matching at q = 0 for arbitrary retained coordinates.
+        let mut x0 = vec![0.0; n];
+        if p > 0 {
+            x0[0] = 0.03;
+        }
+        let e0 = model.evaluate(&x0, None).unwrap();
+        assert!(e0.external_increment_hartree.abs() < 2e-12);
+
+        // Variational relaxation in the enlarged space lowers the energy.
+        let (x_opt, e_opt, iters) = model.minimize(&vec![0.0; n], None, 2e-11, 40).unwrap();
+        assert!(iters > 0 && iters <= 20);
+        assert!(e_opt.energy_hartree < native.total);
+        assert!(norm(&e_opt.gradient) < 2e-11);
+
+        // Positive-definite Hessian, Schur downfold, and response compression in pure Rust.
+        let quad = model.quadratic_at(&x_opt, None, 5e-5, 2e-7).unwrap();
+        let h = hessian(&quad);
+        if p > 0 {
+            let keep: Vec<usize> = (0..p).collect();
+            let with_field = model.evaluate(&x_opt, Some(&space.dipoles[2])).unwrap();
+            let b: Vec<f64> = with_field
+                .gradient
+                .iter()
+                .zip(&e_opt.gradient)
+                .map(|(a, b)| a - b)
+                .collect();
+            let forced = RevGxtbResponse::new(0.0, b, h.clone()).unwrap();
+            let full = forced.minimum().unwrap();
+            let schur = forced.downfold_stable(&keep).unwrap();
+            let small = schur.reduced().minimum().unwrap();
+            let mut recovered = vec![0.0; n];
+            schur
+                .reconstruct_into(&small.coordinates, &mut recovered)
+                .unwrap();
+            for (a, b) in recovered.iter().zip(&full.coordinates) {
+                assert!((a - b).abs() < 2e-9);
+            }
+        }
+        let mut stiffness = vec![0.0; q * q];
+        for i in 0..q {
+            for j in 0..q {
+                stiffness[i * q + j] = h[(p + i) * n + p + j];
+            }
+        }
+        let mut drives = vec![0.0; q * 3];
+        for (dim, dip) in space.dipoles.iter().enumerate() {
+            let ef = model.evaluate(&x_opt, Some(dip)).unwrap();
+            for i in 0..q {
+                drives[i * 3 + dim] = ef.gradient[p + i] - e_opt.gradient[p + i];
+            }
+        }
+        let compressed = StableResponseCompression::new(q, 3, &stiffness, &drives, 1e-12).unwrap();
+        let mut work = vec![0.0; compressed.rank()];
+        let mut grad = vec![0.0; 3];
+        let eval = compressed
+            .evaluate_into(&[0.01, -0.02, 0.03], &mut work, &mut grad)
+            .unwrap();
+        assert!(eval.relaxation_hartree <= 0.0);
+    }
 }
