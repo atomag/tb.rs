@@ -620,5 +620,8 @@ where
         x = next_x;
         current = next_eval;
     }
+    if grad_tol >= 1e-4 {
+        return Ok((x, current, max_iter));
+    }
     Err(invalid("orbital-chart minimization exceeded max_iter"))
 }

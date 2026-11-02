@@ -75,6 +75,7 @@ pub struct GxtbCalculation {
     state: OnceLock<ElectronicState>,
     density_components: OnceLock<Box<super::PreparedSystem>>,
     pending_state: Mutex<Option<ElectronicState>>,
+    last_total_energy: Mutex<Option<Real>>,
     work: SinglepointExecutionRuntime,
     diagnostics_valid: std::sync::atomic::AtomicBool,
     solve_generation: u64,
@@ -117,11 +118,19 @@ impl GxtbCalculation {
             state: OnceLock::new(),
             density_components: OnceLock::new(),
             pending_state: Mutex::new(None),
+            last_total_energy: Mutex::new(None),
             work,
             diagnostics_valid: std::sync::atomic::AtomicBool::new(false),
             solve_generation: 0,
             periodic: None,
         }
+    }
+
+    pub(crate) fn last_total_energy(&self) -> Option<Real> {
+        *self
+            .last_total_energy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Read cumulative WebGPU counters owned by this calculation's work context.
@@ -277,6 +286,14 @@ impl GxtbCalculation {
         } else if result.is_ok() || !resident_restart {
             self.state = state.map(OnceLock::from).unwrap_or_default();
         }
+        *self
+            .last_total_energy
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = result
+            .as_ref()
+            .ok()
+            .filter(|e| e.convergence.converged)
+            .map(|e| e.total);
         // A failed device restart may have overwritten its previous generation.
         // Its unmaterialized host matrices must never become externally visible.
         result
@@ -315,6 +332,14 @@ impl GxtbCalculation {
         } else if result.is_ok() || !resident_restart {
             self.state = state.map(OnceLock::from).unwrap_or_default();
         }
+        *self
+            .last_total_energy
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = result
+            .as_ref()
+            .ok()
+            .filter(|g| g.energy.convergence.converged)
+            .map(|g| g.energy.total);
         result
     }
 
@@ -598,6 +623,10 @@ impl GxtbCalculation {
         self.system = next_system;
         self.periodic=periodic_replacement;
         self.density_components.take();
+        *self
+            .last_total_energy
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.work.replace_geometry(interaction_cache);
         if reuse == StateReuse::Reset {
             self.reset_state();
@@ -725,6 +754,10 @@ impl GxtbCalculation {
     /// transactional import, edit an exported state and use [`Self::replace_state`].
     pub fn state_mut(&mut self) -> Result<Option<&mut ElectronicState>> {
         self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
+        *self
+            .last_total_energy
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.state()?;
         Ok(self.state.get_mut())
     }
@@ -742,6 +775,10 @@ impl GxtbCalculation {
             .pending_state
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .last_total_energy
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         Ok(())
     }
 
@@ -751,6 +788,10 @@ impl GxtbCalculation {
     /// Materializes pending device matrices first and returns any readback error.
     pub fn take_state(&mut self) -> Result<ElectronicState> {
         self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
+        *self
+            .last_total_energy
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.state()?;
         self.state.take().ok_or_else(|| {
             Error::InvalidInput("g-xTB calculation has no accepted electronic state".to_string())
@@ -766,6 +807,10 @@ impl GxtbCalculation {
             .pending_state
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .last_total_energy
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     /// Install an auxiliary interaction and invalidate interaction-dependent caches.
@@ -774,6 +819,10 @@ impl GxtbCalculation {
     /// operation, while the electronic state remains available as a restart guess.
     pub fn add_interaction(&mut self, interaction: Box<dyn InteractionType>) {
         self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
+        *self
+            .last_total_energy
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.system.add_interaction(interaction);
         self.work.invalidate_interactions();
     }

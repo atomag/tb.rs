@@ -73,6 +73,7 @@ fn default_ang(atomic_number: usize, level: usize) -> Result<usize> {
         .filter(|&&b| atomic_number > b)
         .count();
     match ANG_ORDER[level][period] {
+        9 => Ok(38),
         11 => Ok(50),
         15 => Ok(86),
         17 => Ok(110),
@@ -601,16 +602,51 @@ impl MolecularGrid {
         if positions.iter().flatten().any(|v| !v.is_finite()) {
             return Err(invalid("non-finite atomic coordinates"));
         }
+        let lat_inv = if !matches!(structure.periodic, dftd4::PeriodicBoundary::None) {
+            structure
+                .lattice
+                .as_ref()
+                .and_then(|l| l.vectors.try_inverse().map(|inv| (l.vectors, inv)))
+        } else {
+            None
+        };
+        let min_image_dist = |a: [f64; 3], b: [f64; 3]| -> f64 {
+            let dx = a[0] - b[0];
+            let dy = a[1] - b[1];
+            let dz = a[2] - b[2];
+            if let Some((lat, inv)) = &lat_inv {
+                let fx = inv[(0, 0)] * dx + inv[(0, 1)] * dy + inv[(0, 2)] * dz;
+                let fy = inv[(1, 0)] * dx + inv[(1, 1)] * dy + inv[(1, 2)] * dz;
+                let fz = inv[(2, 0)] * dx + inv[(2, 1)] * dy + inv[(2, 2)] * dz;
+                let rx = fx - fx.round();
+                let ry = fy - fy.round();
+                let rz = fz - fz.round();
+                let mut best_r2 = f64::INFINITY;
+                for ix in -1..=1 {
+                    for iy in -1..=1 {
+                        for iz in -1..=1 {
+                            let ux = rx + f64::from(ix);
+                            let uy = ry + f64::from(iy);
+                            let uz = rz + f64::from(iz);
+                            let cx = lat[(0, 0)] * ux + lat[(0, 1)] * uy + lat[(0, 2)] * uz;
+                            let cy = lat[(1, 0)] * ux + lat[(1, 1)] * uy + lat[(1, 2)] * uz;
+                            let cz = lat[(2, 0)] * ux + lat[(2, 1)] * uy + lat[(2, 2)] * uz;
+                            best_r2 = best_r2.min(cx * cx + cy * cy + cz * cz);
+                        }
+                    }
+                }
+                best_r2.sqrt()
+            } else {
+                (dx * dx + dy * dy + dz * dz).sqrt()
+            }
+        };
 
         let adjustment = treutler_radii_adjustment(&atomic_numbers)?;
         let ncentre = structure.natoms;
         let mut pairs = Vec::with_capacity(ncentre * ncentre.saturating_sub(1) / 2);
         for left in 0..ncentre {
             for right in 0..left {
-                let dx = positions[left][0] - positions[right][0];
-                let dy = positions[left][1] - positions[right][1];
-                let dz = positions[left][2] - positions[right][2];
-                let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                let dist = min_image_dist(positions[left], positions[right]);
                 if dist == 0.0 {
                     return Err(invalid("coincident atomic centers in Becke partition"));
                 }
@@ -654,8 +690,15 @@ impl MolecularGrid {
                     for &[gx, gy, gz, gw] in &grid {
                         for &r_idx in chunk {
                             let r = rad[r_idx];
+                            if r > 18.0 {
+                                continue;
+                            }
+                            let vol = rad_weight[r_idx] * gw;
+                            if vol < 1e-12 {
+                                continue;
+                            }
                             atom_coords.push([r * gx, r * gy, r * gz]);
-                            atom_vol.push(rad_weight[r_idx] * gw);
+                            atom_vol.push(vol);
                         }
                     }
                 }
@@ -675,6 +718,19 @@ impl MolecularGrid {
         for (ia, &z) in atomic_numbers.iter().enumerate() {
             let (ref atom_coords, ref atom_vol) = atomic_grids[&z];
             let pos = positions[ia];
+            if ncentre == 1 {
+                for (&local_pt, &vol) in atom_coords.iter().zip(atom_vol) {
+                    if vol >= 1e-10 {
+                        coords.push([
+                            local_pt[0] + pos[0],
+                            local_pt[1] + pos[1],
+                            local_pt[2] + pos[2],
+                        ]);
+                        weights.push(vol);
+                    }
+                }
+                continue;
+            }
             for (&local_pt, &vol) in atom_coords.iter().zip(atom_vol) {
                 let pt = [
                     local_pt[0] + pos[0],
@@ -682,17 +738,35 @@ impl MolecularGrid {
                     local_pt[2] + pos[2],
                 ];
                 for (c, &cpos) in centre_distances.iter_mut().zip(&positions) {
-                    let dx = pt[0] - cpos[0];
-                    let dy = pt[1] - cpos[1];
-                    let dz = pt[2] - cpos[2];
-                    *c = (dx * dx + dy * dy + dz * dz).sqrt();
+                    *c = min_image_dist(pt, cpos);
                 }
                 products.fill(1.0);
+                for c in 0..ncentre {
+                    if c == ia {
+                        continue;
+                    }
+                    let (left, right) = if ia > c { (ia, c) } else { (c, ia) };
+                    let pair = &pairs[left * (left - 1) / 2 + right];
+                    let mut val = (centre_distances[left] - centre_distances[right])
+                        / pair.centre_distance;
+                    val = val.clamp(-1.0, 1.0);
+                    val += pair.radius_adjustment * (1.0 - val * val);
+                    let switched = becke_switch(val.clamp(-1.0, 1.0));
+                    products[left] *= 0.5 * (1.0 - switched);
+                    products[right] *= 0.5 * (1.0 + switched);
+                }
+                if products[ia] < 1e-14 {
+                    continue;
+                }
                 for pair in &pairs {
+                    if pair.left == ia || pair.right == ia {
+                        continue;
+                    }
                     let mut val = (centre_distances[pair.left] - centre_distances[pair.right])
                         / pair.centre_distance;
+                    val = val.clamp(-1.0, 1.0);
                     val += pair.radius_adjustment * (1.0 - val * val);
-                    let switched = becke_switch(val);
+                    let switched = becke_switch(val.clamp(-1.0, 1.0));
                     products[pair.left] *= 0.5 * (1.0 - switched);
                     products[pair.right] *= 0.5 * (1.0 + switched);
                 }
@@ -701,8 +775,10 @@ impl MolecularGrid {
                     return Err(invalid("Becke partition normalization is zero or non-finite"));
                 }
                 let w = vol * (products[ia] / sum);
-                coords.push(pt);
-                weights.push(w);
+                if w >= 1e-10 {
+                    coords.push(pt);
+                    weights.push(w);
+                }
             }
         }
 
