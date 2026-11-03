@@ -169,6 +169,7 @@ pub(crate) struct WebGpuShared {
     queue: wgpu::Queue,
     adapter_info: wgpu::AdapterInfo,
     lost_reason: Arc<Mutex<Option<String>>>,
+    modules: Mutex<HashMap<&'static str, wgpu::ShaderModule>>,
     pipelines: Mutex<HashMap<(&'static str, &'static str), wgpu::ComputePipeline>>,
 }
 
@@ -577,6 +578,75 @@ impl Deref for WebGpuContext {
     }
 }
 
+impl Drop for WebGpuContext {
+    fn drop(&mut self) {
+        self.uniforms
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.geometry_buffers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .clear();
+        self.geometry_static_buffers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.prepared_geometry_buffers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .clear();
+        *self
+            .projector_resident
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .spectral_resident
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .resident_fock_diis
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .gxtb_scf_fock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .gxtb_potential
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .gxtb_fused_potential_fock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .gxtb_resident_density_fock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .gxtb_resident_scf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .gxtb_restart_density
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        {
+            let mut pool = self
+                .readback_pool
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pool.reclaim_completed();
+            pool.free.clear();
+            pool.pending.clear();
+        }
+        self.reclaim_resources();
+    }
+}
+
 impl WebGpuContext {
     fn instance_descriptor() -> wgpu::InstanceDescriptor {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
@@ -734,6 +804,7 @@ impl WebGpuContext {
             queue,
             adapter_info,
             lost_reason,
+            modules: Mutex::new(HashMap::new()),
             pipelines: Mutex::new(HashMap::new()),
         })
     }
@@ -860,8 +931,14 @@ impl WebGpuContext {
         pollster::block_on(self.validate_all_pipelines())
     }
 
-    fn compile_pipeline(&self, kernel: WgslKernelSource) -> wgpu::ComputePipeline {
-        self.telemetry.record_pipeline_compilation();
+    fn shader_module(&self, kernel: WgslKernelSource) -> wgpu::ShaderModule {
+        let mut modules = self
+            .modules
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(module) = modules.get(kernel.source_name) {
+            return module.clone();
+        }
         #[cfg(not(feature = "precompiled-shaders"))]
         let source = wgpu::ShaderSource::Wgsl(Cow::Borrowed(kernel.source));
         #[cfg(feature = "precompiled-shaders")]
@@ -878,6 +955,13 @@ impl WebGpuContext {
                 label: Some(kernel.source_name),
                 source,
             });
+        modules.insert(kernel.source_name, module.clone());
+        module
+    }
+
+    fn compile_pipeline(&self, kernel: WgslKernelSource) -> wgpu::ComputePipeline {
+        self.telemetry.record_pipeline_compilation();
+        let module = self.shader_module(kernel);
         self.device
             .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(kernel.entry_point),
@@ -897,6 +981,17 @@ impl WebGpuContext {
                 },
                 cache: None,
             })
+    }
+
+    pub(crate) fn reclaim_resources(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = self.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(30)),
+            });
+            let _ = self.device.poll(wgpu::PollType::Poll);
+        }
     }
 
     fn pipeline(&self, kernel: WgslKernelSource) -> wgpu::ComputePipeline {

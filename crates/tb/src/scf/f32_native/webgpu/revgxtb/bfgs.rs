@@ -125,7 +125,7 @@ impl ResidentBfgs {
                 (12, energy),
                 (13, status),
             ],
-            1,
+            64,
         )
     }
     pub(super) fn direction(
@@ -159,7 +159,7 @@ impl ResidentBfgs {
                 (10, &self.mask),
                 (11, &self.settings),
             ],
-            1,
+            64,
         )?;
         self.dispatch(
             gpu,
@@ -203,7 +203,7 @@ impl ResidentBfgs {
                 (12, energy),
                 (13, status),
             ],
-            1,
+            64,
         )?;
         self.dispatch(
             gpu,
@@ -220,7 +220,7 @@ impl ResidentBfgs {
                 (10, &self.mask),
                 (11, &self.settings),
             ],
-            1,
+            64,
         )?;
         self.dispatch(
             gpu,
@@ -234,7 +234,7 @@ impl ResidentBfgs {
             encoder,
             "revgxtb_bfgs_ctrl_main",
             &[(7, &self.vectors), (8, &self.scalars), (9, &self.control)],
-            1,
+            64,
         )?;
         self.dispatch(
             gpu,

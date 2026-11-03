@@ -85,7 +85,7 @@ fn revgxtb_gpu_cc_chain() {
         let n = p.dimension();
         let n0 = model.native_coeff.nrows();
         let nq = model.frame.ncols() - n0;
-        let gpu = RevgxtbGpu::new(n, p.ao_grid.ngrids, &p.ao_grid.val_grad, &p.g_kernel)
+        let gpu = RevgxtbGpu::new(n, p.ao_grid.ngrids, &p.ao_grid.to_vec(), &p.g_kernel)
             .expect("hardware WebGPU required");
         let x: Vec<_> = (0..model.dimension())
             .map(|i| 0.017 * ((i * 3 + 1) as f64).sin())
@@ -210,7 +210,7 @@ fn revgxtb_gpu_physical_wb97mv() {
             MatchedExternalWb97mV::prepare_from_space(&native, &options, anchor, &space).unwrap();
         let p = &space.physical;
         let n = p.dimension();
-        let gpu = RevgxtbGpu::new(n, p.ao_grid.ngrids, &p.ao_grid.val_grad, &p.g_kernel)
+        let gpu = RevgxtbGpu::new(n, p.ao_grid.ngrids, &p.ao_grid.to_vec(), &p.g_kernel)
             .expect("hardware WebGPU required");
         let coordinates: Vec<_> = (0..model.dimension())
             .map(|i| 0.013 * ((i + 1) as f64).sin())

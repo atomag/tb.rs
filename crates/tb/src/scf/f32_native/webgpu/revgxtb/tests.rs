@@ -23,7 +23,7 @@ fn check_contractions(ng: usize) {
     let vg: Vec<_> = (0..4 * ng * n)
         .map(|i| ((i * 13 % 37) as f64 - 18.0) / 41.0 + 1e-9)
         .collect();
-    let kernel: Vec<_> = (0..np * np)
+    let kernel: Vec<_> = (0..np * (np + 1) / 2)
         .map(|i| ((i * 7 % 29) as f64 - 14.0) / 31.0)
         .collect();
     let c: Vec<_> = (0..n * occ)
@@ -34,9 +34,16 @@ fn check_contractions(ng: usize) {
     let gpu = RevgxtbGpu::new(n, ng, &vg, &kernel).expect("hardware WebGPU required");
     eprintln!("revgxtb adapter: {}", gpu.adapter_name());
     let first = gpu.begin(&c, occ, &p).unwrap();
-    let expected_g: Vec<f64> = kernel
-        .chunks_exact(np)
-        .map(|row| row.iter().zip(&p).map(|(a, b)| a * b).sum())
+    let expected_g: Vec<f64> = (0..np)
+        .map(|row| {
+            (0..np)
+                .map(|col| {
+                    let hi = row.max(col);
+                    let lo = row.min(col);
+                    kernel[hi * (hi + 1) / 2 + lo] * p[col]
+                })
+                .sum()
+        })
         .collect();
     close(&first.packed_fock, &expected_g);
     let mut mo = vec![0.0; 4 * ng * occ];
