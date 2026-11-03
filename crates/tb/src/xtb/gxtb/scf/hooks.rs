@@ -479,6 +479,7 @@ impl ScfExecutionHooks for GxtbScfHooks<'_> {
         }
     }
 
+    #[allow(unused_variables)]
     fn build_fock_channels(
         &mut self,
         input: ScfExecutionFockInput<'_>,
@@ -527,6 +528,7 @@ impl ScfExecutionHooks for GxtbScfHooks<'_> {
         Ok(false)
     }
 
+    #[allow(unused_variables)]
     fn update_density(
         &mut self,
         wavefunction: &mut crate::electronic::ElectronicState,
@@ -549,6 +551,7 @@ impl ScfExecutionHooks for GxtbScfHooks<'_> {
         Ok(false)
     }
 
+    #[allow(unused_variables)]
     fn update_energy_weighted_density(
         &mut self,
         wavefunction: &mut crate::electronic::ElectronicState,

@@ -175,7 +175,9 @@ mod tests {
             .join("tests/fixtures/gxtb/battery_derivatives")
             .join(format!("{phase}.poscar"));
         let structure = read_poscar(File::open(path).unwrap(), CoordinateUnit::Angstrom).unwrap();
+        // Fixed contract-test radii are retained through warming and cooling.
         let method = Gxtb::default()
+            .with_gamma_exchange_truncation(2.0, 3.0).unwrap()
             .with_dispersion_cutoff(
                 crate::disp::d4::RealspaceCutoff {
                     cn: 30.0,
@@ -211,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn thermal_request_rejects_invalid_inputs_before_scf() {
+    fn thermal_rejects_invalid_inputs() {
         let mut s = search("liBcc");
         for temperature in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert!(s.try_thermal_candidate(temperature, 128, 250).is_err());
@@ -224,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn lic6_thermal_candidate_rejects_higher_zero_temperature_root() {
+    fn lic6_thermal_same_root() {
         let mut s=search("lic6");
         s.qualify_current().unwrap();
         let energy=s.result().unwrap().total;
@@ -233,7 +235,11 @@ mod tests {
         let report=s.try_thermal_candidate(0.001,128,250).unwrap();
         assert_eq!(report.decision,CpuRootDecision::NotLower);
         let cooled=report.cooling_result.as_ref().unwrap();
-        assert!(cooled.convergence.converged && cooled.total>energy+1e-5);
+        // Under the fixed-radius operator this trajectory returns the incumbent.
+        // Equality is also NotLower; a distinct higher root is checked on H2.
+        assert!(cooled.convergence.converged);
+        assert!((cooled.total-energy).abs()<1e-11);
+        assert_eq!(report.selection.as_ref().unwrap().decision,CpuRootDecision::NotLower);
         assert!(report.work.completed_cycles()<=250);
         assert_eq!(s.result().unwrap().total.to_bits(),energy.to_bits());
         assert_eq!(s.current.state().unwrap().unwrap().density,state.density);
@@ -241,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn lic12_thermal_candidate_rejects_unconverged_cooling() {
+    fn lic12_thermal_rejects_cooling() {
         let mut s=search("lic12");
         let energy=s.solve_primary().unwrap().total;
         let state=s.current.state().unwrap().unwrap().clone();
@@ -263,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn bounded_thermal_recovery_returns_only_qualified_zero_temperature_root() {
+    fn bounded_thermal_recovery_root() {
         let mut s = search("liBcc");
         // A one-cycle primary supplies a genuine finite failed state. Its failure
         // is independent of changes to the default cold solver's convergence rate.

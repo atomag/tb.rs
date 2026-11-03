@@ -1,4 +1,4 @@
-//! Analytic geometry-only repulsion response, matching `repulsion_gradient_sigma`.
+//! Analytic geometry-only repulsion response with the production periodic-pair convention.
 
 #[cfg(test)]
 mod tests {
@@ -6,7 +6,7 @@ mod tests {
     use ndarray::{array, Array3};
 
     #[test]
-    fn resident_response_repulsion_matches_images_cn_and_strain() {
+    fn resident_response_repulsion_matches() {
         let positions = array![[0.1, 0.2, -0.3], [2.5, -0.7, 0.8]];
         let translations = array![[0.0, 0.0, 0.0], [5.0, 0.2, 0.0], [-5.0, -0.2, 0.0]];
         let numbers = [1, 8];
@@ -29,9 +29,10 @@ mod tests {
         let law = GxtbRepulsionChargeLaw::linear(&table.rep_zeff, &table.rep_q);
         for q in [[0.13, -0.21], [-0.4, 0.2]] {
             let mut reference = (Array2::zeros((2, 3)), Array2::zeros((3, 3)));
-            repulsion_gradient_sigma(positions.view(), &ids, &numbers, &cn, dcn.view(), dcn_l.view(),
+            repulsion_gradient_sigma_with_convention(positions.view(), &ids, &numbers, &cn, dcn.view(), dcn_l.view(),
                 &q, zero.view(), zero_l.view(), &table.rep_alpha, &table.rep_cn, law, translations.view(),
-                &parameters, &mut GxtbRepulsionCache::new(2), &mut reference.0, &mut reference.1);
+                &parameters, &mut GxtbRepulsionCache::new(2), &mut reference.0, &mut reference.1,
+                GxtbRepulsionDerivativeConvention::PeriodicPairEnergy);
             let mut values = vec![0.0; sources.len];
             values[0] = 1.0;
             for atom in 0..2 { values[sources.repulsion_scale + atom] = law.scaled_effective_charge(numbers[atom] - 1, q[atom]); }
@@ -88,8 +89,9 @@ pub(crate) fn add_periodic_resident_repulsion_response(
             let (dai, daj) = reduced_pair_alpha_derivatives(alpha[iat], alpha[jat]);
             let left = sources.repulsion_scale + iat;
             let right = sources.repulsion_scale + jat;
-            // The maintained energy matrix doubles its diagonal image write.
-            let weight = 1.0;
+            // Match Model::update_repulsion's PeriodicPairs convention.
+            // Every translated self pair occurs twice in the full image list.
+            let weight = if iat == jat { 0.5 } else { 1.0 };
             let mut dg = [0.0; 3];
             let mut sigma = [[0.0; 3]; 3];
             let mut da = 0.0;

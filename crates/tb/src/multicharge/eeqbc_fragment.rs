@@ -5,11 +5,13 @@
 //!
 //! Immutable atom labels specify asymptotic integer charge sectors. Their
 //! instantaneous charges can exchange through the original bond capacities.
-//! With F[f,i]=1 for atom i in sector f, L the inter-sector capacity Laplacian,
+//! With `F[f,i]=1` for atom i in sector f, L the inter-sector capacity Laplacian,
 //! D=diag(N_f), and Q the specified charges, solve
 //!
+//! ```text
 //! (D+L) u = Q,  q_local = q_EN/CN + F^T u,
 //! [A F^T; F -L] [q; lambda] = [b; Q].
+//! ```
 //!
 //! A and b use the unchanged EEQBC2025 assembly with the selected local source.
 //! The constrained auxiliary functional is

@@ -140,6 +140,7 @@ fn direct_wiring_classical_intermediates_match_cpu_owners() {
         rows,
         &output,
         &final_output,
+        None,
         1.0e-8,
     )
     .unwrap();

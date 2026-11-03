@@ -316,6 +316,34 @@ impl Cell {
     }
 }
 
+/// Integer image topology for the same fixed-radius operator used by `mfx`.
+/// No density-dependent quantities or geometry derivatives are evaluated here.
+#[cfg(feature = "webgpu")]
+pub(crate) fn supported_pairs(
+    structure: &Structure, radii: Truncation,
+) -> Result<Vec<([usize; 2], [i32; 3])>> {
+    let cell = Cell::new(structure, radii)?;
+    let mut pairs = Vec::new();
+    for i in 1..structure.natoms { for j in 0..i {
+        let delta = structure.positions[i] - structure.positions[j];
+        let Some(vector) = cell.supported_image(delta, radii.cutoff)? else { continue; };
+        if vector.norm() < 1e-12 {
+            return Err(Error::InvalidInput("Gamma exchange has overlapping periodic atoms".into()));
+        }
+        let fractional = cell.inverse * (delta-vector);
+        let mut image = [0; 3];
+        for a in 0..3 {
+            let value = fractional[a].round();
+            if !value.is_finite() || value < i32::MIN as f64 || value > i32::MAX as f64 {
+                return Err(Error::InvalidInput("Gamma response image exceeds device index range".into()));
+            }
+            image[a] = value as i32;
+        }
+        pairs.push(([i,j], image));
+    }}
+    Ok(pairs)
+}
+
 /// Sum supported images and contract the matching geometry derivative.
 /// This candidate requires independent physical acceptance before default use.
 pub fn mfx(

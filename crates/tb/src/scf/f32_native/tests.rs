@@ -354,13 +354,14 @@ fn gradient_acceptance_uses_the_requested_one_per_mille_limit() {
 }
 
 #[test]
+#[cfg(not(feature = "precompiled-shaders"))]
 fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
     use naga::valid::{Capabilities, ValidationFlags, Validator};
 
     let kernels = wgsl_kernels().collect::<Vec<_>>();
     let mut identities = BTreeSet::new();
     let mut parsed_sources = BTreeSet::new();
-    assert_eq!(kernels.len(), 206); // Includes periodic DQ/QQ, ACP and Bloch exchange.
+    assert_eq!(kernels.len(), 273); // Includes fixed-radius Gamma adjoint and radial response.
     for entry in [
         "gxtb_bloch_algebra_main",
         "gxtb_bloch_transform_main",
@@ -380,10 +381,26 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
         "gxtb_response_matrix_sources_main",
         "gxtb_response_state_sources_main",
         "gxtb_response_matmul_main",
+        "revgxtb_matmul_main",
+        "revgxtb_grid_density_main",
+        "revgxtb_grid_weight_main",
+        "revgxtb_grid_reduce_main",
+        "revgxtb_vv10_sum_main",
         "gxtb_response_exchange_copy_main",
         "gxtb_response_exchange_sources_main",
         "gxtb_response_exchange_combine_main",
         "gxtb_response_exchange_finish_main",
+        "revgxtb_wb97mv_main",
+        "revgxtb_vv10_res_main",
+        "revgxtb_physical_energy_main",
+        "revgxtb_cayley_pullback_main",
+        "revgxtb_bfgs_secant_main",
+        "revgxtb_dispatch_gate_main",
+        "revgxtb_ccsd_doubles_main",
+        "revgxtb_diis_solve_main",
+        "revgxtb_triples_reduce_main",
+        "revgxtb_ccsd_rdm_main",
+        "revgxtb_cc_finalize_main",
     ] {
         assert_eq!(kernels.iter().filter(|kernel| kernel.entry_point == entry).count(), 1,
             "resident response entry point must have one canonical owner: {entry}");
@@ -436,8 +453,16 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
             .collect::<String>()
             .to_ascii_lowercase();
         for forbidden in ["double", "float64", "f64", "enable f16", "spir-v"] {
+            // Match type tokens, so the RCCSD doubles function name remains valid.
+            // Naga's capability validation below independently rejects wide floats.
+            let contains = if forbidden.contains([' ', '-']) {
+                executable_source.contains(forbidden)
+            } else {
+                executable_source.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .any(|token| token == forbidden)
+            };
             assert!(
-                !executable_source.contains(forbidden),
+                !contains,
                 "{} contains forbidden executable shader token {forbidden}",
                 kernel.source_name
             );
@@ -470,7 +495,46 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
             }
         }
     }
-    assert_eq!(parsed_sources.len(), 159); // Includes occupied stationarity, DQ/QQ, ACP and Bloch exchange.
+    assert_eq!(parsed_sources.len(), 171); // Includes the shared-precision Gamma radial module.
+}
+
+#[test]
+#[cfg(feature = "precompiled-shaders")]
+fn f32_native_spirv_registry() {
+    // build.rs validates the IR before emitting each module. Check the embedded
+    // catalog separately: source-free builds intentionally have no `source` field.
+    let kernels = wgsl_kernels().collect::<Vec<_>>();
+    assert_eq!(kernels.len(), 277); // The build also discovers shared D4 entries.
+    let mut identities = BTreeSet::new();
+    for kernel in &kernels {
+        assert!(identities.insert((kernel.source_name, kernel.entry_point)));
+        assert!(kernel.workgroup_size.iter().all(|&size| size > 0));
+        assert!(kernel.spirv.len() >= 20);
+        assert_eq!(kernel.spirv.len() % 4, 0);
+        assert_eq!(&kernel.spirv[..4], &0x0723_0203_u32.to_le_bytes());
+    }
+    for entry in [
+        "gxtb_response_matmul_main",
+        "revgxtb_matmul_main",
+        "revgxtb_grid_density_main",
+        "revgxtb_grid_weight_main",
+        "revgxtb_grid_reduce_main",
+        "revgxtb_vv10_sum_main",
+        "revgxtb_wb97mv_main",
+        "revgxtb_vv10_res_main",
+        "revgxtb_physical_energy_main",
+        "revgxtb_cayley_pullback_main",
+        "revgxtb_bfgs_secant_main",
+        "revgxtb_dispatch_gate_main",
+        "revgxtb_ccsd_doubles_main",
+        "revgxtb_diis_solve_main",
+        "revgxtb_triples_reduce_main",
+        "revgxtb_ccsd_rdm_main",
+        "revgxtb_cc_finalize_main",
+    ] {
+        assert_eq!(kernels.iter().filter(|kernel| kernel.entry_point == entry).count(), 1,
+            "compiled entry point must have one canonical owner: {entry}");
+    }
 }
 
 #[test]

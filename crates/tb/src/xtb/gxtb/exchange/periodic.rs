@@ -151,7 +151,7 @@ fn switch(r: f64, cutoff: f64) -> (f64, f64) {
     }
 }
 
-pub(super) fn pair_hardness(
+pub(crate) fn pair_hardness(
     structure: &Structure,
     basis: &BasisSet,
     ish: usize,

@@ -103,6 +103,7 @@ impl GxtbSystem {
         })
     }
 
+    #[allow(dead_code)]
     pub(crate) fn without_dispersion(
         structure: &Structure,
         response_level: ResponseLevel,

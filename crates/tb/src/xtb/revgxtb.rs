@@ -15,6 +15,8 @@
 use crate::error::{Error, Result};
 
 pub mod metal;
+#[cfg(test)]
+mod execution_audit;
 mod response_compression;
 pub use response_compression::{StableResponseCompression, CompressedResponseEvaluation};
 mod physical_rhf;
@@ -25,7 +27,7 @@ mod dft_grid;
 pub use dft_grid::MolecularGrid;
 mod vv10;
 pub use vv10::{Vv10Diagnostics, Vv10Output, Vv10Parameters, Vv10Plan};
-mod wb97mv_xc;
+pub(crate) mod wb97mv_xc;
 pub use wb97mv_xc::{
     evaluate_wb97mv_unpolarized, Wb97mvUnpolarizedOutput, WB97M_V_HF_LONG_RANGE,
     WB97M_V_HF_SHORT_RANGE, WB97M_V_OMEGA,
@@ -34,6 +36,8 @@ mod wb97mv;
 pub use wb97mv::{
     MatchedExternalWb97mV, PhysicalWb97mV, QuasiparticleBandgap, Wb97mVExternalSpace,
 };
+#[cfg(feature = "webgpu")]
+pub use wb97mv::RevGxtbGpuReport;
 mod ccsd;
 pub use ccsd::{
     build_rccsd_rdm1, ccsd_t, d1_diagnostic, d2_diagnostic, rccsd_gamma1_unrelaxed, t1_diagnostic,

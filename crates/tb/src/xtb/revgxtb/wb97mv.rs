@@ -22,6 +22,11 @@ use super::wb97mv_xc::{
     evaluate_wb97mv_unpolarized, WB97M_V_HF_LONG_RANGE, WB97M_V_HF_SHORT_RANGE, WB97M_V_OMEGA,
 };
 use super::RevGxtbResponse;
+
+#[cfg(feature = "webgpu")]
+mod gpu;
+#[cfg(feature = "webgpu")]
+pub use gpu::RevGxtbGpuReport;
 use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::xtb::gxtb::{CpuDensityRequest, GxtbCalculation};
@@ -78,9 +83,40 @@ pub struct PhysicalWb97mV {
     vv10_plan: Vv10Plan,
     nuclear: f64,
     valence_electrons: f64,
+    #[cfg(feature = "webgpu")]
+    gpu: Option<std::sync::Arc<crate::scf::f32_native::RevgxtbGpu>>,
 }
 
 impl PhysicalWb97mV {
+    // Shared by the dense oracle and both occupied-orbital execution backends.
+    fn xc_potential(
+        &self,
+        rho: &[f64],
+        sigma: &[f64],
+        tau: &[f64],
+    ) -> Result<(super::wb97mv_xc::Wb97mvUnpolarizedOutput, f64)> {
+        self.xc_potential_with_vv10(rho, sigma, tau, |vv_rho, vv_sigma| {
+            self.vv10_plan.evaluate(Vv10Parameters::WB97M_V, 1e-10,
+                &self.vv10_weights, vv_rho, vv_sigma).map(|(out, _)| out)
+        })
+    }
+
+    fn xc_potential_with_vv10(
+        &self, rho: &[f64], sigma: &[f64], tau: &[f64],
+        evaluate_vv10: impl FnOnce(&[f64], &[f64]) -> Result<super::vv10::Vv10Output>,
+    ) -> Result<(super::wb97mv_xc::Wb97mvUnpolarizedOutput, f64)> {
+        let mut sl = evaluate_wb97mv_unpolarized(rho, sigma, tau).map_err(|e| invalid(&e))?;
+        let vv_rho: Vec<_> = self.vv10_indices.iter().map(|&i| rho[i]).collect();
+        let vv_sigma: Vec<_> = self.vv10_indices.iter().map(|&i| sigma[i]).collect();
+        let vv10 = evaluate_vv10(&vv_rho, &vv_sigma)?;
+        for (k, &idx) in self.vv10_indices.iter().enumerate() {
+            let ratio = self.vv10_weights[k] / self.grid.weights[idx];
+            sl.vrho[idx] += ratio * vv10.vrho[k];
+            sl.vsigma[idx] += ratio * vv10.vsigma[k];
+        }
+        Ok((sl, vv10.energy))
+    }
+
     /// Physical AO dimension of this $\omega$B97M-V provider.
     pub fn dimension(&self) -> usize {
         self.overlap.nrows()
@@ -187,28 +223,7 @@ impl PhysicalWb97mV {
         }
 
         // 3. Semilocal Libxc 531 omegaB97M-V MGGA + coarse-grid nonlocal VV10.
-        let mut sl = evaluate_wb97mv_unpolarized(&rho, &sigma, &tau).map_err(|e| invalid(&e))?;
-        let n_vv = self.vv10_indices.len();
-        let mut vv_rho = Vec::with_capacity(n_vv);
-        let mut vv_sigma = Vec::with_capacity(n_vv);
-        for &idx in &self.vv10_indices {
-            vv_rho.push(rho[idx]);
-            vv_sigma.push(sigma[idx]);
-        }
-        let (vv10, _) = self.vv10_plan.evaluate(
-            Vv10Parameters::WB97M_V,
-            1e-10,
-            &self.vv10_weights,
-            &vv_rho,
-            &vv_sigma,
-        )?;
-        for (k, &idx) in self.vv10_indices.iter().enumerate() {
-            let ratio = self.vv10_weights[k] / self.grid.weights[idx];
-            sl.vrho[idx] += ratio * vv10.vrho[k];
-            sl.vsigma[idx] += ratio * vv10.vsigma[k];
-        }
-
-        let mut e_xc = vv10.energy;
+        let (sl, mut e_xc) = self.xc_potential(&rho, &sigma, &tau)?;
         let mut f_ks = f_1e2e;
         let f_ks_slice = f_ks
             .as_slice_mut()
@@ -272,6 +287,10 @@ impl PhysicalWb97mV {
         p: &Array2<f64>,
         potential: Option<&Array2<f64>>,
     ) -> Result<(f64, f64, DMatrix<f64>, Array2<f64>)> {
+        #[cfg(feature = "webgpu")]
+        if let Some(gpu) = &self.gpu {
+            return self.energy_fock_occ_webgpu(gpu, c_occ, p, potential);
+        }
         let n = self.dimension();
         let nocc = c_occ.ncols();
         let p_slice = p.as_slice().ok_or_else(|| invalid("non-contiguous density"))?;
@@ -360,28 +379,7 @@ impl PhysicalWb97mV {
         }
 
         // 3. Semilocal Libxc 531 omegaB97M-V MGGA + coarse-grid nonlocal VV10.
-        let mut sl = evaluate_wb97mv_unpolarized(&rho, &sigma, &tau).map_err(|e| invalid(&e))?;
-        let n_vv = self.vv10_indices.len();
-        let mut vv_rho = Vec::with_capacity(n_vv);
-        let mut vv_sigma = Vec::with_capacity(n_vv);
-        for &idx in &self.vv10_indices {
-            vv_rho.push(rho[idx]);
-            vv_sigma.push(sigma[idx]);
-        }
-        let (vv10, _) = self.vv10_plan.evaluate(
-            Vv10Parameters::WB97M_V,
-            1e-10,
-            &self.vv10_weights,
-            &vv_rho,
-            &vv_sigma,
-        )?;
-        for (k, &idx) in self.vv10_indices.iter().enumerate() {
-            let ratio = self.vv10_weights[k] / self.grid.weights[idx];
-            sl.vrho[idx] += ratio * vv10.vrho[k];
-            sl.vsigma[idx] += ratio * vv10.vsigma[k];
-        }
-
-        let mut e_xc = vv10.energy;
+        let (sl, mut e_xc) = self.xc_potential(&rho, &sigma, &tau)?;
         for g in 0..ngrids {
             let base = 4 * g * nocc;
             let rows = &mut mo_s[base..base + 4 * nocc];
@@ -577,6 +575,8 @@ impl Wb97mVExternalSpace {
             vv10_plan,
             nuclear,
             valence_electrons,
+            #[cfg(feature = "webgpu")]
+            gpu: None,
         };
         Ok(Self {
             physical,
@@ -1310,6 +1310,12 @@ impl<'a> MatchedExternalWb97mV<'a> {
         if initial.len() != self.dimension() {
             return Err(invalid("invalid initial orbital chart length"));
         }
+        #[cfg(feature = "webgpu")]
+        if self.physical.gpu.is_some() && potential.is_none() && grad_tol >= 1e-5 {
+            let (coordinates, evaluation, iterations, _) =
+                self.minimize_resident_webgpu(initial, grad_tol, max_iter)?;
+            return Ok((coordinates, evaluation, iterations));
+        }
         if potential.is_some() || grad_tol < 1e-5 {
             if self.anchor_native_eval.borrow_mut().take().is_some() {
                 *self.retained_cache.borrow_mut() = None;
@@ -1515,6 +1521,11 @@ impl<'a> MatchedExternalWb97mV<'a> {
         f64,
     )> {
         let n = self.frame.nrows();
+        #[cfg(feature = "webgpu")]
+        if let Some(gpu) = &self.physical.gpu {
+            return self.evaluate_subspace_cc_webgpu(gpu, retained_state, full_occ, cayley_q,
+                occ_cols, vir_p_cols, vir_q_cols);
+        }
         let nocc_sub = occ_cols.len();
         let nocc_act = nocc_sub.min(6);
         let occ_act = &occ_cols[nocc_sub - nocc_act..];

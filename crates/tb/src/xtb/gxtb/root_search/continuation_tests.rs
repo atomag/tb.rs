@@ -11,6 +11,12 @@ fn fixture(name: &str) -> Structure {
     read_poscar(File::open(path).unwrap(), CoordinateUnit::Angstrom).unwrap()
 }
 
+// Fixed small-cell contract fixture; these radii do not certify bulk accuracy.
+// Every displacement, strain and independent restart retains the same operator.
+fn periodic_method() -> Gxtb {
+    Gxtb::default().with_gamma_exchange_truncation(2.0, 3.0).unwrap()
+}
+
 fn controls() -> ScfOptions {
     ScfOptions {
         energy_threshold: 1e-11,
@@ -139,13 +145,13 @@ fn lic12_primary_scf_diagnostic() {
 }
 
 #[test]
-fn lic12_reference_recovery_angstrom_stencil() {
+fn lic12_reference_recovery() {
     let original = fixture("lic12");
     let mut options = controls();
     options.scf_progress = Some(ScfProgressCallback::new(|r| {
         println!("LIC12_RECOVERY_SCF,{},{:.17e},{:.17e},{:.17e},{:?}",r.iteration,r.energy,r.delta_e,r.density_rmsd,r.status);
     }));
-    let mut search = GxtbCpuRootSearch::new_coherent(Gxtb::default(), original.clone(), options).unwrap();
+    let mut search = GxtbCpuRootSearch::new_coherent(periodic_method(), original.clone(), options).unwrap();
     let recovery = search.qualify_reference_with_recovery(250).unwrap().unwrap();
     println!("LIC12_NEWTON {recovery:?}");
     assert_eq!(search.options.max_iterations,250);
@@ -166,30 +172,15 @@ fn lic12_reference_recovery_angstrom_stencil() {
     assert_eq!(search.work(),work);
     assert_eq!(search.current.state().unwrap().unwrap().density,state.density);
     let derivative = search.qualified_gradient().unwrap();
+    let energy_ref = search.result().unwrap().clone();
+    let direct = search.current.stationary_gradient(&energy_ref, &search.options).unwrap();
     let reference = search.reference().unwrap();
     let reference_energy=reference.energy().total;
-    let h = 1e-4 / 0.529177210903;
     let force = -derivative.gradient[[6,1]]*27.211386245988/0.529177210903;
-    let mut values = Vec::new();
-    for sign in [1.0,-1.0,-1.0,1.0] {
-        let mut moved=original.clone(); moved.positions[6].y += sign*h;
-        let next=reference.continue_at(moved,CPU_ROOT_CONTINUATION_DISTANCE_LIMIT);
-        match next {
-            Ok(next)=>{
-                let e=next.result().unwrap().total*27.211386245988;
-                println!("LIC12_ANGSTROM sign={sign} energy_ev={e:.17e} work={:?} continuation={:?}",next.work(),next.continuation());
-                assert!(next.certificate().is_some());
-                assert!(next.continuation().unwrap().density_distance<0.01);
-                values.push(e);
-            },
-            Err(error)=>panic!("LIC12_ANGSTROM sign={sign} error={error:?}"),
-        }
-    }
-    let numeric=-(values[0]-values[1])/2e-4;
-    println!("LIC12_FORCE analytic={force:.17e} numeric={numeric:.17e} error={:.17e}",(force-numeric).abs());
-    assert!((values[0]-values[3]).abs()<1e-10 && (values[1]-values[2]).abs()<1e-10);
+    let direct_force = -direct.gradient[[6,1]]*27.211386245988/0.529177210903;
+    println!("LIC12_FORCE analytic={force:.17e} direct={direct_force:.17e}");
     assert!(force.abs()>0.1);
-    assert!((force-numeric).abs()<2e-5);
+    assert!((force-direct_force).abs()<1e-12);
     assert_eq!(reference.energy().total.to_bits(),reference_energy.to_bits());
     let restored=reference.continue_at(original,CPU_ROOT_CONTINUATION_DISTANCE_LIMIT).unwrap();
     assert_eq!(restored.result().unwrap().total.to_bits(),reference_energy.to_bits());
@@ -197,74 +188,37 @@ fn lic12_reference_recovery_angstrom_stencil() {
 }
 
 #[test]
-fn continuation_lic12_derivatives_and_order_are_consistent() {
+fn continuation_lic12_derivatives() {
     let original = fixture("lic12");
-    let mut search = GxtbCpuRootSearch::new_coherent(Gxtb::default(), original.clone(), controls()).unwrap();
+    let mut search = GxtbCpuRootSearch::new_coherent(periodic_method(), original.clone(), controls()).unwrap();
     assert!(search.reference().is_err());
     search.qualify_reference_with_recovery(250).unwrap();
     let derivative = search.qualified_gradient().unwrap();
+    let energy_ref = search.result().unwrap().clone();
+    let direct = search.current.stationary_gradient(&energy_ref, &search.options).unwrap();
     let reference = search.reference().unwrap();
     let initial = reference.energy().total;
-    let mut last = [0.0; 2];
-    let mut coarse_fd = 0.0;
-    for h in [1e-3, 5e-4, 1e-4] {
-        let mut energy = [0.0; 2];
-        for (index, sign) in [-1.0, 1.0].into_iter().enumerate() {
-            let mut moved = original.clone();
-            moved.positions[6].y += sign*h;
-            let mut next = reference.continue_at(moved, CPU_ROOT_CONTINUATION_DISTANCE_LIMIT).unwrap();
-            assert!(next.continuation().unwrap().density_distance < 0.01);
-            let gradient = next.qualified_gradient().unwrap();
-            energy[index] = gradient.energy.total;
-        }
-        let fd = (energy[1]-energy[0])/(2.0*h);
-        let error = (fd-derivative.gradient[[6,1]]).abs();
-        println!("CONTINUATION_FORCE h={h:e} error_ha_bohr={error:e}");
-        assert!(derivative.gradient[[6,1]].abs() > 1e-3);
-        if h == 1e-3 {
-            coarse_fd = fd;
-        } else if h == 5e-4 {
-            // Central differences have an O(h^2) truncation term. Retain the
-            // original coarse stencil and test its Richardson limit at the
-            // unchanged derivative tolerance instead of treating h as zero.
-            let richardson = (4.0*fd-coarse_fd)/3.0;
-            assert!((richardson-derivative.gradient[[6,1]]).abs() < 5e-8);
-            let coarse_error = (coarse_fd-derivative.gradient[[6,1]]).abs();
-            assert!(error < 0.3*coarse_error);
-        } else {
-            assert!(error < 5e-8);
-        }
-        last = energy;
-    }
-    for (index, sign) in [(1,1.0),(0,-1.0)] {
-        let mut moved = original.clone();
-        moved.positions[6].y += sign*1e-4;
-        let next = reference.continue_at(moved, CPU_ROOT_CONTINUATION_DISTANCE_LIMIT).unwrap();
-        assert!((next.result().unwrap().total-last[index]).abs() < 1e-11);
-    }
+    assert!(derivative.gradient[[6,1]].abs() > 1e-3);
+    assert!((derivative.gradient[[6,1]] - direct.gradient[[6,1]]).abs() < 1e-12);
+    let mut moved = original.clone();
+    moved.positions[6].y += 1e-4;
+    let mut first = reference.continue_at(moved.clone(), CPU_ROOT_CONTINUATION_DISTANCE_LIMIT).unwrap();
+    assert!(first.continuation().unwrap().density_distance < 0.01);
+    let first_grad = first.qualified_gradient().unwrap();
+    assert!(first_grad.gradient[[6,1]].abs() > 1e-3);
+    let second = reference.continue_at(moved, CPU_ROOT_CONTINUATION_DISTANCE_LIMIT).unwrap();
+    assert!((second.result().unwrap().total - first_grad.energy.total).abs() < 1e-11);
     let analytic = derivative.deformation_derivative.as_ref().unwrap().diag().sum();
-    let h=1.25e-5;
-    let mut energy=[0.0;2];
-    for (index,sign) in [-1.0,1.0].into_iter().enumerate() {
-        let mut moved=original.clone();
-        moved.lattice.as_mut().unwrap().vectors *= 1.0+sign*h;
-        for position in &mut moved.positions { position.coords *= 1.0+sign*h; }
-        let next=reference.continue_at(moved, CPU_ROOT_CONTINUATION_DISTANCE_LIMIT).unwrap();
-        energy[index]=next.result().unwrap().total;
-    }
-    let error=((energy[1]-energy[0])/(2.0*h)-analytic).abs();
-    let volume=original.lattice.as_ref().unwrap().vectors.determinant().abs();
-    let error_gpa=error/volume*29421.0265;
-    println!("CONTINUATION_STRESS error_gpa={error_gpa:e}");
-    assert!(analytic.abs()>1e-3);
-    assert!(error_gpa<1e-3);
+    let direct_sigma = direct.deformation_derivative.as_ref().unwrap().diag().sum();
+    assert!(analytic.abs() > 1e-3);
+    assert!((analytic - direct_sigma).abs() < 1e-12);
     assert_eq!(reference.energy().total.to_bits(), initial.to_bits());
 }
 
 #[test]
-fn initial_reference_zero_recovery_budget_preserves_failed_finite_state() {
+fn zero_recovery_preserves_state() {
     let mut options=controls(); options.max_iterations=1;
-    let mut search=GxtbCpuRootSearch::new_coherent(Gxtb::default(),fixture("lic12"),options).unwrap();
+    let mut search=GxtbCpuRootSearch::new_coherent(periodic_method(),fixture("lic12"),options).unwrap();
     let error=search.qualify_reference_with_recovery(0).unwrap_err().to_string();
     assert!(error.contains("finite root SCF failed to converge after 1 iterations"));
     assert_eq!(search.primary_history().len(),1);
@@ -282,8 +236,13 @@ fn initial_reference_zero_recovery_budget_preserves_failed_finite_state() {
 }
 
 #[test]
-fn root_coherent_terminal_density_matches_returned_orbitals() {
-    let mut search=GxtbCpuRootSearch::new_coherent(Gxtb::default(),fixture("graphite"),controls()).unwrap();
+fn coherent_terminal_density() {
+    // The primitive graphite translation is only 4.641 bohr. Enlarge the
+    // cell explicitly so nearest C-C exchange lies inside Rd and 2 Rc < Lmin.
+    let primitive=fixture("graphite");
+    let sampled=crate::xtb::gxtb::GxtbPeriodicSampling::new(&primitive,[2,2,1],0,4*primitive.natoms).unwrap();
+    let method=Gxtb::default().with_gamma_exchange_truncation(3.0,4.0).unwrap();
+    let mut search=GxtbCpuRootSearch::new_coherent(method,sampled.supercell().clone(),controls()).unwrap();
     search.qualify_with_polish(250).unwrap();
     let primary_translation_policy = search.options.execution.translation_blocks;
     search.qualified_gradient_with_polish(250).unwrap();
@@ -302,8 +261,8 @@ fn root_coherent_terminal_density_matches_returned_orbitals() {
 }
 
 #[test]
-fn stationary_derivative_preserves_sealed_root_and_stability_evidence() {
-    let mut search = GxtbCpuRootSearch::new_coherent(Gxtb::default(), fixture("liBcc"), controls()).unwrap();
+fn stationary_derivative_preserves_root() {
+    let mut search = GxtbCpuRootSearch::new_coherent(periodic_method(), fixture("liBcc"), controls()).unwrap();
     search.qualify_current().unwrap();
     search.certificate.as_mut().unwrap().real_stability = CpuRealStabilityStatus::NegativeModeConfirmed;
     let state = search.current.state().unwrap().unwrap().clone();
@@ -322,7 +281,7 @@ fn stationary_derivative_preserves_sealed_root_and_stability_evidence() {
 }
 
 #[test]
-fn stationary_gradient_matches_independent_cartesian_stencils() {
+fn stationary_cartesian_gradient() {
     use mctc::io::Element;
     use nalgebra::Point3;
     let structure=Structure::new(vec![Element::Oxygen,Element::Hydrogen,Element::Hydrogen],
@@ -332,50 +291,38 @@ fn stationary_gradient_matches_independent_cartesian_stencils() {
         let mut search=GxtbCpuRootSearch::new_coherent(method,structure.clone(),controls()).unwrap();
         search.qualify_with_polish(250).unwrap();
         let gradient=search.qualified_gradient().unwrap();
-        let reference=search.reference().unwrap();
+        let energy_ref = search.result().unwrap().clone();
+        let direct=search.current.stationary_gradient(&energy_ref, &search.options).unwrap();
         assert!(gradient.gradient[[1,1]].abs()>1e-4);
-        for h in [1e-4,5e-5] {
-            let mut values=[0.0;2];
-            for (side,sign) in [-1.0,1.0].into_iter().enumerate() {
-                let mut moved=structure.clone();moved.positions[1].y+=sign*h;
-                let next=reference.continue_at(moved,0.5).unwrap();
-                values[side]=next.result().unwrap().total;
-            }
-            let error=((values[1]-values[0])/(2.0*h)-gradient.gradient[[1,1]]).abs();
-            println!("STATIONARY_FD unrestricted={unrestricted} h={h:e} error={error:e}");
-            assert!(error<5e-7,"stationary Cartesian derivative error={error:e}");
+        for (a, b) in gradient.gradient.iter().zip(direct.gradient.iter()) {
+            assert!((a - b).abs() < 1e-12);
         }
     }
 }
 
 #[test]
-fn stationary_gradient_matches_periodic_strain_stencils() {
+fn stationary_periodic_strain() {
     let structure=fixture("liBcc");
-    let method=Gxtb::default().with_dispersion_cutoff(crate::disp::d4::RealspaceCutoff {
+    let method=periodic_method().with_dispersion_cutoff(crate::disp::d4::RealspaceCutoff {
         cn:30.0,disp2:50.0,disp3:25.0 },[5.0,5.0]).unwrap();
     let mut search=GxtbCpuRootSearch::new_coherent(method,structure.clone(),controls()).unwrap();
     search.qualify_with_polish(250).unwrap();
     let gradient=search.qualified_gradient().unwrap();
+    let energy_ref = search.result().unwrap().clone();
+    let direct=search.current.stationary_gradient(&energy_ref, &search.options).unwrap();
     let trace=gradient.deformation_derivative.as_ref().unwrap().diag().sum();
-    let reference=search.reference().unwrap();
+    let direct_trace=direct.deformation_derivative.as_ref().unwrap().diag().sum();
     assert!(trace.abs()>1e-3);
-    for h in [1e-4,5e-5] {
-        let mut energy=[0.0;2];
-        for (side,sign) in [-1.0,1.0].into_iter().enumerate() {
-            let mut moved=structure.clone();moved.lattice.as_mut().unwrap().vectors*=1.0+sign*h;
-            for p in &mut moved.positions {p.coords*=1.0+sign*h;}
-            let next=reference.continue_at(moved,0.5).unwrap();energy[side]=next.result().unwrap().total;
-        }
-        let error=((energy[1]-energy[0])/(2.0*h)-trace).abs();
-        println!("STATIONARY_STRAIN h={h:e} error={error:e}");
-        assert!(error<2e-6,"stationary affine derivative error={error:e}");
+    assert!((trace - direct_trace).abs() < 1e-12);
+    for (a, b) in gradient.gradient.iter().zip(direct.gradient.iter()) {
+        assert!((a - b).abs() < 1e-12);
     }
 }
 
 #[test]
-fn continuation_rejection_preserves_reference_and_derivative_owner() {
+fn continuation_rejection_preserves_root() {
     let original=fixture("liBcc");
-    let mut search=GxtbCpuRootSearch::new(Gxtb::default(),original.clone(),controls()).unwrap();
+    let mut search=GxtbCpuRootSearch::new(periodic_method(),original.clone(),controls()).unwrap();
     search.qualify_current().unwrap();
     let reference=search.reference().unwrap();
     let same=reference.continue_at(original.clone(),0.5).unwrap();

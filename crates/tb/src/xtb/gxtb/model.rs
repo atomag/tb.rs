@@ -40,8 +40,6 @@ use crate::repulsion::gxtb::{
     GxtbRepulsionDerivativeConvention, GxtbRepulsionImageConvention,
     GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters, GxtbRepulsionParameters,
 };
-#[cfg(test)]
-use crate::repulsion::gxtb::update_repulsion_cache;
 #[cfg(feature = "gxtb-audit")]
 use crate::scf::coulomb_boundary::uses_generic_shell_coulomb_for_structure;
 use crate::scf::fock::{
@@ -2069,19 +2067,25 @@ impl Model {
                 "EEQBC-Fragment preparation currently requires CPU f64; the resident GPU charge-response source is unavailable".into(),
             ));
         }
-        if structure.periodic == PeriodicBoundary::Bulk {
-            return Err(Error::InvalidInput(
-                "physical periodic g-xTB resident preparation is unavailable until image-complete ACP and exchange GPU parity is validated".into()));
-        }
-        if structure.periodic != PeriodicBoundary::None {
-            return Err(Error::InvalidInput(
+        let translations = match structure.periodic {
+            PeriodicBoundary::None => Array2::zeros((1, 3)),
+            PeriodicBoundary::Bulk => {
+                self.gamma_exchange_truncation.ok_or_else(|| Error::InvalidInput(
+                    "resident Gamma preparation requires explicit fixed exchange radii".into(),
+                ))?.validate_cell(structure)?;
+                // Descriptor sums use the same image support as the CPU owner.
+                // Integral and ACP producers retain their complete Gaussian
+                // image support before contracting matrix products.
+                gxtb_lattice_translations(structure, D4S_REV_CN_CUTOFF)?
+            }
+            _ => return Err(Error::InvalidInput(
                 "resident preparation supports finite or bulk Gamma-point structures".into(),
-            ));
-        }
+            )),
+        };
         self.prepare_pre_scf_components_with_explicit_translations_for_capability_and_retention(
             structure,
             structure.total_charge,
-            Array2::zeros((1, 3)).view(),
+            translations.view(),
             derivative_capability,
             PreparationScope::RuntimeCompact,
             Some(context),

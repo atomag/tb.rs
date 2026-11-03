@@ -15,6 +15,7 @@ mod tests;
 
 /// GFN2-xTB method parameters
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub(crate) struct Parameters {
     // Dispersion parameters
     /// Scaling factor for dispersion energy

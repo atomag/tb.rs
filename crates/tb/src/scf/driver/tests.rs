@@ -89,7 +89,7 @@ fn orbital_descent_prefilter_rejects_invalid_or_ambiguous_directions() {
 }
 
 #[test]
-fn gxtb_orbital_optimizers_materialize_complete_virtual_frame() {
+fn gxtb_optimizers_virtual_frame() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/gxtb/battery_derivatives/lic12.poscar");
     let primitive = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
@@ -103,8 +103,17 @@ fn gxtb_orbital_optimizers_materialize_complete_virtual_frame() {
     let structure = Structure::new(elements, positions)
         .unwrap()
         .with_lattice(Lattice::new(cell), PeriodicBoundary::Bulk);
+    let calc = crate::xtb::Gxtb::default()
+        .with_gamma_exchange_truncation(2.0, 3.0)
+        .unwrap()
+        .prepare(structure.clone())
+        .unwrap();
     for trah in [false, true] {
-        let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
+        let mut model = Model::from_gxtb_tables(&structure).unwrap();
+        model.set_gamma_exchange_truncation(Some(
+            crate::xtb::gxtb::GammaExchangeTruncation::new(2.0, 3.0).unwrap(),
+        ));
+        let (basis, h0, mut prepared) = prepare_model_trace_state(&structure, model);
         assert_eq!(basis.nao(), 104, "exercise profitable occupied-only range");
         let mut settings = ScfSettings::default();
         settings.convergence.max_iter = 3;
@@ -135,9 +144,6 @@ fn gxtb_orbital_optimizers_materialize_complete_virtual_frame() {
             initial_orbital_reference_is_coherent(&result.wavefunction, overlap).unwrap(),
             "TRAH={trah}: occupied-only zeros must never enter the virtual rotation frame"
         );
-        let calc = crate::xtb::Gxtb::default()
-            .prepare(structure.clone())
-            .unwrap();
         let ledger = calc
             .fixed_density_full_ledger(&result.wavefunction, &crate::xtb::ScfOptions::default())
             .unwrap();
@@ -481,7 +487,6 @@ use super::*;
 use crate::basis::r#type::Cgto;
 use crate::basis::BasisSet;
 use crate::container::ContainerCache;
-use crate::context::Context;
 use crate::coulomb::effective::EffectiveCoulomb;
 use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::disp::d4::D4Dispersion;
@@ -1063,6 +1068,13 @@ fn prepare_gxtb_trace_state(
     structure: &Structure,
 ) -> (BasisSet, CoreHamiltonian, PreparedSinglepointScfState) {
     let model = Model::from_gxtb_tables(structure).expect("build g-xTB model");
+    prepare_model_trace_state(structure, model)
+}
+
+fn prepare_model_trace_state(
+    structure: &Structure,
+    model: Model,
+) -> (BasisSet, CoreHamiltonian, PreparedSinglepointScfState) {
     let components = model
         .prepare_pre_scf_components_with_gxtb_defaults(structure, structure.total_charge)
         .expect("prepare g-xTB pre-SCF components");
