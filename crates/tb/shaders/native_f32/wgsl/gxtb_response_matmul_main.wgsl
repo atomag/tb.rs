@@ -62,14 +62,48 @@ fn revgxtb_matmul_main(@builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>) {
     let row = gid.y; let col = gid.x; let lane = lid.y * 8u + lid.x;
     let split_k = (rect.flags & 4u) != 0u;
+    if rect.cols == 1u && (rect.flags & 16u) != 0u && !split_k {
+        var sum = vec2<f32>(0.0);
+        for (var base = 0u; base < rect.inner; base += 64u) {
+            var b = vec2<f32>(0.0);
+            if base + lane < rect.inner { b = right[base + lane]; }
+            tile_right[lane] = b;
+            workgroupBarrier();
+            if row < rect.rows {
+                for (var sub = 0u; sub < 64u; sub += 8u) {
+                    let k = base + sub + lid.x;
+                    if k < rect.inner {
+                        let hi = max(row, k); let lo = min(row, k);
+                        let a = left[hi * (hi + 1u) / 2u + lo];
+                        sum = add_ds(sum, mul_ds(a, tile_right[sub + lid.x]));
+                    }
+                }
+            }
+            workgroupBarrier();
+        }
+        tile_left[lane] = sum;
+        workgroupBarrier();
+        if lid.x < 4u { tile_left[lane] = add_ds(tile_left[lane], tile_left[lane + 4u]); }
+        workgroupBarrier();
+        if lid.x < 2u { tile_left[lane] = add_ds(tile_left[lane], tile_left[lane + 2u]); }
+        workgroupBarrier();
+        if lid.x == 0u && row < rect.rows {
+            output[row] = add_ds(tile_left[lane], tile_left[lane + 1u]);
+        }
+        return;
+    }
     let first = select(0u, group.z * 512u, split_k);
     let last = select(rect.inner, min(rect.inner, first + 512u), split_k);
     var sum = vec2<f32>(0.0);
     for (var base = first; base < last; base += 8u) {
         var a = vec2<f32>(0.0); var b = vec2<f32>(0.0);
         if row < rect.rows && base + lid.x < rect.inner {
-            if (rect.flags & 1u) != 0u { a = left[(base + lid.x) * rect.rows + row]; }
-            else { a = left[row * rect.inner + base + lid.x]; }
+            let k = base + lid.x;
+            if (rect.flags & 16u) != 0u {
+                let hi = max(row, k); let lo = min(row, k);
+                a = left[hi * (hi + 1u) / 2u + lo];
+            } else if (rect.flags & 1u) != 0u { a = left[k * rect.rows + row]; }
+            else { a = left[row * rect.inner + k]; }
         }
         if col < rect.cols && base + lid.y < rect.inner {
             if (rect.flags & 2u) != 0u { b = right[col * rect.inner + base + lid.y]; }
@@ -138,10 +172,10 @@ fn revgxtb_grid_weight_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let g = gid.y; let i = gid.x;
     if g >= rect.rows || i >= rect.cols { return; }
     let base = 4u * g * rect.cols + i;
-    let psi = left[base]; let dx = left[base + rect.cols];
-    let dy = left[base + 2u * rect.cols]; let dz = left[base + 3u * rect.cols];
-    let a = right[5u * g]; let bx = right[5u * g + 1u];
-    let by = right[5u * g + 2u]; let bz = right[5u * g + 3u]; let c = right[5u * g + 4u];
+    let psi = output[base]; let dx = output[base + rect.cols];
+    let dy = output[base + 2u * rect.cols]; let dz = output[base + 3u * rect.cols];
+    let a = left[5u * g]; let bx = left[5u * g + 1u];
+    let by = left[5u * g + 2u]; let bz = left[5u * g + 3u]; let c = left[5u * g + 4u];
     output[base] = add_ds(add_ds(add_ds(mul_ds(a, psi), mul_ds(bx, dx)), mul_ds(by, dy)), mul_ds(bz, dz));
     output[base + rect.cols] = add_ds(mul_ds(bx, psi), mul_ds(c, dx));
     output[base + 2u * rect.cols] = add_ds(mul_ds(by, psi), mul_ds(c, dy));

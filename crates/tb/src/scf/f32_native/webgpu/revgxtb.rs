@@ -46,6 +46,128 @@ fn pack(values: &[f64]) -> Result<Vec<Ds>> {
         .collect()
 }
 
+fn upload_ds(context: &WebGpuContext, label: &str, values: &[f64]) -> Result<wgpu::Buffer> {
+    if values.is_empty() {
+        return context.create_storage(label, &[[0.0f32; 2]]);
+    }
+    if values.len() <= 8192 {
+        return context.create_storage(label, &pack(values)?);
+    }
+    let bytes = values
+        .len()
+        .checked_mul(size_of::<Ds>())
+        .ok_or_else(|| invalid("buffer size overflow"))?;
+    for &value in values {
+        let hi = value as f32;
+        let lo = (value - f64::from(hi)) as f32;
+        if !hi.is_finite() || !lo.is_finite() {
+            return Err(invalid("input exceeds finite double-single range"));
+        }
+    }
+    let buffer = context.allocate_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: bytes as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    context.telemetry.record_initialization(bytes);
+    const CHUNK_LEN: usize = 2_097_152;
+    let mut scratch = [[0.0f32; 2]; 1024];
+    let mut offset = 0u64;
+    for chunk in values.chunks(CHUNK_LEN) {
+        let chunk_bytes = chunk.len() * size_of::<Ds>();
+        let size = wgpu::BufferSize::new(chunk_bytes as u64)
+            .ok_or_else(|| invalid("empty upload chunk"))?;
+        {
+            let mut view = context
+                .queue
+                .write_buffer_with(&buffer, offset, size)
+                .ok_or_else(|| invalid("failed to stage buffer upload"))?;
+            let mut sub_offset = 0usize;
+            for sub in chunk.chunks(scratch.len()) {
+                for (dst, &value) in scratch.iter_mut().zip(sub) {
+                    let hi = value as f32;
+                    let lo = (value - f64::from(hi)) as f32;
+                    *dst = [hi, lo];
+                }
+                let sub_bytes = sub.len() * size_of::<Ds>();
+                view.slice(sub_offset..sub_offset + sub_bytes)
+                    .copy_from_slice(bytemuck::cast_slice(&scratch[..sub.len()]));
+                sub_offset += sub_bytes;
+            }
+        }
+        let _ = context.queue.submit([]);
+        context.reclaim_resources();
+        offset += chunk_bytes as u64;
+    }
+    Ok(buffer)
+}
+
+fn upload_ao_grid(
+    context: &WebGpuContext,
+    ao_grid: &crate::xtb::revgxtb::AoGridEvaluation,
+) -> Result<wgpu::Buffer> {
+    let total_elems = ao_grid
+        .ngrids
+        .checked_mul(4)
+        .and_then(|r| r.checked_mul(ao_grid.nao))
+        .ok_or_else(|| invalid("grid size overflow"))?;
+    if total_elems == 0 {
+        return context.create_storage("revgxtb AO grid", &[[0.0f32; 2]]);
+    }
+    let bytes = total_elems
+        .checked_mul(size_of::<Ds>())
+        .ok_or_else(|| invalid("buffer size overflow"))?;
+    let buffer = context.allocate_buffer(&wgpu::BufferDescriptor {
+        label: Some("revgxtb AO grid"),
+        size: bytes as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    context.telemetry.record_initialization(bytes);
+    const GRID_CHUNK: usize = 512;
+    let mut chunk_f64 = vec![0.0_f64; 4 * GRID_CHUNK.min(ao_grid.ngrids) * ao_grid.nao];
+    let mut scratch = [[0.0f32; 2]; 1024];
+    let mut offset = 0u64;
+    for g0 in (0..ao_grid.ngrids).step_by(GRID_CHUNK) {
+        let g_len = (ao_grid.ngrids - g0).min(GRID_CHUNK);
+        let elems = 4 * g_len * ao_grid.nao;
+        ao_grid.evaluate_chunk(g0, g0 + g_len, &mut chunk_f64[..elems]);
+        for &value in &chunk_f64[..elems] {
+            let hi = value as f32;
+            let lo = (value - f64::from(hi)) as f32;
+            if !hi.is_finite() || !lo.is_finite() {
+                return Err(invalid("input exceeds finite double-single range"));
+            }
+        }
+        let chunk_bytes = elems * size_of::<Ds>();
+        let size = wgpu::BufferSize::new(chunk_bytes as u64)
+            .ok_or_else(|| invalid("empty upload chunk"))?;
+        {
+            let mut view = context
+                .queue
+                .write_buffer_with(&buffer, offset, size)
+                .ok_or_else(|| invalid("failed to stage buffer upload"))?;
+            let mut sub_offset = 0usize;
+            for sub in chunk_f64[..elems].chunks(scratch.len()) {
+                for (dst, &value) in scratch.iter_mut().zip(sub) {
+                    let hi = value as f32;
+                    let lo = (value - f64::from(hi)) as f32;
+                    *dst = [hi, lo];
+                }
+                let sub_bytes = sub.len() * size_of::<Ds>();
+                view.slice(sub_offset..sub_offset + sub_bytes)
+                    .copy_from_slice(bytemuck::cast_slice(&scratch[..sub.len()]));
+                sub_offset += sub_bytes;
+            }
+        }
+        let _ = context.queue.submit([]);
+        context.reclaim_resources();
+        offset += chunk_bytes as u64;
+    }
+    Ok(buffer)
+}
+
 fn unpack(bytes: &[u8], len: usize) -> Result<Vec<f64>> {
     let values = pod_vec_from_bytes::<Ds>(bytes, len, "revgxtb double-single")?;
     values
@@ -64,14 +186,28 @@ fn unpack(bytes: &[u8], len: usize) -> Result<Vec<f64>> {
 
 /// Immutable geometry buffers; each evaluation owns its transient orbital buffers.
 pub(crate) struct RevgxtbGpu {
-    context: WebGpuContext,
     arithmetic: wgpu::Buffer,
     val_grad: wgpu::Buffer,
     g_kernel: wgpu::Buffer,
+    ao_eri: Option<wgpu::Buffer>,
     wb97mv_constants: wgpu::Buffer,
     n: usize,
     grids: usize,
     pairs: usize,
+    quartets: usize,
+    context: WebGpuContext,
+}
+
+impl Drop for RevgxtbGpu {
+    fn drop(&mut self) {
+        self.arithmetic.destroy();
+        self.val_grad.destroy();
+        self.g_kernel.destroy();
+        if let Some(ao_eri) = &self.ao_eri {
+            ao_eri.destroy();
+        }
+        self.wb97mv_constants.destroy();
+    }
 }
 
 impl std::fmt::Debug for RevgxtbGpu {
@@ -115,6 +251,71 @@ impl RevgxtbGpu {
         Ok(len)
     }
 
+    pub(crate) fn from_host(
+        n: usize,
+        grids: usize,
+        ao_grid: &crate::xtb::revgxtb::AoGridEvaluation,
+        g_kernel_host: &mut std::sync::Arc<Vec<f64>>,
+        eri_host: &mut std::sync::Arc<Vec<f64>>,
+    ) -> Result<Self> {
+        if n == 0 || grids == 0 {
+            return Err(invalid("empty AO basis or quadrature grid"));
+        }
+        let pairs = n
+            .checked_add(1)
+            .and_then(|v| n.checked_mul(v))
+            .map(|v| v / 2)
+            .ok_or_else(|| invalid("AO pair count overflow"))?;
+        let quartets = pairs
+            .checked_add(1)
+            .and_then(|v| pairs.checked_mul(v))
+            .map(|v| v / 2)
+            .ok_or_else(|| invalid("AO quartet count overflow"))?;
+        let rows = grids
+            .checked_mul(4)
+            .ok_or_else(|| invalid("grid size overflow"))?;
+        let context = WebGpuContext::request_blocking()?;
+        Self::check_len(&context, rows, n)?;
+        let expected_quartets = Self::check_len(&context, quartets, 1)?;
+        if ao_grid.nao != n
+            || ao_grid.ngrids != grids
+            || g_kernel_host.len() != expected_quartets
+            || eri_host.len() != expected_quartets
+        {
+            return Err(invalid("geometry buffer shape mismatch"));
+        }
+        Self::check_len(&context, grids, 6)?;
+        let arithmetic = context.create_uniform("revgxtb double-single arithmetic", &[0u32; 4]);
+        let val_grad = upload_ao_grid(&context, ao_grid)?;
+        let g_kernel = upload_ds(&context, "revgxtb Coulomb-exchange kernel", g_kernel_host)?;
+        *g_kernel_host = std::sync::Arc::new(Vec::new());
+        let ao_eri = upload_ds(&context, "revgxtb resident CC AO integrals", eri_host)?;
+        *eri_host = std::sync::Arc::new(Vec::new());
+        let wb97mv_constants = context.create_storage(
+            "revgxtb omegaB97M-V constants",
+            &pack(&crate::xtb::revgxtb::wb97mv_xc::shader_constants())?,
+        )?;
+        let encoder = context
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("revgxtb geometry upload flush"),
+            });
+        let _ = context.queue.submit(Some(encoder.finish()));
+        context.reclaim_resources();
+        Ok(Self {
+            arithmetic,
+            wb97mv_constants,
+            val_grad,
+            g_kernel,
+            ao_eri: Some(ao_eri),
+            n,
+            grids,
+            pairs,
+            quartets,
+            context,
+        })
+    }
+
     pub(crate) fn new(n: usize, grids: usize, val_grad: &[f64], g_kernel: &[f64]) -> Result<Self> {
         if n == 0 || grids == 0 {
             return Err(invalid("empty AO basis or quadrature grid"));
@@ -124,33 +325,46 @@ impl RevgxtbGpu {
             .and_then(|v| n.checked_mul(v))
             .map(|v| v / 2)
             .ok_or_else(|| invalid("AO pair count overflow"))?;
+        let quartets = pairs
+            .checked_add(1)
+            .and_then(|v| pairs.checked_mul(v))
+            .map(|v| v / 2)
+            .ok_or_else(|| invalid("AO quartet count overflow"))?;
         let rows = grids
             .checked_mul(4)
             .ok_or_else(|| invalid("grid size overflow"))?;
         let context = WebGpuContext::request_blocking()?;
         if val_grad.len() != Self::check_len(&context, rows, n)?
-            || g_kernel.len() != Self::check_len(&context, pairs, pairs)?
+            || g_kernel.len() != Self::check_len(&context, quartets, 1)?
         {
             return Err(invalid("geometry buffer shape mismatch"));
         }
         Self::check_len(&context, grids, 6)?;
         let arithmetic = context.create_uniform("revgxtb double-single arithmetic", &[0u32; 4]);
-        let val_grad = context.create_storage("revgxtb AO grid", &pack(val_grad)?)?;
-        let g_kernel =
-            context.create_storage("revgxtb Coulomb-exchange kernel", &pack(g_kernel)?)?;
+        let val_grad = upload_ds(&context, "revgxtb AO grid", val_grad)?;
+        let g_kernel = upload_ds(&context, "revgxtb Coulomb-exchange kernel", g_kernel)?;
         let wb97mv_constants = context.create_storage(
             "revgxtb omegaB97M-V constants",
             &pack(&crate::xtb::revgxtb::wb97mv_xc::shader_constants())?,
         )?;
+        let encoder = context
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("revgxtb geometry upload flush"),
+            });
+        let _ = context.queue.submit(Some(encoder.finish()));
+        context.reclaim_resources();
         Ok(Self {
-            context,
             arithmetic,
             wb97mv_constants,
             val_grad,
             g_kernel,
+            ao_eri: None,
             n,
             grids,
             pairs,
+            quartets,
+            context,
         })
     }
 
@@ -262,7 +476,7 @@ impl RevgxtbGpu {
         self.encode(
             &mut encoder,
             "revgxtb_matmul_main",
-            [self.pairs, 1, self.pairs, 0],
+            [self.pairs, 1, self.pairs, 16],
             &self.g_kernel,
             Some(&p),
             &fock,
@@ -304,9 +518,6 @@ impl RevgxtbGridEvaluation<'_> {
         let factors = gpu
             .context
             .create_storage("revgxtb XC factors", &pack(factors)?)?;
-        let weighted = gpu
-            .context
-            .create_output::<Ds>("revgxtb weighted orbitals", 4 * gpu.grids * self.occupied)?;
         let len = RevgxtbGpu::check_len(&gpu.context, gpu.n, self.occupied)?;
         let action = gpu
             .context
@@ -332,9 +543,9 @@ impl RevgxtbGridEvaluation<'_> {
             &mut encoder,
             "revgxtb_grid_weight_main",
             [gpu.grids, self.occupied, 0, 0],
+            &factors,
+            None,
             &self.mo,
-            Some(&factors),
-            &weighted,
         )?;
         gpu.encode(
             &mut encoder,
@@ -345,7 +556,7 @@ impl RevgxtbGridEvaluation<'_> {
                 4 * gpu.grids,
                 if chunks > 1 { 5 } else { 1 },
             ],
-            &weighted,
+            &self.mo,
             Some(&gpu.val_grad),
             partials.as_ref().unwrap_or(&action),
         )?;

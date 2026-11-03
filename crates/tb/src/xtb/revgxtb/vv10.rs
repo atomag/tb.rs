@@ -411,7 +411,37 @@ impl Vv10Plan {
             }
             (rows, error, omitted)
         };
-        let results: Vec<_> = tiles.iter().map(work).collect();
+        let n_tiles = tiles.len();
+        let n_threads = std::thread::available_parallelism()
+            .map(|k| k.get())
+            .unwrap_or(1)
+            .min(8);
+        let results: Vec<_> = if n_tiles >= 16 && n_threads > 1 {
+            let next_tile = std::sync::atomic::AtomicUsize::new(0);
+            let slots: Vec<std::sync::Mutex<Option<(Vec<[f64; 3]>, Bound, u64)>>> =
+                (0..n_tiles).map(|_| std::sync::Mutex::new(None)).collect();
+            std::thread::scope(|s| {
+                for _ in 0..n_threads {
+                    s.spawn(|| {
+                        loop {
+                            let idx =
+                                next_tile.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if idx >= n_tiles {
+                                break;
+                            }
+                            let res = work(&tiles[idx]);
+                            *slots[idx].lock().unwrap() = Some(res);
+                        }
+                    });
+                }
+            });
+            slots
+                .into_iter()
+                .map(|m| m.into_inner().unwrap().unwrap())
+                .collect()
+        } else {
+            tiles.iter().map(work).collect()
+        };
         let mut out = Vv10Output {
             energy: 0.0,
             exc: vec![0.0; n],

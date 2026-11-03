@@ -10,107 +10,89 @@
 @group(0) @binding(3) var<storage, read_write> potential: array<vec2<f32>>;
 fn rounding_mask() -> u32 { return p.w; }
 fn c(i: u32) -> FloatFloat { return ff(constants[i]); }
-struct Dual { re: FloatFloat, eps: array<FloatFloat, 3>, }
-fn dc(x: FloatFloat) -> Dual { var d: Dual; d.re = x; return d; }
-fn dn(x: f32) -> Dual { return dc(number(x)); }
-fn seed(x: FloatFloat, i: u32) -> Dual { var d = dc(x); d.eps[i] = number(1.0); return d; }
-fn chain(x: Dual, value: FloatFloat, derivative: FloatFloat) -> Dual {
-    var d = dc(value);
-    for (var i = 0u; i < 3u; i += 1u) { d.eps[i] = multiply_ff(x.eps[i], derivative); }
-    return d;
+struct Dual1 { re: FloatFloat, d: FloatFloat, }
+fn dc(x: FloatFloat) -> Dual1 { return Dual1(x, number(0.0)); }
+fn dn(x: f32) -> Dual1 { return dc(number(x)); }
+fn seed1(x: FloatFloat) -> Dual1 { return Dual1(x, number(1.0)); }
+fn chain(x: Dual1, value: FloatFloat, derivative: FloatFloat) -> Dual1 {
+    return Dual1(value, multiply_ff(x.d, derivative));
 }
-fn da(a: Dual, b: Dual) -> Dual {
-    var d = dc(add_ff(a.re, b.re));
-    for (var i = 0u; i < 3u; i += 1u) { d.eps[i] = add_ff(a.eps[i], b.eps[i]); }
-    return d;
+fn da(a: Dual1, b: Dual1) -> Dual1 {
+    return Dual1(add_ff(a.re, b.re), add_ff(a.d, b.d));
 }
-fn neg(a: Dual) -> Dual {
-    var d = dc(negate_ff(a.re));
-    for (var i = 0u; i < 3u; i += 1u) { d.eps[i] = negate_ff(a.eps[i]); }
-    return d;
+fn neg(a: Dual1) -> Dual1 {
+    return Dual1(negate_ff(a.re), negate_ff(a.d));
 }
-fn ds(a: Dual, b: Dual) -> Dual { return da(a, neg(b)); }
-fn dm(a: Dual, b: Dual) -> Dual {
-    var d = dc(multiply_ff(a.re, b.re));
-    for (var i = 0u; i < 3u; i += 1u) {
-        d.eps[i] = add_ff(multiply_ff(a.eps[i], b.re), multiply_ff(a.re, b.eps[i]));
-    }
-    return d;
+fn ds(a: Dual1, b: Dual1) -> Dual1 {
+    return Dual1(sub_ff(a.re, b.re), sub_ff(a.d, b.d));
 }
-fn dd(a: Dual, b: Dual) -> Dual {
+fn dm(a: Dual1, b: Dual1) -> Dual1 {
+    return Dual1(
+        multiply_ff(a.re, b.re),
+        add_ff(multiply_ff(a.d, b.re), multiply_ff(a.re, b.d)),
+    );
+}
+fn dd(a: Dual1, b: Dual1) -> Dual1 {
     let inv = divide_ff(number(1.0), b.re);
-    var d = dc(multiply_ff(a.re, inv));
-    for (var i = 0u; i < 3u; i += 1u) {
-        // Algebraically identical quotient rule, with no squared tiny denominator.
-        d.eps[i] = multiply_ff(sub_ff(a.eps[i], multiply_ff(d.re, b.eps[i])), inv);
-    }
-    return d;
+    let re = multiply_ff(a.re, inv);
+    // Algebraically identical quotient rule, with no squared tiny denominator.
+    return Dual1(re, multiply_ff(sub_ff(a.d, multiply_ff(re, b.d)), inv));
 }
-fn sq(a: Dual) -> Dual { return dm(a, a); }
-fn recip(a: Dual) -> Dual {
+fn sq(a: Dual1) -> Dual1 {
+    return Dual1(square_ff(a.re), scale_ff(multiply_ff(a.re, a.d), 2.0));
+}
+fn recip(a: Dual1) -> Dual1 {
     let v = divide_ff(number(1.0), a.re); return chain(a, v, negate_ff(square_ff(v)));
 }
-fn root(a: Dual) -> Dual {
+fn root(a: Dual1) -> Dual1 {
     let v = sqrt_ff(a.re); return chain(a, v, divide_ff(number(0.5), v));
 }
-fn cubert(a: Dual) -> Dual {
+fn cubert(a: Dual1) -> Dual1 {
     let v = cbrt_ff(a.re); return chain(a, v, divide_ff(number(1.0), scale_ff(square_ff(v), 3.0)));
 }
-fn expm1(a: Dual) -> Dual {
+fn expm1(a: Dual1) -> Dual1 {
     let v = expm1_ff(a.re); return chain(a, v, add_ff(v, number(1.0)));
 }
-fn log1p(a: Dual) -> Dual {
+fn log1p(a: Dual1) -> Dual1 {
     return chain(a, log1p_ff(a.re), divide_ff(number(1.0), add_ff(number(1.0), a.re)));
 }
-fn erf(a: Dual) -> Dual {
-    return chain(a, erf_ff_positive(a.re), multiply_ff(c(8u), exp_ff(negate_ff(square_ff(a.re)))));
+fn erf(a: Dual1) -> Dual1 {
+    let x2 = square_ff(a.re);
+    let emx2 = exp_ff(negate_ff(x2));
+    var erf_v = number(1.0);
+    if a.re.hi < 8.0 {
+        var term = number(1.0); var sum = term;
+        for (var j = 1u; j <= 256u; j += 1u) {
+            term = multiply_ff(term, divide_ff(scale_ff(x2, 2.0), number(f32(2u * j + 1u))));
+            sum = add_ff(sum, term);
+            if abs(term.hi) < abs(sum.hi) * 1e-16 { break; }
+        }
+        erf_v = multiply_ff(multiply_ff(c(8u), a.re), multiply_ff(emx2, sum));
+    }
+    return chain(a, erf_v, multiply_ff(c(8u), emx2));
 }
-fn attenuation(a: Dual) -> Dual {
+fn attenuation(a: Dual1) -> Dual1 {
     if greater_equal_ff(a.re, c(29u)) {
         let inv2 = sq(recip(a));
         var poly = dn(0.0);
         for (var i = 7; i >= 0; i -= 1) { poly = da(dm(poly, inv2), dc(c(9u + u32(i)))); }
         return dm(inv2, poly);
     }
-    let aux2 = expm1(dd(dn(-0.25), sq(a)));
-    let aux3 = da(dm(dm(dn(2.0), sq(a)), aux2), dn(0.5));
+    let a2 = sq(a);
+    let aux2 = expm1(dd(dn(-0.25), a2));
+    let aux3 = da(dm(dm(dn(2.0), a2), aux2), dn(0.5));
     return ds(dn(1.0), dm(dm(dc(c(30u)), a), da(dm(dc(c(7u)), erf(dd(dn(0.5), a))), dm(dm(dn(2.0), a), ds(aux2, aux3)))));
 }
-fn pw92(r: Dual, i: u32) -> Dual {
+fn pw92(r: Dual1, i: u32) -> Dual1 {
     let b = 17u + 6u * i;
     let sr = root(r);
-    let q = da(da(da(dm(dc(c(b + 2u)), sr), dm(dc(c(b + 3u)), r)), dm(dm(dc(c(b + 4u)), r), sr)), dm(dm(dc(c(b + 5u)), r), r));
+    let r2 = sq(r);
+    let q = da(da(da(dm(dc(c(b + 2u)), sr), dm(dc(c(b + 3u)), r)), dm(dm(dc(c(b + 4u)), r), sr)), dm(dc(c(b + 5u)), r2));
     let a = dc(c(b));
     return dm(dm(neg(a), da(dn(1.0), dm(dc(c(b + 1u)), r))), log1p(recip(dm(a, q))));
 }
-fn u(gamma: u32, x2: Dual) -> Dual {
+fn u(gamma: u32, x2: Dual1) -> Dual1 {
     let q = dm(dc(c(gamma)), x2); return dd(q, da(dn(1.0), q));
-}
-fn energy_unpolarized(n: Dual, sigma: Dual, tau: Dual) -> Dual {
-    let half = dn(0.5); let na = dm(n, half);
-    let saa = dm(sigma, dn(0.25)); let ta = dm(tau, half);
-    let rs = dd(dc(c(3u)), cubert(n));
-    let nr = cubert(na); let n23 = sq(nr); let n53 = dm(na, n23);
-    let n83_scaled = dm(dm(na, dn(4294967296.0)), dm(n53, dn(4294967296.0)));
-    let x2 = dd(saa, n83_scaled); let t = dd(ta, n53); let k = dc(c(4u));
-    let prefactor = dd(dc(c(5u)), rs);
-    let w = dd(ds(k, t), da(k, t)); let w2 = sq(w); let w4 = sq(w2); let w6 = dm(w4, w2);
-    var ex = dn(0.0); var parallel = ex; var stoll_sum = ex;
-    if greater_ff(na.re, c(0u)) {
-        let a = dm(dc(c(6u)), rs); let ux = u(31u, x2);
-        let ex_spin = dm(dm(prefactor, attenuation(a)), da(da(dc(c(32u)), dm(dc(c(33u)), ux)), dm(dc(c(34u)), w)));
-        let us = u(35u, x2); let us3 = dm(sq(us), us); let us4 = dm(us3, us);
-        let stoll_spin = dm(half, pw92(dd(dc(c(3u)), nr), 1u));
-        let polynomial = da(ds(ds(ds(dc(c(36u)), dm(dc(c(37u)), us4)), dm(dc(c(38u)), w)), dm(dc(c(39u)), w2)), dm(dm(dc(c(40u)), w4), us3));
-        ex = dm(dn(2.0), ex_spin); parallel = dm(dn(2.0), dm(stoll_spin, polynomial));
-        stoll_sum = dm(dn(2.0), stoll_spin);
-    }
-    let opposite = ds(pw92(rs, 0u), stoll_sum); let uo = u(41u, x2);
-    let os = da(ds(ds(da(da(dn(1.0), dm(dc(c(42u)), w)), dm(dc(c(43u)), w2)), dm(dm(dc(c(44u)), w2), uo)), dm(dc(c(45u)), w6)), dm(dm(dc(c(46u)), w6), uo));
-    return dm(n, da(da(ex, parallel), dm(opposite, os)));
-}
-fn floor_dual(x: FloatFloat, floor_value: FloatFloat, derivative: u32) -> Dual {
-    if greater_ff(floor_value, x) { return dc(floor_value); } return seed(x, derivative);
 }
 @compute @workgroup_size(64)
 fn revgxtb_wb97mv_main(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -120,12 +102,111 @@ fn revgxtb_wb97mv_main(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var d = 0u; d < 4u; d += 1u) { potential[4u * g + d] = vec2<f32>(bitcast<f32>(0x7fc00000u), 0.0); }
         return;
     }
-    var result = dn(0.0);
-    if greater_equal_ff(rho, c(0u)) {
-        var s = floor_dual(sigma, c(1u), 1u);
-        s.eps[1] = scale_ff(s.eps[1], 18446744073709551616.0);
-        result = energy_unpolarized(floor_dual(rho, c(0u), 0u), s, floor_dual(tau, c(2u), 2u));
-        potential[4u * g] = words(divide_ff(result.re, rho));
-    } else { potential[4u * g] = words(number(0.0)); }
-    for (var d = 0u; d < 3u; d += 1u) { potential[4u * g + 1u + d] = words(result.eps[d]); }
+    if !greater_equal_ff(rho, c(0u)) {
+        for (var d = 0u; d < 4u; d += 1u) { potential[4u * g + d] = words(number(0.0)); }
+        return;
+    }
+    let n = Dual1(rho, number(1.0));
+    var s_re = sigma; var s_d = number(18446744073709551616.0);
+    if greater_ff(c(1u), sigma) { s_re = c(1u); s_d = number(0.0); }
+    var tau_re = tau; var tau_d = number(1.0);
+    if greater_ff(c(2u), tau) { tau_re = c(2u); tau_d = number(0.0); }
+
+    let half = dn(0.5);
+    let na = dm(n, half);
+    let saa_re = scale_ff(s_re, 0.25);
+    let ta_re = scale_ff(tau_re, 0.5);
+    let rs = dd(dc(c(3u)), cubert(n));
+    let nr = cubert(na);
+    let n23 = sq(nr);
+    let n53 = dm(na, n23);
+    let n83_scaled = dm(dm(na, dn(4294967296.0)), dm(n53, dn(4294967296.0)));
+
+    let x2_n = dd(dc(saa_re), n83_scaled);
+    let x2_re = x2_n.re;
+    let dx2_dn = x2_n.d;
+    let dx2_ds = divide_ff(scale_ff(s_d, 0.25), n83_scaled.re);
+
+    let t_n = dd(dc(ta_re), n53);
+    let t_re = t_n.re;
+    let dt_dn = t_n.d;
+    let dt_dtau = divide_ff(scale_ff(tau_d, 0.5), n53.re);
+
+    let k = c(4u);
+    let w_1d = dd(ds(dc(k), seed1(t_re)), da(dc(k), seed1(t_re)));
+    let w = seed1(w_1d.re);
+    let w2 = sq(w); let w4 = sq(w2); let w6 = dm(w4, w2);
+    let x2 = seed1(x2_re);
+
+    var pw_vals: array<Dual1, 2>;
+    for (var sp = 0u; sp < 2u; sp += 1u) {
+        var r_arg = rs;
+        if sp == 1u { r_arg = dd(dc(c(3u)), nr); }
+        pw_vals[sp] = pw92(r_arg, sp);
+    }
+
+    var eps_n = dn(0.0);
+    var deps_dx2 = number(0.0);
+    var deps_dw = number(0.0);
+    var stoll_sum = dn(0.0);
+
+    if greater_ff(na.re, c(0u)) {
+        let a = dm(dc(c(6u)), rs);
+        let pref_att = dm(dd(dc(c(5u)), rs), attenuation(a));
+        let ux = u(31u, x2);
+        let fx_re = add_ff(add_ff(c(32u), multiply_ff(c(33u), ux.re)), multiply_ff(c(34u), w.re));
+        let dfx_dx2 = multiply_ff(c(33u), ux.d);
+        let dfx_dw = c(34u);
+
+        let us = u(35u, x2); let us3 = dm(sq(us), us); let us4 = dm(us3, us);
+        stoll_sum = pw_vals[1];
+        let poly_re = add_ff(
+            sub_ff(sub_ff(sub_ff(c(36u), multiply_ff(c(37u), us4.re)), multiply_ff(c(38u), w.re)), multiply_ff(c(39u), w2.re)),
+            multiply_ff(multiply_ff(c(40u), w4.re), us3.re)
+        );
+        let dpoly_dx2 = sub_ff(multiply_ff(multiply_ff(c(40u), w4.re), us3.d), multiply_ff(c(37u), us4.d));
+        let dpoly_dw = sub_ff(
+            sub_ff(multiply_ff(multiply_ff(c(40u), w4.d), us3.re), c(38u)),
+            multiply_ff(c(39u), w2.d)
+        );
+
+        let two_pa = dm(dn(2.0), pref_att);
+        eps_n = da(dm(two_pa, dc(fx_re)), dm(stoll_sum, dc(poly_re)));
+        deps_dx2 = add_ff(multiply_ff(two_pa.re, dfx_dx2), multiply_ff(stoll_sum.re, dpoly_dx2));
+        deps_dw = add_ff(multiply_ff(two_pa.re, dfx_dw), multiply_ff(stoll_sum.re, dpoly_dw));
+    }
+
+    let opposite = ds(pw_vals[0], stoll_sum);
+    let uo = u(41u, x2);
+    let os_re = add_ff(
+        sub_ff(
+            sub_ff(add_ff(add_ff(number(1.0), multiply_ff(c(42u), w.re)), multiply_ff(c(43u), w2.re)), multiply_ff(multiply_ff(c(44u), w2.re), uo.re)),
+            multiply_ff(c(45u), w6.re)
+        ),
+        multiply_ff(multiply_ff(c(46u), w6.re), uo.re)
+    );
+    let dos_dx2 = multiply_ff(sub_ff(multiply_ff(c(46u), w6.re), multiply_ff(c(44u), w2.re)), uo.d);
+    let dos_dw = add_ff(
+        sub_ff(
+            sub_ff(add_ff(c(42u), multiply_ff(c(43u), w2.d)), multiply_ff(multiply_ff(c(44u), w2.d), uo.re)),
+            multiply_ff(c(45u), w6.d)
+        ),
+        multiply_ff(multiply_ff(c(46u), w6.d), uo.re)
+    );
+
+    eps_n = da(eps_n, dm(opposite, dc(os_re)));
+    deps_dx2 = add_ff(deps_dx2, multiply_ff(opposite.re, dos_dx2));
+    deps_dw = add_ff(deps_dw, multiply_ff(opposite.re, dos_dw));
+
+    let deps_dt = multiply_ff(deps_dw, w_1d.d);
+    let deps_dn_total = add_ff(eps_n.d, add_ff(multiply_ff(deps_dx2, dx2_dn), multiply_ff(deps_dt, dt_dn)));
+
+    let vrho = add_ff(eps_n.re, multiply_ff(rho, deps_dn_total));
+    let vsigma = multiply_ff(rho, multiply_ff(deps_dx2, dx2_ds));
+    let vtau = multiply_ff(rho, multiply_ff(deps_dt, dt_dtau));
+
+    potential[4u * g] = words(eps_n.re);
+    potential[4u * g + 1u] = words(vrho);
+    potential[4u * g + 2u] = words(vsigma);
+    potential[4u * g + 3u] = words(vtau);
 }

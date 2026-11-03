@@ -33,13 +33,7 @@ pub(crate) struct ResidentMatchedResult {
     pub(crate) cc_states: Vec<Vec<f64>>,
 }
 
-struct FragmentGraph {
-    parameters: wgpu::Buffer,
-    cc: ResidentRccsd,
-    prepare: ResidentCcPreparation,
-}
-
-pub(crate) struct ResidentMatched {
+pub(crate) struct ResidentMatched<'a> {
     parameters: wgpu::Buffer,
     constants: wgpu::Buffer,
     frame: wgpu::Buffer,
@@ -58,17 +52,17 @@ pub(crate) struct ResidentMatched {
     diagonal: wgpu::Buffer,
     gradient: wgpu::Buffer,
     energy: wgpu::Buffer,
-    corrected_density: wgpu::Buffer,
-    fragment_results: wgpu::Buffer,
-    ao_eri: wgpu::Buffer,
-    dipoles: wgpu::Buffer,
-    fragment_pairs: wgpu::Buffer,
+    reference_energy: wgpu::Buffer,
     retained: ResidentCayley,
     external: ResidentCayley,
-    reference: ResidentPhysical,
-    full: ResidentPhysical,
+    physical: ResidentPhysical,
     optimizer: ResidentBfgs,
-    fragments: Vec<FragmentGraph>,
+    shape: [u32; 8],
+    ao_eri: &'a [f64],
+    dipoles: &'a [f64],
+    fragments: &'a [CcFragment],
+    fragment_pairs: &'a [f64],
+    periodic: bool,
     n: usize,
     native: usize,
     occupied: usize,
@@ -78,10 +72,10 @@ pub(crate) struct ResidentMatched {
     tolerance: f64,
 }
 
-impl ResidentMatched {
+impl<'a> ResidentMatched<'a> {
     pub(crate) fn new(
         gpu: &RevgxtbGpu,
-        input: &ResidentMatchedInput<'_>,
+        input: &'a ResidentMatchedInput<'a>,
         initial: &[f64],
         tolerance: f64,
     ) -> Result<Self> {
@@ -95,7 +89,10 @@ impl ResidentMatched {
             || input.frame.len() != n * (n0 + nq)
             || input.native_coeff.len() != n0 * n0
             || input.native_fock.len() != n0 * n0
-            || input.ao_eri.len() != gpu.pairs * gpu.pairs
+            || (gpu.ao_eri.is_none() && input.ao_eri.len() != gpu.quartets)
+            || (gpu.ao_eri.is_some()
+                && !input.ao_eri.is_empty()
+                && input.ao_eri.len() != gpu.quartets)
             || input.dipoles.len() != 3 * n * n
             || input.fragment_pairs.len() != input.fragments.len() * (input.fragments.len() - 1)
             || input.rotation_mask.len() != o * nq
@@ -114,11 +111,7 @@ impl ResidentMatched {
         };
         let upload = |label, data: &[f64]| -> Result<wgpu::Buffer> {
             RevgxtbGpu::check_len(c, data.len().max(1), 1)?;
-            if data.is_empty() {
-                c.create_storage(label, &[[0.0f32; 2]])
-            } else {
-                c.create_storage(label, &pack(data)?)
-            }
+            upload_ds(c, label, data)
         };
         let shape = [
             to_u32(n, "matched AO")?,
@@ -130,33 +123,19 @@ impl ResidentMatched {
             u32::from(input.periodic),
             0,
         ];
-        let options = RccsdOptions {
-            max_cycles: 4,
-            conv_tol: 2e-4,
-            conv_tol_normt: 5e-3,
-            iterative_damping: 0.85,
-            level_shift: 0.08,
-            compute_diagnostics: false,
-            ..Default::default()
-        };
-        let mut fragments = Vec::new();
-        for (fid, fragment) in input.fragments.iter().enumerate() {
+        for fragment in input.fragments {
             if fragment.occupied.is_empty() {
                 continue;
             }
             let vp = fragment.native_virtual.len().min(8);
             let vq = fragment.external.len().min(10);
-            let cc =
-                ResidentRccsd::new(gpu, fragment.occupied.len().min(6), vp + vq, vp, &options)?;
-            let prepare =
-                ResidentCcPreparation::new(gpu, &cc, o, n0, nq, fragment, input.periodic)?;
-            let mut fragment_shape = shape;
-            fragment_shape[5] = fid as u32;
-            fragments.push(FragmentGraph {
-                parameters: c.create_uniform("revgxtb fragment shape", &fragment_shape),
-                cc,
-                prepare,
-            });
+            if vp + vq == 0
+                || fragment.occupied.iter().any(|&i| i >= o)
+                || fragment.native_virtual.iter().any(|&a| a >= n0 - o)
+                || fragment.external.iter().any(|&a| a >= nq)
+            {
+                return Err(invalid("CC fragment topology mismatch"));
+            }
         }
         Ok(Self {
             parameters: c.create_uniform("revgxtb matched shape", &shape),
@@ -180,20 +159,17 @@ impl ResidentMatched {
             diagonal: output("revgxtb resident preconditioner", dimension)?,
             gradient: output("revgxtb resident full gradient", dimension)?,
             energy: output("revgxtb resident matched energy", 4)?,
-            corrected_density: output("revgxtb resident corrected density", n * n)?,
-            fragment_results: output(
-                "revgxtb resident fragment results",
-                6 * input.fragments.len(),
-            )?,
-            ao_eri: upload("revgxtb resident CC AO integrals", input.ao_eri)?,
-            dipoles: upload("revgxtb resident dipole operators", input.dipoles)?,
-            fragment_pairs: upload("revgxtb fragment geometry", input.fragment_pairs)?,
+            reference_energy: output("revgxtb resident reference energy", 2)?,
             retained: ResidentCayley::new(gpu, o, n0 - o, 0)?,
             external: ResidentCayley::new(gpu, o, nq, retained)?,
-            reference: ResidentPhysical::new(gpu, o, &input.physical)?,
-            full: ResidentPhysical::new(gpu, o, &input.physical)?,
+            physical: ResidentPhysical::new(gpu, o, &input.physical)?,
             optimizer: ResidentBfgs::new(gpu, initial, retained, input.rotation_mask, tolerance)?,
-            fragments,
+            shape,
+            ao_eri: input.ao_eri,
+            dipoles: input.dipoles,
+            fragments: input.fragments,
+            fragment_pairs: input.fragment_pairs,
+            periodic: input.periodic,
             n,
             native: n0,
             occupied: o,
@@ -238,8 +214,9 @@ impl ResidentMatched {
         )?;
         self.retained
             .encode_frame(gpu, encoder, &self.frame, self.n, &self.reference_occ)?;
-        self.reference
+        self.physical
             .encode(gpu, encoder, &self.reference_occ, None)?;
+        encoder.copy_buffer_to_buffer(&self.physical.energy, 0, &self.reference_energy, 0, 16);
         self.dispatch(
             gpu,
             encoder,
@@ -263,8 +240,8 @@ impl ResidentMatched {
             &[
                 (1, &self.frame),
                 (2, &self.reference_occ),
-                (3, &self.reference.action),
-                (4, &self.reference.fock),
+                (3, &self.physical.action),
+                (4, &self.physical.fock),
                 (6, &self.base_minus_ref),
                 (7, &self.spectra),
                 (8, &self.q_frame),
@@ -286,13 +263,13 @@ impl ResidentMatched {
             .encode(gpu, encoder, &self.optimizer.trial_x, true)?;
         self.external
             .encode_frame(gpu, encoder, &self.q_frame, n, &self.full_occ)?;
-        self.full.encode(gpu, encoder, &self.full_occ, None)?;
+        self.physical.encode(gpu, encoder, &self.full_occ, None)?;
         gpu.encode(
             encoder,
             "revgxtb_matmul_main",
             [o + nq, o, n, 2],
             &self.q_frame,
-            Some(&self.full.action),
+            Some(&self.physical.action),
             &self.external_m,
         )?;
         self.external
@@ -303,7 +280,7 @@ impl ResidentMatched {
                 "revgxtb_matmul_main",
                 [n0, o, n, 2],
                 &self.frame,
-                Some(&self.full.action),
+                Some(&self.physical.action),
                 &self.retained_projection,
             )?;
             self.dispatch(
@@ -328,98 +305,20 @@ impl ResidentMatched {
             "revgxtb_matched_energy_main",
             None,
             &[
-                (1, &self.full.energy),
-                (2, &self.reference.energy),
+                (1, &self.physical.energy),
+                (2, &self.reference_energy),
                 (3, &self.external.coordinates),
                 (5, &self.constants),
                 (6, &self.energy),
             ],
-            1,
-        )
-    }
-    fn correct(&self, gpu: &RevgxtbGpu, encoder: &mut impl CommandSink) -> Result<()> {
-        encoder.copy_buffer_to_buffer(
-            &self.full.density,
-            0,
-            &self.corrected_density,
-            0,
-            (self.n * self.n * 8) as u64,
-        );
-        encoder.clear_buffer(&self.fragment_results, 0, None);
-        for fragment in &self.fragments {
-            fragment.prepare.encode(
-                &fragment.cc,
-                gpu,
-                encoder,
-                &self.ao_eri,
-                &self.frame,
-                &self.reference_occ,
-                &self.full_occ,
-                &self.external.coordinates,
-                &self.spectra,
-            )?;
-            fragment.cc.encode_solve(gpu, encoder)?;
-            fragment.cc.encode_post(gpu, encoder)?;
-            fragment
-                .cc
-                .encode_density_ao(gpu, encoder, &fragment.prepare.mo)?;
-            self.dispatch(
-                gpu,
-                encoder,
-                "revgxtb_cc_density_main",
-                None,
-                &[
-                    (1, fragment.cc.density_ao()),
-                    (5, &self.constants),
-                    (6, &self.corrected_density),
-                ],
-                self.n * self.n,
-            )?;
-            self.dispatch(
-                gpu,
-                encoder,
-                "revgxtb_cc_fragment_main",
-                Some(&fragment.parameters),
-                &[
-                    (1, &fragment.cc.state),
-                    (2, fragment.cc.density_ao()),
-                    (3, &self.dipoles),
-                    (5, &self.constants),
-                    (6, &self.fragment_results),
-                ],
-                1,
-            )?;
-        }
-        self.dispatch(
-            gpu,
-            encoder,
-            "revgxtb_cc_finalize_main",
-            None,
-            &[
-                (1, &self.fragment_results),
-                (2, &self.fragment_pairs),
-                (5, &self.constants),
-                (6, &self.energy),
-            ],
-            1,
+            64,
         )
     }
     pub(crate) fn minimize(
-        &self,
+        self,
         gpu: &RevgxtbGpu,
         max_iter: usize,
     ) -> Result<ResidentMatchedResult> {
-        let mut initial = RecordedCommands::default();
-        self.initialize(gpu, &mut initial)?;
-        self.evaluate(gpu, &mut initial)?;
-        self.optimizer.initialize(
-            gpu,
-            &mut initial,
-            &self.diagonal,
-            &self.gradient,
-            &self.energy,
-            &self.external.status,
-        )?;
         let mut direction = RecordedCommands::default();
         self.optimizer
             .direction(gpu, &mut direction, &self.diagonal)?;
@@ -433,8 +332,6 @@ impl ResidentMatched {
             &self.energy,
             &self.external.status,
         )?;
-        let mut correction = RecordedCommands::default();
-        self.correct(gpu, &mut correction)?;
         let direction = GatedCommands::new(
             gpu,
             direction,
@@ -463,7 +360,16 @@ impl ResidentMatched {
                 .device
                 .create_command_encoder(&Default::default());
             if first == 0 {
-                initial.encode(&gpu.context, &mut encoder);
+                self.initialize(gpu, &mut encoder)?;
+                self.evaluate(gpu, &mut encoder)?;
+                self.optimizer.initialize(
+                    gpu,
+                    &mut encoder,
+                    &self.diagonal,
+                    &self.gradient,
+                    &self.energy,
+                    &self.external.status,
+                )?;
             }
             for _ in first..(first + 8).min(attempts) {
                 direction.encode(gpu, &mut encoder);
@@ -475,74 +381,295 @@ impl ResidentMatched {
                 break;
             }
         }
+        drop((direction, trial));
         match status[0] {
             2 | 3 => {}
-            4 => return Err(invalid("resident orbital-chart line search failed")),
+            4 => {
+                drop(self);
+                gpu.context.reclaim_resources();
+                return Err(invalid("resident orbital-chart line search failed"));
+            }
             5 => {
+                drop(self);
+                gpu.context.reclaim_resources();
                 return Err(invalid(
                     "nonfinite or rank-deficient initial resident evaluation",
-                ))
+                ));
             }
             _ => {
+                drop(self);
+                gpu.context.reclaim_resources();
                 return Err(invalid(
                     "resident orbital-chart minimization exceeded max_iter",
-                ))
+                ));
             }
         }
-        let mut encoder = gpu
-            .context
-            .device
-            .create_command_encoder(&Default::default());
-        correction.encode(&gpu.context, &mut encoder);
-        let mut sources = vec![
-            (&self.optimizer.accepted_x, self.dimension * 8),
-            (&self.gradient, self.dimension * 8),
-            (&self.energy, 32),
-            (&self.corrected_density, self.n * self.n * 8),
-            (&self.native_density, self.native * self.native * 8),
-            (&self.retained.status, 4),
-            (&self.fragment_results, 6 * self.fragment_count * 8),
-        ];
-        for fragment in &self.fragments {
-            sources.push((&fragment.cc.state, 128));
+        let Self {
+            parameters,
+            constants,
+            frame,
+            native_coeff,
+            native_fock,
+            native_occ,
+            native_density,
+            reference_occ,
+            full_occ,
+            q_frame,
+            base_minus_ref,
+            retained_projection,
+            retained_m,
+            external_m,
+            spectra,
+            diagonal,
+            gradient,
+            energy,
+            reference_energy,
+            retained,
+            external,
+            physical,
+            optimizer,
+            shape,
+            ao_eri,
+            dipoles,
+            fragments,
+            fragment_pairs,
+            periodic,
+            n,
+            native: n0,
+            occupied: o,
+            nq,
+            dimension,
+            fragment_count,
+            ..
+        } = self;
+        let corrected_density = physical.density.clone();
+        let accepted_x = optimizer.accepted_x.clone();
+        let retained_status = retained.status.clone();
+        let ext_coords = external.coordinates.clone();
+        drop((
+            native_coeff,
+            native_fock,
+            native_occ,
+            q_frame,
+            base_minus_ref,
+            retained_projection,
+            retained_m,
+            external_m,
+            diagonal,
+            reference_energy,
+            retained,
+            external,
+            physical,
+            optimizer,
+        ));
+        gpu.context.reclaim_resources();
+
+        let c = &gpu.context;
+        let output = |label: &str, len: usize| -> Result<wgpu::Buffer> {
+            RevgxtbGpu::check_len(c, len.max(1), 1)?;
+            c.create_output::<Ds>(label, len.max(1))
+        };
+        let upload = |label, data: &[f64]| -> Result<wgpu::Buffer> {
+            RevgxtbGpu::check_len(c, data.len().max(1), 1)?;
+            upload_ds(c, label, data)
+        };
+        let fragment_results = output("revgxtb resident fragment results", 6 * fragment_count)?;
+        let uploaded_ao_eri = if gpu.ao_eri.is_none() {
+            Some(upload("revgxtb resident CC AO integrals", ao_eri)?)
+        } else {
+            None
+        };
+        let ao_eri_buf = gpu
+            .ao_eri
+            .as_ref()
+            .or(uploaded_ao_eri.as_ref())
+            .expect("resident AO ERI buffer");
+        let dipoles_buf = upload("revgxtb resident dipole operators", dipoles)?;
+        let pairs_buf = upload("revgxtb fragment geometry", fragment_pairs)?;
+        let options = RccsdOptions {
+            max_cycles: 4,
+            conv_tol: 2e-4,
+            conv_tol_normt: 5e-3,
+            iterative_damping: 0.85,
+            level_shift: 0.08,
+            compute_diagnostics: false,
+            ..Default::default()
+        };
+        let dispatch_stage = |encoder: &mut wgpu::CommandEncoder,
+                              entry: &str,
+                              shape_buf: Option<&wgpu::Buffer>,
+                              bindings: &[(u32, &wgpu::Buffer)],
+                              len: usize|
+         -> Result<()> {
+            let kernel = find_kernel(entry)?;
+            let groups = to_u32(
+                len.div_ceil(kernel.workgroup_size[0] as usize),
+                "matched dispatch",
+            )?;
+            if groups > c.limits().max_compute_workgroups_per_dimension {
+                return Err(invalid("matched dispatch exceeds device limit"));
+            }
+            let mut all = Vec::with_capacity(bindings.len() + 1);
+            all.push((0, shape_buf.unwrap_or(&parameters)));
+            all.extend_from_slice(bindings);
+            encoder.dispatch(c, kernel, &all, [groups, 1, 1]);
+            Ok(())
+        };
+        let mut encoder = c.device.create_command_encoder(&Default::default());
+        encoder.clear_buffer(&fragment_results, 0, None);
+        let mut cc_states = Vec::new();
+        let mut cc_graphs = Vec::new();
+        let mut reusable_cc: Option<((usize, usize, usize), ResidentRccsd, ResidentCcPreparation)> =
+            None;
+        for (fid, fragment) in fragments.iter().enumerate() {
+            if fragment.occupied.is_empty() {
+                continue;
+            }
+            let fo = fragment.occupied.len().min(6);
+            let vp = fragment.native_virtual.len().min(8);
+            let vq = fragment.external.len().min(10);
+            let dims = (fo, vp + vq, vp);
+            if let Some((prev_dims, cc, prepare)) = &mut reusable_cc {
+                if *prev_dims == dims {
+                    let old_meta = prepare.rebind(gpu, cc, o, n0, nq, fragment, periodic)?;
+                    cc_graphs.push(old_meta);
+                } else {
+                    let new_cc = ResidentRccsd::new(gpu, fo, vp + vq, vp, &options)?;
+                    let new_prep =
+                        ResidentCcPreparation::new(gpu, &new_cc, o, n0, nq, fragment, periodic)?;
+                    reusable_cc = Some((dims, new_cc, new_prep));
+                }
+            } else {
+                let new_cc = ResidentRccsd::new(gpu, fo, vp + vq, vp, &options)?;
+                let new_prep =
+                    ResidentCcPreparation::new(gpu, &new_cc, o, n0, nq, fragment, periodic)?;
+                reusable_cc = Some((dims, new_cc, new_prep));
+            }
+            let (_, cc, prepare) = reusable_cc.as_ref().expect("CC graph initialized above");
+            let mut fragment_shape = shape;
+            fragment_shape[5] = fid as u32;
+            let frag_params = c.create_uniform("revgxtb fragment shape", &fragment_shape);
+            prepare.encode(
+                cc,
+                gpu,
+                &mut encoder,
+                ao_eri_buf,
+                &frame,
+                &reference_occ,
+                &full_occ,
+                &ext_coords,
+                &spectra,
+            )?;
+            cc.encode_solve(gpu, &mut encoder)?;
+            cc.encode_post(gpu, &mut encoder)?;
+            cc.encode_density_ao(gpu, &mut encoder, &prepare.mo)?;
+            dispatch_stage(
+                &mut encoder,
+                "revgxtb_cc_density_main",
+                None,
+                &[
+                    (1, cc.density_ao()),
+                    (5, &constants),
+                    (6, &corrected_density),
+                ],
+                n * n,
+            )?;
+            dispatch_stage(
+                &mut encoder,
+                "revgxtb_cc_fragment_main",
+                Some(&frag_params),
+                &[
+                    (1, &cc.state),
+                    (2, cc.density_ao()),
+                    (3, &dipoles_buf),
+                    (5, &constants),
+                    (6, &fragment_results),
+                ],
+                64,
+            )?;
+            let state_out = output("revgxtb fragment CC state", 16)?;
+            encoder.copy_buffer_to_buffer(&cc.state, 0, &state_out, 0, 128);
+            cc_states.push((state_out, frag_params));
         }
-        gpu.context
-            .begin_readback_many(encoder, &sources, "revgxtb complete terminal result")?
-            .finish(|s| {
-                if pod_vec_from_bytes::<u32>(s[5], 1, "retained chart status")?[0] != 0 {
-                    return Err(invalid("retained chart factorization failed"));
-                }
-                let fragments = unpack(s[6], 6 * self.fragment_count)?;
-                if fragments.chunks_exact(6).any(|row| row[5] != 0.0) {
-                    return Err(invalid("resident coupled-cluster evaluation failed"));
-                }
-                let e = unpack(s[2], 4)?;
-                Ok(ResidentMatchedResult {
-                    coordinates: unpack(s[0], self.dimension)?,
-                    iterations: status[1] as usize,
-                    status_checkpoints: checkpoints,
-                    evaluation: MatchedExternalEvaluation {
-                        energy_hartree: e[0],
-                        native_energy_hartree: e[1],
-                        external_increment_hartree: e[2],
-                        probe_energy_hartree: e[3],
-                        gradient: unpack(s[1], self.dimension)?,
-                        density: Array2::from_shape_vec(
-                            (self.n, self.n),
-                            unpack(s[3], self.n * self.n)?,
-                        )
+        dispatch_stage(
+            &mut encoder,
+            "revgxtb_cc_finalize_main",
+            None,
+            &[
+                (1, &fragment_results),
+                (2, &pairs_buf),
+                (5, &constants),
+                (6, &energy),
+            ],
+            1,
+        )?;
+        let mut sources = vec![
+            (&accepted_x, dimension * 8),
+            (&gradient, dimension * 8),
+            (&energy, 32),
+            (&corrected_density, n * n * 8),
+            (&native_density, n0 * n0 * 8),
+            (&retained_status, 4),
+            (&fragment_results, 6 * fragment_count * 8),
+        ];
+        for (state, _) in &cc_states {
+            sources.push((state, 128));
+        }
+        let ticket =
+            c.begin_readback_many(encoder, &sources, "revgxtb complete terminal result")?;
+        drop((
+            parameters,
+            constants,
+            frame,
+            native_density,
+            reference_occ,
+            full_occ,
+            spectra,
+            gradient,
+            energy,
+            corrected_density,
+            accepted_x,
+            retained_status,
+            ext_coords,
+            fragment_results,
+            uploaded_ao_eri,
+            dipoles_buf,
+            pairs_buf,
+            cc_states,
+            cc_graphs,
+            reusable_cc,
+        ));
+        let out = ticket.finish(|s| {
+            if pod_vec_from_bytes::<u32>(s[5], 1, "retained chart status")?[0] != 0 {
+                return Err(invalid("retained chart factorization failed"));
+            }
+            let fragments = unpack(s[6], 6 * fragment_count)?;
+            if fragments.chunks_exact(6).any(|row| row[5] != 0.0) {
+                return Err(invalid("resident coupled-cluster evaluation failed"));
+            }
+            let e = unpack(s[2], 4)?;
+            Ok(ResidentMatchedResult {
+                coordinates: unpack(s[0], dimension)?,
+                iterations: status[1] as usize,
+                status_checkpoints: checkpoints,
+                evaluation: MatchedExternalEvaluation {
+                    energy_hartree: e[0],
+                    native_energy_hartree: e[1],
+                    external_increment_hartree: e[2],
+                    probe_energy_hartree: e[3],
+                    gradient: unpack(s[1], dimension)?,
+                    density: Array2::from_shape_vec((n, n), unpack(s[3], n * n)?)
                         .map_err(|_| invalid("terminal density layout"))?,
-                        native_density: Array2::from_shape_vec(
-                            (self.native, self.native),
-                            unpack(s[4], self.native * self.native)?,
-                        )
+                    native_density: Array2::from_shape_vec((n0, n0), unpack(s[4], n0 * n0)?)
                         .map_err(|_| invalid("terminal native density layout"))?,
-                    },
-                    cc_states: s[7..]
-                        .iter()
-                        .map(|s| unpack(s, 16))
-                        .collect::<Result<_>>()?,
-                })
+                },
+                cc_states: s[7..]
+                    .iter()
+                    .map(|s| unpack(s, 16))
+                    .collect::<Result<_>>()?,
             })
+        });
+        c.reclaim_resources();
+        out
     }
 }

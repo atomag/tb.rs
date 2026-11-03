@@ -139,27 +139,23 @@ impl MatchedExternalWb97mV<'_> {
             .iter()
             .flat_map(|d| d.iter().copied())
             .collect();
-        let graph = ResidentMatched::new(
-            gpu,
-            &ResidentMatchedInput {
-                physical: self.physical.resident_input()?,
-                occupied: self.nocc,
-                native: n0,
-                external: nq,
-                frame: self.frame.as_slice(),
-                native_coeff: self.native_coeff.as_slice(),
-                native_fock: native_fock.as_slice(),
-                native_energy,
-                ao_eri: &self.physical.eri,
-                dipoles: &dipoles,
-                fragments: &fragments,
-                fragment_pairs: &fragment_pairs,
-                rotation_mask: &rotation_mask,
-                periodic: !matches!(self.physical.structure.periodic, PeriodicBoundary::None),
-            },
-            initial,
-            grad_tol,
-        )?;
+        let input = ResidentMatchedInput {
+            physical: self.physical.resident_input()?,
+            occupied: self.nocc,
+            native: n0,
+            external: nq,
+            frame: self.frame.as_slice(),
+            native_coeff: self.native_coeff.as_slice(),
+            native_fock: native_fock.as_slice(),
+            native_energy,
+            ao_eri: &self.physical.eri,
+            dipoles: &dipoles,
+            fragments: &fragments,
+            fragment_pairs: &fragment_pairs,
+            rotation_mask: &rotation_mask,
+            periodic: !matches!(self.physical.structure.periodic, PeriodicBoundary::None),
+        };
+        let graph = ResidentMatched::new(gpu, &input, initial, grad_tol)?;
         let result = graph.minimize(gpu, max_iter)?;
         let report = RevGxtbGpuReport {
             adapter: gpu.adapter_name().to_owned(),

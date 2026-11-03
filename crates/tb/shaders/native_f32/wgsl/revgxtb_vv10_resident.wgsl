@@ -57,11 +57,18 @@ fn revgxtb_vv10_tiles_main(@builtin(global_invocation_id) id: vec3<u32>) {
     tiles[12u*t+3u]=words(weight); tiles[12u*t+4u]=words(dr); tiles[12u*t+5u]=words(ds);
     tiles[12u*t+6u]=words(number(f32(count)));
 }
-@compute @workgroup_size(1)
-fn revgxtb_vv10_count_main() {
-    var count=number(0.0);
-    for (var t=0u;t<p.y;t+=1u) { count=add_ff(count,tile_value(t,6u)); }
-    tiles[12u*p.y]=words(count);
+var<workgroup> wg_count: array<vec2<f32>, 64>;
+@compute @workgroup_size(64)
+fn revgxtb_vv10_count_main(@builtin(local_invocation_id) local: vec3<u32>) {
+    let lane=local.x; var count=number(0.0);
+    for (var t=lane;t<p.y;t+=64u) { count=add_ff(count,tile_value(t,6u)); }
+    wg_count[lane]=words(count);
+    workgroupBarrier();
+    for (var s=32u;s>0u;s>>=1u) {
+        if lane<s { wg_count[lane]=words(add_ff(ff(wg_count[lane]),ff(wg_count[lane+s]))); }
+        workgroupBarrier();
+    }
+    if lane==0u { tiles[12u*p.y]=wg_count[0]; }
 }
 struct Bound { exc: FloatFloat, rho: FloatFloat, sigma: FloatFloat, }
 fn distance_squared(a: u32,b: u32) -> FloatFloat {

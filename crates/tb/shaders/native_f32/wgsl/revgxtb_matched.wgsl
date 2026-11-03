@@ -80,13 +80,26 @@ fn revgxtb_matched_retained_main(@builtin(global_invocation_id) id:vec3<u32>){
     for(var j=0u;j<p.o;j+=1u){sum=add_ff(sum,multiply_ff(ff(a[row*p.o+j]),ff(b[i*p.o+j])));}
     out[k]=words(add_ff(sum,ff(d[k])));
 }
+var<workgroup> wg_zero:array<u32,64>;
+var<workgroup> wg_dip0:array<vec2<f32>,64>;
+var<workgroup> wg_dip1:array<vec2<f32>,64>;
+var<workgroup> wg_dip2:array<vec2<f32>,64>;
 // a = full physical energies, b = reference energies, d = external coordinates.
-@compute @workgroup_size(1)
-fn revgxtb_matched_energy_main(){
-    var zero=true;for(var i=0u;i<p.o*p.q;i+=1u){zero=zero && all(d[i]==vec2<f32>(0.0));}
-    var increment=sub_ff(ff(a[0]),ff(b[0]));if zero{increment=number(0.0);}
-    out[0]=words(add_ff(add_ff(ff(constants[0]),increment),ff(a[1])));
-    out[1]=constants[0];out[2]=words(increment);out[3]=a[1];
+@compute @workgroup_size(64)
+fn revgxtb_matched_energy_main(@builtin(local_invocation_id) lid:vec3<u32>){
+    let t=lid.x;
+    var zero=true;for(var i=t;i<p.o*p.q;i+=64u){zero=zero && all(d[i]==vec2<f32>(0.0));}
+    wg_zero[t]=select(0u,1u,zero);
+    workgroupBarrier();
+    for(var s=32u;s>0u;s>>=1u){
+        if t<s{wg_zero[t]=wg_zero[t]&wg_zero[t+s];}
+        workgroupBarrier();
+    }
+    if t==0u{
+        var increment=sub_ff(ff(a[0]),ff(b[0]));if wg_zero[0]!=0u{increment=number(0.0);}
+        out[0]=words(add_ff(add_ff(ff(constants[0]),increment),ff(a[1])));
+        out[1]=constants[0];out[2]=words(increment);out[3]=a[1];
+    }
 }
 // a = fragment AO correction. out starts as the uncorrected full density.
 @compute @workgroup_size(64)
@@ -95,12 +108,29 @@ fn revgxtb_cc_density_main(@builtin(global_invocation_id) id:vec3<u32>){
     out[k]=words(add_ff(ff(out[k]),multiply_ff(ff(constants[1]),ff(a[k]))));
 }
 // a = fragment CC state, b = its AO correction, d = three dipole matrices.
-@compute @workgroup_size(1)
-fn revgxtb_cc_fragment_main(){
-    let base=6u*p.fragment;out[base]=a[7];out[base+1u]=words(abs_ff(ff(a[8])));out[base+5u]=a[9];
-    for(var dir=0u;dir<3u;dir+=1u){var sum=number(0.0);
-        for(var k=0u;k<p.n*p.n;k+=1u){sum=sub_ff(sum,multiply_ff(multiply_ff(ff(constants[1]),ff(b[k])),ff(d[dir*p.n*p.n+k])));}
-        out[base+2u+dir]=words(sum);
+@compute @workgroup_size(64)
+fn revgxtb_cc_fragment_main(@builtin(local_invocation_id) lid:vec3<u32>){
+    let t=lid.x;let nn=p.n*p.n;let scale=ff(constants[1]);
+    var s0=number(0.0);var s1=number(0.0);var s2=number(0.0);
+    for(var k=t;k<nn;k+=64u){
+        let bk=multiply_ff(scale,ff(b[k]));
+        s0=sub_ff(s0,multiply_ff(bk,ff(d[k])));
+        s1=sub_ff(s1,multiply_ff(bk,ff(d[nn+k])));
+        s2=sub_ff(s2,multiply_ff(bk,ff(d[2u*nn+k])));
+    }
+    wg_dip0[t]=words(s0);wg_dip1[t]=words(s1);wg_dip2[t]=words(s2);
+    workgroupBarrier();
+    for(var s=32u;s>0u;s>>=1u){
+        if t<s{
+            wg_dip0[t]=words(add_ff(ff(wg_dip0[t]),ff(wg_dip0[t+s])));
+            wg_dip1[t]=words(add_ff(ff(wg_dip1[t]),ff(wg_dip1[t+s])));
+            wg_dip2[t]=words(add_ff(ff(wg_dip2[t]),ff(wg_dip2[t+s])));
+        }
+        workgroupBarrier();
+    }
+    if t==0u{
+        let base=6u*p.fragment;out[base]=a[7];out[base+1u]=words(abs_ff(ff(a[8])));out[base+5u]=a[9];
+        out[base+2u]=wg_dip0[0];out[base+3u]=wg_dip1[0];out[base+4u]=wg_dip2[0];
     }
 }
 // a = fragment results. b = geometry-only pair records (HB constant, poly coefficient).

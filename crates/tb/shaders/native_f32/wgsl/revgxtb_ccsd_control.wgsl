@@ -44,39 +44,43 @@ fn revgxtb_diis_gram_main(@builtin(global_invocation_id) id:vec3<u32>){
     }
     diis[16u+9u*r+c]=words(value);
 }
+var<workgroup> diis_h:array<vec2<f32>,81>;
+var<workgroup> diis_v:array<vec2<f32>,81>;
 @compute @workgroup_size(1)
 fn revgxtb_diis_solve_main(){
     if stopped(){return;}diis[0]=vec2<f32>(0.0);let dim=p.history+1u;
     if p.history==0u{return;}
-    var h:array<FloatFloat,81>;var v:array<FloatFloat,81>;var max_diag=number(0.0);
+    var max_diag=number(0.0);
     for(var r=1u;r<dim;r+=1u){max_diag=max_ff(max_diag,abs_ff(ff(diis[16u+9u*r+r])));}
     if max_diag.hi==0.0{return;}
+    for(var idx=0u;idx<81u;idx+=1u){diis_h[idx]=vec2<f32>(0.0);diis_v[idx]=vec2<f32>(0.0);}
     // Orthogonal Helmert transform isolates the unit constraint from the small
     // error Gram. This avoids subtracting order-one entries to recover tiny modes.
     // v starts as that exact basis and ends as eigenvectors in the original basis.
-    v[0]=number(1.0);let root_n=sqrt_ff(number(f32(p.history)));
-    for(var r=1u;r<dim;r+=1u){v[9u*r+1u]=divide_ff(number(1.0),root_n);}
+    diis_v[0]=words(number(1.0));let root_n=sqrt_ff(number(f32(p.history)));
+    for(var r=1u;r<dim;r+=1u){diis_v[9u*r+1u]=words(divide_ff(number(1.0),root_n));}
     for(var k=1u;k<p.history;k+=1u){
         let inv=divide_ff(number(1.0),sqrt_ff(number(f32(k*(k+1u)))));
-        for(var r=1u;r<=k;r+=1u){v[9u*r+k+1u]=inv;}
-        v[9u*(k+1u)+k+1u]=scale_ff(inv,-f32(k));
+        for(var r=1u;r<=k;r+=1u){diis_v[9u*r+k+1u]=words(inv);}
+        diis_v[9u*(k+1u)+k+1u]=words(scale_ff(inv,-f32(k)));
     }
-    h[1]=root_n;h[9]=root_n;
+    diis_h[1]=words(root_n);diis_h[9]=words(root_n);
     for(var a=1u;a<dim;a+=1u){for(var b=a;b<dim;b+=1u){
         var value=number(0.0);
         for(var r=1u;r<dim;r+=1u){for(var c=1u;c<dim;c+=1u){
-            value=add_ff(value,multiply_ff(multiply_ff(v[9u*r+a],ff(diis[16u+9u*r+c])),v[9u*c+b]));
+            value=add_ff(value,multiply_ff(multiply_ff(ff(diis_v[9u*r+a]),ff(diis[16u+9u*r+c])),ff(diis_v[9u*c+b])));
         }}
-        h[9u*a+b]=value;h[9u*b+a]=value;
+        diis_h[9u*a+b]=words(value);diis_h[9u*b+a]=words(value);
     }}
     // Cyclic Jacobi diagonalization of the small symmetric augmented DIIS Gram.
     // Match CcDiis's absolute 1e-14 eigenvalue truncation without a denominator floor.
     for(var sweep=0u;sweep<64u;sweep+=1u){
         var largest=0.0;
         for(var a=0u;a<dim;a+=1u){for(var b=a+1u;b<dim;b+=1u){
-            let off=h[9u*a+b];largest=max(largest,abs(off.hi));
+            let off=ff(diis_h[9u*a+b]);largest=max(largest,abs(off.hi));
             if abs(off.hi)<1e-28{continue;}
-            let difference=sub_ff(h[9u*b+b],h[9u*a+a]);
+            let haa=ff(diis_h[9u*a+a]);let hbb=ff(diis_h[9u*b+b]);
+            let difference=sub_ff(hbb,haa);
             let root=sqrt_ff(add_ff(square_ff(difference),scale_ff(square_ff(off),4.0)));
             var t=number(1.0);
             if difference.hi!=0.0 || difference.lo!=0.0 {
@@ -85,19 +89,19 @@ fn revgxtb_diis_solve_main(){
             }
             let cosine=divide_ff(number(1.0),sqrt_ff(add_ff(number(1.0),square_ff(t))));
             let sine=multiply_ff(t,cosine);
-            h[9u*a+a]=sub_ff(h[9u*a+a],multiply_ff(t,off));
-            h[9u*b+b]=add_ff(h[9u*b+b],multiply_ff(t,off));
-            h[9u*a+b]=number(0.0);h[9u*b+a]=number(0.0);
+            diis_h[9u*a+a]=words(sub_ff(haa,multiply_ff(t,off)));
+            diis_h[9u*b+b]=words(add_ff(hbb,multiply_ff(t,off)));
+            diis_h[9u*a+b]=vec2<f32>(0.0);diis_h[9u*b+a]=vec2<f32>(0.0);
             for(var k=0u;k<dim;k+=1u){
                 if k!=a && k!=b {
-                    let ka=h[9u*k+a];let kb=h[9u*k+b];
+                    let ka=ff(diis_h[9u*k+a]);let kb=ff(diis_h[9u*k+b]);
                     let x=sub_ff(multiply_ff(cosine,ka),multiply_ff(sine,kb));
                     let y=add_ff(multiply_ff(sine,ka),multiply_ff(cosine,kb));
-                    h[9u*k+a]=x;h[9u*a+k]=x;h[9u*k+b]=y;h[9u*b+k]=y;
+                    diis_h[9u*k+a]=words(x);diis_h[9u*a+k]=words(x);diis_h[9u*k+b]=words(y);diis_h[9u*b+k]=words(y);
                 }
-                let va=v[9u*k+a];let vb=v[9u*k+b];
-                v[9u*k+a]=sub_ff(multiply_ff(cosine,va),multiply_ff(sine,vb));
-                v[9u*k+b]=add_ff(multiply_ff(sine,va),multiply_ff(cosine,vb));
+                let va=ff(diis_v[9u*k+a]);let vb=ff(diis_v[9u*k+b]);
+                diis_v[9u*k+a]=words(sub_ff(multiply_ff(cosine,va),multiply_ff(sine,vb)));
+                diis_v[9u*k+b]=words(add_ff(multiply_ff(sine,va),multiply_ff(cosine,vb)));
             }
         }}
         if largest<1e-27{break;}
@@ -106,9 +110,9 @@ fn revgxtb_diis_solve_main(){
     for(var k=1u;k<dim;k+=1u){
         var coefficient=number(0.0);
         for(var m=0u;m<dim;m+=1u){
-            let eigenvalue=h[9u*m+m];
+            let eigenvalue=ff(diis_h[9u*m+m]);
             if greater_equal_ff(abs_ff(eigenvalue),FloatFloat(9.9999998245167004e-15,1.7548329954638095e-22)){
-                kept+=1u;coefficient=add_ff(coefficient,multiply_ff(v[9u*k+m],divide_ff(v[m],eigenvalue)));
+                kept+=1u;coefficient=add_ff(coefficient,multiply_ff(ff(diis_v[9u*k+m]),divide_ff(ff(diis_v[m]),eigenvalue)));
             }
         }
         if !finite_ff(coefficient){return;}diis[k]=words(coefficient);

@@ -26,12 +26,14 @@ impl Wb97mVExternalSpace {
     /// GPU errors propagate without fallback. Rebuild the space for new geometry.
     pub fn with_webgpu(mut self) -> Result<Self> {
         if self.physical.gpu.is_none() {
-            let p = &self.physical;
-            let gpu = RevgxtbGpu::new(
-                p.dimension(),
-                p.ao_grid.ngrids,
-                &p.ao_grid.val_grad,
-                &p.g_kernel,
+            let n = self.physical.dimension();
+            let ngrids = self.physical.ao_grid.ngrids;
+            let gpu = RevgxtbGpu::from_host(
+                n,
+                ngrids,
+                &self.physical.ao_grid,
+                &mut self.physical.g_kernel,
+                &mut self.physical.eri,
             )?;
             self.physical.gpu = Some(Arc::new(gpu));
         }

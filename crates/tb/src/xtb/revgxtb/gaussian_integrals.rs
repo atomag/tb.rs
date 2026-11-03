@@ -48,19 +48,29 @@ pub(crate) struct ShellSpec {
     pub(crate) coefficients: Vec<f64>,
 }
 
-/// Pre-evaluated AO basis values and Cartesian gradients on a molecular quadrature grid.
+/// AO basis shells and quadrature coordinates for chunked grid evaluation.
 #[derive(Clone, Debug)]
 pub struct AoGridEvaluation {
     /// Number of quadrature grid points.
     pub ngrids: usize,
     /// Number of enlarged AO basis functions.
     pub nao: usize,
-    /// Row-major `(ngrids, nao)` basis values $\phi_\mu(\mathbf{r}_g)$.
-    pub values: Vec<f64>,
-    /// Row-major `(ngrids, nao)` basis gradients $\nabla \phi_\mu(\mathbf{r}_g)$.
-    pub gradients: Vec<[f64; 3]>,
-    /// Packed row-major `(4 * ngrids, nao)` matrix `[phi, gx, gy, gz]` per grid point for BLAS GEMM contraction.
-    pub(crate) val_grad: Vec<f64>,
+    pub(crate) shells: std::sync::Arc<Vec<ShellSpec>>,
+    pub(crate) coords: std::sync::Arc<Vec<[f64; 3]>>,
+}
+
+impl AoGridEvaluation {
+    /// Evaluate `[phi, gx, gy, gz]` for `coords[start..end]` into `out` (`4 * (end - start) * nao`).
+    pub(crate) fn evaluate_chunk(&self, start: usize, end: usize, out: &mut [f64]) {
+        evaluate_grid_chunk(&self.shells, self.nao, &self.coords[start..end], out);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn to_vec(&self) -> Vec<f64> {
+        let mut out = vec![0.0; 4 * self.ngrids * self.nao];
+        self.evaluate_chunk(0, self.ngrids, &mut out);
+        out
+    }
 }
 
 /// Enlarged Gaussian AO basis, 1e/2e integrals, and native/external subspace maps.
@@ -1098,7 +1108,7 @@ fn fill_hermite_coulomb_r0_dual(
     fill_hermite_coulomb_r0_from_d(lmax, &d, r, r0);
 }
 
-fn evaluate_shell_quartet_eri_dual(
+fn eval_quartet_eri_dual(
     pair_ij: &ShellPairData,
     pair_kl: &ShellPairData,
     omega: f64,
@@ -1455,35 +1465,95 @@ fn evaluate_shell_quartet_eri_dual(
     }
 }
 
-/// Evaluate all enlarged AO basis functions and their Cartesian gradients on `coords`.
-pub(crate) fn evaluate_shells_on_grid(
+/// Evaluate all enlarged AO basis functions and their Cartesian gradients on `coords` into `val_grad`.
+pub(crate) fn evaluate_grid_chunk(
     shells: &[ShellSpec],
     nao: usize,
     coords: &[[f64; 3]],
-) -> AoGridEvaluation {
+    val_grad: &mut [f64],
+) {
     let ngrids = coords.len();
-    let total = ngrids * nao;
-    let mut values = vec![0.0; total];
-    let mut gradients = vec![[0.0; 3]; total];
-    let mut val_grad = vec![0.0; 4 * total];
-    let min_exponents: Vec<f64> = shells
-        .iter()
-        .map(|sh| {
-            sh.exponents
+    val_grad[..4 * ngrids * nao].fill(0.0);
+    if ngrids == 0 || shells.is_empty() {
+        return;
+    }
+    let mut lo = coords[0];
+    let mut hi = coords[0];
+    for &pt in &coords[1..] {
+        for d in 0..3 {
+            if pt[d] < lo[d] {
+                lo[d] = pt[d];
+            }
+            if pt[d] > hi[d] {
+                hi[d] = pt[d];
+            }
+        }
+    }
+    let mut active_buf = [(0usize, 0.0_f64); 256];
+    let mut active_vec = Vec::new();
+    let active_shells: &[(usize, f64)] = if shells.len() <= active_buf.len() {
+        let mut count = 0;
+        for (sh_idx, sh) in shells.iter().enumerate() {
+            let min_exp = sh
+                .exponents
                 .iter()
                 .copied()
-                .fold(f64::INFINITY, f64::min)
-        })
-        .collect();
-    for (g, &pt) in coords.iter().enumerate() {
-        let base = g * nao;
-        let vg_base = 4 * base;
+                .fold(f64::INFINITY, f64::min);
+            let mut box_r2 = 0.0;
+            for d in 0..3 {
+                let c = sh.center[d];
+                let delta = if c < lo[d] {
+                    lo[d] - c
+                } else if c > hi[d] {
+                    c - hi[d]
+                } else {
+                    0.0
+                };
+                box_r2 += delta * delta;
+            }
+            if min_exp * box_r2 <= 36.0 {
+                active_buf[count] = (sh_idx, min_exp);
+                count += 1;
+            }
+        }
+        &active_buf[..count]
+    } else {
         for (sh_idx, sh) in shells.iter().enumerate() {
+            let min_exp = sh
+                .exponents
+                .iter()
+                .copied()
+                .fold(f64::INFINITY, f64::min);
+            let mut box_r2 = 0.0;
+            for d in 0..3 {
+                let c = sh.center[d];
+                let delta = if c < lo[d] {
+                    lo[d] - c
+                } else if c > hi[d] {
+                    c - hi[d]
+                } else {
+                    0.0
+                };
+                box_r2 += delta * delta;
+            }
+            if min_exp * box_r2 <= 36.0 {
+                active_vec.push((sh_idx, min_exp));
+            }
+        }
+        &active_vec
+    };
+    if active_shells.is_empty() {
+        return;
+    }
+    for (g, &pt) in coords.iter().enumerate() {
+        let vg_base = 4 * g * nao;
+        for &(sh_idx, min_exp) in active_shells {
+            let sh = &shells[sh_idx];
             let dx = pt[0] - sh.center[0];
             let dy = pt[1] - sh.center[1];
             let dz = pt[2] - sh.center[2];
             let r2 = dx * dx + dy * dy + dz * dz;
-            if min_exponents[sh_idx] * r2 > 36.0 {
+            if min_exp * r2 > 36.0 {
                 continue;
             }
             let mut rad = 0.0;
@@ -1508,20 +1578,17 @@ pub(crate) fn evaluate_shells_on_grid(
             let dpow_z = [0.0, 1.0, 2.0 * dz];
             for (comp_idx, &[lx, ly, lz]) in sh.components.iter().enumerate() {
                 let ao = sh.ao_offset + comp_idx;
-                let idx = base + ao;
                 let px = pow_x[lx];
                 let py = pow_y[ly];
                 let pz = pow_z[lz];
                 let poly = px * py * pz;
                 let v = poly * rad;
-                values[idx] = v;
                 let dpx = dpow_x[lx];
                 let dpy = dpow_y[ly];
                 let dpz = dpow_z[lz];
                 let gx = dpx * py * pz * rad + poly * dx * grad_r2;
                 let gy = px * dpy * pz * rad + poly * dy * grad_r2;
                 let gz = px * py * dpz * rad + poly * dz * grad_r2;
-                gradients[idx] = [gx, gy, gz];
                 val_grad[vg_base + ao] = v;
                 val_grad[vg_base + nao + ao] = gx;
                 val_grad[vg_base + 2 * nao + ao] = gy;
@@ -1529,12 +1596,19 @@ pub(crate) fn evaluate_shells_on_grid(
             }
         }
     }
+}
+
+/// Bind enlarged AO basis shells and quadrature coordinates for chunked evaluation.
+pub(crate) fn evaluate_shells_on_grid(
+    shells: &[ShellSpec],
+    nao: usize,
+    coords: &[[f64; 3]],
+) -> AoGridEvaluation {
     AoGridEvaluation {
-        ngrids,
+        ngrids: coords.len(),
         nao,
-        values,
-        gradients,
-        val_grad,
+        shells: std::sync::Arc::new(shells.to_vec()),
+        coords: std::sync::Arc::new(coords.to_vec()),
     }
 }
 
@@ -1576,70 +1650,171 @@ pub(crate) fn ao_pair_idx(a: usize, b: usize) -> usize {
     hi * (hi + 1) / 2 + lo
 }
 
-/// Assemble packed symmetric `(npairs, npairs)` full-range and long-range ERI matrices
-/// where `npairs = n * (n + 1) / 2`.
+/// Assemble packed lower-triangular `(npairs * (npairs + 1) / 2)` full-range ERI
+/// and range-separated Coulomb-exchange kernel matrices where `npairs = n * (n + 1) / 2`.
 fn assemble_eri_pairs_dual(
     n: usize,
     shell_pairs: &[ShellPairData],
     omega: f64,
 ) -> (Vec<f64>, Vec<f64>) {
+    use super::wb97mv_xc::{WB97M_V_HF_LONG_RANGE, WB97M_V_HF_SHORT_RANGE};
+    let c_sr = WB97M_V_HF_SHORT_RANGE;
+    let c_lr_diff = WB97M_V_HF_LONG_RANGE - WB97M_V_HF_SHORT_RANGE;
     let npairs = n * (n + 1) / 2;
-    let mut eri_pair = vec![0.0; npairs * npairs];
-    let mut eri_lr_pair = vec![0.0; npairs * npairs];
-    let mut buf_full = [0.0; 1296];
-    let mut buf_lr = [0.0; 1296];
-    let mut scratch = Box::new(EriDualScratch {
-        r0: [[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1],
-        r0_ic: [[[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1];
-            3],
-        v: [[[0.0_f64; 2]; 36]; 35],
-        ao_h: [[[0.0_f64; 2]; 35]; 36],
-    });
-    for ij in 0..shell_pairs.len() {
-        let pair_ij = &shell_pairs[ij];
-        if pair_ij.primitives.is_empty() {
-            continue;
-        }
-        let max_ij = pair_ij.primitives[0].bound;
-        for kl in 0..=ij {
-            let pair_kl = &shell_pairs[kl];
-            if pair_kl.primitives.is_empty() || max_ij * pair_kl.primitives[0].bound < 5e-7 {
+    let nquartets = npairs * (npairs + 1) / 2;
+    let mut eri_pair = vec![0.0; nquartets];
+    let mut g_kernel = vec![0.0; nquartets];
+    let nsh = ((8 * shell_pairs.len() + 1).isqrt() - 1) / 2;
+    let eval_ish = |ish: usize,
+                    q_start: usize,
+                    eri_slice: &mut [f64],
+                    g_slice: &mut [f64],
+                    scratch: &mut EriDualScratch| {
+        let mut buf_full = [0.0; 1296];
+        let mut buf_lr = [0.0; 1296];
+        let row_base = ish * (ish + 1) / 2;
+        for jsh in 0..=ish {
+            let ij = row_base + jsh;
+            let pair_ij = &shell_pairs[ij];
+            if pair_ij.primitives.is_empty() {
                 continue;
             }
-            let (p_hi, p_lo) = match (pair_ij.one_center.is_some(), pair_kl.one_center.is_some()) {
-                (true, false) => (pair_kl, pair_ij),
-                (false, true) => (pair_ij, pair_kl),
-                _ => {
-                    if pair_ij.l_sum >= pair_kl.l_sum {
-                        (pair_ij, pair_kl)
-                    } else {
-                        (pair_kl, pair_ij)
+            let max_ij = pair_ij.primitives[0].bound;
+            for kl in 0..=ij {
+                let pair_kl = &shell_pairs[kl];
+                if pair_kl.primitives.is_empty() || max_ij * pair_kl.primitives[0].bound < 5e-7 {
+                    continue;
+                }
+                let (p_hi, p_lo) =
+                    match (pair_ij.one_center.is_some(), pair_kl.one_center.is_some()) {
+                        (true, false) => (pair_kl, pair_ij),
+                        (false, true) => (pair_ij, pair_kl),
+                        _ => {
+                            if pair_ij.l_sum >= pair_kl.l_sum {
+                                (pair_ij, pair_kl)
+                            } else {
+                                (pair_kl, pair_ij)
+                            }
+                        }
+                    };
+                let n_ab = p_hi.ao_pairs.len();
+                let n_cd = p_lo.ao_pairs.len();
+                let bf = &mut buf_full[..n_ab * n_cd];
+                let bl = &mut buf_lr[..n_ab * n_cd];
+                eval_quartet_eri_dual(p_hi, p_lo, omega, scratch, bf, bl);
+                let same_pair = ij == kl;
+                for (m, &(x, y)) in p_hi.ao_pairs.iter().enumerate() {
+                    let p = ao_pair_idx(x, y);
+                    let k_limit = if same_pair { m + 1 } else { n_cd };
+                    for (k_idx, &(z, w)) in p_lo.ao_pairs[..k_limit].iter().enumerate() {
+                        let q = ao_pair_idx(z, w);
+                        let vf = bf[m * n_cd + k_idx];
+                        let vl = bl[m * n_cd + k_idx];
+                        let qpq = ao_pair_idx(p, q);
+                        let local = qpq - q_start;
+                        eri_slice[local] = vf;
+                        g_slice[local] = -0.25 * (c_sr * vf + c_lr_diff * vl);
                     }
                 }
-            };
-            let n_ab = p_hi.ao_pairs.len();
-            let n_cd = p_lo.ao_pairs.len();
-            let bf = &mut buf_full[..n_ab * n_cd];
-            let bl = &mut buf_lr[..n_ab * n_cd];
-            evaluate_shell_quartet_eri_dual(p_hi, p_lo, omega, &mut scratch, bf, bl);
-            for (m, &(i, j)) in p_hi.ao_pairs.iter().enumerate() {
-                let pij = ao_pair_idx(i, j);
-                let row_ij = pij * npairs;
-                for (k_idx, &(k, l)) in p_lo.ao_pairs.iter().enumerate() {
-                    let pkl = ao_pair_idx(k, l);
-                    let vf = bf[m * n_cd + k_idx];
-                    let vl = bl[m * n_cd + k_idx];
-                    let idx1 = row_ij + pkl;
-                    let idx2 = pkl * npairs + pij;
-                    eri_pair[idx1] = vf;
-                    eri_pair[idx2] = vf;
-                    eri_lr_pair[idx1] = vl;
-                    eri_lr_pair[idx2] = vl;
+            }
+        }
+    };
+    let n_threads = std::thread::available_parallelism()
+        .map(|k| k.get())
+        .unwrap_or(1)
+        .min(8);
+    if nsh >= 8 && n_threads > 1 {
+        let mut work_items = Vec::with_capacity(nsh);
+        let mut eri_rem = eri_pair.as_mut_slice();
+        let mut g_rem = g_kernel.as_mut_slice();
+        let mut prev_q = 0usize;
+        for ish in 0..nsh {
+            let diag = &shell_pairs[ish * (ish + 1) / 2 + ish];
+            let a_hi = diag.ao_pairs.last().expect("non-empty shell").0 + 1;
+            let p_end = a_hi * (a_hi + 1) / 2;
+            let q_end = p_end * (p_end + 1) / 2;
+            let len = q_end - prev_q;
+            let (e_head, e_tail) = eri_rem.split_at_mut(len);
+            let (g_head, g_tail) = g_rem.split_at_mut(len);
+            eri_rem = e_tail;
+            g_rem = g_tail;
+            work_items.push((ish, prev_q, e_head, g_head));
+            prev_q = q_end;
+        }
+        let queue = std::sync::Mutex::new(work_items);
+        std::thread::scope(|s| {
+            for _ in 0..n_threads {
+                s.spawn(|| {
+                    let mut scratch = Box::new(EriDualScratch {
+                        r0: [[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1];
+                            MAX_HERMITE_ORDER + 1],
+                        r0_ic: [[[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1];
+                            MAX_HERMITE_ORDER + 1]; 3],
+                        v: [[[0.0_f64; 2]; 36]; 35],
+                        ao_h: [[[0.0_f64; 2]; 35]; 36],
+                    });
+                    loop {
+                        let item = queue.lock().unwrap().pop();
+                        let Some((ish, q_start, eri_slice, g_slice)) = item else {
+                            break;
+                        };
+                        eval_ish(ish, q_start, eri_slice, g_slice, &mut scratch);
+                    }
+                });
+            }
+        });
+    } else {
+        let mut scratch = Box::new(EriDualScratch {
+            r0: [[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1],
+            r0_ic: [[[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1];
+                MAX_HERMITE_ORDER + 1]; 3],
+            v: [[[0.0_f64; 2]; 36]; 35],
+            ao_h: [[[0.0_f64; 2]; 35]; 36],
+        });
+        for ish in 0..nsh {
+            eval_ish(ish, 0, &mut eri_pair, &mut g_kernel, &mut scratch);
+        }
+    }
+    for a in 0..n {
+        for b in 0..=a {
+            let pab = ao_pair_idx(a, b);
+            for c in 0..=b {
+                let pac = ao_pair_idx(a, c);
+                let pbc = ao_pair_idx(b, c);
+                for d in 0..=c {
+                    let pcd = ao_pair_idx(c, d);
+                    let pbd = ao_pair_idx(b, d);
+                    let pad = ao_pair_idx(a, d);
+                    let i0 = ao_pair_idx(pab, pcd);
+                    let i1 = ao_pair_idx(pac, pbd);
+                    let i2 = ao_pair_idx(pad, pbc);
+                    let vx0 = g_kernel[i0];
+                    let vx1 = g_kernel[i1];
+                    let vx2 = g_kernel[i2];
+                    g_kernel[i0] = eri_pair[i0];
+                    g_kernel[i1] = eri_pair[i1];
+                    g_kernel[i2] = eri_pair[i2];
+                    let tuples = [
+                        (a, b, c, d, vx0, i1, i2, true),
+                        (a, c, b, d, vx1, i0, i2, i1 != i0),
+                        (a, d, b, c, vx2, i0, i1, i2 != i0 && i2 != i1),
+                    ];
+                    for &(x, y, z, w, vx, ia, ib, active) in &tuples {
+                        if !active || vx == 0.0 {
+                            continue;
+                        }
+                        let mult_a = if x == z || y == w { 2.0 } else { 1.0 };
+                        g_kernel[ia] += mult_a * vx;
+                        if x != y && z != w {
+                            let mult_b = if x == w || y == z { 2.0 } else { 1.0 };
+                            g_kernel[ib] += mult_b * vx;
+                        }
+                    }
                 }
             }
         }
     }
-    (eri_pair, eri_lr_pair)
+    (eri_pair, g_kernel)
 }
 
 /// Evaluate the overlap `<sh | phi_{1s,C}>` between all AOs of `sh` and a normalized

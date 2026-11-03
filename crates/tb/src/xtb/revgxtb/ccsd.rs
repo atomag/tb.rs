@@ -200,9 +200,9 @@ fn sym_pair_idx(p: usize, q: usize) -> usize {
     hi * (hi + 1) / 2 + lo
 }
 
-/// Transform a packed lower-triangular AO ERI matrix `packed_eri` (`[npair * npair]`,
-/// `npair = nao * (nao + 1) / 2`) directly into the 7 active-space MO ERI blocks
-/// `(oooo, ovoo, ovov, oovv, ovvo, ovvv, vvvv)` using two packed-pair BLAS GEMMs.
+/// Transform a packed lower-triangular AO ERI tensor `packed_eri`
+/// (`[npair * (npair + 1) / 2]`, `npair = nao * (nao + 1) / 2`) directly into the 7 active-space
+/// MO ERI blocks `(oooo, ovoo, ovov, oovv, ovvo, ovvv, vvvv)` using tiled packed-pair BLAS GEMMs.
 ///
 /// Exploits 8-fold real-orbital permutation symmetry $(\mu\nu|\lambda\sigma)$ by contracting
 /// packed AO pairs $P = \mu(\mu+1)/2 + \nu$ ($\mu \ge \nu$) with packed MO pairs
@@ -222,10 +222,11 @@ pub(crate) fn transform_packed_ao_eri_blocks(
     Array4<Real>,
 )> {
     let npair = nao * (nao + 1) / 2;
-    if packed_eri.len() != npair * npair {
+    let nquartets = npair * (npair + 1) / 2;
+    if packed_eri.len() != nquartets {
         return Err(invalid(format!(
             "transform_packed_ao_eri_blocks expects {} packed ERI elements, got {}",
-            npair * npair,
+            nquartets,
             packed_eri.len()
         )));
     }
@@ -277,12 +278,32 @@ pub(crate) fn transform_packed_ao_eri_blocks(
         }
     }
 
-    // 2. Ket half-transform: half_packed (npair, n_mo_pair) = packed_eri (npair, npair) * K (npair, n_mo_pair).
-    let eri_view = ArrayView2::from_shape((npair, npair), packed_eri)
-        .map_err(|e| invalid(format!("packed_eri view error: {e}")))?;
+    // 2. Ket half-transform: half_packed (npair, n_mo_pair) = ERI (npair, npair) * K (npair, n_mo_pair)
+    // using a bounded L2 row tile unpacked from lower-triangular packed_eri.
+    const ERI_TILE: usize = 256;
+    let max_tile = npair.min(ERI_TILE);
+    let mut eri_tile = Array2::<Real>::zeros((max_tile, npair));
     let mut half_packed = Array2::<Real>::zeros((npair, n_mo_pair));
-    gemm_view(1.0, eri_view, k_mat.view(), 0.0, half_packed.view_mut())
-        .map_err(|e| invalid(format!("ket packed GEMM error: {e}")))?;
+    for p0 in (0..npair).step_by(ERI_TILE) {
+        let tile_len = (npair - p0).min(ERI_TILE);
+        {
+            let tile_s = eri_tile.as_slice_mut().expect("contiguous eri_tile");
+            for t in 0..tile_len {
+                let p = p0 + t;
+                let row_s = &mut tile_s[t * npair..(t + 1) * npair];
+                let p_base = p * (p + 1) / 2;
+                row_s[..=p].copy_from_slice(&packed_eri[p_base..p_base + p + 1]);
+                for q in (p + 1)..npair {
+                    row_s[q] = packed_eri[q * (q + 1) / 2 + p];
+                }
+            }
+        }
+        let tile_view = eri_tile.slice(ndarray::s![..tile_len, ..]);
+        let out_view = half_packed.slice_mut(ndarray::s![p0..p0 + tile_len, ..]);
+        gemm_view(1.0, tile_view, k_mat.view(), 0.0, out_view)
+            .map_err(|e| invalid(format!("ket packed GEMM error: {e}")))?;
+    }
+    drop(eri_tile);
 
     // 3. Bra half-transform: mo_packed (n_mo_pair, n_mo_pair) = K^T (n_mo_pair, npair) * half_packed (npair, n_mo_pair).
     let mut mo_packed = Array2::<Real>::zeros((n_mo_pair, n_mo_pair));

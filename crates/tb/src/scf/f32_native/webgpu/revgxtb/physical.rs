@@ -24,7 +24,6 @@ pub(super) struct ResidentPhysical {
     packed_density: wgpu::Buffer,
     packed_fock: wgpu::Buffer,
     factors: wgpu::Buffer,
-    weighted: wgpu::Buffer,
     grid_energy: wgpu::Buffer,
     one_two_action: wgpu::Buffer,
     xc_action: wgpu::Buffer,
@@ -82,7 +81,7 @@ impl ResidentPhysical {
                     0,
                 ],
             ),
-            geometry: c.create_storage("revgxtb physical geometry", &pack(&geometry)?)?,
+            geometry: upload_ds(c, "revgxtb physical geometry", &geometry)?,
             zero_probe: output("revgxtb zero physical probe", n * n)?,
             mo: output("revgxtb resident grid orbitals", 4 * ng * occupied)?,
             moments: output("revgxtb resident grid moments", 6 * ng)?,
@@ -99,7 +98,6 @@ impl ResidentPhysical {
             packed_density: output("revgxtb resident packed density", gpu.pairs)?,
             packed_fock: output("revgxtb resident packed Fock", gpu.pairs)?,
             factors: output("revgxtb resident XC factors", 5 * ng)?,
-            weighted: output("revgxtb resident weighted orbitals", 4 * ng * occupied)?,
             grid_energy: output("revgxtb resident grid energy", ng)?,
             one_two_action: output("revgxtb resident one/two action", n * occupied)?,
             xc_action: output("revgxtb resident XC action", n * occupied)?,
@@ -154,7 +152,7 @@ impl ResidentPhysical {
         gpu.encode(
             encoder,
             "revgxtb_matmul_main",
-            [gpu.pairs, 1, gpu.pairs, 0],
+            [gpu.pairs, 1, gpu.pairs, 16],
             &gpu.g_kernel,
             Some(&self.packed_density),
             &self.packed_fock,
@@ -207,15 +205,15 @@ impl ResidentPhysical {
             encoder,
             "revgxtb_grid_weight_main",
             [ng, no, 0, 0],
+            &self.factors,
+            None,
             &self.mo,
-            Some(&self.factors),
-            &self.weighted,
         )?;
         gpu.encode(
             encoder,
             "revgxtb_matmul_main",
             [no, n, 4 * ng, if self.chunks > 1 { 5 } else { 1 }],
-            &self.weighted,
+            &self.mo,
             Some(&gpu.val_grad),
             self.partials.as_ref().unwrap_or(&self.xc_action),
         )?;
@@ -280,42 +278,37 @@ impl RevgxtbGpu {
             return Err(invalid("resident physical electronic input shape mismatch"));
         }
         let graph = ResidentPhysical::new(self, occupied, input)?;
-        let c = self
-            .context
-            .create_storage("resident occupied orbitals", &pack(coefficients)?)?;
+        let c = upload_ds(&self.context, "revgxtb occupied orbitals", coefficients)?;
         let probe = potential
-            .map(|v| {
-                self.context
-                    .create_storage("resident physical probe", &pack(v)?)
-            })
+            .map(|v| upload_ds(&self.context, "revgxtb physical probe", v))
             .transpose()?;
-        let mut commands = RecordedCommands::default();
-        graph.encode(self, &mut commands, &c, probe.as_ref())?;
         let mut encoder = self
             .context
             .device
             .create_command_encoder(&Default::default());
-        commands.encode(&self.context, &mut encoder);
-        self.context
-            .begin_readback_many(
-                encoder,
-                &[
-                    (&graph.energy, 16),
-                    (&graph.action, self.n * occupied * 8),
-                    (&graph.fock, self.n * self.n * 8),
-                    (&graph.density, self.n * self.n * 8),
-                ],
-                "resident physical terminal result",
-            )?
-            .finish(|s| {
-                let e = unpack(s[0], 2)?;
-                Ok((
-                    e[0],
-                    e[1],
-                    unpack(s[1], self.n * occupied)?,
-                    unpack(s[2], self.n * self.n)?,
-                    unpack(s[3], self.n * self.n)?,
-                ))
-            })
+        graph.encode(self, &mut encoder, &c, probe.as_ref())?;
+        let ticket = self.context.begin_readback_many(
+            encoder,
+            &[
+                (&graph.energy, 16),
+                (&graph.action, self.n * occupied * 8),
+                (&graph.fock, self.n * self.n * 8),
+                (&graph.density, self.n * self.n * 8),
+            ],
+            "resident physical terminal result",
+        )?;
+        drop((graph, c, probe));
+        let out = ticket.finish(|s| {
+            let e = unpack(s[0], 2)?;
+            Ok((
+                e[0],
+                e[1],
+                unpack(s[1], self.n * occupied)?,
+                unpack(s[2], self.n * self.n)?,
+                unpack(s[3], self.n * self.n)?,
+            ))
+        });
+        self.context.reclaim_resources();
+        out
     }
 }

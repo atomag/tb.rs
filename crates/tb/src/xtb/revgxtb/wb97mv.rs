@@ -15,11 +15,11 @@
 use super::dft_grid::MolecularGrid;
 use super::external_matching::{minimize_orbital_chart, MatchedExternalEvaluation};
 use super::gaussian_integrals::{
-    ao_pair_idx, evaluate_shells_on_grid, AoGridEvaluation, EnlargedGaussianBasis,
+    evaluate_shells_on_grid, AoGridEvaluation, EnlargedGaussianBasis,
 };
 use super::vv10::{Vv10Parameters, Vv10Plan};
 use super::wb97mv_xc::{
-    evaluate_wb97mv_unpolarized, WB97M_V_HF_LONG_RANGE, WB97M_V_HF_SHORT_RANGE, WB97M_V_OMEGA,
+    evaluate_wb97mv_unpolarized, WB97M_V_HF_SHORT_RANGE, WB97M_V_OMEGA,
 };
 use super::RevGxtbResponse;
 
@@ -74,8 +74,8 @@ pub struct PhysicalWb97mV {
     pub(crate) structure: Structure,
     pub(crate) overlap: Array2<f64>,
     hcore: Array2<f64>,
-    eri: Vec<f64>,
-    g_kernel: Vec<f64>,
+    eri: std::sync::Arc<Vec<f64>>,
+    g_kernel: std::sync::Arc<Vec<f64>>,
     grid: MolecularGrid,
     ao_grid: AoGridEvaluation,
     vv10_indices: Vec<usize>,
@@ -162,12 +162,23 @@ impl PhysicalWb97mV {
             }
             p_pack[base + k] = p_slice[k * n + k];
         }
+        let mut f_pack = vec![0.0; npairs];
+        for p_idx in 0..npairs {
+            let row_start = p_idx * (p_idx + 1) / 2;
+            let g_row = &self.g_kernel[row_start..row_start + p_idx + 1];
+            let p_p = p_pack[p_idx];
+            let mut sum = 0.0;
+            for q_idx in 0..p_idx {
+                let g_pq = g_row[q_idx];
+                sum += g_pq * p_pack[q_idx];
+                f_pack[q_idx] += g_pq * p_p;
+            }
+            f_pack[p_idx] += sum + g_row[p_idx] * p_p;
+        }
         let mut pair_idx = 0;
         for i in 0..n {
             for j in 0..=i {
-                let g_row = &self.g_kernel[pair_idx * npairs..(pair_idx + 1) * npairs];
-                let val: f64 = g_row.iter().zip(&p_pack).map(|(&g, &pk)| g * pk).sum();
-                f_1e2e[[i, j]] += val;
+                f_1e2e[[i, j]] += f_pack[pair_idx];
                 if i != j {
                     f_1e2e[[j, i]] = f_1e2e[[i, j]];
                 }
@@ -182,44 +193,56 @@ impl PhysicalWb97mV {
                     .sum::<f64>();
 
         // 2. Evaluate rho, grad_rho, sigma, and tau on the molecular quadrature grid.
+        const GRID_CHUNK: usize = 512;
         let ngrids = self.ao_grid.ngrids;
+        let max_chunk = GRID_CHUNK.min(ngrids).max(1);
+        let mut vg_chunk = vec![0.0; 4 * max_chunk * n];
         let mut rho = vec![0.0; ngrids];
         let mut grad_rho = vec![[0.0; 3]; ngrids];
         let mut sigma = vec![0.0; ngrids];
         let mut tau = vec![0.0; ngrids];
 
-        for g in 0..ngrids {
-            let phi = &self.ao_grid.values[g * n..(g + 1) * n];
-            let dphi = &self.ao_grid.gradients[g * n..(g + 1) * n];
-            let mut n_val = 0.0;
-            let mut gx = 0.0;
-            let mut gy = 0.0;
-            let mut gz = 0.0;
-            let mut tau_val = 0.0;
-            for mu in 0..n {
-                let p_row = &p_slice[mu * n..(mu + 1) * n];
-                let mut f_mu = 0.0;
-                let mut g_mux = 0.0;
-                let mut g_muy = 0.0;
-                let mut g_muz = 0.0;
-                for nu in 0..n {
-                    let p_mn = p_row[nu];
-                    f_mu += p_mn * phi[nu];
-                    g_mux += p_mn * dphi[nu][0];
-                    g_muy += p_mn * dphi[nu][1];
-                    g_muz += p_mn * dphi[nu][2];
+        for chunk_start in (0..ngrids).step_by(GRID_CHUNK) {
+            let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
+            let clen = chunk_end - chunk_start;
+            self.ao_grid
+                .evaluate_chunk(chunk_start, chunk_end, &mut vg_chunk[..4 * clen * n]);
+            for g_local in 0..clen {
+                let g = chunk_start + g_local;
+                let vg = &vg_chunk[4 * g_local * n..4 * (g_local + 1) * n];
+                let (phi, dphi_xyz) = vg.split_at(n);
+                let (dphi_x, dphi_yz) = dphi_xyz.split_at(n);
+                let (dphi_y, dphi_z) = dphi_yz.split_at(n);
+                let mut n_val = 0.0;
+                let mut gx = 0.0;
+                let mut gy = 0.0;
+                let mut gz = 0.0;
+                let mut tau_val = 0.0;
+                for mu in 0..n {
+                    let p_row = &p_slice[mu * n..(mu + 1) * n];
+                    let mut f_mu = 0.0;
+                    let mut g_mux = 0.0;
+                    let mut g_muy = 0.0;
+                    let mut g_muz = 0.0;
+                    for nu in 0..n {
+                        let p_mn = p_row[nu];
+                        f_mu += p_mn * phi[nu];
+                        g_mux += p_mn * dphi_x[nu];
+                        g_muy += p_mn * dphi_y[nu];
+                        g_muz += p_mn * dphi_z[nu];
+                    }
+                    n_val += phi[mu] * f_mu;
+                    gx += 2.0 * dphi_x[mu] * f_mu;
+                    gy += 2.0 * dphi_y[mu] * f_mu;
+                    gz += 2.0 * dphi_z[mu] * f_mu;
+                    tau_val += 0.5 * (dphi_x[mu] * g_mux + dphi_y[mu] * g_muy + dphi_z[mu] * g_muz);
                 }
-                n_val += phi[mu] * f_mu;
-                gx += 2.0 * dphi[mu][0] * f_mu;
-                gy += 2.0 * dphi[mu][1] * f_mu;
-                gz += 2.0 * dphi[mu][2] * f_mu;
-                tau_val += 0.5 * (dphi[mu][0] * g_mux + dphi[mu][1] * g_muy + dphi[mu][2] * g_muz);
+                let n_clean = n_val.max(0.0);
+                rho[g] = n_clean;
+                grad_rho[g] = [gx, gy, gz];
+                sigma[g] = (gx * gx + gy * gy + gz * gz).max(0.0);
+                tau[g] = tau_val.max(0.0);
             }
-            let n_clean = n_val.max(0.0);
-            rho[g] = n_clean;
-            grad_rho[g] = [gx, gy, gz];
-            sigma[g] = (gx * gx + gy * gy + gz * gz).max(0.0);
-            tau[g] = tau_val.max(0.0);
         }
 
         // 3. Semilocal Libxc 531 omegaB97M-V MGGA + coarse-grid nonlocal VV10.
@@ -230,39 +253,49 @@ impl PhysicalWb97mV {
             .ok_or_else(|| invalid("non-contiguous Fock matrix"))?;
         let mut tilde_phi = vec![0.0; n];
 
-        for g in 0..ngrids {
-            let w = self.grid.weights[g];
-            e_xc += w * rho[g] * sl.exc[g];
-            let a_g = w * sl.vrho[g];
-            let vsig = 2.0 * w * sl.vsigma[g];
-            let bx = vsig * grad_rho[g][0];
-            let by = vsig * grad_rho[g][1];
-            let bz = vsig * grad_rho[g][2];
-            let c_g = 0.5 * w * sl.vtau[g];
-            if a_g == 0.0 && bx == 0.0 && by == 0.0 && bz == 0.0 && c_g == 0.0 {
-                continue;
-            }
-            let phi = &self.ao_grid.values[g * n..(g + 1) * n];
-            let dphi = &self.ao_grid.gradients[g * n..(g + 1) * n];
-            for mu in 0..n {
-                tilde_phi[mu] = 0.5 * a_g * phi[mu]
-                    + bx * dphi[mu][0]
-                    + by * dphi[mu][1]
-                    + bz * dphi[mu][2];
-            }
-            for mu in 0..n {
-                let phi_mu = phi[mu];
-                let t_mu = tilde_phi[mu];
-                let dphi_mu = dphi[mu];
-                let row = &mut f_ks_slice[mu * n..mu * n + mu + 1];
-                for nu in 0..=mu {
-                    let dphi_nu = dphi[nu];
-                    row[nu] += t_mu * phi[nu]
-                        + phi_mu * tilde_phi[nu]
-                        + c_g
-                            * (dphi_mu[0] * dphi_nu[0]
-                                + dphi_mu[1] * dphi_nu[1]
-                                + dphi_mu[2] * dphi_nu[2]);
+        for chunk_start in (0..ngrids).step_by(GRID_CHUNK) {
+            let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
+            let clen = chunk_end - chunk_start;
+            self.ao_grid
+                .evaluate_chunk(chunk_start, chunk_end, &mut vg_chunk[..4 * clen * n]);
+            for g_local in 0..clen {
+                let g = chunk_start + g_local;
+                let w = self.grid.weights[g];
+                e_xc += w * rho[g] * sl.exc[g];
+                let a_g = w * sl.vrho[g];
+                let vsig = 2.0 * w * sl.vsigma[g];
+                let bx = vsig * grad_rho[g][0];
+                let by = vsig * grad_rho[g][1];
+                let bz = vsig * grad_rho[g][2];
+                let c_g = 0.5 * w * sl.vtau[g];
+                if a_g == 0.0 && bx == 0.0 && by == 0.0 && bz == 0.0 && c_g == 0.0 {
+                    continue;
+                }
+                let vg = &vg_chunk[4 * g_local * n..4 * (g_local + 1) * n];
+                let (phi, dphi_xyz) = vg.split_at(n);
+                let (dphi_x, dphi_yz) = dphi_xyz.split_at(n);
+                let (dphi_y, dphi_z) = dphi_yz.split_at(n);
+                for mu in 0..n {
+                    tilde_phi[mu] = 0.5 * a_g * phi[mu]
+                        + bx * dphi_x[mu]
+                        + by * dphi_y[mu]
+                        + bz * dphi_z[mu];
+                }
+                for mu in 0..n {
+                    let phi_mu = phi[mu];
+                    let t_mu = tilde_phi[mu];
+                    let gx_mu = dphi_x[mu];
+                    let gy_mu = dphi_y[mu];
+                    let gz_mu = dphi_z[mu];
+                    let row = &mut f_ks_slice[mu * n..mu * n + mu + 1];
+                    for nu in 0..=mu {
+                        row[nu] += t_mu * phi[nu]
+                            + phi_mu * tilde_phi[nu]
+                            + c_g
+                                * (gx_mu * dphi_x[nu]
+                                    + gy_mu * dphi_y[nu]
+                                    + gz_mu * dphi_z[nu]);
+                    }
                 }
             }
         }
@@ -309,15 +342,23 @@ impl PhysicalWb97mV {
         let f_slice = f_1e2e
             .as_slice_mut()
             .ok_or_else(|| invalid("non-contiguous f_1e2e"))?;
+        let mut f_pack = vec![0.0; npairs];
+        for p_idx in 0..npairs {
+            let row_start = p_idx * (p_idx + 1) / 2;
+            let g_row = &self.g_kernel[row_start..row_start + p_idx + 1];
+            let p_p = p_pack[p_idx];
+            let mut sum = 0.0;
+            for q_idx in 0..p_idx {
+                let g_pq = g_row[q_idx];
+                sum += g_pq * p_pack[q_idx];
+                f_pack[q_idx] += g_pq * p_p;
+            }
+            f_pack[p_idx] += sum + g_row[p_idx] * p_p;
+        }
         let mut pair_idx = 0;
         for i in 0..n {
             for j in 0..=i {
-                let g_row = &self.g_kernel[pair_idx * npairs..(pair_idx + 1) * npairs];
-                let mut g_sum = 0.0;
-                for k in 0..npairs {
-                    g_sum += g_row[k] * p_pack[k];
-                }
-                let val = f_slice[i * n + j] + g_sum;
+                let val = f_slice[i * n + j] + f_pack[pair_idx];
                 f_slice[i * n + j] = val;
                 f_slice[j * n + i] = val;
                 pair_idx += 1;
@@ -337,78 +378,108 @@ impl PhysicalWb97mV {
         }
         let mut fc_occ = matrix(&f_1e2e) * c_occ;
 
-        // 2. Evaluate occupied MOs psi_i(r) and grad psi_i(r) on the quadrature grid via BLAS GEMM.
+        // 2. Evaluate occupied MOs psi_i(r) and grad psi_i(r) on the quadrature grid in L2-resident chunks.
+        const GRID_CHUNK: usize = 512;
         let ngrids = self.ao_grid.ngrids;
-        let vg_view = ndarray::ArrayView2::from_shape((4 * ngrids, n), &self.ao_grid.val_grad)
-            .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
+        let max_chunk = GRID_CHUNK.min(ngrids).max(1);
+        let mut vg_chunk = vec![0.0; 4 * max_chunk * n];
+        let mut mo_chunk = Array2::<f64>::zeros((4 * max_chunk, nocc));
         let c_row_view = ndarray::ArrayView2::from_shape((nocc, n), c_occ.as_slice())
             .map_err(|e| invalid(&format!("c_occ view error: {e}")))?;
-        let mut mo_grid = Array2::<f64>::zeros((4 * ngrids, nocc));
-        ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_row_view.t(), 0.0, &mut mo_grid);
-        let mo_s = mo_grid.as_slice_mut().expect("contiguous mo_grid");
 
         let mut rho = vec![0.0; ngrids];
         let mut grad_rho = vec![[0.0; 3]; ngrids];
         let mut sigma = vec![0.0; ngrids];
         let mut tau = vec![0.0; ngrids];
 
-        for g in 0..ngrids {
-            let base = 4 * g * nocc;
-            let rows = &mo_s[base..base + 4 * nocc];
-            let mut n_val = 0.0;
-            let mut gx = 0.0;
-            let mut gy = 0.0;
-            let mut gz = 0.0;
-            let mut tau_val = 0.0;
-            for i in 0..nocc {
-                let psi = rows[i];
-                let dx = rows[nocc + i];
-                let dy = rows[2 * nocc + i];
-                let dz = rows[3 * nocc + i];
-                n_val += 2.0 * psi * psi;
-                gx += 4.0 * psi * dx;
-                gy += 4.0 * psi * dy;
-                gz += 4.0 * psi * dz;
-                tau_val += dx * dx + dy * dy + dz * dz;
+        for chunk_start in (0..ngrids).step_by(GRID_CHUNK) {
+            let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
+            let clen = chunk_end - chunk_start;
+            self.ao_grid
+                .evaluate_chunk(chunk_start, chunk_end, &mut vg_chunk[..4 * clen * n]);
+            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n), &vg_chunk[..4 * clen * n])
+                .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
+            {
+                let mut mo_view = mo_chunk.slice_mut(ndarray::s![..4 * clen, ..]);
+                ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_row_view.t(), 0.0, &mut mo_view);
             }
-            let n_clean = n_val.max(0.0);
-            rho[g] = n_clean;
-            grad_rho[g] = [gx, gy, gz];
-            sigma[g] = (gx * gx + gy * gy + gz * gz).max(0.0);
-            tau[g] = tau_val.max(0.0);
+            let mo_s = mo_chunk.as_slice().expect("contiguous mo_chunk");
+            for g_local in 0..clen {
+                let g = chunk_start + g_local;
+                let base = 4 * g_local * nocc;
+                let rows = &mo_s[base..base + 4 * nocc];
+                let mut n_val = 0.0;
+                let mut gx = 0.0;
+                let mut gy = 0.0;
+                let mut gz = 0.0;
+                let mut tau_val = 0.0;
+                for i in 0..nocc {
+                    let psi = rows[i];
+                    let dx = rows[nocc + i];
+                    let dy = rows[2 * nocc + i];
+                    let dz = rows[3 * nocc + i];
+                    n_val += 2.0 * psi * psi;
+                    gx += 4.0 * psi * dx;
+                    gy += 4.0 * psi * dy;
+                    gz += 4.0 * psi * dz;
+                    tau_val += dx * dx + dy * dy + dz * dz;
+                }
+                let n_clean = n_val.max(0.0);
+                rho[g] = n_clean;
+                grad_rho[g] = [gx, gy, gz];
+                sigma[g] = (gx * gx + gy * gy + gz * gz).max(0.0);
+                tau[g] = tau_val.max(0.0);
+            }
         }
 
         // 3. Semilocal Libxc 531 omegaB97M-V MGGA + coarse-grid nonlocal VV10.
         let (sl, mut e_xc) = self.xc_potential(&rho, &sigma, &tau)?;
-        for g in 0..ngrids {
-            let base = 4 * g * nocc;
-            let rows = &mut mo_s[base..base + 4 * nocc];
-            if rho[g] < 1e-12 {
-                rows.fill(0.0);
-                continue;
-            }
-            let w = self.grid.weights[g];
-            e_xc += w * rho[g] * sl.exc[g];
-            let a_g = w * sl.vrho[g];
-            let vsig = 2.0 * w * sl.vsigma[g];
-            let bx = vsig * grad_rho[g][0];
-            let by = vsig * grad_rho[g][1];
-            let bz = vsig * grad_rho[g][2];
-            let c_g = 0.5 * w * sl.vtau[g];
-            for i in 0..nocc {
-                let psi = rows[i];
-                let dx = rows[nocc + i];
-                let dy = rows[2 * nocc + i];
-                let dz = rows[3 * nocc + i];
-                rows[i] = a_g * psi + bx * dx + by * dy + bz * dz;
-                rows[nocc + i] = bx * psi + c_g * dx;
-                rows[2 * nocc + i] = by * psi + c_g * dy;
-                rows[3 * nocc + i] = bz * psi + c_g * dz;
-            }
-        }
         let mut fc_row_view = ndarray::ArrayViewMut2::from_shape((nocc, n), fc_occ.as_mut_slice())
             .map_err(|e| invalid(&format!("fc_occ view error: {e}")))?;
-        ndarray::linalg::general_mat_mul(1.0, &mo_grid.t(), &vg_view, 1.0, &mut fc_row_view);
+        for chunk_start in (0..ngrids).step_by(GRID_CHUNK) {
+            let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
+            let clen = chunk_end - chunk_start;
+            self.ao_grid
+                .evaluate_chunk(chunk_start, chunk_end, &mut vg_chunk[..4 * clen * n]);
+            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n), &vg_chunk[..4 * clen * n])
+                .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
+            {
+                let mut mo_view = mo_chunk.slice_mut(ndarray::s![..4 * clen, ..]);
+                ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_row_view.t(), 0.0, &mut mo_view);
+            }
+            {
+                let mo_s = mo_chunk.as_slice_mut().expect("contiguous mo_chunk");
+                for g_local in 0..clen {
+                    let g = chunk_start + g_local;
+                    let base = 4 * g_local * nocc;
+                    let rows = &mut mo_s[base..base + 4 * nocc];
+                    if rho[g] < 1e-12 {
+                        rows.fill(0.0);
+                        continue;
+                    }
+                    let w = self.grid.weights[g];
+                    e_xc += w * rho[g] * sl.exc[g];
+                    let a_g = w * sl.vrho[g];
+                    let vsig = 2.0 * w * sl.vsigma[g];
+                    let bx = vsig * grad_rho[g][0];
+                    let by = vsig * grad_rho[g][1];
+                    let bz = vsig * grad_rho[g][2];
+                    let c_g = 0.5 * w * sl.vtau[g];
+                    for i in 0..nocc {
+                        let psi = rows[i];
+                        let dx = rows[nocc + i];
+                        let dy = rows[2 * nocc + i];
+                        let dz = rows[3 * nocc + i];
+                        rows[i] = a_g * psi + bx * dx + by * dy + bz * dz;
+                        rows[nocc + i] = bx * psi + c_g * dx;
+                        rows[2 * nocc + i] = by * psi + c_g * dy;
+                        rows[3 * nocc + i] = bz * psi + c_g * dz;
+                    }
+                }
+            }
+            let mo_view = mo_chunk.slice(ndarray::s![..4 * clen, ..]);
+            ndarray::linalg::general_mat_mul(1.0, &mo_view.t(), &vg_view, 1.0, &mut fc_row_view);
+        }
 
         let total_energy = e_1e2e + e_xc;
         if !total_energy.is_finite() || fc_occ.iter().any(|v| !v.is_finite()) {
@@ -463,9 +534,9 @@ impl Wb97mVExternalSpace {
         let enlarged =
             EnlargedGaussianBasis::from_native(native, radial_scales, 86, Some(WB97M_V_OMEGA))?;
         let n = enlarged.overlap.nrows();
-        let eri_lr = enlarged
+        let g_kernel = enlarged
             .eri_lr
-            .ok_or_else(|| invalid("missing long-range ERI tensor"))?;
+            .ok_or_else(|| invalid("missing range-separated kernel"))?;
 
         let valence_electrons = enlarged.valence_charges.iter().sum::<f64>() - structure.total_charge;
         if valence_electrons <= 0.0
@@ -532,42 +603,12 @@ impl Wb97mVExternalSpace {
         }
         let vv10_plan = Vv10Plan::new(&vv10_coords)?;
 
-        let c_sr = WB97M_V_HF_SHORT_RANGE;
-        let c_lr_diff = WB97M_V_HF_LONG_RANGE - WB97M_V_HF_SHORT_RANGE;
-        let npairs = n * (n + 1) / 2;
-        let mut g_kernel = vec![0.0; npairs * npairs];
-        for i in 0..n {
-            let i_base = i * (i + 1) / 2;
-            for j in 0..=i {
-                let pij = i_base + j;
-                let pij_row = pij * npairs;
-                for k in 0..=i {
-                    let k_base = k * (k + 1) / 2;
-                    let pik_row = (i_base + k) * npairs;
-                    let pjk = ao_pair_idx(j, k);
-                    let l_max = if k == i { j } else { k };
-                    for l in 0..=l_max {
-                        let pkl = k_base + l;
-                        let pjl = ao_pair_idx(j, l);
-                        let idx1 = pik_row + pjl;
-                        let idx2 = (i_base + l) * npairs + pjk;
-                        let ex_sr = enlarged.eri[idx1] + enlarged.eri[idx2];
-                        let ex_lr = eri_lr[idx1] + eri_lr[idx2];
-                        let val = enlarged.eri[pij_row + pkl]
-                            - 0.25 * (c_sr * ex_sr + c_lr_diff * ex_lr);
-                        g_kernel[pij_row + pkl] = val;
-                        g_kernel[pkl * npairs + pij] = val;
-                    }
-                }
-            }
-        }
-
         let physical = PhysicalWb97mV {
             structure,
             overlap: enlarged.overlap,
             hcore: enlarged.hcore,
-            eri: enlarged.eri,
-            g_kernel,
+            eri: std::sync::Arc::new(enlarged.eri),
+            g_kernel: std::sync::Arc::new(g_kernel),
             grid,
             ao_grid,
             vv10_indices,
