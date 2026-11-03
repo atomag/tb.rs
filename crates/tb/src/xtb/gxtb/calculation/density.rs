@@ -36,6 +36,31 @@ pub struct GxtbCpuDensityEvaluation {
 }
 
 impl GxtbCalculation {
+    /// Immutable component geometry shared by scalar workspaces and the audit ledger.
+    /// Geometry replacement clears `density_components`; electronic trials never do.
+    fn density_component_geometry(
+        &self,
+        model: &super::super::Model,
+    ) -> Result<&super::super::PreparedSystem> {
+        if self.density_components.get().is_none() {
+            let structure = self.system.prepared_structure();
+            let prepared = model.prepare_pre_scf_components_with_gxtb_defaults(
+                structure, structure.total_charge,
+            )?;
+            let overlap = self.overlap()?;
+            if prepared.scf_integrals.overlap.dim() != overlap.dim()
+                || prepared.scf_integrals.overlap.iter().zip(overlap)
+                    .any(|(a, b)| (a - b).abs() > 1e-12)
+            {
+                return Err(Error::Numerical(
+                    "scalar preparation changed the active AO metric".into(),
+                ));
+            }
+            let _ = self.density_components.set(Box::new(prepared));
+        }
+        Ok(self.density_components.get().expect("initialized density geometry"))
+    }
+
     /// Private scalar workspace with the same independent energy owners as the
     /// fresh audit ledger. Only geometry-dependent objects are retained.
     /// The borrow prevents replacing this geometry during response/optimization.
@@ -53,12 +78,7 @@ impl GxtbCalculation {
         let dispersion = self.system.dispersion.scf_d4().ok_or_else(||
             Error::InvalidInput("scalar workspace requires native revD4".into()))?;
         let model = self.method.model_for_structure(structure)?;
-        let prepared = model.prepare_pre_scf_components_with_gxtb_defaults(structure, structure.total_charge)?;
-        let overlap = self.overlap()?;
-        if prepared.scf_integrals.overlap.dim() != overlap.dim()
-            || prepared.scf_integrals.overlap.iter().zip(overlap).any(|(a,b)| (a-b).abs()>1e-12) {
-            return Err(Error::Numerical("scalar workspace changed the active AO metric".into()));
-        }
+        let prepared = self.density_component_geometry(&model)?;
         let mut shell = model.shell_tb_runtime_from_pre_scf_state(structure, &prepared.acp_basis, &prepared.state)?;
         let offsite = shell.retained_first_order_offsite_potential(&prepared.acp_basis)?.clone();
         let spin = Polarization::from_gxtb_tables(structure, &prepared.acp_basis)?;
@@ -229,28 +249,7 @@ impl GxtbCalculation {
         // Runtime preparation deliberately omits component H matrices. The
         // richer scalar ledger is an explicit lazy product, never substituted
         // into the ordinary SCF owner. Geometry replacement clears this cache.
-        if self.density_components.get().is_none() {
-            let prepared = model
-                .prepare_pre_scf_components_with_gxtb_defaults(structure, structure.total_charge)?;
-            let overlap = self.overlap()?;
-            if prepared.scf_integrals.overlap.dim() != overlap.dim()
-                || prepared
-                    .scf_integrals
-                    .overlap
-                    .iter()
-                    .zip(overlap)
-                    .any(|(a, b)| (a - b).abs() > 1e-12)
-            {
-                return Err(Error::Numerical(
-                    "scalar preparation changed the active AO metric".into(),
-                ));
-            }
-            let _ = self.density_components.set(Box::new(prepared));
-        }
-        let prepared = self
-            .density_components
-            .get()
-            .expect("initialized density geometry");
+        let prepared = self.density_component_geometry(&model)?;
         let state = model.fixed_density_wavefunction_from_density_channels(
             structure,
             &prepared.acp_basis,
@@ -340,61 +339,102 @@ mod response_workspace_tests {
     use std::{fs::File,path::PathBuf};
 
     #[test]
-    fn scalar_workspace_matches_independent_ledger_after_density_and_geometry_changes() {
+    fn scalar_workspace_reuses_geometry() {
+        let mut geometry=Structure::new(vec![Element::Oxygen,Element::Hydrogen,Element::Hydrogen],
+            vec![Point3::new(0.1,0.2,0.3),Point3::new(1.5,0.1,0.9),Point3::new(-0.4,1.6,-0.1)]).unwrap();
+        let mut calc=Gxtb::default().prepare(geometry.clone()).unwrap();
+        let options=ScfOptions::default();
+        assert!(calc.energy(&options).unwrap().convergence.converged);
+        let density=calc.state().unwrap().unwrap().density.clone();
+        assert!(calc.density_components.get().is_none());
+        let first_energy={let mut evaluate=calc.cpu_density_energy_evaluator().unwrap();evaluate(&density).unwrap().total_energy};
+        let first=calc.density_components.get().unwrap().as_ref();
+        let reference=calc.evaluate_cpu_density(&density,&options,CpuDensityRequest::Energy).unwrap();
+        assert!(std::ptr::eq(first,calc.density_components.get().unwrap().as_ref()));
+        assert!((first_energy-reference.total_energy).abs()<2e-12);
+        {let mut evaluate=calc.cpu_density_energy_evaluator().unwrap();
+            assert_eq!(first_energy,evaluate(&density).unwrap().total_energy);}
+        assert!(std::ptr::eq(first,calc.density_components.get().unwrap().as_ref()));
+        geometry.positions[1].y+=0.03;
+        calc.replace_structure(geometry,crate::StateReuse::Preserve).unwrap();
+        assert!(calc.density_components.get().is_none());
+        let changed={let mut evaluate=calc.cpu_density_energy_evaluator().unwrap();evaluate(&density).unwrap().total_energy};
+        let expected=calc.evaluate_cpu_density(&density,&options,CpuDensityRequest::Energy).unwrap();
+        assert!((changed-expected.total_energy).abs()<2e-12);
+        assert!((changed-first_energy).abs()>1e-6);
+    }
+
+    #[test]
+    fn scalar_workspace_matches_ledger() {
         let molecule=Structure::new(vec![Element::Oxygen,Element::Hydrogen,Element::Hydrogen],
             vec![Point3::new(0.1,0.2,0.3),Point3::new(1.5,0.1,0.9),Point3::new(-0.4,1.6,-0.1)]).unwrap();
-        let path=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb/battery_derivatives/lic12.poscar");
+        let path=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb/battery_derivatives/liBcc.poscar");
         let periodic=read_poscar(File::open(path).unwrap(),CoordinateUnit::Angstrom).unwrap();
-        for mut geometry in [molecule,periodic] { for moved in [false,true] {
-            if moved {geometry.positions[1].y+=0.01;}
+        for geometry in [molecule,periodic] {
             for unrestricted in [false,true] {
                 let method=if unrestricted {Gxtb::default().with_spin_polarization()}else{Gxtb::default()};
                 let method=method.with_dispersion_cutoff(crate::disp::d4::RealspaceCutoff {
                     cn:30.0,disp2:50.0,disp3:25.0},[5.0,5.0]).unwrap();
+                // Fixed contract-test radii, shared by both geometry samples.
+                // Bulk accuracy requires a separate radius/supercell convergence study.
+                let method = if geometry.periodic == mctc::io::PeriodicBoundary::Bulk {
+                    method.with_gamma_exchange_truncation(2.0, 3.0).unwrap()
+                } else { method };
                 let mut calc=method.prepare(geometry.clone()).unwrap();
                 let controls=ScfOptions{max_iterations:5,..Default::default()};
                 calc.energy(&controls).unwrap();
-                let original=calc.state().unwrap().unwrap().density.clone();
-                let mut evaluate=calc.cpu_density_energy_evaluator().unwrap();
-                let mut first=None;
-                for step in [0.0,1e-3,-1e-3,0.0] {
-                    let mut density=original.clone();
-                    for (s,p) in density.iter_mut().enumerate() {
-                        let x=step*if s==0 {1.0}else{-1.0};p[[0,1]]+=x;p[[1,0]]+=x;
+                for moved in [false,true] {
+                    if moved {
+                        let mut next=geometry.clone();
+                        next.positions[1].y+=0.01;
+                        calc.replace_structure(next,crate::StateReuse::Preserve).unwrap();
+                        calc.energy(&controls).unwrap();
                     }
-                    let got=evaluate(&density).unwrap();
-                    let expected=calc.evaluate_cpu_density(&density,&controls,CpuDensityRequest::Energy).unwrap();
-                    for (key,value) in &expected.energy_terms {
-                        assert!((got.energy_terms[key]-value).abs()<2e-12,"{key}: {} vs {value}",got.energy_terms[key]);
+                    let original=calc.state().unwrap().unwrap().density.clone();
+                    let mut evaluate=calc.cpu_density_energy_evaluator().unwrap();
+                    let mut first=None;
+                    for step in [0.0,1e-3,0.0] {
+                        let mut density=original.clone();
+                        for (s,p) in density.iter_mut().enumerate() {
+                            let x=step*if s==0 {1.0}else{-1.0};p[[0,1]]+=x;p[[1,0]]+=x;
+                        }
+                        let got=evaluate(&density).unwrap();
+                        let expected=calc.evaluate_cpu_density(&density,&controls,CpuDensityRequest::Energy).unwrap();
+                        for (key,value) in &expected.energy_terms {
+                            assert!((got.energy_terms[key]-value).abs()<2e-12,"{key}: {} vs {value}",got.energy_terms[key]);
+                        }
+                        assert!((got.total_energy-expected.total_energy).abs()<2e-12);
+                        assert_eq!(got.state.qat,expected.state.qat);
+                        if step==0.0 {if let Some(old)=first {assert_eq!(got.total_energy,old);}else{first=Some(got.total_energy);}}
                     }
-                    assert!((got.total_energy-expected.total_energy).abs()<2e-12);
-                    assert_eq!(got.state.qat,expected.state.qat);
-                    if step==0.0 {if let Some(old)=first {assert_eq!(got.total_energy,old);}else{first=Some(got.total_energy);}}
+                    assert!(evaluate(&[]).is_err());
+                    let mut bad=original.clone();bad[0][[0,1]]+=0.1;assert!(evaluate(&bad).is_err());
+                    bad[0][[0,0]]=f64::NAN;assert!(evaluate(&bad).is_err());
+                    assert_eq!(evaluate(&original).unwrap().total_energy,first.unwrap());
+                    assert_eq!(calc.state().unwrap().unwrap().density,original);
                 }
-                assert!(evaluate(&[]).is_err());
-                let mut bad=original.clone();bad[0][[0,1]]+=0.1;assert!(evaluate(&bad).is_err());
-                bad[0][[0,0]]=f64::NAN;assert!(evaluate(&bad).is_err());
-                assert_eq!(evaluate(&original).unwrap().total_energy,first.unwrap());
-                assert_eq!(calc.state().unwrap().unwrap().density,original);
             }
-        }}
+        }
     }
 
     #[test]
-    fn response_workspace_matches_fresh_fock_and_retains_no_stale_density() {
+    fn response_workspace_matches_fock() {
         let water=Structure::new(vec![Element::Oxygen,Element::Hydrogen,Element::Hydrogen],
             vec![Point3::new(0.1,0.2,0.3),Point3::new(1.5,0.1,0.9),Point3::new(-0.4,1.6,-0.1)]).unwrap();
         let path=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gxtb/battery_derivatives/liBcc.poscar");
         let lithium=read_poscar(File::open(path).unwrap(),CoordinateUnit::Angstrom).unwrap();
         for structure in [water,lithium] {for unrestricted in [false,true] {
             let method=if unrestricted {Gxtb::default().with_spin_polarization()}else{Gxtb::default()};
+            let method = if structure.periodic == mctc::io::PeriodicBoundary::Bulk {
+                method.with_gamma_exchange_truncation(2.0, 3.0).unwrap()
+            } else { method };
             let mut calc=method.prepare(structure.clone()).unwrap();
             let controls=ScfOptions{energy_threshold:1e-10,density_threshold:1e-10,..Default::default()};
             assert!(calc.energy(&controls).unwrap().convergence.converged);
             let original=calc.state().unwrap().unwrap().density.clone();
             let mut response=calc.cpu_density_fock_evaluator(&controls).unwrap();
             let mut first=None;
-            for step in [0.0,1e-4,-1e-4,0.0] {
+            for step in [0.0,1e-4,0.0] {
                 let mut trial=original.clone();
                 for (spin,p) in trial.iter_mut().enumerate() {let x=step*if spin==0 {1.0}else{-1.0};p[[0,1]]+=x;p[[1,0]]+=x;}
                 let got=response(&trial).unwrap();

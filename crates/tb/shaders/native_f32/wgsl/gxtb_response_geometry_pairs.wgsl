@@ -128,8 +128,8 @@ fn evaluate(index: u32, kind: u32) {
         let qi = ai.descriptor.y; let qj = aj.descriptor.y;
         let zi = ai.coefficients.x * (1.0 - ai.coefficients.y * qi + ai.coefficients.z * qi * qi);
         let zj = aj.coefficients.x * (1.0 - aj.coefficients.y * qj + aj.coefficients.z * qj * qj);
-        // Mode 0 differentiates the maintained doubled-diagonal energy matrix.
-        // Mode 1 retains the historical half-self-image geometry audit.
+        // Mode 0 differentiates the released-binary double-diagonal audit.
+        // Mode 1 is the production unordered periodic-pair energy.
         if params.counts.w > 1u { atomicOr(&status, 2u); return; }
         let weight = select(1.0, 0.5, same && params.counts.w == 1u);
         let factor = weight * zi * zj;

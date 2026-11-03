@@ -862,7 +862,7 @@ pub fn gxtb_h0_local_centered_anisotropy_fixed_field_derivative(
 ///
 /// The released molecular writer has no sigma mutation. Periodic structures
 /// additionally require the strain derivative of the same translated-pair
-/// field: its virial is pair_gradient[row] * translated_vector[col].
+/// field: its virial is `pair_gradient[row] * translated_vector[col]`.
 /// Integral/shift response at fixed field is a separate contribution owned
 /// by the preceding H0 Hamiltonian writer.
 pub fn gxtb_h0_anisotropy_field_gradient(

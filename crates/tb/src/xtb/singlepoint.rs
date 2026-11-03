@@ -52,8 +52,7 @@ use crate::xtb::gxtb::exchange::{
     fixed_basis_overlap_derivative_pair_matrix, Fock as ExchangeFock,
 };
 use crate::xtb::gxtb::model::{
-    gxtb_h0_shell_selfenergy_from_internal_cn, gxtb_lattice_matrix, gxtb_periodic_flags,
-    GxtbFixedDensityAoComponent,
+    gxtb_h0_shell_selfenergy_from_internal_cn, GxtbFixedDensityAoComponent,
 };
 use crate::xtb::gxtb::multipole::electrostatics::{
     gxtb_aes_dipole_response_scale_cn_derivatives, RankDerivatives,
@@ -7067,10 +7066,6 @@ mod runtime_guard_tests {
     fn test_build_singlepoint_runtime_auto_prepares_gxtb_internal_cn() {
         let _env_lock = crate::scf::test_env::gxtb_env_guard();
 
-        use crate::container::InteractionList;
-        use crate::coulomb::effective::EffectiveCoulomb;
-        use crate::disp::d4::D4Dispersion;
-        use crate::repulsion::effective::EffectiveRepulsion;
         use crate::xtb::gxtb::Model;
         use crate::xtb::h0::CoreHamiltonian;
 
@@ -7089,7 +7084,7 @@ mod runtime_guard_tests {
             .expect("prepare finite g-xTB components");
         let basis = components.acp_basis.clone();
         let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
-        let h0_digest = h0.provenance_digest();
+        let _h0_digest = h0.provenance_digest();
         let calc = crate::xtb::gxtb::GxtbSystem::new(
             &structure,
             crate::xtb::gxtb::ResponseLevel::Gradient,
@@ -7234,10 +7229,6 @@ mod runtime_guard_tests {
 
     #[test]
     fn test_gxtb_classical_prescf_excludes_current_charge_repulsion_owned_by_scf() {
-        use crate::container::InteractionList;
-        use crate::coulomb::effective::EffectiveCoulomb;
-        use crate::disp::d4::D4Dispersion;
-        use crate::repulsion::effective::EffectiveRepulsion;
         use crate::xtb::gxtb::Model;
         use crate::xtb::h0::CoreHamiltonian;
 
@@ -7260,14 +7251,14 @@ mod runtime_guard_tests {
         );
         let basis = components.acp_basis.clone();
         let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
-        let h0_digest = h0.provenance_digest();
+        let _h0_digest = h0.provenance_digest();
         let calc = crate::xtb::gxtb::GxtbSystem::new(
             &structure,
             crate::xtb::gxtb::ResponseLevel::Gradient,
         )
         .unwrap();
 
-        let ctx = crate::context::Context::default();
+        let _ctx = crate::context::Context::default();
         let mut dcache = crate::container::ContainerCache::new();
         calc.dispersion
             .update(&structure, &mut dcache)
@@ -7830,6 +7821,7 @@ mod runtime_guard_tests {
         )
     }
 
+    #[cfg(feature = "slow-tests")]
     fn displaced_nacl_rocksalt_structure() -> Structure {
         rocksalt_structure(Element::Sodium, Element::Chlorine, 5.64, Some((0, 2, 0.10)))
     }
@@ -8156,7 +8148,6 @@ mod runtime_guard_tests {
 mod tests {
     use super::*;
     use crate::scf::test_env::benchmark_water_structure;
-    use crate::xtb::common::PreparedXtbSystem;
     use crate::xtb::gxtb::ResponseLevel;
     use mctc::io::{read_structure, CoordinateUnit, Element, Structure};
     use nalgebra::Point3;

@@ -86,11 +86,18 @@ pub(crate) struct WgslKernelSource {
 
 #[cfg(not(feature = "precompiled-shaders"))]
 include!(concat!(env!("OUT_DIR"), "/native_f32_shader_manifest.rs"));
+#[cfg(not(feature = "precompiled-shaders"))]
+include!(concat!(env!("OUT_DIR"), "/revgxtb_shader_manifest.rs"));
 #[cfg(feature = "precompiled-shaders")]
 include!(concat!(env!("OUT_DIR"), "/native_f32_spirv_manifest.rs"));
 
 #[cfg(not(feature = "precompiled-shaders"))]
 const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
+    WgslKernelSource { source_name: "gxtb_response_matmul_main.wgsl", canonical_source_name: "gxtb_response_matmul_main.wgsl", entry_point: "revgxtb_grid_reduce_main", source: include_str!("../../../shaders/native_f32/wgsl/gxtb_response_matmul_main.wgsl"), workgroup_size: [64,1,1] },
+    WgslKernelSource { source_name: "gxtb_response_matmul_main.wgsl", canonical_source_name: "gxtb_response_matmul_main.wgsl", entry_point: "revgxtb_vv10_sum_main", source: include_str!("../../../shaders/native_f32/wgsl/gxtb_response_matmul_main.wgsl"), workgroup_size: [32,1,1] },
+    WgslKernelSource { source_name: "gxtb_response_matmul_main.wgsl", canonical_source_name: "gxtb_response_matmul_main.wgsl", entry_point: "revgxtb_matmul_main", source: include_str!("../../../shaders/native_f32/wgsl/gxtb_response_matmul_main.wgsl"), workgroup_size: [8,8,1] },
+    WgslKernelSource { source_name: "gxtb_response_matmul_main.wgsl", canonical_source_name: "gxtb_response_matmul_main.wgsl", entry_point: "revgxtb_grid_density_main", source: include_str!("../../../shaders/native_f32/wgsl/gxtb_response_matmul_main.wgsl"), workgroup_size: [64,1,1] },
+    WgslKernelSource { source_name: "gxtb_response_matmul_main.wgsl", canonical_source_name: "gxtb_response_matmul_main.wgsl", entry_point: "revgxtb_grid_weight_main", source: include_str!("../../../shaders/native_f32/wgsl/gxtb_response_matmul_main.wgsl"), workgroup_size: [8,8,1] },
     WgslKernelSource { source_name: "gxtb_bloch_exchange.wgsl", canonical_source_name: "gxtb_bloch_exchange.wgsl", entry_point: "gxtb_bloch_algebra_main", source: include_str!("../../../shaders/native_f32/wgsl/gxtb_bloch_exchange.wgsl"), workgroup_size: [64,1,1] },
     WgslKernelSource { source_name: "gxtb_bloch_exchange.wgsl", canonical_source_name: "gxtb_bloch_exchange.wgsl", entry_point: "gxtb_bloch_transform_main", source: include_str!("../../../shaders/native_f32/wgsl/gxtb_bloch_exchange.wgsl"), workgroup_size: [64,1,1] },
     WgslKernelSource { source_name: "gxtb_response_acp.wgsl", canonical_source_name: "gxtb_response_acp.wgsl", entry_point: "gxtb_response_acp_project_main", source: include_str!("../../../shaders/native_f32/wgsl/gxtb_response_acp.wgsl"), workgroup_size: [64,1,1] },
@@ -251,6 +258,13 @@ const DIRECT_WGSL_KERNELS: &[WgslKernelSource] = &[
         source_name: "gxtb_response_exchange_finish_main.wgsl",
         canonical_source_name: "gxtb_response_exchange_finish_main.wgsl",
         entry_point: "gxtb_response_exchange_finish_main",
+        source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/gxtb_response_exchange_finish_main.wgsl")),
+        workgroup_size: [64, 1, 1],
+    },
+    WgslKernelSource {
+        source_name: "gxtb_response_exchange_finish_main.wgsl",
+        canonical_source_name: "gxtb_response_exchange_finish_main.wgsl",
+        entry_point: "gxtb_exchange_gamma_main",
         source: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/native_f32/wgsl/gxtb_response_exchange_finish_main.wgsl")),
         workgroup_size: [64, 1, 1],
     },
@@ -1406,6 +1420,7 @@ pub(crate) fn wgsl_kernels() -> impl Iterator<Item = WgslKernelSource> {
     WGSL_KERNELS
         .iter()
         .chain(DIRECT_WGSL_KERNELS.iter())
+        .chain(REVGXTB_WGSL_KERNELS.iter())
         .copied()
 }
 

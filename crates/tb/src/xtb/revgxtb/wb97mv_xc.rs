@@ -23,6 +23,23 @@ const LDA_X_FACTOR: f64 = -0.930_525_736_349_1;
 const TWO_POW_M4_3: f64 = 0.396_850_262_992_049_84;
 const K_SPIN: f64 = 4.557_799_872_345_596;
 
+/// Two-word shader constants in the order used by `revgxtb_wb97mv.wgsl`.
+#[cfg(feature = "webgpu")]
+pub(crate) fn shader_constants() -> [f64; 47] {
+    [
+        THRESHOLD, THRESHOLD.powf(8.0 / 3.0) * 18446744073709551616.0, 1e-20, RS_FACTOR, K_SPIN,
+        LDA_X_FACTOR * TWO_POW_M4_3 * RS_FACTOR,
+        (4.0 / (9.0 * PI)).cbrt() * WB97M_V_OMEGA / 2.0,
+        PI.sqrt(), 2.0 / PI.sqrt(),
+        1.0 / 36.0, -1.0 / 960.0, 1.0 / 26880.0, -1.0 / 829440.0,
+        1.0 / 28385280.0, -1.0 / 1073479680.0, 1.0 / 44590694400.0, -1.0 / 2021444812800.0,
+        2.0 * 0.0310907, 0.21370, 7.5957, 3.5876, 1.6382, 0.49294,
+        2.0 * 0.01554535, 0.20548, 14.1189, 6.1977, 3.3662, 0.62517,
+        1.35, 8.0 / 3.0, 0.004, 0.85, 1.007, 0.259, 0.2,
+        0.443, 1.437, 4.535, 3.39, 4.278, 0.006, 1.358, 2.924, 8.812, 1.39, 9.142,
+    ]
+}
+
 /// Forward-mode first-order dual number with `D` partial derivatives.
 #[derive(Clone, Copy, Debug)]
 struct Dual<const D: usize> {
@@ -337,6 +354,8 @@ pub fn evaluate_wb97mv_unpolarized(
     sigma: &[f64],
     tau: &[f64],
 ) -> Result<Wb97mvUnpolarizedOutput, String> {
+    #[cfg(test)]
+    super::execution_audit::record(0);
     let ngrids = rho.len();
     if sigma.len() != ngrids || tau.len() != ngrids {
         return Err("omegaB97M-V requires matching rho, sigma, and tau lengths".into());

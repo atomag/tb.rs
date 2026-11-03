@@ -107,6 +107,7 @@ impl GxtbCalculation {
             crate::scf::f32_native::WebGpuContext,
         >,
     ) -> Self {
+        #[allow(unused_mut)]
         let mut work = SinglepointExecutionRuntime::for_session();
         #[cfg(feature = "webgpu")]
         {

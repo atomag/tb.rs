@@ -40,7 +40,7 @@ impl ResidentNuclearResponse {
             "periodic response final gradient and sigma", geometry.rows.final_len(),
         )?;
         let physical = physical::PhysicalResponse::new(context, model, prepared, structure, d4,
-            geometry.sources, &sources.output, geometry.rows, &intermediate, &output, cutoff)?;
+            geometry.sources, &sources.output, geometry.rows, &intermediate, &output, Some(&exchange.gamma_adjoint), cutoff)?;
         let status = physical.status.clone();
         let storage_bytes = exchange.storage_bytes + sources.storage_bytes
             + intermediate.size() + output.size()

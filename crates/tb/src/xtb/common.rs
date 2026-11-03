@@ -81,6 +81,7 @@ impl XtbCommon {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn set_max_iterations(&mut self, max_iterations: usize) {
         self.max_iter = max_iterations;
     }

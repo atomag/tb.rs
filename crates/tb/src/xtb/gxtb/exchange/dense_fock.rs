@@ -581,6 +581,7 @@ impl Fock {
         )
     }
 
+    #[allow(dead_code)]
     pub(crate) fn from_gxtb_tables_with_gxtb_production_defaults(
         structure: &Structure,
         basis: &BasisSet,

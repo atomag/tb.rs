@@ -39,6 +39,8 @@ fn main() {
     )
     .expect("write native-f32 shader manifest");
 
+    write_revgxtb_sources(&manifest_dir, &out_dir);
+
     if env::var_os("CARGO_FEATURE_PRECOMPILED_SHADERS").is_some() {
         let compiled = compile_catalog(&manifest_dir, &out_dir, &specs);
         fs::write(
@@ -51,6 +53,50 @@ fn main() {
             compiled.len()
         );
     }
+}
+
+// Resident kernels share arithmetic source instead of duplicating its rounding rules.
+fn expand_wgsl(path: &Path) -> String {
+    println!("cargo:rerun-if-changed={}", path.display());
+    let source = fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let mut expanded = String::new();
+    for line in source.lines() {
+        if let Some(include) = line.trim().strip_prefix("// @include ") {
+            expanded.push_str(&expand_wgsl(&path.parent().expect("shader parent").join(include.trim())));
+        } else {
+            expanded.push_str(line);
+            expanded.push('\n');
+        }
+    }
+    expanded
+}
+
+fn write_revgxtb_sources(manifest_dir: &Path, out_dir: &Path) {
+    let mut paths: Vec<_> = fs::read_dir(manifest_dir.join(DIRECT_DIR)).expect("WGSL directory")
+        .map(|entry| entry.expect("WGSL entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "wgsl")
+            && (path.file_name().unwrap().to_string_lossy().starts_with("revgxtb_")
+                || path.file_name().unwrap() == "gxtb_response_gamma_radial.wgsl"))
+        .collect();
+    paths.sort();
+    let mut manifest = String::from("const REVGXTB_WGSL_KERNELS: &[WgslKernelSource] = &[\n");
+    for path in paths {
+        let name = path.file_name().unwrap().to_str().expect("shader filename");
+        let source = expand_wgsl(&path);
+        let module = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|error| panic!("{}: {}", path.display(), error.emit_to_string(&source)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&module).unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
+        fs::write(out_dir.join(name), source).expect("expanded resident WGSL");
+        for entry in module.entry_points.iter().filter(|entry| entry.stage == naga::ShaderStage::Compute) {
+            writeln!(manifest,
+                "WgslKernelSource {{ source_name: {name:?}, canonical_source_name: {name:?}, entry_point: {:?}, source: include_str!(concat!(env!(\"OUT_DIR\"), \"/{name}\")), workgroup_size: {:?} }},",
+                entry.name, entry.workgroup_size).unwrap();
+        }
+    }
+    manifest.push_str("];\n");
+    fs::write(out_dir.join("revgxtb_shader_manifest.rs"), manifest).expect("resident WGSL manifest");
 }
 
 fn read_manifest(path: &Path) -> Vec<KernelSpec> {
@@ -174,8 +220,7 @@ fn compile_catalog(
     }
     paths.sort();
     for path in paths {
-        let mut source = fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        let mut source = expand_wgsl(&path);
         if path.parent() == Some(manifest_dir.join("../dftd4/src/shaders").as_path()) {
             source = format!("{}\n{source}", include_str!("../dftd4/src/shaders/precision.wgsl"));
         }

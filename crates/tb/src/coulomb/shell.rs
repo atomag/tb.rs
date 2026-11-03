@@ -2934,7 +2934,6 @@ mod memory_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xtb::common::PreparedXtbSystem;
     use crate::xtb::gfn2;
     use crate::xtb::gfn2::parameters::coulomb::{GFN2_HUBBARD_PARAMETER, GFN2_SHELL_HUBBARD_DELTA};
     use mctc::io::Element;

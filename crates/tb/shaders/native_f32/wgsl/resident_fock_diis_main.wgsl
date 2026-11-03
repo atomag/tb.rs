@@ -408,15 +408,17 @@ fn resident_fock_diis_main(@builtin(local_invocation_id) local: vec3<u32>) {
             rounded(params.simple_damping * latest_error[element]),
         );
         if (solve_ok_shared != 0u) {
-            mixed = make_ds(0.0, 0.0);
-            for (var logical = 0u; logical < history_len_shared; logical = logical + 1u) {
+            let anchor_physical = physical_history_index(history_len_shared - 1u);
+            let anchor_index = history_element(element);
+            let anchor = raw_history[anchor_physical * params.history_vector_len + anchor_index];
+            mixed = make_ds(anchor, 0.0);
+            for (var logical = 0u; logical + 1u < history_len_shared; logical = logical + 1u) {
                 let physical = physical_history_index(logical);
+                let value = raw_history[physical * params.history_vector_len + anchor_index];
+                let delta = sub_ds(make_ds(value, 0.0), make_ds(anchor, 0.0));
                 mixed = add_ds(
                     mixed,
-                    mul_scalar(
-                        solved_coefficients[logical],
-                        raw_history[physical * params.history_vector_len + history_element(element)],
-                    ),
+                    mul_ds(solved_coefficients[logical], delta),
                 );
             }
         }

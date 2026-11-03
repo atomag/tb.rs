@@ -116,8 +116,15 @@ fn spectral_metric_correct_main(@builtin(workgroup_id) g:vec3<u32>,@builtin(loca
         for(var slot=0u;slot<4u;slot+=1u) {
             let index=lane+slot*64u;let r=index/16u;let c=index%16u;
             var a=0.0;var b=0.0;
+            let k_row=start+r;let col_j=g.x*16u+c;
             if g.y*16u+r<params.n && start+c<params.n {a=coefficients[(g.y*16u+r)*params.n+start+c];}
-            if g.x*16u+c<params.n && start+r<params.n {b=metric_error[(start+r)*params.n+g.x*16u+c];}
+            if col_j<params.n && k_row<params.n {
+                b=metric_error[k_row*params.n+col_j];
+                if params.reserved1!=0.0 && params.inner>0u && params.inner<params.n {
+                    if col_j<params.inner && k_row>=params.inner {b=0.0;}
+                    else if col_j>=params.inner && k_row<params.inner {b=2.0*b;}
+                }
+            }
             left_tile[index]=a;right_tile[index]=vec2<f32>(b,0.0);
         }
         workgroupBarrier();

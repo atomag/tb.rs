@@ -226,6 +226,7 @@ impl PreparedSinglepointScfState {
         }
     }
 
+    #[allow(unused_variables)]
     pub(crate) fn configure_gxtb_webgpu_scf(
         &mut self,
         policy: gxtb::scf::IterationPolicy,
@@ -422,6 +423,7 @@ impl PreparedSinglepointScfState {
             // Preserve the incoming owner through fallible preparation. The pending
             // slot is cleared after successful handoff; it never mirrors a live runtime.
             let pre_scf_components = incoming_prepared.clone();
+            #[allow(unused_mut)]
             let mut previous_runtime = self.method_runtime.take();
             #[cfg(feature = "webgpu")]
             let retained_gxtb_webgpu = match previous_runtime.as_mut() {

@@ -331,6 +331,7 @@ fn periodic_geometry_packed_f32(
     }
     let pairs = PeriodicPairList::new(structure, cutoff)?;
     let images = crate::periodic_pair::lattice_images_for_structure_cutoff(structure, cutoff)?;
+    let image_words = images.len().div_ceil(u32::BITS as usize);
     let mut data = Vec::<[f32; 4]>::with_capacity(1 + 3 * nat + 2 * images.len());
     data.push([nat as f32, 0.0, 0.0, 0.0]);
     for atom in 0..nat {
@@ -364,7 +365,12 @@ fn periodic_geometry_packed_f32(
     let range_header = nat
         .checked_mul(nat_plus_one(nat)?)
         .ok_or_else(|| Error::InvalidInput("periodic image range header overflows usize".into()))?;
-    let mut ranges = vec![0_u32; range_header];
+    // Headers contain a half-open range of membership words for each atom
+    // pair. One bit selects an image from the shared canonical image table.
+    let range_len = (range_header/2).checked_mul(image_words)
+        .and_then(|n|n.checked_add(range_header))
+        .ok_or_else(||Error::InvalidInput("periodic image bitset extent overflows usize".into()))?;
+    let mut ranges = vec![0_u32; range_len];
     let mut minimum_distance_squared = vec![f64::INFINITY; nat * nat];
     for pair in pairs.pairs() {
         let shift = pair.cartesian_translation(structure);
@@ -377,19 +383,11 @@ fn periodic_geometry_packed_f32(
         minimum_distance_squared[i] = minimum_distance_squared[i].min(r2);
         minimum_distance_squared[pair.jat * nat + pair.iat] = minimum_distance_squared[i];
         let owner = pair.iat * (pair.iat + 1) + 2 * pair.jat;
-        let start = to_u32(ranges.len(), "periodic image index")?;
-        if ranges[owner + 1] == 0 {
-            ranges[owner] = start;
-        } else if ranges[owner + 1] != start {
-            return Err(Error::InvalidInput(
-                "periodic image ranges are not contiguous".into(),
-            ));
-        }
-        ranges.push(to_u32(
-            pair.translation_index,
-            "periodic translation index",
-        )?);
-        ranges[owner + 1] = to_u32(ranges.len(), "periodic image end")?;
+        let start = range_header + (owner/2)*image_words;
+        ranges[owner] = to_u32(start,"periodic image bitset start")?;
+        ranges[owner+1] = to_u32(start+image_words,"periodic image bitset end")?;
+        let image = pair.translation_index;
+        ranges[start+image/32] |= 1u32 << (image%32);
     }
     Ok(PeriodicGeometryPacked {
         data,
@@ -732,23 +730,16 @@ impl WebGpuContext {
         model: &Model,
         prepared: &PreparedSystem,
     ) -> Result<wgpu::Buffer> {
-        use crate::repulsion::gxtb::{update_repulsion_cache, GxtbRepulsionCache};
-        let input = prepared.state.repulsion_input();
-        let parameters = model.repulsion();
-        let mut cache = GxtbRepulsionCache::new(model.atomic_numbers().len());
-        update_repulsion_cache(
-            input.positions,
-            model.element_ids(),
-            model.atomic_numbers(),
-            input.coordination_numbers,
-            &parameters.element.rep_alpha,
-            &parameters.element.rep_cn,
-            input.translations,
-            &parameters.parameters,
-            &mut cache,
-        );
-        let matrix = narrow(cache.matrix.iter().copied(), "repulsion lattice kernel")?;
-        self.create_storage("periodic image-complete repulsion kernel", &matrix)
+        // Delegate counting to the physical model owner. The low-level
+        // update_repulsion_cache entry is a released double-diagonal audit.
+        let mut cache = model.new_cache();
+        model.update_repulsion(prepared.state.repulsion_input(), &mut cache)?;
+        let matrix = narrow(cache.repulsion.matrix.iter().copied(), "repulsion lattice kernel")?;
+        Ok(self.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("periodic image-complete repulsion kernel"),
+            contents: bytemuck::cast_slice(&matrix),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        }))
     }
 
     pub(crate) fn gxtb_periodic_tb_static_f32(

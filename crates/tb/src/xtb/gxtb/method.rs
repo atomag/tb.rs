@@ -313,10 +313,14 @@ impl Gxtb {
         if structure.periodic == mctc::io::PeriodicBoundary::Bulk {
             let one = self.execution.one_electron.resolve_for_geometry(0, structure.periodic);
             let scf = self.execution.scf.resolve_for_geometry(0, structure.periodic);
-            if one != gxtb::scf::OneElectronPolicy::CpuF64
-                || scf != gxtb::scf::IterationPolicy::CpuF64 {
+            let cpu = one == gxtb::scf::OneElectronPolicy::CpuF64
+                && scf == gxtb::scf::IterationPolicy::CpuF64;
+            let resident = self.gamma_exchange_truncation.is_some()
+                && one == gxtb::scf::OneElectronPolicy::WebGpuF32Required
+                && scf == gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired;
+            if !cpu && !resident {
                 return Err(crate::error::Error::InvalidInput(
-                    "physical periodic g-xTB currently requires CPU f64: the GPU ACP/exchange image-complete operator and response are not yet validated; no older periodic operator or CPU fallback is substituted".into()));
+                    "periodic GPU execution requires explicit fixed Gamma radii and paired required resident preparation/SCF; hybrid and fallback policies are unsupported".into()));
             }
         }
         Ok(())

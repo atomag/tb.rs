@@ -27,10 +27,12 @@ fn block_jacobi_control_main(@builtin(local_invocation_id) local: vec3<u32>) {
     if lane == 0u {
         state.flags.z += 1u;
         state.norms = values[0];
+        let early_tol = select(params.tolerance, max(0.125 * params.tolerance, 1.0e-7), params.pairs > 1u);
+        let tol = select(early_tol, params.tolerance, state.flags.z >= params.max_sweeps);
         if values[0].z != 0.0 {
             state.flags.x = 1u;
             state.flags.y = 0u;
-        } else if values[0].x <= params.tolerance * (1.0 + values[0].y) {
+        } else if values[0].x <= tol * (1.0 + values[0].y) {
             state.flags.w = 1u;
             state.flags.y = 0u;
         } else if state.flags.z >= params.max_sweeps {

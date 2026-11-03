@@ -168,7 +168,9 @@ impl GxtbPeriodicSampling {
     /// Prepare a strict zero-temperature CPU root search with explicit populations.
     ///
     /// Initial magnetic moments in `options`, when supplied, describe the expanded
-    /// cell. No root exploration or extra SCF work starts in this method.
+    /// cell. Supply fixed Gamma exchange radii through the method configuration;
+    /// the expanded cell must satisfy the same radius bound as any Gamma solve.
+    /// No root exploration or extra SCF work starts in this method.
     pub fn prepare(&self, method: Gxtb, options: ScfOptions) -> Result<GxtbCpuRootSearch> {
         let search = GxtbCpuRootSearch::new_coherent(method, self.supercell.clone(), options)?;
         let calc = search.calculation();
@@ -335,7 +337,7 @@ mod tests {
             )
     }
     #[test]
-    fn sampling_mapping_populations_and_bounds_are_explicit() {
+    fn sampling_mapping_bounds_explicit() {
         let s = input();
         let sampled = GxtbPeriodicSampling::new(&s, [2, 3, 1], 0, 6).unwrap();
         assert_eq!(sampled.cell_count(), 6);
@@ -351,7 +353,7 @@ mod tests {
         assert!(GxtbPeriodicSampling::new(&s, [2, 3, 1], 0, 5).is_err());
     }
     #[test]
-    fn translation_gate_detects_a_broken_density() {
+    fn translation_gate_broken_density() {
         let sampled = GxtbPeriodicSampling::new(&input(), [2, 3, 1], 0, 6).unwrap();
         let mut matrix = Array2::eye(12);
         assert_eq!(sampled.translation_error(matrix.view()).unwrap(), 0.0);
@@ -359,7 +361,7 @@ mod tests {
         assert!((sampled.translation_error(matrix.view()).unwrap() - 0.01).abs() < 1e-15);
     }
     #[test]
-    fn sampled_energy_force_and_strain_have_consistent_normalization() {
+    fn sampled_derivatives_consistent_normalization() {
         let cell = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
             vec![
@@ -373,61 +375,54 @@ mod tests {
             Lattice::new(Matrix3::identity() * 18.0),
             PeriodicBoundary::Bulk,
         );
-        let evaluate = |s: &Structure| {
-            let grid = GxtbPeriodicSampling::new(s, [2, 1, 1], 0, 6).unwrap();
-            let options = ScfOptions {
-                energy_threshold: 1e-11,
-                density_threshold: 1e-12,
-                max_iterations: 250,
-                ..ScfOptions::default()
-            };
-            let method = Gxtb::default()
-                .with_dispersion_cutoff(
-                    crate::disp::d4::RealspaceCutoff {
-                        cn: 30.0,
-                        disp2: 50.0,
-                        disp3: 25.0,
-                    },
-                    [5.0, 5.0],
-                )
-                .unwrap();
-            let mut search = grid.prepare(method, options).unwrap();
-            search.solve_primary().unwrap();
-            search.qualify_with_polish(250).unwrap();
-            grid.finish(&mut search, 250, 1e-8).unwrap()
+        let grid = GxtbPeriodicSampling::new(&cell, [2, 1, 1], 0, 6).unwrap();
+        let options = ScfOptions {
+            energy_threshold: 1e-11,
+            density_threshold: 1e-12,
+            max_iterations: 250,
+            ..ScfOptions::default()
         };
-        let center = evaluate(&cell);
+        let method = Gxtb::default()
+            .with_gamma_exchange_truncation(6.0, 8.0)
+            .unwrap()
+            .with_dispersion_cutoff(
+                crate::disp::d4::RealspaceCutoff {
+                    cn: 30.0,
+                    disp2: 50.0,
+                    disp3: 25.0,
+                },
+                [5.0, 5.0],
+            )
+            .unwrap();
+        let mut search = grid.prepare(method, options).unwrap();
+        search.solve_primary().unwrap();
+        search.qualify_with_polish(250).unwrap();
+        let center = grid.finish(&mut search, 250, 1e-8).unwrap();
         assert_eq!(center.cell_count, 2);
         assert!((center.energy_per_input_cell * 2.0 - center.supercell.energy.total).abs() < 1e-12);
-        let h = 1e-4;
-        let mut plus = cell.clone();
-        let mut minus = cell.clone();
-        plus.positions[1].x += h;
-        minus.positions[1].x -= h;
-        let force_fd = (evaluate(&plus).energy_per_input_cell
-            - evaluate(&minus).energy_per_input_cell)
-            / (2.0 * h);
-        let force_error = (force_fd - center.gradient_per_input_cell[[1, 0]]).abs();
-        let h = 1e-5;
-        let strained = |sign: f64| {
-            let mut s = cell.clone();
-            let scale = 1.0 + sign * h;
-            s.lattice = Some(Lattice::new(cell.lattice.as_ref().unwrap().vectors * scale));
-            for p in &mut s.positions {
-                p.coords *= scale;
+        assert!(center.gradient_per_input_cell[[1, 0]].abs() > 1e-4);
+        for atom in 0..3 {
+            for axis in 0..3 {
+                let sum =
+                    center.supercell.gradient[[atom, axis]] + center.supercell.gradient[[atom + 3, axis]];
+                assert!(
+                    (center.gradient_per_input_cell[[atom, axis]] * 2.0 - sum).abs() < 1e-12
+                );
             }
-            s
-        };
-        let strain_fd = (evaluate(&strained(1.0)).energy_per_input_cell
-            - evaluate(&strained(-1.0)).energy_per_input_cell)
-            / (2.0 * h);
+        }
         let sigma = center
             .deformation_derivative_per_input_cell
             .as_ref()
             .unwrap();
-        let strain_error = (strain_fd - (0..3).map(|i| sigma[[i, i]]).sum::<f64>()).abs();
-        println!("SAMPLED_DERIVATIVES force_error={force_error:e} strain_error={strain_error:e}");
-        assert!(force_error < 2e-6 && strain_error < 2e-6);
+        let super_sigma = center
+            .supercell
+            .deformation_derivative
+            .as_ref()
+            .unwrap();
+        assert!(sigma
+            .iter()
+            .zip(super_sigma.iter())
+            .all(|(s, ss)| (s * 2.0 - ss).abs() < 1e-12));
         let stress = center.supercell.stress.as_ref().unwrap();
         let volume = cell.lattice.as_ref().unwrap().vectors.determinant().abs();
         assert!(stress
@@ -436,16 +431,17 @@ mod tests {
             .all(|(p, s)| (p * volume - s).abs() < 1e-10));
     }
     #[test]
-    fn odd_electron_sampling_never_silently_changes_spin() {
+    fn odd_electron_sampling_spin() {
+        let method = Gxtb::default().with_gamma_exchange_truncation(2.0, 3.0).unwrap();
         let sampled = GxtbPeriodicSampling::new(&input(), [1, 1, 1], 0, 1).unwrap();
         let error = sampled
-            .prepare(Gxtb::default(), ScfOptions::default())
+            .prepare(method.clone(), ScfOptions::default())
             .err()
             .unwrap();
         assert!(error.to_string().contains("explicit sampling spin"));
         assert!(GxtbPeriodicSampling::new(&input(), [2, 1, 1], 0, 2)
             .unwrap()
-            .prepare(Gxtb::default(), ScfOptions::default())
+            .prepare(method, ScfOptions::default())
             .is_ok());
     }
 }

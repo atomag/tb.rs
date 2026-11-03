@@ -41,7 +41,6 @@ pub(crate) fn uses_generic_third_order_fallback(hamiltonian: &CoreHamiltonian) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xtb::common::PreparedXtbSystem;
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
 

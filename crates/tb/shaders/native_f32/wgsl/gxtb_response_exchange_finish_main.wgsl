@@ -26,6 +26,22 @@ fn mul_scalar(a: vec2<f32>, b: f32) -> vec2<f32> {
 fn mul_ds(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     return add_ds(mul_scalar(a, b.x), mul_scalar(a, b.y));
 }
+// Source: dense_fock.rs::kfock_explicit_source_adjoints_for_compact_input.
+// For symmetric restricted P/S, spin_scale=1/2:
+// dE/dGamma = -weight/8 * [P .* (S*P*S) + (P*S) .* (P*S)^T].
+// Here product contains S*P*S; the ordinary finish entry uses its original P*A.
+@compute @workgroup_size(64, 1, 1)
+fn gxtb_exchange_gamma_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if i >= params.n * params.n { return; }
+    let transpose = (i % params.n) * params.n + i / params.n;
+    let value = mul_scalar(add_ds(mul_ds(density[i], product[i]),
+        mul_ds(density_overlap[i], density_overlap[transpose])), -params.scale);
+    adjoint[i] = value;
+    if any((bitcast<vec2<u32>>(value) & vec2<u32>(0x7f800000u)) == vec2<u32>(0x7f800000u)) {
+        atomicOr(&status, 8u);
+    }
+}
 fn destination(row: u32, col: u32) -> vec2<f32> {
     let index = row * params.n + col;
     let seed = add_ds(mul_ds(density[index], onsite[col].zw),

@@ -90,8 +90,18 @@ fn gxtb_response_diatomic_main(@builtin(workgroup_id) group:vec3<u32>,@builtin(n
         ||input_base>arrayLength(&input)||output_base>arrayLength(&output) {atomicOr(&status,1u);return;}
     if 19u*nr*nc>arrayLength(&input)-input_base||nr*nc>arrayLength(&output)-output_base {atomicOr(&status,1u);return;}
     let image=vec3<f32>(pair.image_scale.xyz);let r=positions[sc.indices.x].xyz-positions[sr.indices.x].xyz-params.cell0.xyz*image.x-params.cell1.xyz*image.y-params.cell2.xyz*image.z;
-    let denominators=sr.scales.xyz+sc.scales.xyz;let scaling=2.0*sr.scales.xyz*sc.scales.xyz/denominators;
-    if lane==0u {valid=1u;if !finite4(vec4<f32>(r,0.0))||!finite4(sr.scales)||!finite4(sc.scales)||any(denominators<=vec3<f32>(0.0)) {valid=0u;atomicOr(&status,4u);}}
+    // Only common sigma/pi/delta channels enter this shell block. H and He
+    // have no pi channel: their zero table entries must never form 0/0.
+    // Central blocks and f-shell blocks use the unscaled CPU convention.
+    var scaling=vec3<f32>(1.0);var scales_valid=true;
+    if dot(r,r)>1.0e-24 && lr<=2u && lc<=2u {
+        for(var channel=0u;channel<=min(lr,lc);channel+=1u) {
+            let denominator=sr.scales[channel]+sc.scales[channel];
+            if denominator<=0.0 {scales_valid=false;}
+            else {scaling[channel]=2.0*sr.scales[channel]*sc.scales[channel]/denominator;}
+        }
+    }
+    if lane==0u {valid=1u;if !finite4(vec4<f32>(r,0.0))||!finite4(sr.scales)||!finite4(sc.scales)||!scales_valid {valid=0u;atomicOr(&status,4u);}}
     workgroupBarrier();
     if lane<nr*nr {row_rotation[lane]=rotation(lr,lane/nr,lane%nr,r);}
     if lane<nc*nc {col_rotation[lane]=rotation(lc,lane/nc,lane%nc,r);}

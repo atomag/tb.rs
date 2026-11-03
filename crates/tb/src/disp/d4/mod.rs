@@ -2881,7 +2881,7 @@ pub fn dispersion_kernel_entry(
 
 /// DFT-D4 4.2.0 quintic switch, from `dftd4_cutoff::smooth_cutoff`.
 /// Both first and second derivatives vanish at the switching boundaries.
-/// Reference: https://dftd4.github.io/dftd4/proc/smooth_cutoff.html
+/// Reference: <https://dftd4.github.io/dftd4/proc/smooth_cutoff.html>
 #[inline]
 fn smooth_cutoff(distance: Real, cutoff: Real, width: Real) -> (Real, Real) {
     if width == 0.0 {

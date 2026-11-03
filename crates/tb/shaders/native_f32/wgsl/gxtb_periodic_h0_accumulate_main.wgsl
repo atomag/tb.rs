@@ -467,9 +467,15 @@ fn gxtb_periodic_h0_accumulate_main(
     }
     workgroupBarrier();
 
-    for (var image_record = range.x; image_record < range.y; image_record += 1u) {
-        let parts = periodic_displacement(group.atom_meta.x, group.atom_meta.y,
-            periodic_ranges[image_record]);
+    var word = range.x;var bits = 0u;
+    loop {
+        if bits == 0u {
+            if word >= range.y { break; }
+            bits = periodic_ranges[word];word += 1u;continue;
+        }
+        let image = 32u*(word-1u-range.x)+firstTrailingBit(bits);
+        bits &= bits-1u;
+        let parts = periodic_displacement(group.atom_meta.x, group.atom_meta.y,image);
         let displacement = parts[0] + parts[1];
         // H0 onsite is supplied separately. The shared range retains central self
         // because the multipole producer requires it.

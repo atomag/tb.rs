@@ -117,7 +117,7 @@ impl HydrogenicSternheimer {
             .downfold_stable(retained_axes)
     }
 
-    /// Lowest finite-field energy within the *same* [1s,chi_x,chi_y,chi_z]
+    /// Lowest finite-field energy within the *same* `[1s,chi_x,chi_y,chi_z]`
     /// four-orbital variational subspace, Hartree.
     ///
     /// This evaluates the reduced 2-by-2 active Hamiltonian exactly, avoiding

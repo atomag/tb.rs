@@ -319,7 +319,7 @@ fn gxtb_overlap_dipole_dense_shell_pair_main(
 }
 
 // Header, atom fields, twofold positions and unique lattice translations.
-// Range headers index packed u32 image IDs; repeated displacements stay on GPU.
+// Range headers index image-membership words; selected bits retain canonical order.
 @group(0) @binding(6) var<storage, read> periodic_data: array<vec4<f32>>;
 @group(0) @binding(8) var<storage, read> periodic_ranges: array<u32>;
 @group(0) @binding(9) var<storage, read_write> dense_h1: array<f32>;
@@ -528,8 +528,15 @@ fn gxtb_periodic_multipole_h1_main(
     var h1 = 0.0;
     var overlap_sum = vec2<f32>(0.0);
     // Canonical order is fixed; no float atomics or global image intermediates.
-    for (var image = range.x; image < range.y; image += 1u) {
-        let parts = periodic_displacement(row_shell.w,col_shell.w,periodic_ranges[image]);
+    var word = range.x;var bits = 0u;
+    loop {
+        if bits == 0u {
+            if word >= range.y { break; }
+            bits = periodic_ranges[word];word += 1u;continue;
+        }
+        let image = 32u*(word-1u-range.x)+firstTrailingBit(bits);
+        bits &= bits-1u;
+        let parts = periodic_displacement(row_shell.w,col_shell.w,image);
         let dr = parts[0]+parts[1];
         evaluate_shell_image(row_shell, col_shell, dr, lane);
         evaluate_precise_overlap(row_shell,col_shell,parts,lane);

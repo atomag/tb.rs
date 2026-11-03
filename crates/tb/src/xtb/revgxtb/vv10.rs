@@ -10,6 +10,9 @@ use std::ops::Range;
 
 const TILE: usize = 32;
 
+#[cfg(feature = "webgpu")]
+mod gpu;
+
 /// Standard VV10 parameters for ωB97X-V and ωB97M-V.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Vv10Parameters {
@@ -200,8 +203,28 @@ fn omitted_bound(a: &Tile, b: &Tile, r2: f64) -> Bound {
     }
 }
 
+// Keep the bidirectional screening test identical for CPU and GPU schedules.
+fn screened_bound(a: &Tile, b: &Tile, tolerance: f64, points: usize) -> Option<Bound> {
+    if tolerance == 0.0 { return None; }
+    let r2 = minimum_r2(&a.geometry, &b.geometry);
+    let ab = omitted_bound(a, b, r2);
+    let ba = omitted_bound(b, a, r2);
+    let budget_ab = tolerance * b.range.len() as f64 / points.max(1) as f64;
+    let budget_ba = tolerance * a.range.len() as f64 / points.max(1) as f64;
+    (ab.exc <= budget_ab && ab.rho <= budget_ab && ab.sigma <= budget_ab
+        && ba.exc <= budget_ba && ba.rho <= budget_ba && ba.sigma <= budget_ba).then_some(ab)
+}
+
+fn potential_row(params: Vv10Parameters, beta: f64, p: &Point, [f, u, w]: [f64; 3]) -> [f64; 3] {
+    let dr = ((2.0 * PI / 3.0) * p.rho - 2.0 * p.omega_gap_squared) / p.omega;
+    let ds = params.c * p.sigma / (p.rho * p.rho * p.rho * p.omega);
+    [beta - 0.75 * f,
+     beta - 1.5 * f + 1.5 * (u * p.kappa / 6.0 + w * dr),
+     1.5 * w * ds]
+}
+
 impl Vv10Plan {
-    /// Partition `coords` into KD-tree bounding-box tiles of up to 128 points.
+    /// Partition `coords` into KD-tree bounding-box tiles of up to 32 points.
     pub fn new(coords: &[[f64; 3]]) -> Result<Self> {
         if coords.iter().flatten().any(|x| !x.is_finite()) {
             return Err(Error::InvalidInput("revgxtb: nonfinite VV10 coordinates".into()));
@@ -224,6 +247,21 @@ impl Vv10Plan {
         weights: &[f64],
         rho: &[f64],
         sigma: &[f64],
+    ) -> Result<(Vv10Output, Vv10Diagnostics)> {
+        self.evaluate_impl(params, tolerance, weights, rho, sigma,
+            #[cfg(feature = "webgpu")]
+            None,
+        )
+    }
+
+    fn evaluate_impl(
+        &self,
+        params: Vv10Parameters,
+        tolerance: f64,
+        weights: &[f64],
+        rho: &[f64],
+        sigma: &[f64],
+        #[cfg(feature = "webgpu")] gpu: Option<&crate::scf::f32_native::RevgxtbGpu>,
     ) -> Result<(Vv10Output, Vv10Diagnostics)> {
         let n = self.coords.len();
         if weights.len() != n || rho.len() != n || sigma.len() != n {
@@ -296,31 +334,22 @@ impl Vv10Plan {
             }
             tile.range.end = points.len();
             if !tile.range.is_empty() {
-                tile.lanes = points[tile.range.clone()]
-                    .chunks(4)
-                    .map(Lanes4::new)
-                    .collect();
                 tiles.push(tile);
             }
+        }
+        #[cfg(feature = "webgpu")]
+        if let Some(gpu) = gpu {
+            return self.finish_webgpu(gpu, params, tolerance, beta, weights, rho, &points, &indices, &tiles);
+        }
+        for tile in &mut tiles {
+            tile.lanes = points[tile.range.clone()].chunks(4).map(Lanes4::new).collect();
         }
         let work = |a: &Tile| {
             let mut rows = vec![[0.0; 3]; a.range.len()];
             let mut error = Bound::default();
             let mut omitted = 0_u64;
             for b in &tiles {
-                let r2 = minimum_r2(&a.geometry, &b.geometry);
-                let ab = omitted_bound(a, b, r2);
-                let ba = omitted_bound(b, a, r2);
-                let budget_ab = tolerance * b.range.len() as f64 / points.len().max(1) as f64;
-                let budget_ba = tolerance * a.range.len() as f64 / points.len().max(1) as f64;
-                if tolerance > 0.0
-                    && ab.exc <= budget_ab
-                    && ab.rho <= budget_ab
-                    && ab.sigma <= budget_ab
-                    && ba.exc <= budget_ba
-                    && ba.rho <= budget_ba
-                    && ba.sigma <= budget_ba
-                {
+                if let Some(ab) = screened_bound(a, b, tolerance, points.len()) {
                     error.exc += ab.exc;
                     error.rho += ab.rho;
                     error.sigma += ab.sigma;
@@ -378,14 +407,7 @@ impl Vv10Plan {
                 }
             }
             for (row, p) in rows.iter_mut().zip(&points[a.range.clone()]) {
-                let [f, u, w] = *row;
-                let dr = ((2.0 * PI / 3.0) * p.rho - 2.0 * p.omega_gap_squared) / p.omega;
-                let ds = params.c * p.sigma / (p.rho * p.rho * p.rho * p.omega);
-                *row = [
-                    beta - 0.75 * f,
-                    beta - 1.5 * f + 1.5 * (u * p.kappa / 6.0 + w * dr),
-                    1.5 * w * ds,
-                ];
+                *row = potential_row(params, beta, p, *row);
             }
             (rows, error, omitted)
         };

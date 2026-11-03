@@ -1559,6 +1559,7 @@ pub(super) struct ScfSpectralResident {
     max_sweeps: usize,
     tolerance: f32,
     matrix_params: wgpu::Buffer,
+    occupied_metric_params: wgpu::Buffer,
     occupation_params: wgpu::Buffer,
     orthogonalizer: wgpu::Buffer,
     alpha_occupation: wgpu::Buffer,
@@ -1727,6 +1728,13 @@ impl ScfSpectralResident {
             tolerance,
             matrix_params: context
                 .create_uniform("resident spectral matrix params", &matrix_params),
+            occupied_metric_params: context.create_uniform(
+                "resident spectral occupied metric params",
+                &MatrixParamsGpu {
+                    reserved1: 1.0,
+                    ..matrix_params
+                },
+            ),
             occupation_params: context
                 .create_uniform("resident spectral occupation params", &occupation_params),
             orthogonalizer: orthogonalizer.clone(),
@@ -2510,18 +2518,33 @@ impl ScfSpectralResident {
             channel
                 .jacobi
                 .encode_in_pass_with_cursor(context, &mut pass, cursor);
-            context.encode_dispatch_in_pass_with_cursor(
-                &mut pass,
-                find_kernel("square_matmul_tiled_main")?,
-                &[
-                    (0, &self.matrix_params),
-                    (1, basis),
-                    (2, &channel.sorted_vectors),
-                    (7, &channel.coefficients),
-                ],
-                [div_ceil(n, 16), div_ceil(n, 16), 1],
-                cursor,
-            );
+            if self.metric_repair.is_some() {
+                context.encode_dispatch_in_pass_with_cursor(
+                    &mut pass,
+                    find_kernel("spectral_terminal_frame_materialize_main")?,
+                    &[
+                        (0, &self.matrix_params),
+                        (1, basis),
+                        (2, &channel.sorted_vectors),
+                        (3, &channel.coefficients),
+                    ],
+                    [div_ceil(n, 16), div_ceil(n, 16), 1],
+                    cursor,
+                );
+            } else {
+                context.encode_dispatch_in_pass_with_cursor(
+                    &mut pass,
+                    find_kernel("square_matmul_tiled_main")?,
+                    &[
+                        (0, &self.matrix_params),
+                        (1, basis),
+                        (2, &channel.sorted_vectors),
+                        (7, &channel.coefficients),
+                    ],
+                    [div_ceil(n, 16), div_ceil(n, 16), 1],
+                    cursor,
+                );
+            }
             let occupation = if spin == 0 {
                 &self.logical0_occupation
             } else {
@@ -2532,7 +2555,7 @@ impl ScfSpectralResident {
                     context,
                     &mut pass,
                     cursor,
-                    &self.matrix_params,
+                    &self.occupied_metric_params,
                     &channel.coefficients,
                     &channel.basis,
                 )?;

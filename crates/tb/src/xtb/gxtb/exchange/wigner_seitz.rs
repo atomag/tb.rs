@@ -269,6 +269,7 @@ fn build<const RESPONSE: bool>(
 /// Bond multiplicities in periodic overlap/H0 remain unchanged. This domain
 /// prescription requires convergence with the actual electronic supercell.
 /// See docs/gxtb-periodic-bo-exchange-diagnosis-2026-10-10.md.
+#[allow(dead_code)]
 pub fn bocorr(
     structure: &Structure,
     adjoint: Option<ArrayView2<'_, f64>>,
@@ -285,6 +286,7 @@ pub fn bocorr(
     }
 }
 
+#[allow(dead_code)]
 fn build_bocorr<const RESPONSE: bool>(
     structure: &Structure,
     adjoint: Option<ArrayView2<'_, f64>>,

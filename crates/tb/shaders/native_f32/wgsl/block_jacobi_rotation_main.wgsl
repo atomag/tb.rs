@@ -55,8 +55,9 @@ fn block_jacobi_rotation_main(@builtin(workgroup_id) group: vec3<u32>, @builtin(
         if lane < stride { norms[lane] = max(norms[lane], norms[lane + stride]); }
         workgroupBarrier();
     }
+    let tol = select(params.tolerance, min(params.tolerance, 1.0e-7), params.pairs == 1u);
     if lane == 0u {
-        done = select(0u, 1u, norms[0].x <= 0.125 * params.tolerance * (1.0 + norms[0].y));
+        done = select(0u, 1u, norms[0].x <= 0.125 * tol * (1.0 + norms[0].y));
         rotations[params.pairs * 1024u + group.x] = select(1.0, 0.0, done != 0u);
     }
     workgroupBarrier();
@@ -76,7 +77,7 @@ fn block_jacobi_rotation_main(@builtin(workgroup_id) group: vec3<u32>, @builtin(
                 let apq = a[p * 32u + q];
                 var c = 1.0;
                 var s = 0.0;
-                if abs(apq) > 0.125 * params.tolerance * (1.0 + max(abs(app), abs(aqq))) {
+                if abs(apq) > 0.125 * tol * (1.0 + max(abs(app), abs(aqq))) {
                     let tau = (aqq - app) / (2.0 * apq);
                     let t = select(-1.0, 1.0, tau >= 0.0) / (abs(tau) + sqrt(1.0 + tau * tau));
                     c = inverseSqrt(1.0 + t * t);
@@ -128,7 +129,7 @@ fn block_jacobi_rotation_main(@builtin(workgroup_id) group: vec3<u32>, @builtin(
             if lane < stride { norms[lane] = max(norms[lane], norms[lane + stride]); }
             workgroupBarrier();
         }
-        if lane == 0u { done = select(0u, 1u, norms[0].x <= 0.125 * params.tolerance * (1.0 + norms[0].y)); }
+        if lane == 0u { done = select(0u, 1u, norms[0].x <= 0.125 * tol * (1.0 + norms[0].y)); }
         workgroupBarrier();
         if workgroupUniformLoad(&done) != 0u { break; }
     }

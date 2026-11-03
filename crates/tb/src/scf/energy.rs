@@ -1499,7 +1499,7 @@ mod tests {
     use mctc::env::Real;
     use mctc::io::{Element, Structure};
     use nalgebra::Point3;
-    use ndarray::{array, Array1, Array2};
+    use ndarray::array;
 
     struct ProbeInteraction {
         label: &'static str,

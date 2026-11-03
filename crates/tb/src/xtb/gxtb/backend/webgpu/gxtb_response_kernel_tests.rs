@@ -365,6 +365,17 @@ fn resident_response_exchange_matches_f64_with_tails_and_reused_planes() {
             for i in 0..square {
                 assert_eq!(actual[i], actual[(i % n) * n + i / n]);
             }
+            // Differentiate the independent scalar exchange with respect to
+            // Gamma. This tests sign, spin factor, orientation, and scratch reuse.
+            let pm=Array2::from_shape_vec((n,n),p.iter().map(|&v|v as f64).collect()).unwrap();
+            let sm=Array2::from_shape_vec((n,n),s.iter().map(|&v|v as f64).collect()).unwrap();
+            let ps=pm.dot(&sm);let sps=sm.dot(&ps);
+            let expected=Array2::from_shape_fn((n,n),|(i,j)|-0.125*(pm[[i,j]]*sps[[i,j]]+ps[[i,j]]*ps[[j,i]]));
+            let (gamma, status)=read_result(&context,encoder(&context),&graph.gamma_adjoint,square,&graph.status);
+            assert_eq!(status,0);
+            let error=gamma.iter().zip(expected.iter()).map(|(&a,&b)|(ds_value(a)-b).abs()).fold(0.0_f64,f64::max);
+            assert!(expected.iter().any(|v|v.abs()>1e-3));
+            assert!(error<3e-11,"n={n} phase={phase} gamma_adjoint_error={error:e}");
             let before = context.telemetry.snapshot();
             assert_eq!(run(), (actual, 0));
             let io = context.telemetry.snapshot().delta_since(before);

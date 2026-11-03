@@ -12,6 +12,8 @@ mod descriptor_response;
 mod h0_response;
 #[path = "gxtb_direct_acp_response.rs"]
 mod acp_response;
+#[path = "gxtb_direct_gamma_response.rs"]
+mod gamma_response;
 #[cfg(test)]
 #[path = "gxtb_direct_wiring_tests.rs"]
 mod tests;
@@ -146,6 +148,7 @@ impl PhysicalResponse {
         rows: Rows,
         output: &wgpu::Buffer,
         final_output: &wgpu::Buffer,
+        gamma_adjoint: Option<&wgpu::Buffer>,
         accuracy: f64,
     ) -> Result<Self> {
         let nat = structure.natoms;
@@ -341,7 +344,8 @@ impl PhysicalResponse {
             let params = build.uniform(
                 "direct repulsion window parameters",
                 &GeometryParams {
-                    counts: [u32n(count)?, u32n(nat)?, u32n(first)?, 0],
+                    // PeriodicPairs: half weight for i == j, full otherwise.
+                    counts: [u32n(count)?, u32n(nat)?, u32n(first)?, 1],
                     cell,
                 },
             );
@@ -600,6 +604,12 @@ impl PhysicalResponse {
         descriptors.reverse(
             &mut build, structure, prepared, &rep_atoms, cell, rows, output,
         )?;
+        if let Some(radii)=prepared.gamma_exchange_truncation {
+            let adjoint=gamma_adjoint.ok_or_else(||Error::InvalidInput("fixed-radius response is missing its Gamma adjoint".into()))?;
+            gamma_response::append(&mut build,structure,basis,radii,adjoint,rows,output)?;
+        }
+        #[cfg(test)]
+        stress_stages.push(("gamma_radial",build.steps.len()));
         build.gather(
             &final_routes(rows)?,
             product(rows.len, 2)?,

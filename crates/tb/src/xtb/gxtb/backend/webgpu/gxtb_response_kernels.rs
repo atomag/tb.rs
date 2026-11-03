@@ -278,11 +278,13 @@ struct ExchangeParams {
     reserved: u32,
 }
 
-/// Periodic-only overlap adjoint. Local scales exclude finite gamma and BO.
+/// Periodic overlap and explicit Gamma-kernel adjoints. The radial owner
+/// contracts the latter with the same fixed-radius kernel as the forward Fock.
 /// Accepted P/S are symmetric. PS and the destinations retain their direction
 /// until the final symmetric sum. Seven physical matrix planes are sufficient.
 pub(crate) struct ResidentExchangeResponse {
     pub adjoint: wgpu::Buffer,
+    pub gamma_adjoint: wgpu::Buffer,
     pub status: wgpu::Buffer,
     pub storage_bytes: u64,
     _scratch: Vec<wgpu::Buffer>,
@@ -397,11 +399,19 @@ impl ResidentExchangeResponse {
                 linear,
             )?,
         ];
+        // These two planes are dead after the overlap-adjoint finish. Reuse
+        // them for S*P*S and dE/dGamma, with no extra AO-square allocation.
+        let mut steps = steps;
+        steps.push(mm(&s, &ps, &d_pa)?);
+        steps.push(Step::new(context, "gxtb_exchange_gamma_main",
+            &[(0,&params),(1,&p),(2,&ps),(3,&d_pa),(5,&sd),(6,&status)],linear)?);
+        let gamma_adjoint = sd.clone();
         let scratch = vec![params, p, s, ps, d_pa, c_a, sd, onsite];
         let storage_bytes =
             scratch.iter().map(wgpu::Buffer::size).sum::<u64>() + adjoint.size() + status.size();
         Ok(Self {
             adjoint,
+            gamma_adjoint,
             status,
             storage_bytes,
             _scratch: scratch,

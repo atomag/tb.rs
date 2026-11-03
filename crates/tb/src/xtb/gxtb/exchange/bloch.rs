@@ -1170,6 +1170,7 @@ impl Mesh {
         Complex::new(angle.cos(), angle.sin())
     }
 
+    #[allow(dead_code)]
     pub(crate) fn image_phase(&self, k: usize, r: [i32; 3]) -> Complex<f64> {
         self.phase(k, r)
     }

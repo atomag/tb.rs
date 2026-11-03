@@ -105,6 +105,9 @@ impl<'a> ResidentDispatchCursor<'a> {
 
 mod telemetry;
 mod completion;
+mod revgxtb;
+pub(crate) use revgxtb::{RevgxtbGpu, ResidentPhysicalInput, CcFragment, ResidentCcInput, ResidentCcOutput,
+    ResidentMatched, ResidentMatchedInput, ResidentMatchedResult};
 use telemetry::WebGpuTelemetry;
 pub(crate) use telemetry::WebGpuTelemetrySnapshot;
 
@@ -920,6 +923,10 @@ impl WebGpuContext {
         &self,
         descriptor: &wgpu::util::BufferInitDescriptor<'_>,
     ) -> wgpu::Buffer {
+        #[cfg(test)]
+        if std::env::var_os("CTB_TEST_WEBGPU_UPLOAD_TRACE").is_some() {
+            eprintln!("GPU_INITIALIZATION bytes={} label={:?}",descriptor.contents.len(),descriptor.label);
+        }
         let buffer = self.device.create_buffer_init(descriptor);
         self.telemetry.record_buffer_allocation(buffer.size());
         self.telemetry

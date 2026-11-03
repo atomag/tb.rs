@@ -9,7 +9,9 @@ fn initialized_primary() -> GxtbCpuRootSearch {
         .with_lattice(Lattice::new(Matrix3::identity()*6.4), PeriodicBoundary::Bulk);
     let options = ScfOptions {energy_threshold:1e-11,density_threshold:1e-12,
         max_iterations:250,..ScfOptions::default()};
-    let mut search = GxtbCpuRootSearch::new_coherent(Gxtb::default(), structure, options).unwrap();
+    // Fixed finite-domain fixture; 2 Rc = 6 bohr is below the 6.4-bohr cell.
+    let method = Gxtb::default().with_gamma_exchange_truncation(2.0, 3.0).unwrap();
+    let mut search = GxtbCpuRootSearch::new_coherent(method, structure, options).unwrap();
     assert!(search.solve_primary().unwrap().convergence.converged);
     // Inject the failure boundary after populations have been initialized.
     // The failure itself is synthetic; the recovery and certificate are real.
@@ -18,7 +20,7 @@ fn initialized_primary() -> GxtbCpuRootSearch {
 }
 
 #[test]
-fn numerical_primary_error_allows_explicit_cold_recovery() {
+fn numerical_error_cold_recovery() {
     let mut search = initialized_primary();
     let populations = search.current.state().unwrap().unwrap().nel.clone();
     search.record_primary_failure(&Error::Numerical("injected terminal failure".into()));
@@ -39,13 +41,15 @@ fn numerical_primary_error_allows_explicit_cold_recovery() {
 }
 
 #[test]
-fn explicit_spin_candidates_preserve_population_and_derivative_state() {
+fn explicit_spin_candidates_preserve() {
     let structure = Structure::new(vec![Element::Hydrogen; 2],
         vec![Point3::new(2.0,2.0,2.0),Point3::new(6.0,2.0,2.0)]).unwrap()
         .with_lattice(Lattice::new(Matrix3::identity()*20.0),PeriodicBoundary::Bulk);
     let options=ScfOptions{energy_threshold:1e-11,density_threshold:1e-12,
         max_iterations:250,..ScfOptions::default()};
-    let mut search=GxtbCpuRootSearch::new_coherent(Gxtb::default(),structure,options).unwrap();
+    // The 4-bohr H-H separation lies inside Rd, away from the switching region.
+    let method=Gxtb::default().with_gamma_exchange_truncation(6.0,8.0).unwrap();
+    let mut search=GxtbCpuRootSearch::new_coherent(method,structure,options).unwrap();
     search.qualify_current().unwrap();
     let initial=search.result().unwrap().total;
     let populations=search.current.state().unwrap().unwrap().nel.clone();
@@ -66,6 +70,18 @@ fn explicit_spin_candidates_preserve_population_and_derivative_state() {
     assert!(selected < initial-1e-3);
     assert_eq!(search.current.state().unwrap().unwrap().nspin,2);
     assert_eq!(search.current.state().unwrap().unwrap().nel,populations);
+    // An independent unpolarized warm start reaches the higher restricted
+    // stationary solution. Cooling must not overwrite the broken-symmetry root.
+    let selected_state=search.current.state().unwrap().unwrap().clone();
+    let selected_certificate=search.certificate().unwrap().clone();
+    let thermal=search.try_thermal_candidate(0.001,128,250).unwrap();
+    let cooled=thermal.cooling_result.as_ref().unwrap();
+    assert!(cooled.convergence.converged && cooled.total>selected+1e-3,
+        "thermal higher-root fixture became vacuous: selected={selected}, report={thermal:?}");
+    assert_eq!(thermal.decision,CpuRootDecision::NotLower);
+    assert_eq!(search.result().unwrap().total.to_bits(),selected.to_bits());
+    assert_eq!(search.current.state().unwrap().unwrap().density,selected_state.density);
+    assert_eq!(search.certificate().unwrap(),&selected_certificate);
     let repeated=search.try_candidate(CpuRootSeed::MagneticMoments(vec![1.0,-1.0]),None,250).unwrap();
     assert_eq!(repeated.decision,CpuRootDecision::NotLower);
     assert_eq!(search.result().unwrap().total.to_bits(),selected.to_bits());
@@ -89,7 +105,7 @@ fn explicit_spin_candidates_preserve_population_and_derivative_state() {
 }
 
 #[test]
-fn fatal_primary_input_error_never_launches_recovery() {
+fn fatal_error_skips_recovery() {
     let mut search = initialized_primary();
     search.record_primary_failure(&Error::InvalidInput("injected invalid configuration".into()));
     let before=search.work;

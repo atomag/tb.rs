@@ -1211,7 +1211,6 @@ pub(crate) fn xtb_optimize<S: PreparedXtbSystem>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xtb::common::PreparedXtbSystem;
     use mctc::io::Element;
     use std::path::PathBuf;
 

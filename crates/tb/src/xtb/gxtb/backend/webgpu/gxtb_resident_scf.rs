@@ -1644,8 +1644,11 @@ impl GxtbResidentCanonicalMacrocycle {
                 "invalid resident SCF command batch range".into(),
             ));
         }
-        let reuse_initial_basis = reuse_initial_basis && self.spectral.precision_reconditioned();
-        let warm_start_spectral = warm_start_spectral || self.spectral.precision_reconditioned();
+        let multi_block_reconditioned = self.n > 32 && self.spectral.precision_reconditioned();
+        let reuse_initial_basis = reuse_initial_basis && multi_block_reconditioned;
+        let warm_start_spectral = (warm_start_spectral
+            && (!self.spectral.precision_reconditioned() || self.n > 32))
+            || multi_block_reconditioned;
         let cycle_count = cycles.len();
         let mut encoded_dispatches = 0;
         let mut cycles = cycles;
@@ -2807,6 +2810,9 @@ impl WebGpuContext {
                     )?;
                     classical_static_pending = false;
                     if output.error_code != 0 {
+                        // This submission already produced the failing terminal
+                        // certificate. Starting it again would erase that evidence.
+                        checkpoint_output = Some(output);
                         break;
                     }
                     if output.converged {
@@ -2896,6 +2902,19 @@ impl WebGpuContext {
             if let Some(error) = validation.or(memory).or(internal) {
                 return Err(Error::External(format!(
                     "resident g-xTB SCF command submission failed: {error}"
+                )));
+            }
+            if output.error_code != 0 {
+                let certificate = if let Some(terminal) = graph.terminal.as_ref() {
+                    Some(self.readback_many(
+                        &[(&terminal.state, size_of::<TerminalCertificateGpu>())],
+                        "failed fused resident terminal certificate",
+                        |s| Ok(pod_slice_from_bytes::<TerminalCertificateGpu>(s[0],1,"certificate")?[0]),
+                    )?)
+                } else { None };
+                return Err(Error::Numerical(format!(
+                    "resident g-xTB fused checkpoint failed: code={} cycles={} delta_energy={:e} fock_rms={:e} certificate={certificate:?}",
+                    output.error_code, output.cycles, output.delta_energy, output.density_rmsd,
                 )));
             }
             if output.cycles == 0

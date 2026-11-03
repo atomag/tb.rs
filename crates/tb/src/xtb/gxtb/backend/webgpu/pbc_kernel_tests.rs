@@ -468,13 +468,65 @@ fn periodic_tb_static_producer_matches_retained_cpu_owners() {
 }
 
 #[test]
-fn periodic_preparation_generates_dense_planes_on_device() {
+fn webgpu_image_bitset_order() {
+    use mctc::io::{Element,Lattice,PeriodicBoundary};
+    use nalgebra::{Matrix3,Point3};
+    let mut structure=Structure::new(vec![Element::Hydrogen,Element::Oxygen],
+        vec![Point3::new(0.1,0.2,0.3),Point3::new(1.7,0.4,0.8)]).unwrap()
+        .with_lattice(Lattice::new(Matrix3::new(7.0,1.0,0.3,0.0,8.0,0.5,0.0,0.0,9.0)),PeriodicBoundary::Bulk);
+    for wrapped in [false,true] {
+        if wrapped {structure.positions[1]+=structure.lattice.as_ref().unwrap().vectors.column(1);}
+        let reference=crate::periodic_pair::PeriodicPairList::new(&structure,14.0).unwrap();
+        let packed=periodic_geometry_packed_f32(&structure,Array2::zeros((2,3)).view(),14.0).unwrap();
+        let mut count=0;
+        for i in 0..2 {for j in 0..=i {
+            let owner=i*(i+1)+2*j;let start=packed.ranges[owner] as usize;let end=packed.ranges[owner+1] as usize;
+            let mut decoded=Vec::new();
+            for (word,&mask) in packed.ranges[start..end].iter().enumerate() {
+                let mut bits=mask;while bits!=0 {decoded.push(word*32+bits.trailing_zeros() as usize);bits&=bits-1;}
+            }
+            let expected:Vec<_>=reference.pairs().iter().filter(|p|p.iat==i && p.jat==j).map(|p|p.translation_index).collect();
+            count+=decoded.len();assert_eq!(decoded,expected,"owner=({i},{j}) wrapped={wrapped}");
+        }}
+        assert!(count>32,"exercise multiple membership words and tails");
+    }
+}
+
+#[test]
+fn webgpu_periodic_lithium_h0() {
+    let poscar="bcc Li\n1.0\n3.47327168258 0 0\n0 3.47327168258 0\n0 0 3.47327168258\nLi\n2\nDirect\n0 0 0\n0.5 0.5 0.5\n";
+    let structure=mctc::io::read_poscar(std::io::Cursor::new(poscar),mctc::io::CoordinateUnit::Angstrom).unwrap();
+    let mut model=Model::from_gxtb_tables(&structure).unwrap();
+    model.set_gamma_exchange_truncation(Some(gxtb::GammaExchangeTruncation::new(2.0,3.0).unwrap()));
+    let reference=model.prepare_pre_scf_components_with_gxtb_defaults(&structure,0.0).unwrap();
+    let context=WebGpuContext::request_blocking().expect("hardware WebGPU required");
+    let prepared=model.prepare_resident_pre_scf_components(&structure,gxtb::ResponseLevel::Energy,&context).unwrap();
+    let (h,ints)=context.materialize_gxtb_one_electron(&prepared.acp_basis,prepared.device_one_electron.as_ref().unwrap()).unwrap();
+    let error=|a:&Array2<f64>,b:&Array2<f64>|a.iter().zip(b).map(|(a,b)|(a-b).abs()).fold(0.0_f64,f64::max);
+    let dh=error(&h.hamiltonian,&reference.one_electron.hamiltonian);let ds=error(&ints.overlap,&reference.scf_integrals.overlap);
+    eprintln!("LI_PLANES h_error={dh:e} overlap_error={ds:e}");
+    for ((i,j),a) in h.hamiltonian.indexed_iter() {
+        let b=reference.one_electron.hamiltonian[[i,j]];
+        if (a-b).abs()>2e-5 {eprintln!("LI_PLANE_ENTRY {i} {j} gpu={a:e} cpu={b:e}");}
+    }
+    assert!(dh<2e-5 && ds<2e-5);
+    let mut cache=model.new_cache();model.update_repulsion(prepared.state.repulsion_input(),&mut cache).unwrap();
+    let buffer=context.gxtb_prepared_repulsion_kernel_f32(&model,&prepared).unwrap();
+    let actual=context.readback::<f32>(&buffer,structure.natoms.pow(2),"physical periodic repulsion").unwrap();
+    let expected=&cache.repulsion.matrix;
+    assert!(expected[[0,0]]>1e-6,"self-image counting test must be non-vacuous");
+    for (a,b) in actual.iter().zip(expected) {assert!((*a as f64-b).abs()<1e-8);}
+}
+
+#[test]
+fn periodic_preparation_dense_planes() {
     use crate::xtb::gxtb::ResponseLevel;
     use mctc::io::{read_structure, CoordinateUnit};
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../bench_data/pbc_supercells/TiO2_1x1x2.poscar");
     let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
-    let model = Model::from_gxtb_tables(&structure).unwrap();
+    let mut model = Model::from_gxtb_tables(&structure).unwrap();
+    model.set_gamma_exchange_truncation(Some(gxtb::GammaExchangeTruncation::new(2.0, 2.5).unwrap()));
     let reference = model
         .prepare_runtime_pre_scf_components_with_gxtb_defaults_for_capability(
             &structure,

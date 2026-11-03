@@ -1,7 +1,8 @@
 // Canonical direct WGSL source: gxtb_response_exchange_sources_main.wgsl
 // Bulk Gamma-point derivative: kernel/dense_fock.rs local product and cluster-1.
-// local_scales = [-2*g (same shell), 0.5*lambda (same atom)].
-// Finite-system gamma/BO contributions are excluded by the periodic metadata owner.
+// local_scales = [Gamma - 2*g (same shell), 0.5*lambda (same atom)].
+// Gamma is the configured periodic fixed-radius table; periodic BO is zero.
+// Both scales are borrowed from the accepted forward-Fock generation.
 struct Params { n: u32, rounding_mask: u32, scale: f32, reserved: u32, };
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> density: array<vec2<f32>>;
