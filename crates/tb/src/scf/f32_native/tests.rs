@@ -361,7 +361,7 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
     let kernels = wgsl_kernels().collect::<Vec<_>>();
     let mut identities = BTreeSet::new();
     let mut parsed_sources = BTreeSet::new();
-    assert_eq!(kernels.len(), 273); // Includes fixed-radius Gamma adjoint and radial response.
+    assert_eq!(kernels.len(), 274); // Two CC layout-copy entries replace one pair-product entry.
     for entry in [
         "gxtb_bloch_algebra_main",
         "gxtb_bloch_transform_main",
@@ -401,6 +401,8 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
         "revgxtb_triples_reduce_main",
         "revgxtb_ccsd_rdm_main",
         "revgxtb_cc_finalize_main",
+        "revgxtb_ccsd_unpack_main",
+        "revgxtb_ccsd_pack_main",
     ] {
         assert_eq!(kernels.iter().filter(|kernel| kernel.entry_point == entry).count(), 1,
             "resident response entry point must have one canonical owner: {entry}");
@@ -495,7 +497,7 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
             }
         }
     }
-    assert_eq!(parsed_sources.len(), 171); // Includes the shared-precision Gamma radial module.
+    assert_eq!(parsed_sources.len(), 172); // Includes the staged CC layout-copy module.
 }
 
 #[test]
@@ -504,7 +506,7 @@ fn f32_native_spirv_registry() {
     // build.rs validates the IR before emitting each module. Check the embedded
     // catalog separately: source-free builds intentionally have no `source` field.
     let kernels = wgsl_kernels().collect::<Vec<_>>();
-    assert_eq!(kernels.len(), 277); // The build also discovers shared D4 entries.
+    assert_eq!(kernels.len(), 278); // The build also discovers shared D4 entries.
     let mut identities = BTreeSet::new();
     for kernel in &kernels {
         assert!(identities.insert((kernel.source_name, kernel.entry_point)));
@@ -531,6 +533,8 @@ fn f32_native_spirv_registry() {
         "revgxtb_triples_reduce_main",
         "revgxtb_ccsd_rdm_main",
         "revgxtb_cc_finalize_main",
+        "revgxtb_ccsd_unpack_main",
+        "revgxtb_ccsd_pack_main",
     ] {
         assert_eq!(kernels.iter().filter(|kernel| kernel.entry_point == entry).count(), 1,
             "compiled entry point must have one canonical owner: {entry}");

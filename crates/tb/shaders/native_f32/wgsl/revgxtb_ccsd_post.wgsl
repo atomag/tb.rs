@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // Canonical direct WGSL source: revgxtb_ccsd_post.wgsl
-// Formula owners: revgxtb/ccsd.rs::ccsd_t, rccsd_gamma1_unrelaxed,
+// Formula owners: crates/tb-revgxtb/src/ccsd.rs::ccsd_t, rccsd_gamma1_unrelaxed,
 // build_rccsd_rdm1 and wb97mv.rs::evaluate_subspace_ccsd_t.
 // @include ../revgxtb/ccsd_params.wgslinc
 // @include ../revgxtb/precision.wgslinc

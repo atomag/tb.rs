@@ -3,6 +3,7 @@ use super::*;
 use crate::xtb::revgxtb::RccsdOptions;
 mod post;
 mod prepare;
+mod transform;
 pub(super) use prepare::ResidentCcPreparation;
 pub(crate) use prepare::{CcFragment, ResidentCcInput, ResidentCcOutput};
 

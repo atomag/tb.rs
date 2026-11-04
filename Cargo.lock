@@ -1313,6 +1313,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tb-core",
+ "tb-gfn2",
+ "tb-gxtb",
+ "tb-revgxtb",
+ "tb-scf",
+ "tb-shaders",
  "toml",
  "wgpu",
 ]
@@ -1329,6 +1335,62 @@ dependencies = [
  "serde_json",
  "stda",
  "tb",
+]
+
+[[package]]
+name = "tb-core"
+version = "0.1.0"
+dependencies = [
+ "algebra",
+ "dftd3",
+ "mctc",
+ "ndarray",
+]
+
+[[package]]
+name = "tb-gfn2"
+version = "0.1.0"
+dependencies = [
+ "mctc",
+ "nalgebra",
+ "ndarray",
+ "tb-core",
+]
+
+[[package]]
+name = "tb-gxtb"
+version = "0.1.0"
+dependencies = [
+ "mctc",
+ "ndarray",
+]
+
+[[package]]
+name = "tb-revgxtb"
+version = "0.1.0"
+dependencies = [
+ "algebra",
+ "libm",
+ "nalgebra",
+ "ndarray",
+ "tb-core",
+]
+
+[[package]]
+name = "tb-scf"
+version = "0.1.0"
+dependencies = [
+ "algebra",
+ "ndarray",
+ "serde_json",
+ "tb-core",
+]
+
+[[package]]
+name = "tb-shaders"
+version = "0.1.0"
+dependencies = [
+ "naga",
 ]
 
 [[package]]

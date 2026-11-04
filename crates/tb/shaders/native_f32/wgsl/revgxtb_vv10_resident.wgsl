@@ -143,9 +143,16 @@ fn revgxtb_vv10_res_main(@builtin(workgroup_id) group: vec3<u32>,@builtin(local_
                     for (var d=0u;d<3u;d+=1u) { r2=add_ff(r2,square_ff(sub_ff(ff(source_points[6u*j+d]),pos[d]))); }
                     let g=add_ff(multiply_ff(omega,r2),kappa);
                     let gp=add_ff(multiply_ff(other_omega,r2),ff(source_points[6u*j+4u]));
-                    let invg=divide_ff(number(1.0),g); let invt=divide_ff(number(1.0),add_ff(g,gp));
-                    let term=multiply_ff(multiply_ff(multiply_ff(ff(source_points[6u*j+5u]),invg),divide_ff(number(1.0),gp)),invt);
-                    let derivative=multiply_ff(term,add_ff(invg,invt));
+                    // r=1/(g*gp*(g+gp)); derivative=term*r*gp*(2*g+gp).
+                    // Normalize by an exact binary scale before forming the cubic
+                    // denominator, preserving the range of the original reciprocals.
+                    let exponent=i32((bitcast<u32>(max(g.hi,gp.hi))>>23u)&255u)-127;
+                    let scale=power_two(-exponent);
+                    let gs=scale_ff(g,scale); let ps=scale_ff(gp,scale); let hs=add_ff(gs,ps);
+                    let inv=divide_ff(number(1.0),multiply_ff(multiply_ff(gs,ps),hs));
+                    let scaled=multiply_ff(ff(source_points[6u*j+5u]),inv);
+                    let term=scale_ff(scale_ff(scale_ff(scaled,scale),scale),scale);
+                    let derivative=scale_ff(multiply_ff(multiply_ff(multiply_ff(term,inv),ps),add_ff(gs,hs)),scale);
                     f=add_ff(f,term); u=add_ff(u,derivative); w=add_ff(w,multiply_ff(derivative,r2));
                 }
             }

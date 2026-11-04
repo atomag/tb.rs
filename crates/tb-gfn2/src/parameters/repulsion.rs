@@ -4,7 +4,7 @@ use mctc::env::Real;
 
 /// GFN2-xTB repulsion alpha parameters for elements 1-86 (H-Rn)
 /// These are the element-specific repulsion exponents.
-pub(crate) const ALPHA: [Real; 86] = [
+pub const ALPHA: [Real; 86] = [
     // H - Ne (1-10)
     2.213717, 3.604670, 0.475307, 0.939696, 1.373856, 1.247655, 1.682689, 2.165712, 2.421394,
     3.318479, // Na - Ar (11-18)
@@ -23,7 +23,7 @@ pub(crate) const ALPHA: [Real; 86] = [
 ];
 
 /// GFN2-xTB effective nuclear charge parameters for elements 1-86 (H-Rn)
-pub(crate) const EFFECTIVE_CHARGE: [Real; 86] = [
+pub const EFFECTIVE_CHARGE: [Real; 86] = [
     // H - Ne (1-10)
     1.105388, 1.094283, 1.289367, 4.221216, 7.192431, 4.231078, 5.242592, 5.784415, 7.021486,
     11.041068, // Na - Ar (11-18)

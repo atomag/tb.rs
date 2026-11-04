@@ -39,7 +39,13 @@ jobs:
       - name: Documentation examples
         run: CARGO_NET_OFFLINE=true cargo +nightly test --workspace --doc --locked --offline
       - name: Public API contract
-        run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb --test gxtb_public_api --locked --offline
+        run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb --test gxtb_public_api --test theory_workspace --locked --offline
+      - name: Numerical implementation owners
+        run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb-core -p tb-scf -p tb-gfn2 -p tb-gxtb -p tb-revgxtb -p tb-shaders --lib --locked --offline
+      - name: Theory workspace dependency direction
+        env:
+          RUSTUP_TOOLCHAIN: nightly
+        run: python3 scripts/check_theory_workspace.py
       - name: Repository policy
         run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb --test gxtb_repo_policy --locked --offline
       - name: Native-f32 WGSL validation

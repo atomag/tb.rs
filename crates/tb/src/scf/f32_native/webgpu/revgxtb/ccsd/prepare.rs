@@ -14,10 +14,7 @@ pub(in super::super) struct ResidentCcPreparation {
     topology: wgpu::Buffer,
     selected: wgpu::Buffer,
     pub(in super::super) mo: wgpu::Buffer,
-    products: wgpu::Buffer,
-    transformed: wgpu::Buffer,
-    mo_eri: wgpu::Buffer,
-    mo_pairs: usize,
+    transform: super::transform::CcTransform,
     periodic: bool,
 }
 impl ResidentCcPreparation {
@@ -57,7 +54,6 @@ impl ResidentCcPreparation {
             topology.push(to_u32(i, "CC orbital index")?);
         }
         let c = &gpu.context;
-        let mo_pairs = m * (m + 1) / 2;
         let output = |label, len| -> Result<wgpu::Buffer> {
             RevgxtbGpu::check_len(c, len, 1)?;
             c.create_output::<Ds>(label, len)
@@ -79,13 +75,7 @@ impl ResidentCcPreparation {
             topology: c.create_storage("revgxtb CC fragment topology", &topology)?,
             selected: c.create_output::<u32>("revgxtb selected external orbitals", vq.max(1))?,
             mo: output("revgxtb resident active orbitals", gpu.n * m)?,
-            products: output("revgxtb resident AO MO products", gpu.pairs * mo_pairs)?,
-            transformed: output(
-                "revgxtb resident half transformed ERI",
-                gpu.pairs * mo_pairs,
-            )?,
-            mo_eri: output("revgxtb resident MO pair ERI", mo_pairs * mo_pairs)?,
-            mo_pairs,
+            transform: super::transform::CcTransform::new(gpu, m)?,
             periodic,
         })
     }
@@ -158,7 +148,7 @@ impl ResidentCcPreparation {
         all.extend_from_slice(bindings);
         all.push((13, &self.shape));
         // Only stages reading shape use binding 13 in their entry-point layout.
-        if entry == "revgxtb_ccsd_normalize_main" || entry == "revgxtb_ccsd_pairs_main" {
+        if entry == "revgxtb_ccsd_normalize_main" {
             all.pop();
         }
         cc.dispatch(gpu, encoder, entry, &cc.parameters, &all, len)
@@ -219,30 +209,7 @@ impl ResidentCcPreparation {
                 m * 64,
             )?;
         }
-        self.dispatch(
-            cc,
-            gpu,
-            encoder,
-            "revgxtb_ccsd_pairs_main",
-            &[(8, &self.mo), (9, &self.products)],
-            gpu.pairs * self.mo_pairs,
-        )?;
-        gpu.encode(
-            encoder,
-            "revgxtb_matmul_main",
-            [gpu.pairs, self.mo_pairs, gpu.pairs, 16],
-            ao_eri,
-            Some(&self.products),
-            &self.transformed,
-        )?;
-        gpu.encode(
-            encoder,
-            "revgxtb_matmul_main",
-            [self.mo_pairs, self.mo_pairs, gpu.pairs, 1],
-            &self.products,
-            Some(&self.transformed),
-            &self.mo_eri,
-        )?;
+        self.transform.encode(gpu, encoder, ao_eri, &self.mo)?;
         self.dispatch(
             cc,
             gpu,
@@ -252,7 +219,7 @@ impl ResidentCcPreparation {
                 (5, spectra),
                 (6, &self.topology),
                 (7, &self.selected),
-                (10, &self.mo_eri),
+                (10, &self.transform.result),
                 (11, &cc.eris),
             ],
             m.pow(4),
@@ -338,10 +305,11 @@ impl RevgxtbGpu {
             .context
             .device
             .create_command_encoder(&Default::default());
+        let mut commands = RecordedCommands::default();
         prep.encode(
             &cc,
             self,
-            &mut encoder,
+            &mut commands,
             ao,
             &frame,
             &reference,
@@ -349,9 +317,10 @@ impl RevgxtbGpu {
             &rotation,
             &spectra,
         )?;
-        cc.encode_solve(self, &mut encoder)?;
-        cc.encode_post(self, &mut encoder)?;
-        cc.encode_density_ao(self, &mut encoder, &prep.mo)?;
+        cc.encode_solve(self, &mut commands)?;
+        cc.encode_post(self, &mut commands)?;
+        cc.encode_density_ao(self, &mut commands, &prep.mo)?;
+        commands.encode(&self.context, &mut encoder);
         let eri_len = cc.layout.eri_len;
         let amp_len = cc.layout.at(4);
         let ticket = self.context.begin_readback_many(

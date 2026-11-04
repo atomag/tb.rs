@@ -17,6 +17,13 @@ required-features = ["serde_json"]
 workspace = true
 
 [dependencies]
+tb-core.workspace = true
+tb-scf.workspace = true
+tb-shaders = { workspace = true, optional = true }
+naga = { workspace = true, optional = true }
+tb-gfn2.workspace = true
+tb-gxtb.workspace = true
+tb-revgxtb.workspace = true
 anyhow.workspace = true
 mctc.workspace = true
 algebra.workspace = true
@@ -41,35 +48,32 @@ wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "webgpu"]
 
 [features]
 default = ["runtime-diagnostics"]
-runtime-diagnostics = ["algebra/runtime-diagnostics"]
+runtime-diagnostics = ["algebra/runtime-diagnostics", "tb-core/runtime-diagnostics", "tb-gfn2/runtime-diagnostics", "tb-scf/runtime-diagnostics"]
 # Native-f32 WGSL kernels, WebGPU dispatch, and CPU validation oracle.
-webgpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu"]
+webgpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu", "dep:tb-shaders", "dep:naga"]
 # Native product builds compile checked-in WGSL to SPIR-V in build.rs and do
 # not retain the shader text in the linked binary.
-precompiled-shaders = ["webgpu"]
+precompiled-shaders = ["webgpu", "tb-shaders/precompiled-shaders"]
 openblas-eigensolver = ["algebra/openblas-eigensolver"]
 fixture-json = ["fixtures", "serde", "serde_json"]
 fixtures = []
 gxtb-audit = []
 # Released-binary acceptance tests.
-binary-audit-tests = ["gxtb-audit"]
+binary-audit-tests = ["gxtb-audit", "tb-scf/binary-audit-tests"]
 parity-tests = []
 periodic-tests = []
 finite-difference-tests = []
 param-io = ["serde", "serde_json", "toml"]
 post-processing = ["param-io"]
 # Opt-in investigation and exploratory diagnostics; separate from acceptance.
-diagnostic-tests = ["gxtb-audit"]
+diagnostic-tests = ["gxtb-audit", "tb-scf/diagnostic-tests"]
 restart-json = ["serde", "serde_json"]
 serde = ["dep:serde"]
 slow-tests = []
 
-[build-dependencies]
-naga = { workspace = true, features = ["wgsl-in", "spv-out"] }
-
 [dev-dependencies]
+tb-revgxtb = { workspace = true, features = ["test-instrumentation"] }
 mctc = { workspace = true, features = ["test-instrumentation"] }
-naga.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

@@ -32,7 +32,15 @@ hdf5-lite    -> []
 dftd3        -> [mctc]
 dftd4        -> [mctc]
 revd4        -> [dftd4]
-tb           -> [algebra, dftd3, dftd4, hdf5-lite, mctc, revd4]
+tb-core      -> [algebra, dftd3, mctc]
+tb-scf       -> [algebra, tb-core]
+tb-gfn2      -> [mctc, tb-core]
+tb-gxtb      -> [mctc]
+tb-revgxtb   -> [algebra, tb-core]
+tb-shaders   -> []  # GPU-only; Naga is an external build dependency
+tb           -> [algebra, dftd3, dftd4, hdf5-lite, mctc,
+                 tb-core, tb-scf, tb-gfn2, tb-gxtb, tb-revgxtb,
+                 tb-shaders (optional)]
 stda         -> [algebra, mctc, tb]
 tb-cli       -> [mctc, stda, tb]
 ```
@@ -42,11 +50,40 @@ DFT-D3 numerical kernels are owned by `dftd3`, with no `tb` dependency.
 lifecycle adapter; the obsolete `tb::disp::d3` module has been removed. Shared
 lattice construction and cutoffs are owned by `mctc::lattice`.
 
-DFT-D4 coefficient algorithms and DFT-revD4 reference data have independent
-package ownership. `dftd4` owns generic D4/D4S models and depends only on `mctc`
-among first-party packages. `revd4` owns the g-xTB reference tables and tanh
-charge scaling and depends only on `dftd4`. Neither package imports `tb`, SCF
-state or method execution policy.
+DFT-D4 coefficient algorithms and DFT-revD4 reference data have one numerical
+owner: `dftd4`. It owns the generic D4/D4S models, g-xTB reference tables and tanh
+charge scaling, and depends only on `mctc` among first-party packages. `revd4`
+is a compatibility facade over `dftd4`. Neither package imports `tb`, SCF state
+or method execution policy.
+
+## Numerical implementation crates
+
+The first theory-workspace migration gives numerical code and its unit tests
+independent compilation owners. `tb-core` owns shared errors, Hamiltonian
+contracts, trace routing, coordination contracts and LAPACK-flavoured algebra
+wrappers. `tb-scf` owns DIIS, density mixing and convergence. `tb-gfn2` owns GFN2
+parameter assembly and coordination-number kernels. `tb-gxtb` owns canonical
+g-xTB tables and repulsion kernels. `tb-revgxtb` owns RCCSD(T), staged AO-to-MO
+transformations and semilocal XC. Original public `tb` paths re-export these
+implementations without copying numerical arrays or adding dynamic dispatch.
+
+`tb-shaders` owns validation, include expansion and direct/precompiled catalogs.
+It parses each WGSL module once and preserves entry-specific SPIR-V identities.
+The canonical shader assets remain under `crates/tb/shaders` and
+`crates/dftd4/src/shaders`; this keeps existing generation/provenance paths stable.
+CPU-only `tb` builds have no shader build script, Naga or wgpu dependency.
+
+Prepared calculations, private theory-to-SCF adapters, basis construction,
+accepted-state ownership, geometry caches and resident GPU graphs still belong to
+`tb`. A separate `tb-runtime` or `tb-webgpu` package is not part of this first
+migration. Moving those owners requires disentangling their existing shared
+lifecycle contracts. The numerical split creates useful build boundaries now
+without changing those contracts or the scientific algorithms.
+
+`scripts/check_theory_workspace.py` enforces the package direction and generator
+owners. `benchmarks/gxtb-fast-regression.py` includes every numerical-owner unit
+suite in its existing shared CPU-phase time budget. See
+[`theory-workspace.md`](theory-workspace.md) for development commands and ownership.
 
 ## Module ownership
 
@@ -68,12 +105,12 @@ execution does not clone matrix storage or reference counts.
 audit snapshots copy the requested matrices while retaining the prepared runtime
 cache. Audit execution reuses the session runtime.
 
-`tb::disp::d4` is the tight-binding lifecycle adapter over `dftd4` and `revd4`.
+`tb::disp::d4` is the tight-binding lifecycle adapter over the unified `dftd4` owner.
 The closed `DispersionCorrection` owner selects none, boxed D3 or boxed D4.
 Only D4 enters the charge-dependent SCF path through the borrowed `scf_d4`
 accessor. D3 remains in the charge-independent classical ledger.
 
-Canonical generic facilities remain `tb::blas`, `tb::lapack`, `tb::parallel`,
+Canonical integration-facing generic facilities remain `tb::blas`, `tb::lapack`, `tb::parallel`,
 `tb::electronic::hdf5`, and `tb::solvation::lebedev`. Native post-processing owns
 `post_processing::dictionary`.
 

@@ -41,33 +41,9 @@ pub struct QvszpEffectiveChargeDerivatives {
     pub eeqbc_charge: Real,
 }
 
-/// Standalone q-vSZP coefficient-scaling parameters from `ref/qvSZP`.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct QvszpStandaloneScalingParameters {
-    pub sqrt_cn: Real,
-    pub charge_squared: Real,
-    pub cn_charge: Real,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct QvszpPrimitive {
-    pub exponent: Real,
-    pub coefficient: Real,
-    pub charge_coefficient: Real,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct QvszpShell {
-    pub angular: usize,
-    pub primitives: Vec<QvszpPrimitive>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct QvszpElementBasis {
-    pub atomic_number: usize,
-    pub scaling: QvszpStandaloneScalingParameters,
-    pub shells: Vec<QvszpShell>,
-}
+pub use tb_gxtb::qvszp::{
+    QvszpElementBasis, QvszpPrimitive, QvszpShell, QvszpStandaloneScalingParameters,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct QvszpBasisTable {

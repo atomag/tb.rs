@@ -1,0 +1,16 @@
+[package]
+name = "tb-gxtb"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Canonical g-xTB numerical kernels and parameter data"
+
+[lints]
+workspace = true
+
+[dependencies]
+mctc.workspace = true
+ndarray.workspace = true

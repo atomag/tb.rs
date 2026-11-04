@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // Canonical direct WGSL source: revgxtb_wb97mv.wgsl
-// Formula owner: src/xtb/revgxtb/wb97mv_xc.rs::energy_unpolarized.
+// Formula owner: crates/tb-revgxtb/src/wb97mv_xc.rs::energy_unpolarized.
 // The input sigma is stored multiplied by exactly 2^64. This keeps both words
 // normal at the density cutoff. Derivatives returned here retain physical units.
 // @include ../revgxtb/precision.wgslinc

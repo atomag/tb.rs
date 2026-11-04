@@ -62,6 +62,42 @@ fn revgxtb_matmul_main(@builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>) {
     let row = gid.y; let col = gid.x; let lane = lid.y * 8u + lid.x;
     let split_k = (rect.flags & 4u) != 0u;
+    // Tall-skinny AO -> occupied-grid product: one lane owns one row and
+    // keeps all (at most four) outputs in registers. No padded AO tail or barriers.
+    if rect.flags == 2u && rect.cols <= 4u {
+        let r = group.y * 64u + lane;
+        if r < rect.rows {
+            var s0 = vec2<f32>(0.0); var s1 = s0; var s2 = s0; var s3 = s0;
+            for (var k = 0u; k < rect.inner; k += 1u) {
+                let a = left[r * rect.inner + k];
+                s0 = add_ds(s0, mul_ds(a, right[k]));
+                if rect.cols > 1u { s1 = add_ds(s1, mul_ds(a, right[rect.inner + k])); }
+                if rect.cols > 2u { s2 = add_ds(s2, mul_ds(a, right[2u * rect.inner + k])); }
+                if rect.cols > 3u { s3 = add_ds(s3, mul_ds(a, right[3u * rect.inner + k])); }
+            }
+            output[r * rect.cols] = s0;
+            if rect.cols > 1u { output[r * rect.cols + 1u] = s1; }
+            if rect.cols > 2u { output[r * rect.cols + 2u] = s2; }
+            if rect.cols > 3u { output[r * rect.cols + 3u] = s3; }
+        }
+        return;
+    }
+    // Small occupied dimension in the grid back-contraction. Split K retains
+    // enough parallel output tiles; every lane computes a useful element.
+    if (rect.flags & 3u) == 1u && (rect.flags & 16u) == 0u && rect.rows <= 4u {
+        let q = group.x * 64u + lane;
+        if q < rect.rows * rect.cols {
+            let r = q / rect.cols; let c = q % rect.cols;
+            let first = select(0u, group.z * 512u, split_k);
+            let last = select(rect.inner, min(rect.inner, first + 512u), split_k);
+            var sum = vec2<f32>(0.0);
+            for (var k = first; k < last; k += 1u) {
+                sum = add_ds(sum, mul_ds(left[k * rect.rows + r], right[k * rect.cols + c]));
+            }
+            output[group.z * rect.rows * rect.cols + q] = sum;
+        }
+        return;
+    }
     if rect.cols == 1u && (rect.flags & 16u) != 0u && !split_k {
         var sum = vec2<f32>(0.0);
         for (var base = 0u; base < rect.inner; base += 64u) {

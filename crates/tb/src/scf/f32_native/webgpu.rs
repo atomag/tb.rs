@@ -169,7 +169,10 @@ pub(crate) struct WebGpuShared {
     queue: wgpu::Queue,
     adapter_info: wgpu::AdapterInfo,
     lost_reason: Arc<Mutex<Option<String>>>,
+    #[cfg(not(feature = "precompiled-shaders"))]
     modules: Mutex<HashMap<&'static str, wgpu::ShaderModule>>,
+    #[cfg(feature = "precompiled-shaders")]
+    modules: Mutex<HashMap<(&'static str, &'static str), wgpu::ShaderModule>>,
     pipelines: Mutex<HashMap<(&'static str, &'static str), wgpu::ComputePipeline>>,
 }
 
@@ -932,11 +935,17 @@ impl WebGpuContext {
     }
 
     fn shader_module(&self, kernel: WgslKernelSource) -> wgpu::ShaderModule {
+        // Direct WGSL contains every entry in the source. build.rs emits one
+        // SPIR-V module per entry, so those modules require the complete identity.
+        #[cfg(not(feature = "precompiled-shaders"))]
+        let module_key = kernel.source_name;
+        #[cfg(feature = "precompiled-shaders")]
+        let module_key = (kernel.source_name, kernel.entry_point);
         let mut modules = self
             .modules
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(module) = modules.get(kernel.source_name) {
+        if let Some(module) = modules.get(&module_key) {
             return module.clone();
         }
         #[cfg(not(feature = "precompiled-shaders"))]
@@ -955,7 +964,7 @@ impl WebGpuContext {
                 label: Some(kernel.source_name),
                 source,
             });
-        modules.insert(kernel.source_name, module.clone());
+        modules.insert(module_key, module.clone());
         module
     }
 

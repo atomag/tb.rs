@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // Canonical direct WGSL source: revgxtb_ccsd_control.wgsl
-// Formula owners: revgxtb/ccsd.rs::CcDiis, kernel_with_guess, amplitudes_to_vector.
+// Formula owners: crates/tb-revgxtb/src/ccsd.rs::CcDiis, kernel_with_guess, amplitudes_to_vector.
 // @include ../revgxtb/ccsd_params.wgslinc
 // @include ../revgxtb/precision.wgslinc
 @group(0) @binding(1) var<storage,read> eris:array<vec2<f32>>;

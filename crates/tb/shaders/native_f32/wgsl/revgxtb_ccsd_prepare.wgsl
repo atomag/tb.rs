@@ -16,16 +16,10 @@
 @group(0) @binding(6) var<storage,read> topology:array<u32>;
 @group(0) @binding(7) var<storage,read_write> selected:array<u32>;
 @group(0) @binding(8) var<storage,read_write> mo:array<vec2<f32>>;
-@group(0) @binding(9) var<storage,read_write> products:array<vec2<f32>>;
 @group(0) @binding(10) var<storage,read> mo_eri:array<vec2<f32>>;
 @group(0) @binding(11) var<storage,read_write> eris:array<vec2<f32>>;
 fn npair(n:u32)->u32{return n*(n+1u)/2u;}
 fn pair(i:u32,j:u32)->u32{let a=max(i,j);return a*(a+1u)/2u+min(i,j);}
-fn unpair(q:u32)->vec2<u32>{
-    var i=u32(floor((sqrt(f32(8u*q+1u))-1.0)*0.5));
-    if i*(i+1u)/2u>q{i-=1u;}if (i+1u)*(i+2u)/2u<=q{i+=1u;}
-    return vec2<u32>(i,q-i*(i+1u)/2u);
-}
 fn integral(i:u32,j:u32,k:u32,l:u32)->FloatFloat{return ff(mo_eri[pair(i,j)*npair(p.o+p.v)+pair(k,l)]);}
 @compute @workgroup_size(1)
 fn revgxtb_ccsd_select_main(){
@@ -75,14 +69,6 @@ fn revgxtb_ccsd_normalize_main(@builtin(workgroup_id) group:vec3<u32>,@builtin(l
         let inv=divide_ff(number(1.0),sqrt_ff(norm));
         for(var row=lane;row<p.nao;row+=64u){mo[row*m+col]=words(multiply_ff(ff(mo[row*m+col]),inv));}
     }
-}
-@compute @workgroup_size(64)
-fn revgxtb_ccsd_pairs_main(@builtin(global_invocation_id) id:vec3<u32>){
-    let q=linear_id(id);let m=p.o+p.v;let nm=npair(m);if q>=npair(p.nao)*nm{return;}
-    let ij=unpair(q/nm);let ab=unpair(q%nm);
-    var value=multiply_ff(ff(mo[ij.x*m+ab.x]),ff(mo[ij.y*m+ab.y]));
-    if ij.x!=ij.y{value=add_ff(value,multiply_ff(ff(mo[ij.y*m+ab.x]),ff(mo[ij.x*m+ab.y])));}
-    products[q]=words(value);
 }
 @compute @workgroup_size(64)
 fn revgxtb_ccsd_blocks_main(@builtin(global_invocation_id) id:vec3<u32>){

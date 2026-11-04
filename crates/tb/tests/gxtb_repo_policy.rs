@@ -331,7 +331,7 @@ fn exhaustive_element_and_derivative_audits_are_opt_in() {
     let root = workspace_root().join("crates/tb/src");
     for (file, tests) in [
         (
-            "scf/diis.rs",
+            "../../tb-scf/src/diis.rs",
             &[
                 (
                     "released_mno2_diis_gram_uses_dgetrf_dgetrs_solution",
@@ -622,7 +622,7 @@ fn shared_basis_layout_and_convergence_contracts_have_one_owner() {
         .expect("read canonical basis-layout owner");
     let electronic = fs::read_to_string(source_root.join("electronic/integrals.rs"))
         .expect("read method-neutral electronic integral owner");
-    let convergence = fs::read_to_string(source_root.join("scf/convergence.rs"))
+    let convergence = fs::read_to_string(workspace_root().join("crates/tb-scf/src/convergence.rs"))
         .expect("read canonical SCF convergence owner");
     let generic_driver = fs::read_to_string(source_root.join("scf/driver/state_machine.rs"))
         .expect("read generic SCF state machine");
@@ -641,7 +641,8 @@ fn shared_basis_layout_and_convergence_contracts_have_one_owner() {
     assert!(electronic.contains("let layout = basis.layout();"));
     assert!(resident_driver.contains("let basis_layout = basis.layout();"));
 
-    assert!(convergence.contains("pub(crate) struct ScfConvergenceSpec"));
+    assert!(convergence.contains("pub struct ScfConvergenceSpec"));
+    first_party_source.push_str(&convergence);
     assert_eq!(
         first_party_source
             .matches("struct ScfConvergenceSpec")
@@ -1559,12 +1560,6 @@ fn gfn2_parameter_binding_is_owned_by_physical_components() {
         ("repulsion.rs", "pub(crate) fn parameters"),
         ("scf.rs", "pub(crate) struct Runtime"),
         ("scf.rs", "pub(crate) fn prepare_runtime"),
-        ("parameters/mod.rs", "pub(crate) struct Parameters"),
-        ("parameters/repulsion.rs", "pub(crate) const ALPHA"),
-        (
-            "parameters/repulsion.rs",
-            "pub(crate) const EFFECTIVE_CHARGE",
-        ),
         ("charge/shell.rs", "pub(crate) fn potential"),
         ("charge/shell.rs", "pub(crate) fn energy"),
     ] {
@@ -1587,8 +1582,18 @@ fn gfn2_parameter_binding_is_owned_by_physical_components() {
             "{file} retains GFN2 binding {forbidden}"
         );
     }
+    let numerical = root.join("crates/tb-gfn2/src/parameters");
+    for (file, required) in [("mod.rs", "pub struct Parameters"),
+                             ("repulsion.rs", "pub const ALPHA"),
+                             ("repulsion.rs", "pub const EFFECTIVE_CHARGE")] {
+        let source = fs::read_to_string(numerical.join(file)).expect("read GFN2 numerical owner");
+        assert!(source.contains(required), "{file} must own {required}");
+    }
+    let facade = fs::read_to_string(method.join("parameters/mod.rs")).unwrap();
+    assert!(facade.contains("pub(crate) use tb_gfn2::parameters::"));
     let mut source = String::new();
     collect_rs_sources(&method, &mut source);
+    collect_rs_sources(&numerical, &mut source);
     assert_eq!(source.matches("const ALPHA: [Real; 86]").count(), 1);
     assert_eq!(
         source.matches("const EFFECTIVE_CHARGE: [Real; 86]").count(),
@@ -1851,7 +1856,11 @@ fn dftd4_is_the_unified_owner_and_revd4_is_a_compatibility_facade() {
     assert!(root.join("crates/dftd4/src/model/rev_data.rs").exists());
     let facade = fs::read_to_string(root.join("crates/revd4/src/lib.rs")).unwrap();
     assert!(facade.contains("pub use dftd4::model::rev as model;"));
-    let registry = fs::read_to_string(root.join("crates/tb/src/scf/f32_native/mod.rs")).unwrap();
+    let registry = fs::read_to_string(root.join("crates/tb-shaders/build.rs")).unwrap();
+    let facade = fs::read_to_string(root.join("crates/tb/src/scf/f32_native/mod.rs")).unwrap();
+    assert!(facade.contains("pub(crate) use tb_shaders::{wgsl_kernels, WgslKernelSource}"));
+    assert!(registry.contains("../dftd4/src/shaders"));
+    let d4_exports = fs::read_to_string(root.join("crates/dftd4/src/shaders.rs")).unwrap();
     for (source, name) in [
         ("gxtb_response_d4_factors.wgsl", "REFERENCE"),
         ("gxtb_response_d4_geometry.wgsl", "GEOMETRY"),
@@ -1859,7 +1868,8 @@ fn dftd4_is_the_unified_owner_and_revd4_is_a_compatibility_facade() {
     ] {
         assert!(root.join("crates/dftd4/src/shaders").join(source).exists());
         assert!(!root.join("crates/tb/shaders/native_f32/wgsl").join(source).exists());
-        assert!(registry.contains(&format!("dftd4::shaders::{name}")));
+        assert!(registry.contains(source));
+        assert!(d4_exports.contains(&format!("pub const {name}:")));
     }
     assert!(!root.join("crates/dftd4/src/model/d4srev.rs").exists());
     assert!(!root.join("crates/dftd4/src/model/d4srev_data.rs").exists());

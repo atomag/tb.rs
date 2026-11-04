@@ -549,10 +549,11 @@ impl<'a> ResidentMatched<'a> {
             let mut fragment_shape = shape;
             fragment_shape[5] = fid as u32;
             let frag_params = c.create_uniform("revgxtb fragment shape", &fragment_shape);
+            let mut cc_commands = RecordedCommands::default();
             prepare.encode(
                 cc,
                 gpu,
-                &mut encoder,
+                &mut cc_commands,
                 ao_eri_buf,
                 &frame,
                 &reference_occ,
@@ -560,9 +561,10 @@ impl<'a> ResidentMatched<'a> {
                 &ext_coords,
                 &spectra,
             )?;
-            cc.encode_solve(gpu, &mut encoder)?;
-            cc.encode_post(gpu, &mut encoder)?;
-            cc.encode_density_ao(gpu, &mut encoder, &prepare.mo)?;
+            cc.encode_solve(gpu, &mut cc_commands)?;
+            cc.encode_post(gpu, &mut cc_commands)?;
+            cc.encode_density_ao(gpu, &mut cc_commands, &prepare.mo)?;
+            cc_commands.encode(c, &mut encoder);
             dispatch_stage(
                 &mut encoder,
                 "revgxtb_cc_density_main",

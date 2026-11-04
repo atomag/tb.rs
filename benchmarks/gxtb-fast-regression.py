@@ -9,6 +9,9 @@ import subprocess
 import sys
 import time
 
+# Kernel tests remain mandatory after moving to independently compiled owners.
+OWNER_PACKAGES = ("tb-core", "tb-scf", "tb-gfn2", "tb-gxtb", "tb-revgxtb", "tb-shaders")
+
 SERIAL_FILTERS = (
     "webgpu",
     "resident",
@@ -54,9 +57,11 @@ def run(command, timeout, env=None):
 
 def test_executable(build_timeout, cargo_config=(), profile=None, manifest=None):
     command = [
-        "cargo", "test", "--offline", "-p", "tb", "--lib", "--features", "webgpu",
+        "cargo", "test", "--offline", "-p", "tb", "--lib", "--features", "tb/webgpu",
         "--no-run", "--message-format=json",
     ]
+    for package in OWNER_PACKAGES:
+        command.extend(["-p", package])
     if manifest is not None:
         command.extend(["--manifest-path", str(manifest)])
     for config in cargo_config:
@@ -67,6 +72,8 @@ def test_executable(build_timeout, cargo_config=(), profile=None, manifest=None)
     if build["timed_out"] or build["exit_code"] != 0:
         return None, build
     executable = None
+    owners = {}
+    expected = {name.replace("-", "_"): name for name in OWNER_PACKAGES}
     for line in build["stdout"].splitlines():
         try:
             record = json.loads(line)
@@ -75,10 +82,17 @@ def test_executable(build_timeout, cargo_config=(), profile=None, manifest=None)
         if (
             record.get("reason") == "compiler-artifact"
             and record.get("profile", {}).get("test")
-            and record.get("target", {}).get("name") == "tb"
             and record.get("executable")
         ):
-            executable = record["executable"]
+            name = record.get("target", {}).get("name")
+            if name == "tb":
+                executable = record["executable"]
+            elif name in expected:
+                owners[expected[name]] = record["executable"]
+    build["owner_executables"] = owners
+    build["missing_owner_packages"] = sorted(set(OWNER_PACKAGES) - set(owners))
+    if build["missing_owner_packages"]:
+        return None, build
     return executable, build
 
 
@@ -109,6 +123,9 @@ def main():
     executable, build = test_executable(args.build_timeout, args.cargo_config, args.profile, args.manifest_path)
     record = {"build": build}
     if not executable:
+        if args.evidence:
+            args.evidence.parent.mkdir(parents=True, exist_ok=True)
+            args.evidence.write_text(json.dumps(record, indent=2) + "\n")
         print(json.dumps({"stage": "build", "passed": False, "record": record}, indent=2))
         return 1
 
@@ -123,6 +140,17 @@ def main():
     if listed["timed_out"] or listed["exit_code"] != 0 or len(serial_names) + len(cpu_names) != len(names):
         print(json.dumps({"stage": "list", "passed": False, "record": listed}, indent=2))
         return 1
+
+    owner_lists = {}
+    for package, owner_executable in build["owner_executables"].items():
+        owner_list = run([owner_executable, "--list", "--format", "terse"], 10.0)
+        owner_names = [line.rsplit(": test", 1)[0] for line in owner_list["stdout"].splitlines()
+                       if line.endswith(": test")]
+        if owner_list["exit_code"] != 0 or owner_list["timed_out"] or not owner_names:
+            print(json.dumps({"stage": "owner-list", "package": package, "passed": False,
+                              "record": owner_list}, indent=2))
+            return 1
+        owner_lists[package] = owner_names
 
     env = os.environ.copy()
     env["RUST_TEST_TIME_UNIT"] = f"1000,{args.critical_ms}"
@@ -140,13 +168,36 @@ def main():
     for token in SERIAL_FILTERS:
         cpu_command.extend(["--skip", token])
     cpu_command.extend(["-Z", "unstable-options", "--format=json", "--report-time"])
+    cpu_started = time.perf_counter()
     cpu = run(cpu_command, args.cpu_timeout)
     cpu_events = json_test_events(cpu["stdout"])
     cpu_failed = [event.get("name") for event in cpu_events if event.get("event") == "failed"]
+    owner_runs = {}
+    owners_passed = True
+    for package, owner_executable in build["owner_executables"].items():
+        remaining = args.cpu_timeout - (time.perf_counter() - cpu_started)
+        if remaining <= 0:
+            owner_runs[package] = {"timed_out": True, "reason": "shared CPU phase budget exhausted"}
+            owners_passed = False
+            break
+        result = run([owner_executable, "-Z", "unstable-options", "--format=json", "--report-time"], remaining)
+        events = json_test_events(result["stdout"])
+        result["listed_tests"] = len(owner_lists[package])
+        result["event_counts"] = {kind: sum(e.get("event") == kind for e in events)
+                                  for kind in ("ok", "failed", "ignored")}
+        owner_runs[package] = result
+        owners_passed &= (not result["timed_out"] and result["exit_code"] == 0
+                          and result["event_counts"]["failed"] == 0
+                          and len(events) == len(owner_lists[package]))
+    cpu_phase_elapsed = time.perf_counter() - cpu_started
+    owners_passed &= len(owner_runs) == len(OWNER_PACKAGES) and cpu_phase_elapsed <= args.cpu_timeout
 
     record.update(
         {
             "test_executable": executable,
+            "owner_runs": owner_runs,
+            "owner_listed_tests": sum(map(len, owner_lists.values())),
+            "cpu_phase_elapsed_s": cpu_phase_elapsed,
             "listed_tests": len(names),
             "serial_selected": len(serial_names),
             "cpu_selected": len(cpu_names),
@@ -185,6 +236,7 @@ def main():
         and not cpu["timed_out"]
         and cpu["exit_code"] == 0
         and not cpu_failed
+        and owners_passed
         and len(serial_events) == len(serial_names)
         and len(cpu_events) == len(cpu_names)
     )
@@ -201,6 +253,10 @@ def main():
         "serial_slowest": record["serial_slowest"][:5],
         "cpu_selected": len(cpu_names),
         "cpu_elapsed_s": cpu["elapsed_s"],
+        "cpu_phase_elapsed_s": cpu_phase_elapsed,
+        "owner_listed_tests": record["owner_listed_tests"],
+        "owner_counts": {package: result.get("event_counts", {})
+                         for package, result in owner_runs.items()},
         "cpu_counts": record["cpu_event_counts"],
         "cpu_slowest": record["cpu_slowest"][:5],
     }

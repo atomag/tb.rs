@@ -24,7 +24,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BASIS = REPO_ROOT / "ref/qvSZP/q-vSZP_basis/basisq_gxtb"
-DEFAULT_OUTPUT = REPO_ROOT / "crates/tb/src/xtb/qvszp_param_data.rs"
+DEFAULT_OUTPUT = REPO_ROOT / "crates/tb-gxtb/src/data/qvszp_param_data.rs"
 
 MAX_ELEM = 103
 

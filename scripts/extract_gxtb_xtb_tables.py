@@ -23,7 +23,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ARCHIVE = REPO_ROOT / "ref/xtb-gxtb/gxtb_x64/lib/libxtb.a"
 DEFAULT_MEMBER = "src_tblite_xtb_gxtb.f90.o"
-DEFAULT_OUTPUT = REPO_ROOT / "crates/tb/src/xtb/gxtb_xtb_param_data.rs"
+DEFAULT_OUTPUT = REPO_ROOT / "crates/tb-gxtb/src/data/gxtb_xtb_param_data.rs"
 
 MAX_ELEM = 103
 MAX_SHELL = 4

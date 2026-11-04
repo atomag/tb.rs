@@ -71,6 +71,7 @@ fn metric_identity(c: &DMatrix<f64>, s: &DMatrix<f64>) -> bool {
 /// in the enlarged Gaussian AO space ($1 \le Z \le 10$).
 #[derive(Clone, Debug)]
 pub struct PhysicalWb97mV {
+    grid_cache: cache::GridCache,
     pub(crate) structure: Structure,
     pub(crate) overlap: Array2<f64>,
     hcore: Array2<f64>,
@@ -86,6 +87,10 @@ pub struct PhysicalWb97mV {
     #[cfg(feature = "webgpu")]
     gpu: Option<std::sync::Arc<crate::scf::f32_native::RevgxtbGpu>>,
 }
+
+mod cache;
+#[cfg(test)]
+mod cpu_tests;
 
 impl PhysicalWb97mV {
     // Shared by the dense oracle and both occupied-orbital execution backends.
@@ -128,6 +133,7 @@ impl PhysicalWb97mV {
     }
 
     /// Packed lower-triangular 4-center Coulomb AO ERI tensor `(μν|λσ)`.
+    /// Empty after GPU activation transfers ownership of the integrals to the device.
     pub fn eri(&self) -> &[f64] {
         &self.eri
     }
@@ -139,8 +145,13 @@ impl PhysicalWb97mV {
 
     /// Evaluate the complete $\omega$B97M-V energy and Kohn–Sham Fock matrix $F = \partial E / \partial P$
     /// for a spin-summed valence density matrix `p`.
+    /// Returns an error after GPU activation releases the host integral storage.
+    /// Keep a CPU-space clone before activation when a dense CPU oracle is required.
     pub fn energy_fock(&self, p: &Array2<f64>) -> Result<(f64, Array2<f64>)> {
         let n = self.dimension();
+        if self.g_kernel.is_empty() {
+            return Err(invalid("CPU energy_fock requires host integrals; retain a CPU space before with_webgpu"));
+        }
         if p.dim() != (n, n) || !symmetric(p) {
             return Err(invalid("invalid spin-summed density matrix"));
         }
@@ -382,8 +393,10 @@ impl PhysicalWb97mV {
         const GRID_CHUNK: usize = 512;
         let ngrids = self.ao_grid.ngrids;
         let max_chunk = GRID_CHUNK.min(ngrids).max(1);
-        let mut vg_chunk = vec![0.0; 4 * max_chunk * n];
-        let mut mo_chunk = Array2::<f64>::zeros((4 * max_chunk, nocc));
+        let (ao_cache, keep_mo) = self.grid_cache.plan(&self.ao_grid, nocc)?;
+        let mut vg_chunk = vec![0.0; if ao_cache.is_some() { 0 } else { 4 * max_chunk * n }];
+        let mo_rows = if keep_mo { ngrids } else { max_chunk };
+        let mut mo_grid = Array2::<f64>::zeros((4 * mo_rows, nocc));
         let c_row_view = ndarray::ArrayView2::from_shape((nocc, n), c_occ.as_slice())
             .map_err(|e| invalid(&format!("c_occ view error: {e}")))?;
 
@@ -395,15 +408,20 @@ impl PhysicalWb97mV {
         for chunk_start in (0..ngrids).step_by(GRID_CHUNK) {
             let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
             let clen = chunk_end - chunk_start;
-            self.ao_grid
-                .evaluate_chunk(chunk_start, chunk_end, &mut vg_chunk[..4 * clen * n]);
-            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n), &vg_chunk[..4 * clen * n])
+            let vg = if let Some(values) = ao_cache {
+                &values[4 * chunk_start * n..4 * chunk_end * n]
+            } else {
+                self.ao_grid.evaluate_chunk(chunk_start, chunk_end, &mut vg_chunk[..4 * clen * n]);
+                &vg_chunk[..4 * clen * n]
+            };
+            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n), vg)
                 .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
+            let first = if keep_mo { chunk_start } else { 0 };
             {
-                let mut mo_view = mo_chunk.slice_mut(ndarray::s![..4 * clen, ..]);
+                let mut mo_view = mo_grid.slice_mut(ndarray::s![4 * first..4 * (first + clen), ..]);
                 ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_row_view.t(), 0.0, &mut mo_view);
             }
-            let mo_s = mo_chunk.as_slice().expect("contiguous mo_chunk");
+            let mo_s = &mo_grid.as_slice().expect("contiguous mo_grid")[4 * first * nocc..];
             for g_local in 0..clen {
                 let g = chunk_start + g_local;
                 let base = 4 * g_local * nocc;
@@ -439,16 +457,21 @@ impl PhysicalWb97mV {
         for chunk_start in (0..ngrids).step_by(GRID_CHUNK) {
             let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
             let clen = chunk_end - chunk_start;
-            self.ao_grid
-                .evaluate_chunk(chunk_start, chunk_end, &mut vg_chunk[..4 * clen * n]);
-            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n), &vg_chunk[..4 * clen * n])
+            let vg = if let Some(values) = ao_cache {
+                &values[4 * chunk_start * n..4 * chunk_end * n]
+            } else {
+                self.ao_grid.evaluate_chunk(chunk_start, chunk_end, &mut vg_chunk[..4 * clen * n]);
+                &vg_chunk[..4 * clen * n]
+            };
+            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n), vg)
                 .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
-            {
-                let mut mo_view = mo_chunk.slice_mut(ndarray::s![..4 * clen, ..]);
+            let first = if keep_mo { chunk_start } else { 0 };
+            if !keep_mo {
+                let mut mo_view = mo_grid.slice_mut(ndarray::s![..4 * clen, ..]);
                 ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_row_view.t(), 0.0, &mut mo_view);
             }
             {
-                let mo_s = mo_chunk.as_slice_mut().expect("contiguous mo_chunk");
+                let mo_s = &mut mo_grid.as_slice_mut().expect("contiguous mo_grid")[4 * first * nocc..];
                 for g_local in 0..clen {
                     let g = chunk_start + g_local;
                     let base = 4 * g_local * nocc;
@@ -477,7 +500,7 @@ impl PhysicalWb97mV {
                     }
                 }
             }
-            let mo_view = mo_chunk.slice(ndarray::s![..4 * clen, ..]);
+            let mo_view = mo_grid.slice(ndarray::s![4 * first..4 * (first + clen), ..]);
             ndarray::linalg::general_mat_mul(1.0, &mo_view.t(), &vg_view, 1.0, &mut fc_row_view);
         }
 
@@ -505,6 +528,17 @@ pub struct Wb97mVExternalSpace {
 }
 
 impl Wb97mVExternalSpace {
+    /// Set the optional CPU AO/MO grid-storage budget in bytes (default: 128 MiB).
+    ///
+    /// AO values are cached lazily for this geometry and shared by clones. MO values
+    /// live only for one evaluation. Their combined optional storage fits this budget;
+    /// existing chunk scratch and density/XC arrays are excluded. Zero keeps streaming.
+    /// Changing the budget clears this space's cache. Rebuild the space for new geometry.
+    pub fn with_cpu_grid_budget(mut self, bytes: usize) -> Self {
+        self.physical.grid_cache = cache::GridCache::new(bytes);
+        self
+    }
+
     /// Construct the enlarged Gaussian AO space, range-separated ERIs ($\omega = 0.3$),
     /// molecular quadrature grid, and spatially tiled VV10 plan directly in Rust.
     /// Supports elements $1 \le Z \le 86$ in isolated molecules (`PeriodicBoundary::None`)
@@ -604,6 +638,7 @@ impl Wb97mVExternalSpace {
         let vv10_plan = Vv10Plan::new(&vv10_coords)?;
 
         let physical = PhysicalWb97mV {
+            grid_cache: cache::GridCache::default(),
             structure,
             overlap: enlarged.overlap,
             hcore: enlarged.hcore,
@@ -696,6 +731,24 @@ fn bipartite_cayley_pullback(
                 sum += w2[(a_rel, j)] * cayley.p1[(i, j)] - 0.5 * cayley.u21[(a_rel, j)] * w1[(i, j)];
             }
             out.push(4.0 * sum);
+        }
+    }
+}
+
+// Same identity as revgxtb_ccsd_prepare.wgsl: Cq = Fq - (C + Cref) B^T / 2.
+// The target is a strided view into the selected active-space coefficient matrix.
+fn selected_cayley_columns(
+    frame: &DMatrix<f64>, reference: &DMatrix<f64>, full: &DMatrix<f64>,
+    rotation: &DMatrix<f64>, selected: &[usize], native: usize,
+    target: &mut ndarray::ArrayViewMut2<'_, f64>,
+) {
+    for (col, &q) in selected.iter().enumerate() {
+        for row in 0..frame.nrows() {
+            let mut correction = 0.0;
+            for i in 0..full.ncols() {
+                correction += (full[(row,i)] + reference[(row,i)]) * rotation[(q,i)];
+            }
+            target[[row,col]] = frame[(row,native+q)] - 0.5*correction;
         }
     }
 }
@@ -1549,7 +1602,6 @@ impl<'a> MatchedExternalWb97mV<'a> {
         &self,
         retained_state: &PreparedRetainedWb97mV,
         full_occ: &DMatrix<f64>,
-        full_ext: &DMatrix<f64>,
         cayley_q: &BipartiteCayleyOcc,
         occ_cols: &[usize],
         vir_p_cols: &[usize],
@@ -1613,11 +1665,9 @@ impl<'a> MatchedExternalWb97mV<'a> {
                 mo_act[[row, nocc_act + col]] = self.frame[(row, self.nocc + vp_col)];
             }
         }
-        for (col, &q_col) in q_indices.iter().enumerate() {
-            for row in 0..n {
-                mo_act[[row, nocc_act + nvir_p_act + col]] = full_ext[(row, q_col)];
-            }
-        }
+        selected_cayley_columns(&self.frame, &retained_state.ref_occ, full_occ,
+            &cayley_q.b, &q_indices, self.native_coeff.nrows(),
+            &mut mo_act.slice_mut(ndarray::s![.., nocc_act+nvir_p_act..]));
         if !matches!(self.physical.structure.periodic, PeriodicBoundary::None) {
             for col in 0..n_mo_act {
                 let norm_sq: f64 = (0..n).map(|r| mo_act[[r, col]] * mo_act[[r, col]]).sum();
@@ -1765,23 +1815,12 @@ impl<'a> MatchedExternalWb97mV<'a> {
         if nvir_q > 0 {
             full_occ.gemm(1.0, &frame_ext, &cayley_q.u21, 1.0);
         }
-        let u12 = -&cayley_q.p1 * cayley_q.b.transpose();
-        let mut u22 = DMatrix::<f64>::identity(nvir_q, nvir_q);
-        if nvir_q > 0 {
-            u22.gemm(-0.5, &cayley_q.u21, &cayley_q.b.transpose(), 1.0);
-        }
-        let mut full_ext = &retained_state.ref_occ * &u12;
-        if nvir_q > 0 {
-            full_ext.gemm(1.0, &frame_ext, &u22, 1.0);
-        }
-
         let occ_cols: Vec<usize> = (0..self.nocc).collect();
         let vir_p_cols: Vec<usize> = (0..nvir_p).collect();
         let vir_q_cols: Vec<usize> = (0..nvir_q).collect();
         let (res, eris, delta_dm_ao, _, _) = self.evaluate_subspace_ccsd_t(
             retained_state,
             &full_occ,
-            &full_ext,
             &cayley_q,
             &occ_cols,
             &vir_p_cols,
@@ -1825,16 +1864,6 @@ impl<'a> MatchedExternalWb97mV<'a> {
         if nvir_q > 0 {
             full_occ.gemm(1.0, &frame_ext, &cayley_q.u21, 1.0);
         }
-        let u12 = -&cayley_q.p1 * cayley_q.b.transpose();
-        let mut u22 = DMatrix::<f64>::identity(nvir_q, nvir_q);
-        if nvir_q > 0 {
-            u22.gemm(-0.5, &cayley_q.u21, &cayley_q.b.transpose(), 1.0);
-        }
-        let mut full_ext = &retained_state.ref_occ * &u12;
-        if nvir_q > 0 {
-            full_ext.gemm(1.0, &frame_ext, &u22, 1.0);
-        }
-
         if self.n_frags <= 1 {
             let occ_cols: Vec<usize> = (0..self.nocc).collect();
             let vir_p_cols: Vec<usize> = (0..nvir_p).collect();
@@ -1842,7 +1871,6 @@ impl<'a> MatchedExternalWb97mV<'a> {
             let (res, eris, delta_dm_ao, de_cc, _) = self.evaluate_subspace_ccsd_t(
                 retained_state,
                 &full_occ,
-                &full_ext,
                 &cayley_q,
                 &occ_cols,
                 &vir_p_cols,
@@ -1877,7 +1905,6 @@ impl<'a> MatchedExternalWb97mV<'a> {
             let (_, _, delta_dm_ao, de_cc, de_ho_ext) = self.evaluate_subspace_ccsd_t(
                 retained_state,
                 &full_occ,
-                &full_ext,
                 &cayley_q,
                 &occ_cols,
                 &vir_p_cols,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Canonical direct WGSL source: revgxtb_ccsd.wgsl
 // Adapted from qc.rs/shaders/wgsl/molecular/ccsd/iterate.wgsl.
-// Same restricted equations as revgxtb/ccsd.rs and PySCF rccsd/rintermediates.
+// Same restricted equations as crates/tb-revgxtb/src/ccsd.rs and PySCF rccsd/rintermediates.
 // @include ../revgxtb/ccsd_params.wgslinc
 // @include ../revgxtb/precision.wgslinc
 // @include ../revgxtb/ccsd_shared.wgslinc
