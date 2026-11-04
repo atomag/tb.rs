@@ -1,5 +1,20 @@
 use super::*;
 
+#[test]
+#[cfg(feature = "precompiled-shaders")]
+fn revgxtb_gpu_module_keys() {
+    let gpu = RevgxtbGpu::new(1, 1, &[1.0; 4], &[1.0]).expect("hardware WebGPU required");
+    let a = find_kernel("revgxtb_ccsd_unpack_main").unwrap();
+    let b = find_kernel("revgxtb_ccsd_pack_main").unwrap();
+    assert_eq!(a.source_name, b.source_name);
+    for kernel in [a, b, b, a] {
+        let _ = gpu.context.pipeline(kernel);
+    }
+    let modules = gpu.context.modules.lock().unwrap();
+    assert!(modules.contains_key(&(a.source_name, a.entry_point)));
+    assert!(modules.contains_key(&(b.source_name, b.entry_point)));
+}
+
 fn close(actual: &[f64], expected: &[f64]) {
     assert_eq!(actual.len(), expected.len());
     for (i, (&a, &b)) in actual.iter().zip(expected).enumerate() {
@@ -13,12 +28,16 @@ fn close(actual: &[f64], expected: &[f64]) {
 #[test]
 fn revgxtb_gpu_grid_contractions() {
     for ng in [17, 128, 129, 257] {
-        check_contractions(ng);
+        check_contractions(ng, 9, 3);
+    }
+    for occ in [1, 2, 4, 5, 10] {
+        for ng in [17, 129] {
+            check_contractions(ng, 18, occ);
+        }
     }
 }
 
-fn check_contractions(ng: usize) {
-    let (n, occ) = (9, 3);
+fn check_contractions(ng: usize, n: usize, occ: usize) {
     let np = n * (n + 1) / 2;
     let vg: Vec<_> = (0..4 * ng * n)
         .map(|i| ((i * 13 % 37) as f64 - 18.0) / 41.0 + 1e-9)
@@ -102,6 +121,27 @@ fn check_contractions(ng: usize) {
         .unwrap()
         .finish(&factors[..1])
         .is_err());
+}
+
+#[test]
+fn revgxtb_gpu_upload_precision() {
+    let gpu = RevgxtbGpu::new(1, 1, &[1.0; 4], &[1.0]).expect("hardware WebGPU required");
+    let one = upload_ds(&gpu.context, "upload test one", &[1.0]).unwrap();
+    for len in [17, 8193] {
+        let values: Vec<_> = (0..len).map(|i| (i as f64 - 37.0) / 103.0 + 1e-9).collect();
+        let input = upload_ds(&gpu.context, "upload test input", &values).unwrap();
+        let output = gpu.context.create_output::<Ds>("upload test output", len).unwrap();
+        let mut encoder = gpu.context.device.create_command_encoder(&Default::default());
+        gpu.encode(&mut encoder, "revgxtb_matmul_main", [1, len, 1, 0], &one, Some(&input), &output).unwrap();
+        let actual = gpu.context.begin_readback_many(encoder, &[(&output, len * 8)], "upload test readback")
+            .unwrap().finish(|s| unpack(s[0], len)).unwrap();
+        close(&actual, &values);
+        for invalid_value in [f64::NAN, f64::INFINITY, f64::MAX] {
+            let mut invalid = values.clone();
+            invalid[len-1] = invalid_value;
+            assert!(upload_ds(&gpu.context, "invalid upload", &invalid).is_err());
+        }
+    }
 }
 
 #[test]

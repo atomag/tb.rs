@@ -1,0 +1,19 @@
+[package]
+name = "tb-shaders"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Validated WGSL and optional source-free SPIR-V catalog"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+precompiled-shaders = ["naga/spv-out"]
+
+[build-dependencies]
+naga = { workspace = true, features = ["wgsl-in"] }

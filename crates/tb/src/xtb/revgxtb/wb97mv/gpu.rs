@@ -22,7 +22,8 @@ impl Wb97mVExternalSpace {
     /// Geometry, integral and native-anchor preparation precede the resident solve.
     /// Finite-field and tighter coupled-polish calls retain their existing host
     /// optimizer; their physical omegaB97M-V evaluations execute entirely on GPU.
-    /// The dense [`PhysicalWb97mV::energy_fock`] remains an explicit CPU reference.
+    /// Host integrals are released. Keep a CPU-space clone before activation to use
+    /// the dense [`PhysicalWb97mV::energy_fock`] reference on that clone.
     /// GPU errors propagate without fallback. Rebuild the space for new geometry.
     pub fn with_webgpu(mut self) -> Result<Self> {
         if self.physical.gpu.is_none() {
@@ -35,6 +36,7 @@ impl Wb97mVExternalSpace {
                 &mut self.physical.g_kernel,
                 &mut self.physical.eri,
             )?;
+            self.physical.grid_cache = cache::GridCache::new(0);
             self.physical.gpu = Some(Arc::new(gpu));
         }
         Ok(self)

@@ -46,6 +46,28 @@ fn pack(values: &[f64]) -> Result<Vec<Ds>> {
         .collect()
 }
 
+// Validate exactly once, while packing into bounded write-only staging storage.
+fn pack_staging(view: &mut wgpu::QueueWriteBufferView, offset: usize, values: &[f64]) -> Result<()> {
+    let mut scratch = [[0.0f32; 2]; 1024];
+    let mut offset = offset;
+    for chunk in values.chunks(scratch.len()) {
+        let mut valid = true;
+        for (dst, &value) in scratch.iter_mut().zip(chunk) {
+            let hi = value as f32;
+            let lo = (value - f64::from(hi)) as f32;
+            valid &= hi.is_finite() && lo.is_finite();
+            *dst = [hi, lo];
+        }
+        if !valid {
+            return Err(invalid("input exceeds finite double-single range"));
+        }
+        let bytes = chunk.len() * size_of::<Ds>();
+        view.slice(offset..offset + bytes).copy_from_slice(bytemuck::cast_slice(&scratch[..chunk.len()]));
+        offset += bytes;
+    }
+    Ok(())
+}
+
 fn upload_ds(context: &WebGpuContext, label: &str, values: &[f64]) -> Result<wgpu::Buffer> {
     if values.is_empty() {
         return context.create_storage(label, &[[0.0f32; 2]]);
@@ -53,52 +75,27 @@ fn upload_ds(context: &WebGpuContext, label: &str, values: &[f64]) -> Result<wgp
     if values.len() <= 8192 {
         return context.create_storage(label, &pack(values)?);
     }
-    let bytes = values
-        .len()
-        .checked_mul(size_of::<Ds>())
+    let bytes = values.len().checked_mul(size_of::<Ds>())
         .ok_or_else(|| invalid("buffer size overflow"))?;
-    for &value in values {
-        let hi = value as f32;
-        let lo = (value - f64::from(hi)) as f32;
-        if !hi.is_finite() || !lo.is_finite() {
-            return Err(invalid("input exceeds finite double-single range"));
-        }
-    }
     let buffer = context.allocate_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: bytes as u64,
+        label: Some(label), size: bytes as u64,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
     context.telemetry.record_initialization(bytes);
     const CHUNK_LEN: usize = 2_097_152;
-    let mut scratch = [[0.0f32; 2]; 1024];
     let mut offset = 0u64;
     for chunk in values.chunks(CHUNK_LEN) {
-        let chunk_bytes = chunk.len() * size_of::<Ds>();
-        let size = wgpu::BufferSize::new(chunk_bytes as u64)
-            .ok_or_else(|| invalid("empty upload chunk"))?;
+        let bytes = chunk.len() * size_of::<Ds>();
+        let size = wgpu::BufferSize::new(bytes as u64).ok_or_else(|| invalid("empty upload chunk"))?;
         {
-            let mut view = context
-                .queue
-                .write_buffer_with(&buffer, offset, size)
+            let mut view = context.queue.write_buffer_with(&buffer, offset, size)
                 .ok_or_else(|| invalid("failed to stage buffer upload"))?;
-            let mut sub_offset = 0usize;
-            for sub in chunk.chunks(scratch.len()) {
-                for (dst, &value) in scratch.iter_mut().zip(sub) {
-                    let hi = value as f32;
-                    let lo = (value - f64::from(hi)) as f32;
-                    *dst = [hi, lo];
-                }
-                let sub_bytes = sub.len() * size_of::<Ds>();
-                view.slice(sub_offset..sub_offset + sub_bytes)
-                    .copy_from_slice(bytemuck::cast_slice(&scratch[..sub.len()]));
-                sub_offset += sub_bytes;
-            }
+            pack_staging(&mut view, 0, chunk)?;
         }
         let _ = context.queue.submit([]);
         context.reclaim_resources();
-        offset += chunk_bytes as u64;
+        offset += bytes as u64;
     }
     Ok(buffer)
 }
@@ -107,63 +104,39 @@ fn upload_ao_grid(
     context: &WebGpuContext,
     ao_grid: &crate::xtb::revgxtb::AoGridEvaluation,
 ) -> Result<wgpu::Buffer> {
-    let total_elems = ao_grid
-        .ngrids
-        .checked_mul(4)
-        .and_then(|r| r.checked_mul(ao_grid.nao))
+    let total_elems = ao_grid.ngrids.checked_mul(4).and_then(|r| r.checked_mul(ao_grid.nao))
         .ok_or_else(|| invalid("grid size overflow"))?;
     if total_elems == 0 {
         return context.create_storage("revgxtb AO grid", &[[0.0f32; 2]]);
     }
-    let bytes = total_elems
-        .checked_mul(size_of::<Ds>())
-        .ok_or_else(|| invalid("buffer size overflow"))?;
+    let bytes = total_elems.checked_mul(size_of::<Ds>()).ok_or_else(|| invalid("buffer size overflow"))?;
     let buffer = context.allocate_buffer(&wgpu::BufferDescriptor {
-        label: Some("revgxtb AO grid"),
-        size: bytes as u64,
+        label: Some("revgxtb AO grid"), size: bytes as u64,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
     context.telemetry.record_initialization(bytes);
     const GRID_CHUNK: usize = 512;
+    const STAGING_BYTES: usize = 16 * 1024 * 1024;
+    let point_bytes = 4 * ao_grid.nao * size_of::<Ds>();
+    let batch_points = (STAGING_BYTES / point_bytes / GRID_CHUNK).max(1) * GRID_CHUNK;
     let mut chunk_f64 = vec![0.0_f64; 4 * GRID_CHUNK.min(ao_grid.ngrids) * ao_grid.nao];
-    let mut scratch = [[0.0f32; 2]; 1024];
-    let mut offset = 0u64;
-    for g0 in (0..ao_grid.ngrids).step_by(GRID_CHUNK) {
-        let g_len = (ao_grid.ngrids - g0).min(GRID_CHUNK);
-        let elems = 4 * g_len * ao_grid.nao;
-        ao_grid.evaluate_chunk(g0, g0 + g_len, &mut chunk_f64[..elems]);
-        for &value in &chunk_f64[..elems] {
-            let hi = value as f32;
-            let lo = (value - f64::from(hi)) as f32;
-            if !hi.is_finite() || !lo.is_finite() {
-                return Err(invalid("input exceeds finite double-single range"));
-            }
-        }
-        let chunk_bytes = elems * size_of::<Ds>();
-        let size = wgpu::BufferSize::new(chunk_bytes as u64)
-            .ok_or_else(|| invalid("empty upload chunk"))?;
+    for first in (0..ao_grid.ngrids).step_by(batch_points) {
+        let last = (first + batch_points).min(ao_grid.ngrids);
+        let size = wgpu::BufferSize::new(((last - first) * point_bytes) as u64)
+            .ok_or_else(|| invalid("empty upload batch"))?;
         {
-            let mut view = context
-                .queue
-                .write_buffer_with(&buffer, offset, size)
-                .ok_or_else(|| invalid("failed to stage buffer upload"))?;
-            let mut sub_offset = 0usize;
-            for sub in chunk_f64[..elems].chunks(scratch.len()) {
-                for (dst, &value) in scratch.iter_mut().zip(sub) {
-                    let hi = value as f32;
-                    let lo = (value - f64::from(hi)) as f32;
-                    *dst = [hi, lo];
-                }
-                let sub_bytes = sub.len() * size_of::<Ds>();
-                view.slice(sub_offset..sub_offset + sub_bytes)
-                    .copy_from_slice(bytemuck::cast_slice(&scratch[..sub.len()]));
-                sub_offset += sub_bytes;
+            let mut view = context.queue.write_buffer_with(&buffer, (first * point_bytes) as u64, size)
+                .ok_or_else(|| invalid("failed to stage AO upload"))?;
+            for g0 in (first..last).step_by(GRID_CHUNK) {
+                let g1 = (g0 + GRID_CHUNK).min(last);
+                let elems = 4 * (g1 - g0) * ao_grid.nao;
+                ao_grid.evaluate_chunk(g0, g1, &mut chunk_f64[..elems]);
+                pack_staging(&mut view, (g0 - first) * point_bytes, &chunk_f64[..elems])?;
             }
         }
         let _ = context.queue.submit([]);
         context.reclaim_resources();
-        offset += chunk_bytes as u64;
     }
     Ok(buffer)
 }
@@ -392,7 +365,13 @@ impl RevgxtbGpu {
             to_u32(shape[2], "revgxtb inner")?,
             to_u32(shape[3], "revgxtb flags")?,
         ];
-        let groups = if entry == "revgxtb_grid_density_main" {
+        let groups = if entry == "revgxtb_matmul_main" && shape[3] == 2 && shape[1] <= 4 {
+            [1, div_ceil(shape[0], 64), 1]
+        } else if entry == "revgxtb_matmul_main" && shape[3] & 3 == 1
+            && shape[3] & 16 == 0 && shape[0] <= 4 {
+            let chunks = if shape[3] & 4 != 0 { div_ceil(shape[2], GRID_CONTRACTION_CHUNK as u32) } else { 1 };
+            [div_ceil(shape[0] * shape[1], 64), 1, chunks]
+        } else if entry == "revgxtb_grid_density_main" {
             [div_ceil(shape[0], 64), 1, 1]
         } else if entry == "revgxtb_grid_reduce_main" {
             [div_ceil(shape[0] * shape[1], 64), 1, 1]

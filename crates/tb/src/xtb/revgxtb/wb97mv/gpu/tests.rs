@@ -96,9 +96,6 @@ fn revgxtb_gpu_cc_chain() {
         let cq = bipartite_cayley_occ(model.nocc, nq, &x[model.retained_dimension()..]).unwrap();
         let frame_q = model.frame.columns(n0, nq);
         let full = &retained.ref_occ * &cq.u11 + frame_q * &cq.u21;
-        let u12 = -&cq.p1 * cq.b.transpose();
-        let u22 = DMatrix::identity(nq, nq) - 0.5 * &cq.u21 * cq.b.transpose();
-        let full_ext = &retained.ref_occ * u12 + frame_q * u22;
         let fragment = CcFragment {
             occupied: (0..model.nocc).collect(),
             native_virtual: (0..n0 - model.nocc).collect(),
@@ -108,7 +105,6 @@ fn revgxtb_gpu_cc_chain() {
             .evaluate_subspace_ccsd_t(
                 &retained,
                 &full,
-                &full_ext,
                 &cq,
                 &fragment.occupied,
                 &fragment.native_virtual,

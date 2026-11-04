@@ -1,0 +1,24 @@
+[package]
+name = "tb-gfn2"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "GFN2-xTB Hamiltonian specification and canonical parameter assembly"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+runtime-diagnostics = ["tb-core/runtime-diagnostics"]
+
+[dev-dependencies]
+nalgebra.workspace = true
+
+[dependencies]
+tb-core.workspace = true
+mctc.workspace = true
+ndarray.workspace = true
