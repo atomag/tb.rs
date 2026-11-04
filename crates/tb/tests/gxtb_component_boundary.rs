@@ -1641,79 +1641,6 @@ fn released_tb3_shell_only_is_element_generic_for_so2_and_sf6_shell_layouts() {
 }
 
 #[test]
-fn tb1_runtime_source_has_no_redundant_atom_derivative_selector() {
-    let source = include_str!("../src/xtb/gxtb/charge/mod.rs");
-    let selector = ["TB_GXTB_TB1_ATOM", "_DERIVATIVE_SCALE"].concat();
-    assert!(
-        !source.contains(&selector),
-        "released BinaryHalf TB1 owns the atom derivative without a second runtime scale"
-    );
-}
-
-#[test]
-fn tb2_runtime_source_has_no_user_selectable_kernel_route() {
-    let source = include_str!("../src/xtb/gxtb/charge/mod.rs");
-    let selector = ["TB_GXTB_TB2", "_KERNEL"].concat();
-    assert!(
-        !source.contains(&selector),
-        "finite/PBC TB2 dispatch must be geometry-owned"
-    );
-}
-
-#[test]
-fn tb3_runtime_source_has_no_mode_or_fock_scale_selector() {
-    let source = include_str!("../src/xtb/gxtb/charge/mod.rs");
-    for selector in [
-        ["TB_GXTB_TB3", "_MODE"].concat(),
-        ["TB_GXTB_TB3", "_SHELL_FOCK_SCALE"].concat(),
-    ] {
-        assert!(
-            !source.contains(&selector),
-            "released finite TB3 production ownership must be unconditional"
-        );
-    }
-}
-
-#[test]
-fn tb4_runtime_source_has_no_owner_mode_selector() {
-    let source = include_str!("../src/xtb/gxtb/charge/mod.rs");
-    let selector = ["TB_GXTB_TB4", "_MODE"].concat();
-    assert!(
-        !source.contains(&selector),
-        "released binary-shell TB4 ownership must be unconditional"
-    );
-}
-
-#[test]
-fn released_scalar_chain_has_no_local_residual_runtime_selector_or_component() {
-    let shell_tb_source = include_str!("../src/xtb/gxtb/charge/mod.rs");
-    for selector in [
-        ["TB_GXTB_ONE_CENTER_LOCAL_SHELL", "_RESIDUAL_SCALE"].concat(),
-        [
-            "TB_GXTB_OPEN_SHELL_ONE_CENTER_LOCAL_SHELL",
-            "_RESIDUAL_SCALE",
-        ]
-        .concat(),
-    ] {
-        assert!(
-            !shell_tb_source.contains(&selector),
-            "released scalar ownership must not expose a local-residual scale"
-        );
-    }
-    let runtime_component = ["one_center_local", "_residual:"].concat();
-    assert!(
-        !shell_tb_source.contains(&runtime_component),
-        "the diagnostic polynomial must not be a live shell-TB energy component"
-    );
-    let model_source = include_str!("../src/xtb/gxtb/model.rs");
-    let fixed_density_component = ["local_scalar", "_residual"].concat();
-    assert!(
-        !model_source.contains(&fixed_density_component),
-        "the diagnostic polynomial must not enter fixed-density production totals"
-    );
-}
-
-#[test]
 fn fixed_density_runtime_owner_inventory_is_explicit() {
     use tb::xtb::singlepoint::{
         gxtb_fixed_density_runtime_owner_inventory,
@@ -1795,45 +1722,6 @@ fn fixed_density_runtime_owner_inventory_is_explicit() {
     assert!(
         validate_gxtb_fixed_density_runtime_owner_inventory(&invalid).is_err(),
         "O8.1 must reject a diagnostic fallback"
-    );
-}
-
-#[test]
-fn h0_acp_owner_has_one_combined_energy_fock_surface() {
-    let model_source = include_str!("../src/xtb/gxtb/model.rs");
-    assert!(
-        model_source.contains("pub fn h0_acp_energy_for_density_channels("),
-        "O8.2 requires one combined normal-runtime H0/ACP energy owner"
-    );
-    assert!(
-        model_source.contains("pub fn h0_acp_density_derivative_focks("),
-        "O8.2 requires the matching combined normal-runtime H0/ACP Fock owner"
-    );
-}
-
-#[test]
-fn shell_tb_owners_have_one_isolated_component_surface() {
-    let model_source = include_str!("../src/xtb/gxtb/model.rs");
-    assert!(
-        model_source.contains("pub struct GxtbFixedDensityShellTbComponentSet"),
-        "O8.2 requires one explicit TB1-TB4 component owner set"
-    );
-    assert!(
-        model_source.contains(
-            "pub fn fixed_density_shell_tb_components_from_spin_densities_pre_scf_state("
-        ),
-        "O8.2 requires an isolated density-bound TB1-TB4 energy/Fock surface"
-    );
-}
-
-#[test]
-fn released_exchange_owner_has_one_joint_energy_fock_surface() {
-    let model_source = include_str!("../src/xtb/gxtb/model.rs");
-    assert!(
-        model_source.contains(
-            "pub fn fixed_density_released_exchange_component_from_spin_densities_pre_scf_state("
-        ),
-        "O8.2 requires one joint scalar-overlap/dense-KFOCK energy/Fock owner surface"
     );
 }
 
@@ -2037,21 +1925,6 @@ fn owner_panel_fixed_density_electronic_energy_is_exactly_owned_and_dual() {
         worst_subtotal_error <= 1.0e-10,
         "O8.3 released electronic subtotal mismatch: {worst_subtotal_error:.16e}"
     );
-}
-
-#[test]
-fn fixed_density_electronic_and_full_ledgers_have_explicit_exclusive_routes() {
-    let source = include_str!("../src/xtb/singlepoint/fixed_density.rs");
-    assert!(
-        !source.contains("TB_GXTB_FIXED_DENSITY_INCLUDE_CLASSICAL_DYNAMIC"),
-        "O8.4 forbids an environment-selected classical accounting fallback"
-    );
-    assert!(
-        !source.contains("fn gxtb_fixed_density_include_classical_dynamic_hooks"),
-        "O8.4 requires explicit electronic-only/full ledger APIs"
-    );
-    assert!(source.contains("pub fn xtb_gxtb_fixed_density_electronic_ledger("));
-    assert!(source.contains("pub fn xtb_gxtb_fixed_density_full_ledger("));
 }
 
 #[test]

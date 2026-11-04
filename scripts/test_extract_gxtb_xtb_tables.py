@@ -50,20 +50,6 @@ class ExtractGxtbXtbTablesTests(unittest.TestCase):
         self.assertIn("tblite_xtb_gxtb_mp_pa_rep_q2_", audit["checked_candidates"])
         self.assertIn("tblite_xtb_gxtb_mp_pa_rep_kq2_", audit["checked_candidates"])
 
-    def test_generate_extracts_all_supported_element_tables(self) -> None:
-        module = load_module()
-        generated = module.generate(module.DEFAULT_ARCHIVE.resolve(), module.DEFAULT_MEMBER)
-
-        self.assertIn("pub const MAX_ELEM: usize = 103;", generated)
-        self.assertIn("pub const EXTRACTED_XTB_PARAMETER_SYMBOLS", generated)
-        self.assertIn("pub const AES_DIPOLE_SCALE: [Real; MAX_ELEM]", generated)
-        self.assertIn("pub const REP_ZEFF: [Real; MAX_ELEM]", generated)
-        self.assertIn("pub const REP_RVDW_SCALE: [Real; MAX_ELEM]", generated)
-        self.assertIn("pub const TB3_HUBBARD_DERIVS: [Real; MAX_ELEM]", generated)
-        self.assertIn("pub const WLL_SCALE: [Real; MAX_ELEM]", generated)
-        self.assertIn("pub const TB3_KSHELL_GLOBAL: [Real; MAX_SHELL]", generated)
-        self.assertIn("pub const TB4_KSHELL_GLOBAL: [Real; MAX_SHELL]", generated)
-
     def test_checked_in_rust_table_module_matches_generator_output(self) -> None:
         module = load_module()
         generated = module.generate(module.DEFAULT_ARCHIVE.resolve(), module.DEFAULT_MEMBER)

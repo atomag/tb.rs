@@ -20,7 +20,7 @@ Each phase uses the smallest tests that exercise the changed boundary, followed 
 
 - Compile gate: `cargo check --workspace --all-targets --locked --offline`.
 - API gate: `cargo test -p tb --test gxtb_public_api --locked --offline`.
-- Repository policy gate: `cargo test -p tb --test gxtb_repo_policy --locked --offline`.
+- Workspace graph gate: `python3 scripts/check_theory_workspace.py`; the compiler and public API tests enforce type and visibility contracts.
 - GFN2 molecular smoke: selected GFN2 calculator/single-point tests.
 - g-xTB molecular smoke: selected water/small-molecule runtime tests.
 - Periodic smoke when periodic ownership changes.

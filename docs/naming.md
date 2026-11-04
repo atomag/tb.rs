@@ -79,10 +79,10 @@ provided. For example, `GxtbMfxOfxDenseFock` becomes `gxtb::exchange::Fock`,
 `GxtbShellTbRuntime` becomes `gxtb::charge::Expansion`, and
 `ScfGxtbScfPolicy` becomes `gxtb::scf::IterationPolicy`.
 
-`crates/tb/tests/naming.rs` enforces retired-name removal, behavior-based
-function names, separate audit and diagnostic features, and role-specific tool
-paths. The existing repository policy tests continue to enforce module
-ownership, source layout, and archive boundaries.
+The source-text naming and repository-policy test targets were retired in
+November 2026. Public interface compatibility is exercised by compiled API
+integration tests and compile-fail examples. Workspace crate dependencies are
+checked using Cargo metadata. Naming conventions remain documented here.
 
 ## September 29, 2026 verification
 

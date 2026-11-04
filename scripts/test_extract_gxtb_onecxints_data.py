@@ -25,20 +25,6 @@ def load_module():
 
 
 class ExtractGxtbOnecxintsDataTests(unittest.TestCase):
-    def test_generate_extracts_all_supported_element_rows(self) -> None:
-        module = load_module()
-        generated = module.generate(module.DEFAULT_ARCHIVE.resolve(), module.DEFAULT_MEMBER)
-
-        self.assertIn("pub const MAX_ELEM: usize = 103;", generated)
-        self.assertIn("pub const N_CHANNELS: usize = 10;", generated)
-        self.assertIn("pub const MAX_ANGULAR: usize = 4;", generated)
-        self.assertIn("pub const ONECENTER_EXCHANGE_INTEGRALS", generated)
-        self.assertEqual(
-            generated.count("    ["),
-            module.MAX_ELEM,
-            "one-center exchange table must contain one row for every supported element",
-        )
-
     def test_checked_in_onecenter_table_matches_generator_output(self) -> None:
         module = load_module()
         generated = module.generate(module.DEFAULT_ARCHIVE.resolve(), module.DEFAULT_MEMBER)

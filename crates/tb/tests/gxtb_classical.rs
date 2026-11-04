@@ -527,22 +527,6 @@ fn six_case_current_charge_linear_repulsion_energy_and_potential_match_released(
             "{owner} current-charge linear repulsion potential error {potential_error:.16e}"
         );
     }
-
-    let source =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/repulsion/gxtb.rs"))
-            .expect("read g-xTB repulsion runtime source for selector policy gate");
-    for forbidden in [
-        concat!("TB_GXTB_", "REPULSION_ROUTE"),
-        concat!("TB_GXTB_", "INCLUDE_REPULSION_SCALAR"),
-        "GxtbRepulsionVariationalRoute",
-        "gxtb_repulsion_variational_route",
-        "set_gxtb_repulsion_variational_route_for_tests",
-    ] {
-        assert!(
-            !source.contains(forbidden),
-            "normal-runtime repulsion selector {forbidden} must be deleted after O10.3"
-        );
-    }
 }
 
 #[test]

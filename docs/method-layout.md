@@ -62,11 +62,11 @@ settings, and session state transitions are unchanged by this migration.
 
 ## Acceptance procedure
 
-`crates/tb/tests/naming.rs` checks the shared facade roles and the GFN2
-visibility boundary. The method root includes compile-fail examples that
-ensure downstream code cannot import internal parameter storage or shell
-builders. Repository policy tests check component ownership and the absence
-of forwarding files.
+The GFN2 method root includes compile-fail examples that ensure downstream
+code cannot import internal parameter storage or shell builders. Public API
+integration tests and the Cargo-metadata workspace graph check cover supported
+interfaces and package dependencies. Source-text naming/layout scans were
+retired because they could pass without exercising any Rust API.
 
 `benchmarks/method-layout-compare.py` compares two separately preserved release
 binaries using identical build configuration and inputs. It alternates AB and

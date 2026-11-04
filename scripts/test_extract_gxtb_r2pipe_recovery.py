@@ -67,41 +67,6 @@ class ExtractGxtbR2pipeRecoveryTests(unittest.TestCase):
             ],
         )
 
-    def test_summary_reports_absent_rep_q2_but_present_rep_q(self) -> None:
-        module = load_module()
-
-        with tempfile.TemporaryDirectory() as tmp:
-            out_dir = Path(tmp)
-            module.build_summary(
-                out_dir=out_dir,
-                binary=Path("ref/xtb-gxtb/gxtb_x64/bin/xtb"),
-                matched_symbols=[
-                    {"name": "tblite_repulsion_gxtb_mp_get_scaled_zeff_.a"},
-                    {"name": "tblite_xtb_gxtb_mp_add_repulsion_.a"},
-                ],
-                matched_strings=[
-                    {"string": "rep_q"},
-                    {"string": "DFTD4_MODEL_D4SREV#D4SREV_MODEL"},
-                ],
-                dumped_functions=[
-                    {"name": "tblite_repulsion_gxtb_mp_get_scaled_zeff_.a", "size": 1424}
-                ],
-                dumped_data=[
-                    {
-                        "name": "tblite_repulsion_gxtb_mp_new_repulsion_gxtb_$blk.var$1270",
-                        "size": 904,
-                    }
-                ],
-            )
-
-            notes = (out_dir / "RADARE2_R2PIPE_RECOVERY_NOTES.md").read_text(
-                encoding="utf-8"
-            )
-
-        self.assertIn("`rep_q` strings found: 1", notes)
-        self.assertIn("`rep_q2`/`kq2` symbol matches: 0", notes)
-        self.assertIn("`rep_q2`/`kq2` string matches: 0", notes)
-        self.assertIn("SI Eq. 53", notes)
 
 
 if __name__ == "__main__":

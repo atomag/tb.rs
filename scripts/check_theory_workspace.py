@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the numerical workspace dependency direction and canonical source owners."""
+"""Check the numerical workspace dependency graph with Cargo metadata."""
 from __future__ import annotations
 import argparse
 import json
@@ -15,14 +15,6 @@ OWNERS = {
     "tb-gxtb": set(),
     "tb-revgxtb": {"tb-core"},
     "tb-shaders": set(),
-}
-GENERATORS = {
-    "extract_gxtb_repulsion_tables.py": "gxtb_param_data.rs",
-    "extract_gxtb_xtb_tables.py": "gxtb_xtb_param_data.rs",
-    "extract_gxtb_onecxints_data.py": "gxtb_onecxints_data.rs",
-    "extract_gxtb_spin_data.py": "gxtb_spin_data.rs",
-    "extract_qvszp_param_data.py": "qvszp_param_data.rs",
-    "extract_qvszp_basis_data.py": "qvszp_basis_data.rs",
 }
 
 
@@ -53,18 +45,6 @@ def check(cargo_config: list[str]) -> dict:
         errors.append("CPU integration builds must not pull the shader compiler")
     if not manifest["dependencies"]["tb-shaders"].get("optional"):
         errors.append("the shader owner must be optional")
-    for script, filename in GENERATORS.items():
-        source = (ROOT / "scripts" / script).read_text()
-        owner = f"crates/tb-gxtb/src/data/{filename}"
-        if owner not in source:
-            errors.append(f"{script}: generator does not target {owner}")
-        old = ROOT / "crates/tb/src/xtb" / filename
-        adapter = old.read_text()
-        line_limit = 12 if filename == "qvszp_basis_data.rs" else 4
-        if adapter.count("pub use tb_gxtb::data::") != 1 or len(adapter.splitlines()) > line_limit:
-            errors.append(f"{old.relative_to(ROOT)}: expected a thin compatibility export")
-        if filename == "qvszp_basis_data.rs" and (".clone(" in adapter or "basis_elements()" not in adapter):
-            errors.append(f"{old.relative_to(ROOT)}: basis data must be moved from its canonical owner")
     return {"passed": not errors, "owner_edges": edges, "errors": errors}
 
 

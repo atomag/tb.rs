@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use tb::xtb::gxtb;
 
 use mctc::env::Real;
@@ -681,13 +681,6 @@ fn gxtb_fixture_root(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/gxtb")
         .join(name)
-}
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap()
 }
 
 fn load_json<T: serde::de::DeserializeOwned>(path: PathBuf) -> T {
@@ -21673,147 +21666,6 @@ fn kfock_cluster1_scale_fields_from_tables_map_table_backed_candidate_slots() {
         err.to_string().contains("shell scale arg4 slot 0x140"),
         "shape error should identify unresolved shell-scale arg4 slot 0x140: {err}"
     );
-}
-
-#[test]
-#[cfg(feature = "diagnostic-tests")]
-fn kfock_exchange_decision_log_matches_released_hadamard_contracts() {
-    let log_path = repo_root().join("docs/gxtb-exchange-decision-log.md");
-    let log = fs::read_to_string(&log_path).unwrap_or_else(|err| {
-        panic!(
-            "failed to read exchange decision log {}: {err}",
-            log_path.display()
-        );
-    });
-
-    assert!(
-        log.contains("## 2026-07-12 Released KFOCK Exclusive-Owner Promotion"),
-        "decision log must record the current released KFOCK production-owner decision"
-    );
-    assert!(
-        log.contains("production gate decision is the 2026-07-12 entry"),
-        "decision-log chronology must identify the current production-owner decision"
-    );
-
-    let rows = [
-        (GxtbKfockHadamardClusterKind::Cluster1, "cluster1"),
-        (GxtbKfockHadamardClusterKind::Cluster2, "cluster2"),
-        (GxtbKfockHadamardClusterKind::Cluster3, "cluster3"),
-    ];
-    for (kind, label) in rows {
-        let calls = kind.released_call_contract();
-        let helpers = calls
-            .iter()
-            .map(|call| format!("{:?}", call.op))
-            .collect::<Vec<_>>()
-            .join(" -> ");
-        let evidence = calls
-            .iter()
-            .map(|call| call.evidence_line.to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let objects = calls
-            .iter()
-            .map(|call| call.object_expression.unwrap_or("none"))
-            .collect::<Vec<_>>()
-            .join("; ");
-        let expected_row = format!("| {label} | {helpers} | {evidence} | {objects} |");
-        assert!(
-            log.contains(&expected_row),
-            "exchange decision log {} must contain recovered row: {expected_row}",
-            log_path.display()
-        );
-    }
-
-    let labels = gxtb_get_kfock_hadamard_released_scale_source_labels();
-    assert!(
-        log.contains(&format!(
-            "cluster3 onsite_ri_tensor source remains `{}`",
-            labels.density_terms.onsite_ri_tensor.unwrap()
-        )),
-        "decision log must explicitly preserve the special cluster-3 onsite-RI object source"
-    );
-    assert!(
-        log.contains("Do not rewrite these object expressions from slot names alone"),
-        "decision log must warn against replacing recovered object expressions with coarse slots"
-    );
-    assert!(
-        log.contains("`GxtbKfockCluster1ScaleFields` owns table-backed cluster-1 scale slots"),
-        "decision log must pin the cluster-1 known-scale-field boundary"
-    );
-    assert!(
-        log.contains(
-            "`AtomBondOrderCorrectionScaleDescriptor`: x64 `get_kfock` materializes it as"
-        ),
-        "decision log must pin x64/ARM64 BO scale descriptor offset mapping"
-    );
-    assert!(
-        log.contains(
-            "`gxtb_get_kfock_shell_scale_arg4_view` selects `fcn.08031839` scale values with outer stride from visible arg4 field 10 and inner stride from field 7"
-        ),
-        "decision log must pin the shell arg4 descriptor-view arithmetic"
-    );
-    assert!(
-        log.contains(
-            "`gxtb_get_kfock_outlined_worker_same_index_source_inputs_from_views` and `gxtb_get_kfock_outlined_worker_offdiagonal_source_inputs_from_views` own only the recovered `fcn.08016cf2` source-vector element offsets"
-        ),
-        "decision log must pin the outlined-worker source-view offset boundary"
-    );
-    assert!(
-        log.contains(
-            "`gxtb_get_kfock_outlined_worker_tail_weights_from_views` owns only the recovered `fcn.08016cf2` tail-store weight offsets"
-        ),
-        "decision log must pin the outlined-worker tail-weight offset boundary"
-    );
-    assert!(
-        log.contains(
-            "`gxtb_get_kfock_outlined_worker_apply_source_view_slots` composes recovered `fcn.08016cf2` source-vector and tail-weight views for the SI Eqs. 150-156 dense MFX/OFX full-Fock boundary"
-        ),
-        "decision log must pin the outlined-worker source/weight composition boundary"
-    );
-    assert!(
-        log.contains(
-            "`gxtb_get_kfock_outlined_worker_source_base_roles` owns only the recovered `fcn.08016cf2` pre-loop source-base register/local-stack mapping"
-        ),
-        "decision log must pin the outlined-worker source-base boundary"
-    );
-    assert!(
-        log.contains(
-            "`gxtb_get_kfock_outlined_worker_source_base_seed_roles` owns only the fan-in-derived source-base descriptor ancestry proved by the `fcn.08016cf2` seed block"
-        ),
-        "decision log must pin the outlined-worker source-base seed boundary"
-    );
-    assert!(
-        log.contains(
-            "`gxtb_get_kfock_outlined_worker_mixed_source_base_seed_roles` owns only the recovered mixed cursor descriptor ancestry for `-0x930`, `-0x920`, `-0x928`, and `-0x900`"
-        ),
-        "decision log must pin the outlined-worker mixed source-base seed boundary"
-    );
-    assert!(
-        log.contains(
-            "`gxtb_get_kfock_outlined_worker_source_view_descriptor_roles` owns only the merged source-view descriptor plan for SI Eqs. 150-156"
-        ),
-        "decision log must pin the outlined-worker source-view descriptor-plan boundary"
-    );
-    assert!(
-        log.contains(
-            "`gxtb_kfock_worker_fanin_cache_from_pre_stage` owns only fan-in-backed source vectors and outer-source scales"
-        ),
-        "decision log must pin the outlined-worker fan-in source-view cache boundary"
-    );
-    for expected_row in [
-        "| `__NLITPACK_1.0.3.a` | `Real` | `1.0` | shell Hadamard prefactor for clusters 1, 2, and 3 |",
-        "| `__NLITPACK_2.0.3.a` | `Real` | `-4.0` | cluster-1 atom BO-correction prefactor |",
-        "| `__NLITPACK_0.0.3.a` | `Real` | `0.5` | onsite-FX prefactor for clusters 1, 2, and 3 |",
-        "| `__NLITPACK_4.0.3.a` | `Real` | `-2.0` | onsite-RI prefactor for clusters 1, 2, and 3 |",
-        "| `__NLITPACK_3.0.3.a` | `i32` | `-1` | cluster-1 onsite-FX auxiliary selector, not a `Real` prefactor |",
-    ] {
-        assert!(
-            log.contains(expected_row),
-            "exchange decision log {} must contain recovered literal row: {expected_row}",
-            log_path.display()
-        );
-    }
 }
 
 #[test]

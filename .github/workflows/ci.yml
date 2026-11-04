@@ -46,8 +46,6 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: nightly
         run: python3 scripts/check_theory_workspace.py
-      - name: Repository policy
-        run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb --test gxtb_repo_policy --locked --offline
       - name: Native-f32 WGSL validation
         run: CARGO_NET_OFFLINE=true cargo +nightly test -p tb --features webgpu --locked --offline scf::f32_native::tests::native_f32_wgsl_registry_is_unique_valid_and_f32_only -- --exact
       - name: Architecture dependency audit
