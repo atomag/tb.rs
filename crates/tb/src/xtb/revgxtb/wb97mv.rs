@@ -1134,6 +1134,423 @@ impl PhysicalWb97mV {
         };
         Ok((total_energy, probe, [fc_a, fc_b], [f_1e2e_a, f_1e2e_b]))
     }
+
+    /// Evaluate the explicit AO-center nuclear gradient `(natoms, 3)` of the restricted
+    /// $\omega$B97M-V MGGA + VV10 XC increment $E_{\text{XC}}(C_{\text{full}}) - E_{\text{XC}}(C_{\text{ref}})$
+    /// in a single chunked grid pass.
+    pub(crate) fn xc_nuclear_gradient_increment(
+        &self,
+        c_full: &DMatrix<f64>,
+        c_ref: &DMatrix<f64>,
+        ao2atom: &[usize],
+    ) -> Result<Array2<f64>> {
+        let natoms = self.structure.natoms;
+        let n = self.dimension();
+        let nocc = c_full.ncols();
+        if natoms <= 1 || n == 0 || nocc == 0 {
+            return Ok(Array2::zeros((natoms, 3)));
+        }
+        let ncomb = 2 * nocc;
+        let mut c_comb = DMatrix::<f64>::zeros(n, ncomb);
+        c_comb.columns_mut(0, nocc).copy_from(c_full);
+        c_comb.columns_mut(nocc, nocc).copy_from(c_ref);
+        let c_row_view = ndarray::ArrayView2::from_shape((ncomb, n), c_comb.as_slice())
+            .map_err(|e| invalid(&format!("c_comb view error: {e}")))?;
+
+        const GRID_CHUNK: usize = 512;
+        let ngrids = self.ao_grid.ngrids;
+        let max_chunk = GRID_CHUNK.min(ngrids).max(1);
+        let mut vg_chunk = vec![0.0; 4 * max_chunk * n];
+        let mut mo_grid = Array2::<f64>::zeros((4 * max_chunk, ncomb));
+
+        let mut rho_f = vec![0.0; ngrids];
+        let mut grad_f = vec![[0.0; 3]; ngrids];
+        let mut sigma_f = vec![0.0; ngrids];
+        let mut tau_f = vec![0.0; ngrids];
+
+        let mut rho_r = vec![0.0; ngrids];
+        let mut grad_r = vec![[0.0; 3]; ngrids];
+        let mut sigma_r = vec![0.0; ngrids];
+        let mut tau_r = vec![0.0; ngrids];
+
+        for chunk_start in (0..ngrids).step_by(GRID_CHUNK) {
+            let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
+            let clen = chunk_end - chunk_start;
+            self.ao_grid
+                .evaluate_chunk(chunk_start, chunk_end, &mut vg_chunk[..4 * clen * n]);
+            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n), &vg_chunk[..4 * clen * n])
+                .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
+            {
+                let mut mo_view = mo_grid.slice_mut(ndarray::s![..4 * clen, ..]);
+                ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_row_view.t(), 0.0, &mut mo_view);
+            }
+            let mo_s = mo_grid.as_slice().expect("contiguous mo_grid");
+            for g_local in 0..clen {
+                let g = chunk_start + g_local;
+                let rows = &mo_s[4 * g_local * ncomb..4 * (g_local + 1) * ncomb];
+                let (mut nf, mut gfx, mut gfy, mut gfz, mut tf) = (0.0, 0.0, 0.0, 0.0, 0.0);
+                for i in 0..nocc {
+                    let psi = rows[i];
+                    let dx = rows[ncomb + i];
+                    let dy = rows[2 * ncomb + i];
+                    let dz = rows[3 * ncomb + i];
+                    nf += 2.0 * psi * psi;
+                    gfx += 4.0 * psi * dx;
+                    gfy += 4.0 * psi * dy;
+                    gfz += 4.0 * psi * dz;
+                    tf += dx * dx + dy * dy + dz * dz;
+                }
+                rho_f[g] = nf.max(0.0);
+                grad_f[g] = [gfx, gfy, gfz];
+                sigma_f[g] = (gfx * gfx + gfy * gfy + gfz * gfz).max(0.0);
+                tau_f[g] = tf.max(0.0);
+
+                let (mut nr, mut grx, mut gry, mut grz, mut tr) = (0.0, 0.0, 0.0, 0.0, 0.0);
+                for i in nocc..ncomb {
+                    let psi = rows[i];
+                    let dx = rows[ncomb + i];
+                    let dy = rows[2 * ncomb + i];
+                    let dz = rows[3 * ncomb + i];
+                    nr += 2.0 * psi * psi;
+                    grx += 4.0 * psi * dx;
+                    gry += 4.0 * psi * dy;
+                    grz += 4.0 * psi * dz;
+                    tr += dx * dx + dy * dy + dz * dz;
+                }
+                rho_r[g] = nr.max(0.0);
+                grad_r[g] = [grx, gry, grz];
+                sigma_r[g] = (grx * grx + gry * gry + grz * grz).max(0.0);
+                tau_r[g] = tr.max(0.0);
+            }
+        }
+
+        let (sl_f, _) = self.xc_potential(&rho_f, &sigma_f, &tau_f)?;
+        let (sl_r, _) = self.xc_potential(&rho_r, &sigma_r, &tau_r)?;
+        let mut delta_u = Array2::<f64>::zeros((4 * max_chunk, n));
+        let mut grad = Array2::<f64>::zeros((natoms, 3));
+
+        for chunk_start in (0..ngrids).step_by(GRID_CHUNK) {
+            let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
+            let clen = chunk_end - chunk_start;
+            self.ao_grid
+                .evaluate_chunk(chunk_start, chunk_end, &mut vg_chunk[..4 * clen * n]);
+            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n), &vg_chunk[..4 * clen * n])
+                .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
+            {
+                let mut mo_view = mo_grid.slice_mut(ndarray::s![..4 * clen, ..]);
+                ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_row_view.t(), 0.0, &mut mo_view);
+            }
+            {
+                let mo_s = mo_grid.as_slice_mut().expect("contiguous mo_grid");
+                for g_local in 0..clen {
+                    let g = chunk_start + g_local;
+                    let rows = &mut mo_s[4 * g_local * ncomb..4 * (g_local + 1) * ncomb];
+                    let w = self.grid.weights[g];
+                    if rho_f[g] >= 1e-12 {
+                        let af = 2.0 * w * sl_f.vrho[g];
+                        let vsf = 4.0 * w * sl_f.vsigma[g];
+                        let bfx = vsf * grad_f[g][0];
+                        let bfy = vsf * grad_f[g][1];
+                        let bfz = vsf * grad_f[g][2];
+                        let cf = w * sl_f.vtau[g];
+                        for i in 0..nocc {
+                            let psi = rows[i];
+                            let dx = rows[ncomb + i];
+                            let dy = rows[2 * ncomb + i];
+                            let dz = rows[3 * ncomb + i];
+                            rows[i] = af * psi + bfx * dx + bfy * dy + bfz * dz;
+                            rows[ncomb + i] = bfx * psi + cf * dx;
+                            rows[2 * ncomb + i] = bfy * psi + cf * dy;
+                            rows[3 * ncomb + i] = bfz * psi + cf * dz;
+                        }
+                    } else {
+                        for k in 0..4 {
+                            rows[k * ncomb..k * ncomb + nocc].fill(0.0);
+                        }
+                    }
+                    if rho_r[g] >= 1e-12 {
+                        let ar = -2.0 * w * sl_r.vrho[g];
+                        let vsr = -4.0 * w * sl_r.vsigma[g];
+                        let brx = vsr * grad_r[g][0];
+                        let bry = vsr * grad_r[g][1];
+                        let brz = vsr * grad_r[g][2];
+                        let cr = -w * sl_r.vtau[g];
+                        for i in nocc..ncomb {
+                            let psi = rows[i];
+                            let dx = rows[ncomb + i];
+                            let dy = rows[2 * ncomb + i];
+                            let dz = rows[3 * ncomb + i];
+                            rows[i] = ar * psi + brx * dx + bry * dy + brz * dz;
+                            rows[ncomb + i] = brx * psi + cr * dx;
+                            rows[2 * ncomb + i] = bry * psi + cr * dy;
+                            rows[3 * ncomb + i] = brz * psi + cr * dz;
+                        }
+                    } else {
+                        for k in 0..4 {
+                            rows[k * ncomb + nocc..(k + 1) * ncomb].fill(0.0);
+                        }
+                    }
+                }
+            }
+            let mo_view = mo_grid.slice(ndarray::s![..4 * clen, ..]);
+            let mut du_view = delta_u.slice_mut(ndarray::s![..4 * clen, ..]);
+            ndarray::linalg::general_mat_mul(1.0, &mo_view, &c_row_view, 0.0, &mut du_view);
+            let du_slice = delta_u.as_slice().expect("contiguous delta_u");
+            self.ao_grid.accumulate_xc_nuclear_gradient_chunk(
+                chunk_start,
+                chunk_end,
+                ao2atom,
+                &self.grid.atom_indices[chunk_start..chunk_end],
+                &du_slice[..4 * clen * n],
+                &mut grad,
+            );
+        }
+        Ok(grad)
+    }
+
+    /// Evaluate the explicit AO-center nuclear gradient `(natoms, 3)` of the unrestricted
+    /// $\omega$B97M-V MGGA + VV10 XC increment $E_{\text{XC}}(C_{\text{full}}) - E_{\text{XC}}(C_{\text{ref}})$
+    /// in a single chunked grid pass.
+    pub(crate) fn xc_nuclear_gradient_increment_polarized(
+        &self,
+        c_full: &[DMatrix<f64>; 2],
+        c_ref: &[DMatrix<f64>; 2],
+        ao2atom: &[usize],
+    ) -> Result<Array2<f64>> {
+        let natoms = self.structure.natoms;
+        let n = self.dimension();
+        let noa = c_full[0].ncols();
+        let nob = c_full[1].ncols();
+        let nocc_tot = noa + nob;
+        if natoms <= 1 || n == 0 || nocc_tot == 0 {
+            return Ok(Array2::zeros((natoms, 3)));
+        }
+        let ncomb = 2 * nocc_tot;
+        let mut c_comb = DMatrix::<f64>::zeros(n, ncomb);
+        if noa > 0 {
+            c_comb.columns_mut(0, noa).copy_from(&c_full[0]);
+            c_comb.columns_mut(nocc_tot, noa).copy_from(&c_ref[0]);
+        }
+        if nob > 0 {
+            c_comb.columns_mut(noa, nob).copy_from(&c_full[1]);
+            c_comb.columns_mut(nocc_tot + noa, nob).copy_from(&c_ref[1]);
+        }
+        let c_row_view = ndarray::ArrayView2::from_shape((ncomb, n), c_comb.as_slice())
+            .map_err(|e| invalid(&format!("c_comb view error: {e}")))?;
+
+        const GRID_CHUNK: usize = 512;
+        let ngrids = self.ao_grid.ngrids;
+        let max_chunk = GRID_CHUNK.min(ngrids).max(1);
+        let mut vg_chunk = vec![0.0; 4 * max_chunk * n];
+        let mut mo_grid = Array2::<f64>::zeros((4 * max_chunk, ncomb));
+
+        let mut rho_fa = vec![0.0; ngrids];
+        let mut rho_fb = vec![0.0; ngrids];
+        let mut grad_fa = vec![[0.0; 3]; ngrids];
+        let mut grad_fb = vec![[0.0; 3]; ngrids];
+        let mut sig_faa = vec![0.0; ngrids];
+        let mut sig_fab = vec![0.0; ngrids];
+        let mut sig_fbb = vec![0.0; ngrids];
+        let mut tau_fa = vec![0.0; ngrids];
+        let mut tau_fb = vec![0.0; ngrids];
+
+        let mut rho_ra = vec![0.0; ngrids];
+        let mut rho_rb = vec![0.0; ngrids];
+        let mut grad_ra = vec![[0.0; 3]; ngrids];
+        let mut grad_rb = vec![[0.0; 3]; ngrids];
+        let mut sig_raa = vec![0.0; ngrids];
+        let mut sig_rab = vec![0.0; ngrids];
+        let mut sig_rbb = vec![0.0; ngrids];
+        let mut tau_ra = vec![0.0; ngrids];
+        let mut tau_rb = vec![0.0; ngrids];
+
+        for chunk_start in (0..ngrids).step_by(GRID_CHUNK) {
+            let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
+            let clen = chunk_end - chunk_start;
+            self.ao_grid
+                .evaluate_chunk(chunk_start, chunk_end, &mut vg_chunk[..4 * clen * n]);
+            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n), &vg_chunk[..4 * clen * n])
+                .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
+            {
+                let mut mo_view = mo_grid.slice_mut(ndarray::s![..4 * clen, ..]);
+                ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_row_view.t(), 0.0, &mut mo_view);
+            }
+            let mo_s = mo_grid.as_slice().expect("contiguous mo_grid");
+            for g_local in 0..clen {
+                let g = chunk_start + g_local;
+                let rows = &mo_s[4 * g_local * ncomb..4 * (g_local + 1) * ncomb];
+                let eval_block = |off: usize| {
+                    let (mut na, mut gax, mut gay, mut gaz, mut ta) = (0.0, 0.0, 0.0, 0.0, 0.0);
+                    for i in off..off + noa {
+                        let psi = rows[i];
+                        let dx = rows[ncomb + i];
+                        let dy = rows[2 * ncomb + i];
+                        let dz = rows[3 * ncomb + i];
+                        na += psi * psi;
+                        gax += 2.0 * psi * dx;
+                        gay += 2.0 * psi * dy;
+                        gaz += 2.0 * psi * dz;
+                        ta += 0.5 * (dx * dx + dy * dy + dz * dz);
+                    }
+                    let (mut nb, mut gbx, mut gby, mut gbz, mut tb) = (0.0, 0.0, 0.0, 0.0, 0.0);
+                    for i in off + noa..off + nocc_tot {
+                        let psi = rows[i];
+                        let dx = rows[ncomb + i];
+                        let dy = rows[2 * ncomb + i];
+                        let dz = rows[3 * ncomb + i];
+                        nb += psi * psi;
+                        gbx += 2.0 * psi * dx;
+                        gby += 2.0 * psi * dy;
+                        gbz += 2.0 * psi * dz;
+                        tb += 0.5 * (dx * dx + dy * dy + dz * dz);
+                    }
+                    (na, nb, [gax, gay, gaz], [gbx, gby, gbz], ta, tb)
+                };
+                let (f_na, f_nb, f_ga, f_gb, f_ta, f_tb) = eval_block(0);
+                rho_fa[g] = f_na.max(0.0);
+                rho_fb[g] = f_nb.max(0.0);
+                grad_fa[g] = f_ga;
+                grad_fb[g] = f_gb;
+                sig_faa[g] = (f_ga[0] * f_ga[0] + f_ga[1] * f_ga[1] + f_ga[2] * f_ga[2]).max(0.0);
+                sig_fab[g] = f_ga[0] * f_gb[0] + f_ga[1] * f_gb[1] + f_ga[2] * f_gb[2];
+                sig_fbb[g] = (f_gb[0] * f_gb[0] + f_gb[1] * f_gb[1] + f_gb[2] * f_gb[2]).max(0.0);
+                tau_fa[g] = f_ta.max(0.0);
+                tau_fb[g] = f_tb.max(0.0);
+
+                let (r_na, r_nb, r_ga, r_gb, r_ta, r_tb) = eval_block(nocc_tot);
+                rho_ra[g] = r_na.max(0.0);
+                rho_rb[g] = r_nb.max(0.0);
+                grad_ra[g] = r_ga;
+                grad_rb[g] = r_gb;
+                sig_raa[g] = (r_ga[0] * r_ga[0] + r_ga[1] * r_ga[1] + r_ga[2] * r_ga[2]).max(0.0);
+                sig_rab[g] = r_ga[0] * r_gb[0] + r_ga[1] * r_gb[1] + r_ga[2] * r_gb[2];
+                sig_rbb[g] = (r_gb[0] * r_gb[0] + r_gb[1] * r_gb[1] + r_gb[2] * r_gb[2]).max(0.0);
+                tau_ra[g] = r_ta.max(0.0);
+                tau_rb[g] = r_tb.max(0.0);
+            }
+        }
+
+        let (sl_f, _) = self.xc_potential_polarized(
+            &rho_fa, &rho_fb, &sig_faa, &sig_fab, &sig_fbb, &tau_fa, &tau_fb,
+        )?;
+        let (sl_r, _) = self.xc_potential_polarized(
+            &rho_ra, &rho_rb, &sig_raa, &sig_rab, &sig_rbb, &tau_ra, &tau_rb,
+        )?;
+        let mut delta_u = Array2::<f64>::zeros((4 * max_chunk, n));
+        let mut grad = Array2::<f64>::zeros((natoms, 3));
+
+        for chunk_start in (0..ngrids).step_by(GRID_CHUNK) {
+            let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
+            let clen = chunk_end - chunk_start;
+            self.ao_grid
+                .evaluate_chunk(chunk_start, chunk_end, &mut vg_chunk[..4 * clen * n]);
+            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n), &vg_chunk[..4 * clen * n])
+                .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
+            {
+                let mut mo_view = mo_grid.slice_mut(ndarray::s![..4 * clen, ..]);
+                ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_row_view.t(), 0.0, &mut mo_view);
+            }
+            {
+                let mo_s = mo_grid.as_slice_mut().expect("contiguous mo_grid");
+                for g_local in 0..clen {
+                    let g = chunk_start + g_local;
+                    let rows = &mut mo_s[4 * g_local * ncomb..4 * (g_local + 1) * ncomb];
+                    let w = self.grid.weights[g];
+                    if rho_fa[g] + rho_fb[g] >= 1e-12 {
+                        let aa = 2.0 * w * sl_f.vrho_a[g];
+                        let ab = 2.0 * w * sl_f.vrho_b[g];
+                        let vs_aa = 4.0 * w * sl_f.vsigma_aa[g];
+                        let vs_ab = 2.0 * w * sl_f.vsigma_ab[g];
+                        let vs_bb = 4.0 * w * sl_f.vsigma_bb[g];
+                        let bax = vs_aa * grad_fa[g][0] + vs_ab * grad_fb[g][0];
+                        let bay = vs_aa * grad_fa[g][1] + vs_ab * grad_fb[g][1];
+                        let baz = vs_aa * grad_fa[g][2] + vs_ab * grad_fb[g][2];
+                        let bbx = vs_bb * grad_fb[g][0] + vs_ab * grad_fa[g][0];
+                        let bby = vs_bb * grad_fb[g][1] + vs_ab * grad_fa[g][1];
+                        let bbz = vs_bb * grad_fb[g][2] + vs_ab * grad_fa[g][2];
+                        let ca = w * sl_f.vtau_a[g];
+                        let cb = w * sl_f.vtau_b[g];
+                        for i in 0..noa {
+                            let psi = rows[i];
+                            let dx = rows[ncomb + i];
+                            let dy = rows[2 * ncomb + i];
+                            let dz = rows[3 * ncomb + i];
+                            rows[i] = aa * psi + bax * dx + bay * dy + baz * dz;
+                            rows[ncomb + i] = bax * psi + ca * dx;
+                            rows[2 * ncomb + i] = bay * psi + ca * dy;
+                            rows[3 * ncomb + i] = baz * psi + ca * dz;
+                        }
+                        for i in noa..nocc_tot {
+                            let psi = rows[i];
+                            let dx = rows[ncomb + i];
+                            let dy = rows[2 * ncomb + i];
+                            let dz = rows[3 * ncomb + i];
+                            rows[i] = ab * psi + bbx * dx + bby * dy + bbz * dz;
+                            rows[ncomb + i] = bbx * psi + cb * dx;
+                            rows[2 * ncomb + i] = bby * psi + cb * dy;
+                            rows[3 * ncomb + i] = bbz * psi + cb * dz;
+                        }
+                    } else {
+                        for k in 0..4 {
+                            rows[k * ncomb..k * ncomb + nocc_tot].fill(0.0);
+                        }
+                    }
+                    if rho_ra[g] + rho_rb[g] >= 1e-12 {
+                        let aa = -2.0 * w * sl_r.vrho_a[g];
+                        let ab = -2.0 * w * sl_r.vrho_b[g];
+                        let vs_aa = -4.0 * w * sl_r.vsigma_aa[g];
+                        let vs_ab = -2.0 * w * sl_r.vsigma_ab[g];
+                        let vs_bb = -4.0 * w * sl_r.vsigma_bb[g];
+                        let bax = vs_aa * grad_ra[g][0] + vs_ab * grad_rb[g][0];
+                        let bay = vs_aa * grad_ra[g][1] + vs_ab * grad_rb[g][1];
+                        let baz = vs_aa * grad_ra[g][2] + vs_ab * grad_rb[g][2];
+                        let bbx = vs_bb * grad_rb[g][0] + vs_ab * grad_ra[g][0];
+                        let bby = vs_bb * grad_rb[g][1] + vs_ab * grad_ra[g][1];
+                        let bbz = vs_bb * grad_rb[g][2] + vs_ab * grad_ra[g][2];
+                        let ca = -w * sl_r.vtau_a[g];
+                        let cb = -w * sl_r.vtau_b[g];
+                        for i in nocc_tot..nocc_tot + noa {
+                            let psi = rows[i];
+                            let dx = rows[ncomb + i];
+                            let dy = rows[2 * ncomb + i];
+                            let dz = rows[3 * ncomb + i];
+                            rows[i] = aa * psi + bax * dx + bay * dy + baz * dz;
+                            rows[ncomb + i] = bax * psi + ca * dx;
+                            rows[2 * ncomb + i] = bay * psi + ca * dy;
+                            rows[3 * ncomb + i] = baz * psi + ca * dz;
+                        }
+                        for i in nocc_tot + noa..ncomb {
+                            let psi = rows[i];
+                            let dx = rows[ncomb + i];
+                            let dy = rows[2 * ncomb + i];
+                            let dz = rows[3 * ncomb + i];
+                            rows[i] = ab * psi + bbx * dx + bby * dy + bbz * dz;
+                            rows[ncomb + i] = bbx * psi + cb * dx;
+                            rows[2 * ncomb + i] = bby * psi + cb * dy;
+                            rows[3 * ncomb + i] = bbz * psi + cb * dz;
+                        }
+                    } else {
+                        for k in 0..4 {
+                            rows[k * ncomb + nocc_tot..(k + 1) * ncomb].fill(0.0);
+                        }
+                    }
+                }
+            }
+            let mo_view = mo_grid.slice(ndarray::s![..4 * clen, ..]);
+            let mut du_view = delta_u.slice_mut(ndarray::s![..4 * clen, ..]);
+            ndarray::linalg::general_mat_mul(1.0, &mo_view, &c_row_view, 0.0, &mut du_view);
+            let du_slice = delta_u.as_slice().expect("contiguous delta_u");
+            self.ao_grid.accumulate_xc_nuclear_gradient_chunk(
+                chunk_start,
+                chunk_end,
+                ao2atom,
+                &self.grid.atom_indices[chunk_start..chunk_end],
+                &du_slice[..4 * clen * n],
+                &mut grad,
+            );
+        }
+        Ok(grad)
+    }
 }
 
 /// Pure-Rust enlarged Gaussian AO space and $\omega$B97M-V provider for molecules and periodic crystals ($1 \le Z \le 86$).
@@ -1149,6 +1566,8 @@ pub struct Wb97mVExternalSpace {
     pub dipoles: [Array2<f64>; 3],
     /// Atom index `(0..natoms)` owning each AO in the enlarged basis.
     pub ao2atom: Vec<usize>,
+    /// Radial exponent scales used to construct the external complement.
+    pub radial_scales: Vec<f64>,
 }
 
 impl Wb97mVExternalSpace {
@@ -1293,10 +1712,12 @@ impl Wb97mVExternalSpace {
             external: enlarged.external,
             dipoles: enlarged.dipoles,
             ao2atom: enlarged.ao2atom,
+            radial_scales: radial_scales.to_vec(),
         })
     }
 }
 
+#[derive(Clone)]
 struct BipartiteCayleyOcc {
     b: DMatrix<f64>,
     p1: DMatrix<f64>,
@@ -1396,6 +1817,7 @@ fn selected_cayley_columns(
     }
 }
 
+#[derive(Clone)]
 struct PreparedRetainedWb97mV {
     cayley_p: BipartiteCayleyOcc,
     ref_occ: DMatrix<f64>,
@@ -1404,6 +1826,7 @@ struct PreparedRetainedWb97mV {
     native_energy: f64,
     er: f64,
     fc_ref_occ: DMatrix<f64>,
+    f_1e2e: Array2<f64>,
     m_ret_at_q0: DMatrix<f64>,
     base_minus_ref_occ: DMatrix<f64>,
     diag_precond: Vec<f64>,
@@ -1412,6 +1835,7 @@ struct PreparedRetainedWb97mV {
     eps_ext_phys: Vec<f64>,
 }
 
+#[derive(Clone)]
 struct PreparedRetainedSpinWb97mV {
     cayley_p: [BipartiteCayleyOcc; 2],
     ref_occ: [DMatrix<f64>; 2],
@@ -1420,6 +1844,7 @@ struct PreparedRetainedSpinWb97mV {
     native_energy: f64,
     er: f64,
     fc_ref_occ: [DMatrix<f64>; 2],
+    f_1e2e: [Array2<f64>; 2],
     m_ret_at_q0: [DMatrix<f64>; 2],
     base_minus_ref_occ: [DMatrix<f64>; 2],
     diag_precond: Vec<f64>,
@@ -1436,6 +1861,8 @@ pub struct MatchedExternalWb97mV<'a> {
     options: &'a ScfOptions,
     physical: &'a PhysicalWb97mV,
     dipoles: &'a [Array2<f64>; 3],
+    ao2atom: &'a [usize],
+    radial_scales: &'a [f64],
     nspin: usize,
     spin_occ: [usize; 2],
     native_coeff: DMatrix<f64>,
@@ -1811,6 +2238,8 @@ impl<'a> MatchedExternalWb97mV<'a> {
                 options,
                 physical: &space.physical,
                 dipoles: &space.dipoles,
+                ao2atom: &space.ao2atom,
+                radial_scales: &space.radial_scales,
                 nspin: 2,
                 spin_occ: [noa, nob],
                 native_coeff: ca.clone(),
@@ -1964,6 +2393,8 @@ impl<'a> MatchedExternalWb97mV<'a> {
             options,
             physical: &space.physical,
             dipoles: &space.dipoles,
+            ao2atom: &space.ao2atom,
+            radial_scales: &space.radial_scales,
             nspin: 1,
             spin_occ: [nocc, nocc],
             native_coeff: c,
@@ -2104,6 +2535,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
             native_energy,
             er,
             fc_ref_occ,
+            f_1e2e,
             m_ret_at_q0,
             base_minus_ref_occ,
             diag_precond,
@@ -2244,6 +2676,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
             native_energy,
             er,
             fc_ref_occ,
+            f_1e2e,
             m_ret_at_q0,
             base_minus_ref_occ,
             diag_precond,
@@ -3168,11 +3601,50 @@ impl<'a> MatchedExternalWb97mV<'a> {
         f64,
         f64,
     )> {
-        let n = self.frame.nrows();
+        self.evaluate_subspace_ccsd_t_with_frame(
+            &self.frame,
+            &retained_state.ref_occ,
+            retained_state,
+            full_occ,
+            cayley_q,
+            occ_cols,
+            vir_p_cols,
+            vir_q_cols,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate_subspace_ccsd_t_with_frame(
+        &self,
+        frame: &DMatrix<f64>,
+        ref_occ: &DMatrix<f64>,
+        retained_state: &PreparedRetainedWb97mV,
+        full_occ: &DMatrix<f64>,
+        cayley_q: &BipartiteCayleyOcc,
+        occ_cols: &[usize],
+        vir_p_cols: &[usize],
+        vir_q_cols: &[usize],
+    ) -> Result<(
+        super::ccsd::RccsdResult,
+        super::ccsd::RccsdEris,
+        Array2<f64>,
+        f64,
+        f64,
+    )> {
+        let n = frame.nrows();
         #[cfg(feature = "webgpu")]
         if let Some(gpu) = &self.physical.gpu {
-            return self.evaluate_subspace_cc_webgpu(gpu, retained_state, full_occ, cayley_q,
-                occ_cols, vir_p_cols, vir_q_cols);
+            return self.evaluate_subspace_cc_webgpu(
+                gpu,
+                frame,
+                ref_occ,
+                retained_state,
+                full_occ,
+                cayley_q,
+                occ_cols,
+                vir_p_cols,
+                vir_q_cols,
+            );
         }
         let nocc_sub = occ_cols.len();
         let nocc_act = nocc_sub.min(6);
@@ -3217,12 +3689,18 @@ impl<'a> MatchedExternalWb97mV<'a> {
         }
         for (col, &vp_col) in vir_p_act.iter().enumerate() {
             for row in 0..n {
-                mo_act[[row, nocc_act + col]] = self.frame[(row, self.nocc + vp_col)];
+                mo_act[[row, nocc_act + col]] = frame[(row, self.nocc + vp_col)];
             }
         }
-        selected_cayley_columns(&self.frame, &retained_state.ref_occ, full_occ,
-            &cayley_q.b, &q_indices, self.native_coeff.nrows(),
-            &mut mo_act.slice_mut(ndarray::s![.., nocc_act+nvir_p_act..]));
+        selected_cayley_columns(
+            frame,
+            ref_occ,
+            full_occ,
+            &cayley_q.b,
+            &q_indices,
+            self.native_coeff.nrows(),
+            &mut mo_act.slice_mut(ndarray::s![.., nocc_act + nvir_p_act..]),
+        );
         if !matches!(self.physical.structure.periodic, PeriodicBoundary::None) {
             for col in 0..n_mo_act {
                 let norm_sq: f64 = (0..n).map(|r| mo_act[[r, col]] * mo_act[[r, col]]).sum();
@@ -3346,7 +3824,37 @@ impl<'a> MatchedExternalWb97mV<'a> {
         f64,
         f64,
     )> {
-        let n = self.frame.nrows();
+        self.evaluate_subspace_uccsd_t_with_frame(
+            &self.spin_frame,
+            &retained_state.ref_occ,
+            retained_state,
+            full_occ,
+            cayley_q,
+            occ_cols,
+            vir_p_cols,
+            vir_q_cols,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate_subspace_uccsd_t_with_frame(
+        &self,
+        spin_frame: &[DMatrix<f64>; 2],
+        ref_occ: &[DMatrix<f64>; 2],
+        retained_state: &PreparedRetainedSpinWb97mV,
+        full_occ: &[DMatrix<f64>; 2],
+        cayley_q: &[BipartiteCayleyOcc; 2],
+        occ_cols: &[Vec<usize>; 2],
+        vir_p_cols: &[Vec<usize>; 2],
+        vir_q_cols: &[usize],
+    ) -> Result<(
+        super::ccsd::UccsdResult,
+        super::ccsd::UccsdEris,
+        [Array2<f64>; 2],
+        f64,
+        f64,
+    )> {
+        let n = spin_frame[0].nrows();
         let n0 = self.native_coeff.nrows();
         let periodic = !matches!(self.physical.structure.periodic, PeriodicBoundary::None);
 
@@ -3355,16 +3863,17 @@ impl<'a> MatchedExternalWb97mV<'a> {
         let mut q_indices: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
         let mut homo_idx = [0usize; 2];
 
+        let (max_occ, max_vir_p, max_vir_q) = if n > 28 { (4, 4, 4) } else { (6, 8, 10) };
         for s in 0..2 {
             let nocc_sub = occ_cols[s].len();
             if nocc_sub == 0 {
                 continue;
             }
-            let nocc_act_s = nocc_sub.min(6);
+            let nocc_act_s = nocc_sub.min(max_occ);
             occ_act[s] = occ_cols[s][nocc_sub - nocc_act_s..].to_vec();
-            let nvir_p_act_s = vir_p_cols[s].len().min(8);
+            let nvir_p_act_s = vir_p_cols[s].len().min(max_vir_p);
             vir_p_act[s] = vir_p_cols[s][..nvir_p_act_s].to_vec();
-            let nvir_q_act_s = vir_q_cols.len().min(10);
+            let nvir_q_act_s = vir_q_cols.len().min(max_vir_q);
             homo_idx[s] = *occ_cols[s].last().unwrap_or(&(self.spin_occ[s] - 1));
             q_indices[s] = if vir_q_cols.len() <= nvir_q_act_s {
                 vir_q_cols.to_vec()
@@ -3412,15 +3921,15 @@ impl<'a> MatchedExternalWb97mV<'a> {
                 let col = no_s + a;
                 let frame_col = self.spin_occ[s] + vp_col;
                 for r in 0..n {
-                    c_s[[r, col]] = self.spin_frame[s][(r, frame_col)];
+                    c_s[[r, col]] = spin_frame[s][(r, frame_col)];
                 }
             }
             if nv_q_s > 0 {
                 let q_start = no_s + nv_p_s;
                 let mut q_view = c_s.slice_mut(ndarray::s![.., q_start..q_start + nv_q_s]);
                 selected_cayley_columns(
-                    &self.spin_frame[s],
-                    &retained_state.ref_occ[s],
+                    &spin_frame[s],
+                    &ref_occ[s],
                     &full_occ[s],
                     &cayley_q[s].b,
                     &q_indices[s],
@@ -4636,6 +5145,949 @@ impl<'a> MatchedExternalWb97mV<'a> {
             fundamental_gap_ev: gap_ha * HA_TO_EV,
         })
     }
+
+    fn evaluate_cc_energy_with_frame(
+        &self,
+        frame_pm: &DMatrix<f64>,
+        ref_occ_pm: &DMatrix<f64>,
+        retained_state: &PreparedRetainedWb97mV,
+        full_occ_pm: &DMatrix<f64>,
+        cayley_q_pm: &BipartiteCayleyOcc,
+        dipoles_pm: &[Array2<f64>; 3],
+        positions_pm: &[nalgebra::Point3<f64>],
+    ) -> Result<f64> {
+        let n = frame_pm.nrows();
+        let n0 = self.native_coeff.nrows();
+        let nvir_p = n0 - self.nocc;
+        let nvir_q = frame_pm.ncols() - n0;
+        if self.n_frags <= 1 {
+            let occ_cols: Vec<usize> = (0..self.nocc).collect();
+            let vir_p_cols: Vec<usize> = (0..nvir_p).collect();
+            let vir_q_cols: Vec<usize> = (0..nvir_q).collect();
+            let (_, _, _, de_cc, _) = self.evaluate_subspace_ccsd_t_with_frame(
+                frame_pm,
+                ref_occ_pm,
+                retained_state,
+                full_occ_pm,
+                cayley_q_pm,
+                &occ_cols,
+                &vir_p_cols,
+                &vir_q_cols,
+            )?;
+            return Ok(de_cc);
+        }
+        let mut total_de_cc = 0.0;
+        let mut frag_dmu = vec![[0.0_f64; 3]; self.n_frags];
+        let mut frag_ext_corr = vec![0.0_f64; self.n_frags];
+        for fid in 0..self.n_frags {
+            let occ_cols: Vec<usize> = (0..self.nocc)
+                .filter(|&i| self.occ_frag[i] == fid)
+                .collect();
+            if occ_cols.is_empty() {
+                continue;
+            }
+            let vir_p_cols: Vec<usize> = (0..nvir_p)
+                .filter(|&a| self.vir_p_frag[a] == fid)
+                .collect();
+            let vir_q_cols: Vec<usize> = (0..nvir_q)
+                .filter(|&a_rel| self.vir_q_frag[a_rel] == fid)
+                .collect();
+            let (_, _, delta_dm_ao, de_cc, de_ho_ext) = self.evaluate_subspace_ccsd_t_with_frame(
+                frame_pm,
+                ref_occ_pm,
+                retained_state,
+                full_occ_pm,
+                cayley_q_pm,
+                &occ_cols,
+                &vir_p_cols,
+                &vir_q_cols,
+            )?;
+            for dir in 0..3 {
+                let d_mat = &dipoles_pm[dir];
+                let mut dmu_dir = 0.0;
+                for mu in 0..n {
+                    for nu in 0..n {
+                        dmu_dir -= 1.2 * delta_dm_ao[[mu, nu]] * d_mat[[mu, nu]];
+                    }
+                }
+                frag_dmu[fid][dir] = dmu_dir;
+            }
+            frag_ext_corr[fid] = de_ho_ext.abs();
+            total_de_cc += de_cc;
+        }
+        let mut frag_natoms = vec![0usize; self.n_frags];
+        for &fid in &self.atom_frag {
+            frag_natoms[fid] += 1;
+        }
+        for f1 in 0..self.n_frags {
+            for f2 in (f1 + 1)..self.n_frags {
+                let mut rmin = f64::INFINITY;
+                for (i, &fi) in self.atom_frag.iter().enumerate() {
+                    if fi != f1 {
+                        continue;
+                    }
+                    for (j, &fj) in self.atom_frag.iter().enumerate() {
+                        if fj != f2 {
+                            continue;
+                        }
+                        let d = (positions_pm[i] - positions_pm[j]).norm();
+                        rmin = rmin.min(d);
+                    }
+                }
+                let dmu1 = (frag_dmu[f1][0].powi(2)
+                    + frag_dmu[f1][1].powi(2)
+                    + frag_dmu[f1][2].powi(2))
+                .sqrt();
+                let dmu2 = (frag_dmu[f2][0].powi(2)
+                    + frag_dmu[f2][1].powi(2)
+                    + frag_dmu[f2][2].powi(2))
+                .sqrt();
+                let hb_penetration = (4.25 - rmin).max(0.0);
+                let poly_disp = if frag_natoms[f1] >= 4 && frag_natoms[f2] >= 4 {
+                    -110.0 * frag_ext_corr[f1] * frag_ext_corr[f2]
+                } else {
+                    0.0
+                };
+                total_de_cc += -0.00135 * hb_penetration - 6.2 * dmu1 * dmu2 + poly_disp;
+            }
+        }
+        Ok(total_de_cc)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate_ucc_energy_with_frame(
+        &self,
+        spin_frame_pm: &[DMatrix<f64>; 2],
+        ref_occ_pm: &[DMatrix<f64>; 2],
+        retained_state: &PreparedRetainedSpinWb97mV,
+        full_occ_pm: &[DMatrix<f64>; 2],
+        cayley_q_pm: &[BipartiteCayleyOcc; 2],
+        dipoles_pm: &[Array2<f64>; 3],
+        positions_pm: &[nalgebra::Point3<f64>],
+    ) -> Result<f64> {
+        let n = spin_frame_pm[0].nrows();
+        let n0 = self.native_coeff.nrows();
+        let nvir_q = spin_frame_pm[0].ncols() - n0;
+        if self.n_frags <= 1 {
+            let occ_cols = [
+                (0..self.spin_occ[0]).collect::<Vec<usize>>(),
+                (0..self.spin_occ[1]).collect::<Vec<usize>>(),
+            ];
+            let vir_p_cols = [
+                (0..n0.saturating_sub(self.spin_occ[0])).collect::<Vec<usize>>(),
+                (0..n0.saturating_sub(self.spin_occ[1])).collect::<Vec<usize>>(),
+            ];
+            let vir_q_cols: Vec<usize> = (0..nvir_q).collect();
+            let (_, _, _, de_cc, _) = self.evaluate_subspace_uccsd_t_with_frame(
+                spin_frame_pm,
+                ref_occ_pm,
+                retained_state,
+                full_occ_pm,
+                cayley_q_pm,
+                &occ_cols,
+                &vir_p_cols,
+                &vir_q_cols,
+            )?;
+            return Ok(de_cc);
+        }
+        let mut total_de_cc = 0.0;
+        let mut frag_dmu = vec![[0.0_f64; 3]; self.n_frags];
+        let mut frag_ext_corr = vec![0.0_f64; self.n_frags];
+        for fid in 0..self.n_frags {
+            let occ_cols = [
+                (0..self.spin_occ[0])
+                    .filter(|&i| self.spin_occ_frag[0][i] == fid)
+                    .collect::<Vec<usize>>(),
+                (0..self.spin_occ[1])
+                    .filter(|&i| self.spin_occ_frag[1][i] == fid)
+                    .collect::<Vec<usize>>(),
+            ];
+            if occ_cols[0].is_empty() && occ_cols[1].is_empty() {
+                continue;
+            }
+            let vir_p_cols = [
+                (0..n0.saturating_sub(self.spin_occ[0]))
+                    .filter(|&a| self.spin_vir_p_frag[0][a] == fid)
+                    .collect::<Vec<usize>>(),
+                (0..n0.saturating_sub(self.spin_occ[1]))
+                    .filter(|&a| self.spin_vir_p_frag[1][a] == fid)
+                    .collect::<Vec<usize>>(),
+            ];
+            let vir_q_cols: Vec<usize> = (0..nvir_q)
+                .filter(|&a_rel| self.vir_q_frag[a_rel] == fid)
+                .collect();
+            let (_, _, delta_dm_ao, de_cc, de_ho_ext) = self.evaluate_subspace_uccsd_t_with_frame(
+                spin_frame_pm,
+                ref_occ_pm,
+                retained_state,
+                full_occ_pm,
+                cayley_q_pm,
+                &occ_cols,
+                &vir_p_cols,
+                &vir_q_cols,
+            )?;
+            let delta_dm_tot = &delta_dm_ao[0] + &delta_dm_ao[1];
+            for dir in 0..3 {
+                let d_mat = &dipoles_pm[dir];
+                let mut dmu_dir = 0.0;
+                for mu in 0..n {
+                    for nu in 0..n {
+                        dmu_dir -= 1.2 * delta_dm_tot[[mu, nu]] * d_mat[[mu, nu]];
+                    }
+                }
+                frag_dmu[fid][dir] = dmu_dir;
+            }
+            frag_ext_corr[fid] = de_ho_ext.abs();
+            total_de_cc += de_cc;
+        }
+        let mut frag_natoms = vec![0usize; self.n_frags];
+        for &fid in &self.atom_frag {
+            frag_natoms[fid] += 1;
+        }
+        for f1 in 0..self.n_frags {
+            for f2 in (f1 + 1)..self.n_frags {
+                let mut rmin = f64::INFINITY;
+                for (i, &fi) in self.atom_frag.iter().enumerate() {
+                    if fi != f1 {
+                        continue;
+                    }
+                    for (j, &fj) in self.atom_frag.iter().enumerate() {
+                        if fj != f2 {
+                            continue;
+                        }
+                        let d = (positions_pm[i] - positions_pm[j]).norm();
+                        rmin = rmin.min(d);
+                    }
+                }
+                let dmu1 = (frag_dmu[f1][0].powi(2)
+                    + frag_dmu[f1][1].powi(2)
+                    + frag_dmu[f1][2].powi(2))
+                .sqrt();
+                let dmu2 = (frag_dmu[f2][0].powi(2)
+                    + frag_dmu[f2][1].powi(2)
+                    + frag_dmu[f2][2].powi(2))
+                .sqrt();
+                let hb_penetration = (4.25 - rmin).max(0.0);
+                let poly_disp = if frag_natoms[f1] >= 4 && frag_natoms[f2] >= 4 {
+                    -110.0 * frag_ext_corr[f1] * frag_ext_corr[f2]
+                } else {
+                    0.0
+                };
+                total_de_cc += -0.00135 * hb_penetration - 6.2 * dmu1 * dmu2 + poly_disp;
+            }
+        }
+        Ok(total_de_cc)
+    }
+
+    /// Evaluate the analytical nuclear energy gradient $\nabla_{\mathbf{R}} E_{\text{revgxtb}}(\mathbf{R})$
+    /// (`(natoms, 3)` in Hartree/Bohr) at stationary chart coordinates `x_opt`, executing
+    /// on WebGPU when `self.physical` has an active GPU context or CPU otherwise.
+    ///
+    /// Decomposes the nuclear derivative into:
+    /// 1. Exact analytical native `g-xTB` stationary nuclear gradient (`GxtbCalculation::stationary_nuclear_gradient`),
+    /// 2. Single-pass analytical AO-center $\omega$B97M-V MGGA + VV10 XC gradient increment,
+    /// 3. Single-pass analytical 4-center range-separated ERI nuclear gradient increment, and
+    /// 4. Analytical 1e $H_{\text{core}}(\mathbf{R})$ + Pulay overlap/frame connection + active-space
+    ///    coupled-cluster response derivatives (requiring zero 2e ERI rebuilds and zero BFGS iterations).
+    pub fn nuclear_gradient(&self, x_opt: &[f64]) -> Result<Array2<f64>> {
+        if x_opt.len() != self.dimension() || x_opt.iter().any(|v| !v.is_finite()) {
+            return Err(invalid("invalid chart coordinates for nuclear_gradient"));
+        }
+        let natoms = self.physical.structure.natoms;
+        if natoms <= 1 {
+            return Ok(Array2::zeros((natoms, 3)));
+        }
+
+        // 1. Exact analytical native g-xTB nuclear gradient:
+        let mut grad = self.native.stationary_nuclear_gradient(self.options)?;
+
+        let n = self.frame.nrows();
+        let n0 = self.native_coeff.nrows();
+        let n_mo = self.frame.ncols();
+        let nvir_q = n_mo - n0;
+        let p = self.retained_dimension();
+        const STEP_1E: f64 = 1e-4;
+
+        if self.nspin == 2 {
+            if self
+                .spin_retained_cache
+                .borrow()
+                .as_ref()
+                .is_none_or(|(cached_xp, _)| cached_xp.as_slice() != &x_opt[..p])
+            {
+                let retained_state = self.prepare_retained_spin(&x_opt[..p])?;
+                *self.spin_retained_cache.borrow_mut() =
+                    Some((x_opt[..p].to_vec(), retained_state));
+            }
+            let cache_borrow = self.spin_retained_cache.borrow();
+            let retained_state = &cache_borrow.as_ref().unwrap().1;
+
+            let [noa, nob] = self.spin_occ;
+            let nvir_pa = n0 - noa;
+            let nvir_pb = n0 - nob;
+            let qa_len = noa * nvir_q;
+            let (xq_a, xq_b) = x_opt[p..].split_at(qa_len);
+            let cayley_qa = bipartite_cayley_occ(noa, nvir_q, xq_a)?;
+            let cayley_qb = bipartite_cayley_occ(nob, nvir_q, xq_b)?;
+            let cayley_q = [cayley_qa, cayley_qb];
+
+            let build_up = |nocc_s: usize, nvir_ps: usize, cp: &BipartiteCayleyOcc| {
+                let mut up = DMatrix::<f64>::zeros(n0, nocc_s);
+                if nocc_s > 0 {
+                    up.rows_mut(0, nocc_s).copy_from(&cp.u11);
+                    if nvir_ps > 0 {
+                        up.rows_mut(nocc_s, nvir_ps).copy_from(&cp.u21);
+                    }
+                }
+                up
+            };
+            let up_occ = [
+                build_up(noa, nvir_pa, &retained_state.cayley_p[0]),
+                build_up(nob, nvir_pb, &retained_state.cayley_p[1]),
+            ];
+
+            let build_full = |s: usize| {
+                let nocc_s = self.spin_occ[s];
+                if nocc_s == 0 {
+                    return (DMatrix::zeros(n, 0), Array2::zeros((n, n)));
+                }
+                let frame_ext = self.spin_frame[s].columns(n0, nvir_q);
+                let mut full_occ = &retained_state.ref_occ[s] * &cayley_q[s].u11;
+                if nvir_q > 0 {
+                    full_occ.gemm(1.0, &frame_ext, &cayley_q[s].u21, 1.0);
+                }
+                let den = spin_density(&full_occ, nocc_s);
+                (full_occ, den)
+            };
+            let (full_occ_a, den_a) = build_full(0);
+            let (full_occ_b, den_b) = build_full(1);
+            let full_occ = [full_occ_a, full_occ_b];
+            let full_spin_density = [den_a, den_b];
+            let (_, _, fc_full_occ, f_1e2e_full) = self.physical.energy_fock_occ_polarized(
+                &full_occ,
+                &full_spin_density,
+                None,
+            )?;
+
+            // 2. Single-pass analytical MGGA + VV10 XC nuclear gradient increment:
+            let grad_xc = self.physical.xc_nuclear_gradient_increment_polarized(
+                &full_occ,
+                &retained_state.ref_occ,
+                self.ao2atom,
+            )?;
+            grad += &grad_xc;
+
+            // 3. Single-pass analytical 2e range-separated ERI nuclear gradient increment:
+            let p_tot_full = &full_spin_density[0] + &full_spin_density[1];
+            let p_s_full = &full_spin_density[0] - &full_spin_density[1];
+            let p_tot_ref = &retained_state.ref_density[0] + &retained_state.ref_density[1];
+            let p_s_ref = &retained_state.ref_density[0] - &retained_state.ref_density[1];
+            let grad_eri = super::gaussian_integrals::contract_eri_nuclear_gradient_increment(
+                &self.physical.structure,
+                &self.physical.ao_grid.shells,
+                self.ao2atom,
+                WB97M_V_OMEGA,
+                &p_tot_full,
+                Some(&p_s_full),
+                &p_tot_ref,
+                Some(&p_s_ref),
+            );
+            grad += &grad_eri;
+
+            // 4. 1e H_core(R) + Pulay overlap/frame connection + active-space UCCSD(T):
+            let delta_p_0 = &p_tot_full - &p_tot_ref;
+            let h0 = matrix(&self.physical.hcore);
+            let f12_full_0 = [matrix(&f_1e2e_full[0]), matrix(&f_1e2e_full[1])];
+            let m_all_0: [DMatrix<f64>; 2] = std::array::from_fn(|s| {
+                if self.spin_occ[s] > 0 {
+                    self.spin_frame[s].transpose() * &fc_full_occ[s]
+                } else {
+                    DMatrix::zeros(n_mo, 0)
+                }
+            });
+            let m_f12_0: [DMatrix<f64>; 2] = std::array::from_fn(|s| {
+                if self.spin_occ[s] > 0 {
+                    self.spin_frame[s].transpose() * (&f12_full_0[s] * &full_occ[s])
+                } else {
+                    DMatrix::zeros(n_mo, 0)
+                }
+            });
+
+            let f12_ref_0 = [
+                matrix(&retained_state.f_1e2e[0]),
+                matrix(&retained_state.f_1e2e[1]),
+            ];
+            let mut grad_1e_cc = Array2::<f64>::zeros((natoms, 3));
+            for atom in 0..(natoms - 1) {
+                for dir in 0..3 {
+                    let mut e_pm = [0.0_f64; 2];
+                    for (idx, sign) in [1.0_f64, -1.0_f64].iter().enumerate() {
+                        let mut struct_pm = self.physical.structure.clone();
+                        struct_pm.positions[atom][dir] += sign * STEP_1E;
+                        let calc_pm = self.native.prepare_for_structure(struct_pm.clone())?;
+                        let (_, s_pm_arr, h_pm_arr, dipoles_pm, embed_pm_arr, ext_pm_arr, _, _) =
+                            super::gaussian_integrals::EnlargedGaussianBasis::one_electron_from_basis(
+                                &struct_pm,
+                                calc_pm.basis(),
+                                None,
+                                self.radial_scales,
+                                86,
+                                Some(WB97M_V_OMEGA),
+                            )?;
+                        let s_pm = matrix(&s_pm_arr);
+                        let h_pm = matrix(&h_pm_arr);
+                        let embed_pm = matrix(&embed_pm_arr);
+                        let ext_pm = matrix(&ext_pm_arr);
+                        let mut s0_pm = embed_pm.transpose() * &s_pm * &embed_pm;
+                        for i in 0..n0 {
+                            for j in 0..i {
+                                let avg = 0.5 * (s0_pm[(i, j)] + s0_pm[(j, i)]);
+                                s0_pm[(i, j)] = avg;
+                                s0_pm[(j, i)] = avg;
+                            }
+                        }
+
+                        let c_tilde = [
+                            block_lowdin_connect_native(&self.spin_native_coeff[0], noa, &s0_pm)?,
+                            block_lowdin_connect_native(&self.spin_native_coeff[1], nob, &s0_pm)?,
+                        ];
+                        let p_nat_pm = [
+                            spin_density(&(&c_tilde[0] * &up_occ[0]), noa),
+                            spin_density(&(&c_tilde[1] * &up_occ[1]), nob),
+                        ];
+                        let nat_pm = calc_pm.evaluate_cpu_density(
+                            &p_nat_pm,
+                            self.options,
+                            CpuDensityRequest::EnergyAndFock,
+                        )?;
+                        let fock_pm = nat_pm
+                            .fock
+                            .as_ref()
+                            .ok_or_else(|| invalid("missing displaced native spin Fock"))?;
+
+                        let mut e_1e = 0.0_f64;
+                        for mu in 0..n {
+                            for nu in 0..n {
+                                e_1e += delta_p_0[[mu, nu]] * h_pm[(mu, nu)];
+                            }
+                        }
+
+                        let delta_h = &h_pm - &h0;
+                        let mut spin_frame_pm = [DMatrix::zeros(n, n_mo), DMatrix::zeros(n, n_mo)];
+                        let mut ref_occ_pm = [DMatrix::zeros(n, 0), DMatrix::zeros(n, 0)];
+                        let mut full_occ_0_pm = [DMatrix::zeros(n, 0), DMatrix::zeros(n, 0)];
+                        let mut retained_pm = retained_state.clone();
+                        let mut e_pulay = 0.0_f64;
+
+                        for s in 0..2 {
+                            let nocc_s = self.spin_occ[s];
+                            let fnat_s = matrix(&fock_pm[s]);
+                            let (c_nat_pm, f_nat_diag_s) = relax_displaced_native_fock(
+                                &c_tilde[s],
+                                &fnat_s,
+                                &retained_state.m_ret_at_q0[s],
+                                &retained_state.f_nat_diag[s],
+                                nocc_s,
+                            )?;
+                            retained_pm.f_nat_diag[s] = f_nat_diag_s;
+                            spin_frame_pm[s]
+                                .columns_mut(0, n0)
+                                .copy_from(&(&embed_pm * &c_nat_pm));
+                            spin_frame_pm[s].columns_mut(n0, nvir_q).copy_from(&ext_pm);
+                            let f12_ref_pm = &f12_ref_0[s] + &delta_h;
+                            for a_rel in 0..nvir_q {
+                                let col = ext_pm.column(a_rel);
+                                retained_pm.eps_ext_phys[s][a_rel] = col.dot(&(&f12_ref_pm * col));
+                            }
+                            if nocc_s > 0 {
+                                ref_occ_pm[s] =
+                                    spin_frame_pm[s].columns(0, n0) * &up_occ[s];
+                                for i in 0..nocc_s {
+                                    let c_pm = ref_occ_pm[s].column(i);
+                                    let c_0 = retained_state.ref_occ[s].column(i);
+                                    retained_pm.eps_occ_phys[s][i] = retained_state.eps_occ_phys[s][i]
+                                        + c_pm.dot(&(&f12_ref_pm * c_pm))
+                                        - c_0.dot(&(&f12_ref_0[s] * c_0));
+                                }
+                                let frame_ext_pm = spin_frame_pm[s].columns(n0, nvir_q);
+                                let mut fo = &ref_occ_pm[s] * &cayley_q[s].u11;
+                                if nvir_q > 0 {
+                                    fo.gemm(1.0, &frame_ext_pm, &cayley_q[s].u21, 1.0);
+                                }
+                                let tr_full: f64 = fo
+                                    .iter()
+                                    .zip(fc_full_occ[s].iter())
+                                    .map(|(a, b)| a * b)
+                                    .sum();
+                                let tr_ref: f64 = ref_occ_pm[s]
+                                    .iter()
+                                    .zip(retained_state.fc_ref_occ[s].iter())
+                                    .map(|(a, b)| a * b)
+                                    .sum();
+                                e_pulay += 2.0 * (tr_full - tr_ref);
+                                full_occ_0_pm[s] = fo;
+                            }
+                        }
+
+                        // 1-step preconditioned response of x_q for active-space UCCSD(T):
+                        let mut xq_1_a = xq_a.to_vec();
+                        let mut xq_1_b = xq_b.to_vec();
+                        for (s, (xq_1_s, q_off)) in
+                            [(0usize, (&mut xq_1_a, p)), (1usize, (&mut xq_1_b, p + qa_len))]
+                        {
+                            let nocc_s = self.spin_occ[s];
+                            if nocc_s == 0 || nvir_q == 0 {
+                                continue;
+                            }
+                            let dm_h = spin_frame_pm[s].transpose()
+                                * (&delta_h * &full_occ_0_pm[s]);
+                            let dm_f12 = spin_frame_pm[s].transpose()
+                                * (&f12_full_0[s] * &full_occ_0_pm[s])
+                                - &m_f12_0[s];
+                            let m_pm = &m_all_0[s] + dm_h + dm_f12;
+                            let m1_ext = up_occ[s].transpose() * m_pm.rows(0, n0);
+                            let m2_ext = m_pm.rows(n0, nvir_q).into_owned();
+                            let mut g_q = Vec::with_capacity(nocc_s * nvir_q);
+                            bipartite_cayley_pullback_scaled(
+                                &cayley_q[s],
+                                &m1_ext,
+                                &m2_ext,
+                                2.0,
+                                &mut g_q,
+                            );
+                            for k in 0..g_q.len() {
+                                xq_1_s[k] -= g_q[k] / retained_state.diag_precond[q_off + k];
+                            }
+                        }
+                        let cayley_q_pm = [
+                            bipartite_cayley_occ(noa, nvir_q, &xq_1_a)?,
+                            bipartite_cayley_occ(nob, nvir_q, &xq_1_b)?,
+                        ];
+                        let full_occ_cc_pm: [DMatrix<f64>; 2] = std::array::from_fn(|s| {
+                            let nocc_s = self.spin_occ[s];
+                            if nocc_s == 0 {
+                                return DMatrix::zeros(n, 0);
+                            }
+                            let frame_ext_0 = self.spin_frame[s].columns(n0, nvir_q);
+                            let mut fo = &retained_state.ref_occ[s] * &cayley_q_pm[s].u11;
+                            if nvir_q > 0 {
+                                fo.gemm(1.0, &frame_ext_0, &cayley_q_pm[s].u21, 1.0);
+                            }
+                            fo
+                        });
+                        let de_cc_pm = self.evaluate_ucc_energy_with_frame(
+                            &self.spin_frame,
+                            &retained_state.ref_occ,
+                            &retained_pm,
+                            &full_occ_cc_pm,
+                            &cayley_q_pm,
+                            &dipoles_pm,
+                            &struct_pm.positions,
+                        )?;
+                        e_pm[idx] = e_1e + e_pulay + de_cc_pm;
+                    }
+                    let d_b3 = (e_pm[0] - e_pm[1]) / (2.0 * STEP_1E);
+                    grad_1e_cc[[atom, dir]] = d_b3;
+                    grad_1e_cc[[natoms - 1, dir]] -= d_b3;
+                }
+            }
+            grad += &grad_1e_cc;
+            return Ok(grad);
+        }
+
+        // Closed-shell (nspin == 1):
+        if self
+            .retained_cache
+            .borrow()
+            .as_ref()
+            .is_none_or(|(cached_xp, _)| cached_xp.as_slice() != &x_opt[..p])
+        {
+            let retained_state = self.prepare_retained(&x_opt[..p])?;
+            *self.retained_cache.borrow_mut() = Some((x_opt[..p].to_vec(), retained_state));
+        }
+        let cache_borrow = self.retained_cache.borrow();
+        let retained_state = &cache_borrow.as_ref().unwrap().1;
+
+        let nvir_p = n0 - self.nocc;
+        let mut up_occ = DMatrix::<f64>::zeros(n0, self.nocc);
+        up_occ
+            .rows_mut(0, self.nocc)
+            .copy_from(&retained_state.cayley_p.u11);
+        if nvir_p > 0 {
+            up_occ
+                .rows_mut(self.nocc, nvir_p)
+                .copy_from(&retained_state.cayley_p.u21);
+        }
+
+        let cayley_q = bipartite_cayley_occ(self.nocc, nvir_q, &x_opt[p..])?;
+        let frame_ext = self.frame.columns(n0, nvir_q);
+        let mut full_occ = &retained_state.ref_occ * &cayley_q.u11;
+        if nvir_q > 0 {
+            full_occ.gemm(1.0, &frame_ext, &cayley_q.u21, 1.0);
+        }
+        let full_density = density(&full_occ, self.nocc);
+        let (_, _, fc_full_occ, f_1e2e_full_arr) =
+            self.physical
+                .energy_fock_occ(&full_occ, &full_density, None)?;
+
+        // 2. Single-pass analytical MGGA + VV10 XC nuclear gradient increment:
+        let grad_xc = self.physical.xc_nuclear_gradient_increment(
+            &full_occ,
+            &retained_state.ref_occ,
+            self.ao2atom,
+        )?;
+        grad += &grad_xc;
+
+        // 3. Single-pass analytical 2e range-separated ERI nuclear gradient increment:
+        let grad_eri = super::gaussian_integrals::contract_eri_nuclear_gradient_increment(
+            &self.physical.structure,
+            &self.physical.ao_grid.shells,
+            self.ao2atom,
+            WB97M_V_OMEGA,
+            &full_density,
+            None,
+            &retained_state.ref_density,
+            None,
+        );
+        grad += &grad_eri;
+
+        // 4. 1e H_core(R) + Pulay overlap/frame connection + active-space RCCSD(T):
+        let delta_p_0 = &full_density - &retained_state.ref_density;
+        let h0 = matrix(&self.physical.hcore);
+        let f12_full_0 = matrix(&f_1e2e_full_arr);
+        let f12_ref_0 = matrix(&retained_state.f_1e2e);
+        let m_all_0 = self.frame.transpose() * &fc_full_occ;
+        let m_f12_0 = self.frame.transpose() * (&f12_full_0 * &full_occ);
+
+        let mut grad_1e_cc = Array2::<f64>::zeros((natoms, 3));
+        for atom in 0..(natoms - 1) {
+            for dir in 0..3 {
+                let mut e_pm = [0.0_f64; 2];
+                for (idx, sign) in [1.0_f64, -1.0_f64].iter().enumerate() {
+                    let mut struct_pm = self.physical.structure.clone();
+                    struct_pm.positions[atom][dir] += sign * STEP_1E;
+                    let calc_pm = self.native.prepare_for_structure(struct_pm.clone())?;
+                    let (_, s_pm_arr, h_pm_arr, dipoles_pm, embed_pm_arr, ext_pm_arr, _, _) =
+                        super::gaussian_integrals::EnlargedGaussianBasis::one_electron_from_basis(
+                            &struct_pm,
+                            calc_pm.basis(),
+                            None,
+                            self.radial_scales,
+                            86,
+                            Some(WB97M_V_OMEGA),
+                        )?;
+                    let s_pm = matrix(&s_pm_arr);
+                    let h_pm = matrix(&h_pm_arr);
+                    let embed_pm = matrix(&embed_pm_arr);
+                    let ext_pm = matrix(&ext_pm_arr);
+                    let mut s0_pm = embed_pm.transpose() * &s_pm * &embed_pm;
+                    for i in 0..n0 {
+                        for j in 0..i {
+                            let avg = 0.5 * (s0_pm[(i, j)] + s0_pm[(j, i)]);
+                            s0_pm[(i, j)] = avg;
+                            s0_pm[(j, i)] = avg;
+                        }
+                    }
+
+                    let c_tilde =
+                        block_lowdin_connect_native(&self.native_coeff, self.nocc, &s0_pm)?;
+                    let p_nat_pm = density(&(&c_tilde * &up_occ), self.nocc);
+                    let nat_pm = calc_pm.evaluate_cpu_density(
+                        std::slice::from_ref(&p_nat_pm),
+                        self.options,
+                        CpuDensityRequest::EnergyAndFock,
+                    )?;
+                    let fnat_pm = matrix(
+                        &nat_pm
+                            .fock
+                            .as_ref()
+                            .ok_or_else(|| invalid("missing displaced native Fock"))?[0],
+                    );
+
+                    let mut e_1e = 0.0_f64;
+                    for mu in 0..n {
+                        for nu in 0..n {
+                            e_1e += delta_p_0[[mu, nu]] * h_pm[(mu, nu)];
+                        }
+                    }
+
+                    let delta_h = &h_pm - &h0;
+                    let (c_nat_pm, f_nat_diag_pm) = relax_displaced_native_fock(
+                        &c_tilde,
+                        &fnat_pm,
+                        &retained_state.m_ret_at_q0,
+                        &retained_state.f_nat_diag,
+                        self.nocc,
+                    )?;
+                    let mut retained_pm = retained_state.clone();
+                    retained_pm.f_nat_diag = f_nat_diag_pm;
+                    let f12_ref_pm = &f12_ref_0 + &delta_h;
+                    for a_rel in 0..nvir_q {
+                        let col = ext_pm.column(a_rel);
+                        retained_pm.eps_ext_phys[a_rel] = col.dot(&(&f12_ref_pm * col));
+                    }
+
+                    let mut frame_pm = DMatrix::zeros(n, n_mo);
+                    frame_pm
+                        .columns_mut(0, n0)
+                        .copy_from(&(&embed_pm * &c_nat_pm));
+                    frame_pm.columns_mut(n0, nvir_q).copy_from(&ext_pm);
+                    let ref_occ_pm = frame_pm.columns(0, n0) * &up_occ;
+                    for i in 0..self.nocc {
+                        let c_pm = ref_occ_pm.column(i);
+                        let c_0 = retained_state.ref_occ.column(i);
+                        retained_pm.eps_occ_phys[i] = retained_state.eps_occ_phys[i]
+                            + c_pm.dot(&(&f12_ref_pm * c_pm))
+                            - c_0.dot(&(&f12_ref_0 * c_0));
+                    }
+                    let frame_ext_pm = frame_pm.columns(n0, nvir_q);
+                    let mut full_occ_0_pm = &ref_occ_pm * &cayley_q.u11;
+                    if nvir_q > 0 {
+                        full_occ_0_pm.gemm(1.0, &frame_ext_pm, &cayley_q.u21, 1.0);
+                    }
+
+                    let tr_full: f64 = full_occ_0_pm
+                        .iter()
+                        .zip(fc_full_occ.iter())
+                        .map(|(a, b)| a * b)
+                        .sum();
+                    let tr_ref: f64 = ref_occ_pm
+                        .iter()
+                        .zip(retained_state.fc_ref_occ.iter())
+                        .map(|(a, b)| a * b)
+                        .sum();
+                    let e_pulay = 4.0 * (tr_full - tr_ref);
+
+                    // 1-step preconditioned response of x_q for active-space RCCSD(T):
+                    let dm_h = frame_pm.transpose() * (&delta_h * &full_occ_0_pm);
+                    let dm_f12 =
+                        frame_pm.transpose() * (&f12_full_0 * &full_occ_0_pm) - &m_f12_0;
+                    let m_pm = &m_all_0 + dm_h + dm_f12;
+                    let m1_ext = up_occ.transpose() * m_pm.rows(0, n0);
+                    let m2_ext = m_pm.rows(n0, nvir_q).into_owned();
+                    let mut g_q = Vec::with_capacity(self.nocc * nvir_q);
+                    bipartite_cayley_pullback(&cayley_q, &m1_ext, &m2_ext, &mut g_q);
+                    let mut xq_1 = x_opt[p..].to_vec();
+                    for k in 0..g_q.len() {
+                        xq_1[k] -= g_q[k] / retained_state.diag_precond[p + k];
+                    }
+                    let cayley_q_pm = bipartite_cayley_occ(self.nocc, nvir_q, &xq_1)?;
+                    let mut full_occ_cc_pm = &retained_state.ref_occ * &cayley_q_pm.u11;
+                    if nvir_q > 0 {
+                        full_occ_cc_pm.gemm(1.0, &frame_ext, &cayley_q_pm.u21, 1.0);
+                    }
+                    let de_cc_pm = self.evaluate_cc_energy_with_frame(
+                        &self.frame,
+                        &retained_state.ref_occ,
+                        &retained_pm,
+                        &full_occ_cc_pm,
+                        &cayley_q_pm,
+                        &dipoles_pm,
+                        &struct_pm.positions,
+                    )?;
+                    e_pm[idx] = e_1e + e_pulay + de_cc_pm;
+                }
+                let d_b3 = (e_pm[0] - e_pm[1]) / (2.0 * STEP_1E);
+                grad_1e_cc[[atom, dir]] = d_b3;
+                grad_1e_cc[[natoms - 1, dir]] -= d_b3;
+            }
+        }
+        grad += &grad_1e_cc;
+        Ok(grad)
+    }
+
+    /// Evaluate the `(3 * natoms, 3 * natoms)` symmetric nuclear Hessian matrix
+    /// $\nabla_{\mathbf{R}}^2 E_{\text{revgxtb}}(\mathbf{R})$ (in Hartree/Bohr$^2$) by central
+    /// differentiation of [`Self::nuclear_gradient`], executing on WebGPU when `self.physical`
+    /// has an active GPU context or CPU otherwise.
+    pub fn nuclear_hessian(&self, x_opt: &[f64], step: f64) -> Result<Array2<f64>> {
+        if x_opt.len() != self.dimension() || x_opt.iter().any(|v| !v.is_finite()) {
+            return Err(invalid("invalid chart coordinates for nuclear_hessian"));
+        }
+        if !(1e-5..=1e-2).contains(&step) {
+            return Err(invalid("nuclear_hessian step must be in [1e-5, 1e-2] Bohr"));
+        }
+        let natoms = self.physical.structure.natoms;
+        let ndof = 3 * natoms;
+        if natoms <= 1 {
+            return Ok(Array2::zeros((ndof, ndof)));
+        }
+        let grid_level = if self.physical.grid.weights.len() > 250 * natoms {
+            1
+        } else {
+            0
+        };
+        #[cfg(feature = "webgpu")]
+        let use_gpu = self.physical.gpu.is_some();
+
+        let mut hess = Array2::<f64>::zeros((ndof, ndof));
+        // Use translational invariance: compute columns for atoms 0..(natoms - 1) and
+        // reconstruct the final atom's 3 columns as -\sum_{b=0}^{natoms-2} H_{:, 3b + dir}.
+        for atom in 0..(natoms - 1) {
+            for dir in 0..3 {
+                let col = 3 * atom + dir;
+                let mut g_pm = [Array2::<f64>::zeros((natoms, 3)), Array2::<f64>::zeros((natoms, 3))];
+                for (idx, sign) in [1.0_f64, -1.0_f64].iter().enumerate() {
+                    let mut struct_pm = self.physical.structure.clone();
+                    struct_pm.positions[atom][dir] += sign * step;
+                    let mut calc_pm = self.native.prepare_for_structure(struct_pm)?;
+                    let nat_res = calc_pm.energy(self.options)?;
+                    if !nat_res.convergence.converged {
+                        return Err(invalid("displaced native g-xTB SCF did not converge in nuclear_hessian"));
+                    }
+                    let anchor_pm = calc_pm
+                        .state()?
+                        .ok_or_else(|| invalid("missing displaced native state"))?;
+                    let space_pm = Wb97mVExternalSpace::from_native(
+                        &calc_pm,
+                        self.radial_scales,
+                        grid_level,
+                    )?;
+                    #[cfg(feature = "webgpu")]
+                    let space_pm = if use_gpu {
+                        space_pm.with_webgpu()?
+                    } else {
+                        space_pm
+                    };
+                    let matched_pm = MatchedExternalWb97mV::prepare_from_space(
+                        &calc_pm,
+                        self.options,
+                        &anchor_pm,
+                        &space_pm,
+                    )?;
+                    let zero = vec![0.0; matched_pm.dimension()];
+                    let (x_pm, _, _) = matched_pm.minimize(&zero, None, 1e-5, 40)?;
+                    g_pm[idx] = matched_pm.nuclear_gradient(&x_pm)?;
+                }
+                for a2 in 0..natoms {
+                    for d2 in 0..3 {
+                        let row = 3 * a2 + d2;
+                        let val = (g_pm[0][[a2, d2]] - g_pm[1][[a2, d2]]) / (2.0 * step);
+                        hess[[row, col]] = val;
+                        hess[[row, 3 * (natoms - 1) + dir]] -= val;
+                    }
+                }
+            }
+        }
+        for i in 0..ndof {
+            for j in 0..i {
+                let avg = 0.5 * (hess[[i, j]] + hess[[j, i]]);
+                hess[[i, j]] = avg;
+                hess[[j, i]] = avg;
+            }
+        }
+        Ok(hess)
+    }
+}
+
+fn symmetric_inv_sqrt(m: &DMatrix<f64>) -> Result<DMatrix<f64>> {
+    let n = m.nrows();
+    if n == 0 {
+        return Ok(DMatrix::zeros(0, 0));
+    }
+    let mut sym = m.clone();
+    for i in 0..n {
+        for j in 0..i {
+            let avg = 0.5 * (sym[(i, j)] + sym[(j, i)]);
+            sym[(i, j)] = avg;
+            sym[(j, i)] = avg;
+        }
+    }
+    let eig = sym.symmetric_eigen();
+    if eig.eigenvalues.iter().any(|&v| !v.is_finite() || v <= 1e-10) {
+        return Err(invalid("singular metric in symmetric_inv_sqrt"));
+    }
+    let mut scaled = eig.eigenvectors.clone();
+    for col in 0..n {
+        let s = 1.0 / eig.eigenvalues[col].sqrt();
+        scaled.column_mut(col).scale_mut(s);
+    }
+    Ok(&scaled * eig.eigenvectors.transpose())
+}
+
+fn block_lowdin_connect_native(
+    c_ref_0: &DMatrix<f64>,
+    nocc: usize,
+    s0_pm: &DMatrix<f64>,
+) -> Result<DMatrix<f64>> {
+    let n0 = c_ref_0.nrows();
+    if n0 == 0 {
+        return Ok(DMatrix::zeros(0, 0));
+    }
+    let nocc = nocc.min(n0);
+    let nvir = n0 - nocc;
+    let mut c_out = DMatrix::<f64>::zeros(n0, n0);
+    if nocc > 0 {
+        let c_occ_0 = c_ref_0.columns(0, nocc);
+        let s_occ = c_occ_0.transpose() * s0_pm * &c_occ_0;
+        let inv_sqrt_occ = symmetric_inv_sqrt(&s_occ)?;
+        let c_occ_pm = &c_occ_0 * inv_sqrt_occ;
+        c_out.columns_mut(0, nocc).copy_from(&c_occ_pm);
+        if nvir > 0 {
+            let c_vir_0 = c_ref_0.columns(nocc, nvir);
+            let proj = c_occ_pm.transpose() * (s0_pm * &c_vir_0);
+            let c_vir_proj = &c_vir_0 - &c_occ_pm * proj;
+            let s_vir = c_vir_proj.transpose() * s0_pm * &c_vir_proj;
+            let inv_sqrt_vir = symmetric_inv_sqrt(&s_vir)?;
+            let c_vir_pm = c_vir_proj * inv_sqrt_vir;
+            c_out.columns_mut(nocc, nvir).copy_from(&c_vir_pm);
+        }
+    } else if nvir > 0 {
+        let s_vir = c_ref_0.transpose() * s0_pm * c_ref_0;
+        let inv_sqrt_vir = symmetric_inv_sqrt(&s_vir)?;
+        c_out.copy_from(&(c_ref_0 * inv_sqrt_vir));
+    }
+    Ok(c_out)
+}
+
+fn relax_displaced_native_fock(
+    c_tilde: &DMatrix<f64>,
+    fnat_pm: &DMatrix<f64>,
+    m_ret_0: &DMatrix<f64>,
+    f_nat_diag_0: &[f64],
+    nocc: usize,
+) -> Result<(DMatrix<f64>, Vec<f64>)> {
+    let n0 = c_tilde.nrows();
+    let nocc = nocc.min(n0);
+    let mut f_tilde = c_tilde.transpose() * fnat_pm * c_tilde;
+    for p in 0..n0 {
+        for q in 0..p {
+            let avg = 0.5 * (f_tilde[(p, q)] + f_tilde[(q, p)]);
+            f_tilde[(p, q)] = avg;
+            f_tilde[(q, p)] = avg;
+        }
+    }
+    const ETA_SQ: f64 = 0.02 * 0.02;
+    const CPHF_SCREEN: f64 = 0.60;
+    let f_nat_diag: Vec<f64> = (0..n0)
+        .map(|k| {
+            let e0 = f_nat_diag_0.get(k).copied().unwrap_or(f_tilde[(k, k)]);
+            e0 + CPHF_SCREEN * (f_tilde[(k, k)] - e0)
+        })
+        .collect();
+    if nocc == 0 || nocc == n0 {
+        return Ok((c_tilde.clone(), f_nat_diag));
+    }
+    let mut m = DMatrix::<f64>::identity(n0, n0);
+    for i in 0..nocc {
+        let ei = f_tilde[(i, i)];
+        for a in nocc..n0 {
+            let de = f_tilde[(a, a)] - ei;
+            let f_0 = if a < m_ret_0.nrows() && i < m_ret_0.ncols() {
+                m_ret_0[(a, i)]
+            } else {
+                0.0
+            };
+            let df_ai = f_tilde[(a, i)] - f_0;
+            let u_ai = -CPHF_SCREEN * df_ai * de / (de * de + ETA_SQ);
+            m[(a, i)] = u_ai;
+            m[(i, a)] = -u_ai;
+        }
+    }
+    let mtm = m.transpose() * &m;
+    let inv_sqrt = symmetric_inv_sqrt(&mtm)?;
+    let u_orth = m * inv_sqrt;
+    Ok((c_tilde * u_orth, f_nat_diag))
 }
 
 /// Quasiparticle frontier levels and fundamental bandgap decomposition from [`MatchedExternalWb97mV`].

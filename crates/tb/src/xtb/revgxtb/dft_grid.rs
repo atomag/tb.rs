@@ -32,7 +32,7 @@ const TREUTLER_AHLRICHS_XI: [f64; 104] = [
 const PERIOD_BOUNDARIES: [usize; 7] = [2, 10, 18, 36, 54, 86, 118];
 
 const RAD_GRIDS: [[usize; 7]; 5] = [
-    [6, 8, 12, 18, 22, 26, 30],
+    [6, 8, 12, 14, 16, 18, 20],
     [30, 40, 50, 60, 65, 70, 75],
     [40, 60, 65, 75, 80, 85, 90],
     [50, 75, 80, 90, 95, 100, 105],
@@ -40,7 +40,7 @@ const RAD_GRIDS: [[usize; 7]; 5] = [
 ];
 
 const ANG_ORDER: [[usize; 7]; 5] = [
-    [11, 11, 15, 17, 17, 17, 17],
+    [11, 11, 15, 15, 15, 15, 15],
     [17, 23, 23, 23, 23, 23, 23],
     [23, 29, 29, 29, 29, 29, 29],
     [29, 29, 35, 35, 35, 35, 35],
@@ -581,6 +581,8 @@ pub struct MolecularGrid {
     pub coords: Vec<[f64; 3]>,
     /// Quadrature weights $w_g$ (including radial, Lebedev angular, and Treutler–Becke partition weights).
     pub weights: Vec<f64>,
+    /// Host atom index `0..natoms` on which each grid point is centered.
+    pub atom_indices: Vec<usize>,
 }
 
 impl MolecularGrid {
@@ -713,6 +715,7 @@ impl MolecularGrid {
             .sum();
         let mut coords = Vec::with_capacity(total_points);
         let mut weights = Vec::with_capacity(total_points);
+        let mut atom_indices = Vec::with_capacity(total_points);
         let mut centre_distances = vec![0.0; ncentre];
         let mut products = vec![1.0; ncentre];
 
@@ -728,6 +731,7 @@ impl MolecularGrid {
                             local_pt[2] + pos[2],
                         ]);
                         weights.push(vol);
+                        atom_indices.push(ia);
                     }
                 }
                 continue;
@@ -779,10 +783,15 @@ impl MolecularGrid {
                 if w >= 1e-10 {
                     coords.push(pt);
                     weights.push(w);
+                    atom_indices.push(ia);
                 }
             }
         }
 
-        Ok(Self { coords, weights })
+        Ok(Self {
+            coords,
+            weights,
+            atom_indices,
+        })
     }
 }

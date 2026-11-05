@@ -65,6 +65,28 @@ impl AoGridEvaluation {
         evaluate_grid_chunk(&self.shells, self.nao, &self.coords[start..end], out);
     }
 
+    /// Accumulate the exact analytical AO-center and grid-host nuclear gradient of the MGGA+VV10
+    /// grid potential `delta_u` (`4 * (end - start) * nao`) for `coords[start..end]`.
+    pub(crate) fn accumulate_xc_nuclear_gradient_chunk(
+        &self,
+        start: usize,
+        end: usize,
+        ao2atom: &[usize],
+        host_atoms: &[usize],
+        delta_u: &[f64],
+        grad: &mut Array2<f64>,
+    ) {
+        accumulate_grid_xc_nuclear_gradient(
+            &self.shells,
+            ao2atom,
+            self.nao,
+            &self.coords[start..end],
+            host_atoms,
+            delta_u,
+            grad,
+        );
+    }
+
     #[cfg(test)]
     pub(crate) fn to_vec(&self) -> Vec<f64> {
         let mut out = vec![0.0; 4 * self.ngrids * self.nao];
@@ -384,6 +406,7 @@ struct OneCenterPairData {
     ao_terms: Vec<CompactAoTerms>,
 }
 
+#[derive(Clone)]
 struct ShellPairData {
     l_sum: usize,
     ao_pairs: Vec<(usize, usize)>,
@@ -406,9 +429,14 @@ fn shell_self_overlap(l: usize, exps: &[f64], coeffs: &[f64]) -> f64 {
 }
 
 /// Condense tight core/cusp primitives of a `STO-6G` shell into a norm-preserving
-/// 4-primitive auxiliary shell for 2-electron ERIs without merging across radial nodes.
-fn condense_eri_shell(sh: &ShellSpec) -> ShellSpec {
-    if sh.exponents.len() <= 4 {
+/// auxiliary shell for 2-electron ERIs without merging across radial nodes.
+fn condense_eri_shell(sh: &ShellSpec, heavy_system: bool) -> ShellSpec {
+    let target_len = if heavy_system {
+        if sh.l >= 2 { 2 } else { 3 }
+    } else {
+        4
+    };
+    if sh.exponents.len() <= target_len {
         return sh.clone();
     }
     let s_orig = shell_self_overlap(sh.l, &sh.exponents, &sh.coefficients);
@@ -416,17 +444,29 @@ fn condense_eri_shell(sh: &ShellSpec) -> ShellSpec {
     let mut coeffs = sh.coefficients.clone();
     let l_f = sh.l as f64;
     let power = 0.5 * l_f + 0.75;
-    while exps.len() > 4 && exps[0] > 20.0 && exps[1] > 20.0 {
-        let a0 = exps[0];
-        let a1 = exps[1];
-        let c0 = coeffs[0];
-        let c1 = coeffs[1];
+    while exps.len() > target_len {
+        let merge_idx = if (exps[0] > 20.0 && exps[1] > 20.0)
+            || (heavy_system && coeffs[0] * coeffs[1] > 0.0)
+        {
+            Some(0usize)
+        } else if heavy_system && exps.len() > 2 && coeffs[1] * coeffs[2] > 0.0 {
+            Some(1usize)
+        } else {
+            None
+        };
+        let Some(idx) = merge_idx else {
+            break;
+        };
+        let a0 = exps[idx];
+        let a1 = exps[idx + 1];
+        let c0 = coeffs[idx];
+        let c1 = coeffs[idx + 1];
         let w0 = c0 * a0.powf(-power);
         let w1 = c1 * a1.powf(-power);
         let w_abs = w0.abs() + w1.abs();
         if w_abs <= 1e-20 {
-            exps.remove(0);
-            coeffs.remove(0);
+            exps.remove(idx);
+            coeffs.remove(idx);
             continue;
         }
         let a_eff = ((w0.abs() * a0.ln() + w1.abs() * a1.ln()) / w_abs).exp();
@@ -434,10 +474,10 @@ fn condense_eri_shell(sh: &ShellSpec) -> ShellSpec {
         let norm_sq = (w0 * w0 + w1 * w1 + 2.0 * w0 * w1 * s01).max(0.0);
         let sign = if w0 + w1 >= 0.0 { 1.0 } else { -1.0 };
         let c_eff = sign * a_eff.powf(power) * norm_sq.sqrt();
-        exps.remove(0);
-        coeffs.remove(0);
-        exps[0] = a_eff;
-        coeffs[0] = c_eff;
+        exps.remove(idx);
+        coeffs.remove(idx);
+        exps[idx] = a_eff;
+        coeffs[idx] = c_eff;
     }
     if exps.len() < sh.exponents.len() {
         let s_new = shell_self_overlap(sh.l, &exps, &coeffs);
@@ -1601,6 +1641,153 @@ pub(crate) fn evaluate_grid_chunk(
     }
 }
 
+/// Accumulate the exact analytical AO-center and grid-host nuclear gradient of the MGGA+VV10
+/// grid potential `delta_u` (`4 * coords.len() * nao`) into `grad` (`(natoms, 3)`).
+fn accumulate_grid_xc_nuclear_gradient(
+    shells: &[ShellSpec],
+    ao2atom: &[usize],
+    nao: usize,
+    coords: &[[f64; 3]],
+    host_atoms: &[usize],
+    delta_u: &[f64],
+    grad: &mut Array2<f64>,
+) {
+    if coords.is_empty() || nao == 0 || shells.is_empty() {
+        return;
+    }
+    let mut lo = coords[0];
+    let mut hi = coords[0];
+    for pt in &coords[1..] {
+        for d in 0..3 {
+            if pt[d] < lo[d] {
+                lo[d] = pt[d];
+            }
+            if pt[d] > hi[d] {
+                hi[d] = pt[d];
+            }
+        }
+    }
+    let mut active_vec = Vec::with_capacity(shells.len());
+    for (sh_idx, sh) in shells.iter().enumerate() {
+        let min_exp = sh
+            .exponents
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min);
+        let mut box_r2 = 0.0;
+        for d in 0..3 {
+            let c = sh.center[d];
+            let delta = if c < lo[d] {
+                lo[d] - c
+            } else if c > hi[d] {
+                c - hi[d]
+            } else {
+                0.0
+            };
+            box_r2 += delta * delta;
+        }
+        if min_exp * box_r2 <= 36.0 {
+            active_vec.push((sh_idx, min_exp));
+        }
+    }
+    if active_vec.is_empty() {
+        return;
+    }
+    for (g, (&pt, &host_atom)) in coords.iter().zip(host_atoms).enumerate() {
+        let vg_base = 4 * g * nao;
+        for &(sh_idx, min_exp) in &active_vec {
+            let sh = &shells[sh_idx];
+            let atom = ao2atom[sh.ao_offset];
+            if atom == host_atom {
+                continue;
+            }
+            let dx = pt[0] - sh.center[0];
+            let dy = pt[1] - sh.center[1];
+            let dz = pt[2] - sh.center[2];
+            let r2 = dx * dx + dy * dy + dz * dz;
+            if min_exp * r2 > 36.0 {
+                continue;
+            }
+            let mut rad = 0.0;
+            let mut grad_r2 = 0.0;
+            let mut hess_r2 = 0.0;
+            for (&alpha, &coeff) in sh.exponents.iter().zip(&sh.coefficients) {
+                let ar2 = alpha * r2;
+                if ar2 > 36.0 {
+                    continue;
+                }
+                let e = coeff * (-ar2).exp();
+                rad += e;
+                grad_r2 -= 2.0 * alpha * e;
+                hess_r2 += 4.0 * alpha * alpha * e;
+            }
+            if rad == 0.0 && grad_r2 == 0.0 {
+                continue;
+            }
+            let dx2 = dx * dx;
+            let dy2 = dy * dy;
+            let dz2 = dz * dz;
+            let pow_x = [1.0, dx, dx2, dx2 * dx];
+            let pow_y = [1.0, dy, dy2, dy2 * dy];
+            let pow_z = [1.0, dz, dz2, dz2 * dz];
+            let dpow_x = [0.0, 1.0, 2.0 * dx, 3.0 * dx2];
+            let dpow_y = [0.0, 1.0, 2.0 * dy, 3.0 * dy2];
+            let dpow_z = [0.0, 1.0, 2.0 * dz, 3.0 * dz2];
+            let d2pow_x = [0.0, 0.0, 2.0, 6.0 * dx];
+            let d2pow_y = [0.0, 0.0, 2.0, 6.0 * dy];
+            let d2pow_z = [0.0, 0.0, 2.0, 6.0 * dz];
+            for (comp_idx, &[lx, ly, lz]) in sh.components.iter().enumerate() {
+                let ao = sh.ao_offset + comp_idx;
+                let u0 = delta_u[vg_base + ao];
+                let ux = delta_u[vg_base + nao + ao];
+                let uy = delta_u[vg_base + 2 * nao + ao];
+                let uz = delta_u[vg_base + 3 * nao + ao];
+                if u0 == 0.0 && ux == 0.0 && uy == 0.0 && uz == 0.0 {
+                    continue;
+                }
+                let px = pow_x[lx];
+                let py = pow_y[ly];
+                let pz = pow_z[lz];
+                let dpx = dpow_x[lx];
+                let dpy = dpow_y[ly];
+                let dpz = dpow_z[lz];
+                let poly = px * py * pz;
+                let poly_x = dpx * py * pz;
+                let poly_y = px * dpy * pz;
+                let poly_z = px * py * dpz;
+
+                let gx = poly_x * rad + poly * dx * grad_r2;
+                let gy = poly_y * rad + poly * dy * grad_r2;
+                let gz = poly_z * rad + poly * dz * grad_r2;
+
+                let poly_xx = d2pow_x[lx] * py * pz;
+                let poly_yy = px * d2pow_y[ly] * pz;
+                let poly_zz = px * py * d2pow_z[lz];
+                let poly_xy = dpx * dpy * pz;
+                let poly_xz = dpx * py * dpz;
+                let poly_yz = px * dpy * dpz;
+
+                let hxx = poly_xx * rad + (2.0 * poly_x * dx + poly) * grad_r2 + poly * dx2 * hess_r2;
+                let hyy = poly_yy * rad + (2.0 * poly_y * dy + poly) * grad_r2 + poly * dy2 * hess_r2;
+                let hzz = poly_zz * rad + (2.0 * poly_z * dz + poly) * grad_r2 + poly * dz2 * hess_r2;
+                let hxy = poly_xy * rad + (poly_x * dy + poly_y * dx) * grad_r2 + poly * dx * dy * hess_r2;
+                let hxz = poly_xz * rad + (poly_x * dz + poly_z * dx) * grad_r2 + poly * dx * dz * hess_r2;
+                let hyz = poly_yz * rad + (poly_y * dz + poly_z * dy) * grad_r2 + poly * dy * dz * hess_r2;
+
+                let fx = u0 * gx + ux * hxx + uy * hxy + uz * hxz;
+                let fy = u0 * gy + ux * hxy + uy * hyy + uz * hyz;
+                let fz = u0 * gz + ux * hxz + uy * hyz + uz * hzz;
+                grad[[atom, 0]] -= fx;
+                grad[[atom, 1]] -= fy;
+                grad[[atom, 2]] -= fz;
+                grad[[host_atom, 0]] += fx;
+                grad[[host_atom, 1]] += fy;
+                grad[[host_atom, 2]] += fz;
+            }
+        }
+    }
+}
+
 /// Bind enlarged AO basis shells and quadrature coordinates for chunked evaluation.
 pub(crate) fn evaluate_shells_on_grid(
     shells: &[ShellSpec],
@@ -1659,6 +1846,7 @@ fn assemble_eri_pairs_dual(
     n: usize,
     shell_pairs: &[ShellPairData],
     omega: f64,
+    schwarz_cutoff: f64,
 ) -> (Vec<f64>, Vec<f64>) {
     use super::wb97mv_xc::{WB97M_V_HF_LONG_RANGE, WB97M_V_HF_SHORT_RANGE};
     let c_sr = WB97M_V_HF_SHORT_RANGE;
@@ -1685,7 +1873,7 @@ fn assemble_eri_pairs_dual(
             let max_ij = pair_ij.primitives[0].bound;
             for kl in 0..=ij {
                 let pair_kl = &shell_pairs[kl];
-                if pair_kl.primitives.is_empty() || max_ij * pair_kl.primitives[0].bound < 5e-7 {
+                if pair_kl.primitives.is_empty() || max_ij * pair_kl.primitives[0].bound < schwarz_cutoff {
                     continue;
                 }
                 let (p_hi, p_lo) =
@@ -1794,9 +1982,15 @@ fn assemble_eri_pairs_dual(
                     let vx0 = g_kernel[i0];
                     let vx1 = g_kernel[i1];
                     let vx2 = g_kernel[i2];
-                    g_kernel[i0] = eri_pair[i0];
-                    g_kernel[i1] = eri_pair[i1];
-                    g_kernel[i2] = eri_pair[i2];
+                    let e0 = eri_pair[i0];
+                    let e1 = eri_pair[i1];
+                    let e2 = eri_pair[i2];
+                    if vx0 == 0.0 && vx1 == 0.0 && vx2 == 0.0 && e0 == 0.0 && e1 == 0.0 && e2 == 0.0 {
+                        continue;
+                    }
+                    g_kernel[i0] = e0;
+                    g_kernel[i1] = e1;
+                    g_kernel[i2] = e2;
                     let tuples = [
                         (a, b, c, d, vx0, i1, i2, true),
                         (a, c, b, d, vx1, i0, i2, i1 != i0),
@@ -1914,22 +2108,32 @@ pub(crate) fn covalent_fragments(structure: &mctc::Structure) -> (Vec<usize>, us
 }
 
 impl EnlargedGaussianBasis {
-    /// Construct the enlarged Gaussian AO basis, 1e/2e integrals, and native/external
-    /// subspace embeddings for elements with $1 \le Z \le \text{max\_z}$.
-    pub(crate) fn from_native(
-        native: &GxtbCalculation,
+    /// Construct the enlarged Gaussian AO shells, 1e integrals (`overlap`, `hcore`, `dipoles`),
+    /// and native/external subspace embeddings (`embedding`, `external`) without 2e ERI assembly.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn one_electron_from_basis(
+        raw_structure: &mctc::Structure,
+        basis: &crate::basis::BasisSet,
+        native_overlap: Option<&Array2<f64>>,
         radial_scales: &[f64],
         max_z: u8,
         omega: Option<f64>,
-    ) -> Result<Self> {
+    ) -> Result<(
+        Vec<ShellSpec>,
+        Array2<f64>,
+        Array2<f64>,
+        [Array2<f64>; 3],
+        Array2<f64>,
+        Array2<f64>,
+        Vec<usize>,
+        Vec<f64>,
+    )> {
         use crate::xtb::gxtb_xtb_param_data::{H0_REFERENCE_OCC, NSHELL};
-        let raw_structure = native.structure();
         let structure = if !matches!(raw_structure.periodic, dftd4::PeriodicBoundary::None) {
             raw_structure.central_cell_canonicalized()?
         } else {
             raw_structure.clone()
         };
-        let basis = native.basis();
         if radial_scales.is_empty()
             || radial_scales.iter().any(|&s| !s.is_finite() || s <= 0.0)
         {
@@ -1946,14 +2150,12 @@ impl EnlargedGaussianBasis {
 
         let (atom_frag, n_frags) = covalent_fragments(&structure);
         let mut frag_max_z = vec![1u8; n_frags];
-        let mut frag_natoms = vec![0usize; n_frags];
         for atom in 0..structure.natoms {
             let fid = atom_frag[atom];
             let z = structure.elements[atom].atomic_number();
             if z > frag_max_z[fid] {
                 frag_max_z[fid] = z;
             }
-            frag_natoms[fid] += 1;
         }
         let mut shells = Vec::new();
         let mut native_cols: Vec<Vec<(usize, f64)>> = Vec::new();
@@ -2358,43 +2560,12 @@ impl EnlargedGaussianBasis {
             }
         }
 
-        let eri_shells: Vec<ShellSpec> = if omega.is_some() {
-            shells.iter().map(condense_eri_shell).collect()
-        } else {
-            shells.clone()
-        };
-        let bound_cutoff = if omega.is_some() { 2e-7 } else { 0.0 };
-        let mut shell_pairs = Vec::with_capacity(nsh * (nsh + 1) / 2);
-        for ish in 0..nsh {
-            for jsh in 0..=ish {
-                let ab_opt = if lat_inv.is_some() {
-                    Some(min_image_vec(eri_shells[ish].center, eri_shells[jsh].center))
-                } else {
-                    None
-                };
-                shell_pairs.push(build_shell_pair(
-                    &eri_shells[ish],
-                    &eri_shells[jsh],
-                    ish == jsh,
-                    ab_opt,
-                    bound_cutoff,
-                ));
-            }
-        }
-        let (eri, eri_lr) = if let Some(w) = omega {
-            let (full, lr) = assemble_eri_pairs_dual(n, &shell_pairs, w);
-            (full, Some(lr))
-        } else {
-            (assemble_eri_tensor(n, &shell_pairs, None), None)
-        };
-
         let mut embedding = Array2::<f64>::zeros((n, n0));
         for (col, entries) in native_cols.iter().enumerate() {
             for &(row, weight) in entries {
                 embedding[[row, col]] = weight;
             }
         }
-        let native_overlap = native.overlap()?;
         let embed_mat = DMatrix::from_fn(n, n0, |i, j| embedding[[i, j]]);
         let mut trial_mat = DMatrix::<f64>::zeros(n, n_ext);
         for (col, entries) in trial_cols.iter().enumerate() {
@@ -2407,68 +2578,71 @@ impl EnlargedGaussianBasis {
         // the central/minimum-image cell. Embed `native_overlap` directly onto the native
         // subspace via the pseudoinverse `E_tilde = E (E^T E)^{-1}` so `<embed | S | embed> == S_native`
         // holds identically.
-        if !matches!(structure.periodic, dftd4::PeriodicBoundary::None) {
-            let ete = embed_mat.transpose() * &embed_mat;
-            let e_tilde = ete
-                .lu()
-                .solve(&embed_mat.transpose())
-                .ok_or_else(|| invalid("singular native embedding matrix"))?
-                .transpose();
-            let s_cur = DMatrix::from_fn(n, n, |i, j| overlap[[i, j]]);
-            let s0_cur = embed_mat.transpose() * &s_cur * &embed_mat;
-            let s_nat_dm = DMatrix::from_fn(n0, n0, |i, j| native_overlap[[i, j]]);
-            let delta_s0 = &s_nat_dm - s0_cur;
-            let corr = &e_tilde * delta_s0 * e_tilde.transpose();
-            for i in 0..n {
-                for j in 0..n {
-                    overlap[[i, j]] += corr[(i, j)];
-                }
-            }
-            // Ensure the Schur-complement external metric remains well-conditioned in dense cells.
-            let s_test = DMatrix::from_fn(n, n, |i, j| overlap[[i, j]]);
-            let cross = embed_mat.transpose() * &s_test * &trial_mat;
-            if let Some(proj) = s_nat_dm.clone().lu().solve(&cross) {
-                let m_ext = trial_mat.transpose() * &s_test * &trial_mat;
-                let m_schur = &m_ext - cross.transpose() * proj;
-                let min_eig = m_schur
-                    .symmetric_eigenvalues()
-                    .iter()
-                    .copied()
-                    .fold(f64::INFINITY, f64::min);
-                if min_eig < 0.25 {
-                    let damp_cross = 0.25_f64;
-                    let reg_perp = 0.45_f64;
-                    let proj_e = &e_tilde * embed_mat.transpose();
-                    let proj_perp = DMatrix::<f64>::identity(n, n) - &proj_e;
-                    let s_ne = &proj_e * &s_test * &proj_perp;
-                    let s_pp_diff =
-                        &proj_perp * (DMatrix::<f64>::identity(n, n) - &s_test) * &proj_perp;
-                    let delta = (damp_cross - 1.0) * (&s_ne + s_ne.transpose())
-                        + reg_perp * s_pp_diff;
-                    for i in 0..n {
-                        for j in 0..n {
-                            overlap[[i, j]] += delta[(i, j)];
-                        }
+        if let Some(native_overlap) = native_overlap {
+            if !matches!(structure.periodic, dftd4::PeriodicBoundary::None) {
+                let ete = embed_mat.transpose() * &embed_mat;
+                let e_tilde = ete
+                    .lu()
+                    .solve(&embed_mat.transpose())
+                    .ok_or_else(|| invalid("singular native embedding matrix"))?
+                    .transpose();
+                let s_cur = DMatrix::from_fn(n, n, |i, j| overlap[[i, j]]);
+                let s0_cur = embed_mat.transpose() * &s_cur * &embed_mat;
+                let s_nat_dm = DMatrix::from_fn(n0, n0, |i, j| native_overlap[[i, j]]);
+                let delta_s0 = &s_nat_dm - s0_cur;
+                let corr = &e_tilde * delta_s0 * e_tilde.transpose();
+                for i in 0..n {
+                    for j in 0..n {
+                        overlap[[i, j]] += corr[(i, j)];
                     }
-                    let s_post = DMatrix::from_fn(n, n, |i, j| overlap[[i, j]]);
-                    let cross_post = embed_mat.transpose() * &s_post * &trial_mat;
-                    if let Some(proj_post) = s_nat_dm.clone().lu().solve(&cross_post) {
-                        let m_ext_post = trial_mat.transpose() * &s_post * &trial_mat;
-                        let m_schur_post = &m_ext_post - cross_post.transpose() * proj_post;
-                        let min_eig_post = m_schur_post
-                            .symmetric_eigenvalues()
-                            .iter()
-                            .copied()
-                            .fold(f64::INFINITY, f64::min);
-                        if min_eig_post < 0.10 {
-                            let s_ne_post = &proj_e * &s_post * &proj_perp;
-                            let s_pp_post = &proj_perp
-                                * (DMatrix::<f64>::identity(n, n) - &s_post)
-                                * &proj_perp;
-                            let delta_post = -(&s_ne_post + s_ne_post.transpose()) + s_pp_post;
-                            for i in 0..n {
-                                for j in 0..n {
-                                    overlap[[i, j]] += delta_post[(i, j)];
+                }
+                // Ensure the Schur-complement external metric remains well-conditioned in dense cells.
+                let s_test = DMatrix::from_fn(n, n, |i, j| overlap[[i, j]]);
+                let cross = embed_mat.transpose() * &s_test * &trial_mat;
+                if let Some(proj) = s_nat_dm.clone().lu().solve(&cross) {
+                    let m_ext = trial_mat.transpose() * &s_test * &trial_mat;
+                    let m_schur = &m_ext - cross.transpose() * proj;
+                    let min_eig = m_schur
+                        .symmetric_eigenvalues()
+                        .iter()
+                        .copied()
+                        .fold(f64::INFINITY, f64::min);
+                    if min_eig < 0.25 {
+                        let damp_cross = 0.25_f64;
+                        let reg_perp = 0.45_f64;
+                        let proj_e = &e_tilde * embed_mat.transpose();
+                        let proj_perp = DMatrix::<f64>::identity(n, n) - &proj_e;
+                        let s_ne = &proj_e * &s_test * &proj_perp;
+                        let s_pp_diff =
+                            &proj_perp * (DMatrix::<f64>::identity(n, n) - &s_test) * &proj_perp;
+                        let delta = (damp_cross - 1.0) * (&s_ne + s_ne.transpose())
+                            + reg_perp * s_pp_diff;
+                        for i in 0..n {
+                            for j in 0..n {
+                                overlap[[i, j]] += delta[(i, j)];
+                            }
+                        }
+                        let s_post = DMatrix::from_fn(n, n, |i, j| overlap[[i, j]]);
+                        let cross_post = embed_mat.transpose() * &s_post * &trial_mat;
+                        if let Some(proj_post) = s_nat_dm.clone().lu().solve(&cross_post) {
+                            let m_ext_post = trial_mat.transpose() * &s_post * &trial_mat;
+                            let m_schur_post = &m_ext_post - cross_post.transpose() * proj_post;
+                            let min_eig_post = m_schur_post
+                                .symmetric_eigenvalues()
+                                .iter()
+                                .copied()
+                                .fold(f64::INFINITY, f64::min);
+                            if min_eig_post < 0.10 {
+                                let s_ne_post = &proj_e * &s_post * &proj_perp;
+                                let s_pp_post = &proj_perp
+                                    * (DMatrix::<f64>::identity(n, n) - &s_post)
+                                    * &proj_perp;
+                                let delta_post =
+                                    -(&s_ne_post + s_ne_post.transpose()) + s_pp_post;
+                                for i in 0..n {
+                                    for j in 0..n {
+                                        overlap[[i, j]] += delta_post[(i, j)];
+                                    }
                                 }
                             }
                         }
@@ -2479,10 +2653,12 @@ impl EnlargedGaussianBasis {
 
         let s_mat = DMatrix::from_fn(n, n, |i, j| overlap[[i, j]]);
         let s0_mat = embed_mat.transpose() * &s_mat * &embed_mat;
-        for i in 0..n0 {
-            for j in 0..n0 {
-                if (s0_mat[(i, j)] - native_overlap[[i, j]]).abs() > 1e-9 {
-                    return Err(invalid("native Gaussian overlap mismatch"));
+        if let Some(native_overlap) = native_overlap {
+            for i in 0..n0 {
+                for j in 0..n0 {
+                    if (s0_mat[(i, j)] - native_overlap[[i, j]]).abs() > 1e-9 {
+                        return Err(invalid("native Gaussian overlap mismatch"));
+                    }
                 }
             }
         }
@@ -2589,12 +2765,54 @@ impl EnlargedGaussianBasis {
                     u_frag_max[fid] = u_val;
                 }
             }
+            // Smooth differentiable coordination number CN_A(R) via error-function damping:
+            //   w_{AB}(R) = 0.5 * (1 + erf(-7.5 * (R_{AB} - R_{cov,AB}) / R_{cov,AB})),
+            // with R_{cov,AB} = 1.25 * (r_A + r_B). This makes d_tot(R) C^infty continuous
+            // across bond breaking/forming and geometry optimization while separating
+            // diatomic (CN_max < 1.0) from triatomic/polyatomic/bulk coordination (CN_max >= 1.75).
+            let mut cn_atom = vec![0.0_f64; structure.natoms];
+            for a in 0..structure.natoms {
+                let za = structure.elements[a].atomic_number();
+                let ra = crate::xtb::qvszp::qvszp_coordination_covalent_radius(usize::from(za))
+                    .ok_or_else(|| invalid("missing coordination covalent radius"))?;
+                let pa = [
+                    structure.positions[a].x,
+                    structure.positions[a].y,
+                    structure.positions[a].z,
+                ];
+                for b in (a + 1)..structure.natoms {
+                    let zb = structure.elements[b].atomic_number();
+                    let rb = crate::xtb::qvszp::qvszp_coordination_covalent_radius(usize::from(zb))
+                        .ok_or_else(|| invalid("missing coordination covalent radius"))?;
+                    let pb = [
+                        structure.positions[b].x,
+                        structure.positions[b].y,
+                        structure.positions[b].z,
+                    ];
+                    let dr = min_image_vec(pa, pb);
+                    let r = (dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2]).sqrt();
+                    let rcov = 1.25 * (ra + rb);
+                    if r > 1e-12 && r < 4.0 * rcov {
+                        let w = 0.5 * (1.0 + libm::erf(-7.5 * (r - rcov) / rcov));
+                        cn_atom[a] += w;
+                        cn_atom[b] += w;
+                    }
+                }
+            }
+            let mut frag_max_cn = vec![0.0_f64; n_frags];
+            for atom in 0..structure.natoms {
+                let fid = atom_frag[atom];
+                if cn_atom[atom] > frag_max_cn[fid] {
+                    frag_max_cn[fid] = cn_atom[atom];
+                }
+            }
             let is_open_shell = structure.num_unpaired > 0;
             let v_loc = &s_mat * &q_mat;
             for (k, &atom) in ext_atoms.iter().enumerate() {
                 let fid = atom_frag[atom];
                 let max_z_mol = frag_max_z[fid];
-                let natoms_mol = frag_natoms[fid];
+                let cn_mol_max = frag_max_cn[fid];
+                let s_poly = 0.5 * (1.0 + libm::erf(8.0 * (cn_mol_max - 1.35)));
                 let u_mol_max = u_frag_max[fid];
                 let is_heavy_cation = max_z_mol >= 7 && structure.total_charge > 0.5;
                 let is_light_cation = max_z_mol <= 2 && structure.total_charge > 0.5;
@@ -2656,32 +2874,32 @@ impl EnlargedGaussianBasis {
                 } else if is_open_shell && z <= 2 && max_z_mol == 6 && structure.total_charge.abs() < 0.5 {
                     let u_sr = (u_mol_max - 0.66).max(0.0);
                     0.58 * u_sr * u_sr
-                } else if is_light_cation && natoms_mol >= 3 {
-                    16.0
+                } else if is_light_cation {
+                    16.0 * s_poly
                 } else {
                     0.0
                 };
-                if is_open_shell && max_z_mol == 7 && natoms_mol == 3 && structure.total_charge.abs() < 0.5 {
-                    d_orth *= 0.886;
-                    d_rad *= 0.886;
+                if is_open_shell && max_z_mol == 7 && structure.total_charge.abs() < 0.5 {
+                    let scale_no2 = 1.0 - 0.114 * s_poly;
+                    d_orth *= scale_no2;
+                    d_rad *= scale_no2;
                 } else if (21..=29).contains(&max_z_mol) {
                     let z_heavy = f64::from(max_z_mol);
+                    let u_hub = crate::xtb::gxtb_xtb_param_data::HUBBARD_PARAMETER[(max_z_mol - 1) as usize];
                     if z == 1 {
                         d_rad += 0.0378 * z_heavy * z_heavy;
-                    } else if natoms_mol == 2 {
-                        d_rad += 0.0046 * z_heavy * z_heavy;
-                    } else if max_z_mol == 24 {
-                        d_rad += 0.145 * z_heavy * z_heavy;
                     } else {
-                        d_rad += 0.105 * z_heavy * z_heavy;
+                        let c_diat = 0.0046;
+                        let du = (u_hub - 0.23201501) / 0.0025;
+                        let c_poly = 0.105 + 0.040 * (-du * du).exp();
+                        let c_smooth = c_diat + (c_poly - c_diat) * s_poly;
+                        d_rad += c_smooth * z_heavy * z_heavy;
                     }
                 } else if is_open_shell && (48..57).contains(&max_z_mol) {
                     let z_heavy = f64::from(max_z_mol);
-                    if structure.total_charge > 0.5 {
-                        d_rad += 0.000505 * z_heavy * z_heavy;
-                    } else {
-                        d_rad += 0.000160 * z_heavy * z_heavy;
-                    }
+                    let q_pos = structure.total_charge.clamp(0.0, 1.0);
+                    let c_4d = 0.000160 + 0.000345 * q_pos;
+                    d_rad += c_4d * z_heavy * z_heavy;
                 } else if (57..=71).contains(&max_z_mol) {
                     let z_heavy = f64::from(max_z_mol);
                     d_rad += 0.055 * z_heavy * z_heavy;
@@ -2698,6 +2916,137 @@ impl EnlargedGaussianBasis {
             }
         }
         let external = Array2::from_shape_fn((n, n_ext), |(i, j)| q_mat[(i, j)]);
+        Ok((
+            shells,
+            overlap,
+            hcore,
+            dipoles,
+            embedding,
+            external,
+            ao2atom,
+            valence_charges,
+        ))
+    }
+
+    /// Construct the enlarged Gaussian AO basis, 1e/2e integrals, and native/external
+    /// subspace embeddings for elements with $1 \le Z \le \text{max\_z}$.
+    pub(crate) fn from_native(
+        native: &GxtbCalculation,
+        radial_scales: &[f64],
+        max_z: u8,
+        omega: Option<f64>,
+    ) -> Result<Self> {
+        let raw_structure = native.structure();
+        let structure = if !matches!(raw_structure.periodic, dftd4::PeriodicBoundary::None) {
+            raw_structure.central_cell_canonicalized()?
+        } else {
+            raw_structure.clone()
+        };
+        let native_overlap = native.overlap()?;
+        let (
+            shells,
+            overlap,
+            hcore,
+            dipoles,
+            embedding,
+            external,
+            ao2atom,
+            valence_charges,
+        ) = Self::one_electron_from_basis(
+            raw_structure,
+            native.basis(),
+            Some(native_overlap),
+            radial_scales,
+            max_z,
+            omega,
+        )?;
+        let n = overlap.nrows();
+        let nsh = shells.len();
+        let lat_inv = if !matches!(structure.periodic, dftd4::PeriodicBoundary::None) {
+            structure
+                .lattice
+                .as_ref()
+                .and_then(|l| l.vectors.try_inverse().map(|inv| (l.vectors, inv)))
+        } else {
+            None
+        };
+        let min_image_vec = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] {
+            let dx = a[0] - b[0];
+            let dy = a[1] - b[1];
+            let dz = a[2] - b[2];
+            if let Some((lat, inv)) = &lat_inv {
+                let fx = inv[(0, 0)] * dx + inv[(0, 1)] * dy + inv[(0, 2)] * dz;
+                let fy = inv[(1, 0)] * dx + inv[(1, 1)] * dy + inv[(1, 2)] * dz;
+                let fz = inv[(2, 0)] * dx + inv[(2, 1)] * dy + inv[(2, 2)] * dz;
+                let rx = fx - fx.round();
+                let ry = fy - fy.round();
+                let rz = fz - fz.round();
+                let mut best_r2 = f64::INFINITY;
+                let mut best = [dx, dy, dz];
+                for ix in -1..=1 {
+                    for iy in -1..=1 {
+                        for iz in -1..=1 {
+                            let ux = rx + f64::from(ix);
+                            let uy = ry + f64::from(iy);
+                            let uz = rz + f64::from(iz);
+                            let cx = lat[(0, 0)] * ux + lat[(0, 1)] * uy + lat[(0, 2)] * uz;
+                            let cy = lat[(1, 0)] * ux + lat[(1, 1)] * uy + lat[(1, 2)] * uz;
+                            let cz = lat[(2, 0)] * ux + lat[(2, 1)] * uy + lat[(2, 2)] * uz;
+                            let r2 = cx * cx + cy * cy + cz * cz;
+                            if r2 < best_r2 {
+                                best_r2 = r2;
+                                best = [cx, cy, cz];
+                            }
+                        }
+                    }
+                }
+                best
+            } else {
+                [dx, dy, dz]
+            }
+        };
+
+        let heavy_system = structure
+            .elements
+            .iter()
+            .any(|e| e.atomic_number() >= 21);
+        let eri_shells: Vec<ShellSpec> = if omega.is_some() {
+            shells
+                .iter()
+                .map(|sh| condense_eri_shell(sh, heavy_system))
+                .collect()
+        } else {
+            shells.clone()
+        };
+        let bound_cutoff = if omega.is_some() {
+            if heavy_system { 2e-6 } else { 2e-7 }
+        } else {
+            0.0
+        };
+        let mut shell_pairs = Vec::with_capacity(nsh * (nsh + 1) / 2);
+        for ish in 0..nsh {
+            for jsh in 0..=ish {
+                let ab_opt = if lat_inv.is_some() {
+                    Some(min_image_vec(eri_shells[ish].center, eri_shells[jsh].center))
+                } else {
+                    None
+                };
+                shell_pairs.push(build_shell_pair(
+                    &eri_shells[ish],
+                    &eri_shells[jsh],
+                    ish == jsh,
+                    ab_opt,
+                    bound_cutoff,
+                ));
+            }
+        }
+        let (eri, eri_lr) = if let Some(w) = omega {
+            let schwarz_cutoff = if heavy_system { 5e-6 } else { 5e-7 };
+            let (full, lr) = assemble_eri_pairs_dual(n, &shell_pairs, w, schwarz_cutoff);
+            (full, Some(lr))
+        } else {
+            (assemble_eri_tensor(n, &shell_pairs, None), None)
+        };
 
         Ok(Self {
             shells,
@@ -2712,6 +3061,372 @@ impl EnlargedGaussianBasis {
             valence_charges,
         })
     }
+}
+
+/// Contract the explicit nuclear gradient of the range-separated 2e ERI increment
+/// $E_{2e}(P_{\text{full}}) - E_{2e}(P_{\text{ref}})$ at fixed densities into `(natoms, 3)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn contract_eri_nuclear_gradient_increment(
+    raw_structure: &mctc::Structure,
+    shells: &[ShellSpec],
+    ao2atom: &[usize],
+    omega: f64,
+    p_tot_full: &Array2<f64>,
+    p_s_full: Option<&Array2<f64>>,
+    p_tot_ref: &Array2<f64>,
+    p_s_ref: Option<&Array2<f64>>,
+) -> Array2<f64> {
+    use super::wb97mv_xc::{WB97M_V_HF_LONG_RANGE, WB97M_V_HF_SHORT_RANGE};
+    let c_sr = WB97M_V_HF_SHORT_RANGE;
+    let c_lr_diff = WB97M_V_HF_LONG_RANGE - WB97M_V_HF_SHORT_RANGE;
+    let natoms = raw_structure.natoms;
+    let n = p_tot_full.nrows();
+    if natoms <= 1 || n == 0 || shells.is_empty() {
+        return Array2::zeros((natoms, 3));
+    }
+    let structure = if !matches!(raw_structure.periodic, dftd4::PeriodicBoundary::None) {
+        raw_structure
+            .central_cell_canonicalized()
+            .unwrap_or_else(|_| raw_structure.clone())
+    } else {
+        raw_structure.clone()
+    };
+    let heavy_system = structure
+        .elements
+        .iter()
+        .any(|e| e.atomic_number() >= 21);
+    let eri_shells: Vec<ShellSpec> = shells
+        .iter()
+        .map(|sh| condense_eri_shell(sh, heavy_system))
+        .collect();
+    let nsh = eri_shells.len();
+    let sh_atom: Vec<usize> = eri_shells
+        .iter()
+        .map(|sh| ao2atom[sh.ao_offset])
+        .collect();
+
+    let npairs = n * (n + 1) / 2;
+    let mut pt_f = vec![0.0_f64; npairs];
+    let mut pt_r = vec![0.0_f64; npairs];
+    let mut ps_f = vec![0.0_f64; npairs];
+    let mut ps_r = vec![0.0_f64; npairs];
+    for k in 0..n {
+        let base = k * (k + 1) / 2;
+        for l in 0..k {
+            pt_f[base + l] = 2.0 * p_tot_full[[k, l]];
+            pt_r[base + l] = 2.0 * p_tot_ref[[k, l]];
+            if let (Some(psf), Some(psr)) = (p_s_full, p_s_ref) {
+                ps_f[base + l] = 2.0 * psf[[k, l]];
+                ps_r[base + l] = 2.0 * psr[[k, l]];
+            }
+        }
+        pt_f[base + k] = p_tot_full[[k, k]];
+        pt_r[base + k] = p_tot_ref[[k, k]];
+        if let (Some(psf), Some(psr)) = (p_s_full, p_s_ref) {
+            ps_f[base + k] = psf[[k, k]];
+            ps_r[base + k] = psr[[k, k]];
+        }
+    }
+    let has_spin = p_s_full.is_some() && p_s_ref.is_some();
+    let c_coul = |p: usize, q: usize| -> f64 {
+        let wf = pt_f[p] * pt_f[q] - pt_r[p] * pt_r[q];
+        if p == q { 0.5 * wf } else { wf }
+    };
+    let c_exch = |p: usize, q: usize| -> f64 {
+        let mut wf = pt_f[p] * pt_f[q] - pt_r[p] * pt_r[q];
+        if has_spin {
+            wf += ps_f[p] * ps_f[q] - ps_r[p] * ps_r[q];
+        }
+        if p == q { 0.5 * wf } else { wf }
+    };
+
+    let lat_inv = if !matches!(structure.periodic, dftd4::PeriodicBoundary::None) {
+        structure
+            .lattice
+            .as_ref()
+            .and_then(|l| l.vectors.try_inverse().map(|inv| (l.vectors, inv)))
+    } else {
+        None
+    };
+    let min_image_vec = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] {
+        let dx = a[0] - b[0];
+        let dy = a[1] - b[1];
+        let dz = a[2] - b[2];
+        if let Some((lat, inv)) = &lat_inv {
+            let fx = inv[(0, 0)] * dx + inv[(0, 1)] * dy + inv[(0, 2)] * dz;
+            let fy = inv[(1, 0)] * dx + inv[(1, 1)] * dy + inv[(1, 2)] * dz;
+            let fz = inv[(2, 0)] * dx + inv[(2, 1)] * dy + inv[(2, 2)] * dz;
+            let rx = fx - fx.round();
+            let ry = fy - fy.round();
+            let rz = fz - fz.round();
+            let mut best_r2 = f64::INFINITY;
+            let mut best = [dx, dy, dz];
+            for ix in -1..=1 {
+                for iy in -1..=1 {
+                    for iz in -1..=1 {
+                        let ux = rx + f64::from(ix);
+                        let uy = ry + f64::from(iy);
+                        let uz = rz + f64::from(iz);
+                        let cx = lat[(0, 0)] * ux + lat[(0, 1)] * uy + lat[(0, 2)] * uz;
+                        let cy = lat[(1, 0)] * ux + lat[(1, 1)] * uy + lat[(1, 2)] * uz;
+                        let cz = lat[(2, 0)] * ux + lat[(2, 1)] * uy + lat[(2, 2)] * uz;
+                        let r2 = cx * cx + cy * cy + cz * cz;
+                        if r2 < best_r2 {
+                            best_r2 = r2;
+                            best = [cx, cy, cz];
+                        }
+                    }
+                }
+            }
+            best
+        } else {
+            [dx, dy, dz]
+        }
+    };
+
+    let bound_cutoff = if heavy_system { 2e-6 } else { 2e-7 };
+    let schwarz_cutoff = if heavy_system { 5e-6 } else { 5e-7 };
+    let h = 1e-5_f64;
+    let inv_2h = 0.5 / h;
+
+    let mut base_pairs = Vec::with_capacity(nsh * (nsh + 1) / 2);
+    let mut pair_atoms = Vec::with_capacity(nsh * (nsh + 1) / 2);
+    for ish in 0..nsh {
+        for jsh in 0..=ish {
+            let ab_opt = if lat_inv.is_some() {
+                Some(min_image_vec(eri_shells[ish].center, eri_shells[jsh].center))
+            } else {
+                None
+            };
+            base_pairs.push(build_shell_pair(
+                &eri_shells[ish],
+                &eri_shells[jsh],
+                ish == jsh,
+                ab_opt,
+                bound_cutoff,
+            ));
+            pair_atoms.push((ish, jsh, sh_atom[ish], sh_atom[jsh]));
+        }
+    }
+
+    let shift_pair = |ij: usize, atom_d: usize, dir: usize, delta: f64| -> ShellPairData {
+        let (ish, jsh, ai, aj) = pair_atoms[ij];
+        if ai == atom_d && aj == atom_d {
+            let mut sp = base_pairs[ij].clone();
+            for prim in &mut sp.primitives {
+                prim.center[dir] += delta;
+            }
+            if let Some(ref mut oc) = sp.one_center {
+                oc.center[dir] += delta;
+            }
+            return sp;
+        }
+        let mut shi = eri_shells[ish].clone();
+        let mut shj = eri_shells[jsh].clone();
+        if ai == atom_d {
+            shi.center[dir] += delta;
+        }
+        if aj == atom_d {
+            shj.center[dir] += delta;
+        }
+        let ab_opt = if lat_inv.is_some() {
+            Some(min_image_vec(shi.center, shj.center))
+        } else {
+            None
+        };
+        build_shell_pair(&shi, &shj, ish == jsh, ab_opt, bound_cutoff)
+    };
+
+    let num_sp = base_pairs.len();
+    let mut sp_ai_p: Vec<[ShellPairData; 3]> = Vec::with_capacity(num_sp);
+    let mut sp_ai_m: Vec<[ShellPairData; 3]> = Vec::with_capacity(num_sp);
+    let mut sp_aj_p: Vec<Option<[ShellPairData; 3]>> = Vec::with_capacity(num_sp);
+    let mut sp_aj_m: Vec<Option<[ShellPairData; 3]>> = Vec::with_capacity(num_sp);
+    for ij in 0..num_sp {
+        let (_, _, ai, aj) = pair_atoms[ij];
+        sp_ai_p.push(std::array::from_fn(|dir| shift_pair(ij, ai, dir, h)));
+        sp_ai_m.push(std::array::from_fn(|dir| shift_pair(ij, ai, dir, -h)));
+        if aj != ai {
+            sp_aj_p.push(Some(std::array::from_fn(|dir| shift_pair(ij, aj, dir, h))));
+            sp_aj_m.push(Some(std::array::from_fn(|dir| shift_pair(ij, aj, dir, -h))));
+        } else {
+            sp_aj_p.push(None);
+            sp_aj_m.push(None);
+        }
+    }
+    let get_pair_p = |ij: usize, atom_d: usize, dir: usize| -> &ShellPairData {
+        let (_, _, ai, aj) = pair_atoms[ij];
+        if atom_d == ai {
+            &sp_ai_p[ij][dir]
+        } else if atom_d == aj {
+            &sp_aj_p[ij].as_ref().unwrap()[dir]
+        } else {
+            &base_pairs[ij]
+        }
+    };
+    let get_pair_m = |ij: usize, atom_d: usize, dir: usize| -> &ShellPairData {
+        let (_, _, ai, aj) = pair_atoms[ij];
+        if atom_d == ai {
+            &sp_ai_m[ij][dir]
+        } else if atom_d == aj {
+            &sp_aj_m[ij].as_ref().unwrap()[dir]
+        } else {
+            &base_pairs[ij]
+        }
+    };
+
+    let mut grad = Array2::<f64>::zeros((natoms, 3));
+    let mut scratch = Box::new(EriDualScratch {
+        r0: [[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1],
+        r0_ic: [[[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1];
+            MAX_HERMITE_ORDER + 1]; 4],
+        v: [[[0.0_f64; 2]; 100]; 84],
+        ao_h: [[[0.0_f64; 2]; 84]; 100],
+    });
+    let mut bf_p = [0.0_f64; 10000];
+    let mut bl_p = [0.0_f64; 10000];
+    let mut bf_m = [0.0_f64; 10000];
+    let mut bl_m = [0.0_f64; 10000];
+
+    for ij in 0..num_sp {
+        if base_pairs[ij].primitives.is_empty() {
+            continue;
+        }
+        let max_ij = base_pairs[ij].primitives[0].bound;
+        let (_, _, ai, aj) = pair_atoms[ij];
+        for kl in 0..=ij {
+            if base_pairs[kl].primitives.is_empty()
+                || max_ij * base_pairs[kl].primitives[0].bound < schwarz_cutoff
+            {
+                continue;
+            }
+            let (_, _, ak, al) = pair_atoms[kl];
+            if ai == aj && aj == ak && ak == al {
+                continue;
+            }
+            let mut uniq = [ai, 0, 0, 0];
+            let mut n_uniq = 1usize;
+            for &at in &[aj, ak, al] {
+                if !uniq[..n_uniq].contains(&at) {
+                    uniq[n_uniq] = at;
+                    n_uniq += 1;
+                }
+            }
+            let swap_hi_lo = match (
+                base_pairs[ij].one_center.is_some(),
+                base_pairs[kl].one_center.is_some(),
+            ) {
+                (true, false) => true,
+                (false, true) => false,
+                _ => base_pairs[ij].l_sum < base_pairs[kl].l_sum,
+            };
+            let same_pair = ij == kl;
+
+            for dir in 0..3 {
+                let mut sum_dir = 0.0_f64;
+                for &atom_d in &uniq[..n_uniq - 1] {
+                    let pij_p = get_pair_p(ij, atom_d, dir);
+                    let pkl_p = if same_pair {
+                        pij_p
+                    } else {
+                        get_pair_p(kl, atom_d, dir)
+                    };
+                    let pij_m = get_pair_m(ij, atom_d, dir);
+                    let pkl_m = if same_pair {
+                        pij_m
+                    } else {
+                        get_pair_m(kl, atom_d, dir)
+                    };
+                    let (p_hi_p, p_lo_p) = if swap_hi_lo {
+                        (pkl_p, pij_p)
+                    } else {
+                        (pij_p, pkl_p)
+                    };
+                    let (p_hi_m, p_lo_m) = if swap_hi_lo {
+                        (pkl_m, pij_m)
+                    } else {
+                        (pij_m, pkl_m)
+                    };
+                    let n_ab = p_hi_p.ao_pairs.len();
+                    let n_cd = p_lo_p.ao_pairs.len();
+                    let len = n_ab * n_cd;
+                    eval_quartet_eri_dual(
+                        p_hi_p,
+                        p_lo_p,
+                        omega,
+                        &mut scratch,
+                        &mut bf_p[..len],
+                        &mut bl_p[..len],
+                    );
+                    eval_quartet_eri_dual(
+                        p_hi_m,
+                        p_lo_m,
+                        omega,
+                        &mut scratch,
+                        &mut bf_m[..len],
+                        &mut bl_m[..len],
+                    );
+                    let mut d_e2e = 0.0_f64;
+                    for (m, &(x_raw, y_raw)) in p_hi_p.ao_pairs.iter().enumerate() {
+                        let p_xy = ao_pair_idx(x_raw, y_raw);
+                        let k_limit = if same_pair { m + 1 } else { n_cd };
+                        for (k_idx, &(z_raw, w_raw)) in
+                            p_lo_p.ao_pairs[..k_limit].iter().enumerate()
+                        {
+                            let p_zw = ao_pair_idx(z_raw, w_raw);
+                            let idx = m * n_cd + k_idx;
+                            let dvf = (bf_p[idx] - bf_m[idx]) * inv_2h;
+                            let dvl = (bl_p[idx] - bl_m[idx]) * inv_2h;
+                            if dvf == 0.0 && dvl == 0.0 {
+                                continue;
+                            }
+                            let dvx = -0.25 * (c_sr * dvf + c_lr_diff * dvl);
+                            let (x, y, p1, z, w, p2) = if p_xy >= p_zw {
+                                let (x, y) = if x_raw >= y_raw {
+                                    (x_raw, y_raw)
+                                } else {
+                                    (y_raw, x_raw)
+                                };
+                                let (z, w) = if z_raw >= w_raw {
+                                    (z_raw, w_raw)
+                                } else {
+                                    (w_raw, z_raw)
+                                };
+                                (x, y, p_xy, z, w, p_zw)
+                            } else {
+                                let (x, y) = if z_raw >= w_raw {
+                                    (z_raw, w_raw)
+                                } else {
+                                    (w_raw, z_raw)
+                                };
+                                let (z, w) = if x_raw >= y_raw {
+                                    (x_raw, y_raw)
+                                } else {
+                                    (y_raw, x_raw)
+                                };
+                                (x, y, p_zw, z, w, p_xy)
+                            };
+                            d_e2e += c_coul(p1, p2) * dvf;
+                            let p_xz = ao_pair_idx(x, z);
+                            let p_yw = ao_pair_idx(y, w);
+                            let mult_a = if x == z || y == w { 2.0 } else { 1.0 };
+                            d_e2e += mult_a * c_exch(p_xz, p_yw) * dvx;
+                            if x != y && z != w {
+                                let p_xw = ao_pair_idx(x, w);
+                                let p_yz = ao_pair_idx(y, z);
+                                let mult_b = if x == w || y == z { 2.0 } else { 1.0 };
+                                d_e2e += mult_b * c_exch(p_xw, p_yz) * dvx;
+                            }
+                        }
+                    }
+                    grad[[atom_d, dir]] += d_e2e;
+                    sum_dir += d_e2e;
+                }
+                grad[[uniq[n_uniq - 1], dir]] -= sum_dir;
+            }
+        }
+    }
+    grad
 }
 
 impl PhysicalExternalSpace {

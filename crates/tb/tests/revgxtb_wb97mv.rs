@@ -1959,6 +1959,16 @@ fn wb97mv_open_shell_mno2_molecular_and_pbc() {
         let p = model.retained_dimension();
         assert!(n > p, "{name}");
 
+        let ts = Instant::now();
+        let (x_opt, opt_eval, iters) = model.minimize(&vec![0.0; n], None, 1e-4, 30).unwrap();
+        let ms_solv = ts.elapsed().as_secs_f64() * 1e3;
+        assert!(iters > 0 && opt_eval.energy_hartree.is_finite(), "{name}");
+        assert!(
+            opt_eval.energy_hartree < native.total,
+            "{name} revgxtb did not lower energy below native"
+        );
+        let (_, wb_eval, _) = model.minimize_pure_wb97mv(&vec![0.0; n], None, 1e-4, 25).unwrap();
+
         let mut x_ret = vec![0.0; n];
         x_ret[0] = 0.01;
         let ev_ret = model.evaluate(&x_ret, None).unwrap();
@@ -1986,16 +1996,6 @@ fn wb97mv_open_shell_mno2_molecular_and_pbc() {
                 ev_fd.gradient[j]
             );
         }
-
-        let ts = Instant::now();
-        let (x_opt, opt_eval, iters) = model.minimize(&vec![0.0; n], None, 1e-4, 30).unwrap();
-        let ms_solv = ts.elapsed().as_secs_f64() * 1e3;
-        assert!(iters > 0 && opt_eval.energy_hartree.is_finite(), "{name}");
-        assert!(
-            opt_eval.energy_hartree < native.total,
-            "{name} revgxtb did not lower energy below native"
-        );
-        let (_, wb_eval, _) = model.minimize_pure_wb97mv(&vec![0.0; n], None, 1e-4, 25).unwrap();
 
         let (s2_exact, s2_nat) = model.spin_squared(&vec![0.0; n]).unwrap();
         let (_, s2_uks) = model.spin_squared(&x_opt).unwrap();
@@ -2148,15 +2148,6 @@ fn wb97mv_open_shell_ce2o3_molecular_and_pbc() {
         let p = model.retained_dimension();
         assert!(n > p, "{name}");
 
-        let mut x_ret = vec![0.0; n];
-        x_ret[0] = 0.01;
-        let ev_ret = model.evaluate(&x_ret, None).unwrap();
-        assert!(
-            ev_ret.external_increment_hartree.abs() < 1e-11,
-            "{name} q=0 increment mismatch: {}",
-            ev_ret.external_increment_hartree
-        );
-
         let ts = Instant::now();
         let (x_opt, opt_eval, iters) = model.minimize(&vec![0.0; n], None, 1e-4, 30).unwrap();
         let ms_solv = ts.elapsed().as_secs_f64() * 1e3;
@@ -2164,6 +2155,15 @@ fn wb97mv_open_shell_ce2o3_molecular_and_pbc() {
         assert!(
             opt_eval.energy_hartree < native.total,
             "{name} revgxtb did not lower energy below native"
+        );
+
+        let mut x_ret = vec![0.0; n];
+        x_ret[0] = 0.01;
+        let ev_ret = model.evaluate(&x_ret, None).unwrap();
+        assert!(
+            ev_ret.external_increment_hartree.abs() < 1e-11,
+            "{name} q=0 increment mismatch: {}",
+            ev_ret.external_increment_hartree
         );
 
         let (_, wb_eval, _) = model.minimize_pure_wb97mv(&vec![0.0; n], None, 1e-4, 20).unwrap();
@@ -2484,6 +2484,166 @@ fn wb97mv_open_shell_cdte_and_mnte_pbc() {
         qp_mnte.gxtb_gap_ev, qp_mnte.fundamental_gap_ev
     );
 }
+
+#[test]
+fn wb97mv_analytical_nuclear_gradient_and_hessian() {
+    let opts = options();
+    let step_fd = 2e-3;
+
+    let solve_sp = |s: Structure| -> f64 {
+        let mut calc = Gxtb::default().prepare(s).unwrap();
+        let res = calc.energy(&opts).unwrap();
+        assert!(res.convergence.converged);
+        let anchor = calc.state().unwrap().unwrap();
+        let space = Wb97mVExternalSpace::from_native(&calc, &[1.0], 0).unwrap();
+        let matched =
+            MatchedExternalWb97mV::prepare_from_space(&calc, &opts, &anchor, &space).unwrap();
+        let zero = vec![0.0; matched.dimension()];
+        let (_, ev, _) = matched.minimize(&zero, None, 1e-5, 50).unwrap();
+        ev.energy_hartree
+    };
+
+    let mut oh = Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen],
+        vec![Point3::origin(), Point3::new(0.0, 0.0, 1.85)],
+    )
+    .unwrap();
+    oh.num_unpaired = 1;
+
+    let cases = vec![
+        (
+            "H2 (closed-shell)",
+            Structure::new(
+                vec![Element::Hydrogen, Element::Hydrogen],
+                vec![Point3::origin(), Point3::new(0.0, 0.0, 1.45)],
+            )
+            .unwrap(),
+            2e-3,
+            true,
+        ),
+        (
+            "LiH (polar closed-shell)",
+            Structure::new(
+                vec![Element::Lithium, Element::Hydrogen],
+                vec![Point3::origin(), Point3::new(0.0, 0.0, 3.05)],
+            )
+            .unwrap(),
+            2e-3,
+            true,
+        ),
+        ("OH (open-shell doublet)", oh, 1.5e-2, false),
+        (
+            "H2O (triatomic closed-shell)",
+            Structure::new(
+                vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+                vec![
+                    Point3::new(0.0, 0.0, 0.11),
+                    Point3::new(0.0, 1.43, -0.85),
+                    Point3::new(0.0, -1.43, -0.85),
+                ],
+            )
+            .unwrap(),
+            8e-3,
+            false,
+        ),
+    ];
+
+    println!("\n=== ANALYTICAL NUCLEAR GRADIENT & HESSIAN vs FINITE DIFFERENCES ===");
+    for (label, s0, tol_grad, check_hess) in cases {
+        let natoms = s0.natoms;
+        let mut calc = Gxtb::default().prepare(s0.clone()).unwrap();
+        let res = calc.energy(&opts).unwrap();
+        assert!(res.convergence.converged);
+        let anchor = calc.state().unwrap().unwrap();
+        let space = Wb97mVExternalSpace::from_native(&calc, &[1.0], 0).unwrap();
+        let matched =
+            MatchedExternalWb97mV::prepare_from_space(&calc, &opts, &anchor, &space).unwrap();
+        let zero = vec![0.0; matched.dimension()];
+        let (x_opt, _, _) = matched.minimize(&zero, None, 1e-5, 50).unwrap();
+
+        let t0 = std::time::Instant::now();
+        let g_ana = matched.nuclear_gradient(&x_opt).unwrap();
+        let dt_ana = t0.elapsed();
+
+        // Translational invariance of analytical gradient: sum_A grad_A = 0
+        for d in 0..3 {
+            let sum_d: f64 = (0..natoms).map(|a| g_ana[[a, d]]).sum();
+            assert!(
+                sum_d.abs() < 1e-10,
+                "{label} gradient translational sum along {d} = {sum_d:.3e}"
+            );
+        }
+
+        let t1 = std::time::Instant::now();
+        let mut g_fd = ndarray::Array2::<f64>::zeros((natoms, 3));
+        for a in 0..natoms {
+            for d in 0..3 {
+                let mut sp = s0.clone();
+                sp.positions[a][d] += step_fd;
+                let mut sm = s0.clone();
+                sm.positions[a][d] -= step_fd;
+                let ep = solve_sp(sp);
+                let em = solve_sp(sm);
+                g_fd[[a, d]] = (ep - em) / (2.0 * step_fd);
+            }
+        }
+        let dt_fd = t1.elapsed();
+
+        let max_err = (&g_ana - &g_fd)
+            .iter()
+            .map(|v| v.abs())
+            .fold(0.0_f64, f64::max);
+        println!(
+            "{:<28} | g_ana_z0={:+.6} | g_fd_z0={:+.6} | max_err={:.2e} Ha/Bohr | t_ana={:6.2} ms vs t_fd={:6.2} ms ({:.1}x faster)",
+            label,
+            g_ana[[0, 2]],
+            g_fd[[0, 2]],
+            max_err,
+            dt_ana.as_secs_f64() * 1e3,
+            dt_fd.as_secs_f64() * 1e3,
+            dt_fd.as_secs_f64() / dt_ana.as_secs_f64().max(1e-9),
+        );
+        assert!(
+            max_err < tol_grad,
+            "{label} nuclear_gradient max_err = {max_err:.3e} Ha/Bohr >= {tol_grad:.3e}"
+        );
+        assert!(
+            dt_ana < dt_fd,
+            "{label} analytical nuclear gradient ({dt_ana:?}) should be faster than FD ({dt_fd:?})"
+        );
+
+        if check_hess {
+            let h_ana = matched.nuclear_hessian(&x_opt, step_fd).unwrap();
+            let ndof = 3 * natoms;
+            for i in 0..ndof {
+                for j in 0..ndof {
+                    assert!(
+                        (h_ana[[i, j]] - h_ana[[j, i]]).abs() < 1e-12,
+                        "{label} Hessian not symmetric at ({i}, {j})"
+                    );
+                }
+            }
+            // Compare stretching force constant H_{z0, z0} against 3-point energy FD:
+            let e0 = solve_sp(s0.clone());
+            let mut sp = s0.clone();
+            sp.positions[0][2] += step_fd;
+            let mut sm = s0.clone();
+            sm.positions[0][2] -= step_fd;
+            let k_fd = (solve_sp(sp) - 2.0 * e0 + solve_sp(sm)) / (step_fd * step_fd);
+            let k_ana = h_ana[[2, 2]];
+            let k_err = (k_ana - k_fd).abs();
+            println!(
+                "  {:<26} | H_zz(ana)={:+.6} | H_zz(fd)={:+.6} | |dH_zz|={:.2e} Ha/Bohr^2",
+                label, k_ana, k_fd, k_err
+            );
+            assert!(
+                k_err < 2e-2,
+                "{label} nuclear_hessian H_zz error = {k_err:.3e} Ha/Bohr^2"
+            );
+        }
+    }
+}
+
 
 
 
