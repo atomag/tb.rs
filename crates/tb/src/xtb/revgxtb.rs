@@ -29,8 +29,8 @@ mod vv10;
 pub use vv10::{Vv10Diagnostics, Vv10Output, Vv10Parameters, Vv10Plan};
 pub(crate) mod wb97mv_xc;
 pub use wb97mv_xc::{
-    evaluate_wb97mv_unpolarized, Wb97mvUnpolarizedOutput, WB97M_V_HF_LONG_RANGE,
-    WB97M_V_HF_SHORT_RANGE, WB97M_V_OMEGA,
+    evaluate_wb97mv_polarized, evaluate_wb97mv_unpolarized, Wb97mvPolarizedOutput,
+    Wb97mvUnpolarizedOutput, WB97M_V_HF_LONG_RANGE, WB97M_V_HF_SHORT_RANGE, WB97M_V_OMEGA,
 };
 mod wb97mv;
 pub use wb97mv::{
@@ -40,8 +40,10 @@ pub use wb97mv::{
 pub use wb97mv::RevGxtbGpuReport;
 mod ccsd;
 pub use ccsd::{
-    build_rccsd_rdm1, ccsd_t, d1_diagnostic, d2_diagnostic, rccsd_gamma1_unrelaxed, t1_diagnostic,
-    CcDiis, Rccsd, RccsdAmplitudes, RccsdEris, RccsdGamma1, RccsdOptions, RccsdResult,
+    build_rccsd_rdm1, build_uccsd_rdm1, ccsd_t, d1_diagnostic, d2_diagnostic,
+    rccsd_gamma1_unrelaxed, t1_diagnostic, transform_packed_ao_eri_pairs,
+    uccsd_gamma1_unrelaxed, uccsd_t, CcDiis, Rccsd, RccsdAmplitudes, RccsdEris, RccsdGamma1,
+    RccsdOptions, RccsdResult, Uccsd, UccsdAmplitudes, UccsdEris, UccsdGamma1, UccsdResult,
 };
 mod external_matching;
 pub use external_matching::{MatchedExternalRHF, MatchedExternalEvaluation};
