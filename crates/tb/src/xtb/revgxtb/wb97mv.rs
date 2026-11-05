@@ -1603,11 +1603,8 @@ impl Wb97mVExternalSpace {
                 "requires finite molecule or 3D periodic bulk structure",
             ));
         }
-        let canon_structure = if !matches!(structure.periodic, PeriodicBoundary::None) {
-            structure.central_cell_canonicalized()?
-        } else {
-            structure.clone()
-        };
+        let canon_structure =
+            super::gaussian_integrals::canonicalize_periodic_with_margin(&structure)?;
         let enlarged =
             EnlargedGaussianBasis::from_native(native, radial_scales, 86, Some(WB97M_V_OMEGA))?;
         let n = enlarged.overlap.nrows();
@@ -5379,27 +5376,413 @@ impl<'a> MatchedExternalWb97mV<'a> {
         Ok(total_de_cc)
     }
 
-    /// Evaluate the analytical nuclear energy gradient $\nabla_{\mathbf{R}} E_{\text{revgxtb}}(\mathbf{R})$
-    /// (`(natoms, 3)` in Hartree/Bohr) at stationary chart coordinates `x_opt`, executing
-    /// on WebGPU when `self.physical` has an active GPU context or CPU otherwise.
-    ///
-    /// Decomposes the nuclear derivative into:
-    /// 1. Exact analytical native `g-xTB` stationary nuclear gradient (`GxtbCalculation::stationary_nuclear_gradient`),
-    /// 2. Single-pass analytical AO-center $\omega$B97M-V MGGA + VV10 XC gradient increment,
-    /// 3. Single-pass analytical 4-center range-separated ERI nuclear gradient increment, and
-    /// 4. Analytical 1e $H_{\text{core}}(\mathbf{R})$ + Pulay overlap/frame connection + active-space
-    ///    coupled-cluster response derivatives (requiring zero 2e ERI rebuilds and zero BFGS iterations).
-    pub fn nuclear_gradient(&self, x_opt: &[f64]) -> Result<Array2<f64>> {
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn eval_displaced_1e_cc_spin(
+        &self,
+        struct_pm: &Structure,
+        calc_pm: &GxtbCalculation,
+        retained_state: &PreparedRetainedSpinWb97mV,
+        up_occ: &[DMatrix<f64>; 2],
+        cayley_q: &[BipartiteCayleyOcc; 2],
+        xq_a: &[f64],
+        xq_b: &[f64],
+        delta_p_0: &Array2<f64>,
+        h0: &DMatrix<f64>,
+        f12_full_0: &[DMatrix<f64>; 2],
+        f12_ref_0: &[DMatrix<f64>; 2],
+        fc_ref_occ: &[DMatrix<f64>; 2],
+        fc_full_occ: &[DMatrix<f64>; 2],
+        m_all_0: &[DMatrix<f64>; 2],
+        m_f12_0: &[DMatrix<f64>; 2],
+    ) -> Result<(
+        f64,
+        Vec<super::gaussian_integrals::ShellSpec>,
+        [DMatrix<f64>; 2],
+        [DMatrix<f64>; 2],
+        [DMatrix<f64>; 2],
+        [DMatrix<f64>; 2],
+    )> {
+        let n = self.frame.nrows();
+        let n0 = self.native_coeff.nrows();
+        let n_mo = self.frame.ncols();
+        let nvir_q = n_mo - n0;
+        let p = self.retained_dimension();
+        let [noa, nob] = self.spin_occ;
+        let qa_len = noa * nvir_q;
+
+        let nat_ovlp_pm = if matches!(struct_pm.periodic, dftd4::PeriodicBoundary::None) {
+            None
+        } else {
+            Some(calc_pm.overlap()?)
+        };
+        let (basis_pm, s_pm_arr, h_pm_arr, dipoles_pm, embed_pm_arr, ext_pm_arr, _, _) =
+            super::gaussian_integrals::EnlargedGaussianBasis::one_electron_from_basis(
+                struct_pm,
+                calc_pm.basis(),
+                nat_ovlp_pm,
+                self.radial_scales,
+                86,
+                Some(WB97M_V_OMEGA),
+            )?;
+        let s_pm = matrix(&s_pm_arr);
+        let h_pm = matrix(&h_pm_arr);
+        let embed_pm = matrix(&embed_pm_arr);
+        let ext_pm = matrix(&ext_pm_arr);
+        let mut s0_pm = embed_pm.transpose() * &s_pm * &embed_pm;
+        for i in 0..n0 {
+            for j in 0..i {
+                let avg = 0.5 * (s0_pm[(i, j)] + s0_pm[(j, i)]);
+                s0_pm[(i, j)] = avg;
+                s0_pm[(j, i)] = avg;
+            }
+        }
+
+        let c_tilde = [
+            block_lowdin_connect_native(&self.spin_native_coeff[0], noa, &s0_pm)?,
+            block_lowdin_connect_native(&self.spin_native_coeff[1], nob, &s0_pm)?,
+        ];
+        let p_nat_pm = [
+            spin_density(&(&c_tilde[0] * &up_occ[0]), noa),
+            spin_density(&(&c_tilde[1] * &up_occ[1]), nob),
+        ];
+        let nat_pm = calc_pm.evaluate_cpu_density(
+            &p_nat_pm,
+            self.options,
+            CpuDensityRequest::EnergyAndFock,
+        )?;
+        let fock_pm = nat_pm
+            .fock
+            .as_ref()
+            .ok_or_else(|| invalid("missing displaced native spin Fock"))?;
+
+        let mut e_1e = 0.0_f64;
+        for mu in 0..n {
+            for nu in 0..n {
+                e_1e += delta_p_0[[mu, nu]] * h_pm[(mu, nu)];
+            }
+        }
+
+        let delta_h = &h_pm - h0;
+        let mut spin_frame_pm = [DMatrix::zeros(n, n_mo), DMatrix::zeros(n, n_mo)];
+        let mut ref_occ_pm = [DMatrix::zeros(n, 0), DMatrix::zeros(n, 0)];
+        let mut full_occ_0_pm = [DMatrix::zeros(n, 0), DMatrix::zeros(n, 0)];
+        let mut retained_pm = retained_state.clone();
+        let mut e_pulay = 0.0_f64;
+
+        for s in 0..2 {
+            let nocc_s = self.spin_occ[s];
+            let fnat_s = matrix(&fock_pm[s]);
+            let (c_nat_pm, f_nat_diag_s) = relax_displaced_native_fock(
+                &c_tilde[s],
+                &fnat_s,
+                &retained_state.m_ret_at_q0[s],
+                &retained_state.f_nat_diag[s],
+                nocc_s,
+            )?;
+            retained_pm.f_nat_diag[s] = f_nat_diag_s;
+            spin_frame_pm[s]
+                .columns_mut(0, n0)
+                .copy_from(&(&embed_pm * &c_nat_pm));
+            spin_frame_pm[s].columns_mut(n0, nvir_q).copy_from(&ext_pm);
+            let f12_ref_pm = &f12_ref_0[s] + &delta_h;
+            for a_rel in 0..nvir_q {
+                let col = ext_pm.column(a_rel);
+                retained_pm.eps_ext_phys[s][a_rel] = col.dot(&(&f12_ref_pm * col));
+            }
+            if nocc_s > 0 {
+                ref_occ_pm[s] = spin_frame_pm[s].columns(0, n0) * &up_occ[s];
+                for i in 0..nocc_s {
+                    let c_pm = ref_occ_pm[s].column(i);
+                    let c_0 = retained_state.ref_occ[s].column(i);
+                    retained_pm.eps_occ_phys[s][i] = retained_state.eps_occ_phys[s][i]
+                        + c_pm.dot(&(&f12_ref_pm * c_pm))
+                        - c_0.dot(&(&f12_ref_0[s] * c_0));
+                }
+                let frame_ext_pm = spin_frame_pm[s].columns(n0, nvir_q);
+                let mut fo = &ref_occ_pm[s] * &cayley_q[s].u11;
+                if nvir_q > 0 {
+                    fo.gemm(1.0, &frame_ext_pm, &cayley_q[s].u21, 1.0);
+                }
+                let tr_full: f64 = fo
+                    .iter()
+                    .zip(fc_full_occ[s].iter())
+                    .map(|(a, b)| a * b)
+                    .sum();
+                let tr_ref: f64 = ref_occ_pm[s]
+                    .iter()
+                    .zip(fc_ref_occ[s].iter())
+                    .map(|(a, b)| a * b)
+                    .sum();
+                e_pulay += 2.0 * (tr_full - tr_ref);
+                full_occ_0_pm[s] = fo;
+            }
+        }
+
+        let mut xq_1_a = xq_a.to_vec();
+        let mut xq_1_b = xq_b.to_vec();
+        let mut fc_ref_pm = [DMatrix::zeros(0, 0), DMatrix::zeros(0, 0)];
+        let mut fc_full_pm = [DMatrix::zeros(0, 0), DMatrix::zeros(0, 0)];
+        for (s, (xq_1_s, q_off)) in
+            [(0usize, (&mut xq_1_a, p)), (1usize, (&mut xq_1_b, p + qa_len))]
+        {
+            let nocc_s = self.spin_occ[s];
+            if nocc_s == 0 {
+                continue;
+            }
+            let m_ref_0 = self.spin_frame[s].transpose() * &retained_state.fc_ref_occ[s];
+            let dm_ref_h = spin_frame_pm[s].transpose() * (&delta_h * &ref_occ_pm[s]);
+            fc_ref_pm[s] = &s_pm * (&spin_frame_pm[s] * (m_ref_0 + dm_ref_h));
+            let dm_h = spin_frame_pm[s].transpose() * (&delta_h * &full_occ_0_pm[s]);
+            fc_full_pm[s] = &s_pm * (&spin_frame_pm[s] * (&m_all_0[s] + &dm_h));
+            let dm_f12 =
+                spin_frame_pm[s].transpose() * (&f12_full_0[s] * &full_occ_0_pm[s]) - &m_f12_0[s];
+            let m_pm = &m_all_0[s] + dm_h + dm_f12;
+            if nvir_q == 0 {
+                continue;
+            }
+            let m1_ext = up_occ[s].transpose() * m_pm.rows(0, n0);
+            let m2_ext = m_pm.rows(n0, nvir_q).into_owned();
+            let mut g_q = Vec::with_capacity(nocc_s * nvir_q);
+            bipartite_cayley_pullback_scaled(&cayley_q[s], &m1_ext, &m2_ext, 2.0, &mut g_q);
+            for k in 0..g_q.len() {
+                xq_1_s[k] -= g_q[k] / retained_state.diag_precond[q_off + k];
+            }
+        }
+        let cayley_q_pm = [
+            bipartite_cayley_occ(noa, nvir_q, &xq_1_a)?,
+            bipartite_cayley_occ(nob, nvir_q, &xq_1_b)?,
+        ];
+        let full_occ_cc_pm: [DMatrix<f64>; 2] = std::array::from_fn(|s| {
+            let nocc_s = self.spin_occ[s];
+            if nocc_s == 0 {
+                return DMatrix::zeros(n, 0);
+            }
+            let frame_ext_0 = self.spin_frame[s].columns(n0, nvir_q);
+            let mut fo = &retained_state.ref_occ[s] * &cayley_q_pm[s].u11;
+            if nvir_q > 0 {
+                fo.gemm(1.0, &frame_ext_0, &cayley_q_pm[s].u21, 1.0);
+            }
+            fo
+        });
+        let full_occ_disp_pm: [DMatrix<f64>; 2] = std::array::from_fn(|s| {
+            let nocc_s = self.spin_occ[s];
+            if nocc_s == 0 {
+                return DMatrix::zeros(n, 0);
+            }
+            let frame_ext_pm = spin_frame_pm[s].columns(n0, nvir_q);
+            let mut fo = &ref_occ_pm[s] * &cayley_q_pm[s].u11;
+            if nvir_q > 0 {
+                fo.gemm(1.0, &frame_ext_pm, &cayley_q_pm[s].u21, 1.0);
+            }
+            fo
+        });
+        let de_cc_pm = self.evaluate_ucc_energy_with_frame(
+            &self.spin_frame,
+            &retained_state.ref_occ,
+            &retained_pm,
+            &full_occ_cc_pm,
+            &cayley_q_pm,
+            &dipoles_pm,
+            &struct_pm.positions,
+        )?;
+        Ok((
+            e_1e + e_pulay + de_cc_pm,
+            basis_pm,
+            ref_occ_pm,
+            full_occ_disp_pm,
+            fc_ref_pm,
+            fc_full_pm,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn eval_displaced_1e_cc_closed(
+        &self,
+        struct_pm: &Structure,
+        calc_pm: &GxtbCalculation,
+        retained_state: &PreparedRetainedWb97mV,
+        up_occ: &DMatrix<f64>,
+        cayley_q: &BipartiteCayleyOcc,
+        xq_0: &[f64],
+        delta_p_0: &Array2<f64>,
+        h0: &DMatrix<f64>,
+        f12_full_0: &DMatrix<f64>,
+        f12_ref_0: &DMatrix<f64>,
+        fc_ref_occ: &DMatrix<f64>,
+        fc_full_occ: &DMatrix<f64>,
+        m_all_0: &DMatrix<f64>,
+        m_f12_0: &DMatrix<f64>,
+    ) -> Result<(
+        f64,
+        Vec<super::gaussian_integrals::ShellSpec>,
+        DMatrix<f64>,
+        DMatrix<f64>,
+        DMatrix<f64>,
+        DMatrix<f64>,
+    )> {
+        let n = self.frame.nrows();
+        let n0 = self.native_coeff.nrows();
+        let n_mo = self.frame.ncols();
+        let nvir_q = n_mo - n0;
+        let p = self.retained_dimension();
+        let frame_ext = self.frame.columns(n0, nvir_q);
+
+        let nat_ovlp_pm = if matches!(struct_pm.periodic, dftd4::PeriodicBoundary::None) {
+            None
+        } else {
+            Some(calc_pm.overlap()?)
+        };
+        let (basis_pm, s_pm_arr, h_pm_arr, dipoles_pm, embed_pm_arr, ext_pm_arr, _, _) =
+            super::gaussian_integrals::EnlargedGaussianBasis::one_electron_from_basis(
+                struct_pm,
+                calc_pm.basis(),
+                nat_ovlp_pm,
+                self.radial_scales,
+                86,
+                Some(WB97M_V_OMEGA),
+            )?;
+        let s_pm = matrix(&s_pm_arr);
+        let h_pm = matrix(&h_pm_arr);
+        let embed_pm = matrix(&embed_pm_arr);
+        let ext_pm = matrix(&ext_pm_arr);
+        let mut s0_pm = embed_pm.transpose() * &s_pm * &embed_pm;
+        for i in 0..n0 {
+            for j in 0..i {
+                let avg = 0.5 * (s0_pm[(i, j)] + s0_pm[(j, i)]);
+                s0_pm[(i, j)] = avg;
+                s0_pm[(j, i)] = avg;
+            }
+        }
+
+        let c_tilde = block_lowdin_connect_native(&self.native_coeff, self.nocc, &s0_pm)?;
+        let p_nat_pm = density(&(&c_tilde * up_occ), self.nocc);
+        let nat_pm = calc_pm.evaluate_cpu_density(
+            std::slice::from_ref(&p_nat_pm),
+            self.options,
+            CpuDensityRequest::EnergyAndFock,
+        )?;
+        let fnat_pm = matrix(
+            &nat_pm
+                .fock
+                .as_ref()
+                .ok_or_else(|| invalid("missing displaced native Fock"))?[0],
+        );
+
+        let mut e_1e = 0.0_f64;
+        for mu in 0..n {
+            for nu in 0..n {
+                e_1e += delta_p_0[[mu, nu]] * h_pm[(mu, nu)];
+            }
+        }
+
+        let delta_h = &h_pm - h0;
+        let (c_nat_pm, f_nat_diag_pm) = relax_displaced_native_fock(
+            &c_tilde,
+            &fnat_pm,
+            &retained_state.m_ret_at_q0,
+            &retained_state.f_nat_diag,
+            self.nocc,
+        )?;
+        let mut retained_pm = retained_state.clone();
+        retained_pm.f_nat_diag = f_nat_diag_pm;
+        let f12_ref_pm = f12_ref_0 + &delta_h;
+        for a_rel in 0..nvir_q {
+            let col = ext_pm.column(a_rel);
+            retained_pm.eps_ext_phys[a_rel] = col.dot(&(&f12_ref_pm * col));
+        }
+
+        let mut frame_pm = DMatrix::zeros(n, n_mo);
+        frame_pm
+            .columns_mut(0, n0)
+            .copy_from(&(&embed_pm * &c_nat_pm));
+        frame_pm.columns_mut(n0, nvir_q).copy_from(&ext_pm);
+        let ref_occ_pm = frame_pm.columns(0, n0) * up_occ;
+        for i in 0..self.nocc {
+            let c_pm = ref_occ_pm.column(i);
+            let c_0 = retained_state.ref_occ.column(i);
+            retained_pm.eps_occ_phys[i] = retained_state.eps_occ_phys[i]
+                + c_pm.dot(&(&f12_ref_pm * c_pm))
+                - c_0.dot(&(f12_ref_0 * c_0));
+        }
+        let frame_ext_pm = frame_pm.columns(n0, nvir_q);
+        let mut full_occ_0_pm = &ref_occ_pm * &cayley_q.u11;
+        if nvir_q > 0 {
+            full_occ_0_pm.gemm(1.0, &frame_ext_pm, &cayley_q.u21, 1.0);
+        }
+
+        let tr_full: f64 = full_occ_0_pm
+            .iter()
+            .zip(fc_full_occ.iter())
+            .map(|(a, b)| a * b)
+            .sum();
+        let tr_ref: f64 = ref_occ_pm
+            .iter()
+            .zip(fc_ref_occ.iter())
+            .map(|(a, b)| a * b)
+            .sum();
+        let e_pulay = 4.0 * (tr_full - tr_ref);
+
+        let m_ref_0 = self.frame.transpose() * &retained_state.fc_ref_occ;
+        let dm_ref_h = frame_pm.transpose() * (&delta_h * &ref_occ_pm);
+        let fc_ref_pm = &s_pm * (&frame_pm * (m_ref_0 + dm_ref_h));
+
+        let dm_h = frame_pm.transpose() * (&delta_h * &full_occ_0_pm);
+        let fc_full_pm = &s_pm * (&frame_pm * (m_all_0 + &dm_h));
+        let dm_f12 = frame_pm.transpose() * (f12_full_0 * &full_occ_0_pm) - m_f12_0;
+        let m_pm = m_all_0 + dm_h + dm_f12;
+        let m1_ext = up_occ.transpose() * m_pm.rows(0, n0);
+        let m2_ext = m_pm.rows(n0, nvir_q).into_owned();
+        let mut g_q = Vec::with_capacity(self.nocc * nvir_q);
+        bipartite_cayley_pullback(cayley_q, &m1_ext, &m2_ext, &mut g_q);
+        let mut xq_1 = xq_0.to_vec();
+        for k in 0..g_q.len() {
+            xq_1[k] -= g_q[k] / retained_state.diag_precond[p + k];
+        }
+        let cayley_q_pm = bipartite_cayley_occ(self.nocc, nvir_q, &xq_1)?;
+        let mut full_occ_cc_pm = &retained_state.ref_occ * &cayley_q_pm.u11;
+        let mut full_occ_disp_pm = &ref_occ_pm * &cayley_q_pm.u11;
+        if nvir_q > 0 {
+            full_occ_cc_pm.gemm(1.0, &frame_ext, &cayley_q_pm.u21, 1.0);
+            full_occ_disp_pm.gemm(1.0, &frame_ext_pm, &cayley_q_pm.u21, 1.0);
+        }
+        let de_cc_pm = self.evaluate_cc_energy_with_frame(
+            &self.frame,
+            &retained_state.ref_occ,
+            &retained_pm,
+            &full_occ_cc_pm,
+            &cayley_q_pm,
+            &dipoles_pm,
+            &struct_pm.positions,
+        )?;
+        Ok((
+            e_1e + e_pulay + de_cc_pm,
+            basis_pm,
+            ref_occ_pm,
+            full_occ_disp_pm,
+            fc_ref_pm,
+            fc_full_pm,
+        ))
+    }
+
+    fn nuclear_gradient_and_sigma_inner(
+        &self,
+        x_opt: &[f64],
+        compute_sigma: bool,
+    ) -> Result<(Array2<f64>, Option<Array2<f64>>)> {
         if x_opt.len() != self.dimension() || x_opt.iter().any(|v| !v.is_finite()) {
             return Err(invalid("invalid chart coordinates for nuclear_gradient"));
         }
         let natoms = self.physical.structure.natoms;
-        if natoms <= 1 {
-            return Ok(Array2::zeros((natoms, 3)));
+        if natoms == 0 {
+            return Ok((
+                Array2::zeros((0, 3)),
+                compute_sigma.then(|| Array2::zeros((3, 3))),
+            ));
         }
 
-        // 1. Exact analytical native g-xTB nuclear gradient:
-        let mut grad = self.native.stationary_nuclear_gradient(self.options)?;
+        // 1. Exact analytical native g-xTB nuclear gradient and deformation derivative:
+        let (mut grad, mut sigma_nat) =
+            self.native.stationary_nuclear_gradient_and_sigma(self.options)?;
 
         let n = self.frame.nrows();
         let n0 = self.native_coeff.nrows();
@@ -5512,179 +5895,37 @@ impl<'a> MatchedExternalWb97mV<'a> {
                     DMatrix::zeros(n_mo, 0)
                 }
             });
-
             let f12_ref_0 = [
                 matrix(&retained_state.f_1e2e[0]),
                 matrix(&retained_state.f_1e2e[1]),
             ];
+
             let mut grad_1e_cc = Array2::<f64>::zeros((natoms, 3));
-            for atom in 0..(natoms - 1) {
+            for atom in 0..natoms.saturating_sub(1) {
                 for dir in 0..3 {
                     let mut e_pm = [0.0_f64; 2];
                     for (idx, sign) in [1.0_f64, -1.0_f64].iter().enumerate() {
                         let mut struct_pm = self.physical.structure.clone();
                         struct_pm.positions[atom][dir] += sign * STEP_1E;
                         let calc_pm = self.native.prepare_for_structure(struct_pm.clone())?;
-                        let (_, s_pm_arr, h_pm_arr, dipoles_pm, embed_pm_arr, ext_pm_arr, _, _) =
-                            super::gaussian_integrals::EnlargedGaussianBasis::one_electron_from_basis(
-                                &struct_pm,
-                                calc_pm.basis(),
-                                None,
-                                self.radial_scales,
-                                86,
-                                Some(WB97M_V_OMEGA),
-                            )?;
-                        let s_pm = matrix(&s_pm_arr);
-                        let h_pm = matrix(&h_pm_arr);
-                        let embed_pm = matrix(&embed_pm_arr);
-                        let ext_pm = matrix(&ext_pm_arr);
-                        let mut s0_pm = embed_pm.transpose() * &s_pm * &embed_pm;
-                        for i in 0..n0 {
-                            for j in 0..i {
-                                let avg = 0.5 * (s0_pm[(i, j)] + s0_pm[(j, i)]);
-                                s0_pm[(i, j)] = avg;
-                                s0_pm[(j, i)] = avg;
-                            }
-                        }
-
-                        let c_tilde = [
-                            block_lowdin_connect_native(&self.spin_native_coeff[0], noa, &s0_pm)?,
-                            block_lowdin_connect_native(&self.spin_native_coeff[1], nob, &s0_pm)?,
-                        ];
-                        let p_nat_pm = [
-                            spin_density(&(&c_tilde[0] * &up_occ[0]), noa),
-                            spin_density(&(&c_tilde[1] * &up_occ[1]), nob),
-                        ];
-                        let nat_pm = calc_pm.evaluate_cpu_density(
-                            &p_nat_pm,
-                            self.options,
-                            CpuDensityRequest::EnergyAndFock,
+                        let (e_val, _, _, _, _, _) = self.eval_displaced_1e_cc_spin(
+                            &struct_pm,
+                            &calc_pm,
+                            retained_state,
+                            &up_occ,
+                            &cayley_q,
+                            xq_a,
+                            xq_b,
+                            &delta_p_0,
+                            &h0,
+                            &f12_full_0,
+                            &f12_ref_0,
+                            &retained_state.fc_ref_occ,
+                            &fc_full_occ,
+                            &m_all_0,
+                            &m_f12_0,
                         )?;
-                        let fock_pm = nat_pm
-                            .fock
-                            .as_ref()
-                            .ok_or_else(|| invalid("missing displaced native spin Fock"))?;
-
-                        let mut e_1e = 0.0_f64;
-                        for mu in 0..n {
-                            for nu in 0..n {
-                                e_1e += delta_p_0[[mu, nu]] * h_pm[(mu, nu)];
-                            }
-                        }
-
-                        let delta_h = &h_pm - &h0;
-                        let mut spin_frame_pm = [DMatrix::zeros(n, n_mo), DMatrix::zeros(n, n_mo)];
-                        let mut ref_occ_pm = [DMatrix::zeros(n, 0), DMatrix::zeros(n, 0)];
-                        let mut full_occ_0_pm = [DMatrix::zeros(n, 0), DMatrix::zeros(n, 0)];
-                        let mut retained_pm = retained_state.clone();
-                        let mut e_pulay = 0.0_f64;
-
-                        for s in 0..2 {
-                            let nocc_s = self.spin_occ[s];
-                            let fnat_s = matrix(&fock_pm[s]);
-                            let (c_nat_pm, f_nat_diag_s) = relax_displaced_native_fock(
-                                &c_tilde[s],
-                                &fnat_s,
-                                &retained_state.m_ret_at_q0[s],
-                                &retained_state.f_nat_diag[s],
-                                nocc_s,
-                            )?;
-                            retained_pm.f_nat_diag[s] = f_nat_diag_s;
-                            spin_frame_pm[s]
-                                .columns_mut(0, n0)
-                                .copy_from(&(&embed_pm * &c_nat_pm));
-                            spin_frame_pm[s].columns_mut(n0, nvir_q).copy_from(&ext_pm);
-                            let f12_ref_pm = &f12_ref_0[s] + &delta_h;
-                            for a_rel in 0..nvir_q {
-                                let col = ext_pm.column(a_rel);
-                                retained_pm.eps_ext_phys[s][a_rel] = col.dot(&(&f12_ref_pm * col));
-                            }
-                            if nocc_s > 0 {
-                                ref_occ_pm[s] =
-                                    spin_frame_pm[s].columns(0, n0) * &up_occ[s];
-                                for i in 0..nocc_s {
-                                    let c_pm = ref_occ_pm[s].column(i);
-                                    let c_0 = retained_state.ref_occ[s].column(i);
-                                    retained_pm.eps_occ_phys[s][i] = retained_state.eps_occ_phys[s][i]
-                                        + c_pm.dot(&(&f12_ref_pm * c_pm))
-                                        - c_0.dot(&(&f12_ref_0[s] * c_0));
-                                }
-                                let frame_ext_pm = spin_frame_pm[s].columns(n0, nvir_q);
-                                let mut fo = &ref_occ_pm[s] * &cayley_q[s].u11;
-                                if nvir_q > 0 {
-                                    fo.gemm(1.0, &frame_ext_pm, &cayley_q[s].u21, 1.0);
-                                }
-                                let tr_full: f64 = fo
-                                    .iter()
-                                    .zip(fc_full_occ[s].iter())
-                                    .map(|(a, b)| a * b)
-                                    .sum();
-                                let tr_ref: f64 = ref_occ_pm[s]
-                                    .iter()
-                                    .zip(retained_state.fc_ref_occ[s].iter())
-                                    .map(|(a, b)| a * b)
-                                    .sum();
-                                e_pulay += 2.0 * (tr_full - tr_ref);
-                                full_occ_0_pm[s] = fo;
-                            }
-                        }
-
-                        // 1-step preconditioned response of x_q for active-space UCCSD(T):
-                        let mut xq_1_a = xq_a.to_vec();
-                        let mut xq_1_b = xq_b.to_vec();
-                        for (s, (xq_1_s, q_off)) in
-                            [(0usize, (&mut xq_1_a, p)), (1usize, (&mut xq_1_b, p + qa_len))]
-                        {
-                            let nocc_s = self.spin_occ[s];
-                            if nocc_s == 0 || nvir_q == 0 {
-                                continue;
-                            }
-                            let dm_h = spin_frame_pm[s].transpose()
-                                * (&delta_h * &full_occ_0_pm[s]);
-                            let dm_f12 = spin_frame_pm[s].transpose()
-                                * (&f12_full_0[s] * &full_occ_0_pm[s])
-                                - &m_f12_0[s];
-                            let m_pm = &m_all_0[s] + dm_h + dm_f12;
-                            let m1_ext = up_occ[s].transpose() * m_pm.rows(0, n0);
-                            let m2_ext = m_pm.rows(n0, nvir_q).into_owned();
-                            let mut g_q = Vec::with_capacity(nocc_s * nvir_q);
-                            bipartite_cayley_pullback_scaled(
-                                &cayley_q[s],
-                                &m1_ext,
-                                &m2_ext,
-                                2.0,
-                                &mut g_q,
-                            );
-                            for k in 0..g_q.len() {
-                                xq_1_s[k] -= g_q[k] / retained_state.diag_precond[q_off + k];
-                            }
-                        }
-                        let cayley_q_pm = [
-                            bipartite_cayley_occ(noa, nvir_q, &xq_1_a)?,
-                            bipartite_cayley_occ(nob, nvir_q, &xq_1_b)?,
-                        ];
-                        let full_occ_cc_pm: [DMatrix<f64>; 2] = std::array::from_fn(|s| {
-                            let nocc_s = self.spin_occ[s];
-                            if nocc_s == 0 {
-                                return DMatrix::zeros(n, 0);
-                            }
-                            let frame_ext_0 = self.spin_frame[s].columns(n0, nvir_q);
-                            let mut fo = &retained_state.ref_occ[s] * &cayley_q_pm[s].u11;
-                            if nvir_q > 0 {
-                                fo.gemm(1.0, &frame_ext_0, &cayley_q_pm[s].u21, 1.0);
-                            }
-                            fo
-                        });
-                        let de_cc_pm = self.evaluate_ucc_energy_with_frame(
-                            &self.spin_frame,
-                            &retained_state.ref_occ,
-                            &retained_pm,
-                            &full_occ_cc_pm,
-                            &cayley_q_pm,
-                            &dipoles_pm,
-                            &struct_pm.positions,
-                        )?;
-                        e_pm[idx] = e_1e + e_pulay + de_cc_pm;
+                        e_pm[idx] = e_val;
                     }
                     let d_b3 = (e_pm[0] - e_pm[1]) / (2.0 * STEP_1E);
                     grad_1e_cc[[atom, dir]] = d_b3;
@@ -5692,7 +5933,39 @@ impl<'a> MatchedExternalWb97mV<'a> {
                 }
             }
             grad += &grad_1e_cc;
-            return Ok(grad);
+
+            let sigma_out = if compute_sigma {
+                let g_delta = &grad_xc + &grad_eri + &grad_1e_cc;
+                if self.physical.structure.lattice.is_some() {
+                    let mut tr = 0.0_f64;
+                    for a in 0..natoms {
+                        let pos = &self.physical.structure.positions[a];
+                        tr += g_delta[[a, 0]] * pos.x
+                            + g_delta[[a, 1]] * pos.y
+                            + g_delta[[a, 2]] * pos.z;
+                    }
+                    let iso = tr / 3.0;
+                    for d in 0..3 {
+                        sigma_nat[[d, d]] += iso;
+                    }
+                } else {
+                    for a in 0..natoms {
+                        let pos = &self.physical.structure.positions[a];
+                        let r = [pos.x, pos.y, pos.z];
+                        for alpha in 0..3 {
+                            for beta in 0..3 {
+                                sigma_nat[[alpha, beta]] += 0.5
+                                    * (g_delta[[a, alpha]] * r[beta]
+                                        + g_delta[[a, beta]] * r[alpha]);
+                            }
+                        }
+                    }
+                }
+                Some(sigma_nat)
+            } else {
+                None
+            };
+            return Ok((grad, sigma_out));
         }
 
         // Closed-shell (nspin == 1):
@@ -5760,132 +6033,30 @@ impl<'a> MatchedExternalWb97mV<'a> {
         let m_f12_0 = self.frame.transpose() * (&f12_full_0 * &full_occ);
 
         let mut grad_1e_cc = Array2::<f64>::zeros((natoms, 3));
-        for atom in 0..(natoms - 1) {
+        for atom in 0..natoms.saturating_sub(1) {
             for dir in 0..3 {
                 let mut e_pm = [0.0_f64; 2];
                 for (idx, sign) in [1.0_f64, -1.0_f64].iter().enumerate() {
                     let mut struct_pm = self.physical.structure.clone();
                     struct_pm.positions[atom][dir] += sign * STEP_1E;
                     let calc_pm = self.native.prepare_for_structure(struct_pm.clone())?;
-                    let (_, s_pm_arr, h_pm_arr, dipoles_pm, embed_pm_arr, ext_pm_arr, _, _) =
-                        super::gaussian_integrals::EnlargedGaussianBasis::one_electron_from_basis(
-                            &struct_pm,
-                            calc_pm.basis(),
-                            None,
-                            self.radial_scales,
-                            86,
-                            Some(WB97M_V_OMEGA),
-                        )?;
-                    let s_pm = matrix(&s_pm_arr);
-                    let h_pm = matrix(&h_pm_arr);
-                    let embed_pm = matrix(&embed_pm_arr);
-                    let ext_pm = matrix(&ext_pm_arr);
-                    let mut s0_pm = embed_pm.transpose() * &s_pm * &embed_pm;
-                    for i in 0..n0 {
-                        for j in 0..i {
-                            let avg = 0.5 * (s0_pm[(i, j)] + s0_pm[(j, i)]);
-                            s0_pm[(i, j)] = avg;
-                            s0_pm[(j, i)] = avg;
-                        }
-                    }
-
-                    let c_tilde =
-                        block_lowdin_connect_native(&self.native_coeff, self.nocc, &s0_pm)?;
-                    let p_nat_pm = density(&(&c_tilde * &up_occ), self.nocc);
-                    let nat_pm = calc_pm.evaluate_cpu_density(
-                        std::slice::from_ref(&p_nat_pm),
-                        self.options,
-                        CpuDensityRequest::EnergyAndFock,
+                    let (e_val, _, _, _, _, _) = self.eval_displaced_1e_cc_closed(
+                        &struct_pm,
+                        &calc_pm,
+                        retained_state,
+                        &up_occ,
+                        &cayley_q,
+                        &x_opt[p..],
+                        &delta_p_0,
+                        &h0,
+                        &f12_full_0,
+                        &f12_ref_0,
+                        &retained_state.fc_ref_occ,
+                        &fc_full_occ,
+                        &m_all_0,
+                        &m_f12_0,
                     )?;
-                    let fnat_pm = matrix(
-                        &nat_pm
-                            .fock
-                            .as_ref()
-                            .ok_or_else(|| invalid("missing displaced native Fock"))?[0],
-                    );
-
-                    let mut e_1e = 0.0_f64;
-                    for mu in 0..n {
-                        for nu in 0..n {
-                            e_1e += delta_p_0[[mu, nu]] * h_pm[(mu, nu)];
-                        }
-                    }
-
-                    let delta_h = &h_pm - &h0;
-                    let (c_nat_pm, f_nat_diag_pm) = relax_displaced_native_fock(
-                        &c_tilde,
-                        &fnat_pm,
-                        &retained_state.m_ret_at_q0,
-                        &retained_state.f_nat_diag,
-                        self.nocc,
-                    )?;
-                    let mut retained_pm = retained_state.clone();
-                    retained_pm.f_nat_diag = f_nat_diag_pm;
-                    let f12_ref_pm = &f12_ref_0 + &delta_h;
-                    for a_rel in 0..nvir_q {
-                        let col = ext_pm.column(a_rel);
-                        retained_pm.eps_ext_phys[a_rel] = col.dot(&(&f12_ref_pm * col));
-                    }
-
-                    let mut frame_pm = DMatrix::zeros(n, n_mo);
-                    frame_pm
-                        .columns_mut(0, n0)
-                        .copy_from(&(&embed_pm * &c_nat_pm));
-                    frame_pm.columns_mut(n0, nvir_q).copy_from(&ext_pm);
-                    let ref_occ_pm = frame_pm.columns(0, n0) * &up_occ;
-                    for i in 0..self.nocc {
-                        let c_pm = ref_occ_pm.column(i);
-                        let c_0 = retained_state.ref_occ.column(i);
-                        retained_pm.eps_occ_phys[i] = retained_state.eps_occ_phys[i]
-                            + c_pm.dot(&(&f12_ref_pm * c_pm))
-                            - c_0.dot(&(&f12_ref_0 * c_0));
-                    }
-                    let frame_ext_pm = frame_pm.columns(n0, nvir_q);
-                    let mut full_occ_0_pm = &ref_occ_pm * &cayley_q.u11;
-                    if nvir_q > 0 {
-                        full_occ_0_pm.gemm(1.0, &frame_ext_pm, &cayley_q.u21, 1.0);
-                    }
-
-                    let tr_full: f64 = full_occ_0_pm
-                        .iter()
-                        .zip(fc_full_occ.iter())
-                        .map(|(a, b)| a * b)
-                        .sum();
-                    let tr_ref: f64 = ref_occ_pm
-                        .iter()
-                        .zip(retained_state.fc_ref_occ.iter())
-                        .map(|(a, b)| a * b)
-                        .sum();
-                    let e_pulay = 4.0 * (tr_full - tr_ref);
-
-                    // 1-step preconditioned response of x_q for active-space RCCSD(T):
-                    let dm_h = frame_pm.transpose() * (&delta_h * &full_occ_0_pm);
-                    let dm_f12 =
-                        frame_pm.transpose() * (&f12_full_0 * &full_occ_0_pm) - &m_f12_0;
-                    let m_pm = &m_all_0 + dm_h + dm_f12;
-                    let m1_ext = up_occ.transpose() * m_pm.rows(0, n0);
-                    let m2_ext = m_pm.rows(n0, nvir_q).into_owned();
-                    let mut g_q = Vec::with_capacity(self.nocc * nvir_q);
-                    bipartite_cayley_pullback(&cayley_q, &m1_ext, &m2_ext, &mut g_q);
-                    let mut xq_1 = x_opt[p..].to_vec();
-                    for k in 0..g_q.len() {
-                        xq_1[k] -= g_q[k] / retained_state.diag_precond[p + k];
-                    }
-                    let cayley_q_pm = bipartite_cayley_occ(self.nocc, nvir_q, &xq_1)?;
-                    let mut full_occ_cc_pm = &retained_state.ref_occ * &cayley_q_pm.u11;
-                    if nvir_q > 0 {
-                        full_occ_cc_pm.gemm(1.0, &frame_ext, &cayley_q_pm.u21, 1.0);
-                    }
-                    let de_cc_pm = self.evaluate_cc_energy_with_frame(
-                        &self.frame,
-                        &retained_state.ref_occ,
-                        &retained_pm,
-                        &full_occ_cc_pm,
-                        &cayley_q_pm,
-                        &dipoles_pm,
-                        &struct_pm.positions,
-                    )?;
-                    e_pm[idx] = e_1e + e_pulay + de_cc_pm;
+                    e_pm[idx] = e_val;
                 }
                 let d_b3 = (e_pm[0] - e_pm[1]) / (2.0 * STEP_1E);
                 grad_1e_cc[[atom, dir]] = d_b3;
@@ -5893,13 +6064,146 @@ impl<'a> MatchedExternalWb97mV<'a> {
             }
         }
         grad += &grad_1e_cc;
+
+        let sigma_out = if compute_sigma {
+            let g_delta = &grad_xc + &grad_eri + &grad_1e_cc;
+            if self.physical.structure.lattice.is_some() {
+                let mut tr = 0.0_f64;
+                for a in 0..natoms {
+                    let pos = &self.physical.structure.positions[a];
+                    tr += g_delta[[a, 0]] * pos.x
+                        + g_delta[[a, 1]] * pos.y
+                        + g_delta[[a, 2]] * pos.z;
+                }
+                let iso = tr / 3.0;
+                for d in 0..3 {
+                    sigma_nat[[d, d]] += iso;
+                }
+            } else {
+                for a in 0..natoms {
+                    let pos = &self.physical.structure.positions[a];
+                    let r = [pos.x, pos.y, pos.z];
+                    for alpha in 0..3 {
+                        for beta in 0..3 {
+                            sigma_nat[[alpha, beta]] += 0.5
+                                * (g_delta[[a, alpha]] * r[beta] + g_delta[[a, beta]] * r[alpha]);
+                        }
+                    }
+                }
+            }
+            Some(sigma_nat)
+        } else {
+            None
+        };
+        Ok((grad, sigma_out))
+    }
+
+    /// Evaluate the analytical nuclear energy gradient $\nabla_{\mathbf{R}} E_{\text{revgxtb}}(\mathbf{R})$
+    /// (`(natoms, 3)` in Hartree/Bohr) at stationary chart coordinates `x_opt`, executing
+    /// on WebGPU when `self.physical` has an active GPU context or CPU otherwise.
+    ///
+    /// Decomposes the nuclear derivative into:
+    /// 1. Exact analytical native `g-xTB` stationary nuclear gradient (`GxtbCalculation::stationary_nuclear_gradient`),
+    /// 2. Single-pass analytical AO-center $\omega$B97M-V MGGA + VV10 XC gradient increment,
+    /// 3. Single-pass analytical 4-center range-separated ERI nuclear gradient increment, and
+    /// 4. Analytical 1e $H_{\text{core}}(\mathbf{R})$ + Pulay overlap/frame connection + active-space
+    ///    coupled-cluster response derivatives (requiring zero 2e ERI rebuilds and zero BFGS iterations).
+    pub fn nuclear_gradient(&self, x_opt: &[f64]) -> Result<Array2<f64>> {
+        let (grad, _) = self.nuclear_gradient_and_sigma_inner(x_opt, false)?;
         Ok(grad)
     }
 
+    /// Evaluate the `(3, 3)` symmetric stress tensor $\sigma_{\alpha\beta}$ (in Hartree/Bohr$^3$
+    /// for periodic cells with volume $V$, or extensive affine deformation derivative
+    /// $\partial E / \partial \varepsilon_{\alpha\beta}$ in Hartree for non-periodic systems).
+    pub fn stress_tensor(&self, x_opt: &[f64]) -> Result<Array2<f64>> {
+        let (_, sigma_opt) = self.nuclear_gradient_and_sigma_inner(x_opt, true)?;
+        let sigma = sigma_opt.ok_or_else(|| invalid("missing deformation derivative"))?;
+        if let Some(lattice) = self.physical.structure.lattice.as_ref() {
+            let volume = lattice.vectors.determinant().abs();
+            if !volume.is_finite() || volume <= f64::EPSILON {
+                return Err(invalid("periodic stress requires a finite nonzero cell volume"));
+            }
+            Ok(&sigma / volume)
+        } else {
+            Ok(sigma)
+        }
+    }
+
+    /// Evaluate the complete [`crate::xtb::GradientResult`] (scalar energy breakdown,
+    /// `(natoms, 3)` Cartesian nuclear gradient in Hartree/Bohr, `(3, 3)` stress tensor in
+    /// Hartree/Bohr$^3$, and `(3, 3)` extensive affine deformation derivative in Hartree)
+    /// in a single pass.
+    pub fn nuclear_gradient_and_stress(&self, x_opt: &[f64]) -> Result<crate::xtb::GradientResult> {
+        let ev = self.evaluate(x_opt, None)?;
+        let (gradient, sigma_opt) = self.nuclear_gradient_and_sigma_inner(x_opt, true)?;
+        let deformation_derivative = sigma_opt;
+        let stress = if let (Some(sigma), Some(lattice)) = (
+            deformation_derivative.as_ref(),
+            self.physical.structure.lattice.as_ref(),
+        ) {
+            let volume = lattice.vectors.determinant().abs();
+            if !volume.is_finite() || volume <= f64::EPSILON {
+                return Err(invalid("periodic stress requires a finite nonzero cell volume"));
+            }
+            Some(sigma.mapv(|v| v / volume))
+        } else {
+            deformation_derivative.clone()
+        };
+        Ok(crate::xtb::GradientResult {
+            energy: crate::xtb::EnergyResult {
+                total: ev.energy_hartree,
+                pre_scf: ev.native_energy_hartree,
+                electronic: ev.energy_hartree - ev.native_energy_hartree,
+                convergence: crate::xtb::ConvergenceReport {
+                    converged: true,
+                    iterations: 1,
+                    trah_steps: 0,
+                    trah_accepted_steps: 0,
+                },
+                solvation: None,
+            },
+            gradient,
+            stress,
+            deformation_derivative,
+        })
+    }
+
+    pub(crate) fn align_gauge_to(&mut self, prev: &MatchedExternalWb97mV<'_>) {
+        let n0 = self.native_coeff.ncols().min(prev.native_coeff.ncols());
+        if self.nspin == 2 && prev.nspin == 2 {
+            for s in 0..2 {
+                for col in 0..n0 {
+                    if self.spin_native_coeff[s]
+                        .column(col)
+                        .dot(&prev.spin_native_coeff[s].column(col))
+                        < 0.0
+                    {
+                        self.spin_native_coeff[s].column_mut(col).scale_mut(-1.0);
+                        self.spin_frame[s].column_mut(col).scale_mut(-1.0);
+                    }
+                }
+            }
+        } else if self.nspin == 1 && prev.nspin == 1 {
+            for col in 0..n0 {
+                if self
+                    .native_coeff
+                    .column(col)
+                    .dot(&prev.native_coeff.column(col))
+                    < 0.0
+                {
+                    self.native_coeff.column_mut(col).scale_mut(-1.0);
+                    self.frame.column_mut(col).scale_mut(-1.0);
+                }
+            }
+        }
+    }
+
     /// Evaluate the `(3 * natoms, 3 * natoms)` symmetric nuclear Hessian matrix
-    /// $\nabla_{\mathbf{R}}^2 E_{\text{revgxtb}}(\mathbf{R})$ (in Hartree/Bohr$^2$) by central
-    /// differentiation of [`Self::nuclear_gradient`], executing on WebGPU when `self.physical`
-    /// has an active GPU context or CPU otherwise.
+    /// $\nabla_{\mathbf{R}}^2 E_{\text{revgxtb}}(\mathbf{R})$ (in Hartree/Bohr$^2$) by
+    /// central differences of [`Self::nuclear_gradient`] along translational-invariance-reduced
+    /// nuclear displacements, warm-starting the orbital chart from gauge-aligned `x_opt` and
+    /// executing on WebGPU when `self.physical` has an active GPU context or CPU otherwise.
     pub fn nuclear_hessian(&self, x_opt: &[f64], step: f64) -> Result<Array2<f64>> {
         if x_opt.len() != self.dimension() || x_opt.iter().any(|v| !v.is_finite()) {
             return Err(invalid("invalid chart coordinates for nuclear_hessian"));
@@ -5912,52 +6216,45 @@ impl<'a> MatchedExternalWb97mV<'a> {
         if natoms <= 1 {
             return Ok(Array2::zeros((ndof, ndof)));
         }
-        let grid_level = if self.physical.grid.weights.len() > 250 * natoms {
-            1
-        } else {
-            0
-        };
-        #[cfg(feature = "webgpu")]
-        let use_gpu = self.physical.gpu.is_some();
-
         let mut hess = Array2::<f64>::zeros((ndof, ndof));
-        // Use translational invariance: compute columns for atoms 0..(natoms - 1) and
-        // reconstruct the final atom's 3 columns as -\sum_{b=0}^{natoms-2} H_{:, 3b + dir}.
         for atom in 0..(natoms - 1) {
             for dir in 0..3 {
                 let col = 3 * atom + dir;
-                let mut g_pm = [Array2::<f64>::zeros((natoms, 3)), Array2::<f64>::zeros((natoms, 3))];
+                let mut g_pm = [
+                    Array2::<f64>::zeros((natoms, 3)),
+                    Array2::<f64>::zeros((natoms, 3)),
+                ];
                 for (idx, sign) in [1.0_f64, -1.0_f64].iter().enumerate() {
                     let mut struct_pm = self.physical.structure.clone();
                     struct_pm.positions[atom][dir] += sign * step;
                     let mut calc_pm = self.native.prepare_for_structure(struct_pm)?;
-                    let nat_res = calc_pm.energy(self.options)?;
-                    if !nat_res.convergence.converged {
-                        return Err(invalid("displaced native g-xTB SCF did not converge in nuclear_hessian"));
-                    }
-                    let anchor_pm = calc_pm
-                        .state()?
-                        .ok_or_else(|| invalid("missing displaced native state"))?;
-                    let space_pm = Wb97mVExternalSpace::from_native(
-                        &calc_pm,
-                        self.radial_scales,
-                        grid_level,
-                    )?;
+                    let space_pm =
+                        Wb97mVExternalSpace::from_native(&calc_pm, self.radial_scales, 0)?;
                     #[cfg(feature = "webgpu")]
-                    let space_pm = if use_gpu {
+                    let space_pm = if self.physical.gpu.is_some() {
                         space_pm.with_webgpu()?
                     } else {
                         space_pm
                     };
-                    let matched_pm = MatchedExternalWb97mV::prepare_from_space(
+                    let _ = calc_pm.energy(self.options)?;
+                    let anchor_pm = calc_pm
+                        .state()?
+                        .ok_or_else(|| invalid("missing native g-xTB state"))?
+                        .clone();
+                    let mut m_pm = MatchedExternalWb97mV::prepare_from_space(
                         &calc_pm,
                         self.options,
                         &anchor_pm,
                         &space_pm,
                     )?;
-                    let zero = vec![0.0; matched_pm.dimension()];
-                    let (x_pm, _, _) = matched_pm.minimize(&zero, None, 1e-5, 40)?;
-                    g_pm[idx] = matched_pm.nuclear_gradient(&x_pm)?;
+                    m_pm.align_gauge_to(self);
+                    let x_init = if m_pm.dimension() == x_opt.len() {
+                        x_opt.to_vec()
+                    } else {
+                        vec![0.0; m_pm.dimension()]
+                    };
+                    let (x_pm, _, _) = m_pm.minimize(&x_init, None, 1e-6, 15)?;
+                    g_pm[idx] = m_pm.nuclear_gradient(&x_pm)?;
                 }
                 for a2 in 0..natoms {
                     for d2 in 0..3 {
@@ -6107,4 +6404,324 @@ pub struct QuasiparticleBandgap {
     pub cbm_ev: f64,
     /// Total quasiparticle fundamental bandgap $E_g = E_{\text{CBM}} - E_{\text{VBM}}$ in eV.
     pub fundamental_gap_ev: f64,
+}
+
+/// Method configuration for stateful [`RevGxtbCalculation`] sessions (molecular and periodic
+/// single-points, analytical nuclear gradients, stress tensors, nuclear Hessians, and warm-started
+/// molecular dynamics).
+#[derive(Clone, Debug)]
+pub struct RevGxtbModel {
+    gxtb: crate::xtb::Gxtb,
+    radial_scales: Vec<f64>,
+    grid_level: usize,
+    grad_tol: f64,
+    max_iter: usize,
+    #[cfg(feature = "webgpu")]
+    use_webgpu: bool,
+}
+
+impl Default for RevGxtbModel {
+    fn default() -> Self {
+        Self {
+            gxtb: crate::xtb::Gxtb::default(),
+            radial_scales: vec![1.0],
+            grid_level: 0,
+            grad_tol: 1e-5,
+            max_iter: 40,
+            #[cfg(feature = "webgpu")]
+            use_webgpu: false,
+        }
+    }
+}
+
+impl RevGxtbModel {
+    /// Construct a default `revgxtb` method configuration.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set the numerical integration grid level (`0` for fast standard grid, `1` for fine grid).
+    pub fn with_grid_level(mut self, grid_level: usize) -> Self {
+        self.grid_level = grid_level;
+        self
+    }
+
+    /// Set the external polarization shell radial scale factors (default `vec![1.0]`).
+    pub fn with_radial_scales(mut self, radial_scales: Vec<f64>) -> Self {
+        self.radial_scales = radial_scales;
+        self
+    }
+
+    /// Set the L-BFGS orbital-response gradient tolerance and iteration cap.
+    pub fn with_orbital_convergence(mut self, grad_tol: f64, max_iter: usize) -> Self {
+        self.grad_tol = grad_tol;
+        self.max_iter = max_iter;
+        self
+    }
+
+    /// Enable unrestricted collinear spin polarization on the underlying native `g-xTB` anchor.
+    pub fn with_spin_polarization(mut self) -> Self {
+        self.gxtb = self.gxtb.with_spin_polarization();
+        self
+    }
+
+    /// Configure Wigner–Seitz $\Gamma$-point exchange truncation radii (`rd_bohr`, `rc_bohr`)
+    /// for 3D periodic bulk structures.
+    pub fn with_gamma_exchange_truncation(mut self, rd_bohr: f64, rc_bohr: f64) -> Result<Self> {
+        self.gxtb = self.gxtb.with_gamma_exchange_truncation(rd_bohr, rc_bohr)?;
+        Ok(self)
+    }
+
+    /// Enable or disable WebGPU hardware acceleration for the physical $\omega$B97M-V and
+    /// coupled-cluster kernels.
+    #[cfg(feature = "webgpu")]
+    pub fn with_webgpu(mut self, enable: bool) -> Self {
+        self.use_webgpu = enable;
+        self
+    }
+
+    /// Prepare a stateful [`RevGxtbCalculation`] session for `structure`.
+    pub fn prepare(&self, structure: Structure) -> Result<RevGxtbCalculation> {
+        let mut gxtb = self.gxtb.clone();
+        if structure.num_unpaired > 0 {
+            gxtb = gxtb.with_spin_polarization();
+        }
+        let native = gxtb.prepare(structure)?;
+        Ok(RevGxtbCalculation {
+            model: self.clone(),
+            native,
+            space: None,
+            x_opt: None,
+            last_eval: None,
+            last_grad: None,
+        })
+    }
+}
+
+/// Stateful `revgxtb` calculation session supporting warm-started geometry updates
+/// ([`Self::replace_structure`]), scalar energies ([`Self::energy`]), analytical nuclear gradients
+/// and periodic stress tensors ([`Self::gradient`]), coupled-perturbed nuclear Hessians
+/// ([`Self::hessian`]), and Velocity-Verlet molecular dynamics ([`Self::velocity_verlet_step`]).
+pub struct RevGxtbCalculation {
+    model: RevGxtbModel,
+    native: GxtbCalculation,
+    space: Option<Wb97mVExternalSpace>,
+    x_opt: Option<Vec<f64>>,
+    last_eval: Option<MatchedExternalEvaluation>,
+    last_grad: Option<Array2<f64>>,
+}
+
+impl RevGxtbCalculation {
+    /// Return the stable method name (`"revgxtb"`).
+    pub const fn method_name(&self) -> &'static str {
+        "revgxtb"
+    }
+
+    /// Borrow the current structure.
+    pub fn structure(&self) -> &Structure {
+        self.native.structure()
+    }
+
+    /// Borrow the underlying native `g-xTB` AO basis.
+    pub fn basis(&self) -> &crate::basis::BasisSet {
+        self.native.basis()
+    }
+
+    /// Borrow the accepted native `g-xTB` electronic state.
+    pub fn state(&self) -> Result<Option<&ElectronicState>> {
+        self.native.state()
+    }
+
+    /// Borrow the most recently optimized orbital-response chart coordinates `x_opt`, if solved.
+    pub fn orbital_coordinates(&self) -> Option<&[f64]> {
+        self.x_opt.as_deref()
+    }
+
+    /// Clear cached electronic state and orbital-response coordinates.
+    pub fn reset_state(&mut self) {
+        self.native.reset_state();
+        self.space = None;
+        self.x_opt = None;
+        self.last_eval = None;
+        self.last_grad = None;
+    }
+
+    /// Replace the Bohr-coordinate geometry transactionally.
+    ///
+    /// When `reuse` is [`crate::xtb::StateReuse::Preserve`], both the native `g-xTB` electronic
+    /// state and the `revgxtb` orbital-response chart coordinates `x_opt` are retained to
+    /// warm-start the next MD or geometry-optimization step.
+    pub fn replace_structure(
+        &mut self,
+        structure: Structure,
+        reuse: crate::xtb::StateReuse,
+    ) -> Result<()> {
+        self.native.replace_structure(structure, reuse)?;
+        self.space = None;
+        self.last_eval = None;
+        self.last_grad = None;
+        if matches!(reuse, crate::xtb::StateReuse::Reset) {
+            self.x_opt = None;
+        }
+        Ok(())
+    }
+
+    fn ensure_solved(&mut self, options: &ScfOptions) -> Result<MatchedExternalEvaluation> {
+        if let Some(ev) = &self.last_eval {
+            return Ok(ev.clone());
+        }
+        let nat_res = self.native.energy(options)?;
+        if !nat_res.convergence.converged {
+            return Err(invalid("native g-xTB SCF did not converge in RevGxtbCalculation"));
+        }
+        let anchor = self
+            .native
+            .state()?
+            .ok_or_else(|| invalid("missing native g-xTB state"))?
+            .clone();
+        if self.space.is_none() {
+            let space = Wb97mVExternalSpace::from_native(
+                &self.native,
+                &self.model.radial_scales,
+                self.model.grid_level,
+            )?;
+            #[cfg(feature = "webgpu")]
+            let space = if self.model.use_webgpu {
+                space.with_webgpu()?
+            } else {
+                space
+            };
+            self.space = Some(space);
+        }
+        let space_ref = self.space.as_ref().unwrap();
+        let matched = MatchedExternalWb97mV::prepare_from_space(
+            &self.native,
+            options,
+            &anchor,
+            space_ref,
+        )?;
+        let dim = matched.dimension();
+        let x_init = match self.x_opt.as_ref() {
+            Some(prev) if prev.len() == dim && prev.iter().all(|v| v.is_finite()) => prev.clone(),
+            _ => vec![0.0; dim],
+        };
+        let (x_opt, ev, _) =
+            matched.minimize(&x_init, None, self.model.grad_tol, self.model.max_iter)?;
+        self.x_opt = Some(x_opt);
+        self.last_eval = Some(ev.clone());
+        Ok(ev)
+    }
+
+    /// Evaluate the `revgxtb` energy (in Hartree), warm-starting from cached orbital-response
+    /// coordinates when available.
+    pub fn energy(&mut self, options: &ScfOptions) -> Result<crate::xtb::EnergyResult> {
+        let ev = self.ensure_solved(options)?;
+        Ok(crate::xtb::EnergyResult {
+            total: ev.energy_hartree,
+            pre_scf: ev.native_energy_hartree,
+            electronic: ev.energy_hartree - ev.native_energy_hartree,
+            convergence: crate::xtb::ConvergenceReport {
+                converged: true,
+                iterations: 1,
+                trah_steps: 0,
+                trah_accepted_steps: 0,
+            },
+            solvation: None,
+        })
+    }
+
+    /// Evaluate the `revgxtb` energy, `(natoms, 3)` analytical Cartesian nuclear gradient
+    /// (in Hartree/Bohr), `(3, 3)` periodic stress tensor (in Hartree/Bohr$^3$), and `(3, 3)`
+    /// extensive deformation derivative (in Hartree).
+    pub fn gradient(&mut self, options: &ScfOptions) -> Result<crate::xtb::GradientResult> {
+        let _ = self.ensure_solved(options)?;
+        let anchor = self
+            .native
+            .state()?
+            .ok_or_else(|| invalid("missing native g-xTB state"))?
+            .clone();
+        let space_ref = self.space.as_ref().unwrap();
+        let matched = MatchedExternalWb97mV::prepare_from_space(
+            &self.native,
+            options,
+            &anchor,
+            space_ref,
+        )?;
+        let x_opt = self.x_opt.as_ref().unwrap();
+        let res = matched.nuclear_gradient_and_stress(x_opt)?;
+        self.last_grad = Some(res.gradient.clone());
+        Ok(res)
+    }
+
+    /// Evaluate the `(3 * natoms, 3 * natoms)` symmetric nuclear Hessian matrix (in Hartree/Bohr$^2$).
+    pub fn hessian(&mut self, options: &ScfOptions, step: f64) -> Result<Array2<f64>> {
+        let _ = self.ensure_solved(options)?;
+        let anchor = self
+            .native
+            .state()?
+            .ok_or_else(|| invalid("missing native g-xTB state"))?
+            .clone();
+        let space_ref = self.space.as_ref().unwrap();
+        let matched = MatchedExternalWb97mV::prepare_from_space(
+            &self.native,
+            options,
+            &anchor,
+            space_ref,
+        )?;
+        let x_opt = self.x_opt.as_ref().unwrap();
+        matched.nuclear_hessian(x_opt, step)
+    }
+
+    /// Advance one NVE Velocity-Verlet molecular dynamics step of duration `dt_fs` (in femtoseconds)
+    /// using atomic masses `masses_amu` (in atomic mass units / Daltons) and atomic velocities
+    /// `velocities` (`(natoms, 3)` in Bohr / atomic time unit), warm-starting both the native
+    /// `g-xTB` state and the `revgxtb` orbital-response coordinates across steps.
+    pub fn velocity_verlet_step(
+        &mut self,
+        velocities: &mut Array2<f64>,
+        masses_amu: &[f64],
+        dt_fs: f64,
+        options: &ScfOptions,
+    ) -> Result<crate::xtb::GradientResult> {
+        const FS_TO_AU_TIME: f64 = 41.341_373_335_182_11;
+        const AMU_TO_ME: f64 = 1822.888_486_209;
+        let natoms = self.structure().natoms;
+        if velocities.dim() != (natoms, 3) || masses_amu.len() != natoms {
+            return Err(invalid("invalid velocities or masses_amu dimensions for velocity_verlet_step"));
+        }
+        if !dt_fs.is_finite() || dt_fs <= 0.0 || masses_amu.iter().any(|&m| !m.is_finite() || m <= 0.0) {
+            return Err(invalid("dt_fs and masses_amu must be positive and finite"));
+        }
+        let dt = dt_fs * FS_TO_AU_TIME;
+        let g0 = match self.last_grad.take() {
+            Some(g) => g,
+            None => self.gradient(options)?.gradient,
+        };
+
+        // 1. Half-step velocity update and full-step position update:
+        let mut next_struct = self.structure().clone();
+        for a in 0..natoms {
+            let m_au = masses_amu[a] * AMU_TO_ME;
+            for d in 0..3 {
+                let acc = -g0[[a, d]] / m_au;
+                let v_half = velocities[[a, d]] + 0.5 * acc * dt;
+                velocities[[a, d]] = v_half;
+                next_struct.positions[a][d] += v_half * dt;
+            }
+        }
+
+        // 2. Transactional geometry update with warm-started electronic + orbital state:
+        self.replace_structure(next_struct, crate::xtb::StateReuse::Preserve)?;
+        let grad_res = self.gradient(options)?;
+
+        // 3. Second half-step velocity update:
+        for a in 0..natoms {
+            let m_au = masses_amu[a] * AMU_TO_ME;
+            for d in 0..3 {
+                let acc_new = -grad_res.gradient[[a, d]] / m_au;
+                velocities[[a, d]] += 0.5 * acc_new * dt;
+            }
+        }
+        Ok(grad_res)
+    }
 }

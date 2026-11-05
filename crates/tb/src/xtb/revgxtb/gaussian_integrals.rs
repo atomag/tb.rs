@@ -2129,11 +2129,7 @@ impl EnlargedGaussianBasis {
         Vec<f64>,
     )> {
         use crate::xtb::gxtb_xtb_param_data::{H0_REFERENCE_OCC, NSHELL};
-        let structure = if !matches!(raw_structure.periodic, dftd4::PeriodicBoundary::None) {
-            raw_structure.central_cell_canonicalized()?
-        } else {
-            raw_structure.clone()
-        };
+        let structure = canonicalize_periodic_with_margin(raw_structure)?;
         if radial_scales.is_empty()
             || radial_scales.iter().any(|&s| !s.is_finite() || s <= 0.0)
         {
@@ -2454,7 +2450,7 @@ impl EnlargedGaussianBasis {
                 let rx = fx - fx.round();
                 let ry = fy - fy.round();
                 let rz = fz - fz.round();
-                let mut best_r2 = f64::INFINITY;
+                let mut best_r2 = (dx * dx + dy * dy + dz * dz) * (1.0 - 1e-3);
                 let mut best = [dx, dy, dz];
                 for ix in -1..=1 {
                     for iy in -1..=1 {
@@ -2937,11 +2933,7 @@ impl EnlargedGaussianBasis {
         omega: Option<f64>,
     ) -> Result<Self> {
         let raw_structure = native.structure();
-        let structure = if !matches!(raw_structure.periodic, dftd4::PeriodicBoundary::None) {
-            raw_structure.central_cell_canonicalized()?
-        } else {
-            raw_structure.clone()
-        };
+        let structure = canonicalize_periodic_with_margin(raw_structure)?;
         let native_overlap = native.overlap()?;
         let (
             shells,
@@ -2981,7 +2973,7 @@ impl EnlargedGaussianBasis {
                 let rx = fx - fx.round();
                 let ry = fy - fy.round();
                 let rz = fz - fz.round();
-                let mut best_r2 = f64::INFINITY;
+                let mut best_r2 = (dx * dx + dy * dy + dz * dz) * (1.0 - 1e-3);
                 let mut best = [dx, dy, dz];
                 for ix in -1..=1 {
                     for iy in -1..=1 {
@@ -3159,7 +3151,7 @@ pub(crate) fn contract_eri_nuclear_gradient_increment(
             let rx = fx - fx.round();
             let ry = fy - fy.round();
             let rz = fz - fz.round();
-            let mut best_r2 = f64::INFINITY;
+            let mut best_r2 = (dx * dx + dy * dy + dz * dz) * (1.0 - 1e-3);
             let mut best = [dx, dy, dz];
             for ix in -1..=1 {
                 for iy in -1..=1 {
@@ -3190,6 +3182,7 @@ pub(crate) fn contract_eri_nuclear_gradient_increment(
     let inv_2h = 0.5 / h;
 
     let mut base_pairs = Vec::with_capacity(nsh * (nsh + 1) / 2);
+    let mut base_ab = Vec::with_capacity(nsh * (nsh + 1) / 2);
     let mut pair_atoms = Vec::with_capacity(nsh * (nsh + 1) / 2);
     for ish in 0..nsh {
         for jsh in 0..=ish {
@@ -3205,6 +3198,7 @@ pub(crate) fn contract_eri_nuclear_gradient_increment(
                 ab_opt,
                 bound_cutoff,
             ));
+            base_ab.push(ab_opt);
             pair_atoms.push((ish, jsh, sh_atom[ish], sh_atom[jsh]));
         }
     }
@@ -3229,11 +3223,15 @@ pub(crate) fn contract_eri_nuclear_gradient_increment(
         if aj == atom_d {
             shj.center[dir] += delta;
         }
-        let ab_opt = if lat_inv.is_some() {
-            Some(min_image_vec(shi.center, shj.center))
-        } else {
-            None
-        };
+        let ab_opt = base_ab[ij].map(|mut ab| {
+            if ai == atom_d {
+                ab[dir] += delta;
+            }
+            if aj == atom_d {
+                ab[dir] -= delta;
+            }
+            ab
+        });
         build_shell_pair(&shi, &shj, ish == jsh, ab_opt, bound_cutoff)
     };
 
@@ -3454,4 +3452,33 @@ impl PhysicalExternalSpace {
             ao2atom: enlarged.ao2atom,
         })
     }
+}
+
+pub(crate) fn canonicalize_periodic_with_margin(raw: &dftd4::Structure) -> Result<dftd4::Structure> {
+    if matches!(raw.periodic, dftd4::PeriodicBoundary::None) {
+        return Ok(raw.clone());
+    }
+    let Some(lat) = raw.lattice.as_ref() else {
+        return Ok(raw.clone());
+    };
+    let Some(inv) = lat.vectors.try_inverse() else {
+        return Ok(raw.central_cell_canonicalized()?);
+    };
+    let mut out = raw.clone();
+    for pos in &mut out.positions {
+        let f = inv * pos.coords;
+        let wrap = |u: f64| -> f64 {
+            if (-1e-2..1.0 + 1e-2).contains(&u) {
+                u
+            } else {
+                u.rem_euclid(1.0)
+            }
+        };
+        let fw = nalgebra::Vector3::new(wrap(f.x), wrap(f.y), wrap(f.z));
+        if fw != f {
+            let c = lat.vectors * fw;
+            *pos = nalgebra::Point3::new(c.x, c.y, c.z);
+        }
+    }
+    Ok(out)
 }

@@ -83,29 +83,43 @@ pub struct GxtbCalculation {
 }
 
 impl GxtbCalculation {
-    pub(super) fn install_periodic(&mut self,periodic:Option<super::GxtbPeriodicCalculation>){self.periodic=periodic;}
-
-    fn require_gamma_state(&self)->Result<()> {
-        if self.periodic.is_some(){Err(Error::InvalidInput("this operation requires a Gamma state; sampled periodic states must retain their k-point layout".into()))}else{Ok(())}
+    pub(super) fn install_periodic(&mut self, periodic: Option<super::GxtbPeriodicCalculation>) {
+        self.periodic = periodic;
     }
 
-    fn periodic_controls(&self,options:&ScfOptions)->Result<super::exchange::bloch::ScfControls> {
+    fn require_gamma_state(&self) -> Result<()> {
+        if self.periodic.is_some() {
+            Err(Error::InvalidInput("this operation requires a Gamma state; sampled periodic states must retain their k-point layout".into()))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn periodic_controls(
+        &self,
+        options: &ScfOptions,
+    ) -> Result<super::exchange::bloch::ScfControls> {
         self.temperature(options.electronic_temperature)?;
         if options.temperature_anneal.is_some()
-            || options.external_electric_field.is_some() || options.initial_magnetic_moments.is_some()
-            || self.has_interactions() || self.has_solvation() {
+            || options.external_electric_field.is_some()
+            || options.initial_magnetic_moments.is_some()
+            || self.has_interactions()
+            || self.has_solvation()
+        {
             return Err(Error::InvalidInput("sampled periodic execution requires fixed temperature and no auxiliary field/interactions".into()));
         }
-        Ok(super::exchange::bloch::ScfControls {max_iterations:options.max_iterations,
-            energy_tolerance:options.energy_threshold,residual_tolerance:options.density_threshold.min(1e-6),history:6})
+        Ok(super::exchange::bloch::ScfControls {
+            max_iterations: options.max_iterations,
+            energy_tolerance: options.energy_threshold,
+            residual_tolerance: options.density_threshold.min(1e-6),
+            history: 6,
+        })
     }
 
     pub(crate) fn from_system(
         method: Gxtb,
         system: GxtbSystem,
-        #[cfg(feature = "webgpu")] context: Option<
-            crate::scf::f32_native::WebGpuContext,
-        >,
+        #[cfg(feature = "webgpu")] context: Option<crate::scf::f32_native::WebGpuContext>,
     ) -> Self {
         #[allow(unused_mut)]
         let mut work = SinglepointExecutionRuntime::for_session();
@@ -153,19 +167,29 @@ impl GxtbCalculation {
     /// None precedes a solve or follows state/Hamiltonian mutation or an error.
     /// Historical DIIS RMS and current physical stationarity have distinct norms.
     pub fn resident_scf_diagnostics(&self) -> Result<Option<super::GxtbResidentScfDiagnostics>> {
-        if !self.diagnostics_valid.load(std::sync::atomic::Ordering::Relaxed) {
+        if !self
+            .diagnostics_valid
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
             return Ok(None);
         }
         #[cfg(feature = "webgpu")]
         {
-            let Some(context) = self.work.gxtb_preparation_context() else { return Ok(None); };
-            context.read_gxtb_resident_scf_diagnostics(self.solve_generation).map_err(|error| {
-                self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
-                error
-            })
+            let Some(context) = self.work.gxtb_preparation_context() else {
+                return Ok(None);
+            };
+            context
+                .read_gxtb_resident_scf_diagnostics(self.solve_generation)
+                .map_err(|error| {
+                    self.diagnostics_valid
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
+                    error
+                })
         }
         #[cfg(not(feature = "webgpu"))]
-        { Ok(None) }
+        {
+            Ok(None)
+        }
     }
 
     /// Logical bytes in the cached periodic response buffers, including W.
@@ -177,10 +201,14 @@ impl GxtbCalculation {
     pub fn gpu_response_storage_bytes(&self) -> Option<u64> {
         #[cfg(feature = "webgpu")]
         {
-            self.work.gxtb_preparation_context()?.gxtb_resident_response_storage_bytes()
+            self.work
+                .gxtb_preparation_context()?
+                .gxtb_resident_response_storage_bytes()
         }
         #[cfg(not(feature = "webgpu"))]
-        { None }
+        {
+            None
+        }
     }
 
     /// Resolve the final electronic temperature as kT in Hartree.
@@ -238,6 +266,20 @@ impl GxtbCalculation {
         self.system.h0()
     }
 
+    /// Validate model reference occupations and resolved spin before restart import.
+    pub fn validate_restart_reference(
+        &self,
+        state: &ElectronicState,
+        moments: Option<&[Real]>,
+    ) -> Result<()> {
+        crate::xtb::singlepoint::validate_restart_reference(
+            &self.system.structure,
+            &self.system,
+            state,
+            moments,
+        )
+    }
+
     /// Report optional properties supported by the prepared physical method.
     pub fn capabilities(&self) -> PropertyCapabilities {
         self.system.capabilities()
@@ -256,8 +298,17 @@ impl GxtbCalculation {
     /// `options` owns numerical convergence controls; the method owns backend choice.
     /// An `Ok` result can report nonconvergence when the iteration budget is exhausted.
     pub fn energy(&mut self, options: &ScfOptions) -> Result<EnergyResult> {
-        if self.periodic.is_some(){let controls=self.periodic_controls(options)?;let kt=self.temperature(options.electronic_temperature)?;return self.periodic.as_mut().unwrap().energy_at_temperature(&controls,kt);}
-        self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
+        if self.periodic.is_some() {
+            let controls = self.periodic_controls(options)?;
+            let kt = self.temperature(options.electronic_temperature)?;
+            return self
+                .periodic
+                .as_mut()
+                .unwrap()
+                .energy_at_temperature(&controls, kt);
+        }
+        self.diagnostics_valid
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         self.solve_generation = self.solve_generation.saturating_add(1);
         let options = self.options(options);
         let pending = self
@@ -276,7 +327,8 @@ impl GxtbCalculation {
             &mut self.work,
             &options,
         );
-        self.diagnostics_valid.store(result.is_ok(), std::sync::atomic::Ordering::Relaxed);
+        self.diagnostics_valid
+            .store(result.is_ok(), std::sync::atomic::Ordering::Relaxed);
         self.work.defer_resident_state = false;
         self.work.resident_restart = false;
         if result.is_ok() && self.work.resident_state_pending() {
@@ -307,12 +359,24 @@ impl GxtbCalculation {
     /// `deformation_derivative` retains the extensive strain derivative in Hartree.
     /// Required response products are prepared according to method capability.
     pub fn gradient(&mut self, options: &ScfOptions) -> Result<GradientResult> {
-        if self.periodic.is_some(){let controls=self.periodic_controls(options)?;let kt=self.temperature(options.electronic_temperature)?;return self.periodic.as_mut().unwrap().gradient_at_temperature(&controls,kt);}
-        self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
+        if self.periodic.is_some() {
+            let controls = self.periodic_controls(options)?;
+            let kt = self.temperature(options.electronic_temperature)?;
+            return self
+                .periodic
+                .as_mut()
+                .unwrap()
+                .gradient_at_temperature(&controls, kt);
+        }
+        self.diagnostics_valid
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         self.solve_generation = self.solve_generation.saturating_add(1);
         let options = self.options(options);
-        let pending = self.pending_state.get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let pending = self
+            .pending_state
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         let resident_restart = pending.is_some();
         let mut state = self.state.take().or(pending);
         self.work.defer_resident_state = true;
@@ -324,11 +388,14 @@ impl GxtbCalculation {
             &mut self.work,
             &options,
         );
-        self.diagnostics_valid.store(result.is_ok(), std::sync::atomic::Ordering::Relaxed);
+        self.diagnostics_valid
+            .store(result.is_ok(), std::sync::atomic::Ordering::Relaxed);
         self.work.defer_resident_state = false;
         self.work.resident_restart = false;
         if result.is_ok() && self.work.resident_state_pending() {
-            *self.pending_state.get_mut()
+            *self
+                .pending_state
+                .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
         } else if result.is_ok() || !resident_restart {
             self.state = state.map(OnceLock::from).unwrap_or_default();
@@ -346,34 +413,122 @@ impl GxtbCalculation {
 
     /// Evaluate the sealed stationary root without changing its SCF state.
     /// Only the root-search owner can call this after independent qualification.
-    pub(super) fn stationary_gradient(&self, energy: &EnergyResult, options: &ScfOptions) -> Result<GradientResult> {
+    pub(super) fn stationary_gradient(
+        &self,
+        energy: &EnergyResult,
+        options: &ScfOptions,
+    ) -> Result<GradientResult> {
         let options = self.options(options);
         if !energy.convergence.converged || !energy.total.is_finite() {
-            return Err(Error::InvalidInput("stationary gradient needs a converged energy".into()));
+            return Err(Error::InvalidInput(
+                "stationary gradient needs a converged energy".into(),
+            ));
         }
-        let state = self.state()?.ok_or_else(|| Error::InvalidInput("missing stationary state".into()))?;
-        let evaluated = self.evaluate_cpu_density(&state.density,&options,CpuDensityRequest::Energy)?;
-        let error = (evaluated.total_energy-energy.total).abs();
-        if !error.is_finite() || error>options.energy_threshold {
-            return Err(Error::Numerical(format!("stationary scalar energy changed on replay: {error:e}")));
+        let state = self
+            .state()?
+            .ok_or_else(|| Error::InvalidInput("missing stationary state".into()))?;
+        let evaluated =
+            self.evaluate_cpu_density(&state.density, &options, CpuDensityRequest::Energy)?;
+        let error = (evaluated.total_energy - energy.total).abs();
+        if !error.is_finite() || error > options.energy_threshold {
+            return Err(Error::Numerical(format!(
+                "stationary scalar energy changed on replay: {error:e}"
+            )));
         }
         // Refresh all density-derived sources on a private working state.
         // The sealed density, coefficients, native occupations and certificate stay intact.
         let mut working = state.clone();
-        working.qat=evaluated.state.qat;
-        working.qsh=evaluated.state.qsh;
-        working.dpat=evaluated.state.dpat;
-        working.qpat=evaluated.state.qpat;
-        let (gradient,sigma)=crate::xtb::singlepoint::xtb_gxtb_stationary_derivatives(
-            self.system.prepared_structure(),&self.system,&working,&options)?;
-        let stress=if let Some(lattice)=self.structure().lattice.as_ref() {
-            let volume=lattice.vectors.determinant().abs();
-            if !volume.is_finite() || volume<=Real::EPSILON {
-                return Err(Error::InvalidInput("periodic stress requires a finite nonzero cell volume".into()));
+        working.qat = evaluated.state.qat;
+        working.qsh = evaluated.state.qsh;
+        working.dpat = evaluated.state.dpat;
+        working.qpat = evaluated.state.qpat;
+        let (gradient, sigma) = crate::xtb::singlepoint::xtb_gxtb_stationary_derivatives(
+            self.system.prepared_structure(),
+            &self.system,
+            &working,
+            &options,
+        )?;
+        let stress = if let Some(lattice) = self.structure().lattice.as_ref() {
+            let volume = lattice.vectors.determinant().abs();
+            if !volume.is_finite() || volume <= Real::EPSILON {
+                return Err(Error::InvalidInput(
+                    "periodic stress requires a finite nonzero cell volume".into(),
+                ));
             }
-            &sigma/volume
-        } else { sigma.clone() };
-        Ok(GradientResult{energy:energy.clone(),gradient,stress:Some(stress),deformation_derivative:Some(sigma)})
+            &sigma / volume
+        } else {
+            sigma.clone()
+        };
+        Ok(GradientResult {
+            energy: energy.clone(),
+            gradient,
+            stress: Some(stress),
+            deformation_derivative: Some(sigma),
+        })
+    }
+
+    /// Evaluate the analytical nuclear gradient `(natoms, 3)` in Hartree/Bohr
+    /// at the current converged SCF state without mutating the calculation session.
+    pub(crate) fn stationary_nuclear_gradient(
+        &self,
+        options: &ScfOptions,
+    ) -> Result<Array2<Real>> {
+        let (gradient, _sigma) = self.stationary_nuclear_gradient_and_sigma(options)?;
+        Ok(gradient)
+    }
+
+    /// Evaluate both the analytical nuclear gradient `(natoms, 3)` in Hartree/Bohr
+    /// and the extensive affine deformation derivative `dE/dε` `(3, 3)` in Hartree
+    /// at the current converged SCF state without mutating the calculation session.
+    pub(crate) fn stationary_nuclear_gradient_and_sigma(
+        &self,
+        options: &ScfOptions,
+    ) -> Result<(Array2<Real>, Array2<Real>)> {
+        let options = self.options(options);
+        let state = self
+            .state()?
+            .ok_or_else(|| Error::InvalidInput("missing stationary state".into()))?;
+        let has_multipoles = state.qsh.first().is_some_and(|q| q.iter().any(|&v| v != 0.0))
+            || state.dpat.first().is_some_and(|d| d.iter().any(|&v| v != 0.0))
+            || state.qpat.first().is_some_and(|q| q.iter().any(|&v| v != 0.0));
+        if has_multipoles {
+            return crate::xtb::singlepoint::xtb_gxtb_nuclear_derivatives_at_state(
+                self.system.prepared_structure(),
+                &self.system,
+                &state,
+                &options,
+            );
+        }
+        let evaluated =
+            self.evaluate_cpu_density(&state.density, &options, CpuDensityRequest::Energy)?;
+        let mut working = state.clone();
+        working.qat = evaluated.state.qat;
+        working.qsh = evaluated.state.qsh;
+        working.dpat = evaluated.state.dpat;
+        working.qpat = evaluated.state.qpat;
+        crate::xtb::singlepoint::xtb_gxtb_nuclear_derivatives_at_state(
+            self.system.prepared_structure(),
+            &self.system,
+            &working,
+            &options,
+        )
+    }
+
+    /// Build only the q-vSZP descriptor basis for a displaced geometry without
+    /// assembling H0, ACP, or SCF integrals.
+    pub(crate) fn descriptor_basis_for_structure(&self, structure: &Structure) -> Result<BasisSet> {
+        let canon = if !matches!(structure.periodic, mctc::io::PeriodicBoundary::None) {
+            structure.central_cell_canonicalized()?
+        } else {
+            structure.clone()
+        };
+        let model = self.method.model_for_structure(&canon)?;
+        model.descriptor_basis_for_structure(&canon, canon.total_charge)
+    }
+
+    /// Prepare a new `GxtbCalculation` for a displaced structure using the same `Gxtb` method configuration.
+    pub(crate) fn prepare_for_structure(&self, structure: Structure) -> Result<Self> {
+        self.method.clone().prepare(structure)
     }
 
     /// Run SCF and return atom-resolved Hartree energies in input atom order.
@@ -382,7 +537,8 @@ impl GxtbCalculation {
     /// the session; no state snapshot accompanies the returned observables.
     pub fn atomic_energies(&mut self, options: &ScfOptions) -> Result<AtomicEnergyResult> {
         self.require_gamma_state()?;
-        self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.diagnostics_valid
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         let options = self.options(options);
         self.state()?;
         let mut state = self.state.take();
@@ -485,7 +641,8 @@ impl GxtbCalculation {
         capture_hamiltonian: Option<bool>,
     ) -> Result<GxtbAuditResult> {
         self.require_gamma_state()?;
-        self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.diagnostics_valid
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         let options = self.options(options);
         self.state()?;
         if self.state.get().is_none() {
@@ -536,15 +693,21 @@ impl GxtbCalculation {
     /// An error leaves the active structure intact. Internal rebuilding rejects
     /// auxiliary interactions that cannot be reproduced for a trial geometry.
     pub fn optimize(&mut self, settings: &OptimizationSettings) -> Result<OptimizationResult> {
-        if self.periodic.is_some(){
+        if self.periodic.is_some() {
             self.periodic_controls(&settings.accuracy)?;
-            let kt=self.temperature(settings.accuracy.electronic_temperature)?;
-            let result=crate::xtb::optimization::optimize_sampled_periodic(&self.method,&self.system.structure,settings,kt)?;
-            self.replace_structure(result.structure.clone(),StateReuse::Reset)?;
+            let kt = self.temperature(settings.accuracy.electronic_temperature)?;
+            let result = crate::xtb::optimization::optimize_sampled_periodic(
+                &self.method,
+                &self.system.structure,
+                settings,
+                kt,
+            )?;
+            self.replace_structure(result.structure.clone(), StateReuse::Reset)?;
             return Ok(result);
         }
         self.require_gamma_state()?;
-        self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.diagnostics_valid
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         let mut settings = settings.clone();
         settings.accuracy = self.options(&settings.accuracy);
         let mut structure = self.system.structure.clone();
@@ -571,11 +734,17 @@ impl GxtbCalculation {
     /// Preparation failure leaves active geometry/state intact. `Reset` drops state
     /// after successful replacement. Device resources can be reused for the next run.
     pub fn replace_structure(&mut self, structure: Structure, reuse: StateReuse) -> Result<()> {
-        self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.diagnostics_valid
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         validate_replacement_topology(&self.system.structure, &structure, reuse)?;
-        let periodic_replacement=if self.periodic.is_some(){
-            Some(self.method.clone().prepare_periodic(structure.clone(),self.method.periodic_sampling().expect("sampled method"))?)
-        }else{None};
+        let periodic_replacement = if self.periodic.is_some() {
+            Some(self.method.clone().prepare_periodic(
+                structure.clone(),
+                self.method.periodic_sampling().expect("sampled method"),
+            )?)
+        } else {
+            None
+        };
         #[cfg(feature = "webgpu")]
         if let Some(context) = self.work.gxtb_preparation_context() {
             context.begin_gxtb_geometry_update();
@@ -583,11 +752,13 @@ impl GxtbCalculation {
         let replacement = (|| -> Result<_> {
             let next_system = if let Some(periodic) = &periodic_replacement {
                 periodic.shared_system(&structure)?
-            } else { self.method.prepare_system(
-                structure,
-                #[cfg(feature = "webgpu")]
-                self.work.gxtb_preparation_context(),
-            )? };
+            } else {
+                self.method.prepare_system(
+                    structure,
+                    #[cfg(feature = "webgpu")]
+                    self.work.gxtb_preparation_context(),
+                )?
+            };
             let pending = self
                 .pending_state
                 .get_mut()
@@ -622,7 +793,7 @@ impl GxtbCalculation {
         }
         std::mem::swap(&mut self.system.interactions, &mut next_system.interactions);
         self.system = next_system;
-        self.periodic=periodic_replacement;
+        self.periodic = periodic_replacement;
         self.density_components.take();
         *self
             .last_total_energy
@@ -676,11 +847,12 @@ impl GxtbCalculation {
             #[cfg(feature = "webgpu")]
             {
                 let context = self.work.gxtb_preparation_context().ok_or_else(|| {
-                    self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
+                    self.diagnostics_valid
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
                     Error::InvalidInput("pending electronic state has no device owner".into())
                 })?;
-                context.read_gxtb_resident_orbitals(
-                    |density, coefficients, canonical_levels| {
+                context
+                    .read_gxtb_resident_orbitals(|density, coefficients, canonical_levels| {
                         let bytes = state.density[0].len() * std::mem::size_of::<f32>();
                         if density.len() != bytes || coefficients.len() != bytes {
                             return Err(Error::InvalidInput(
@@ -723,11 +895,12 @@ impl GxtbCalculation {
                             }
                         }
                         Ok(())
-                    },
-                ).map_err(|error| {
-                    self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
-                    error
-                })?;
+                    })
+                    .map_err(|error| {
+                        self.diagnostics_valid
+                            .store(false, std::sync::atomic::Ordering::Relaxed);
+                        error
+                    })?;
             }
             #[cfg(not(feature = "webgpu"))]
             {
@@ -754,7 +927,8 @@ impl GxtbCalculation {
     /// Structural compatibility is checked before the next SCF operation. For
     /// transactional import, edit an exported state and use [`Self::replace_state`].
     pub fn state_mut(&mut self) -> Result<Option<&mut ElectronicState>> {
-        self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.diagnostics_valid
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         *self
             .last_total_energy
             .get_mut()
@@ -769,7 +943,8 @@ impl GxtbCalculation {
     /// clones no electronic matrix; rejection preserves the previous state.
     pub fn replace_state(&mut self, state: ElectronicState) -> Result<()> {
         self.require_gamma_state()?;
-        self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.diagnostics_valid
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         validate_state(&state, self.system.basis(), &self.system.structure)?;
         self.state = OnceLock::from(state);
         *self
@@ -788,7 +963,8 @@ impl GxtbCalculation {
     /// The next operation starts from a fresh guess unless a state is imported.
     /// Materializes pending device matrices first and returns any readback error.
     pub fn take_state(&mut self) -> Result<ElectronicState> {
-        self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.diagnostics_valid
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         *self
             .last_total_energy
             .get_mut()
@@ -801,8 +977,11 @@ impl GxtbCalculation {
 
     /// Drop the restart state and retain prepared geometry and reusable work.
     pub fn reset_state(&mut self) {
-        if let Some(periodic)=&mut self.periodic{periodic.reset_state();}
-        self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Some(periodic) = &mut self.periodic {
+            periodic.reset_state();
+        }
+        self.diagnostics_valid
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         self.state = OnceLock::new();
         *self
             .pending_state
@@ -819,7 +998,8 @@ impl GxtbCalculation {
     /// The interaction moves into the session. Its cache is prepared on the next
     /// operation, while the electronic state remains available as a restart guess.
     pub fn add_interaction(&mut self, interaction: Box<dyn InteractionType>) {
-        self.diagnostics_valid.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.diagnostics_valid
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         *self
             .last_total_energy
             .get_mut()

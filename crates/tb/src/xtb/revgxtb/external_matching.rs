@@ -20,7 +20,7 @@ use nalgebra::DMatrix;
 use ndarray::Array2;
 
 /// Nonlinear scalar, its analytic orbital-coordinate gradient and physical density.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct MatchedExternalEvaluation {
     /// Complete matched energy including an optional one-electron perturbation.
     pub energy_hartree: f64,
