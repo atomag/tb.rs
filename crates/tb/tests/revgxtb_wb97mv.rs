@@ -3,8 +3,8 @@
 use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 use tb::xtb::revgxtb::{
-    evaluate_wb97mv_unpolarized, MatchedExternalRHF, MatchedExternalWb97mV, MolecularGrid,
-    PhysicalExternalSpace, Vv10Parameters, Vv10Plan, Wb97mVExternalSpace,
+    evaluate_wb97mv_unpolarized, MatchedExternalWb97mV, MolecularGrid,
+    Vv10Parameters, Vv10Plan, Wb97mVExternalSpace,
 };
 use tb::xtb::{Gxtb, RevGxtb, RevGxtbSpace, ScfOptions};
 
@@ -97,28 +97,6 @@ fn wb97mv_xc_and_vv10_analytic_potentials_match_finite_differences() {
         let fd_vrho = (ep - em) / (2.0 * h * weights[i]);
         assert!((fd_vrho - vv.vrho[i]).abs() < 1e-8);
     }
-}
-
-#[test]
-fn fast_bfgs_minimizer_matches_newton_minimum_on_external_rhf() {
-    let opts = options();
-    let mol = Structure::new(
-        vec![Element::H, Element::H],
-        vec![Point3::new(0.0, 0.0, -0.7), Point3::new(0.0, 0.0, 0.7)],
-    )
-    .unwrap();
-    let mut calc = Gxtb::default().prepare(mol).unwrap();
-    let native = calc.energy(&opts).unwrap();
-    assert!(native.convergence.converged);
-    let state = calc.state().unwrap().unwrap();
-    let space = PhysicalExternalSpace::from_native(&calc, &[1.0]).unwrap();
-    let model = MatchedExternalRHF::prepare_from_space(&calc, &opts, state, &space).unwrap();
-    let n = model.dimension();
-    let (x_opt, eval_opt, iters) = model.minimize(&vec![0.0; n], None, 1e-11, 40).unwrap();
-    assert!(iters > 0 && iters <= 20, "unexpected BFGS iterations: {iters}");
-    assert!(norm(&eval_opt.gradient) < 1e-11);
-    assert!(eval_opt.energy_hartree < native.total);
-    assert!(x_opt.iter().all(|v| v.is_finite()));
 }
 
 #[test]

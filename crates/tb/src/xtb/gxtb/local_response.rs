@@ -27,27 +27,8 @@ pub struct LocalResponseTable {
     polynomial_entries: Arc<[(usize, [f64;40])]>,
     transverse: bool,
     transverse_direct: bool,
-    product_table: Option<Arc<crate::xtb::revgxtb::ProductTable>>,
-    tensor_table: Option<Arc<crate::xtb::revgxtb::TensorLocalTable>>,
-    molecular_table: Option<Arc<crate::xtb::revgxtb::MolecularTensorTable>>,
-
 }
 impl LocalResponseTable {
-    pub(crate) fn molecular_tensor(table: Arc<crate::xtb::revgxtb::MolecularTensorTable>) -> Result<Self> {
-        let mut result=Self::new(table.elements().map(|z|(z,[0.;4])).collect())?;
-        result.molecular_table=Some(table);Ok(result)
-    }
-    pub(crate) fn tensor_native(table: Arc<crate::xtb::revgxtb::TensorLocalTable>, product: Option<Arc<crate::xtb::revgxtb::ProductTable>>) -> Result<Self> {
-        let mut result = Self::new(table.elements().map(|z|(z,[0.0;4])).collect())?;
-        result.tensor_table = Some(table);
-        result.product_table = product;
-        Ok(result)
-    }
-    pub(crate) fn product_completion(table: Arc<crate::xtb::revgxtb::ProductTable>) -> Result<Self> {
-        let mut result = Self::new(table.elements().map(|z|(z,[0.0;4])).collect())?;
-        result.product_table = Some(table);
-        Ok(result)
-    }
     /// Atom-only angular kernel matching to original omegaB97X/def2-TZVPPD.
     /// Frozen spherical HF 1s core; spin-averaged q-vSZP reference populations.
     /// This changes only a local residual of g-xTB, not its full functional.
@@ -84,7 +65,7 @@ impl LocalResponseTable {
         if entries.windows(2).any(|p|p[0].0==p[1].0) {
             return Err(Error::InvalidInput("duplicate local-response element".into()));
         }
-        Ok(Self { entries: entries.into(), hybrid_entries: Arc::from([]), hybrid_linear: Arc::from([]), polynomial_entries: Arc::from([]), transverse:false, transverse_direct:false, product_table:None, tensor_table:None, molecular_table:None })
+        Ok(Self { entries: entries.into(), hybrid_entries: Arc::from([]), hybrid_linear: Arc::from([]), polynomial_entries: Arc::from([]), transverse:false, transverse_direct:false })
     }
     /// Select the parameter-free transverse p-s product-space completion.
     /// Existing q-vSZP primitives and range constants define every coefficient.
@@ -165,9 +146,6 @@ pub(crate) struct LocalResponse {
     nao: usize,
     atoms: Vec<AtomBlock>,
     pub(crate) transverse: Option<Arc<super::transverse_exchange::TransverseExchange>>,
-    product: Option<Arc<crate::xtb::revgxtb::ProductCompletion>>,
-    tensor: Option<Arc<crate::xtb::revgxtb::TensorOnsite>>,
-    molecular: Option<Arc<crate::xtb::revgxtb::MolecularTensorCorrection>>,
 }
 type Block = [[f64;4];4];
 
@@ -207,13 +185,7 @@ impl LocalResponse {
             Some(super::transverse_exchange::TransverseExchange::shared(
                 structure,basis,qeff,table.transverse_direct)?)
         }else{None};
-        let product = table.product_table.as_ref().map(|table|
-            crate::xtb::revgxtb::ProductCompletion::prepare(table,structure,basis,qeff).map(Arc::new)).transpose()?;
-        let tensor = table.tensor_table.as_ref().map(|table|
-            crate::xtb::revgxtb::TensorOnsite::prepare(Arc::clone(table),basis).map(Arc::new)).transpose()?;
-        let molecular=table.molecular_table.as_ref().map(|table|
-            crate::xtb::revgxtb::MolecularTensorCorrection::prepare(Arc::clone(table),structure,basis).map(Arc::new)).transpose()?;
-        Ok(Self {nao:basis.nao(),atoms,transverse,product,tensor,molecular})
+        Ok(Self {nao:basis.nao(),atoms,transverse})
     }
     fn validate(&self,s:&Array2<f64>,p:&[Array2<f64>]) -> Result<()> {
         if !matches!(p.len(),1|2) || s.dim()!=(self.nao,self.nao) || p.iter().any(|x|x.dim()!=s.dim()) {
@@ -248,9 +220,6 @@ impl LocalResponse {
         self.validate(s,p)?;
         let mut e=self.atoms.iter().map(|a|self.blocks(a,s,p).1).sum::<f64>();
         if let Some(term)=&self.transverse {e+=term.energy(p)?;}
-        if let Some(term)=&self.product {e+=term.energy(p)?;}
-        if let Some(term)=&self.tensor {e+=term.energy(s,p)?;}
-        if let Some(term)=&self.molecular {e+=term.energy(s,p)?;}
         if !e.is_finite() {return Err(Error::Numerical("nonfinite local-response energy".into()));} Ok(e)
     }
     pub(crate) fn add_fock(&self,s:&Array2<f64>,p:&[Array2<f64>],out:&mut [Array2<f64>])->Result<()> {
@@ -261,17 +230,11 @@ impl LocalResponse {
             for ispin in 0..p.len() {lower(a,&v[ispin],s,&mut out[ispin]);}
         }
         if let Some(term)=&self.transverse {term.add_fock(p,out)?;}
-        if let Some(term)=&self.product {term.add_fock(p,out)?;}
-        if let Some(term)=&self.tensor {term.add_fock(s,p,out)?;}
-        if let Some(term)=&self.molecular {term.add_fock(s,p,out)?;}
         Ok(())
     }
     /// Positive dE/dS adjoint. The released weighted-density handoff uses
     /// its negative; the caller owns this sign convention explicitly.
     pub(crate) fn add_overlap_adjoint(&self,s:&Array2<f64>,p:&[Array2<f64>],out:&mut Array2<f64>,scale:f64)->Result<()> {
-        if self.product.is_some() || self.tensor.is_some() || self.molecular.is_some() {
-            return Err(Error::InvalidInput("revgxtb product/tensor nuclear response is unavailable; energy-only research path".into()));
-        }
         self.validate(s,p)?;
         if out.dim()!=s.dim() {return Err(Error::InvalidInput("local-response overlap adjoint dimensions differ".into()));}
         for a in &self.atoms {
@@ -315,7 +278,7 @@ fn lower(a:&AtomBlock,v:&Block,m:&Array2<f64>,out:&mut Array2<f64>) {
 mod tests {
     use super::*;
     fn sample()->(LocalResponse,Array2<f64>,Vec<Array2<f64>>) {
-        let r=LocalResponse{nao:8,transverse:None,product:None,tensor:None,molecular:None,atoms:vec![AtomBlock{indices:[0,1,2,3],dimension:4,curvature:[0.2,0.1,-0.03,-0.04],hybrid:[0.17,-0.04,0.13,0.03],polynomial:None},
+        let r=LocalResponse{nao:8,transverse:None,atoms:vec![AtomBlock{indices:[0,1,2,3],dimension:4,curvature:[0.2,0.1,-0.03,-0.04],hybrid:[0.17,-0.04,0.13,0.03],polynomial:None},
             AtomBlock{indices:[4,5,6,7],dimension:4,curvature:[0.15,0.12,-0.02,-0.05],hybrid:[0.07,-0.03,0.12,-0.01],polynomial:None}]};
         let s=Array2::from_shape_fn((8,8),|(i,j)|if i==j {1.0}else{0.02*((i+j+1) as f64).sin()});
         let p=(0..2).map(|sp|Array2::from_shape_fn((8,8),|(i,j)|0.05*((i+j+2+sp) as f64).cos()+if i==j {0.4}else{0.})).collect();
@@ -353,7 +316,7 @@ mod tests {
         for i in 0..8 {for j in 0..8 {if i/4!=j/4 {separate_s[[i,j]]=0.0;for p in &mut separate_p {p[[i,j]]=0.0;}}}}
         let mut isolated=0.0;
         for atom in 0..2 {
-            let small=LocalResponse{nao:4,transverse:None,product:None,tensor:None,molecular:None,atoms:vec![AtomBlock{indices:[0,1,2,3],dimension:4,curvature:r.atoms[atom].curvature,hybrid:r.atoms[atom].hybrid,polynomial:None}]};
+            let small=LocalResponse{nao:4,transverse:None,atoms:vec![AtomBlock{indices:[0,1,2,3],dimension:4,curvature:r.atoms[atom].curvature,hybrid:r.atoms[atom].hybrid,polynomial:None}]};
             let ss=Array2::from_shape_fn((4,4),|(i,j)|s[[i+atom*4,j+atom*4]]);
             let pp:Vec<_>=p.iter().map(|p|Array2::from_shape_fn((4,4),|(i,j)|p[[i+atom*4,j+atom*4]])).collect();
             isolated+=small.energy(&ss,&pp).unwrap();

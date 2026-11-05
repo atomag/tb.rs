@@ -104,7 +104,7 @@ fn local_response_periodic_force_matches_energy() {
     use nalgebra::{Matrix3,Vector3};
     let structure=Structure::new(vec![Element::Lithium,Element::H],vec![Point3::origin(),Point3::new(0.2,0.1,3.2)]).unwrap()
         .with_lattice(Lattice::new(Matrix3::from_diagonal(&Vector3::new(10.0,11.0,12.0))),PeriodicBoundary::Bulk);
-    let method=Gxtb::default().with_local_response(synthetic_table());
+    let method=Gxtb::default().with_gamma_exchange_truncation(2.5, 4.5).unwrap().with_local_response(synthetic_table());
     let result=method.clone().prepare(structure.clone()).unwrap().gradient(&options()).unwrap();
     let h=1e-4;let mut plus=structure.clone();plus.positions[1].z+=h;let mut minus=structure;minus.positions[1].z-=h;
     let ep=method.clone().prepare(plus).unwrap().energy(&options()).unwrap();let em=method.prepare(minus).unwrap().energy(&options()).unwrap();

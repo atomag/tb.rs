@@ -13,7 +13,6 @@
 //!   - Nuclear attraction and two-electron repulsion: Eqs. (9.9.32)-(9.9.33)
 //!   - Boys function downward recurrence and asymptotic series: Eqs. (9.8.9), (9.8.13)
 
-use super::PhysicalRHF;
 use crate::error::{Error, Result};
 use crate::xtb::gxtb::GxtbCalculation;
 use nalgebra::DMatrix;
@@ -21,22 +20,6 @@ use ndarray::Array2;
 use std::f64::consts::PI;
 
 const MAX_HERMITE_ORDER: usize = 12;
-
-/// Pure-Rust enlarged Gaussian AO space and exact Coulomb RHF integrals
-/// constructed directly from a native `GxtbCalculation` and radial exponent scales.
-#[derive(Clone, Debug)]
-pub struct PhysicalExternalSpace {
-    /// Validated all-electron Coulomb RHF integral provider in the enlarged AO basis.
-    pub physical: PhysicalRHF,
-    /// Embedding matrix `(n, n0)` mapping native AOs into the enlarged AO basis.
-    pub embedding: Array2<f64>,
-    /// S-orthonormal external complement `(n, n - n0)` orthogonal to the native span.
-    pub external: Array2<f64>,
-    /// Coordinate-origin dipole matrices `[Dx, Dy, Dz]` in the enlarged AO basis.
-    pub dipoles: [Array2<f64>; 3],
-    /// Atom index `(0..natoms)` owning each AO in the enlarged basis.
-    pub ao2atom: Vec<usize>,
-}
 
 #[derive(Clone, Debug)]
 pub(crate) struct ShellSpec {
@@ -898,85 +881,6 @@ fn compute_one_electron_shells(
     }
 }
 
-fn evaluate_shell_quartet_eri(
-    pair_ij: &ShellPairData,
-    pair_kl: &ShellPairData,
-    omega: Option<f64>,
-    out: &mut [f64],
-) {
-    let n_ab = pair_ij.ao_pairs.len();
-    let n_cd = pair_kl.ao_pairs.len();
-    out.fill(0.0);
-    if pair_ij.primitives.is_empty() || pair_kl.primitives.is_empty() {
-        return;
-    }
-    if pair_ij.primitives[0].bound * pair_kl.primitives[0].bound < 1e-14 {
-        return;
-    }
-    let two_pi_5_2 = 2.0 * PI.powi(2) * PI.sqrt();
-    let lmax = pair_ij.l_sum + pair_kl.l_sum;
-    let mut r0 =
-        [[[0.0; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1];
-    for ab_prim in &pair_ij.primitives {
-        let mut v_t = [[0.0_f64; 100]; 84];
-        let mut any_cd = false;
-        for cd_prim in &pair_kl.primitives {
-            if ab_prim.bound * cd_prim.bound < 1e-14 {
-                break;
-            }
-            any_cd = true;
-            let p = ab_prim.p;
-            let q = cd_prim.p;
-            let pq_sum = p + q;
-            let alpha = p * q / pq_sum;
-            let (alpha_eff, lr_scale) = if let Some(w) = omega {
-                let w2 = w * w;
-                let ratio = w2 / (alpha + w2);
-                (alpha * ratio, ratio.sqrt())
-            } else {
-                (alpha, 1.0)
-            };
-            let pq = [
-                ab_prim.center[0] - cd_prim.center[0],
-                ab_prim.center[1] - cd_prim.center[1],
-                ab_prim.center[2] - cd_prim.center[2],
-            ];
-            let r2 = pq[0] * pq[0] + pq[1] * pq[1] + pq[2] * pq[2];
-            fill_hermite_coulomb_r0(lmax, alpha_eff, pq, r2, &mut r0);
-            let pref = two_pi_5_2 * lr_scale / (p * q * pq_sum.sqrt());
-            for &(tx, ty, tz, h_idx) in &ab_prim.active_h {
-                let r_slice = &r0[tx as usize..];
-                let v_row = &mut v_t[h_idx as usize];
-                for k in 0..n_cd {
-                    let cd_terms = &cd_prim.ao_terms[k];
-                    let mut inner = 0.0;
-                    for u_idx in 0..cd_terms.len {
-                        let u = cd_terms.terms[u_idx];
-                        inner += u.signed_coeff
-                            * r_slice[u.tx as usize][(ty + u.ty) as usize]
-                                [(tz + u.tz) as usize];
-                    }
-                    v_row[k] += pref * inner;
-                }
-            }
-        }
-        if !any_cd {
-            break;
-        }
-        for m in 0..n_ab {
-            let ab_terms = &ab_prim.ao_terms[m];
-            let row = &mut out[m * n_cd..(m + 1) * n_cd];
-            for t_idx in 0..ab_terms.len {
-                let t = ab_terms.terms[t_idx];
-                let v_row = &v_t[t.h_idx as usize];
-                for k in 0..n_cd {
-                    row[k] += t.coeff * v_row[k];
-                }
-            }
-        }
-    }
-}
-
 struct EriDualScratch {
     r0: [[[[f64; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1],
     r0_ic: [[[[[f64; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; 4],
@@ -1800,38 +1704,6 @@ pub(crate) fn evaluate_shells_on_grid(
         shells: std::sync::Arc::new(shells.to_vec()),
         coords: std::sync::Arc::new(coords.to_vec()),
     }
-}
-
-fn assemble_eri_tensor(
-    n: usize,
-    shell_pairs: &[ShellPairData],
-    omega: Option<f64>,
-) -> Vec<f64> {
-    let mut eri = vec![0.0; n * n * n * n];
-    let eri_idx = |i: usize, j: usize, k: usize, l: usize| ((i * n + j) * n + k) * n + l;
-    let mut quartet_buf = vec![0.0; 10000];
-    for ij in 0..shell_pairs.len() {
-        let pair_ij = &shell_pairs[ij];
-        let n_ab = pair_ij.ao_pairs.len();
-        for kl in 0..=ij {
-            let pair_kl = &shell_pairs[kl];
-            let n_cd = pair_kl.ao_pairs.len();
-            let buf = &mut quartet_buf[..n_ab * n_cd];
-            evaluate_shell_quartet_eri(pair_ij, pair_kl, omega, buf);
-            for (m, &(i, j)) in pair_ij.ao_pairs.iter().enumerate() {
-                for (k_idx, &(k, l)) in pair_kl.ao_pairs.iter().enumerate() {
-                    let val = buf[m * n_cd + k_idx];
-                    for &(a, b) in &[(i, j), (j, i)] {
-                        for &(c, d) in &[(k, l), (l, k)] {
-                            eri[eri_idx(a, b, c, d)] = val;
-                            eri[eri_idx(c, d, a, b)] = val;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    eri
 }
 
 #[inline(always)]
@@ -3037,7 +2909,7 @@ impl EnlargedGaussianBasis {
             let (full, lr) = assemble_eri_pairs_dual(n, &shell_pairs, w, schwarz_cutoff);
             (full, Some(lr))
         } else {
-            (assemble_eri_tensor(n, &shell_pairs, None), None)
+            return Err(invalid("range-separation parameter omega is required"));
         };
 
         Ok(Self {
@@ -3425,33 +3297,6 @@ pub(crate) fn contract_eri_nuclear_gradient_increment(
         }
     }
     grad
-}
-
-impl PhysicalExternalSpace {
-    /// Construct the enlarged H/He Gaussian basis, its S-orthonormal external
-    /// complement, and all 1e/2e Coulomb RHF integrals directly in Rust.
-    pub fn from_native(native: &GxtbCalculation, radial_scales: &[f64]) -> Result<Self> {
-        let structure = native.structure().clone();
-        if structure.natoms == 0
-            || structure.elements.iter().any(|e| e.atomic_number() > 2)
-        {
-            return Err(invalid("only H/He atoms are supported in PhysicalExternalSpace"));
-        }
-        let enlarged = EnlargedGaussianBasis::from_native(native, radial_scales, 2, None)?;
-        let physical = PhysicalRHF::new(
-            structure,
-            enlarged.overlap,
-            enlarged.hcore,
-            enlarged.eri,
-        )?;
-        Ok(Self {
-            physical,
-            embedding: enlarged.embedding,
-            external: enlarged.external,
-            dipoles: enlarged.dipoles,
-            ao2atom: enlarged.ao2atom,
-        })
-    }
 }
 
 pub(crate) fn canonicalize_periodic_with_margin(raw: &dftd4::Structure) -> Result<dftd4::Structure> {
