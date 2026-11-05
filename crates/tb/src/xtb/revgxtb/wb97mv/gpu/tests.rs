@@ -248,3 +248,44 @@ fn revgxtb_gpu_physical_wb97mv() {
         }
     }
 }
+
+#[test]
+fn revgxtb_gpu_nuclear_gradient_and_hessian() {
+    let molecule = Structure::new(
+        vec![Element::H, Element::H],
+        vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 0.0, 1.45)],
+    )
+    .unwrap();
+    let options = ScfOptions {
+        energy_threshold: 1e-12,
+        density_threshold: 1e-11,
+        max_iterations: 200,
+        ..Default::default()
+    };
+    let mut native = Gxtb::default().prepare(molecule).unwrap();
+    assert!(native.energy(&options).unwrap().convergence.converged);
+    let anchor = native.state().unwrap().unwrap();
+    let space_cpu = Wb97mVExternalSpace::from_native(&native, &[1.0], 0).unwrap();
+    let space_gpu = space_cpu.clone().with_webgpu().unwrap();
+    let matched_cpu =
+        MatchedExternalWb97mV::prepare_from_space(&native, &options, &anchor, &space_cpu).unwrap();
+    let matched_gpu =
+        MatchedExternalWb97mV::prepare_from_space(&native, &options, &anchor, &space_gpu).unwrap();
+    let zero = vec![0.0; matched_cpu.dimension()];
+    let (x_cpu, _, _) = matched_cpu.minimize(&zero, None, 1e-5, 40).unwrap();
+    let (x_gpu, _, _) = matched_gpu.minimize(&zero, None, 1e-5, 40).unwrap();
+    let g_cpu = matched_cpu.nuclear_gradient(&x_cpu).unwrap();
+    let g_gpu = matched_gpu.nuclear_gradient(&x_gpu).unwrap();
+    let dg = (&g_cpu - &g_gpu)
+        .iter()
+        .map(|v| v.abs())
+        .fold(0.0_f64, f64::max);
+    assert!(dg < 1e-8, "CPU vs WebGPU nuclear_gradient max diff = {dg:.3e}");
+    let h_cpu = matched_cpu.nuclear_hessian(&x_cpu, 2e-3).unwrap();
+    let h_gpu = matched_gpu.nuclear_hessian(&x_gpu, 2e-3).unwrap();
+    let dh = (&h_cpu - &h_gpu)
+        .iter()
+        .map(|v| v.abs())
+        .fold(0.0_f64, f64::max);
+    assert!(dh < 1e-6, "CPU vs WebGPU nuclear_hessian max diff = {dh:.3e}");
+}

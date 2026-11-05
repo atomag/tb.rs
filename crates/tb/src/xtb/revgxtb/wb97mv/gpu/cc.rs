@@ -5,9 +5,12 @@ use crate::xtb::revgxtb::{RccsdAmplitudes, RccsdEris, RccsdOptions, RccsdResult}
 use ndarray::{Array1, Array4};
 
 impl MatchedExternalWb97mV<'_> {
+    #[allow(clippy::too_many_arguments)]
     pub(in super::super) fn evaluate_subspace_cc_webgpu(
         &self,
         gpu: &RevgxtbGpu,
+        frame: &DMatrix<f64>,
+        ref_occ: &DMatrix<f64>,
         retained: &PreparedRetainedWb97mV,
         full_occ: &DMatrix<f64>,
         cayley: &BipartiteCayleyOcc,
@@ -17,7 +20,7 @@ impl MatchedExternalWb97mV<'_> {
     ) -> Result<(RccsdResult, RccsdEris, Array2<f64>, f64, f64)> {
         let n = self.physical.dimension();
         let n0 = self.native_coeff.nrows();
-        let nq = self.frame.ncols() - n0;
+        let nq = frame.ncols() - n0;
         let fragment = CcFragment {
             occupied: occ.to_vec(),
             native_virtual: vp.to_vec(),
@@ -47,8 +50,8 @@ impl MatchedExternalWb97mV<'_> {
                 fragment: &fragment,
                 periodic: !matches!(self.physical.structure.periodic, PeriodicBoundary::None),
                 ao_eri: &self.physical.eri,
-                frame: self.frame.as_slice(),
-                reference_occ: retained.ref_occ.as_slice(),
+                frame: frame.as_slice(),
+                reference_occ: ref_occ.as_slice(),
                 full_occ: full_occ.as_slice(),
                 rotation: cayley.b.as_slice(),
                 spectra: &spectra,
