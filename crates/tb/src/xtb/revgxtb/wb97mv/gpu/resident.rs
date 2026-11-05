@@ -34,13 +34,14 @@ impl MatchedExternalWb97mV<'_> {
         grad_tol: f64,
         max_iter: usize,
     ) -> Result<(Vec<f64>, MatchedExternalEvaluation, usize, RevGxtbGpuReport)> {
-        if initial.len() != self.dimension()
+        if self.nspin != 1
+            || initial.len() != self.dimension()
             || initial.iter().any(|v| !v.is_finite())
             || !grad_tol.is_finite()
             || grad_tol < 1e-5
             || self.external_dimension() == 0
         {
-            return Err(invalid("resident relaxation requires finite coordinates, an external space and grad_tol >= 1e-5"));
+            return Err(invalid("resident relaxation requires restricted state, finite coordinates, an external space and grad_tol >= 1e-5"));
         }
         let gpu = self
             .physical

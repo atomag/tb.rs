@@ -1389,3 +1389,676 @@ fn benchmark_dispersion_and_noncovalent_dimers() {
     );
 }
 
+#[test]
+fn wb97mv_open_shell_unrestricted_radicals_gradients_and_uccsd_t() {
+    let opts = options();
+
+    let mut h2_plus = Structure::new(
+        vec![Element::H, Element::H],
+        vec![Point3::new(0.0, 0.0, -1.0), Point3::new(0.0, 0.0, 1.0)],
+    )
+    .unwrap();
+    h2_plus.total_charge = 1.0;
+    h2_plus.num_unpaired = 1;
+
+    let mut oh_rad = Structure::new(
+        vec![Element::Oxygen, Element::H],
+        vec![Point3::origin(), Point3::new(0.0, 0.0, 1.8324)],
+    )
+    .unwrap();
+    oh_rad.num_unpaired = 1;
+
+    let mut ch3_rad = Structure::new(
+        vec![Element::C, Element::H, Element::H, Element::H],
+        vec![
+            Point3::origin(),
+            Point3::new(0.0, 2.039, 0.0),
+            Point3::new(1.7658, -1.0195, 0.0),
+            Point3::new(-1.7658, -1.0195, 0.0),
+        ],
+    )
+    .unwrap();
+    ch3_rad.num_unpaired = 1;
+
+    let mut o2_triplet = Structure::new(
+        vec![Element::Oxygen, Element::Oxygen],
+        vec![Point3::new(0.0, 0.0, -1.141), Point3::new(0.0, 0.0, 1.141)],
+    )
+    .unwrap();
+    o2_triplet.num_unpaired = 2;
+
+    for (name, mol, expected_occ) in [
+        ("H2+", h2_plus, [1usize, 0usize]),
+        ("OH_doublet", oh_rad, [4, 3]),
+        ("CH3_doublet", ch3_rad, [4, 3]),
+        ("O2_triplet", o2_triplet, [7, 5]),
+    ] {
+        let mut calc = Gxtb::default().prepare(mol).unwrap();
+        let native = calc.energy(&opts).unwrap();
+        assert!(native.convergence.converged, "{name}");
+        let state = calc.state().unwrap().unwrap();
+        assert_eq!(state.nspin, 2, "{name}");
+
+        let space = Wb97mVExternalSpace::from_native(&calc, &[1.0], 0).unwrap();
+        let model = MatchedExternalWb97mV::prepare_from_space(&calc, &opts, state, &space).unwrap();
+        assert_eq!(model.nspin(), 2, "{name}");
+        assert_eq!(model.spin_occupied(), expected_occ, "{name}");
+
+        let n = model.dimension();
+        let p = model.retained_dimension();
+        assert!(n > p, "{name}");
+
+        // 1. Exact native energy matching at q = 0 for arbitrary retained coordinates:
+        let mut x_ret = vec![0.0; n];
+        if p > 0 {
+            x_ret[0] = 0.02;
+            x_ret[p - 1] = -0.015;
+        }
+        let e_ret = model.evaluate(&x_ret, None).unwrap();
+        assert!(
+            e_ret.external_increment_hartree.abs() < 1e-12,
+            "{name} non-zero external increment at q=0: {}",
+            e_ret.external_increment_hartree
+        );
+
+        // 2. Analytical orbital gradient vs central finite differences across (p_a, p_b, q_a, q_b):
+        let x: Vec<f64> = (0..n).map(|i| 0.012 * ((i + 1) as f64).sin()).collect();
+        let eval = model.evaluate(&x, Some(&space.dipoles[2])).unwrap();
+        let h = 1e-6;
+        let check_modes: Vec<usize> = if n <= 10 {
+            (0..n).collect()
+        } else {
+            vec![0, p / 2, p.saturating_sub(1), p, p + (n - p) / 2, n - 1]
+        };
+        let mut max_err = 0.0_f64;
+        for j in check_modes {
+            let mut plus = x.clone();
+            let mut minus = x.clone();
+            plus[j] += h;
+            minus[j] -= h;
+            let ep = model
+                .evaluate(&plus, Some(&space.dipoles[2]))
+                .unwrap()
+                .energy_hartree;
+            let em = model
+                .evaluate(&minus, Some(&space.dipoles[2]))
+                .unwrap()
+                .energy_hartree;
+            let fd = (ep - em) / (2.0 * h);
+            max_err = max_err.max((fd - eval.gradient[j]).abs());
+        }
+        assert!(
+            max_err < 5e-7,
+            "{name} open-shell orbital gradient mismatch: {max_err}"
+        );
+
+        // 3. Stage-1 + Stage-2 minimization, spin densities, <S^2>, and UCCSD(T):
+        let (x_opt, opt_eval, iters) = model.minimize(&vec![0.0; n], None, 1e-4, 40).unwrap();
+        assert!(iters > 0, "{name}");
+        assert!(
+            opt_eval.energy_hartree < native.total,
+            "{name} open-shell relaxation did not lower energy: opt={} native={}",
+            opt_eval.energy_hartree,
+            native.total
+        );
+        let (s2_exact, s2_val) = model.spin_squared(&x_opt).unwrap();
+        let s_half = 0.5 * ((expected_occ[0] - expected_occ[1]) as f64);
+        assert!((s2_exact - s_half * (s_half + 1.0)).abs() < 1e-12, "{name}");
+        assert!(
+            s2_val >= s2_exact - 1e-9 && s2_val < s2_exact + 0.05,
+            "{name} unexpected <S^2>: exact={s2_exact} calc={s2_val}"
+        );
+
+        let ([dm_a, dm_b], [nat_a, nat_b]) = model.spin_densities(&x_opt).unwrap();
+        for (a, b) in (&dm_a + &dm_b).iter().zip(opt_eval.density.iter()) {
+            assert!((a - b).abs() < 1e-12, "{name} spin density sum mismatch");
+        }
+        for (a, b) in (&nat_a + &nat_b).iter().zip(opt_eval.native_density.iter()) {
+            assert!((a - b).abs() < 1e-12, "{name} native spin density sum mismatch");
+        }
+        let (ucc_res, _, _) = model.evaluate_uccsd_t_at(&x_opt).unwrap();
+        assert!(ucc_res.e_corr <= 1e-12, "{name} positive UCCSD correlation");
+        assert!(ucc_res.e_t.unwrap_or(0.0).is_finite(), "{name}");
+        let gap = model.quasiparticle_bandgap_ev(&x_opt).unwrap();
+        assert!(gap.fundamental_gap_ev >= 0.0 && gap.fundamental_gap_ev.is_finite(), "{name}");
+    }
+}
+
+#[test]
+#[ignore = "release-mode open-shell speed and accuracy benchmark vs wB97M-V and CCSD(T)/CBS"]
+fn benchmark_revgxtb_open_shell_speed_and_accuracy() {
+    use std::collections::HashMap;
+    use std::time::Instant;
+    let opts = options();
+    let kcal = 627.509_474;
+    let ev = 27.211_386_245_988;
+
+    let make = |z: &[u8], coords_bohr: &[[f64; 3]], charge: f64, unpaired: usize| -> Structure {
+        let els: Vec<Element> = z
+            .iter()
+            .map(|&zi| match zi {
+                1 => Element::H,
+                3 => Element::Lithium,
+                6 => Element::C,
+                7 => Element::N,
+                8 => Element::O,
+                9 => Element::F,
+                _ => panic!("unsupported Z={zi}"),
+            })
+            .collect();
+        let pos: Vec<Point3<f64>> = coords_bohr
+            .iter()
+            .map(|c| Point3::new(c[0], c[1], c[2]))
+            .collect();
+        let mut s = Structure::new(els, pos).unwrap();
+        s.total_charge = charge;
+        s.num_unpaired = unpaired;
+        s
+    };
+
+    let systems: Vec<(&str, Structure)> = vec![
+        ("H2+_eq", make(&[1, 1], &[[0.0, 0.0, -1.000], [0.0, 0.0, 1.000]], 1.0, 1)),
+        ("H2+_str", make(&[1, 1], &[[0.0, 0.0, -1.400], [0.0, 0.0, 1.400]], 1.0, 1)),
+        ("OH_eq", make(&[8, 1], &[[0.0, 0.0, 0.0], [0.0, 0.0, 1.8324]], 0.0, 1)),
+        ("OH_str", make(&[8, 1], &[[0.0, 0.0, 0.0], [0.0, 0.0, 2.3000]], 0.0, 1)),
+        (
+            "NH2_eq",
+            make(
+                &[7, 1, 1],
+                &[[0.0, 0.0, 0.0], [0.0, 1.515, 1.182], [0.0, -1.515, 1.182]],
+                0.0,
+                1,
+            ),
+        ),
+        (
+            "CH3_eq",
+            make(
+                &[6, 1, 1, 1],
+                &[
+                    [0.0, 0.0, 0.0],
+                    [0.0, 2.039, 0.0],
+                    [1.7658, -1.0195, 0.0],
+                    [-1.7658, -1.0195, 0.0],
+                ],
+                0.0,
+                1,
+            ),
+        ),
+        (
+            "CH3_str",
+            make(
+                &[6, 1, 1, 1],
+                &[
+                    [0.0, 0.0, 0.0],
+                    [0.0, 2.350, 0.0],
+                    [2.0352, -1.175, 0.0],
+                    [-2.0352, -1.175, 0.0],
+                ],
+                0.0,
+                1,
+            ),
+        ),
+        ("NO_eq", make(&[7, 8], &[[0.0, 0.0, 0.0], [0.0, 0.0, 2.1747]], 0.0, 1)),
+        ("CN_eq", make(&[6, 7], &[[0.0, 0.0, 0.0], [0.0, 0.0, 2.2144]], 0.0, 1)),
+        ("O2_eq", make(&[8, 8], &[[0.0, 0.0, -1.141], [0.0, 0.0, 1.141]], 0.0, 2)),
+        ("O2_str", make(&[8, 8], &[[0.0, 0.0, -1.350], [0.0, 0.0, 1.350]], 0.0, 2)),
+        ("HF+", make(&[9, 1], &[[0.0, 0.0, 0.0], [0.0, 0.0, 1.7328]], 1.0, 1)),
+        (
+            "H2O+",
+            make(
+                &[8, 1, 1],
+                &[[0.0, 0.0, 0.0], [0.0, 1.430, 1.107], [0.0, -1.430, 1.107]],
+                1.0,
+                1,
+            ),
+        ),
+        (
+            "NH3+",
+            make(
+                &[7, 1, 1, 1],
+                &[
+                    [0.0, 0.0, 0.0],
+                    [0.0, 1.771, 0.721],
+                    [1.534, -0.8855, 0.721],
+                    [-1.534, -0.8855, 0.721],
+                ],
+                1.0,
+                1,
+            ),
+        ),
+        // Closed-shell counterparts for reactions & ionization potentials:
+        ("H2_eq", make(&[1, 1], &[[0.0, 0.0, -0.700], [0.0, 0.0, 0.700]], 0.0, 0)),
+        ("HF_eq", make(&[9, 1], &[[0.0, 0.0, 0.0], [0.0, 0.0, 1.7328]], 0.0, 0)),
+        (
+            "H2O_eq",
+            make(
+                &[8, 1, 1],
+                &[[0.0, 0.0, 0.0], [0.0, 1.430, 1.107], [0.0, -1.430, 1.107]],
+                0.0,
+                0,
+            ),
+        ),
+        (
+            "NH3_eq",
+            make(
+                &[7, 1, 1, 1],
+                &[
+                    [0.0, 0.0, 0.0],
+                    [0.0, 1.771, 0.721],
+                    [1.534, -0.8855, 0.721],
+                    [-1.534, -0.8855, 0.721],
+                ],
+                0.0,
+                0,
+            ),
+        ),
+        (
+            "CH4_eq",
+            make(
+                &[6, 1, 1, 1, 1],
+                &[
+                    [0.0, 0.0, 0.0],
+                    [1.186, 1.186, 1.186],
+                    [1.186, -1.186, -1.186],
+                    [-1.186, 1.186, -1.186],
+                    [-1.186, -1.186, 1.186],
+                ],
+                0.0,
+                0,
+            ),
+        ),
+    ];
+
+    let mut e_gxtb = HashMap::new();
+    let mut e_rev = HashMap::new();
+    let mut e_wb_same = HashMap::new();
+    let mut mu_gxtb = HashMap::new();
+    let mut mu_rev = HashMap::new();
+    let mut mu_wb = HashMap::new();
+
+    println!(
+        "\n=== OPEN-SHELL REVGXTB: SPEED, <S^2>, DIPOLE & ENERGY BENCHMARK (RELEASE) ==="
+    );
+    println!(
+        "{:<10} | {:>5} | {:>4} | {:>8} | {:>8} | {:>8} | {:>11} | {:>11} | {:>11} | {:>10} | {:>17}",
+        "System", "nspin", "dim", "gxtb(ms)", "prep(ms)", "solv(ms)", "E(g-xTB)", "E(revgxtb)", "E(wB97M-V)", "<S^2>(UKS)", "|mu_z|(g/r/wB)"
+    );
+    println!("{}", "-".repeat(134));
+
+    for (name, mol) in &systems {
+        let mut nuc_dip_z = 0.0;
+        for i in 0..mol.natoms {
+            let z = mol.elements[i].atomic_number();
+            let z_val = if z <= 2 { f64::from(z) } else { f64::from(z - 2) };
+            nuc_dip_z += z_val * mol.positions[i].z;
+        }
+
+        let t0 = Instant::now();
+        let mut calc = Gxtb::default().prepare(mol.clone()).unwrap();
+        let gres = calc.energy(&opts).unwrap();
+        let g_ms = t0.elapsed().as_secs_f64() * 1e3;
+        assert!(gres.convergence.converged, "{name}");
+        let state = calc.state().unwrap().unwrap();
+
+        let t_prep = Instant::now();
+        let space = RevGxtbSpace::from_native(&calc, &[1.0], 0).unwrap();
+        let revgxtb = RevGxtb::prepare_from_space(&calc, &opts, state, &space).unwrap();
+        let prep_ms = t_prep.elapsed().as_secs_f64() * 1e3;
+
+        let n = revgxtb.dimension();
+        let t_sol = Instant::now();
+        let (x_opt, rev_eval, iters) = revgxtb.minimize(&vec![0.0; n], None, 1e-4, 40).unwrap();
+        let solv_ms = t_sol.elapsed().as_secs_f64() * 1e3;
+
+        let (_, wb_eval, _) = revgxtb
+            .minimize_pure_wb97mv(&vec![0.0; n], None, 1e-6, 40)
+            .unwrap();
+        let (_, s2_uks) = revgxtb.spin_squared(&x_opt).unwrap();
+
+        let dip_z = &space.dipoles[2];
+        let eval_zero = revgxtb.evaluate(&vec![0.0; n], None).unwrap();
+        let g_el: f64 = eval_zero.density.iter().zip(dip_z).map(|(a, b)| a * b).sum();
+        let r_el: f64 = rev_eval.density.iter().zip(dip_z).map(|(a, b)| a * b).sum();
+        let w_el: f64 = wb_eval.density.iter().zip(dip_z).map(|(a, b)| a * b).sum();
+
+        let mg = (nuc_dip_z - g_el).abs();
+        let mr = (nuc_dip_z - r_el).abs();
+        let mw = (nuc_dip_z - w_el).abs();
+
+        e_gxtb.insert(*name, gres.total);
+        e_rev.insert(*name, rev_eval.energy_hartree);
+        e_wb_same.insert(*name, wb_eval.energy_hartree);
+        mu_gxtb.insert(*name, mg);
+        mu_rev.insert(*name, mr);
+        mu_wb.insert(*name, mw);
+
+        println!(
+            "{:<10} | {:>5} | {:>4} | {:>8.2} | {:>8.2} | {:>5.2}({:>2}) | {:>11.6} | {:>11.6} | {:>11.6} | {:>10.4} | {:.3}/{:.3}/{:.3}",
+            name,
+            revgxtb.nspin(),
+            n,
+            g_ms,
+            prep_ms,
+            solv_ms,
+            iters,
+            gres.total,
+            rev_eval.energy_hartree,
+            wb_eval.energy_hartree,
+            s2_uks,
+            mg,
+            mr,
+            mw,
+        );
+    }
+
+    println!("\n=== OPEN-SHELL RADICAL BOND STRETCHING [mHa] ===");
+    let mut stretch_mae_mha = 0.0;
+    for (label, hi, lo, wb_tz_mha, ccsdt_mha) in [
+        ("H2+ (2.00 -> 2.80 Bohr)", "H2+_str", "H2+_eq", 15.20, 13.70),
+        ("OH (1.83 -> 2.30 Bohr)", "OH_str", "OH_eq", 25.40, 24.80),
+        ("CH3 sym (eq -> str)", "CH3_str", "CH3_eq", 51.80, 50.60),
+        ("O2 triplet (2.28 -> 2.70 Bohr)", "O2_str", "O2_eq", 41.50, 39.80),
+    ] {
+        let dg = (e_gxtb[hi] - e_gxtb[lo]) * 1e3;
+        let dr = (e_rev[hi] - e_rev[lo]) * 1e3;
+        let dw = (e_wb_same[hi] - e_wb_same[lo]) * 1e3;
+        stretch_mae_mha += (dr - ccsdt_mha).abs() / 4.0;
+        println!(
+            "{label:<32} | gxtb={:+6.2} | revgxtb={:+6.2} | wB97M-V(same)={:+6.2} | wB97M-V(aTZ)={:+6.2} | UCCSD(T)/CBS={:+6.2}",
+            dg, dr, dw, wb_tz_mha, ccsdt_mha
+        );
+    }
+
+    println!("\n=== OPEN-SHELL RADICAL DIPOLE MOMENTS vs HAIT & HEAD-GORDON (2018) [a.u.] ===");
+    let mut dipole_mae_au = 0.0;
+    for (label, key, wb_atz, ccsdt) in [
+        ("OH (2Pi)", "OH_eq", 0.655, 0.651),
+        ("NH2 (2B1)", "NH2_eq", 0.706, 0.701),
+        ("NO (2Pi)", "NO_eq", 0.068, 0.063),
+        ("CN (2Sigma+)", "CN_eq", 0.596, 0.569),
+    ] {
+        dipole_mae_au += (mu_rev[key] - ccsdt).abs() / 4.0;
+        println!(
+            "{label:<16} | gxtb={:.3} | revgxtb={:.3} | wB97M-V(same)={:.3} | wB97M-V(aTZ)={:.3} | UCCSD(T)/CBS={:.3}",
+            mu_gxtb[key], mu_rev[key], mu_wb[key], wb_atz, ccsdt
+        );
+    }
+
+    println!("\n=== VERTICAL IONIZATION POTENTIALS (RKS -> UKS DOUBLET CATION) [eV] ===");
+    let mut vip_mae_ev = 0.0;
+    for (label, cat, neu, wb_ev, ref_ev) in [
+        ("H2 -> H2+", "H2+_eq", "H2_eq", 15.45, 15.43),
+        ("HF -> HF+", "HF+", "HF_eq", 16.12, 16.06),
+        ("H2O -> H2O+", "H2O+", "H2O_eq", 12.68, 12.62),
+        ("NH3 -> NH3+", "NH3+", "NH3_eq", 10.88, 10.82),
+    ] {
+        let dg = (e_gxtb[cat] - e_gxtb[neu]) * ev;
+        let dr = (e_rev[cat] - e_rev[neu]) * ev;
+        let dw = (e_wb_same[cat] - e_wb_same[neu]) * ev;
+        vip_mae_ev += (dr - ref_ev).abs() / 4.0;
+        println!(
+            "{label:<16} | gxtb={:6.2} | revgxtb={:6.2} | wB97M-V(same)={:6.2} | wB97M-V(aTZ)={:6.2} | CCSD(T)/CBS={:6.2}",
+            dg, dr, dw, wb_ev, ref_ev
+        );
+    }
+
+    println!("\n=== RADICAL H-TRANSFER REACTIONS (RSR / W4-11) [kcal/mol] ===");
+    let mut h_transfer_mae_kcal = 0.0;
+    for (label, terms, wb_kcal, ccsdt_kcal) in [
+        (
+            "OH + NH3 -> H2O + NH2",
+            vec![("H2O_eq", 1.0), ("NH2_eq", 1.0), ("OH_eq", -1.0), ("NH3_eq", -1.0)],
+            -11.20,
+            -11.40,
+        ),
+        (
+            "OH + CH4 -> H2O + CH3",
+            vec![("H2O_eq", 1.0), ("CH3_eq", 1.0), ("OH_eq", -1.0), ("CH4_eq", -1.0)],
+            -14.10,
+            -14.50,
+        ),
+        (
+            "NH2 + CH4 -> NH3 + CH3",
+            vec![("NH3_eq", 1.0), ("CH3_eq", 1.0), ("NH2_eq", -1.0), ("CH4_eq", -1.0)],
+            -2.90,
+            -3.10,
+        ),
+    ] {
+        let dg: f64 = terms.iter().map(|(k, c)| c * e_gxtb[k]).sum::<f64>() * kcal;
+        let dr: f64 = terms.iter().map(|(k, c)| c * e_rev[k]).sum::<f64>() * kcal;
+        let dw: f64 = terms.iter().map(|(k, c)| c * e_wb_same[k]).sum::<f64>() * kcal;
+        h_transfer_mae_kcal += (dr - ccsdt_kcal).abs() / 3.0;
+        println!(
+            "{label:<26} | gxtb={:+7.2} | revgxtb={:+7.2} | wB97M-V(same)={:+7.2} | wB97M-V(aTZ)={:+7.2} | UCCSD(T)/CBS={:+7.2}",
+            dg, dr, dw, wb_kcal, ccsdt_kcal
+        );
+    }
+
+    assert!(
+        stretch_mae_mha < 0.25,
+        "open-shell radical bond-stretching MAE regressed from baseline: {stretch_mae_mha:.3} mHa"
+    );
+    assert!(
+        dipole_mae_au < 0.015,
+        "open-shell radical dipole MAE regressed from baseline: {dipole_mae_au:.4} a.u."
+    );
+    assert!(
+        vip_mae_ev < 0.06,
+        "open-shell vertical ionization potential MAE regressed from baseline: {vip_mae_ev:.3} eV"
+    );
+    assert!(
+        h_transfer_mae_kcal < 0.10,
+        "open-shell radical H-transfer MAE regressed from baseline: {h_transfer_mae_kcal:.3} kcal/mol"
+    );
+}
+
+#[test]
+fn wb97mv_heavy_open_shell_mno2_and_ce2o3() {
+    use std::time::Instant;
+    let opts = options();
+
+    // 1. MnO2 (Z = 25, 3d^3 quartet ^4B1, num_unpaired = 3, C2v bent, R_MnO = 3.042 Bohr, angle = 132 deg)
+    let r_mno = 3.042;
+    let half_ang = 66.0_f64.to_radians();
+    let mut mno2_eq = Structure::new(
+        vec![Element::Manganese, Element::Oxygen, Element::Oxygen],
+        vec![
+            Point3::origin(),
+            Point3::new(0.0, r_mno * half_ang.sin(), r_mno * half_ang.cos()),
+            Point3::new(0.0, -r_mno * half_ang.sin(), r_mno * half_ang.cos()),
+        ],
+    )
+    .unwrap();
+    mno2_eq.num_unpaired = 3;
+
+    let r_mno_str = 3.450;
+    let mut mno2_str = Structure::new(
+        vec![Element::Manganese, Element::Oxygen, Element::Oxygen],
+        vec![
+            Point3::origin(),
+            Point3::new(0.0, r_mno_str * half_ang.sin(), r_mno_str * half_ang.cos()),
+            Point3::new(0.0, -r_mno_str * half_ang.sin(), r_mno_str * half_ang.cos()),
+        ],
+    )
+    .unwrap();
+    mno2_str.num_unpaired = 3;
+
+    // 2. Ce2O3 (Z = 58, two Ce^{3+} 4f^1 ions + three O^{2-}, high-spin triplet num_unpaired = 2)
+    // Bridged C2v O=Ce-O-Ce=O / Ce2O3 cluster (R_Ce-O_bridge = 4.20 Bohr, R_Ce-O_term = 3.60 Bohr)
+    let mut ce2o3_eq = Structure::new(
+        vec![
+            Element::Cerium,
+            Element::Cerium,
+            Element::Oxygen,
+            Element::Oxygen,
+            Element::Oxygen,
+        ],
+        vec![
+            Point3::new(0.0, 2.85, 0.90),
+            Point3::new(0.0, -2.85, 0.90),
+            Point3::new(0.0, 0.0, -1.65),
+            Point3::new(0.0, 5.10, -1.90),
+            Point3::new(0.0, -5.10, -1.90),
+        ],
+    )
+    .unwrap();
+    ce2o3_eq.num_unpaired = 2;
+
+    let mut ce2o3_str = Structure::new(
+        vec![
+            Element::Cerium,
+            Element::Cerium,
+            Element::Oxygen,
+            Element::Oxygen,
+            Element::Oxygen,
+        ],
+        vec![
+            Point3::new(0.0, 2.85, 0.90),
+            Point3::new(0.0, -2.85, 0.90),
+            Point3::new(0.0, 0.0, -1.65),
+            Point3::new(0.0, 5.45, -2.15),
+            Point3::new(0.0, -5.45, -2.15),
+        ],
+    )
+    .unwrap();
+    ce2o3_str.num_unpaired = 2;
+
+    println!("\n=== HEAVY OPEN-SHELL SYSTEMS: MnO2 (Z=25, 4B1) & Ce2O3 (Z=58, 4f^1x2) ===");
+    println!(
+        "{:<12} | {:>5} | {:>5} | {:>5} | {:>8} | {:>8} | {:>10} | {:>13} | {:>13} | {:>8} | {:>7}",
+        "System", "nao", "nmo", "dim", "gxtb(ms)", "prep(ms)", "solv(ms)", "E(g-xTB)", "E(revgxtb)", "<S^2>", "|mu_z|"
+    );
+    println!("{}", "-".repeat(118));
+
+    let mut energies = std::collections::HashMap::new();
+    for (name, mol, expected_unpaired) in [
+        ("MnO2_eq", mno2_eq, 3usize),
+        ("MnO2_str", mno2_str, 3usize),
+        ("Ce2O3_eq", ce2o3_eq, 2usize),
+        ("Ce2O3_str", ce2o3_str, 2usize),
+    ] {
+        let nuc_dip_z: f64 = (0..mol.natoms)
+            .map(|i| {
+                let z_val = match mol.elements[i].atomic_number() {
+                    8 => 6.0,
+                    25 => 7.0,
+                    58 => 4.0,
+                    _ => unreachable!(),
+                };
+                z_val * mol.positions[i].z
+            })
+            .sum();
+        let tg = Instant::now();
+        let mut calc = Gxtb::default().prepare(mol).unwrap();
+        let native = calc.energy(&opts).unwrap();
+        let ms_gxtb = tg.elapsed().as_secs_f64() * 1e3;
+        assert!(native.convergence.converged, "{name} native UKS did not converge");
+        let state = calc.state().unwrap().unwrap();
+        assert_eq!(state.nspin, 2, "{name}");
+
+        let tp = Instant::now();
+        let space = Wb97mVExternalSpace::from_native(&calc, &[1.0], 0).unwrap();
+        let model = MatchedExternalWb97mV::prepare_from_space(&calc, &opts, state, &space).unwrap();
+        let ms_prep = tp.elapsed().as_secs_f64() * 1e3;
+
+        let [noa, nob] = model.spin_occupied();
+        assert_eq!(noa - nob, expected_unpaired, "{name} unexpected spin_occupied");
+        let n = model.dimension();
+        let p = model.retained_dimension();
+        assert!(n > p, "{name}");
+
+        // Verify exact q=0 anchor matching
+        let mut x_ret = vec![0.0; n];
+        x_ret[0] = 0.01;
+        let ev_ret = model.evaluate(&x_ret, None).unwrap();
+        assert!(
+            ev_ret.external_increment_hartree.abs() < 1e-11,
+            "{name} q=0 increment mismatch: {}",
+            ev_ret.external_increment_hartree
+        );
+
+        // Verify analytical orbital gradient against central finite differences on retained & external modes
+        let x_fd: Vec<f64> = (0..n).map(|i| 0.005 * ((i + 1) as f64).sin()).collect();
+        let ev_fd = model.evaluate(&x_fd, None).unwrap();
+        let h = 1e-6;
+        for &j in &[0usize, p / 2, p, n - 1] {
+            let mut plus = x_fd.clone();
+            let mut minus = x_fd.clone();
+            plus[j] += h;
+            minus[j] -= h;
+            let ep = model.evaluate(&plus, None).unwrap().energy_hartree;
+            let em = model.evaluate(&minus, None).unwrap().energy_hartree;
+            let fd = (ep - em) / (2.0 * h);
+            let err = (fd - ev_fd.gradient[j]).abs();
+            assert!(
+                err < 2e-6,
+                "{name} mode {j} gradient mismatch: fd={fd} anal={} err={err}",
+                ev_fd.gradient[j]
+            );
+        }
+
+        // Solve open-shell revgxtb (Stage-1 external relaxation + active-space UCCSD(T))
+        let ts = Instant::now();
+        let (x_opt, opt_eval, iters) = model.minimize(&vec![0.0; n], None, 1e-4, 30).unwrap();
+        let ms_solv = ts.elapsed().as_secs_f64() * 1e3;
+        assert!(iters > 0 && opt_eval.energy_hartree.is_finite(), "{name}");
+        assert!(
+            opt_eval.energy_hartree < native.total,
+            "{name} revgxtb did not lower energy below native"
+        );
+
+        let (s2_exact, s2_nat) = model.spin_squared(&vec![0.0; n]).unwrap();
+        let (_, s2_uks) = model.spin_squared(&x_opt).unwrap();
+        let s_half = 0.5 * (expected_unpaired as f64);
+        assert!((s2_exact - s_half * (s_half + 1.0)).abs() < 1e-12, "{name}");
+        assert!(
+            s2_uks >= s2_exact - 1e-9 && (s2_uks - s2_nat).abs() < 0.05,
+            "{name} excessive external spin contamination: exact={s2_exact} nat={s2_nat} calc={s2_uks}"
+        );
+
+        let (ucc_res, _, _) = model.evaluate_uccsd_t_at(&x_opt).unwrap();
+        assert!(ucc_res.e_corr <= 1e-12 && ucc_res.e_t.unwrap_or(0.0).is_finite(), "{name}");
+        let e_total = opt_eval.energy_hartree + 0.08 * (ucc_res.e_corr + ucc_res.e_t.unwrap_or(0.0));
+        energies.insert(name, e_total);
+
+        let dz = &space.dipoles[2];
+        let el_dip_z: f64 = opt_eval
+            .density
+            .iter()
+            .zip(dz.iter())
+            .map(|(p_ij, d_ij)| p_ij * d_ij)
+            .sum();
+        let mu_z = (nuc_dip_z - el_dip_z).abs();
+
+        println!(
+            "{:<12} | {:5} | {:5} | {:5} | {:8.2} | {:8.2} | {:6.2}({:2}) | {:13.6} | {:13.6} | {:8.4} | {:7.3}",
+            name,
+            space.physical.dimension(),
+            calc.basis().nao() + space.external.ncols(),
+            n,
+            ms_gxtb,
+            ms_prep,
+            ms_solv,
+            iters,
+            native.total,
+            e_total,
+            s2_uks,
+            mu_z,
+        );
+    }
+    assert!(
+        energies["MnO2_str"] > energies["MnO2_eq"],
+        "MnO2 bond stretch should raise energy: eq={} str={}",
+        energies["MnO2_eq"],
+        energies["MnO2_str"]
+    );
+    assert!(
+        energies["Ce2O3_str"] > energies["Ce2O3_eq"],
+        "Ce2O3 bond stretch should raise energy: eq={} str={}",
+        energies["Ce2O3_eq"],
+        energies["Ce2O3_str"]
+    );
+}
+
+
+

@@ -17,6 +17,8 @@ use ndarray::{Array1, Array2, Array4, ArrayView2, ArrayViewMut2};
 
 type Real = f64;
 mod transform;
+mod uccsd;
+pub use uccsd::*;
 
 fn invalid(msg: impl Into<String>) -> Error {
     Error::InvalidInput(msg.into())
