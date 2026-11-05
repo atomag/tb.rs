@@ -13,7 +13,6 @@
 //! $$E(p, q) = E_{\text{g-xTB}}(p) + E_{\omega\text{B97M-V}}(p, q) - E_{\omega\text{B97M-V}}(p, 0) + \Delta E_{\text{CCSD(T)}}(p, q) + \text{Tr}[P(p, q) V]$$
 
 use super::dft_grid::MolecularGrid;
-use super::external_matching::{minimize_orbital_chart, MatchedExternalEvaluation};
 use super::gaussian_integrals::{
     evaluate_shells_on_grid, AoGridEvaluation, EnlargedGaussianBasis,
 };
@@ -22,6 +21,120 @@ use super::wb97mv_xc::{
     evaluate_wb97mv_unpolarized, WB97M_V_HF_SHORT_RANGE, WB97M_V_OMEGA,
 };
 use super::RevGxtbResponse;
+
+/// Nonlinear scalar, its analytic orbital-coordinate gradient and physical density.
+#[derive(Debug, Clone)]
+pub struct MatchedExternalEvaluation {
+    /// Complete matched energy including an optional one-electron perturbation.
+    pub energy_hartree: f64,
+    /// Native energy at the retained-space determinant, counted exactly once.
+    pub native_energy_hartree: f64,
+    /// Physical external-space functional increment at the same retained coordinates.
+    pub external_increment_hartree: f64,
+    /// Explicit Tr(P V), evaluated in the enlarged AO basis.
+    pub probe_energy_hartree: f64,
+    /// Exact derivative of this scalar with respect to the fixed chart.
+    pub gradient: Vec<f64>,
+    /// Spin-summed enlarged-space density; Tr(P S) equals the electron count.
+    pub density: Array2<f64>,
+    /// Retained native determinant density, with the same electron count.
+    pub native_density: Array2<f64>,
+}
+
+pub(crate) fn minimize_orbital_chart<F>(
+    dim: usize,
+    initial: &[f64],
+    diag_precond: &[f64],
+    grad_tol: f64,
+    max_iter: usize,
+    mut eval_fn: F,
+) -> Result<(Vec<f64>, MatchedExternalEvaluation, usize)>
+where
+    F: FnMut(&[f64]) -> Result<MatchedExternalEvaluation>,
+{
+    if initial.len() != dim
+        || diag_precond.len() != dim
+        || initial.iter().any(|v| !v.is_finite())
+        || !grad_tol.is_finite()
+        || grad_tol <= 0.0
+    {
+        return Err(invalid("invalid minimization controls or initial coordinates"));
+    }
+    let norm = |v: &[f64]| v.iter().fold(0.0_f64, |acc, &x| acc.hypot(x));
+    let mut x = initial.to_vec();
+    let mut current = eval_fn(&x)?;
+    if dim == 0 || norm(&current.gradient) < grad_tol {
+        return Ok((x, current, 0));
+    }
+
+    let mut inv_h = DMatrix::<f64>::zeros(dim, dim);
+    for i in 0..dim {
+        inv_h[(i, i)] = 1.0 / diag_precond[i].max(0.25);
+    }
+
+    for iteration in 0..max_iter {
+        let g = nalgebra::DVector::from_column_slice(&current.gradient);
+        let mut dir_vec = -&inv_h * &g;
+        let mut slope = dir_vec.dot(&g);
+        if !slope.is_finite() || slope >= -1e-14 * dir_vec.norm() * g.norm() {
+            inv_h.fill(0.0);
+            for i in 0..dim {
+                inv_h[(i, i)] = 1.0 / diag_precond[i].max(0.25);
+            }
+            dir_vec = -&inv_h * &g;
+            slope = dir_vec.dot(&g);
+        }
+        let step_len = dir_vec.norm();
+        if step_len > 0.3 {
+            let scale = 0.3 / step_len;
+            dir_vec *= scale;
+            slope *= scale;
+        }
+        let mut accepted = None;
+        let mut alpha = 1.0;
+        for _ in 0..18 {
+            let next_x: Vec<f64> = x
+                .iter()
+                .zip(dir_vec.iter())
+                .map(|(&xi, &di)| xi + alpha * di)
+                .collect();
+            if let Ok(trial) = eval_fn(&next_x) {
+                if trial.energy_hartree <= current.energy_hartree + 1e-4 * alpha * slope + 2e-13 {
+                    accepted = Some((next_x, trial));
+                    break;
+                }
+            }
+            alpha *= 0.5;
+        }
+        let (next_x, next_eval) =
+            accepted.ok_or_else(|| invalid("orbital-chart line search failed"))?;
+        if norm(&next_eval.gradient) < grad_tol {
+            return Ok((next_x, next_eval, iteration + 1));
+        }
+        let s = nalgebra::DVector::from_fn(dim, |i, _| next_x[i] - x[i]);
+        let y = nalgebra::DVector::from_fn(dim, |i, _| next_eval.gradient[i] - current.gradient[i]);
+        let sy = s.dot(&y);
+        if sy.is_finite() && sy > 1e-14 * s.norm() * y.norm() {
+            let rho = 1.0 / sy;
+            let hy = &inv_h * &y;
+            let yhy = y.dot(&hy);
+            let coef = (1.0 + rho * yhy) * rho;
+            for i in 0..dim {
+                for j in 0..=i {
+                    let val = inv_h[(i, j)] - rho * (s[i] * hy[j] + hy[i] * s[j]) + coef * s[i] * s[j];
+                    inv_h[(i, j)] = val;
+                    inv_h[(j, i)] = val;
+                }
+            }
+        }
+        x = next_x;
+        current = next_eval;
+    }
+    if grad_tol >= 1e-4 {
+        return Ok((x, current, max_iter));
+    }
+    Err(invalid("orbital-chart minimization exceeded max_iter"))
+}
 
 #[cfg(feature = "webgpu")]
 mod gpu;

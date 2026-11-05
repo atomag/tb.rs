@@ -1,28 +1,13 @@
-//! Experimental revgxtb operator compression.
-//!
-//! A prepared model represents the target-functional Taylor energy
-//! `E(x) = E_anchor + g.x + x.H.x/2` in explicit orbital-response coordinates.
-//! The caller supplies a target gradient and symmetric coupled response model.
-//! Exact-target and explicitly approximated Hessians require distinct provenance.
-//! In particular, the experimental frozen-VV10 Hessian remains a solver model;
-//! full target energy and Fock checks are performed by the separate oracle.
-//! Coefficient construction is separate work included in end-to-end timings.
-//! This module does not turn the legacy g-xTB energy into a validated WB97M-V
-//! calculation, and supplies no geometry transfer or nuclear-gradient claim.
-//! Negative curvature is an explicit error for the unconstrained elimination.
+//! Pure-Rust range-separated hybrid meta-GGA + VV10 ($\omega$B97M-V) external-space
+//! matching with active-space `RCCSD(T)` (`revgxtb`).
 #![deny(missing_docs)]
 
 use crate::error::{Error, Result};
 
-pub mod metal;
 #[cfg(test)]
 mod execution_audit;
-mod response_compression;
-pub use response_compression::{StableResponseCompression, CompressedResponseEvaluation};
-mod physical_rhf;
-pub use physical_rhf::PhysicalRHF;
 mod gaussian_integrals;
-pub use gaussian_integrals::{AoGridEvaluation, PhysicalExternalSpace};
+pub use gaussian_integrals::AoGridEvaluation;
 mod dft_grid;
 pub use dft_grid::MolecularGrid;
 mod vv10;
@@ -34,8 +19,8 @@ pub use wb97mv_xc::{
 };
 mod wb97mv;
 pub use wb97mv::{
-    MatchedExternalWb97mV, PhysicalWb97mV, QuasiparticleBandgap, RevGxtbCalculation, RevGxtbModel,
-    Wb97mVExternalSpace,
+    MatchedExternalEvaluation, MatchedExternalWb97mV, PhysicalWb97mV, QuasiparticleBandgap,
+    RevGxtbCalculation, RevGxtbModel, Wb97mVExternalSpace,
 };
 #[cfg(feature = "webgpu")]
 pub use wb97mv::RevGxtbGpuReport;
@@ -46,8 +31,6 @@ pub use ccsd::{
     uccsd_gamma1_unrelaxed, uccsd_t, CcDiis, Rccsd, RccsdAmplitudes, RccsdEris, RccsdGamma1,
     RccsdOptions, RccsdResult, Uccsd, UccsdAmplitudes, UccsdEris, UccsdGamma1, UccsdResult,
 };
-mod external_matching;
-pub use external_matching::{MatchedExternalRHF, MatchedExternalEvaluation};
 
 /// Primary `revgxtb` $\Delta$-matched external-space $\omega$B97M-V + active-space `RCCSD(T)` model
 /// (coupled-cluster correlation and 1-RDM density correction enabled by default).
@@ -58,32 +41,6 @@ pub type RevGxtbSpace = Wb97mVExternalSpace;
 
 /// Result of evaluating or minimizing [`RevGxtb`].
 pub type RevGxtbEvaluation = MatchedExternalEvaluation;
-mod hydrogenic_sternheimer;
-pub use hydrogenic_sternheimer::HydrogenicSternheimer;
-mod downfold;
-pub use downfold::{PhysicalResponseBlocks, StableSchurDownfold};
-mod native_response;
-pub use native_response::{NativeOrbitalResponse, NativeProbeResponse, NativeResponseAccuracy,
-    NativeResponseNumerics, OrbitalResponseMode};
-mod product_table;
-mod product_kernel;
-pub use product_table::ProductTable;
-pub use product_kernel::ProductCompletion;
-mod native;
-pub use native::{NativeProductModel,NativeProductCalculation};
-mod residual;
-pub use residual::{DensityPullback, MatchedEnergyFock, complete_residual_into};
-mod tensor_train;
-pub use tensor_train::{TensorCore, TensorTrain};
-mod tensor_onsite;
-pub use tensor_onsite::{TensorLocalTable,TensorOnsite};
-mod tensor_native;
-pub use tensor_native::{NativeTensorModel,NativeTensorCalculation};
-mod tensor_io;
-mod molecular_tensor;
-pub use molecular_tensor::{MolecularPairCore,MolecularTensorTable,MolecularTensorCorrection};
-mod molecular_native;
-pub use molecular_native::{NativeMolecularTensorModel,NativeMolecularTensorCalculation};
 
 /// Independent model family; legacy `g-xTB` keeps its original name.
 pub const MODEL_NAME: &str = "revgxtb";
@@ -272,86 +229,4 @@ impl RevGxtbResponse {
             residual_norm: norm,
         })
     }
-}
-
-/// Electronic energy convention shared by all voltage endpoints.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EndpointEnergy {
-    /// Zero-temperature internal energy with integer/ground-state occupations.
-    ZeroTemperature,
-    /// Internal energy evaluated with finite-temperature occupations.
-    ThermalInternal,
-    /// Electronic Helmholtz free energy, including minus temperature times entropy.
-    ThermalFree,
-    /// Explicit zero-temperature estimate obtained from a finite-smearing protocol.
-    ExtrapolatedZeroTemperature,
-}
-
-/// A consistently normalized Li/carbon electrode energy for a formal voltage.
-/// A protocol ID must identify the full target, basis, sampling and smearing recipe.
-#[derive(Debug, Clone, Copy)]
-pub struct CarbonLithiumEndpoint<'a> {
-    /// Total energy of this cell in Hartree.
-    pub energy_hartree: f64,
-    /// Convention used for this energy; all endpoints must agree.
-    pub energy_convention: EndpointEnergy,
-    /// Electronic kT in Hartree used by the calculation or extrapolation protocol.
-    pub kt_hartree: f64,
-    /// Carbon count in this cell.
-    pub carbon_atoms: usize,
-    /// Lithium count in this cell.
-    pub lithium_atoms: usize,
-    /// Explicit target functional; this prototype accepts only `wb97m_v`.
-    pub target: &'a str,
-    /// Identity of the common, externally validated calculation protocol.
-    pub protocol_id: &'a str,
-    /// Whether this endpoint passed its external numerical convergence check.
-    pub converged: bool,
-}
-
-/// Compute a formal insertion voltage for matched carbon cells and a pure-Li reference.
-///
-/// This checks bookkeeping only. It does not certify k-point convergence, the
-/// electronic ground state, geometry relaxation, or agreement with experiment.
-/// PBE endpoints, inconsistent host counts, and unconverged data are rejected.
-pub fn formal_insertion_voltage(
-    lower: CarbonLithiumEndpoint<'_>,
-    upper: CarbonLithiumEndpoint<'_>,
-    metal: CarbonLithiumEndpoint<'_>,
-) -> Result<f64> {
-    let entries = [lower, upper, metal];
-    if entries.iter().any(|e| {
-        !e.converged
-            || !e.energy_hartree.is_finite()
-            || e.target != "wb97m_v"
-            || e.protocol_id.is_empty()
-            || e.protocol_id != lower.protocol_id
-            || e.energy_convention != lower.energy_convention
-            || !e.kt_hartree.is_finite()
-            || e.kt_hartree != lower.kt_hartree
-            || if e.energy_convention == EndpointEnergy::ZeroTemperature {
-                e.kt_hartree != 0.0
-            } else {
-                e.kt_hartree <= 0.0
-            }
-    }) || lower.carbon_atoms == 0
-        || lower.carbon_atoms != upper.carbon_atoms
-        || upper.lithium_atoms <= lower.lithium_atoms
-        || metal.carbon_atoms != 0
-        || metal.lithium_atoms == 0
-    {
-        return Err(Error::InvalidInput(
-            "revgxtb: inconsistent voltage endpoint protocol".into(),
-        ));
-    }
-    let delta = (upper.lithium_atoms - lower.lithium_atoms) as f64;
-    let mu = metal.energy_hartree / metal.lithium_atoms as f64;
-    let voltage =
-        -(upper.energy_hartree - lower.energy_hartree - delta * mu) * 27.211_386_245_988 / delta;
-    if !voltage.is_finite() {
-        return Err(Error::Numerical(
-            "revgxtb: nonfinite insertion voltage".into(),
-        ));
-    }
-    Ok(voltage)
 }
