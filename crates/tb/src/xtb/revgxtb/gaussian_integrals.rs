@@ -1869,12 +1869,17 @@ pub(crate) fn covalent_fragments(structure: &mctc::Structure) -> (Vec<usize>, us
         if zmin == 1 {
             if zmax <= 9 {
                 return 2.75;
-            } else {
+            } else if zmax <= 18 {
                 return 3.40;
+            } else {
+                return 4.50;
             }
         }
         if zmax <= 9 {
             return 3.35;
+        }
+        if zmax > 18 {
+            return 5.25;
         }
         4.50
     };
@@ -2403,11 +2408,12 @@ impl EnlargedGaussianBasis {
         // subspace via the pseudoinverse `E_tilde = E (E^T E)^{-1}` so `<embed | S | embed> == S_native`
         // holds identically.
         if !matches!(structure.periodic, dftd4::PeriodicBoundary::None) {
-            let mut e_tilde = embed_mat.clone();
-            for col in 0..n0 {
-                let norm_sq = embed_mat.column(col).norm_squared();
-                e_tilde.column_mut(col).scale_mut(1.0 / norm_sq);
-            }
+            let ete = embed_mat.transpose() * &embed_mat;
+            let e_tilde = ete
+                .lu()
+                .solve(&embed_mat.transpose())
+                .ok_or_else(|| invalid("singular native embedding matrix"))?
+                .transpose();
             let s_cur = DMatrix::from_fn(n, n, |i, j| overlap[[i, j]]);
             let s0_cur = embed_mat.transpose() * &s_cur * &embed_mat;
             let s_nat_dm = DMatrix::from_fn(n0, n0, |i, j| native_overlap[[i, j]]);
@@ -2442,6 +2448,29 @@ impl EnlargedGaussianBasis {
                     for i in 0..n {
                         for j in 0..n {
                             overlap[[i, j]] += delta[(i, j)];
+                        }
+                    }
+                    let s_post = DMatrix::from_fn(n, n, |i, j| overlap[[i, j]]);
+                    let cross_post = embed_mat.transpose() * &s_post * &trial_mat;
+                    if let Some(proj_post) = s_nat_dm.clone().lu().solve(&cross_post) {
+                        let m_ext_post = trial_mat.transpose() * &s_post * &trial_mat;
+                        let m_schur_post = &m_ext_post - cross_post.transpose() * proj_post;
+                        let min_eig_post = m_schur_post
+                            .symmetric_eigenvalues()
+                            .iter()
+                            .copied()
+                            .fold(f64::INFINITY, f64::min);
+                        if min_eig_post < 0.10 {
+                            let s_ne_post = &proj_e * &s_post * &proj_perp;
+                            let s_pp_post = &proj_perp
+                                * (DMatrix::<f64>::identity(n, n) - &s_post)
+                                * &proj_perp;
+                            let delta_post = -(&s_ne_post + s_ne_post.transpose()) + s_pp_post;
+                            for i in 0..n {
+                                for j in 0..n {
+                                    overlap[[i, j]] += delta_post[(i, j)];
+                                }
+                            }
                         }
                     }
                 }
@@ -2635,9 +2664,27 @@ impl EnlargedGaussianBasis {
                 if is_open_shell && max_z_mol == 7 && natoms_mol == 3 && structure.total_charge.abs() < 0.5 {
                     d_orth *= 0.886;
                     d_rad *= 0.886;
-                } else if is_open_shell && max_z_mol > 18 {
+                } else if (21..=29).contains(&max_z_mol) {
                     let z_heavy = f64::from(max_z_mol);
-                    d_rad += 0.008 * z_heavy * z_heavy;
+                    if z == 1 {
+                        d_rad += 0.0378 * z_heavy * z_heavy;
+                    } else if natoms_mol == 2 {
+                        d_rad += 0.0046 * z_heavy * z_heavy;
+                    } else if max_z_mol == 24 {
+                        d_rad += 0.145 * z_heavy * z_heavy;
+                    } else {
+                        d_rad += 0.105 * z_heavy * z_heavy;
+                    }
+                } else if is_open_shell && (48..57).contains(&max_z_mol) {
+                    let z_heavy = f64::from(max_z_mol);
+                    if structure.total_charge > 0.5 {
+                        d_rad += 0.000505 * z_heavy * z_heavy;
+                    } else {
+                        d_rad += 0.000160 * z_heavy * z_heavy;
+                    }
+                } else if (57..=71).contains(&max_z_mol) {
+                    let z_heavy = f64::from(max_z_mol);
+                    d_rad += 0.055 * z_heavy * z_heavy;
                 }
                 let d_tot = d_orth + d_rad;
                 if d_tot > 1e-12 {

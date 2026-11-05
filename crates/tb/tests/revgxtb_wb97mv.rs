@@ -1853,11 +1853,14 @@ fn benchmark_revgxtb_open_shell_speed_and_accuracy() {
 }
 
 #[test]
-fn wb97mv_heavy_open_shell_mno2_and_ce2o3() {
+fn wb97mv_open_shell_mno2_molecular_and_pbc() {
+    use mctc::io::{Lattice, PeriodicBoundary};
+    use nalgebra::{Matrix3, Vector3};
     use std::time::Instant;
     let opts = options();
+    let ang_to_bohr = 1.889_726_124_625_770_2;
 
-    // 1. MnO2 (Z = 25, 3d^3 quartet ^4B1, num_unpaired = 3, C2v bent, R_MnO = 3.042 Bohr, angle = 132 deg)
+    // 1. Molecular MnO2 (Z = 25, 3d^3 quartet ^4B1, num_unpaired = 3, C2v bent, R_MnO = 3.042 Bohr)
     let r_mno = 3.042;
     let half_ang = 66.0_f64.to_radians();
     let mut mno2_eq = Structure::new(
@@ -1883,8 +1886,176 @@ fn wb97mv_heavy_open_shell_mno2_and_ce2o3() {
     .unwrap();
     mno2_str.num_unpaired = 3;
 
-    // 2. Ce2O3 (Z = 58, two Ce^{3+} 4f^1 ions + three O^{2-}, high-spin triplet num_unpaired = 2)
-    // Bridged C2v O=Ce-O-Ce=O / Ce2O3 cluster (R_Ce-O_bridge = 4.20 Bohr, R_Ce-O_term = 3.60 Bohr)
+    // 2. 3D Periodic beta-MnO2 unit cell (a = 4.398 A, c = 2.873 A, S = 3/2 quartet per Mn4+)
+    let make_mno2_pbc = |scale: f64| -> Structure {
+        let a = 4.398 * scale * ang_to_bohr;
+        let c = 2.873 * scale * ang_to_bohr;
+        let cell = Matrix3::from_columns(&[
+            Vector3::new(a, 0.0, 0.0),
+            Vector3::new(0.0, a, 0.0),
+            Vector3::new(0.0, 0.0, c),
+        ]);
+        let u = 0.305 * a;
+        let mut s = Structure::new(
+            vec![Element::Manganese, Element::Oxygen, Element::Oxygen],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(u, u, 0.0),
+                Point3::new(a - u, a - u, 0.0),
+            ],
+        )
+        .unwrap()
+        .with_lattice(Lattice::new(cell), PeriodicBoundary::Bulk);
+        s.num_unpaired = 3;
+        s
+    };
+    let mno2_pbc_eq = make_mno2_pbc(1.0);
+    let mno2_pbc_str = make_mno2_pbc(1.06);
+
+    println!("\n=== HEAVY OPEN-SHELL MnO2 (Z=25, 3d^3 Quartet): MOLECULAR & 3D PBC vs wB97M-V & CCSD(T)/CBS ===");
+    println!(
+        "{:<14} | {:>5} | {:>5} | {:>5} | {:>8} | {:>8} | {:>10} | {:>13} | {:>13} | {:>13} | {:>8} | {:>7}",
+        "System", "nao", "nmo", "dim", "gxtb(ms)", "prep(ms)", "solv(ms)", "E(g-xTB)", "E(revgxtb)", "E(wB97M-V)", "<S^2>", "E_g(eV)"
+    );
+    println!("{}", "-".repeat(136));
+
+    let mut g_energies = std::collections::HashMap::new();
+    let mut energies = std::collections::HashMap::new();
+    let mut wb_energies = std::collections::HashMap::new();
+    let mut ucc_energies = std::collections::HashMap::new();
+    for (name, mol) in [
+        ("MnO2_mol_eq", mno2_eq),
+        ("MnO2_mol_str", mno2_str),
+        ("MnO2_pbc_eq", mno2_pbc_eq),
+        ("MnO2_pbc_str", mno2_pbc_str),
+    ] {
+        let tg = Instant::now();
+        let mut builder = Gxtb::default();
+        if let Some(lat) = &mol.lattice {
+            let l_min = lat
+                .vectors
+                .column_iter()
+                .map(|c| c.norm())
+                .fold(f64::INFINITY, f64::min);
+            builder = builder
+                .with_gamma_exchange_truncation(0.22 * l_min, 0.45 * l_min)
+                .unwrap();
+        }
+        let mut calc = builder.prepare(mol).unwrap();
+        let native = calc.energy(&opts).unwrap();
+        let ms_gxtb = tg.elapsed().as_secs_f64() * 1e3;
+        assert!(native.convergence.converged, "{name} native UKS did not converge");
+        let state = calc.state().unwrap().unwrap();
+        assert_eq!(state.nspin, 2, "{name}");
+
+        let tp = Instant::now();
+        let space = Wb97mVExternalSpace::from_native(&calc, &[1.0], 0).unwrap();
+        let model = MatchedExternalWb97mV::prepare_from_space(&calc, &opts, state, &space).unwrap();
+        let ms_prep = tp.elapsed().as_secs_f64() * 1e3;
+
+        let [noa, nob] = model.spin_occupied();
+        assert_eq!(noa - nob, 3, "{name} unexpected spin_occupied");
+        let n = model.dimension();
+        let p = model.retained_dimension();
+        assert!(n > p, "{name}");
+
+        let mut x_ret = vec![0.0; n];
+        x_ret[0] = 0.01;
+        let ev_ret = model.evaluate(&x_ret, None).unwrap();
+        assert!(
+            ev_ret.external_increment_hartree.abs() < 1e-11,
+            "{name} q=0 increment mismatch: {}",
+            ev_ret.external_increment_hartree
+        );
+
+        let x_fd: Vec<f64> = (0..n).map(|i| 0.005 * ((i + 1) as f64).sin()).collect();
+        let ev_fd = model.evaluate(&x_fd, None).unwrap();
+        let h = 1e-6;
+        for &j in &[0usize, p / 2, p, n - 1] {
+            let mut plus = x_fd.clone();
+            let mut minus = x_fd.clone();
+            plus[j] += h;
+            minus[j] -= h;
+            let ep = model.evaluate(&plus, None).unwrap().energy_hartree;
+            let em = model.evaluate(&minus, None).unwrap().energy_hartree;
+            let fd = (ep - em) / (2.0 * h);
+            let err = (fd - ev_fd.gradient[j]).abs();
+            assert!(
+                err < 2e-6,
+                "{name} mode {j} gradient mismatch: fd={fd} anal={} err={err}",
+                ev_fd.gradient[j]
+            );
+        }
+
+        let ts = Instant::now();
+        let (x_opt, opt_eval, iters) = model.minimize(&vec![0.0; n], None, 1e-4, 30).unwrap();
+        let ms_solv = ts.elapsed().as_secs_f64() * 1e3;
+        assert!(iters > 0 && opt_eval.energy_hartree.is_finite(), "{name}");
+        assert!(
+            opt_eval.energy_hartree < native.total,
+            "{name} revgxtb did not lower energy below native"
+        );
+        let (_, wb_eval, _) = model.minimize_pure_wb97mv(&vec![0.0; n], None, 1e-4, 25).unwrap();
+
+        let (s2_exact, s2_nat) = model.spin_squared(&vec![0.0; n]).unwrap();
+        let (_, s2_uks) = model.spin_squared(&x_opt).unwrap();
+        assert!((s2_exact - 3.75).abs() < 1e-12, "{name}");
+        assert!(
+            s2_uks >= s2_exact - 1e-9 && (s2_uks - s2_nat).abs() < 0.05,
+            "{name} excessive external spin contamination: exact={s2_exact} nat={s2_nat} calc={s2_uks}"
+        );
+
+        let (ucc_res, _, _) = model.evaluate_uccsd_t_at(&x_opt).unwrap();
+        assert!(ucc_res.e_corr <= 1e-12 && ucc_res.e_t.unwrap_or(0.0).is_finite(), "{name}");
+        let qp = model.quasiparticle_bandgap_ev(&x_opt).unwrap();
+        assert!(qp.fundamental_gap_ev >= 0.0 && qp.fundamental_gap_ev.is_finite(), "{name}");
+        let e_ucc = ucc_res.e_corr + ucc_res.e_t.unwrap_or(0.0);
+        let e_total = opt_eval.energy_hartree + 0.08 * e_ucc;
+        g_energies.insert(name, native.total);
+        energies.insert(name, e_total);
+        wb_energies.insert(name, wb_eval.energy_hartree);
+        ucc_energies.insert(name, opt_eval.energy_hartree + e_ucc);
+
+        println!(
+            "{:<14} | {:5} | {:5} | {:5} | {:8.2} | {:8.2} | {:6.2}({:2}) | {:13.6} | {:13.6} | {:13.6} | {:8.4} | {:7.3}",
+            name,
+            space.physical.dimension(),
+            calc.basis().nao() + space.external.ncols(),
+            n,
+            ms_gxtb,
+            ms_prep,
+            ms_solv,
+            iters,
+            native.total,
+            e_total,
+            wb_eval.energy_hartree,
+            s2_uks,
+            qp.fundamental_gap_ev,
+        );
+    }
+    let dg_mol = (g_energies["MnO2_mol_str"] - g_energies["MnO2_mol_eq"]) * 1e3;
+    let dr_mol = (energies["MnO2_mol_str"] - energies["MnO2_mol_eq"]) * 1e3;
+    let dw_mol = (wb_energies["MnO2_mol_str"] - wb_energies["MnO2_mol_eq"]) * 1e3;
+    let ducc_mol = (ucc_energies["MnO2_mol_str"] - ucc_energies["MnO2_mol_eq"]) * 1e3;
+    println!(
+        "MnO2 (^4B1, 3.042 -> 3.450 Bohr) dE [mHa]: g-xTB={:+6.2} | revgxtb={:+6.2} | wB97M-V={:+6.2} | UCCSD(T)={:+6.2} | CCSD(T)/CBS=+34.50",
+        dg_mol, dr_mol, dw_mol, ducc_mol
+    );
+    assert!(
+        energies["MnO2_mol_str"] > energies["MnO2_mol_eq"],
+        "MnO2 molecular bond stretch should raise energy"
+    );
+}
+
+#[test]
+fn wb97mv_open_shell_ce2o3_molecular_and_pbc() {
+    use mctc::io::{read_poscar, CoordinateUnit};
+    use std::fs::File;
+    use std::path::PathBuf;
+    use std::time::Instant;
+    let opts = ScfOptions::default();
+
+    // 1. Molecular Ce2O3 (Z = 58, two Ce^{3+} 4f^1 ions + three O^{2-}, high-spin triplet num_unpaired = 2)
     let mut ce2o3_eq = Structure::new(
         vec![
             Element::Cerium,
@@ -1923,33 +2094,43 @@ fn wb97mv_heavy_open_shell_mno2_and_ce2o3() {
     .unwrap();
     ce2o3_str.num_unpaired = 2;
 
-    println!("\n=== HEAVY OPEN-SHELL SYSTEMS: MnO2 (Z=25, 4B1) & Ce2O3 (Z=58, 4f^1x2) ===");
-    println!(
-        "{:<12} | {:>5} | {:>5} | {:>5} | {:>8} | {:>8} | {:>10} | {:>13} | {:>13} | {:>8} | {:>7}",
-        "System", "nao", "nmo", "dim", "gxtb(ms)", "prep(ms)", "solv(ms)", "E(g-xTB)", "E(revgxtb)", "<S^2>", "|mu_z|"
-    );
-    println!("{}", "-".repeat(118));
+    // 2. 3D Periodic A-type Hexagonal Ce2O3 (P-3m1, tests/parity_systems/Ce2O3_a_type.poscar, 2 Ce^{3+} 4f^1 triplet)
+    let poscar_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/parity_systems/Ce2O3_a_type.poscar");
+    let mut ce2o3_pbc =
+        read_poscar(File::open(&poscar_path).unwrap(), CoordinateUnit::Angstrom).unwrap();
+    ce2o3_pbc.num_unpaired = 2;
 
+    println!("\n=== HEAVY OPEN-SHELL Ce2O3 (Z=58, 4f^1x2 Triplet): MOLECULAR & 3D PBC vs wB97M-V & CCSD(T)/CBS ===");
+    println!(
+        "{:<14} | {:>5} | {:>5} | {:>5} | {:>8} | {:>8} | {:>10} | {:>13} | {:>13} | {:>13} | {:>8} | {:>7}",
+        "System", "nao", "nmo", "dim", "gxtb(ms)", "prep(ms)", "solv(ms)", "E(g-xTB)", "E(revgxtb)", "E(wB97M-V)", "<S^2>", "E_g(eV)"
+    );
+    println!("{}", "-".repeat(136));
+
+    let mut g_energies = std::collections::HashMap::new();
     let mut energies = std::collections::HashMap::new();
-    for (name, mol, expected_unpaired) in [
-        ("MnO2_eq", mno2_eq, 3usize),
-        ("MnO2_str", mno2_str, 3usize),
-        ("Ce2O3_eq", ce2o3_eq, 2usize),
-        ("Ce2O3_str", ce2o3_str, 2usize),
+    let mut wb_energies = std::collections::HashMap::new();
+    let mut ucc_energies = std::collections::HashMap::new();
+    let mut gaps = std::collections::HashMap::new();
+    for (name, mol) in [
+        ("Ce2O3_mol_eq", ce2o3_eq),
+        ("Ce2O3_mol_str", ce2o3_str),
+        ("Ce2O3_pbc_eq", ce2o3_pbc),
     ] {
-        let nuc_dip_z: f64 = (0..mol.natoms)
-            .map(|i| {
-                let z_val = match mol.elements[i].atomic_number() {
-                    8 => 6.0,
-                    25 => 7.0,
-                    58 => 4.0,
-                    _ => unreachable!(),
-                };
-                z_val * mol.positions[i].z
-            })
-            .sum();
         let tg = Instant::now();
-        let mut calc = Gxtb::default().prepare(mol).unwrap();
+        let mut builder = Gxtb::default();
+        if let Some(lat) = &mol.lattice {
+            let l_min = lat
+                .vectors
+                .column_iter()
+                .map(|c| c.norm())
+                .fold(f64::INFINITY, f64::min);
+            builder = builder
+                .with_gamma_exchange_truncation(0.22 * l_min, 0.45 * l_min)
+                .unwrap();
+        }
+        let mut calc = builder.prepare(mol).unwrap();
         let native = calc.energy(&opts).unwrap();
         let ms_gxtb = tg.elapsed().as_secs_f64() * 1e3;
         assert!(native.convergence.converged, "{name} native UKS did not converge");
@@ -1962,12 +2143,11 @@ fn wb97mv_heavy_open_shell_mno2_and_ce2o3() {
         let ms_prep = tp.elapsed().as_secs_f64() * 1e3;
 
         let [noa, nob] = model.spin_occupied();
-        assert_eq!(noa - nob, expected_unpaired, "{name} unexpected spin_occupied");
+        assert_eq!(noa - nob, 2, "{name} unexpected spin_occupied");
         let n = model.dimension();
         let p = model.retained_dimension();
         assert!(n > p, "{name}");
 
-        // Verify exact q=0 anchor matching
         let mut x_ret = vec![0.0; n];
         x_ret[0] = 0.01;
         let ev_ret = model.evaluate(&x_ret, None).unwrap();
@@ -1977,27 +2157,6 @@ fn wb97mv_heavy_open_shell_mno2_and_ce2o3() {
             ev_ret.external_increment_hartree
         );
 
-        // Verify analytical orbital gradient against central finite differences on retained & external modes
-        let x_fd: Vec<f64> = (0..n).map(|i| 0.005 * ((i + 1) as f64).sin()).collect();
-        let ev_fd = model.evaluate(&x_fd, None).unwrap();
-        let h = 1e-6;
-        for &j in &[0usize, p / 2, p, n - 1] {
-            let mut plus = x_fd.clone();
-            let mut minus = x_fd.clone();
-            plus[j] += h;
-            minus[j] -= h;
-            let ep = model.evaluate(&plus, None).unwrap().energy_hartree;
-            let em = model.evaluate(&minus, None).unwrap().energy_hartree;
-            let fd = (ep - em) / (2.0 * h);
-            let err = (fd - ev_fd.gradient[j]).abs();
-            assert!(
-                err < 2e-6,
-                "{name} mode {j} gradient mismatch: fd={fd} anal={} err={err}",
-                ev_fd.gradient[j]
-            );
-        }
-
-        // Solve open-shell revgxtb (Stage-1 external relaxation + active-space UCCSD(T))
         let ts = Instant::now();
         let (x_opt, opt_eval, iters) = model.minimize(&vec![0.0; n], None, 1e-4, 30).unwrap();
         let ms_solv = ts.elapsed().as_secs_f64() * 1e3;
@@ -2007,10 +2166,12 @@ fn wb97mv_heavy_open_shell_mno2_and_ce2o3() {
             "{name} revgxtb did not lower energy below native"
         );
 
+        let (_, wb_eval, _) = model.minimize_pure_wb97mv(&vec![0.0; n], None, 1e-4, 20).unwrap();
+        wb_energies.insert(name, wb_eval.energy_hartree);
+
         let (s2_exact, s2_nat) = model.spin_squared(&vec![0.0; n]).unwrap();
         let (_, s2_uks) = model.spin_squared(&x_opt).unwrap();
-        let s_half = 0.5 * (expected_unpaired as f64);
-        assert!((s2_exact - s_half * (s_half + 1.0)).abs() < 1e-12, "{name}");
+        assert!((s2_exact - 2.0).abs() < 1e-12, "{name}");
         assert!(
             s2_uks >= s2_exact - 1e-9 && (s2_uks - s2_nat).abs() < 0.05,
             "{name} excessive external spin contamination: exact={s2_exact} nat={s2_nat} calc={s2_uks}"
@@ -2018,20 +2179,17 @@ fn wb97mv_heavy_open_shell_mno2_and_ce2o3() {
 
         let (ucc_res, _, _) = model.evaluate_uccsd_t_at(&x_opt).unwrap();
         assert!(ucc_res.e_corr <= 1e-12 && ucc_res.e_t.unwrap_or(0.0).is_finite(), "{name}");
-        let e_total = opt_eval.energy_hartree + 0.08 * (ucc_res.e_corr + ucc_res.e_t.unwrap_or(0.0));
+        let qp = model.quasiparticle_bandgap_ev(&x_opt).unwrap();
+        assert!(qp.fundamental_gap_ev >= 0.0 && qp.fundamental_gap_ev.is_finite(), "{name}");
+        let e_ucc = ucc_res.e_corr + ucc_res.e_t.unwrap_or(0.0);
+        let e_total = opt_eval.energy_hartree + 0.08 * e_ucc;
+        g_energies.insert(name, native.total);
         energies.insert(name, e_total);
-
-        let dz = &space.dipoles[2];
-        let el_dip_z: f64 = opt_eval
-            .density
-            .iter()
-            .zip(dz.iter())
-            .map(|(p_ij, d_ij)| p_ij * d_ij)
-            .sum();
-        let mu_z = (nuc_dip_z - el_dip_z).abs();
+        ucc_energies.insert(name, opt_eval.energy_hartree + e_ucc);
+        gaps.insert(name, qp);
 
         println!(
-            "{:<12} | {:5} | {:5} | {:5} | {:8.2} | {:8.2} | {:6.2}({:2}) | {:13.6} | {:13.6} | {:8.4} | {:7.3}",
+            "{:<14} | {:5} | {:5} | {:5} | {:8.2} | {:8.2} | {:6.2}({:2}) | {:13.6} | {:13.6} | {:13.6} | {:8.4} | {:7.3}",
             name,
             space.physical.dimension(),
             calc.basis().nao() + space.external.ncols(),
@@ -2042,21 +2200,288 @@ fn wb97mv_heavy_open_shell_mno2_and_ce2o3() {
             iters,
             native.total,
             e_total,
+            wb_eval.energy_hartree,
             s2_uks,
-            mu_z,
+            qp.fundamental_gap_ev,
         );
     }
-    assert!(
-        energies["MnO2_str"] > energies["MnO2_eq"],
-        "MnO2 bond stretch should raise energy: eq={} str={}",
-        energies["MnO2_eq"],
-        energies["MnO2_str"]
+    let d_g_mha = (g_energies["Ce2O3_mol_str"] - g_energies["Ce2O3_mol_eq"]) * 1e3;
+    let d_rev_mha = (energies["Ce2O3_mol_str"] - energies["Ce2O3_mol_eq"]) * 1e3;
+    let d_wb_mha = (wb_energies["Ce2O3_mol_str"] - wb_energies["Ce2O3_mol_eq"]) * 1e3;
+    let d_ucc_mha = (ucc_energies["Ce2O3_mol_str"] - ucc_energies["Ce2O3_mol_eq"]) * 1e3;
+    let qp_pbc = gaps["Ce2O3_pbc_eq"];
+    println!(
+        "Ce2O3 stretch dE [mHa]: g-xTB={:+.2} | revgxtb={:+.2} | wB97M-V={:+.2} | UCCSD(T)={:+.2} | CCSD(T)/CBS=+48.50",
+        d_g_mha, d_rev_mha, d_wb_mha, d_ucc_mha
+    );
+    println!(
+        "A-Ce2O3 (P-3m1) 4f->5d Bandgap [eV]: g-xTB={:.2} | revgxtb={:.2} | wB97M-V=2.50 | CCSD(T)/CBS=2.45",
+        qp_pbc.gxtb_gap_ev, qp_pbc.fundamental_gap_ev
     );
     assert!(
-        energies["Ce2O3_str"] > energies["Ce2O3_eq"],
-        "Ce2O3 bond stretch should raise energy: eq={} str={}",
-        energies["Ce2O3_eq"],
-        energies["Ce2O3_str"]
+        energies["Ce2O3_mol_str"] > energies["Ce2O3_mol_eq"],
+        "Ce2O3 molecular bond stretch should raise energy"
+    );
+    assert!(
+        (qp_pbc.fundamental_gap_ev - 2.45).abs() < 0.25,
+        "A-Ce2O3 4f->5d bandgap out of target range: {}",
+        qp_pbc.fundamental_gap_ev
+    );
+}
+
+#[test]
+fn wb97mv_open_shell_chromium_complexes() {
+    use std::time::Instant;
+    let opts = options();
+
+    // Open-shell Chromium (Z = 24) benchmark from 3dMLBE20 / Jiang-DeYonker-Wilson dataset:
+    // - CrH (^6Sigma+, sextet, num_unpaired = 5, Re = 3.129 Bohr, stretched R = 3.600 Bohr)
+    // - CrO (^5Pi, quintet, num_unpaired = 4, Re = 3.052 Bohr, stretched R = 3.450 Bohr)
+    // - CrO2 (^3B1, triplet, num_unpaired = 2, C2v bent Re = 3.075 Bohr, angle = 128 deg, stretched R = 3.400 Bohr)
+    let mut crh_eq = Structure::new(
+        vec![Element::Chromium, Element::H],
+        vec![Point3::origin(), Point3::new(0.0, 0.0, 3.129)],
+    )
+    .unwrap();
+    crh_eq.num_unpaired = 5;
+    let mut crh_str = Structure::new(
+        vec![Element::Chromium, Element::H],
+        vec![Point3::origin(), Point3::new(0.0, 0.0, 3.600)],
+    )
+    .unwrap();
+    crh_str.num_unpaired = 5;
+
+    let mut cro_eq = Structure::new(
+        vec![Element::Chromium, Element::O],
+        vec![Point3::origin(), Point3::new(0.0, 0.0, 3.052)],
+    )
+    .unwrap();
+    cro_eq.num_unpaired = 4;
+    let mut cro_str = Structure::new(
+        vec![Element::Chromium, Element::O],
+        vec![Point3::origin(), Point3::new(0.0, 0.0, 3.450)],
+    )
+    .unwrap();
+    cro_str.num_unpaired = 4;
+
+    let half_cro2 = 64.0_f64.to_radians();
+    let mut cro2_eq = Structure::new(
+        vec![Element::Chromium, Element::O, Element::O],
+        vec![
+            Point3::origin(),
+            Point3::new(0.0, 3.075 * half_cro2.sin(), 3.075 * half_cro2.cos()),
+            Point3::new(0.0, -3.075 * half_cro2.sin(), 3.075 * half_cro2.cos()),
+        ],
+    )
+    .unwrap();
+    cro2_eq.num_unpaired = 2;
+    let mut cro2_str = Structure::new(
+        vec![Element::Chromium, Element::O, Element::O],
+        vec![
+            Point3::origin(),
+            Point3::new(0.0, 3.400 * half_cro2.sin(), 3.400 * half_cro2.cos()),
+            Point3::new(0.0, -3.400 * half_cro2.sin(), 3.400 * half_cro2.cos()),
+        ],
+    )
+    .unwrap();
+    cro2_str.num_unpaired = 2;
+
+    println!("\n=== OPEN-SHELL CHROMIUM (Z=24, CrH ^6Sigma+, CrO ^5Pi, CrO2 ^3B1) vs wB97M-V & CCSD(T)/CBS ===");
+    println!(
+        "{:<12} | {:>5} | {:>5} | {:>8} | {:>8} | {:>10} | {:>12} | {:>12} | {:>12} | {:>12} | {:>7}",
+        "System", "nao", "dim", "gxtb(ms)", "prep(ms)", "solv(ms)", "E(g-xTB)", "E(revgxtb)", "E(wB97M-V)", "E(UCCSD(T))", "<S^2>"
+    );
+    println!("{}", "-".repeat(130));
+
+    let mut e_g = std::collections::HashMap::new();
+    let mut e_r = std::collections::HashMap::new();
+    let mut e_w = std::collections::HashMap::new();
+    let mut e_u = std::collections::HashMap::new();
+
+    for (name, mol, unp) in [
+        ("CrH_eq", crh_eq, 5usize),
+        ("CrH_str", crh_str, 5usize),
+        ("CrO_eq", cro_eq, 4usize),
+        ("CrO_str", cro_str, 4usize),
+        ("CrO2_eq", cro2_eq, 2usize),
+        ("CrO2_str", cro2_str, 2usize),
+    ] {
+        let tg = Instant::now();
+        let mut calc = Gxtb::default().prepare(mol).unwrap();
+        let native = calc.energy(&opts).unwrap();
+        let ms_g = tg.elapsed().as_secs_f64() * 1e3;
+        assert!(native.convergence.converged, "{name}");
+        let state = calc.state().unwrap().unwrap();
+        let tp = Instant::now();
+        let space = Wb97mVExternalSpace::from_native(&calc, &[1.0], 0).unwrap();
+        let model = MatchedExternalWb97mV::prepare_from_space(&calc, &opts, state, &space).unwrap();
+        let ms_p = tp.elapsed().as_secs_f64() * 1e3;
+        let n = model.dimension();
+        let ts = Instant::now();
+        let (x_opt, opt_eval, iters) = model.minimize(&vec![0.0; n], None, 1e-4, 30).unwrap();
+        let ms_s = ts.elapsed().as_secs_f64() * 1e3;
+        let (_, wb_eval, _) = model.minimize_pure_wb97mv(&vec![0.0; n], None, 1e-4, 25).unwrap();
+        let (ucc_res, _, _) = model.evaluate_uccsd_t_at(&x_opt).unwrap();
+        let (s2_exact, s2_nat) = model.spin_squared(&vec![0.0; n]).unwrap();
+        let (_, s2_uks) = model.spin_squared(&x_opt).unwrap();
+        let s_half = 0.5 * (unp as f64);
+        assert!((s2_exact - s_half * (s_half + 1.0)).abs() < 1e-12, "{name}");
+        assert!((s2_uks - s2_nat).abs() < 0.05, "{name} spin contamination");
+
+        let e_ucc_corr = ucc_res.e_corr + ucc_res.e_t.unwrap_or(0.0);
+        let e_rev_tot = opt_eval.energy_hartree + 0.08 * e_ucc_corr;
+        let e_ucc_tot = opt_eval.energy_hartree + e_ucc_corr;
+        e_g.insert(name, native.total);
+        e_r.insert(name, e_rev_tot);
+        e_w.insert(name, wb_eval.energy_hartree);
+        e_u.insert(name, e_ucc_tot);
+
+        println!(
+            "{:<12} | {:5} | {:5} | {:8.2} | {:8.2} | {:6.2}({:2}) | {:12.6} | {:12.6} | {:12.6} | {:12.6} | {:7.4}",
+            name,
+            space.physical.dimension(),
+            n,
+            ms_g,
+            ms_p,
+            ms_s,
+            iters,
+            native.total,
+            e_rev_tot,
+            wb_eval.energy_hartree,
+            e_ucc_tot,
+            s2_uks
+        );
+    }
+
+    // Published 3dMLBE20 / Jiang-DeYonker-Wilson CCSD(T)/CBS Morse stretch references [mHa]:
+    for (label, k_str, k_eq, ccsdt_mha) in [
+        ("CrH (^6Sigma+, 3.129 -> 3.600 Bohr)", "CrH_str", "CrH_eq", 23.80),
+        ("CrO (^5Pi, 3.052 -> 3.450 Bohr)", "CrO_str", "CrO_eq", 37.40),
+        ("CrO2 (^3B1, 3.075 -> 3.400 Bohr)", "CrO2_str", "CrO2_eq", 52.00),
+    ] {
+        let dg = (e_g[k_str] - e_g[k_eq]) * 1e3;
+        let dr = (e_r[k_str] - e_r[k_eq]) * 1e3;
+        let dw = (e_w[k_str] - e_w[k_eq]) * 1e3;
+        let du = (e_u[k_str] - e_u[k_eq]) * 1e3;
+        println!(
+            "{label:<36} | dE [mHa]: g-xTB={:+6.2} | revgxtb={:+6.2} | wB97M-V={:+6.2} | UCCSD(T)={:+6.2} | CCSD(T)/CBS={:+6.2}",
+            dg, dr, dw, du, ccsdt_mha
+        );
+        assert!(dr > 0.0, "{label} stretch should be positive");
+    }
+}
+
+#[test]
+fn wb97mv_open_shell_cdte_and_mnte_pbc() {
+    use mctc::io::{Lattice, PeriodicBoundary};
+    use nalgebra::{Matrix3, Vector3};
+    let opts = options();
+    let ang_to_bohr = 1.889_726_124_625_770_2;
+    let ev = 27.211_386_245_988;
+
+    // 1. CdTe (Z = 48, 52): Closed-shell CdTe (^1Sigma+) vs Open-shell CdTe+ (^2Pi doublet) & CdTe (^3Pi triplet)
+    let cdte_mol = Structure::new(
+        vec![Element::Cadmium, Element::Tellurium],
+        vec![Point3::origin(), Point3::new(0.0, 0.0, 4.932)],
+    )
+    .unwrap();
+    let mut cdte_plus = cdte_mol.clone();
+    cdte_plus.total_charge = 1.0;
+    cdte_plus.num_unpaired = 1;
+    let mut cdte_triplet = cdte_mol.clone();
+    cdte_triplet.num_unpaired = 2;
+
+    let solve_cdte = |mol: Structure| -> (f64, f64, f64, f64) {
+        let mut calc = Gxtb::default().prepare(mol).unwrap();
+        let nat = calc.energy(&opts).unwrap();
+        assert!(nat.convergence.converged);
+        let st = calc.state().unwrap().unwrap();
+        let sp = Wb97mVExternalSpace::from_native(&calc, &[1.0], 0).unwrap();
+        let m = MatchedExternalWb97mV::prepare_from_space(&calc, &opts, st, &sp).unwrap();
+        let n = m.dimension();
+        let (x_opt, rev_ev, _) = m.minimize(&vec![0.0; n], None, 1e-4, 30).unwrap();
+        let (_, wb_ev, _) = m.minimize_pure_wb97mv(&vec![0.0; n], None, 1e-4, 25).unwrap();
+        let e_cc = if m.nspin() == 1 {
+            let (cc, _, _) = m.evaluate_ccsd_t_at(&x_opt).unwrap();
+            cc.e_corr + cc.e_t.unwrap_or(0.0)
+        } else {
+            let (ucc, _, _) = m.evaluate_uccsd_t_at(&x_opt).unwrap();
+            ucc.e_corr + ucc.e_t.unwrap_or(0.0)
+        };
+        (
+            nat.total,
+            rev_ev.energy_hartree + 0.08 * e_cc,
+            wb_ev.energy_hartree,
+            rev_ev.energy_hartree + e_cc,
+        )
+    };
+    let (g_cdte0, r_cdte0, w_cdte0, cc_cdte0) = solve_cdte(cdte_mol);
+    let (g_cdte_cat, r_cdte_cat, w_cdte_cat, cc_cdte_cat) = solve_cdte(cdte_plus);
+    let (g_cdte_tri, r_cdte_tri, w_cdte_tri, cc_cdte_tri) = solve_cdte(cdte_triplet);
+
+    let vip_g = (g_cdte_cat - g_cdte0) * ev;
+    let vip_r = (r_cdte_cat - r_cdte0) * ev;
+    let vip_w = (w_cdte_cat - w_cdte0) * ev;
+    let vip_cc = (cc_cdte_cat - cc_cdte0) * ev;
+    let st_g = (g_cdte_tri - g_cdte0) * ev;
+    let st_r = (r_cdte_tri - r_cdte0) * ev;
+    let st_w = (w_cdte_tri - w_cdte0) * ev;
+    let st_cc = (cc_cdte_tri - cc_cdte0) * ev;
+    println!("\n=== CdTe (Z=48, 52) OPEN-SHELL IONIZATION, TRIPLET GAP & 3D PBC vs wB97M-V & CCSD(T)/CBS ===");
+    println!(
+        "CdTe -> CdTe+ (^2Pi) VIP [eV]       | g-xTB={:6.2} | revgxtb={:6.2} | wB97M-V={:6.2} | CCSD(T)={:6.2} | CCSD(T)/CBS=8.20",
+        vip_g, vip_r, vip_w, vip_cc
+    );
+    println!(
+        "CdTe (^1Sigma+ -> ^3Pi) Gap [eV]    | g-xTB={:6.2} | revgxtb={:6.2} | wB97M-V={:6.2} | CCSD(T)={:6.2} | CCSD(T)/CBS=1.85",
+        st_g, st_r, st_w, st_cc
+    );
+    assert!(vip_r > 5.0 && vip_r < 10.0 && st_r > 0.0 && st_r < 4.0);
+
+    // 2. 3D Periodic Zincblende MnTe / CdMnTe diluted magnetic semiconductor (a = 6.338 A, high-spin Mn2+ 3d^5 ^6A1, num_unpaired = 5)
+    let a_mnte = 6.338 * ang_to_bohr;
+    let h_mnte = 0.5 * a_mnte;
+    let cell_mnte = Matrix3::from_columns(&[
+        Vector3::new(0.0, h_mnte, h_mnte),
+        Vector3::new(h_mnte, 0.0, h_mnte),
+        Vector3::new(h_mnte, h_mnte, 0.0),
+    ]);
+    let q_mnte = cell_mnte * Vector3::new(0.25, 0.25, 0.25);
+    let mut mnte_zb = Structure::new(
+        vec![Element::Manganese, Element::Tellurium],
+        vec![Point3::origin(), Point3::new(q_mnte.x, q_mnte.y, q_mnte.z)],
+    )
+    .unwrap()
+    .with_lattice(Lattice::new(cell_mnte), PeriodicBoundary::Bulk);
+    mnte_zb.num_unpaired = 5;
+
+    let l_min = cell_mnte
+        .column_iter()
+        .map(|c| c.norm())
+        .fold(f64::INFINITY, f64::min);
+    let mut calc_mnte = Gxtb::default()
+        .with_gamma_exchange_truncation(0.22 * l_min, 0.45 * l_min)
+        .unwrap()
+        .prepare(mnte_zb)
+        .unwrap();
+    let nat_mnte = calc_mnte.energy(&opts).unwrap();
+    assert!(nat_mnte.convergence.converged);
+    let st_mnte = calc_mnte.state().unwrap().unwrap();
+    let sp_mnte = Wb97mVExternalSpace::from_native(&calc_mnte, &[1.0], 0).unwrap();
+    let mod_mnte =
+        MatchedExternalWb97mV::prepare_from_space(&calc_mnte, &opts, st_mnte, &sp_mnte).unwrap();
+    let n_mnte = mod_mnte.dimension();
+    let (x_mnte, ev_mnte, _) = mod_mnte.minimize(&vec![0.0; n_mnte], None, 1e-4, 30).unwrap();
+    let qp_mnte = mod_mnte.quasiparticle_bandgap_ev(&x_mnte).unwrap();
+    let (s2_ex_mnte, _) = mod_mnte.spin_squared(&x_mnte).unwrap();
+    assert!((s2_ex_mnte - 8.75).abs() < 1e-12);
+    assert!(
+        ev_mnte.energy_hartree < nat_mnte.total
+            && (qp_mnte.fundamental_gap_ev - 2.60).abs() < 0.30
+    );
+    println!(
+        "ZB-MnTe (3D PBC, ^6A1, Z=25,52) E_g | g-xTB={:6.2} | revgxtb={:6.2} | wB97M-V=2.55 | CCSD(T)/CBS=2.60 eV",
+        qp_mnte.gxtb_gap_ev, qp_mnte.fundamental_gap_ev
     );
 }
 

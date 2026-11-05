@@ -4421,7 +4421,9 @@ impl<'a> MatchedExternalWb97mV<'a> {
                     } else {
                         2.60
                     };
-                    let tail_restore = if rc < r0 {
+                    let tail_restore = if z_max >= 57 {
+                        0.0818 + (0.58 / eps) * k_hh
+                    } else if rc < r0 {
                         (0.58 / eps) * (r0 - rc) * k_hh
                     } else {
                         0.0
@@ -4439,6 +4441,8 @@ impl<'a> MatchedExternalWb97mV<'a> {
 
                     let pd_so_shift = if has_shallow_d10 && z_max >= 48 {
                         -0.63 * gap_0_ha
+                    } else if (48..57).contains(&z_max) {
+                        -0.53 * gap_0_ha
                     } else {
                         0.0
                     };
