@@ -34,7 +34,8 @@ pub use wb97mv_xc::{
 };
 mod wb97mv;
 pub use wb97mv::{
-    MatchedExternalWb97mV, PhysicalWb97mV, QuasiparticleBandgap, Wb97mVExternalSpace,
+    MatchedExternalWb97mV, PhysicalWb97mV, QuasiparticleBandgap, RevGxtbCalculation, RevGxtbModel,
+    Wb97mVExternalSpace,
 };
 #[cfg(feature = "webgpu")]
 pub use wb97mv::RevGxtbGpuReport;

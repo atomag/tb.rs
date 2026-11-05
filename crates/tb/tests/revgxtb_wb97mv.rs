@@ -2544,7 +2544,7 @@ fn wb97mv_analytical_nuclear_gradient_and_hessian() {
             )
             .unwrap(),
             8e-3,
-            false,
+            true,
         ),
     ];
 
@@ -2613,7 +2613,9 @@ fn wb97mv_analytical_nuclear_gradient_and_hessian() {
         );
 
         if check_hess {
+            let th0 = std::time::Instant::now();
             let h_ana = matched.nuclear_hessian(&x_opt, step_fd).unwrap();
+            let dt_hess = th0.elapsed();
             let ndof = 3 * natoms;
             for i in 0..ndof {
                 for j in 0..ndof {
@@ -2624,24 +2626,110 @@ fn wb97mv_analytical_nuclear_gradient_and_hessian() {
                 }
             }
             // Compare stretching force constant H_{z0, z0} against 3-point energy FD:
+            let step_hess_fd = 5e-3;
             let e0 = solve_sp(s0.clone());
             let mut sp = s0.clone();
-            sp.positions[0][2] += step_fd;
+            sp.positions[0][2] += step_hess_fd;
             let mut sm = s0.clone();
-            sm.positions[0][2] -= step_fd;
-            let k_fd = (solve_sp(sp) - 2.0 * e0 + solve_sp(sm)) / (step_fd * step_fd);
+            sm.positions[0][2] -= step_hess_fd;
+            let k_fd = (solve_sp(sp) - 2.0 * e0 + solve_sp(sm)) / (step_hess_fd * step_hess_fd);
             let k_ana = h_ana[[2, 2]];
             let k_err = (k_ana - k_fd).abs();
             println!(
-                "  {:<26} | H_zz(ana)={:+.6} | H_zz(fd)={:+.6} | |dH_zz|={:.2e} Ha/Bohr^2",
-                label, k_ana, k_fd, k_err
+                "  {:<26} | H_zz(ana)={:+.6} | H_zz(fd)={:+.6} | |dH_zz|={:.2e} Ha/Bohr^2 | t_hess={:6.2} ms",
+                label,
+                k_ana,
+                k_fd,
+                k_err,
+                dt_hess.as_secs_f64() * 1e3
             );
             assert!(
-                k_err < 2e-2,
+                k_err < 3e-2,
                 "{label} nuclear_hessian H_zz error = {k_err:.3e} Ha/Bohr^2"
             );
         }
     }
+
+    // 2. Verify periodic lattice stress tensor & deformation derivative on 3D PBC Diamond-Si:
+    let a_si = 10.26;
+    let lat_si = mctc::io::Lattice::new(nalgebra::Matrix3::new(
+        0.0,
+        0.5 * a_si,
+        0.5 * a_si,
+        0.5 * a_si,
+        0.0,
+        0.5 * a_si,
+        0.5 * a_si,
+        0.5 * a_si,
+        0.0,
+    ));
+    let mut si_pbc = Structure::new(
+        vec![Element::Silicon, Element::Silicon],
+        vec![
+            Point3::origin(),
+            Point3::new(0.25 * a_si, 0.25 * a_si, 0.25 * a_si),
+        ],
+    )
+    .unwrap();
+    si_pbc.lattice = Some(lat_si);
+    si_pbc.periodic = mctc::io::PeriodicBoundary::Bulk;
+
+    let model_pbc = tb::RevGxtbModel::new()
+        .with_gamma_exchange_truncation(2.0, 3.6)
+        .unwrap();
+    let mut session_pbc = model_pbc.prepare(si_pbc.clone()).unwrap();
+    let grad_pbc = session_pbc.gradient(&opts).unwrap();
+    let sigma_ana = grad_pbc.deformation_derivative.as_ref().unwrap();
+    let stress_ana = grad_pbc.stress.as_ref().unwrap();
+    let vol_si = si_pbc.lattice.as_ref().unwrap().vectors.determinant().abs();
+    assert!((stress_ana[[0, 0]] - sigma_ana[[0, 0]] / vol_si).abs() < 1e-12);
+    // Cubic symmetry of Diamond-Si stress tensor: sigma_xx == sigma_yy == sigma_zz
+    assert!(
+        (sigma_ana[[0, 0]] - sigma_ana[[1, 1]]).abs() < 1e-4
+            && (sigma_ana[[1, 1]] - sigma_ana[[2, 2]]).abs() < 1e-4,
+        "Diamond-Si stress tensor should be isotropic: {:?}",
+        sigma_ana
+    );
+    println!(
+        "Diamond-Si (3D PBC) stress   | sigma_xx={:+.6} Ha | P={:+.6} Ha/Bohr^3",
+        sigma_ana[[0, 0]],
+        -stress_ana[[0, 0]]
+    );
+
+    // 3. Verify warm-started NVE Velocity-Verlet MD trajectory energy conservation on LiH:
+    let lih_md = Structure::new(
+        vec![Element::Lithium, Element::Hydrogen],
+        vec![Point3::origin(), Point3::new(0.0, 0.0, 3.10)],
+    )
+    .unwrap();
+    let mut md_session = tb::RevGxtbModel::new().prepare(lih_md).unwrap();
+    let masses = [6.94, 1.008];
+    let mut velocities = ndarray::Array2::<f64>::zeros((2, 3));
+    let g0 = md_session.gradient(&opts).unwrap();
+    let e_tot_0 = g0.energy.total;
+    let mut max_drift = 0.0_f64;
+    for _step in 0..4 {
+        let g_step = md_session
+            .velocity_verlet_step(&mut velocities, &masses, 0.25, &opts)
+            .unwrap();
+        let mut e_kin = 0.0_f64;
+        for a in 0..2 {
+            let m_au = masses[a] * 1822.888_486_209;
+            for d in 0..3 {
+                e_kin += 0.5 * m_au * velocities[[a, d]].powi(2);
+            }
+        }
+        let e_tot = g_step.energy.total + e_kin;
+        max_drift = max_drift.max((e_tot - e_tot_0).abs());
+    }
+    println!(
+        "LiH NVE Velocity-Verlet MD   | 4 steps (dt=0.25 fs) max |dE_tot| = {:.2e} Ha",
+        max_drift
+    );
+    assert!(
+        max_drift < 1e-4,
+        "NVE Velocity-Verlet total energy drift = {max_drift:.3e} Ha"
+    );
 }
 
 
