@@ -1,6 +1,32 @@
 use super::*;
 use mctc::io::Element;
 
+#[test]
+fn becke_distance_screening_preserves_the_original_switch() {
+    for adjustment in [-0.5, 0.0, 0.5] {
+        let pair = BeckePair { left: 0, right: 1, centre_distance: 2.0, radius_adjustment: adjustment };
+        for delta in [-4.0, -2.0, -1.9, -0.5, 0.0, 1.9, 2.0, 4.0] {
+            for initial in [[1.0,1.0], [0.0,1.0], [1.0,0.0], [0.0,0.0]] {
+                let distances = [5.0+delta, 5.0];
+                let mut v = (delta / 2.0_f64).clamp(-1.0, 1.0);
+                v += adjustment * (1.0-v*v);
+                let s = becke_switch(v.clamp(-1.0, 1.0));
+                let expected = [initial[0]*0.5*(1.0-s), initial[1]*0.5*(1.0+s)];
+                let mut actual = initial;
+                pair.apply(&distances, &mut actual);
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn becke_partition_rejects_overflowing_center_distances() {
+    let structure = Structure::new(vec![Element::H; 2],
+        vec![[f64::MAX,0.,0.].into(), [-f64::MAX,0.,0.].into()]).unwrap();
+    assert!(MolecularGrid::build(&structure, 0, true).is_err());
+}
+
 fn double_factorial(n: i32) -> f64 {
     (1..=n).rev().step_by(2).map(f64::from).product()
 }

@@ -2,6 +2,7 @@
 use super::*;
 
 pub(super) trait CommandSink {
+    fn submit(&mut self, context: &WebGpuContext);
     fn dispatch(
         &mut self,
         context: &WebGpuContext,
@@ -20,6 +21,11 @@ pub(super) trait CommandSink {
     fn clear_buffer(&mut self, buffer: &wgpu::Buffer, offset: u64, size: Option<u64>);
 }
 impl CommandSink for wgpu::CommandEncoder {
+    fn submit(&mut self, context: &WebGpuContext) {
+        let next = context.device.create_command_encoder(&Default::default());
+        context.queue.submit([std::mem::replace(self, next).finish()]);
+        context.reclaim_resources();
+    }
     fn dispatch(
         &mut self,
         context: &WebGpuContext,
@@ -75,6 +81,13 @@ pub(super) struct RecordedCommands {
     commands: Vec<Command>,
 }
 impl CommandSink for RecordedCommands {
+    fn submit(&mut self, context: &WebGpuContext) {
+        let mut encoder = context.device.create_command_encoder(&Default::default());
+        self.encode(context, &mut encoder);
+        context.queue.submit([encoder.finish()]);
+        self.commands.clear();
+        context.reclaim_resources();
+    }
     fn dispatch(
         &mut self,
         context: &WebGpuContext,

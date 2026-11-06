@@ -592,6 +592,23 @@ struct BeckePair {
     radius_adjustment: f64,
 }
 
+impl BeckePair {
+    fn apply(&self, distances: &[f64], products: &mut [f64]) {
+        let (left, right) = (self.left, self.right);
+        if products[left] == 0.0 && products[right] == 0.0 { return; }
+        let delta = distances[left] - distances[right];
+        // These endpoints are exact after the original distance clamp.
+        // A spatial cutoff inside this interval would change Becke weights.
+        if delta >= self.centre_distance { products[left] = 0.0; return; }
+        if delta <= -self.centre_distance { products[right] = 0.0; return; }
+        let mut val = delta / self.centre_distance;
+        val += self.radius_adjustment * (1.0 - val * val);
+        let switched = becke_switch(val.clamp(-1.0, 1.0));
+        products[left] *= 0.5 * (1.0 - switched);
+        products[right] *= 0.5 * (1.0 + switched);
+    }
+}
+
 // Match intrinsic angular nodes before translation or molecular partitioning.
 // A subset uses its own quadrature weights, never the weights of the finer rule.
 #[cfg(test)]
@@ -701,8 +718,8 @@ impl MolecularGrid {
         for left in 0..ncentre {
             for right in 0..left {
                 let dist = min_image_dist(positions[left], positions[right]);
-                if dist == 0.0 {
-                    return Err(invalid("coincident atomic centers in Becke partition"));
+                if dist == 0.0 || !dist.is_finite() {
+                    return Err(invalid("coincident or non-finite atomic center distance in Becke partition"));
                 }
                 pairs.push(BeckePair {
                     left,
@@ -769,10 +786,77 @@ impl MolecularGrid {
             });
         }
 
-        let total_points: usize = atomic_numbers
-            .iter()
-            .map(|z| atomic_grids[z].coords.len())
-            .sum();
+        let total_points: usize = atomic_numbers.iter()
+            .map(|z| atomic_grids[z].coords.len()).sum();
+        let partition_atom = |ia: usize, distances: &mut [f64], products: &mut [f64]| -> Result<AtomicGrid> {
+            let atom = &atomic_grids[&atomic_numbers[ia]];
+            let pos = positions[ia];
+            let mut out = AtomicGrid {
+                coords: Vec::with_capacity(atom.coords.len()),
+                weights: Vec::with_capacity(atom.coords.len()),
+                #[cfg(test)]
+                nlc_weights: Vec::with_capacity(atom.coords.len()),
+            };
+            for (_local, (&local_pt, &vol)) in atom.coords.iter().zip(&atom.weights).enumerate() {
+                let pt = [local_pt[0] + pos[0], local_pt[1] + pos[1], local_pt[2] + pos[2]];
+                let partition = if ncentre == 1 {
+                    1.0
+                } else {
+                    for (d, &cpos) in distances.iter_mut().zip(&positions) {
+                        *d = min_image_dist(pt, cpos);
+                    }
+                    products.fill(1.0);
+                    for c in 0..ncentre {
+                        if c == ia { continue; }
+                        let (left, right) = if ia > c { (ia, c) } else { (c, ia) };
+                        pairs[left * (left - 1) / 2 + right].apply(distances, products);
+                    }
+                    for pair in &pairs {
+                        if pair.left != ia && pair.right != ia {
+                            pair.apply(distances, products);
+                        }
+                    }
+                    let sum: f64 = products.iter().sum();
+                    if sum == 0.0 || !sum.is_finite() {
+                        return Err(invalid("Becke partition normalization is zero or non-finite"));
+                    }
+                    products[ia] / sum
+                };
+                // Keep zero and signed weights. Geometry must not change grid membership.
+                out.coords.push(pt);
+                out.weights.push(vol * partition);
+                #[cfg(test)]
+                out.nlc_weights.push(atom.nlc_weights[_local] * partition);
+            }
+            Ok(out)
+        };
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+            .min(8).min(ncentre);
+        let mut partitions: Vec<Option<AtomicGrid>> = (0..ncentre).map(|_| None).collect();
+        if threads > 1 {
+            let work = std::sync::Mutex::new(partitions.iter_mut().enumerate().collect::<Vec<_>>());
+            std::thread::scope(|scope| -> Result<()> {
+                let workers: Vec<_> = (0..threads).map(|_| scope.spawn(|| -> Result<()> {
+                    let mut distances = vec![0.0; ncentre];
+                    let mut products = vec![1.0; ncentre];
+                    loop {
+                        let Some((ia, out)) = work.lock().unwrap().pop() else { break; };
+                        *out = Some(partition_atom(ia, &mut distances, &mut products)?);
+                    }
+                    Ok(())
+                })).collect();
+                for worker in workers {
+                    worker.join().map_err(|_| invalid("grid worker panicked"))??;
+                }
+                Ok(())
+            })?;
+        } else {
+            let mut distances = vec![0.0; ncentre];
+            let mut products = vec![1.0; ncentre];
+            for (ia, out) in partitions.iter_mut().enumerate() {
+                *out = Some(partition_atom(ia, &mut distances, &mut products)?);
+            }
+        }
         let mut coords = Vec::with_capacity(total_points);
         let mut weights = Vec::with_capacity(total_points);
         let mut atom_indices = Vec::with_capacity(total_points);
@@ -780,87 +864,22 @@ impl MolecularGrid {
         let mut nlc_indices = Vec::new();
         #[cfg(test)]
         let mut nlc_weights = Vec::new();
-        let mut centre_distances = vec![0.0; ncentre];
-        let mut products = vec![1.0; ncentre];
-
-        for (ia, &z) in atomic_numbers.iter().enumerate() {
-            let atom = &atomic_grids[&z];
-            let pos = positions[ia];
-            if ncentre == 1 {
-                for (_local, (&local_pt, &vol)) in atom.coords.iter().zip(&atom.weights).enumerate() {
-                    #[cfg(test)]
-                    if atom.nlc_weights[_local] != 0.0 {
-                        nlc_indices.push(coords.len());
-                        nlc_weights.push(atom.nlc_weights[_local]);
-                    }
-                    coords.push([
-                        local_pt[0] + pos[0],
-                        local_pt[1] + pos[1],
-                        local_pt[2] + pos[2],
-                    ]);
-                    weights.push(vol);
-                    atom_indices.push(ia);
+        for (ia, atom) in partitions.into_iter().enumerate() {
+            let atom = atom.expect("completed atomic grid");
+            #[cfg(test)]
+            for (i, &weight) in atom.nlc_weights.iter().enumerate() {
+                // Membership follows the atomic rule, including zero partition weights.
+                if atomic_grids[&atomic_numbers[ia]].nlc_weights[i] != 0.0 {
+                    nlc_indices.push(coords.len() + i);
+                    nlc_weights.push(weight);
                 }
-                continue;
             }
-            for (_local, (&local_pt, &vol)) in atom.coords.iter().zip(&atom.weights).enumerate() {
-                let pt = [
-                    local_pt[0] + pos[0],
-                    local_pt[1] + pos[1],
-                    local_pt[2] + pos[2],
-                ];
-                for (c, &cpos) in centre_distances.iter_mut().zip(&positions) {
-                    *c = min_image_dist(pt, cpos);
-                }
-                products.fill(1.0);
-                for c in 0..ncentre {
-                    if c == ia {
-                        continue;
-                    }
-                    let (left, right) = if ia > c { (ia, c) } else { (c, ia) };
-                    let pair = &pairs[left * (left - 1) / 2 + right];
-                    let mut val = (centre_distances[left] - centre_distances[right])
-                        / pair.centre_distance;
-                    val = val.clamp(-1.0, 1.0);
-                    val += pair.radius_adjustment * (1.0 - val * val);
-                    let switched = becke_switch(val.clamp(-1.0, 1.0));
-                    products[left] *= 0.5 * (1.0 - switched);
-                    products[right] *= 0.5 * (1.0 + switched);
-                }
-                for pair in &pairs {
-                    if pair.left == ia || pair.right == ia {
-                        continue;
-                    }
-                    let mut val = (centre_distances[pair.left] - centre_distances[pair.right])
-                        / pair.centre_distance;
-                    val = val.clamp(-1.0, 1.0);
-                    val += pair.radius_adjustment * (1.0 - val * val);
-                    let switched = becke_switch(val.clamp(-1.0, 1.0));
-                    products[pair.left] *= 0.5 * (1.0 - switched);
-                    products[pair.right] *= 0.5 * (1.0 + switched);
-                }
-                let sum: f64 = products.iter().sum();
-                if sum == 0.0 || !sum.is_finite() {
-                    return Err(invalid("Becke partition normalization is zero or non-finite"));
-                }
-                let partition = products[ia] / sum;
-                #[cfg(test)]
-                if atom.nlc_weights[_local] != 0.0 {
-                    nlc_indices.push(coords.len());
-                    nlc_weights.push(atom.nlc_weights[_local] * partition);
-                }
-                // Keep the complete atomic rule, including zero partition weights.
-                // Geometry-dependent filtering would change quadrature membership.
-                coords.push(pt);
-                weights.push(vol * partition);
-                atom_indices.push(ia);
-            }
+            atom_indices.extend(std::iter::repeat_n(ia, atom.coords.len()));
+            coords.extend(atom.coords);
+            weights.extend(atom.weights);
         }
-
         Ok(Self {
-            coords,
-            weights,
-            atom_indices,
+            coords, weights, atom_indices,
             #[cfg(test)]
             nlc_indices,
             #[cfg(test)]

@@ -23,6 +23,10 @@ use std::f64::consts::PI;
 
 const MAX_HERMITE_ORDER: usize = 12;
 
+#[cfg(test)]
+#[path = "startup_tests.rs"]
+mod startup_tests;
+
 #[derive(Clone, Debug)]
 pub(crate) struct ShellSpec {
     pub(crate) center: [f64; 3],
@@ -102,6 +106,7 @@ pub(crate) struct EnlargedGaussianBasis {
     pub(crate) hcore: Array2<f64>,
     pub(crate) dipoles: [Array2<f64>; 3],
     pub(crate) eri: Vec<f64>,
+    pub(crate) eri_source: Option<std::sync::Arc<EriSource>>,
     /// Packed full Coulomb-plus-hybrid-exchange Fock kernel (not raw LR ERIs).
     pub(crate) eri_lr: Option<Vec<f64>>,
     pub(crate) embedding: Array2<f64>,
@@ -412,6 +417,101 @@ struct ShellPairData {
     ao_pairs: Vec<(usize, usize)>,
     primitives: Vec<ShellPairPrimitive>,
     one_center: Option<OneCenterPairData>,
+}
+
+// Keep the screened Gaussian representation for bounded CC transforms.
+// The GPU path does not allocate the packed four-index Coulomb tensor.
+pub(crate) struct EriSource {
+    n: usize,
+    pairs: Vec<ShellPairData>,
+    heavy: Vec<bool>,
+    omega: f64,
+}
+
+impl std::fmt::Debug for EriSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EriSource").field("n", &self.n).finish()
+    }
+}
+
+impl EriSource {
+    pub(crate) fn block_width(&self) -> usize {
+        self.pairs.iter().map(|p| p.ao_pairs.len()).max().unwrap_or(1)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_each_block(&self, consume: impl FnMut(&[usize], &[f64]) -> Result<()>) -> Result<()> {
+        self.for_each_batch(self.block_width(), consume)
+    }
+
+    pub(crate) fn for_each_batch(&self, batch: usize,
+        mut consume: impl FnMut(&[usize], &[f64]) -> Result<()>,
+    ) -> Result<()> {
+        let n = self.n;
+        if batch == 0 { return Err(invalid("empty ERI staging batch")); }
+        let mut scratch = Box::new(EriDualScratch {
+            r0: [[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1],
+            r0_ic: [[[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; 4],
+            v: [[[0.0; 2]; 100]; 84], ao_h: [[[0.0; 2]; 84]; 100],
+        });
+        let mut full = vec![0.0; 10000];
+        let mut lr = vec![0.0; 10000];
+        let mut slab = vec![0.0; n * n * self.block_width()];
+        let mut staging = vec![0.0; n * n * batch];
+        let mut indices = Vec::with_capacity(batch);
+        for (ij, row) in self.pairs.iter().enumerate() {
+            if row.primitives.is_empty() { continue; }
+            let width = row.ao_pairs.len();
+            let slab = &mut slab[..n * width * n];
+            slab.fill(0.0);
+            for (kl, col) in self.pairs.iter().enumerate() {
+                if col.primitives.is_empty() || row.primitives[0].bound * col.primitives[0].bound
+                    < eri_schwarz_cutoff(self.heavy[ij] || self.heavy[kl]) { continue; }
+                // Match the assembly orientation and the diagonal triangle exactly.
+                let (first, second) = if ij >= kl { (row, col) } else { (col, row) };
+                let swap = match (first.one_center.is_some(), second.one_center.is_some()) {
+                    (true, false) => true, (false, true) => false,
+                    _ => first.l_sum < second.l_sum,
+                };
+                let (hi, lo) = if swap { (second, first) } else { (first, second) };
+                let row_is_hi = std::ptr::eq(row, hi);
+                eval_quartet_eri_dual(hi, lo, self.omega, &mut scratch, &mut full, &mut lr);
+                for (r, _) in row.ao_pairs.iter().enumerate() {
+                    for (c, &(mu, nu)) in col.ao_pairs.iter().enumerate() {
+                        let (a, b) = if ij == kl { (r.max(c), r.min(c)) }
+                            else if row_is_hi { (r, c) } else { (c, r) };
+                        let value = full[a * lo.ao_pairs.len() + b];
+                        slab[(mu * width + r) * n + nu] = value;
+                        slab[(nu * width + r) * n + mu] = value;
+                    }
+                }
+            }
+            let mut first = 0;
+            while first < width {
+                let used = indices.len();
+                let count = (batch - used).min(width - first);
+                for mu in 0..n {
+                    let src = (mu * width + first) * n;
+                    let dst = (mu * batch + used) * n;
+                    staging[dst..dst + count * n].copy_from_slice(&slab[src..src + count * n]);
+                }
+                indices.extend(row.ao_pairs[first..first+count].iter().map(|&(a,b)| ao_pair_idx(a,b)));
+                first += count;
+                if indices.len() == batch {
+                    consume(&indices, &staging)?;
+                    indices.clear();
+                }
+            }
+        }
+        let width = indices.len();
+        if width != 0 {
+            for mu in 0..n {
+                staging.copy_within(mu * batch * n..(mu * batch + width) * n, mu * width * n);
+            }
+            consume(&indices, &staging[..n * width * n])?;
+        }
+        Ok(())
+    }
 }
 
 fn shell_self_overlap(l: usize, exps: &[f64], coeffs: &[f64]) -> f64 {
@@ -1740,6 +1840,19 @@ pub(crate) fn ao_pair_idx(a: usize, b: usize) -> usize {
     hi * (hi + 1) / 2 + lo
 }
 
+// All three pairings have the same largest AO. The owning shell row can update
+// these entries without synchronization. Each screened quartet is visited once.
+fn add_kernel_quartet(g: &mut [f64], start: usize, [x, y, z, w]: [usize; 4], full: f64, exchange: f64) {
+    g[ao_pair_idx(ao_pair_idx(x, y), ao_pair_idx(z, w)) - start] += full;
+    if exchange == 0.0 { return; }
+    let ia = ao_pair_idx(ao_pair_idx(x, z), ao_pair_idx(y, w)) - start;
+    g[ia] += if x == z || y == w { 2.0 * exchange } else { exchange };
+    if x != y && z != w {
+        let ib = ao_pair_idx(ao_pair_idx(x, w), ao_pair_idx(y, z)) - start;
+        g[ib] += if x == w || y == z { 2.0 * exchange } else { exchange };
+    }
+}
+
 /// Assemble packed lower-triangular `(npairs * (npairs + 1) / 2)` full-range ERI
 /// and range-separated Coulomb-exchange kernel matrices where `npairs = n * (n + 1) / 2`.
 fn assemble_eri_pairs_dual(
@@ -1747,13 +1860,14 @@ fn assemble_eri_pairs_dual(
     shell_pairs: &[ShellPairData],
     omega: f64,
     pair_heavy: &[bool],
+    keep_eri: bool,
 ) -> (Vec<f64>, Vec<f64>) {
     use super::wb97mv_xc::{WB97M_V_HF_LONG_RANGE, WB97M_V_HF_SHORT_RANGE};
     let c_sr = WB97M_V_HF_SHORT_RANGE;
     let c_lr_diff = WB97M_V_HF_LONG_RANGE - WB97M_V_HF_SHORT_RANGE;
     let npairs = n * (n + 1) / 2;
     let nquartets = npairs * (npairs + 1) / 2;
-    let mut eri_pair = vec![0.0; nquartets];
+    let mut eri_pair = vec![0.0; if keep_eri { nquartets } else { 0 }];
     let mut g_kernel = vec![0.0; nquartets];
     let nsh = ((8 * shell_pairs.len() + 1).isqrt() - 1) / 2;
     let eval_ish = |ish: usize,
@@ -1804,8 +1918,9 @@ fn assemble_eri_pairs_dual(
                         let vl = bl[m * n_cd + k_idx];
                         let qpq = ao_pair_idx(p, q);
                         let local = qpq - q_start;
-                        eri_slice[local] = vf;
-                        g_slice[local] = -0.25 * (c_sr * vf + c_lr_diff * vl);
+                        if keep_eri { eri_slice[local] = vf; }
+                        let vx = -0.25 * (c_sr * vf + c_lr_diff * vl);
+                        add_kernel_quartet(g_slice, q_start, [x, y, z, w], vf, vx);
                     }
                 }
             }
@@ -1826,7 +1941,7 @@ fn assemble_eri_pairs_dual(
             let p_end = a_hi * (a_hi + 1) / 2;
             let q_end = p_end * (p_end + 1) / 2;
             let len = q_end - prev_q;
-            let (e_head, e_tail) = eri_rem.split_at_mut(len);
+            let (e_head, e_tail) = eri_rem.split_at_mut(if keep_eri { len } else { 0 });
             let (g_head, g_tail) = g_rem.split_at_mut(len);
             eri_rem = e_tail;
             g_rem = g_tail;
@@ -1865,51 +1980,6 @@ fn assemble_eri_pairs_dual(
         });
         for ish in 0..nsh {
             eval_ish(ish, 0, &mut eri_pair, &mut g_kernel, &mut scratch);
-        }
-    }
-    for a in 0..n {
-        for b in 0..=a {
-            let pab = ao_pair_idx(a, b);
-            for c in 0..=b {
-                let pac = ao_pair_idx(a, c);
-                let pbc = ao_pair_idx(b, c);
-                for d in 0..=c {
-                    let pcd = ao_pair_idx(c, d);
-                    let pbd = ao_pair_idx(b, d);
-                    let pad = ao_pair_idx(a, d);
-                    let i0 = ao_pair_idx(pab, pcd);
-                    let i1 = ao_pair_idx(pac, pbd);
-                    let i2 = ao_pair_idx(pad, pbc);
-                    let vx0 = g_kernel[i0];
-                    let vx1 = g_kernel[i1];
-                    let vx2 = g_kernel[i2];
-                    let e0 = eri_pair[i0];
-                    let e1 = eri_pair[i1];
-                    let e2 = eri_pair[i2];
-                    if vx0 == 0.0 && vx1 == 0.0 && vx2 == 0.0 && e0 == 0.0 && e1 == 0.0 && e2 == 0.0 {
-                        continue;
-                    }
-                    g_kernel[i0] = e0;
-                    g_kernel[i1] = e1;
-                    g_kernel[i2] = e2;
-                    let tuples = [
-                        (a, b, c, d, vx0, i1, i2, true),
-                        (a, c, b, d, vx1, i0, i2, i1 != i0),
-                        (a, d, b, c, vx2, i0, i1, i2 != i0 && i2 != i1),
-                    ];
-                    for &(x, y, z, w, vx, ia, ib, active) in &tuples {
-                        if !active || vx == 0.0 {
-                            continue;
-                        }
-                        let mult_a = if x == z || y == w { 2.0 } else { 1.0 };
-                        g_kernel[ia] += mult_a * vx;
-                        if x != y && z != w {
-                            let mult_b = if x == w || y == z { 2.0 } else { 1.0 };
-                            g_kernel[ib] += mult_b * vx;
-                        }
-                    }
-                }
-            }
         }
     }
     (eri_pair, g_kernel)
@@ -2708,6 +2778,8 @@ impl EnlargedGaussianBasis {
             // across bond breaking/forming and geometry optimization while separating
             // diatomic (CN_max < 1.0) from triatomic/polyatomic/bulk coordination (CN_max >= 1.75).
             let mut cn_atom = vec![0.0_f64; structure.natoms];
+            let mut mu_val_vec = vec![[0.0_f64; 3]; structure.natoms];
+            let mut mu_val_norm = vec![0.0_f64; structure.natoms];
             for a in 0..structure.natoms {
                 let za = structure.elements[a].atomic_number();
                 let ra = crate::xtb::qvszp::qvszp_coordination_covalent_radius(usize::from(za))
@@ -2733,17 +2805,42 @@ impl EnlargedGaussianBasis {
                         let w = 0.5 * (1.0 + libm::erf(-7.5 * (r - rcov) / rcov));
                         cn_atom[a] += w;
                         cn_atom[b] += w;
+                        let wa = w * valence_charges[b];
+                        let wb = w * valence_charges[a];
+                        mu_val_norm[a] += wa;
+                        mu_val_norm[b] += wb;
+                        let inv_r = 1.0 / r;
+                        for d in 0..3 {
+                            let u_d = dr[d] * inv_r;
+                            mu_val_vec[a][d] += wa * u_d;
+                            mu_val_vec[b][d] -= wb * u_d;
+                        }
                     }
                 }
             }
             let mut frag_max_cn = vec![0.0_f64; n_frags];
             let mut frag_max_z_val = vec![1.0_f64; n_frags];
+            let mut frag_min_z = vec![u8::MAX; n_frags];
+            let mut frag_center_eta = vec![1.0_f64; n_frags];
+            let mut frag_center_z_val = vec![1.0_f64; n_frags];
             for atom in 0..structure.natoms {
                 let fid = atom_frag[atom];
+                let z_at = structure.elements[atom].atomic_number();
+                if z_at < frag_min_z[fid] {
+                    frag_min_z[fid] = z_at;
+                }
                 if cn_atom[atom] > frag_max_cn[fid] {
                     frag_max_cn[fid] = cn_atom[atom];
+                    let mv = mu_val_vec[atom];
+                    let mv_len = (mv[0] * mv[0] + mv[1] * mv[1] + mv[2] * mv[2]).sqrt();
+                    frag_center_eta[fid] = if mu_val_norm[atom] > 1e-12 {
+                        (mv_len / mu_val_norm[atom]).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    frag_center_z_val[fid] = valence_charges[atom];
                 }
-                if structure.elements[atom].atomic_number() == frag_max_z[fid] {
+                if z_at == frag_max_z[fid] {
                     frag_max_z_val[fid] = valence_charges[atom];
                 }
             }
@@ -2752,8 +2849,22 @@ impl EnlargedGaussianBasis {
             for (k, &atom) in ext_atoms.iter().enumerate() {
                 let fid = atom_frag[atom];
                 let max_z_mol = frag_max_z[fid];
+                let min_z_mol = frag_min_z[fid];
                 let cn_mol_max = frag_max_cn[fid];
                 let s_poly = 0.5 * (1.0 + libm::erf(8.0 * (cn_mol_max - 1.35)));
+                let eta_center = frag_center_eta[fid];
+                let n_lp_center = frag_center_z_val[fid]
+                    - structure.total_charge
+                    - (structure.num_unpaired as f64)
+                    - cn_mol_max;
+                let s_lp_planar = if !is_open_shell && structure.total_charge.abs() < 0.5 {
+                    s_poly
+                        * 0.5
+                        * (1.0 + libm::erf(4.0 * (n_lp_center - 1.0)))
+                        * (-45.0 * eta_center * eta_center).exp()
+                } else {
+                    0.0
+                };
                 let u_mol_max = u_frag_max[fid];
                 let is_heavy_cation = max_z_mol >= 7 && structure.total_charge > 0.5;
                 let is_light_cation = max_z_mol <= 2 && structure.total_charge > 0.5;
@@ -2790,31 +2901,49 @@ impl EnlargedGaussianBasis {
                         2.0 * u_k
                     }
                 } else if z == 9 || z == 10 {
-                    let u_sr = (u_mol_max - 0.35).max(0.0);
+                    let u_eff = if min_z_mol == 3 && !is_open_shell {
+                        u_k
+                    } else {
+                        u_mol_max
+                    };
+                    let u_sr = (u_eff - 0.35).max(0.0);
                     22.0 * u_sr * u_sr * if is_open_shell { cation_scale } else { 1.0 }
                 } else if max_z_mol == 8 {
                     0.0
                 } else if is_heavy_cation {
                     0.20 * u_k
+                } else if z == 3 && max_z_mol == 9 && !is_open_shell && s_poly < 0.5 {
+                    0.35 * u_k
                 } else {
-                    1.4 * u_k
+                    1.4 * u_k * (1.0 - 0.52 * s_lp_planar)
                 };
                 let mut d_rad = if z == 8 {
-                    0.055 * z_val * z_val * cation_scale
+                    0.055 * z_val * z_val * cation_scale * (1.0 - 0.65 * s_lp_planar)
                 } else if z == 9 || z == 10 {
-                    0.025 * z_val * z_val * if is_open_shell { cation_scale } else { 1.0 }
+                    let scale_lif = if min_z_mol == 3 && !is_open_shell && s_poly < 0.5 {
+                        0.45
+                    } else {
+                        1.0
+                    };
+                    0.025 * z_val * z_val * scale_lif * if is_open_shell { cation_scale } else { 1.0 }
                 } else if matches!(z, 18 | 36 | 54 | 86) {
                     1.50 * z_val * z_val
                 } else if z > 10 {
                     0.04 * z_val * z_val
                 } else if z > 3 {
-                    0.09 * z_val * z_val * cation_scale
+                    0.09 * z_val * z_val * cation_scale * (1.0 - 0.52 * s_lp_planar)
                 } else if z <= 2 && (max_z_mol == 9 || max_z_mol == 10) {
                     24.0 * if is_open_shell { cation_scale } else { 1.0 }
                 } else if z <= 2 && max_z_mol == 8 {
-                    10.0 * cation_scale
+                    let u_str = if !is_open_shell && !is_heavy_cation && eta_center > 0.45 {
+                        (0.465 - u_mol_max).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    10.0 * cation_scale * (1.0 - 0.68 * s_lp_planar)
+                        + 120.0 * s_poly * u_str * u_str
                 } else if z <= 2 && max_z_mol == 7 {
-                    1.2 * cation_scale
+                    1.2 * cation_scale * (1.0 - 0.52 * s_lp_planar)
                 } else if is_open_shell && z <= 2 && max_z_mol == 6 && structure.total_charge.abs() < 0.5 {
                     let u_sr = (u_mol_max - 0.66).max(0.0);
                     0.58 * u_sr * u_sr
@@ -2829,13 +2958,12 @@ impl EnlargedGaussianBasis {
                     d_rad *= scale_no2;
                 } else if (21..=29).contains(&max_z_mol) {
                     let z_heavy = f64::from(max_z_mol);
-                    let u_hub = crate::xtb::gxtb_xtb_param_data::HUBBARD_PARAMETER[(max_z_mol - 1) as usize];
+                    let zv_ratio = (frag_max_z_val[fid] / 6.0).max(1.0);
                     if z == 1 {
-                        d_rad += 0.0378 * z_heavy * z_heavy;
+                        d_rad += 0.088 * z_heavy * z_heavy;
                     } else {
-                        let c_diat = 0.0046;
-                        let du = (u_hub - 0.23201501) / 0.0025;
-                        let c_poly = 0.105 + 0.040 * (-du * du).exp();
+                        let c_diat = 0.0062;
+                        let c_poly = 0.255 * zv_ratio.powi(3);
                         let c_smooth = c_diat + (c_poly - c_diat) * s_poly;
                         d_rad += c_smooth * z_heavy * z_heavy;
                     }
@@ -2901,6 +3029,13 @@ impl EnlargedGaussianBasis {
         radial_scales: &[f64],
         max_z: u8,
         omega: Option<f64>,
+    ) -> Result<Self> {
+        Self::from_native_storage(native, radial_scales, max_z, omega, true)
+    }
+
+    pub(crate) fn from_native_storage(
+        native: &GxtbCalculation, radial_scales: &[f64], max_z: u8,
+        omega: Option<f64>, keep_eri: bool,
     ) -> Result<Self> {
         let raw_structure = native.structure();
         let structure = canonicalize_periodic_with_margin(raw_structure)?;
@@ -2999,18 +3134,24 @@ impl EnlargedGaussianBasis {
             }
         }
         let (eri, eri_lr) = if let Some(w) = omega {
-            let (full, lr) = assemble_eri_pairs_dual(n, &shell_pairs, w, &pair_heavy);
+            let (full, lr) = assemble_eri_pairs_dual(n, &shell_pairs, w, &pair_heavy, keep_eri);
             (full, Some(lr))
         } else {
             return Err(invalid("range-separation parameter omega is required"));
         };
 
+        let eri_source = if keep_eri { None } else {
+            Some(std::sync::Arc::new(EriSource {
+                n, pairs: shell_pairs, heavy: pair_heavy, omega: omega.unwrap(),
+            }))
+        };
         Ok(Self {
             shells,
             overlap,
             hcore,
             dipoles,
             eri,
+            eri_source,
             eri_lr,
             embedding,
             external,
@@ -3563,7 +3704,7 @@ mod fragment_tests {
                 }
             }
             let pair_heavy = vec![false; pairs.len()];
-            let (eri, fock_kernel) = assemble_eri_pairs_dual(n, &pairs, WB97M_V_OMEGA, &pair_heavy);
+            let (eri, fock_kernel) = assemble_eri_pairs_dual(n, &pairs, WB97M_V_OMEGA, &pair_heavy, true);
             let mut energy = (0.0, 0.0);
             for i in 0..n {
                 for j in 0..n {

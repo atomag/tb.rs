@@ -231,6 +231,7 @@ pub struct PhysicalWb97mV {
     pub(crate) overlap: Array2<f64>,
     hcore: Array2<f64>,
     eri: std::sync::Arc<Vec<f64>>,
+    eri_source: Option<std::sync::Arc<super::gaussian_integrals::EriSource>>,
     g_kernel: std::sync::Arc<Vec<f64>>,
     grid: MolecularGrid,
     ao_grid: AoGridEvaluation,
@@ -1758,6 +1759,33 @@ impl Wb97mVExternalSpace {
         radial_scales: &[f64],
         grid_level: usize,
     ) -> Result<Self> {
+        Self::from_native_with_progress(native, radial_scales, grid_level, None)
+    }
+
+    /// Construct a CPU space and report each preparation stage.
+    pub fn from_native_with_progress(
+        native: &GxtbCalculation, radial_scales: &[f64], grid_level: usize,
+        progress: Option<&super::WgxtbProgressCallback>,
+    ) -> Result<Self> {
+        Self::from_native_storage(native, radial_scales, grid_level, true, progress)
+    }
+
+    /// Prepare streamed CC integrals for subsequent WebGPU activation.
+    /// This space requires `with_webgpu` before electronic evaluation.
+    /// CC recomputes one Gaussian block stream shared by all active fragments.
+    /// This avoids full AO Coulomb storage and trades terminal work for memory.
+    #[cfg(feature = "webgpu")]
+    pub fn from_native_for_webgpu(
+        native: &GxtbCalculation, radial_scales: &[f64], grid_level: usize,
+        progress: Option<&super::WgxtbProgressCallback>,
+    ) -> Result<Self> {
+        Self::from_native_storage(native, radial_scales, grid_level, false, progress)
+    }
+
+    fn from_native_storage(
+        native: &GxtbCalculation, radial_scales: &[f64], grid_level: usize, keep_eri: bool,
+        progress: Option<&super::WgxtbProgressCallback>,
+    ) -> Result<Self> {
         let structure = native.structure().clone();
         if !matches!(
             structure.periodic,
@@ -1771,8 +1799,10 @@ impl Wb97mVExternalSpace {
         }
         let canon_structure =
             super::gaussian_integrals::canonicalize_periodic_with_margin(&structure)?;
-        let enlarged =
-            EnlargedGaussianBasis::from_native(native, radial_scales, 86, Some(WB97M_V_OMEGA))?;
+        if let Some(p) = progress { p.stage("integrals", 0, 1); }
+        let enlarged = EnlargedGaussianBasis::from_native_storage(
+            native, radial_scales, 86, Some(WB97M_V_OMEGA), keep_eri)?;
+        if let Some(p) = progress { p.stage("integrals", 1, 1); }
         let n = enlarged.overlap.nrows();
         let g_kernel = enlarged
             .eri_lr
@@ -1837,14 +1867,18 @@ impl Wb97mVExternalSpace {
             }
         }
 
+        if let Some(p) = progress { p.stage("grid", 0, 1); }
         let grid = MolecularGrid::build(&canon_structure, grid_level, true)?;
+        if let Some(p) = progress { p.stage("grid", 1, 1); }
         let ao_grid = evaluate_shells_on_grid(&enlarged.shells, n, &grid.coords);
         // Use the same complete atomic rule for both arguments of the VV10
         // scalar. List-index sampling after Becke pruning breaks reflection
         // symmetry and changes the quadrature under small nuclear displacements.
         let vv10_indices: Vec<_> = (0..grid.coords.len()).collect();
         let vv10_weights = grid.weights.clone();
+        if let Some(p) = progress { p.stage("vv10-plan", 0, 1); }
         let vv10_plan = Vv10Plan::new(&grid.coords)?;
+        if let Some(p) = progress { p.stage("vv10-plan", 1, 1); }
 
         let physical = PhysicalWb97mV {
             grid_cache: cache::GridCache::default(),
@@ -1852,6 +1886,7 @@ impl Wb97mVExternalSpace {
             overlap: enlarged.overlap,
             hcore: enlarged.hcore,
             eri: std::sync::Arc::new(enlarged.eri),
+            eri_source: enlarged.eri_source,
             g_kernel: std::sync::Arc::new(g_kernel),
             grid,
             ao_grid,
@@ -5092,7 +5127,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
                     let screen_reduce = if !alkali_or_alkaline {
                         (0.24 - 1.0 / eps).max(0.0) * (0.20 * bare_dx_ha)
                     } else if self.physical.structure.natoms > 2 {
-                        0.26 * j_hl + 0.05 * k_hh
+                        (1.0 - 1.0 / eps) * (0.256 * gap_0_ha + 0.208 * j_hl + 0.040 * k_hh)
                     } else if rc > 3.25 {
                         0.16 * j_hl
                     } else {
@@ -5455,13 +5490,17 @@ impl<'a> MatchedExternalWb97mV<'a> {
             .state()?
             .ok_or_else(|| invalid("missing displaced native g-xTB state"))?
             .clone();
-        let space_pm = Wb97mVExternalSpace::from_native(&calc_pm, self.radial_scales, 0)?;
         #[cfg(feature = "webgpu")]
         let space_pm = if self.physical.gpu.is_some() {
-            space_pm.with_webgpu()?
+            Wb97mVExternalSpace::from_native_for_webgpu(&calc_pm, self.radial_scales, 0,
+                self.progress.as_ref())?.with_webgpu_progress(self.progress.as_ref())?
         } else {
-            space_pm
+            Wb97mVExternalSpace::from_native_with_progress(&calc_pm, self.radial_scales, 0,
+                self.progress.as_ref())?
         };
+        #[cfg(not(feature = "webgpu"))]
+        let space_pm = Wb97mVExternalSpace::from_native_with_progress(&calc_pm, self.radial_scales, 0,
+            self.progress.as_ref())?;
         let m_pm = MatchedExternalWb97mV::prepare_from_space(
             &calc_pm,
             self.options,
@@ -5993,6 +6032,7 @@ impl WgxtbCalculation {
             .ok_or_else(|| invalid("missing native g-xTB state"))?
             .clone();
         if self.space.is_none() {
+            #[cfg(not(feature = "webgpu"))]
             let space = Wb97mVExternalSpace::from_native(
                 &self.native,
                 &self.model.radial_scales,
@@ -6000,9 +6040,11 @@ impl WgxtbCalculation {
             )?;
             #[cfg(feature = "webgpu")]
             let space = if self.model.use_webgpu {
-                space.with_webgpu()?
+                Wb97mVExternalSpace::from_native_for_webgpu(&self.native,
+                    &self.model.radial_scales, self.model.grid_level, None)?.with_webgpu()?
             } else {
-                space
+                Wb97mVExternalSpace::from_native(&self.native, &self.model.radial_scales,
+                    self.model.grid_level)?
             };
             self.space = Some(space);
         }

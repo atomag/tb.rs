@@ -28,4 +28,8 @@ impl WgxtbProgressCallback {
     }
 
     pub(crate) fn emit(&self, progress: WgxtbProgress) { (self.0)(progress); }
+
+    pub(crate) fn stage(&self, stage: &'static str, iteration: usize, total: usize) {
+        self.emit(WgxtbProgress { stage, iteration, total, energy_hartree: None, gradient_norm: None });
+    }
 }

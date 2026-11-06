@@ -24,8 +24,14 @@ impl Wb97mVExternalSpace {
     /// optimizer; their physical omegaB97M-V evaluations execute entirely on GPU.
     /// Host integrals are released. Keep a CPU-space clone before activation to use
     /// the dense [`PhysicalWb97mV::energy_fock`] reference on that clone.
+    /// Use `from_native_for_webgpu` to stream CC blocks without a full AO ERI tensor.
     /// GPU errors propagate without fallback. Rebuild the space for new geometry.
-    pub fn with_webgpu(mut self) -> Result<Self> {
+    pub fn with_webgpu(self) -> Result<Self> {
+        self.with_webgpu_progress(None)
+    }
+
+    /// Upload geometry buffers and report completed upload stages.
+    pub fn with_webgpu_progress(mut self, progress: Option<&super::super::WgxtbProgressCallback>) -> Result<Self> {
         if self.physical.gpu.is_none() {
             let n = self.physical.dimension();
             let ngrids = self.physical.ao_grid.ngrids;
@@ -35,6 +41,8 @@ impl Wb97mVExternalSpace {
                 &self.physical.ao_grid,
                 &mut self.physical.g_kernel,
                 &mut self.physical.eri,
+                self.physical.eri_source.clone(),
+                progress,
             )?;
             self.physical.grid_cache = cache::GridCache::new(0);
             self.physical.gpu = Some(Arc::new(gpu));

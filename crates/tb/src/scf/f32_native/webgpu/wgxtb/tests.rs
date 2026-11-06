@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn wgxtb_gpu_batched_upload() {
+    let context = WebGpuContext::request_blocking().expect("hardware WebGPU required");
+    for bad in [f64::NAN, f64::INFINITY, 1e40] {
+        let mut values = vec![0.0; 8193];
+        values[8192] = bad;
+        assert!(upload_ds(&context, "invalid staged input", &values).is_err());
+    }
+    let boundary = UPLOAD_BATCH_BYTES / size_of::<Ds>();
+    let values: Vec<_> = (0..boundary + 3).map(|i| (i % 127) as f64 / 137.0 + 1e-9).collect();
+    let buffer = upload_ds(&context, "multiple upload batches", &values).unwrap();
+    let indices = [boundary-1, boundary, boundary+1, boundary+2];
+    let selected = context.create_output::<Ds>("upload boundary values", indices.len()).unwrap();
+    let mut encoder = context.device.create_command_encoder(&Default::default());
+    let shape = context.create_uniform("upload boundary shape", &[1u32, 1, 4, (boundary-1) as u32, 1, 0, 0, 0]);
+    encoder.dispatch(&context, find_kernel("wgxtb_ccsd_unpack_main").unwrap(),
+        &[(0, &shape), (1, &buffer), (2, &selected)], [1,1,1]);
+    let actual = context.begin_readback_many(encoder, &[(&selected, indices.len()*8)], "upload boundary test")
+        .unwrap().finish(|s| unpack(s[0], indices.len())).unwrap();
+    for (&actual, &i) in actual.iter().zip(&indices) {
+        assert!((actual-values[i]).abs() < 3e-15);
+    }
+}
+
+#[test]
 #[cfg(feature = "precompiled-shaders")]
 fn wgxtb_gpu_module_keys() {
     let gpu = WgxtbGpu::new(1, 1, &[1.0; 4], &[1.0]).expect("hardware WebGPU required");

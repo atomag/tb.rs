@@ -86,7 +86,7 @@ impl<'a> ResidentMatched<'a> {
             || input.frame.len() != n * (n0 + nq)
             || input.native_coeff.len() != n0 * n0
             || input.native_fock.len() != n0 * n0
-            || (gpu.ao_eri.is_none() && input.ao_eri.len() != gpu.quartets)
+            || (gpu.ao_eri.is_none() && gpu.eri_source.is_none() && input.ao_eri.len() != gpu.quartets)
             || (gpu.ao_eri.is_some()
                 && !input.ao_eri.is_empty()
                 && input.ao_eri.len() != gpu.quartets)
@@ -497,7 +497,7 @@ impl<'a> ResidentMatched<'a> {
             upload_ds(c, label, data)
         };
         let fragment_results = output("wgxtb resident fragment results", 6 * fragment_count)?;
-        let uploaded_ao_eri = if gpu.ao_eri.is_none() {
+        let uploaded_ao_eri = if gpu.ao_eri.is_none() && gpu.eri_source.is_none() {
             Some(upload("wgxtb resident CC AO integrals", ao_eri)?)
         } else {
             None
@@ -505,8 +505,7 @@ impl<'a> ResidentMatched<'a> {
         let ao_eri_buf = gpu
             .ao_eri
             .as_ref()
-            .or(uploaded_ao_eri.as_ref())
-            .expect("resident AO ERI buffer");
+            .or(uploaded_ao_eri.as_ref());
         let options = RccsdOptions {
             max_cycles: 4,
             conv_tol: 2e-4,
@@ -540,7 +539,40 @@ impl<'a> ResidentMatched<'a> {
         encoder.clear_buffer(&fragment_results, 0, None);
         let mut cc_states = Vec::new();
         let mut cc_graphs = Vec::new();
-        let mut reusable_cc: Option<((usize, usize, usize), ResidentRccsd, ResidentCcPreparation)> =
+        let streamed = gpu.eri_source.is_some();
+        let mut preparations = Vec::new();
+        if streamed {
+            preparations = (0..fragments.len()).map(|_| None).collect();
+            let largest = fragments.iter().enumerate().filter(|(_, f)| !f.occupied.is_empty())
+                .max_by_key(|(_, f)| f.occupied.len().min(6) + f.native_virtual.len().min(8) + f.external.len().min(10))
+                .map(|(i,_)| i);
+            let mut orbital_cc: Option<((usize,usize,usize), ResidentRccsd)> = None;
+            for fid in largest.into_iter().chain((0..fragments.len()).filter(|&i| Some(i) != largest)) {
+                let fragment = &fragments[fid];
+                if fragment.occupied.is_empty() { continue; }
+                let fo = fragment.occupied.len().min(6);
+                let vp = fragment.native_virtual.len().min(8);
+                let vq = fragment.external.len().min(10);
+                let dims = (fo, vp + vq, vp);
+                if orbital_cc.as_ref().is_none_or(|(d,_)| *d != dims) {
+                    orbital_cc = Some((dims, ResidentRccsd::new(gpu, fo, vp + vq, vp, &options)?));
+                }
+                let cc = &orbital_cc.as_ref().unwrap().1;
+                let shared = largest.and_then(|i| preparations[i].as_ref());
+                let prep = ResidentCcPreparation::with_scratch(gpu, cc, o, n0, nq, fragment, periodic, shared)?;
+                prep.encode_orbitals(cc, gpu, &mut encoder, &frame, &reference_occ,
+                    &full_occ, &ext_coords, &spectra)?;
+                CommandSink::submit(&mut encoder, c);
+                preparations[fid] = Some(prep);
+            }
+            drop(orbital_cc);
+            // One integral stream supplies every active fragment. Retain the
+            // smaller AO/MO half transforms until each CC solve consumes them.
+            if let Some(progress) = progress { progress.stage("cc-transform", 0, 1); }
+            ResidentCcPreparation::encode_streamed_many(gpu, &mut encoder, &preparations)?;
+            if let Some(progress) = progress { progress.stage("cc-transform", 1, 1); }
+        }
+        let mut reusable_cc: Option<((usize, usize, usize), ResidentRccsd, Option<ResidentCcPreparation>)> =
             None;
         for (fid, fragment) in fragments.iter().enumerate() {
             if let Some(progress) = progress {
@@ -561,26 +593,33 @@ impl<'a> ResidentMatched<'a> {
             let dims = (fo, vp + vq, vp);
             if let Some((prev_dims, cc, prepare)) = &mut reusable_cc {
                 if *prev_dims == dims {
-                    let old_meta = prepare.rebind(gpu, cc, o, n0, nq, fragment, periodic)?;
-                    cc_graphs.push(old_meta);
+                    if let Some(prepare) = prepare {
+                        let old_meta = prepare.rebind(gpu, cc, o, n0, nq, fragment, periodic)?;
+                        cc_graphs.push(old_meta);
+                    }
                 } else {
                     let new_cc = ResidentRccsd::new(gpu, fo, vp + vq, vp, &options)?;
-                    let new_prep =
-                        ResidentCcPreparation::new(gpu, &new_cc, o, n0, nq, fragment, periodic)?;
+                    let new_prep = if streamed { None } else { Some(
+                        ResidentCcPreparation::new(gpu, &new_cc, o, n0, nq, fragment, periodic)?) };
                     reusable_cc = Some((dims, new_cc, new_prep));
                 }
             } else {
                 let new_cc = ResidentRccsd::new(gpu, fo, vp + vq, vp, &options)?;
-                let new_prep =
-                    ResidentCcPreparation::new(gpu, &new_cc, o, n0, nq, fragment, periodic)?;
+                let new_prep = if streamed { None } else { Some(
+                    ResidentCcPreparation::new(gpu, &new_cc, o, n0, nq, fragment, periodic)?) };
                 reusable_cc = Some((dims, new_cc, new_prep));
             }
             let (_, cc, prepare) = reusable_cc.as_ref().expect("CC graph initialized above");
+            let prepare = if streamed { preparations[fid].as_ref() } else { prepare.as_ref() }
+                .expect("active fragment preparation");
             let mut fragment_shape = shape;
             fragment_shape[5] = fid as u32;
             let frag_params = c.create_uniform("wgxtb fragment shape", &fragment_shape);
             let mut cc_commands = RecordedCommands::default();
-            prepare.encode(
+            if streamed {
+                prepare.encode_blocks(cc, gpu, &mut cc_commands, &spectra)?;
+            } else {
+                prepare.encode(
                 cc,
                 gpu,
                 &mut cc_commands,
@@ -591,6 +630,7 @@ impl<'a> ResidentMatched<'a> {
                 &ext_coords,
                 &spectra,
             )?;
+            }
             cc.encode_solve(gpu, &mut cc_commands)?;
             cc.encode_post(gpu, &mut cc_commands)?;
             cc.encode_density_ao(gpu, &mut cc_commands, &prepare.mo)?;
@@ -656,6 +696,7 @@ impl<'a> ResidentMatched<'a> {
             cc_states,
             cc_graphs,
             reusable_cc,
+            preparations,
         ));
         let out = ticket.finish(|s| {
             if pod_vec_from_bytes::<u32>(s[5], 1, "retained chart status")?[0] != 0 {

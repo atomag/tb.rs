@@ -813,7 +813,6 @@ impl WebGpuContext {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("tb native-f32 WebGPU device"),
                 required_features,
-                #[cfg(target_arch = "wasm32")]
                 required_limits: adapter.limits(),
                 ..Default::default()
             })

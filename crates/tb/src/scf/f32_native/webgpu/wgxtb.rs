@@ -10,6 +10,7 @@ type Ds = [f32; 2];
 
 // Matched by the split-K branch in wgxtb_matmul_main.
 const GRID_CONTRACTION_CHUNK: usize = 512;
+const UPLOAD_BATCH_BYTES: usize = 64 * 1024 * 1024;
 
 mod bfgs;
 mod cayley;
@@ -46,28 +47,6 @@ fn pack(values: &[f64]) -> Result<Vec<Ds>> {
         .collect()
 }
 
-// Validate exactly once, while packing into bounded write-only staging storage.
-fn pack_staging(view: &mut wgpu::QueueWriteBufferView, offset: usize, values: &[f64]) -> Result<()> {
-    let mut scratch = [[0.0f32; 2]; 1024];
-    let mut offset = offset;
-    for chunk in values.chunks(scratch.len()) {
-        let mut valid = true;
-        for (dst, &value) in scratch.iter_mut().zip(chunk) {
-            let hi = value as f32;
-            let lo = (value - f64::from(hi)) as f32;
-            valid &= hi.is_finite() && lo.is_finite();
-            *dst = [hi, lo];
-        }
-        if !valid {
-            return Err(invalid("input exceeds finite double-single range"));
-        }
-        let bytes = chunk.len() * size_of::<Ds>();
-        view.slice(offset..offset + bytes).copy_from_slice(bytemuck::cast_slice(&scratch[..chunk.len()]));
-        offset += bytes;
-    }
-    Ok(())
-}
-
 fn upload_ds(context: &WebGpuContext, label: &str, values: &[f64]) -> Result<wgpu::Buffer> {
     if values.is_empty() {
         return context.create_storage(label, &[[0.0f32; 2]]);
@@ -83,20 +62,22 @@ fn upload_ds(context: &WebGpuContext, label: &str, values: &[f64]) -> Result<wgp
         mapped_at_creation: false,
     });
     context.telemetry.record_initialization(bytes);
-    const CHUNK_LEN: usize = 2_097_152;
+    const CHUNK_LEN: usize = UPLOAD_BATCH_BYTES / size_of::<Ds>();
+    let mut staging = Vec::with_capacity(CHUNK_LEN.min(values.len()));
     let mut offset = 0u64;
     for chunk in values.chunks(CHUNK_LEN) {
         let bytes = chunk.len() * size_of::<Ds>();
-        let size = wgpu::BufferSize::new(bytes as u64).ok_or_else(|| invalid("empty upload chunk"))?;
-        {
-            let mut view = context.queue.write_buffer_with(&buffer, offset, size)
-                .ok_or_else(|| invalid("failed to stage buffer upload"))?;
-            pack_staging(&mut view, 0, chunk)?;
+        staging.clear();
+        for &value in chunk {
+            let hi = value as f32;
+            let lo = (value - f64::from(hi)) as f32;
+            if !hi.is_finite() || !lo.is_finite() {
+                return Err(invalid("input exceeds finite double-single range"));
+            }
+            staging.push([hi, lo]);
         }
-        // Retire each staging chunk before allocating the next one. Browser
-        // resource reclamation does not poll or wait for queued uploads.
-        let submission = context.queue.submit([]);
-        context.wait_submission(submission)?;
+        context.queue.write_buffer(&buffer, offset, bytemuck::cast_slice(&staging));
+        context.queue.submit([]);
         offset += bytes as u64;
     }
     Ok(buffer)
@@ -119,26 +100,29 @@ fn upload_ao_grid(
     });
     context.telemetry.record_initialization(bytes);
     const GRID_CHUNK: usize = 512;
-    const STAGING_BYTES: usize = 16 * 1024 * 1024;
     let point_bytes = 4 * ao_grid.nao * size_of::<Ds>();
-    let batch_points = (STAGING_BYTES / point_bytes / GRID_CHUNK).max(1) * GRID_CHUNK;
+    let batch_points = (UPLOAD_BATCH_BYTES / point_bytes / GRID_CHUNK).max(1) * GRID_CHUNK;
     let mut chunk_f64 = vec![0.0_f64; 4 * GRID_CHUNK.min(ao_grid.ngrids) * ao_grid.nao];
+    let mut staging = vec![[0.0f32; 2]; batch_points.min(ao_grid.ngrids) * 4 * ao_grid.nao];
     for first in (0..ao_grid.ngrids).step_by(batch_points) {
         let last = (first + batch_points).min(ao_grid.ngrids);
-        let size = wgpu::BufferSize::new(((last - first) * point_bytes) as u64)
-            .ok_or_else(|| invalid("empty upload batch"))?;
-        {
-            let mut view = context.queue.write_buffer_with(&buffer, (first * point_bytes) as u64, size)
-                .ok_or_else(|| invalid("failed to stage AO upload"))?;
-            for g0 in (first..last).step_by(GRID_CHUNK) {
+        for g0 in (first..last).step_by(GRID_CHUNK) {
                 let g1 = (g0 + GRID_CHUNK).min(last);
                 let elems = 4 * (g1 - g0) * ao_grid.nao;
                 ao_grid.evaluate_chunk(g0, g1, &mut chunk_f64[..elems]);
-                pack_staging(&mut view, (g0 - first) * point_bytes, &chunk_f64[..elems])?;
-            }
+                let offset = (g0 - first) * 4 * ao_grid.nao;
+                for (dst, &value) in staging[offset..offset + elems].iter_mut().zip(&chunk_f64) {
+                    let hi = value as f32;
+                    let lo = (value - f64::from(hi)) as f32;
+                    if !hi.is_finite() || !lo.is_finite() {
+                        return Err(invalid("input exceeds finite double-single range"));
+                    }
+                    *dst = [hi, lo];
+                }
         }
-        let submission = context.queue.submit([]);
-        context.wait_submission(submission)?;
+        context.queue.write_buffer(&buffer, (first * point_bytes) as u64,
+            bytemuck::cast_slice(&staging[..(last - first) * 4 * ao_grid.nao]));
+        context.queue.submit([]);
     }
     Ok(buffer)
 }
@@ -165,6 +149,7 @@ pub(crate) struct WgxtbGpu {
     val_grad: wgpu::Buffer,
     g_kernel: wgpu::Buffer,
     ao_eri: Option<wgpu::Buffer>,
+    eri_source: Option<std::sync::Arc<crate::xtb::wgxtb::EriSource>>,
     wb97mv_constants: wgpu::Buffer,
     n: usize,
     grids: usize,
@@ -232,6 +217,8 @@ impl WgxtbGpu {
         ao_grid: &crate::xtb::wgxtb::AoGridEvaluation,
         g_kernel_host: &mut std::sync::Arc<Vec<f64>>,
         eri_host: &mut std::sync::Arc<Vec<f64>>,
+        eri_source: Option<std::sync::Arc<crate::xtb::wgxtb::EriSource>>,
+        progress: Option<&crate::xtb::wgxtb::WgxtbProgressCallback>,
     ) -> Result<Self> {
         if n == 0 || grids == 0 {
             return Err(invalid("empty AO basis or quadrature grid"));
@@ -255,16 +242,21 @@ impl WgxtbGpu {
         if ao_grid.nao != n
             || ao_grid.ngrids != grids
             || g_kernel_host.len() != expected_quartets
-            || eri_host.len() != expected_quartets
+            || (eri_source.is_none() && eri_host.len() != expected_quartets)
         {
             return Err(invalid("geometry buffer shape mismatch"));
         }
         Self::check_len(&context, grids, 6)?;
         let arithmetic = context.create_uniform("wgxtb double-single arithmetic", &[0u32; 4]);
+        if let Some(p) = progress { p.stage("upload-grid", 0, 1); }
         let val_grad = upload_ao_grid(&context, ao_grid)?;
+        if let Some(p) = progress { p.stage("upload-grid", 1, 1); p.stage("upload-kernel", 0, 1); }
         let g_kernel = upload_ds(&context, "wgxtb Coulomb-exchange kernel", g_kernel_host)?;
         *g_kernel_host = std::sync::Arc::new(Vec::new());
-        let ao_eri = upload_ds(&context, "wgxtb resident CC AO integrals", eri_host)?;
+        if let Some(p) = progress { p.stage("upload-kernel", 1, 1); }
+        let ao_eri = if eri_source.is_none() {
+            Some(upload_ds(&context, "wgxtb resident CC AO integrals", eri_host)?)
+        } else { None };
         *eri_host = std::sync::Arc::new(Vec::new());
         let wb97mv_constants = context.create_storage(
             "wgxtb omegaB97M-V constants",
@@ -275,14 +267,16 @@ impl WgxtbGpu {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("wgxtb geometry upload flush"),
             });
-        let _ = context.queue.submit(Some(encoder.finish()));
+        let submission = context.queue.submit(Some(encoder.finish()));
+        context.wait_submission(submission)?;
         context.reclaim_resources();
         Ok(Self {
             arithmetic,
             wb97mv_constants,
             val_grad,
             g_kernel,
-            ao_eri: Some(ao_eri),
+            ao_eri,
+            eri_source,
             n,
             grids,
             pairs,
@@ -335,6 +329,7 @@ impl WgxtbGpu {
             val_grad,
             g_kernel,
             ao_eri: None,
+            eri_source: None,
             n,
             grids,
             pairs,

@@ -1,6 +1,12 @@
 //! Four exact one-index transforms, with packed symmetry between the two halves.
 use super::*;
 
+fn unpack_batch(n: usize, batch: usize, max_groups: u32) -> Result<usize> {
+    let pairs = (max_groups as usize * 64) / (n * n);
+    if pairs == 0 { return Err(invalid("CC transform row exceeds dispatch limit")); }
+    Ok(batch.min(pairs))
+}
+
 pub(super) struct CcTransform {
     input: wgpu::Buffer,
     first: wgpu::Buffer,
@@ -12,22 +18,33 @@ pub(super) struct CcTransform {
 }
 impl CcTransform {
     pub(super) fn new(gpu: &WgxtbGpu, m: usize) -> Result<Self> {
+        Self::with_scratch(gpu, m, None)
+    }
+
+    pub(super) fn with_scratch(gpu: &WgxtbGpu, m: usize, shared: Option<&Self>) -> Result<Self> {
         let n = gpu.n;
         if m == 0 || m > n {
             return Err(invalid("invalid CC transform dimension"));
         }
         let mp = m * (m + 1) / 2;
         let per_pair = n * n + n * m + m * m;
-        let batch = ((2 * 1024 * 1024 / 8) / per_pair).clamp(1, 64);
+        let batch = shared.map_or_else(
+            || ((2 * 1024 * 1024 / 8) / per_pair).clamp(1, 64), |s| s.batch);
         let c = &gpu.context;
         let output = |label, len| -> Result<wgpu::Buffer> {
             WgxtbGpu::check_len(c, len, 1)?;
             c.create_output::<Ds>(label, len)
         };
+        let (input, first, second) = if let Some(shared) = shared {
+            if shared.m < m { return Err(invalid("shared CC scratch is too small")); }
+            (shared.input.clone(), shared.first.clone(), shared.second.clone())
+        } else {
+            (output("CC unpacked pair slab", batch * n * n)?,
+             output("CC first quarter slab", batch * n * m)?,
+             output("CC second quarter slab", batch * m * m)?)
+        };
         Ok(Self {
-            input: output("CC unpacked pair slab", batch * n * n)?,
-            first: output("CC first quarter slab", batch * n * m)?,
-            second: output("CC second quarter slab", batch * m * m)?,
+            input, first, second,
             half: output("CC packed half transform", gpu.pairs * mp)?,
             result: output("CC transformed MO pairs", mp * mp)?,
             m,
@@ -93,10 +110,78 @@ impl CcTransform {
                 encoder.dispatch(
                     &gpu.context,
                     find_kernel("wgxtb_ccsd_pack_main")?,
-                    &[(0, &shape), (1, &self.second), (2, destination)],
+                    &[(0, &shape), (1, &self.second), (2, destination),
+                      (3, &gpu.context.create_storage("CC unused pair indices", &[0u32])?)],
                     [(mp * width).div_ceil(64) as u32, 1, 1],
                 );
             }
+        }
+        Ok(())
+    }
+
+    pub(super) fn encode_streamed(
+        &self, gpu: &WgxtbGpu, encoder: &mut impl CommandSink, mo: &wgpu::Buffer,
+    ) -> Result<()> {
+        Self::encode_streamed_many(gpu, encoder, &[(self, mo)])
+    }
+
+    pub(super) fn encode_streamed_many(
+        gpu: &WgxtbGpu, encoder: &mut impl CommandSink, transforms: &[(&Self, &wgpu::Buffer)],
+    ) -> Result<()> {
+        let Some((first, _)) = transforms.first() else { return Ok(()); };
+        let source = gpu.eri_source.as_ref().ok_or_else(|| invalid("missing streamed ERI source"))?;
+        let c = &gpu.context;
+        let n = gpu.n;
+        for (transform, _) in transforms { encoder.clear_buffer(&transform.half, 0, None); }
+        encoder.submit(c);
+        source.for_each_batch(first.batch, |indices, slab| {
+            let width = indices.len();
+            let packed = pack(slab)?;
+            c.queue.write_buffer(&first.input, 0, bytemuck::cast_slice(&packed));
+            // Each row uses its global packed AO-pair index. Shell pairs need
+            // not occupy contiguous rows in the packed AO matrix.
+            let rows: Vec<u32> = indices.iter().map(|&i| to_u32(i, "CC pair index")).collect::<Result<_>>()?;
+            let rows = c.create_storage("CC streamed pair indices", &rows)?;
+            for (transform, mo) in transforms {
+                let m = transform.m;
+                let mp = m * (m + 1) / 2;
+                gpu.encode(encoder, "wgxtb_matmul_main", [n * width, m, n, 0],
+                    &first.input, Some(mo), &transform.first)?;
+                gpu.encode(encoder, "wgxtb_matmul_main", [m, width * m, n, 1],
+                    mo, Some(&transform.first), &transform.second)?;
+                let shape = c.create_uniform("CC streamed shape", &[n as u32, m as u32, width as u32, 0, 0, 1, 0, 0]);
+                encoder.dispatch(c, find_kernel("wgxtb_ccsd_pack_main")?,
+                    &[(0, &shape), (1, &transform.second), (2, &transform.half), (3, &rows)],
+                    [(mp * width).div_ceil(64) as u32, 1, 1]);
+            }
+            // Submission orders reuse of the slab after its consumers.
+            // Queue writes copy the staging data before this buffer is reused.
+            encoder.submit(c);
+            Ok(())
+        })?;
+        for (transform, mo) in transforms { transform.encode_second_half(gpu, encoder, mo)?; }
+        Ok(())
+    }
+
+    fn encode_second_half(&self, gpu: &WgxtbGpu, encoder: &mut impl CommandSink, mo: &wgpu::Buffer) -> Result<()> {
+        let (n, m) = (gpu.n, self.m);
+        let mp = m * (m + 1) / 2;
+        let batch = unpack_batch(n, self.batch, gpu.context.limits().max_compute_workgroups_per_dimension)?;
+        for start in (0..mp).step_by(batch) {
+            let width = (mp - start).min(batch);
+            let shape = gpu.context.create_uniform("CC second half shape",
+                &[n as u32, m as u32, width as u32, start as u32, 1, 0, 0, 0]);
+            encoder.dispatch(&gpu.context, find_kernel("wgxtb_ccsd_unpack_main")?,
+                &[(0, &shape), (1, &self.half), (2, &self.input)],
+                [(width * n * n).div_ceil(64) as u32, 1, 1]);
+            gpu.encode(encoder, "wgxtb_matmul_main", [n * width, m, n, 0],
+                &self.input, Some(mo), &self.first)?;
+            gpu.encode(encoder, "wgxtb_matmul_main", [m, width * m, n, 1],
+                mo, Some(&self.first), &self.second)?;
+            let rows = gpu.context.create_storage("CC unused pair indices", &[0u32])?;
+            encoder.dispatch(&gpu.context, find_kernel("wgxtb_ccsd_pack_main")?,
+                &[(0, &shape), (1, &self.second), (2, &self.result), (3, &rows)],
+                [(mp * width).div_ceil(64) as u32, 1, 1]);
         }
         Ok(())
     }
@@ -105,9 +190,44 @@ impl CcTransform {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cc_unpack_dispatch_boundary() {
+        assert_eq!(unpack_batch(204, 100, 65535).unwrap(), 100);
+        assert_eq!(unpack_batch(205, 100, 65535).unwrap(), 99);
+        assert!(unpack_batch(2048, 1, 65535).is_err());
+    }
     fn pair(i: usize, j: usize) -> usize {
         let a = i.max(j);
         a * (a + 1) / 2 + i.min(j)
+    }
+    #[test]
+    fn wgxtb_gpu_streamed_integrals() {
+        let (source, eri, n) = crate::xtb::wgxtb::EriSource::test_fixture();
+        let m = 5;
+        let mp = m * (m + 1) / 2;
+        let mo = ndarray::Array2::from_shape_fn((n,m), |(i,j)|
+            ((i * 7 + j * 11 + 3) as f64).sin() / 3.0);
+        let expected = crate::xtb::wgxtb::transform_packed_ao_eri_pairs(&eri, n, &mo).unwrap();
+        let mut gpu = WgxtbGpu::new(n, 1, &vec![0.0; 4*n], &eri).unwrap();
+        gpu.eri_source = Some(source);
+        let coeff = upload_ds(&gpu.context, "streamed test orbitals", mo.as_slice().unwrap()).unwrap();
+        let transform = CcTransform::new(&gpu, m).unwrap();
+        let small_mo = ndarray::Array2::from_shape_fn((n,3), |(i,j)| mo[[i,j]] * 0.7);
+        let small_expected = crate::xtb::wgxtb::transform_packed_ao_eri_pairs(&eri, n, &small_mo).unwrap();
+        let small_coeff = upload_ds(&gpu.context, "small streamed orbitals", small_mo.as_slice().unwrap()).unwrap();
+        let small = CcTransform::with_scratch(&gpu, 3, Some(&transform)).unwrap();
+        for _ in 0..2 {
+            let mut encoder = gpu.context.device.create_command_encoder(&Default::default());
+            CcTransform::encode_streamed_many(&gpu, &mut encoder, &[]).unwrap();
+            CcTransform::encode_streamed_many(&gpu, &mut encoder,
+                &[(&small, &small_coeff), (&transform, &coeff)]).unwrap();
+            let actual = gpu.context.begin_readback_many(encoder,
+                &[(&small.result, 6*6*8), (&transform.result, mp*mp*8)], "streamed transform test").unwrap()
+                .finish(|s| Ok((unpack(s[0], 36)?, unpack(s[1], mp*mp)?))).unwrap();
+            for (&got, &want) in actual.0.iter().zip(&small_expected).chain(actual.1.iter().zip(&expected)) {
+                assert!((got-want).abs() < 2e-11*(1.0+want.abs()), "{got} != {want}");
+            }
+        }
     }
     #[test]
     fn wgxtb_gpu_staged_integrals() {

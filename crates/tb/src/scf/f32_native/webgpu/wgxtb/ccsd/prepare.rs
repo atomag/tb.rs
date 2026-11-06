@@ -27,6 +27,13 @@ impl ResidentCcPreparation {
         fragment: &CcFragment,
         periodic: bool,
     ) -> Result<Self> {
+        Self::with_scratch(gpu, cc, nocc, native, nq, fragment, periodic, None)
+    }
+
+    pub(in super::super) fn with_scratch(
+        gpu: &WgxtbGpu, cc: &ResidentRccsd, nocc: usize, native: usize, nq: usize,
+        fragment: &CcFragment, periodic: bool, shared: Option<&Self>,
+    ) -> Result<Self> {
         let l = &cc.layout;
         let o = l.at(0);
         let v = l.at(1);
@@ -75,7 +82,7 @@ impl ResidentCcPreparation {
             topology: c.create_storage("wgxtb CC fragment topology", &topology)?,
             selected: c.create_output::<u32>("wgxtb selected external orbitals", vq.max(1))?,
             mo: output("wgxtb resident active orbitals", gpu.n * m)?,
-            transform: super::transform::CcTransform::new(gpu, m)?,
+            transform: super::transform::CcTransform::with_scratch(gpu, m, shared.map(|p| &p.transform))?,
             periodic,
         })
     }
@@ -158,12 +165,26 @@ impl ResidentCcPreparation {
         cc: &ResidentRccsd,
         gpu: &WgxtbGpu,
         encoder: &mut impl CommandSink,
-        ao_eri: &wgpu::Buffer,
+        ao_eri: Option<&wgpu::Buffer>,
         frame: &wgpu::Buffer,
         reference_occ: &wgpu::Buffer,
         full_occ: &wgpu::Buffer,
         rotation: &wgpu::Buffer,
         spectra: &wgpu::Buffer,
+    ) -> Result<()> {
+        self.encode_orbitals(cc, gpu, encoder, frame, reference_occ, full_occ, rotation, spectra)?;
+        if let Some(ao_eri) = ao_eri {
+            self.transform.encode(gpu, encoder, ao_eri, &self.mo)?;
+        } else {
+            self.transform.encode_streamed(gpu, encoder, &self.mo)?;
+        }
+        self.encode_blocks(cc, gpu, encoder, spectra)
+    }
+
+    pub(in super::super) fn encode_orbitals(
+        &self, cc: &ResidentRccsd, gpu: &WgxtbGpu, encoder: &mut impl CommandSink,
+        frame: &wgpu::Buffer, reference_occ: &wgpu::Buffer, full_occ: &wgpu::Buffer,
+        rotation: &wgpu::Buffer, spectra: &wgpu::Buffer,
     ) -> Result<()> {
         let l = &cc.layout;
         let o = l.at(0);
@@ -209,7 +230,21 @@ impl ResidentCcPreparation {
                 m * 64,
             )?;
         }
-        self.transform.encode(gpu, encoder, ao_eri, &self.mo)?;
+        Ok(())
+    }
+
+    pub(in super::super) fn encode_streamed_many(
+        gpu: &WgxtbGpu, encoder: &mut impl CommandSink, preparations: &[Option<Self>],
+    ) -> Result<()> {
+        let transforms: Vec<_> = preparations.iter().flatten().map(|p| (&p.transform, &p.mo)).collect();
+        super::transform::CcTransform::encode_streamed_many(gpu, encoder, &transforms)
+    }
+
+    pub(in super::super) fn encode_blocks(
+        &self, cc: &ResidentRccsd, gpu: &WgxtbGpu, encoder: &mut impl CommandSink,
+        spectra: &wgpu::Buffer,
+    ) -> Result<()> {
+        let m = cc.layout.at(0) + cc.layout.at(1);
         self.dispatch(
             cc,
             gpu,
@@ -257,7 +292,7 @@ impl WgxtbGpu {
         if input.nocc == 0
             || input.nocc > input.native
             || input.native + input.nq > self.n
-            || (self.ao_eri.is_none() && input.ao_eri.len() != self.quartets)
+            || (self.ao_eri.is_none() && self.eri_source.is_none() && input.ao_eri.len() != self.quartets)
             || (self.ao_eri.is_some()
                 && !input.ao_eri.is_empty()
                 && input.ao_eri.len() != self.quartets)
@@ -286,7 +321,7 @@ impl WgxtbGpu {
             Self::check_len(&self.context, data.len(), 1)?;
             upload_ds(&self.context, label, data)
         };
-        let uploaded_ao = if self.ao_eri.is_none() {
+        let uploaded_ao = if self.ao_eri.is_none() && self.eri_source.is_none() {
             Some(upload("CC test AO integrals", input.ao_eri)?)
         } else {
             None
@@ -294,8 +329,7 @@ impl WgxtbGpu {
         let ao = self
             .ao_eri
             .as_ref()
-            .or(uploaded_ao.as_ref())
-            .expect("resident AO ERI buffer");
+            .or(uploaded_ao.as_ref());
         let frame = upload("CC test frame", input.frame)?;
         let reference = upload("CC test reference occupied", input.reference_occ)?;
         let full = upload("CC test full occupied", input.full_occ)?;
