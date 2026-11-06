@@ -1,0 +1,101 @@
+use super::*;
+use mctc::io::Element;
+
+fn double_factorial(n: i32) -> f64 {
+    (1..=n).rev().step_by(2).map(f64::from).product()
+}
+
+fn spherical_moment(a: i32, b: i32, c: i32) -> f64 {
+    if a % 2 != 0 || b % 2 != 0 || c % 2 != 0 {
+        0.0
+    } else {
+        double_factorial(a - 1) * double_factorial(b - 1) * double_factorial(c - 1)
+            / double_factorial(a + b + c + 1)
+    }
+}
+
+#[test]
+fn lebedev_nested_rules_integrate_their_polynomial_degree() {
+    for n in [14, 26, 38, 50, 74, 86, 110, 146, 170, 194, 230, 266, 302, 350, 434] {
+        let grid = make_angular_grid(n).unwrap();
+        assert_eq!(grid.len(), n);
+        let coarse = nested_angular_weights(&grid).unwrap();
+        let count = coarse.iter().filter(|&&w| w != 0.0).count();
+        assert!(count == 14 || count == 26);
+        let degree = if count == 26 { 7 } else { 5 };
+        for a in 0..=degree {
+            for b in 0..=degree - a {
+                for c in 0..=degree - a - b {
+                    let expected = spherical_moment(a, b, c);
+                    let got = grid.iter().zip(&coarse).map(|(p, w)| {
+                        w * p[0].powi(a) * p[1].powi(b) * p[2].powi(c)
+                    }).sum::<f64>();
+                    assert!((got - expected).abs() < 3e-14,
+                        "nested n={n} moment ({a},{b},{c}): {got} vs {expected}");
+                    let full = grid.iter().map(|p| {
+                        p[3] * p[0].powi(a) * p[1].powi(b) * p[2].powi(c)
+                    }).sum::<f64>();
+                    assert!((full - expected).abs() < 3e-14,
+                        "full n={n} moment ({a},{b},{c}): {full} vs {expected}");
+                }
+            }
+        }
+    }
+}
+
+fn ammonia(h: f64) -> Structure {
+    let radius = 1.8;
+    let y = 3.0_f64.sqrt() * radius * 0.5;
+    Structure::new(
+        vec![Element::N, Element::H, Element::H, Element::H],
+        vec![[0., 0., h].into(), [radius, 0., 0.].into(),
+             [-radius / 2., y, 0.].into(), [-radius / 2., -y, 0.].into()],
+    ).unwrap()
+}
+
+#[test]
+fn molecular_and_nested_grid_membership_is_fixed_and_reflection_symmetric() {
+    for level in 0..=2 {
+        let a = MolecularGrid::build(&ammonia(0.01), level, true).unwrap();
+        let b = MolecularGrid::build(&ammonia(0.02), level, true).unwrap();
+        assert_eq!(a.atom_indices, b.atom_indices);
+        assert_eq!(a.nlc_indices, b.nlc_indices);
+        for ((pa, pb), &atom) in a.coords.iter().zip(&b.coords).zip(&a.atom_indices) {
+            let dz = if atom == 0 { 0.01 } else { 0.0 };
+            assert!((pb[0] - pa[0]).abs() < 1e-14);
+            assert!((pb[1] - pa[1]).abs() < 1e-14);
+            assert!((pb[2] - pa[2] - dz).abs() < 1e-14);
+        }
+        let mirrored = MolecularGrid::build(&ammonia(-0.01), level, true).unwrap();
+        for nested in [false, true] {
+            let points = |g: &MolecularGrid, flip: f64| {
+                let indices: Vec<_> = if nested { g.nlc_indices.clone() }
+                    else { (0..g.coords.len()).collect() };
+                indices.iter().enumerate().map(|(k, &i)| {
+                    let p = g.coords[i];
+                    let key = (g.atom_indices[i], (p[0] * 1e10).round() as i64,
+                        (p[1] * 1e10).round() as i64, (flip * p[2] * 1e10).round() as i64);
+                    (key, if nested { g.nlc_weights[k] } else { g.weights[i] })
+                }).collect::<BTreeMap<_, _>>()
+            };
+            let left = points(&a, -1.0);
+            let right = points(&mirrored, 1.0);
+            assert_eq!(left.len(), right.len());
+            for (key, w) in left {
+                let other = right.get(&key).expect("missing reflected quadrature node");
+                assert!((w - other).abs() < 1e-11);
+            }
+        }
+    }
+}
+
+#[test]
+fn molecular_grid_preserves_signed_lebedev_weights() {
+    let atom = Structure::new(vec![Element::N], vec![[0., 0., 0.].into()]).unwrap();
+    let grid = MolecularGrid::build(&atom, 2, true).unwrap();
+    assert!(grid.weights.iter().any(|&w| w < 0.0));
+    let integral: f64 = grid.coords.iter().zip(&grid.weights).map(|(p, w)| {
+        w * (-(p[0] * p[0] + p[1] * p[1] + p[2] * p[2])).exp()
+    }).sum();
+    assert!((integral - PI.powf(1.5)).abs() < 1e-8, "{integral}");
+}

@@ -17,13 +17,14 @@ required-features = ["serde_json"]
 workspace = true
 
 [dependencies]
+atomio = { path = "../../../.tb-deps/packages/atomio", default-features = false }
 tb-core.workspace = true
 tb-scf.workspace = true
 tb-shaders = { workspace = true, optional = true }
 naga = { workspace = true, optional = true }
 tb-gfn2.workspace = true
 tb-gxtb.workspace = true
-tb-revgxtb.workspace = true
+tb-wgxtb.workspace = true
 anyhow.workspace = true
 mctc.workspace = true
 algebra.workspace = true
@@ -68,11 +69,12 @@ post-processing = ["param-io"]
 # Opt-in investigation and exploratory diagnostics; separate from acceptance.
 diagnostic-tests = ["gxtb-audit", "tb-scf/diagnostic-tests"]
 restart-json = ["serde", "serde_json"]
+pyscf-checkpoint = ["serde_json"]
 serde = ["dep:serde"]
 slow-tests = []
 
 [dev-dependencies]
-tb-revgxtb = { workspace = true, features = ["test-instrumentation"] }
+tb-wgxtb = { workspace = true, features = ["test-instrumentation"] }
 mctc = { workspace = true, features = ["test-instrumentation"] }
 serde.workspace = true
 serde_json.workspace = true

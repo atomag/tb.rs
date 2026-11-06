@@ -2014,6 +2014,40 @@ impl Model {
         )
     }
 
+    /// Build only the q-vSZP descriptor basis for a structure without assembling
+    /// H0, ACP, or SCF integrals.
+    pub(crate) fn descriptor_basis_for_structure(
+        &self,
+        structure: &Structure,
+        total_charge: Real,
+    ) -> Result<BasisSet> {
+        self.atom_map.validate_structure(structure)?;
+        let translations = if structure.periodic == PeriodicBoundary::None {
+            Array2::zeros((1, 3))
+        } else {
+            gxtb_lattice_translations(structure, D4S_REV_CN_CUTOFF)?
+        };
+        let positions = self.positions_from_structure(structure)?;
+        let mut cache = self.new_cache();
+        self.solve_eeqbc2025_for_structure(
+            structure,
+            ChargeEquilibrationInput {
+                positions: positions.view(),
+                translations: translations.view(),
+                external_potential: None,
+                total_charge,
+            },
+            &mut cache,
+        )?;
+        let (state, _) = self.pre_scf_state_from_solved_eeqbc_with_derivative_capability(
+            structure,
+            translations.view(),
+            &cache,
+            ResponseLevel::Energy,
+        )?;
+        self.qvszp_descriptor_basis_set_from_pre_scf_state_with_gxtb_defaults(structure, &state)
+    }
+
     /// Prepare only the quantities owned by the live calculator/SCF runtime.
     pub(crate) fn prepare_runtime_pre_scf_components_with_gxtb_defaults_for_capability(
         &self,

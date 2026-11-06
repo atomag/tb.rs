@@ -21,6 +21,7 @@ pub struct ScfProgress {
 #[derive(Clone)]
 pub struct ScfProgressCallback {
     callback: Arc<dyn Fn(ScfProgress) + Send + Sync + 'static>,
+    orbital_gradient: bool,
 }
 
 impl ScfProgressCallback {
@@ -30,7 +31,24 @@ impl ScfProgressCallback {
     {
         Self {
             callback: Arc::new(callback),
+            orbital_gradient: true,
         }
+    }
+
+    /// Report host scalars without requesting an extra orbital-gradient calculation.
+    /// The gradient field is zero unless the active solver already computes it.
+    pub fn scalars<F>(callback: F) -> Self
+    where
+        F: Fn(ScfProgress) + Send + Sync + 'static,
+    {
+        Self {
+            callback: Arc::new(callback),
+            orbital_gradient: false,
+        }
+    }
+
+    pub fn needs_orbital_gradient(&self) -> bool {
+        self.orbital_gradient
     }
 
     pub fn emit(&self, progress: ScfProgress) {

@@ -374,6 +374,59 @@ pub(crate) fn reference_electron_occupation(
     nocc.max(0.0)
 }
 
+pub(crate) fn validate_reference_occupations(
+    wfn: &ElectronicState,
+    hamiltonian: &CoreHamiltonian,
+    basis: &BasisSet,
+    structure: &Structure,
+) -> Result<()> {
+    if wfn.n0at.len() != structure.natoms
+        || wfn.n0sh.len() != basis.nsh()
+        || basis.ish_at.len() != structure.natoms
+        || basis.nsh_at.len() != structure.natoms
+    {
+        return Err(Error::InvalidInput(
+            "restart reference occupation dimensions do not match the model".into(),
+        ));
+    }
+    let matches = |a: f64, b: f64| {
+        a.is_finite() && b.is_finite() && (a - b).abs() <= 1.0e-12 * a.abs().max(b.abs()).max(1.0)
+    };
+    for atom in 0..structure.natoms {
+        let kind = hamiltonian
+            .element_map
+            .iter()
+            .position(|element| *element == structure.elements[atom])
+            .ok_or_else(|| {
+                Error::InvalidInput("prepared model has no element reference occupations".into())
+            })?;
+        let offset = basis.ish_at[atom];
+        let mut atomic = 0.0;
+        for local in 0..basis.nsh_at[atom] {
+            let expected = *hamiltonian
+                .refocc
+                .get((local, kind))
+                .ok_or_else(|| Error::InvalidInput("prepared reference shell is missing".into()))?;
+            let actual = *wfn
+                .n0sh
+                .get(offset + local)
+                .ok_or_else(|| Error::InvalidInput("restart reference shell is missing".into()))?;
+            if !matches(actual, expected) {
+                return Err(Error::InvalidInput(
+                    "restart shell reference occupations do not match the model".into(),
+                ));
+            }
+            atomic += expected;
+        }
+        if !matches(wfn.n0at[atom], atomic) {
+            return Err(Error::InvalidInput(
+                "restart atomic reference occupations do not match the model".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn reference_electron_count(
     hamiltonian: &CoreHamiltonian,
     basis: &BasisSet,
@@ -593,25 +646,36 @@ mod tests {
         use crate::xtb::gxtb_xtb_param_data::{H0_REFERENCE_OCC, NSHELL};
         for (z0, (shells, &count)) in H0_REFERENCE_OCC.iter().zip(&NSHELL).enumerate() {
             let total: f64 = shells[..count].iter().copied().sum();
-            assert!(total.is_finite() && (total - total.round()).abs() < 1e-9,
-                "Z={} reference occupancy sum={total:e}", z0 + 1);
+            assert!(
+                total.is_finite() && (total - total.round()).abs() < 1e-9,
+                "Z={} reference occupancy sum={total:e}",
+                z0 + 1
+            );
         }
     }
 
     #[test]
     fn gxtb_reference_shell_roundoff_does_not_change_particle_number() {
         let elements = vec![
-            Element::C, Element::C, Element::C, Element::C, Element::Lithium,
+            Element::C,
+            Element::C,
+            Element::C,
+            Element::C,
+            Element::Lithium,
         ];
         let positions = (0..elements.len())
             .map(|index| Point3::new(index as f64 * 5.0, 0.0, 0.0))
             .collect();
         let mut structure = Structure::new(elements, positions).unwrap();
-        let calc = crate::xtb::Gxtb::default().prepare(structure.clone()).unwrap();
+        let calc = crate::xtb::Gxtb::default()
+            .prepare(structure.clone())
+            .unwrap();
         let electrons = reference_electron_occupation(calc.h0(), calc.basis(), &structure);
         assert_eq!(electrons, 17.0);
         structure.total_charge = 0.25;
-        let charged = crate::xtb::Gxtb::default().prepare(structure.clone()).unwrap();
+        let charged = crate::xtb::Gxtb::default()
+            .prepare(structure.clone())
+            .unwrap();
         let charged_electrons =
             reference_electron_occupation(charged.h0(), charged.basis(), &structure);
         assert_eq!(charged_electrons, 16.75);

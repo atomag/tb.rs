@@ -330,6 +330,28 @@ use options::{DEFAULT_ELECTRONIC_TEMPERATURE_AU, GXTB_ELECTRONIC_TEMPERATURE_AU}
 mod scf_execution;
 use scf_execution::*;
 
+pub(crate) fn validate_restart_reference(
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    wfn: &ElectronicState,
+    moments: Option<&[Real]>,
+) -> Result<()> {
+    crate::scf::guess::validate_reference_occupations(wfn, &calc.h0, &calc.basis, mol)?;
+    let electrons = reference_electron_occupation(&calc.h0, &calc.basis, mol);
+    let spin = resolve_runtime_spin(mol, calc, electrons.round().max(0.0) as usize, moments)?;
+    if !wfn.nocc.is_finite()
+        || (wfn.nocc - electrons).abs() > 1.0e-10 * electrons.abs().max(1.0)
+        || !wfn.nuhf.is_finite()
+        || (wfn.nuhf - spin.nuhf as f64).abs() > 1.0e-10
+        || wfn.nspin != spin.nspin
+    {
+        return Err(Error::InvalidInput(
+            "restart electron count or resolved spin does not match the model".into(),
+        ));
+    }
+    Ok(())
+}
+
 include!("singlepoint/runtime.rs");
 
 mod preparation;
@@ -1849,14 +1871,26 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
                     )
                 })?;
                 Some(if mol.periodic != PeriodicBoundary::None {
-                    acp_model.periodic_fixed_density_response(mol, acp_basis,
-                        state.coordination_numbers().internal(), acp_source, charge_density.view(),
-                        Some(normal_derivative_cgtos))?.basis_coefficient_derivative
+                    acp_model
+                        .periodic_fixed_density_response(
+                            mol,
+                            acp_basis,
+                            state.coordination_numbers().internal(),
+                            acp_source,
+                            charge_density.view(),
+                            Some(normal_derivative_cgtos),
+                        )?
+                        .basis_coefficient_derivative
                 } else {
                     let acp_projected = acp_source.project_density(charge_density.view())?;
                     acp_model.projected_overlap_basis_derivative_energy_all_atoms(
-                        mol, acp_basis, state.coordination_numbers().internal(),
-                        normal_derivative_cgtos, acp_projected.view(), acp_source.weights.view())?
+                        mol,
+                        acp_basis,
+                        state.coordination_numbers().internal(),
+                        normal_derivative_cgtos,
+                        acp_projected.view(),
+                        acp_source.weights.view(),
+                    )?
                 })
             } else {
                 None
@@ -1960,14 +1994,22 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
         }
     }
 
-    if let Some(table)=components.local_response_table.as_ref().filter(|t|t.transverse_enabled()) {
+    if let Some(table) = components
+        .local_response_table
+        .as_ref()
+        .filter(|t| t.transverse_enabled())
+    {
         // The pair integral uses the normal, immutable q-vSZP basis. Its
         // coefficient adjoint joins the existing single EEQBC/CN chain solve.
         // Rebuild the exact selected kernel, including its paired direct term.
-        let transverse=crate::xtb::gxtb::transverse_exchange::TransverseExchange::shared(
-            mol,acp_basis,qeff,table.transverse_direct_enabled())?;
-        let spin_density=gxtb_spin_density_channels_from_hamiltonian_inputs(spin_inputs);
-        qeff_adjoint+=&transverse.derivatives(&spin_density)?.2;
+        let transverse = crate::xtb::gxtb::transverse_exchange::TransverseExchange::shared(
+            mol,
+            acp_basis,
+            qeff,
+            table.transverse_direct_enabled(),
+        )?;
+        let spin_density = gxtb_spin_density_channels_from_hamiltonian_inputs(spin_inputs);
+        qeff_adjoint += &transverse.derivatives(&spin_density)?.2;
     }
     Ok((qeff_adjoint, h0_qeff_adjoint))
 }
@@ -2270,31 +2312,59 @@ fn gxtb_periodic_acp_response_from_charge_density(
     derivative_cgtos: Option<&[Vec<Cgto>]>,
 ) -> Result<(GxtbAcpFixedDensityResponse, Array1<Real>)> {
     let model = AcpModel::new(AcpParameters::from_gxtb_tables())?;
-    let source = components.acp_source.as_ref().ok_or_else(||
-        Error::InvalidInput("periodic ACP response is missing its forward projector".into()))?;
-    let cn = components.internal_coordination_derivatives.as_ref().ok_or_else(||
-        Error::InvalidInput("periodic ACP response is missing its CN derivative bundle".into()))?;
+    let source = components.acp_source.as_ref().ok_or_else(|| {
+        Error::InvalidInput("periodic ACP response is missing its forward projector".into())
+    })?;
+    let cn = components
+        .internal_coordination_derivatives
+        .as_ref()
+        .ok_or_else(|| {
+            Error::InvalidInput("periodic ACP response is missing its CN derivative bundle".into())
+        })?;
     let crate::xtb::acp::AcpPeriodicResponse {
-        gradient, deformation_derivative, coordination_number_derivative,
+        gradient,
+        deformation_derivative,
+        coordination_number_derivative,
         basis_coefficient_derivative,
-    } = model.periodic_fixed_density_response(mol, &components.acp_basis,
-        components.state.coordination_numbers().internal(), source, density, derivative_cgtos)?;
+    } = model.periodic_fixed_density_response(
+        mol,
+        &components.acp_basis,
+        components.state.coordination_numbers().internal(),
+        source,
+        density,
+        derivative_cgtos,
+    )?;
     // The primitive retains the FULL affine derivative at fixed AO density.
     // The assembled electronic stress contracts symmetric strain, as do H0
     // PairDerivativeAccumulator::add_pair (h0/derivatives.rs) and the AES
     // direct/reciprocal writers. For epsilon=epsilon^T, A:epsilon is exactly
     // sym(A):epsilon. Convert this owner at that boundary; do not alter its
     // independent full-affine tests or symmetrize a failed total stress.
-    let overlap_sigma = Array2::from_shape_fn((3, 3), |(a,b)|
-        0.5*(deformation_derivative[[a,b]]+deformation_derivative[[b,a]]));
+    let overlap_sigma = Array2::from_shape_fn((3, 3), |(a, b)| {
+        0.5 * (deformation_derivative[[a, b]] + deformation_derivative[[b, a]])
+    });
     let mut cn_gradient = Array2::zeros((mol.natoms, 3));
     let mut cn_sigma = Array2::zeros((3, 3));
-    apply_cn_chain_rule_views(&mut cn_gradient, &mut cn_sigma,
-        cn.cartesian_derivatives(), cn.lattice_derivatives(), &coordination_number_derivative);
-    Ok((GxtbAcpFixedDensityResponse {
-        auxiliary_overlap: GxtbCartesianDerivativeComponent {gradient, sigma: overlap_sigma},
-        cn_coefficient: GxtbCartesianDerivativeComponent {gradient:cn_gradient, sigma:cn_sigma},
-    }, basis_coefficient_derivative))
+    apply_cn_chain_rule_views(
+        &mut cn_gradient,
+        &mut cn_sigma,
+        cn.cartesian_derivatives(),
+        cn.lattice_derivatives(),
+        &coordination_number_derivative,
+    );
+    Ok((
+        GxtbAcpFixedDensityResponse {
+            auxiliary_overlap: GxtbCartesianDerivativeComponent {
+                gradient,
+                sigma: overlap_sigma,
+            },
+            cn_coefficient: GxtbCartesianDerivativeComponent {
+                gradient: cn_gradient,
+                sigma: cn_sigma,
+            },
+        },
+        basis_coefficient_derivative,
+    ))
 }
 
 fn gxtb_acp_fixed_density_response_from_charge_density(
@@ -2304,7 +2374,13 @@ fn gxtb_acp_fixed_density_response_from_charge_density(
     internal_dcndr: ArrayView3<'_, Real>,
 ) -> Result<GxtbAcpFixedDensityResponse> {
     if mol.periodic != PeriodicBoundary::None {
-        return Ok(gxtb_periodic_acp_response_from_charge_density(mol, components, charge_density, None)?.0);
+        return Ok(gxtb_periodic_acp_response_from_charge_density(
+            mol,
+            components,
+            charge_density,
+            None,
+        )?
+        .0);
     }
     let acp = AcpModel::new(AcpParameters::from_gxtb_tables())?;
     let acp_source = components.acp_source.as_ref().ok_or_else(|| {
@@ -2345,7 +2421,12 @@ fn gxtb_acp_fixed_density_and_qvszp_basis_response_from_charge_density(
     normal_derivative_cgtos: &[Vec<Cgto>],
 ) -> Result<(GxtbAcpFixedDensityResponse, Array1<Real>)> {
     if mol.periodic != PeriodicBoundary::None {
-        return gxtb_periodic_acp_response_from_charge_density(mol, components, charge_density, Some(normal_derivative_cgtos));
+        return gxtb_periodic_acp_response_from_charge_density(
+            mol,
+            components,
+            charge_density,
+            Some(normal_derivative_cgtos),
+        );
     }
     let acp = AcpModel::new(AcpParameters::from_gxtb_tables())?;
     let acp_source = components.acp_source.as_ref().ok_or_else(|| {
@@ -4738,7 +4819,10 @@ fn add_gxtb_qvszp_basis_response_gradient_sigma(
         &mut eeqbc_cache,
     )?;
     if eeqbc_response.charges.len() != eeqbc_charges.len()
-        || eeqbc_response.charges.iter().zip(eeqbc_charges)
+        || eeqbc_response
+            .charges
+            .iter()
+            .zip(eeqbc_charges)
             .any(|(response, prepared)| (response - prepared).abs() > 1.0e-10)
     {
         return Err(Error::Numerical(

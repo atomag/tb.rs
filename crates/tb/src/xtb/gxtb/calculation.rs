@@ -411,6 +411,102 @@ impl GxtbCalculation {
         result
     }
 
+    /// Compute a numerical nuclear Hessian from central differences of gradients.
+    ///
+    /// `step` is finite and positive, in Bohr. The raw, unsymmetrized matrix has
+    /// shape `(3 * natoms, 3 * natoms)`, atom-major xyz order, and units
+    /// Hartree/Bohr². Each of the `6 * natoms` gradients starts from the same
+    /// reference state, converged in one additional energy evaluation.
+    /// All evaluations must converge with `options` and retain this method's
+    /// backend policy. Periodic derivatives hold the lattice fixed; Gamma and
+    /// experimental sampled calculations retain their electronic sampling.
+    /// Independent GPU work shares the device/pipelines, while resident graphs
+    /// and geometry buffers remain private. A pending resident state supplies a
+    /// read-only density snapshot; the caller is not materialized or re-solved.
+    /// Geometry, electronic state, diagnostics and reusable work remain unchanged
+    /// on success or error. GPU gradients use f32 arithmetic: choose the step
+    /// with a convergence study rather than assuming CPU-sized displacements
+    /// retain f64 accuracy; the hardware acceptance tests use 0.01 Bohr.
+    pub fn nuclear_hessian(&mut self, options: &ScfOptions, step: Real) -> Result<Array2<Real>> {
+        crate::xtb::hessian::validate_step(&self.system.structure, step)?;
+        if let Some(periodic) = self.periodic.as_ref() {
+            let controls = self.periodic_controls(options)?;
+            let kt = self.temperature(options.electronic_temperature)?;
+            return periodic.nuclear_hessian_at_temperature(&controls, kt, step);
+        }
+        let options = self.options(options);
+        let structure = self.system.structure.clone();
+        #[allow(unused_mut)]
+        let mut work = SinglepointExecutionRuntime::for_session();
+        #[cfg(feature = "webgpu")]
+        if let Some(context) = self.work.gxtb_preparation_context() {
+            work.webgpu = Some(context.fork_session());
+        }
+        let resident_snapshot = {
+            #[cfg(feature = "webgpu")]
+            {
+                let pending = self
+                    .pending_state
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(state) = pending.as_ref() {
+                    let mut snapshot = state.clone();
+                    let context = self.work.gxtb_preparation_context().ok_or_else(|| {
+                        Error::InvalidInput("pending Hessian restart has no device owner".into())
+                    })?;
+                    context.read_gxtb_resident_density(|bytes| {
+                        if bytes.len() != snapshot.density[0].len() * std::mem::size_of::<f32>() {
+                            return Err(Error::InvalidInput(
+                                "resident Hessian restart extent changed".into(),
+                            ));
+                        }
+                        for (target, bytes) in
+                            snapshot.density[0].iter_mut().zip(bytes.chunks_exact(4))
+                        {
+                            let value = Real::from(bytemuck::pod_read_unaligned::<f32>(bytes));
+                            if !value.is_finite() {
+                                return Err(Error::Numerical(
+                                    "nonfinite resident Hessian restart density".into(),
+                                ));
+                            }
+                            *target = value;
+                        }
+                        Ok(())
+                    })?;
+                    Some(snapshot)
+                } else {
+                    None
+                }
+            }
+            #[cfg(not(feature = "webgpu"))]
+            {
+                None::<ElectronicState>
+            }
+        };
+        // Trial derivatives must be prepared by this configured method. Generic
+        // energy-only response rebuilding cannot retain custom exchange radii,
+        // fragment descriptors, or local response tables.
+        let method = self
+            .method
+            .clone()
+            .with_response_level(super::ResponseLevel::Gradient);
+        crate::xtb::hessian::nuclear_hessian(
+            &mut self.system,
+            &structure,
+            resident_snapshot.as_ref().or(self.state.get()),
+            &options,
+            step,
+            work,
+            |structure, _work| {
+                method.prepare_system(
+                    structure,
+                    #[cfg(feature = "webgpu")]
+                    _work.gxtb_preparation_context(),
+                )
+            },
+        )
+    }
+
     /// Evaluate the sealed stationary root without changing its SCF state.
     /// Only the root-search owner can call this after independent qualification.
     pub(super) fn stationary_gradient(

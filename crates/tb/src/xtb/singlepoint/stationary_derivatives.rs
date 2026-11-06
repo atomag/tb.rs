@@ -68,6 +68,69 @@ pub(crate) fn xtb_gxtb_stationary_derivatives(
     Ok((result.gradient,result.sigma))
 }
 
+/// Evaluate analytical nuclear gradient `(natoms, 3)` and virial `(3, 3)` at a converged
+/// native `g-xTB` electronic state without running SCF iterations.
+pub(crate) fn xtb_gxtb_nuclear_derivatives_at_state(
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    state: &ElectronicState,
+    accuracy: &ScfOptions,
+) -> Result<(Array2<Real>, Array2<Real>)> {
+    if !calc.h0.is_gxtb()
+        || !wavefunction_matches_system(state, &calc.basis, mol)
+        || state.kt != 0.0
+        || calc.has_interactions()
+    {
+        return Err(Error::InvalidInput(
+            "nuclear derivatives require the zero-temperature native g-xTB state".into(),
+        ));
+    }
+    let mut runtime = SinglepointExecutionRuntime::default();
+    prepare_singlepoint_runtime(
+        &mut runtime,
+        mol,
+        calc,
+        true,
+        accuracy.integral_cutoff,
+        &accuracy.gxtb_execution,
+        &accuracy.gxtb_adapter,
+    )?;
+    let ledger = fixed_density_ledger_in_runtime(mol, calc, state, accuracy, true, &mut runtime)?;
+    let focks = ledger
+        .matrices
+        .hamiltonian
+        .as_ref()
+        .ok_or_else(|| Error::Numerical("missing stationary physical Fock".into()))?;
+    let mut working = state.clone();
+    if let Ok(xmat) =
+        stationary_energy_weighted_density(&ledger.matrices.overlap, &state.density, focks)
+    {
+        working.xmat = xmat;
+    } else {
+        working.update_energy_weighted_density();
+    }
+    working.ensure_derivative_buffers();
+    let result = compute_final_derivatives(
+        mol,
+        calc,
+        &working,
+        H0FinalPotentialRef::Scratch(&ledger.scc_potential),
+        accuracy,
+        &mut runtime,
+        false,
+        None,
+    )?;
+    if result
+        .gradient
+        .iter()
+        .chain(&result.sigma)
+        .any(|x| !x.is_finite())
+    {
+        return Err(Error::Numerical("nonfinite nuclear derivatives".into()));
+    }
+    Ok((result.gradient, result.sigma))
+}
+
 #[cfg(test)]
 mod stationary_derivative_tests {
     use super::*;

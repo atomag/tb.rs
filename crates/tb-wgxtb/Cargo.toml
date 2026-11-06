@@ -1,0 +1,24 @@
+[package]
+name = "tb-wgxtb"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Wgxtb coupled-cluster and semilocal numerical kernels"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Activated by integration-test dependencies, absent from production builds.
+test-instrumentation = []
+
+[dependencies]
+tb-core.workspace = true
+algebra.workspace = true
+ndarray.workspace = true
+nalgebra.workspace = true
+libm.workspace = true

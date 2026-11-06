@@ -9,6 +9,7 @@ pub mod acp;
 pub mod artifacts;
 pub mod atomic_ref;
 pub(crate) mod common;
+pub mod coupled_perturbed;
 mod dispatch;
 pub mod result;
 pub use crate::properties::{PropertyCapabilities, PropertyRequest, PropertyResult};
@@ -21,7 +22,7 @@ pub use result::{
 pub mod fixture;
 pub mod gfn2;
 pub mod gxtb;
-pub mod revgxtb;
+pub mod wgxtb;
 
 pub(crate) mod gxtb_onecxints_data;
 pub mod gxtb_param_data;
@@ -31,6 +32,7 @@ pub mod gxtb_xtb_param_data;
 // its remaining mechanical cleanup isolated from workspace lint maintenance.
 #[allow(clippy::assign_op_pattern, clippy::unnecessary_cast)]
 pub mod h0;
+mod hessian;
 pub mod optimization;
 pub mod param;
 pub mod qvszp;
@@ -53,7 +55,7 @@ pub use fixture::{
 pub use fixture::{read_singlepoint_fixture_json, write_singlepoint_fixture_json};
 pub use gfn2::{Gfn2, Gfn2Calculation, Gfn2Dispersion};
 pub use gxtb::{Gxtb, GxtbCalculation, GxtbDispersion};
-pub use revgxtb::{RevGxtb, RevGxtbCalculation, RevGxtbEvaluation, RevGxtbModel, RevGxtbSpace};
+pub use wgxtb::{Wgxtb, WgxtbCalculation, WgxtbEvaluation, WgxtbModel, WgxtbSpace};
 pub use session::StateReuse;
 
 pub use gxtb::model::{GxtbFixedDensityAoComponent, GxtbFixedDensityElectronicComponentSet};

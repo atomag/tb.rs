@@ -332,13 +332,11 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     let mut fock_diis = if resident_orbital_updates {
         None
     } else {
-        gxtb_scf_policy
-            .as_ref()
-            .map(|policy| {
-                let mut mixer = FockDiisMixer::from_policy(basis.nao(), wfn.nspin.max(1), policy);
-                mixer.set_periodic_pulay(settings.gxtb_periodic_pulay);
-                mixer
-            })
+        gxtb_scf_policy.as_ref().map(|policy| {
+            let mut mixer = FockDiisMixer::from_policy(basis.nao(), wfn.nspin.max(1), policy);
+            mixer.set_periodic_pulay(settings.gxtb_periodic_pulay);
+            mixer
+        })
     };
     let mut kdiis_controller = KdiisOrbitalController::new(settings.kdiis.clone());
     let mut autotrah_monitor = AutoTrahMonitor::new(settings.auto_trah);
@@ -970,7 +968,12 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         };
         let mut orbital_gradient = if let Some(problem) = orbital_problem.as_ref() {
             problem.gradient_norm()
-        } else if collect_info || settings.progress_callback.is_some() {
+        } else if collect_info
+            || settings
+                .progress_callback
+                .as_ref()
+                .is_some_and(|callback| callback.needs_orbital_gradient())
+        {
             let nspin = wfn.nspin.max(1);
             if wfn.coeff.len() != nspin || wfn.density.len() != nspin {
                 return Err(Error::InvalidInput(format!(
@@ -1188,8 +1191,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                             let orbital_energies =
                                 rotated_projected_fock_diagonal(focks, &rotated, nspin)?;
                             assign_rotated_orbital_update(&mut wfn, rotated, orbital_energies)?;
-                            orbital_update_occupations =
-                                Some(reference.raw_occupations.clone());
+                            orbital_update_occupations = Some(reference.raw_occupations.clone());
                         }
                         trah_step_diagnostics = proposed_trah_diagnostics;
                         for slot in range_i_last_limits.iter_mut().take(nspin) {
@@ -1225,10 +1227,10 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         // electronic state. Automatic acceleration must preserve the original
         // pencil and every spin density, including explicit negative-mode seeds.
         // Check both spins before either Fock buffer is overwritten.
-        if let Some(solver)=translation_block_solver.as_mut() {
-            if solver.release_noninvariant_iterate(&wfn.coeff,&wfn.density)? {
-                translation_block_cycle=Some(TranslationBlockCycle::CanonicalValidation);
-                gxtb_convergence_latch=GxtbConvergenceLatch::default();
+        if let Some(solver) = translation_block_solver.as_mut() {
+            if solver.release_noninvariant_iterate(&wfn.coeff, &wfn.density)? {
+                translation_block_cycle = Some(TranslationBlockCycle::CanonicalValidation);
+                gxtb_convergence_latch = GxtbConvergenceLatch::default();
             }
         }
         let parallel_spin_solve_active = wfn.nspin == 2
@@ -1660,7 +1662,8 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         } else if temperature > 0.0 {
             if matches!(hamiltonian.method_kind(), CoreMethod::Gxtb) {
                 crate::electronic::fermi_conserving::apply_conserving_fermi_occupation(
-                    &mut wfn, temperature,
+                    &mut wfn,
+                    temperature,
                 )?;
             } else {
                 apply_fermi_occupation(&mut wfn, temperature);
@@ -2356,23 +2359,38 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
                 // g-xTB stores the physical operator in its upper triangle.
                 for fock in &mut physical.focks {
                     for row in 0..fock.nrows() {
-                        for col in 0..row { fock[[row,col]] = fock[[col,row]]; }
+                        for col in 0..row {
+                            fock[[row, col]] = fock[[col, row]];
+                        }
                     }
                 }
-                let integer_restricted = wfn.nspin == 1 && wfn.focc.len() == 2
-                    && wfn.focc[0].iter().zip(wfn.focc[1].iter())
-                        .all(|(&a,&b)| a == b && (a == 0.0 || a == 1.0))
+                let integer_restricted = wfn.nspin == 1
+                    && wfn.focc.len() == 2
+                    && wfn.focc[0]
+                        .iter()
+                        .zip(wfn.focc[1].iter())
+                        .all(|(&a, &b)| a == b && (a == 0.0 || a == 1.0))
                     && wfn.focc[0].iter().any(|&a| a == 1.0)
-                    && wfn.focc[0].iter().zip(wfn.focc[0].iter().skip(1)).all(|(a,b)| a >= b);
+                    && wfn.focc[0]
+                        .iter()
+                        .zip(wfn.focc[0].iter().skip(1))
+                        .all(|(a, b)| a >= b);
                 let physical_gradient = if integer_restricted {
                     let occupied = wfn.focc[0].iter().filter(|&&v| v == 1.0).count();
                     crate::scf::orbital_gradient::occupied_stationarity_max(
-                        physical.focks[0].view(), wfn.coeff[0].view(), overlap.view(), occupied,
+                        physical.focks[0].view(),
+                        wfn.coeff[0].view(),
+                        overlap.view(),
+                        occupied,
                     )?
                 } else {
                     crate::scf::orbital_gradient::spin_orbital_gradient_stats(
-                        &physical.focks, &wfn.density, overlap.view(), wfn.nspin,
-                    )?.max_abs
+                        &physical.focks,
+                        &wfn.density,
+                        overlap.view(),
+                        wfn.nspin,
+                    )?
+                    .max_abs
                 };
                 convergence_accepted &= energy_converged && physical_gradient <= 1e-6;
             }

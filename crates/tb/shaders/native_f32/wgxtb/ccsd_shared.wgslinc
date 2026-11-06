@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: MPL-2.0
+@group(0) @binding(1) var<storage,read> eris:array<vec2<f32>>;
+@group(0) @binding(2) var<storage,read> amps:array<vec2<f32>>;
+@group(0) @binding(3) var<storage,read_write> work:array<vec2<f32>>;
+@group(0) @binding(4) var<storage,read_write> tau:array<vec2<f32>>;
+@group(0) @binding(5) var<storage,read_write> next:array<vec2<f32>>;
+@group(0) @binding(6) var<storage,read_write> virtual_action:array<vec2<f32>>;
+@group(0) @binding(7) var<storage,read_write> ovvv_action:array<vec2<f32>>;
+@group(0) @binding(8) var<storage,read> state:array<vec2<f32>>;
+fn stopped() -> bool { return state[4].x!=0.0 || state[9].x!=0.0; }
+fn e_at(i:u32)->FloatFloat { return ff(eris[i]); }
+fn a_at(i:u32)->FloatFloat { return ff(amps[i]); }
+fn w_at(i:u32)->FloatFloat { return ff(work[i]); }
+fn w_set(i:u32,x:FloatFloat) { work[i]=words(x); }
+fn n_set(i:u32,x:FloatFloat) { next[i]=words(x); }
+fn t1(i:u32,a:u32)->FloatFloat { return a_at(i*p.v+a); }
+fn t2_index(i:u32,j:u32,a:u32,b:u32)->u32 { return ((i*p.o+j)*p.v+a)*p.v+b; }
+fn t2(i:u32,j:u32,a:u32,b:u32)->FloatFloat { return a_at(p.n1+t2_index(i,j,a,b)); }
+fn tau_at(i:u32,j:u32,a:u32,b:u32)->FloatFloat { return ff(tau[t2_index(i,j,a,b)]); }
+fn f(i:u32,j:u32)->FloatFloat { return e_at(p.fock+i*(p.o+p.v)+j); }
+fn g_oooo(i:u32,j:u32,k:u32,l:u32)->FloatFloat { return e_at(p.oooo+((i*p.o+j)*p.o+k)*p.o+l); }
+fn g_ovoo(i:u32,a:u32,j:u32,k:u32)->FloatFloat { return e_at(p.ovoo+((i*p.v+a)*p.o+j)*p.o+k); }
+fn g_ovov(i:u32,a:u32,j:u32,b:u32)->FloatFloat { return e_at(p.ovov+((i*p.v+a)*p.o+j)*p.v+b); }
+fn g_oovv(i:u32,j:u32,a:u32,b:u32)->FloatFloat { return e_at(p.oovv+t2_index(i,j,a,b)); }
+fn g_ovvo(i:u32,a:u32,b:u32,j:u32)->FloatFloat { return e_at(p.ovvo+((i*p.v+a)*p.v+b)*p.o+j); }
+fn g_ovvv(i:u32,a:u32,b:u32,c:u32)->FloatFloat { return e_at(p.ovvv+((i*p.v+a)*p.v+b)*p.v+c); }
+fn g_vvvv(a:u32,b:u32,c:u32,d:u32)->FloatFloat { return e_at(p.vvvv+((a*p.v+b)*p.v+c)*p.v+d); }
+fn theta(k:u32,c:u32,l:u32,d:u32)->FloatFloat { return sub_ff(scale_ff(g_ovov(k,c,l,d),2.0),g_ovov(k,d,l,c)); }
+fn mixed_index(a:u32,k:u32,i:u32,c:u32)->u32 { return ((a*p.o+k)*p.o+i)*p.v+c; }
+fn voov(a:u32,k:u32,i:u32,c:u32)->FloatFloat { return w_at(p.wvoov+mixed_index(a,k,i,c)); }
+fn vovo(a:u32,k:u32,i:u32,c:u32)->FloatFloat { return w_at(p.wvovo+mixed_index(a,k,i,c)); }
+fn gap(i:u32,a:u32,shift:bool)->FloatFloat {
+    var d=sub_ff(e_at(p.eps+i),e_at(p.eps+p.o+a)); if shift { d=sub_ff(d,ff(p.shift)); } return d;
+}
+fn madd(s:FloatFloat,a:FloatFloat,b:FloatFloat)->FloatFloat { return add_ff(s,multiply_ff(a,b)); }
+fn msub(s:FloatFloat,a:FloatFloat,b:FloatFloat)->FloatFloat { return sub_ff(s,multiply_ff(a,b)); }

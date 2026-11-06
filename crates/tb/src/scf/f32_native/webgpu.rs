@@ -105,8 +105,8 @@ impl<'a> ResidentDispatchCursor<'a> {
 
 mod telemetry;
 mod completion;
-mod revgxtb;
-pub(crate) use revgxtb::{RevgxtbGpu, ResidentPhysicalInput, CcFragment, ResidentCcInput, ResidentCcOutput,
+mod wgxtb;
+pub(crate) use wgxtb::{WgxtbGpu, ResidentPhysicalInput, CcFragment, ResidentCcInput, ResidentCcOutput,
     ResidentMatched, ResidentMatchedInput, ResidentMatchedResult};
 use telemetry::WebGpuTelemetry;
 pub(crate) use telemetry::WebGpuTelemetrySnapshot;
@@ -169,11 +169,26 @@ pub(crate) struct WebGpuShared {
     queue: wgpu::Queue,
     adapter_info: wgpu::AdapterInfo,
     lost_reason: Arc<Mutex<Option<String>>>,
+    uncaptured_error: Arc<Mutex<Option<String>>>,
     #[cfg(not(feature = "precompiled-shaders"))]
     modules: Mutex<HashMap<&'static str, wgpu::ShaderModule>>,
     #[cfg(feature = "precompiled-shaders")]
     modules: Mutex<HashMap<(&'static str, &'static str), wgpu::ShaderModule>>,
     pipelines: Mutex<HashMap<(&'static str, &'static str), wgpu::ComputePipeline>>,
+}
+
+impl WebGpuShared {
+    fn check_health(&self) -> Result<()> {
+        if let Some(reason) = self.lost_reason.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
+            return Err(Error::External(format!("WebGPU device lost: {reason}")));
+        }
+        if let Some(error) = self.uncaptured_error.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
+            return Err(Error::External(format!("WebGPU validation or resource error: {error}")));
+        }
+        Ok(())
+    }
 }
 
 enum ReadbackSignalState {
@@ -424,6 +439,7 @@ pub(super) struct ReadbackTicket {
 
 impl ReadbackTicket {
     fn ensure_mapped(&mut self) -> Result<()> {
+        self.shared.check_health()?;
         if self.mapped {
             return Ok(());
         }
@@ -452,7 +468,18 @@ impl ReadbackTicket {
             .staging
             .as_ref()
             .expect("readback ticket must own its staging buffer");
-        staging.signal.wait(&self.label)?;
+        staging.signal.wait(&self.label).map_err(|error| {
+            let lost = self.shared.lost_reason.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let validation = self.shared.uncaptured_error.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Error::External(format!(
+                "{error}; device loss: {}; WebGPU error: {}",
+                lost.as_deref().unwrap_or("none reported"),
+                validation.as_deref().unwrap_or("none reported"),
+            ))
+        })?;
+        self.shared.check_health()?;
         self.telemetry.record_wait_time(wait_started.elapsed());
         self.mapped = true;
         Ok(())
@@ -793,6 +820,13 @@ impl WebGpuContext {
             .await
             .map_err(|error| Error::External(format!("request WebGPU device: {error}")))?;
         let lost_reason = Arc::new(Mutex::new(None));
+        let uncaptured_error = Arc::new(Mutex::new(None));
+        let callback_error = Arc::clone(&uncaptured_error);
+        device.on_uncaptured_error(Arc::new(move |error| {
+            let mut cause = callback_error.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if cause.is_none() { *cause = Some(error.to_string()); }
+        }));
         let callback_reason = Arc::clone(&lost_reason);
         device.set_device_lost_callback(move |reason, message| {
             *callback_reason
@@ -807,6 +841,7 @@ impl WebGpuContext {
             queue,
             adapter_info,
             lost_reason,
+            uncaptured_error,
             modules: Mutex::new(HashMap::new()),
             pipelines: Mutex::new(HashMap::new()),
         })
@@ -884,8 +919,11 @@ impl WebGpuContext {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(existing) = shared.get(selector) {
-            return Ok(Self::from_shared(Arc::clone(existing), 0));
+            if existing.check_health().is_ok() {
+                return Ok(Self::from_shared(Arc::clone(existing), 0));
+            }
         }
+        shared.remove(selector);
         let started = std::time::Instant::now();
         let created = Arc::new(pollster::block_on(Self::request_shared(selector))?);
         shared.insert(selector.clone(), Arc::clone(&created));

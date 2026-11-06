@@ -53,9 +53,10 @@ clap = { version = "4.5", default-features = false, features = ["std", "help", "
 
 [features]
 default = []
+webgpu = ["tb/webgpu"]
 json-output = ["dep:serde_json"]
 qcschema = ["mctc/qcschema"]
 parity-tools = ["clap/derive", "tb/fixtures"]
 audit-tools = ["dep:serde_json", "tb/gxtb-audit", "tb/fixtures", "tb/runtime-diagnostics"]
-gpu-pipeline-bench = ["dep:serde_json", "tb/webgpu", "tb/runtime-diagnostics"]
+gpu-pipeline-bench = ["dep:serde_json", "webgpu", "tb/runtime-diagnostics"]
 openblas-eigensolver = ["tb/openblas-eigensolver"]

@@ -1,0 +1,56 @@
+[package]
+name = "hdf5-lite"
+version = "0.21.2-ctb.1"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "ctb.rs-local pure Rust HDF5 implementation"
+publish = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[features]
+default = ["writer", "checksum"]
+std = ["atomio-hdf5/std"]
+writer = ["std", "atomio-hdf5/writer"]
+read = ["std", "atomio-hdf5/read"]
+edit = ["read", "atomio-hdf5/edit"]
+checksum = ["atomio-hdf5/checksum"]
+deflate = ["atomio-hdf5/deflate"]
+fast-deflate = ["deflate", "atomio-hdf5/fast-deflate"]
+provenance = ["atomio-hdf5/provenance"]
+parallel = ["read", "atomio-hdf5/parallel"]
+zfp = ["atomio-hdf5/zfp"]
+ndarray = ["read", "atomio-hdf5/ndarray"]
+serde = ["std", "atomio-hdf5/serde"]
+matio-crosscheck = ["serde", "read", "atomio-hdf5/matio-crosscheck"]
+
+[dependencies]
+atomio-hdf5 = { package = "atomio-hdf5-lite", path = "../../../.tb-deps/packages/atomio/hdf5-lite", default-features = false }
+
+[dev-dependencies]
+serde_json = "1"
+
+[lib]
+name = "hdf5_lite"
+path = "src/lib.rs"
+doctest = false
+test = false
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+too_many_arguments = "allow"
+vec_init_then_push = "allow"
+same_item_push = "allow"
+needless_range_loop = "allow"
+collapsible_if = "allow"
+collapsible_match = "allow"
+collapsible_else_if = "allow"
+manual_div_ceil = "allow"
+manual_is_multiple_of = "allow"
+unnecessary_map_or = "allow"
+approx_constant = "allow"

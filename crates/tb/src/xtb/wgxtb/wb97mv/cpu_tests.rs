@@ -1,0 +1,454 @@
+use super::*;
+use crate::xtb::Gxtb;
+use mctc::io::Element;
+use nalgebra::Point3;
+
+fn water(shift: f64) -> (GxtbCalculation, ScfOptions) {
+    let mol = Structure::new(
+        vec![Element::Oxygen, Element::H, Element::H],
+        vec![
+            Point3::origin(),
+            Point3::new(shift, 1.43, 1.107),
+            Point3::new(0.0, -1.43, 1.107),
+        ],
+    )
+    .unwrap();
+    let options = ScfOptions {
+        energy_threshold: 1e-12,
+        density_threshold: 1e-11,
+        max_iterations: 200,
+        ..Default::default()
+    };
+    let mut native = Gxtb::default().prepare(mol).unwrap();
+    assert!(native.energy(&options).unwrap().convergence.converged);
+    (native, options)
+}
+fn close(a: &[f64], b: &[f64]) {
+    assert_eq!(a.len(), b.len());
+    for (&x, &y) in a.iter().zip(b) {
+        assert!((x - y).abs() < 2e-11 * (1.0 + y.abs()), "{x} != {y}");
+    }
+}
+
+#[test]
+fn wgxtb_selected_cayley() {
+    let (n, o, native, q) = (13, 3, 6, 7);
+    let frame = DMatrix::from_fn(n, native + q, |i, j| ((i * 13 + j * 7 + 2) as f64).sin());
+    let reference = frame.columns(0, o).into_owned();
+    let coordinates: Vec<_> = (0..o * q).map(|i| 0.13 * ((i + 1) as f64).sin()).collect();
+    let chart = bipartite_cayley_occ(o, q, &coordinates).unwrap();
+    let external = frame.columns(native, q);
+    let full = &reference * &chart.u11 + external * &chart.u21;
+    let u12 = -&chart.p1 * chart.b.transpose();
+    let u22 = DMatrix::identity(q, q) - 0.5 * &chart.u21 * chart.b.transpose();
+    let dense = &reference * u12 + external * u22;
+    let selected = [0, 3, 6];
+    let mut target = Array2::zeros((n, 5));
+    selected_cayley_columns(
+        &frame,
+        &reference,
+        &full,
+        &chart.b,
+        &selected,
+        native,
+        &mut target.slice_mut(ndarray::s![.., 1..4]),
+    );
+    for (col, &src) in selected.iter().enumerate() {
+        for row in 0..n {
+            assert!((target[[row, col + 1]] - dense[(row, src)]).abs() < 2e-14);
+        }
+    }
+    assert!(
+        target
+            .column(0)
+            .iter()
+            .chain(target.column(4).iter())
+            .all(|&v| v == 0.0)
+    );
+}
+
+#[test]
+fn wgxtb_cpu_grid_cache() {
+    for shift in [0.0, 0.11] {
+        let (native, opts) = water(shift);
+        let state = native.state().unwrap().unwrap();
+        let space = Wb97mVExternalSpace::from_native(&native, &[1.0], 0)
+            .unwrap()
+            .with_cpu_grid_budget(0);
+        let model =
+            MatchedExternalWb97mV::prepare_from_space(&native, &opts, state, &space).unwrap();
+        let n = space.physical.dimension();
+        let ng = space.physical.grid_points();
+        let ao_bytes = 32 * ng * n;
+        let mo_bytes = 32 * ng * model.nocc;
+        for budget in [0, mo_bytes, ao_bytes, ao_bytes + mo_bytes] {
+            let cached = space.clone().with_cpu_grid_budget(budget);
+            for repeat in 0..3 {
+                let x: Vec<_> = (0..model.dimension())
+                    .map(|i| 0.011 * ((i + 1 + repeat) as f64).sin())
+                    .collect();
+                let p = model.retained_dimension();
+                let retained = model.prepare_retained(&x[..p]).unwrap();
+                let n0 = model.native_coeff.nrows();
+                let nq = model.frame.ncols() - n0;
+                let cq = bipartite_cayley_occ(model.nocc, nq, &x[p..]).unwrap();
+                let full = &retained.ref_occ * &cq.u11 + model.frame.columns(n0, nq) * &cq.u21;
+                let dm = density(&full, model.nocc);
+                for probe in [None, Some(&space.dipoles[2])] {
+                    let a = space.physical.energy_fock_occ(&full, &dm, probe).unwrap();
+                    let b = cached.physical.energy_fock_occ(&full, &dm, probe).unwrap();
+                    close(&[a.0, a.1], &[b.0, b.1]);
+                    close(a.2.as_slice(), b.2.as_slice());
+                    close(a.3.as_slice().unwrap(), b.3.as_slice().unwrap());
+                    if probe.is_none() {
+                        let (e, f) = space.physical.energy_fock(&dm).unwrap();
+                        close(&[b.0], &[e]);
+                        close(b.2.as_slice(), (matrix(&f) * &full).as_slice());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn wgxtb_polarized_grid_cache_and_closed_shell_uks_equivalence() {
+    let mol = Structure::new(
+        vec![Element::Oxygen, Element::H, Element::H],
+        vec![
+            Point3::origin(),
+            Point3::new(0.0, 1.43, 1.107),
+            Point3::new(0.0, -1.43, 1.107),
+        ],
+    )
+    .unwrap();
+    let opts = ScfOptions {
+        energy_threshold: 1e-12,
+        density_threshold: 1e-11,
+        max_iterations: 200,
+        ..Default::default()
+    };
+    let mut rks_native = Gxtb::default().prepare(mol.clone()).unwrap();
+    assert!(rks_native.energy(&opts).unwrap().convergence.converged);
+    let rks_state = rks_native.state().unwrap().unwrap();
+    let rks_space = Wb97mVExternalSpace::from_native(&rks_native, &[1.0], 0)
+        .unwrap()
+        .with_cpu_grid_budget(0);
+    let rks_model =
+        MatchedExternalWb97mV::prepare_from_space(&rks_native, &opts, rks_state, &rks_space)
+            .unwrap();
+
+    let mut uks_native = Gxtb::default()
+        .with_spin_polarization()
+        .prepare(mol)
+        .unwrap();
+    assert!(uks_native.energy(&opts).unwrap().convergence.converged);
+    let uks_scf_state = uks_native.state().unwrap().unwrap();
+    for (&a, &b) in (uks_scf_state.density[0].clone() + &uks_scf_state.density[1])
+        .iter()
+        .zip(rks_state.density[0].iter())
+    {
+        assert!((a - b).abs() < 2e-7, "{a} != {b}");
+    }
+    let mut uks_state = uks_scf_state.clone();
+    uks_state.coeff = vec![rks_state.coeff[0].clone(), rks_state.coeff[0].clone()];
+    let half_nat = 0.5 * &rks_state.density[0];
+    uks_state.density = vec![half_nat.clone(), half_nat];
+    uks_state.emo = vec![rks_state.emo[0].clone(), rks_state.emo[0].clone()];
+    let uks_space = Wb97mVExternalSpace::from_native(&uks_native, &[1.0], 0)
+        .unwrap()
+        .with_cpu_grid_budget(0);
+    let uks_model =
+        MatchedExternalWb97mV::prepare_from_space(&uks_native, &opts, &uks_state, &uks_space)
+            .unwrap();
+
+    assert_eq!(rks_model.nspin(), 1);
+    assert_eq!(uks_model.nspin(), 2);
+    assert_eq!(uks_model.spin_occupied(), [rks_model.nocc, rks_model.nocc]);
+    assert_eq!(uks_model.dimension(), 2 * rks_model.dimension());
+
+    // Closed-shell UKS at x = 0 matches RKS energy, spin densities, S^2, UCCSD(T), and bandgap:
+    let x0_rks = vec![0.0; rks_model.dimension()];
+    let x0_uks = vec![0.0; uks_model.dimension()];
+    let eval_rks0 = rks_model.evaluate(&x0_rks, None).unwrap();
+    let eval_uks0 = uks_model.evaluate(&x0_uks, None).unwrap();
+    assert!((eval_rks0.energy_hartree - eval_uks0.energy_hartree).abs() < 1e-10);
+    let ([dm_a0, dm_b0], [nat_a0, nat_b0]) = uks_model.spin_densities(&x0_uks).unwrap();
+    close(
+        (&nat_a0 + &nat_b0).as_slice().unwrap(),
+        eval_rks0.native_density.as_slice().unwrap(),
+    );
+    let (_, _, rcc_dm0) = rks_model.evaluate_ccsd_t_at(&x0_rks).unwrap();
+    for (&a, &b) in (&dm_a0 + &dm_b0)
+        .iter()
+        .zip((&eval_rks0.density + &(1.2 * &rcc_dm0)).iter())
+    {
+        assert!((a - b).abs() < 1e-6, "{a} != {b}");
+    }
+    let (s2_exact, s2_calc) = uks_model.spin_squared(&x0_uks).unwrap();
+    assert!(s2_exact.abs() < 1e-14 && s2_calc.abs() < 1e-10);
+
+    let (rcc_res, _, rcc_dm) = rks_model.evaluate_ccsd_t_at(&x0_rks).unwrap();
+    let (ucc_res, _, [ucc_dma, ucc_dmb]) = uks_model.evaluate_uccsd_t_at(&x0_uks).unwrap();
+    assert!((rcc_res.e_mp2 - ucc_res.e_mp2).abs() < 1e-12);
+    assert!((rcc_res.e_corr - ucc_res.e_corr).abs() < 1e-6);
+    assert!((rcc_res.e_t.unwrap() - ucc_res.e_t.unwrap()).abs() < 1e-6);
+    for (&a, &b) in (&ucc_dma + &ucc_dmb).iter().zip(rcc_dm.iter()) {
+        assert!((a - b).abs() < 1e-6, "{a} != {b}");
+    }
+
+    let gap_rks = rks_model.quasiparticle_bandgap_ev(&x0_rks).unwrap();
+    let gap_uks = uks_model.quasiparticle_bandgap_ev(&x0_uks).unwrap();
+    assert!((gap_rks.fundamental_gap_ev - gap_uks.fundamental_gap_ev).abs() < 1e-5);
+
+    // Polarized grid cache & dense vs occupied-MO Fock equivalence under unequal α/β rotations:
+    let n = uks_space.physical.dimension();
+    let ng = uks_space.physical.grid_points();
+    let [noa, nob] = uks_model.spin_occupied();
+    let ao_bytes = 32 * ng * n;
+    let mo_bytes = 32 * ng * (noa + nob);
+    let x_spin: Vec<f64> = (0..uks_model.dimension())
+        .map(|i| 0.013 * ((i + 1) as f64).sin())
+        .collect();
+    let p = uks_model.retained_dimension();
+    let retained = uks_model.prepare_retained_spin(&x_spin[..p]).unwrap();
+    let n0 = uks_model.native_coeff.nrows();
+    let nq = uks_model.frame.ncols() - n0;
+    let qa_len = uks_model.spin_external[0].len();
+    let cqa = bipartite_cayley_occ(noa, nq, &x_spin[p..p + qa_len]).unwrap();
+    let cqb = bipartite_cayley_occ(nob, nq, &x_spin[p + qa_len..]).unwrap();
+    let full_a = &retained.ref_occ[0] * &cqa.u11 + uks_model.spin_frame[0].columns(n0, nq) * &cqa.u21;
+    let full_b = &retained.ref_occ[1] * &cqb.u11 + uks_model.spin_frame[1].columns(n0, nq) * &cqb.u21;
+    let full_occ = [full_a, full_b];
+    let dms = [
+        spin_density(&full_occ[0], noa),
+        spin_density(&full_occ[1], nob),
+    ];
+    let (e_dense, f_dense) = uks_space
+        .physical
+        .energy_fock_polarized(&dms[0], &dms[1])
+        .unwrap();
+    for budget in [0, mo_bytes, ao_bytes, ao_bytes + mo_bytes] {
+        let cached = uks_space.clone().with_cpu_grid_budget(budget);
+        let (e_occ, _, fc_occ, _) = cached
+            .physical
+            .energy_fock_occ_polarized(&full_occ, &dms, None)
+            .unwrap();
+        close(&[e_occ], &[e_dense]);
+        close(
+            fc_occ[0].as_slice(),
+            (matrix(&f_dense[0]) * &full_occ[0]).as_slice(),
+        );
+        close(
+            fc_occ[1].as_slice(),
+            (matrix(&f_dense[1]) * &full_occ[1]).as_slice(),
+        );
+    }
+}
+
+#[cfg(feature = "webgpu")]
+#[test]
+fn wgxtb_gpu_host_reference() {
+    let (native, _) = water(0.0);
+    let cpu = Wb97mVExternalSpace::from_native(&native, &[1.0], 0).unwrap();
+    let mut dm = cpu.physical.overlap().clone();
+    dm.fill(0.0);
+    dm[[0, 0]] = cpu.physical.valence_electrons / cpu.physical.overlap()[[0, 0]];
+    assert!(cpu.physical.energy_fock(&dm).is_ok());
+    let gpu = cpu.clone().with_webgpu().expect("hardware WebGPU required");
+    assert!(gpu.physical.eri().is_empty());
+    let error = gpu.physical.energy_fock(&dm).unwrap_err().to_string();
+    assert!(error.contains("host integrals"), "{error}");
+    assert!(!cpu.physical.eri().is_empty());
+    assert!(cpu.physical.energy_fock(&dm).is_ok());
+}
+
+
+/// Fixed-chart fragment check. The additive limit follows the connected CC
+/// energy, Bartlett and Musial, Rev. Mod. Phys. 79, 291 (2007), Sec. III.C,
+/// Eqs. (28)-(30) and the separated-system relation on p. 298.
+fn fragment_cc_probe(copies: usize, separation: f64, polarized: bool) -> (f64, f64, f64, f64) {
+    let radius = 1.8;
+    let y = 3.0_f64.sqrt() * radius * 0.5;
+    let local = [
+        Point3::new(0.0, 0.0, 0.6),
+        Point3::new(radius, 0.0, 0.0),
+        Point3::new(-radius / 2.0, y, 0.0),
+        Point3::new(-radius / 2.0, -y, 0.0),
+    ];
+    let mut atoms = Vec::with_capacity(4 * copies);
+    let mut positions = Vec::with_capacity(4 * copies);
+    for fragment in 0..copies {
+        atoms.extend([Element::N, Element::H, Element::H, Element::H]);
+        positions.extend(local.iter().map(|p| {
+            Point3::new(p.x + separation * fragment as f64, p.y, p.z)
+        }));
+    }
+    let structure = Structure::new(atoms, positions).unwrap();
+    let opts = ScfOptions {
+        energy_threshold: 1e-12,
+        density_threshold: 1e-11,
+        max_iterations: 250,
+        electronic_temperature: crate::xtb::ElectronicTemperature::Explicit(0.0),
+        ..Default::default()
+    };
+    let theory = if polarized { Gxtb::default().with_spin_polarization() } else { Gxtb::default() };
+    let mut native = theory.prepare(structure).unwrap();
+    let native_energy = native.energy(&opts).unwrap();
+    assert!(native_energy.convergence.converged);
+    let state = native.state().unwrap().unwrap();
+    let space = Wb97mVExternalSpace::from_native(&native, &[1.0], 0).unwrap();
+    let model = MatchedExternalWb97mV::prepare_from_space(&native, &opts, state, &space).unwrap();
+    assert_eq!(model.n_frags, copies);
+    let initial = vec![0.0; model.dimension()];
+    let relaxation = std::env::var("CTB_FRAGMENT_RELAXATION").unwrap_or_else(|_| "fixed".into());
+    let (x, iterations) = match relaxation.as_str() {
+        "fixed" => (initial, 0),
+        "external" | "coupled" => {
+            let tolerance = if relaxation == "external" { 1e-5 } else { 1e-7 };
+            let (x, _, iterations) = model.minimize(&initial, None, tolerance, 120).unwrap();
+            (x, iterations)
+        }
+        _ => panic!("unknown fragment relaxation: {relaxation}"),
+    };
+    let p = model.retained_dimension();
+    let n0 = model.native_coeff.nrows();
+    let nq = model.frame.ncols() - n0;
+    let mut evaluation = model.evaluate(&x, None).unwrap();
+    let core = evaluation.energy_hartree;
+    model.apply_ccsd_t_correction(&x, &mut evaluation, None).unwrap();
+    let applied = evaluation.energy_hartree - core;
+    let mut increments = Vec::with_capacity(copies);
+    let from_frame;
+    if model.nspin == 1 {
+        let retained = model.prepare_retained(&x[..p]).unwrap();
+        let cayley = bipartite_cayley_occ(model.nocc, nq, &x[p..]).unwrap();
+        let full_occ = &retained.ref_occ * &cayley.u11
+            + model.frame.columns(n0, nq) * &cayley.u21;
+        for fid in 0..copies {
+            let occ = (0..model.nocc).filter(|&i| model.occ_frag[i] == fid).collect::<Vec<_>>();
+            let vp = (0..n0 - model.nocc).filter(|&a| model.vir_p_frag[a] == fid).collect::<Vec<_>>();
+            let vq = (0..nq).filter(|&a| model.vir_q_frag[a] == fid).collect::<Vec<_>>();
+            let (_, _, _, de, _) = model.evaluate_subspace_ccsd_t(
+                &retained, &full_occ, &cayley, &occ, &vp, &vq,
+            ).unwrap();
+            increments.push(de);
+        }
+        from_frame = model.evaluate_cc_energy_with_frame(
+            &model.frame, &retained.ref_occ, &retained, &full_occ,
+            &cayley,
+        ).unwrap();
+    } else {
+        let retained = model.prepare_retained_spin(&x[..p]).unwrap();
+        let qa = model.spin_external[0].len();
+        let cayley = [
+            bipartite_cayley_occ(model.spin_occ[0], nq, &x[p..p + qa]).unwrap(),
+            bipartite_cayley_occ(model.spin_occ[1], nq, &x[p + qa..]).unwrap(),
+        ];
+        let full_occ = std::array::from_fn(|s| &retained.ref_occ[s] * &cayley[s].u11
+            + model.spin_frame[s].columns(n0, nq) * &cayley[s].u21);
+        for fid in 0..copies {
+            let occ = std::array::from_fn(|s| (0..model.spin_occ[s])
+                .filter(|&i| model.spin_occ_frag[s][i] == fid).collect::<Vec<_>>());
+            let vp = std::array::from_fn(|s| (0..n0 - model.spin_occ[s])
+                .filter(|&a| model.spin_vir_p_frag[s][a] == fid).collect::<Vec<_>>());
+            let vq = (0..nq).filter(|&a| model.vir_q_frag[a] == fid).collect::<Vec<_>>();
+            let (_, _, _, de, _) = model.evaluate_subspace_uccsd_t(
+                &retained, &full_occ, &cayley, &occ, &vp, &vq,
+            ).unwrap();
+            increments.push(de);
+        }
+        from_frame = model.evaluate_ucc_energy_with_frame(
+            &model.spin_frame, &retained.ref_occ, &retained, &full_occ,
+            &cayley,
+        ).unwrap();
+    }
+    assert!(increments.iter().all(|de| de.is_finite() && de.abs() > 1e-8),
+        "fragment increments must be nonzero: {increments:?}");
+    assert!((from_frame - applied).abs() < 2e-12,
+        "energy and displaced-frame correction paths differ: {from_frame:e} vs {applied:e}");
+    let explicit_sum = increments.iter().sum::<f64>();
+    let surplus = applied - explicit_sum;
+    println!("WGXTB_FRAGMENT_CC relaxation={relaxation} iterations={iterations} polarized={polarized} copies={copies} separation_bohr={separation:.1} native={:.14e} core={core:.14e} applied={applied:.14e} fragments={increments:?} explicit_sum={explicit_sum:.14e} surplus={surplus:.14e}",
+        native_energy.total);
+    (core, applied, explicit_sum, surplus)
+}
+
+#[test]
+#[ignore = "opt-in fragment CC additivity; CTB_FRAGMENT_RELAXATION=fixed/external/coupled"]
+fn wgxtb_fragment_cc_additivity() {
+    let mut max_surplus = 0.0_f64;
+    for polarized in [false, true] {
+        let mono = fragment_cc_probe(1, 0.0, polarized);
+        for separation in [40.0, 80.0] {
+            let dimer = fragment_cc_probe(2, separation, polarized);
+            max_surplus = max_surplus.max(dimer.3.abs());
+            if separation == 80.0 {
+                let correlation_error = dimer.1 - 2.0 * mono.1;
+                let total_interaction = dimer.0 + dimer.1 - 2.0 * (mono.0 + mono.1);
+                assert!(correlation_error.abs() < 1e-6,
+                    "far-fragment correction must approach monomers: {correlation_error:e}");
+                assert!(total_interaction.abs() < 1e-6,
+                    "far-fragment corrected scalar must approach monomers: {total_interaction:e}");
+            }
+            println!("WGXTB_FRAGMENT_LIMIT polarized={polarized} separation_bohr={separation:.1} core_interaction={:.14e} correction_interaction={:.14e} explicit_fragment_change={:.14e}",
+                dimer.0 - 2.0 * mono.0, dimer.1 - 2.0 * mono.1, dimer.2 - 2.0 * mono.2);
+        }
+    }
+    assert!(max_surplus < 2e-12,
+        "fragment CC assembly violates additivity by {max_surplus:e} Hartree");
+}
+
+#[test]
+fn wgxtb_periodic_lattice_translation_invariance() {
+    const ANG_TO_BOHR: f64 = 1.889_726_124_625_770_2;
+    let l_bohr = 8.0 * ANG_TO_BOHR;
+    let lattice = nalgebra::Matrix3::from_diagonal_element(l_bohr);
+    let solve = |shift_ang: f64| {
+        let structure = Structure::new(
+            vec![Element::H, Element::H],
+            vec![
+                Point3::new(shift_ang * ANG_TO_BOHR, 0.0, 0.0),
+                Point3::new(0.74 * ANG_TO_BOHR, 0.0, 0.0),
+            ],
+        )
+        .unwrap()
+        .with_lattice(mctc::io::Lattice::new(lattice), PeriodicBoundary::Bulk);
+        let opts = ScfOptions::default();
+        let mut native = Gxtb::default()
+            .with_gamma_exchange_truncation(1.0 * ANG_TO_BOHR, 2.0 * ANG_TO_BOHR)
+            .unwrap()
+            .prepare(structure)
+            .unwrap();
+        let nat_e = native.energy(&opts).unwrap();
+        assert!(nat_e.convergence.converged);
+        let state = native.state().unwrap().unwrap().clone();
+        let space = Wb97mVExternalSpace::from_native(&native, &[1.0], 0).unwrap();
+        let model = MatchedExternalWb97mV::prepare_from_space(&native, &opts, &state, &space).unwrap();
+        let x0 = vec![0.0; model.dimension()];
+        let (x_opt, ev, _) = model.minimize(&x0, None, 1e-4, 25).unwrap();
+        let g = model.nuclear_gradient_and_stress(&x_opt).unwrap();
+        (ev.energy_hartree, nat_e.total, g.gradient)
+    };
+    let (e0, nat0, g0) = solve(0.0);
+    let (e1, nat1, g1) = solve(8.0);
+    let (em1, natm1, gm1) = solve(-8.0);
+    assert!(
+        (nat1 - nat0).abs() < 1e-12 && (natm1 - nat0).abs() < 1e-12,
+        "native g-xTB lattice-translation drift: +L={:e}, -L={:e}",
+        nat1 - nat0,
+        natm1 - nat0
+    );
+    assert!(
+        (e1 - e0).abs() < 1e-12 && (em1 - e0).abs() < 1e-12,
+        "wgxtb lattice-translation energy drift: +L={:e}, -L={:e}",
+        e1 - e0,
+        em1 - e0
+    );
+    let grad_diff_p: f64 = (&g1 - &g0).iter().map(|d| d.abs()).fold(0.0, f64::max);
+    let grad_diff_m: f64 = (&gm1 - &g0).iter().map(|d| d.abs()).fold(0.0, f64::max);
+    assert!(
+        grad_diff_p < 1e-10 && grad_diff_m < 1e-10,
+        "wgxtb lattice-translation gradient drift: +L={grad_diff_p:e}, -L={grad_diff_m:e}"
+    );
+}

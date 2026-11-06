@@ -21,6 +21,7 @@ use crate::xtb::singlepoint::{ElectronicTemperature, ScfOptions, SinglepointExec
 use crate::xtb::{AtomicEnergyResult, EnergyResult, GradientResult};
 use mctc::env::Real;
 use mctc::io::Structure;
+use ndarray::Array2;
 
 use super::method::Gfn2;
 use super::system::Gfn2System;
@@ -125,6 +126,29 @@ impl Gfn2Calculation {
         )
     }
 
+    /// Compute a numerical nuclear Hessian from central differences of gradients.
+    ///
+    /// `step` is finite and positive, in Bohr. The raw, unsymmetrized matrix has
+    /// shape `(3 * natoms, 3 * natoms)`, atom-major xyz order, and units
+    /// Hartree/Bohr². Each of the `6 * natoms` gradients starts from the same
+    /// reference state, converged in one additional energy evaluation.
+    /// All evaluations must converge with `options`. Periodic calculations
+    /// differentiate nuclear coordinates at a fixed lattice, yielding the cell's
+    /// Gamma-point Hessian. Geometry, electronic state (including an empty state
+    /// slot), and reusable work remain unchanged on success or error.
+    pub fn nuclear_hessian(&mut self, options: &ScfOptions, step: Real) -> Result<Array2<Real>> {
+        let structure = self.system.structure.clone();
+        crate::xtb::hessian::nuclear_hessian(
+            &mut self.system,
+            &structure,
+            self.state.as_ref(),
+            options,
+            step,
+            SinglepointExecutionRuntime::for_session(),
+            |structure, _work| self.method.prepare_system(structure),
+        )
+    }
+
     /// Run SCF and return atom-resolved energies in Hartree, in input atom order.
     ///
     /// The decomposition is evaluated only for this operation. Electronic matrices
@@ -210,6 +234,20 @@ impl Gfn2Calculation {
     /// Export and reset also leave this slot empty. This borrow allocates nothing.
     pub fn state(&self) -> Option<&ElectronicState> {
         self.state.as_ref()
+    }
+
+    /// Validate model reference occupations and resolved spin before restart import.
+    pub fn validate_restart_reference(
+        &self,
+        state: &ElectronicState,
+        moments: Option<&[Real]>,
+    ) -> Result<()> {
+        crate::xtb::singlepoint::validate_restart_reference(
+            &self.system.structure,
+            &self.system,
+            state,
+            moments,
+        )
     }
 
     /// Edit restart data in place without copying matrix storage.

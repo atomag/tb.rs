@@ -112,6 +112,20 @@ pub(super) struct GxtbResidentScfControlGpu {
     pub(super) diagnostics: [f32; 4],
 }
 
+fn emit_resident_progress(callback: Option<&crate::scf::ScfProgressCallback>, control: GxtbResidentScfControlGpu, max_iterations: usize) {
+    if let Some(callback) = callback {
+        // These scalars already belong to the scheduling readback. Matrix
+        // materialization and the terminal orbital certificate remain separate.
+        callback.emit(crate::scf::ScfProgress {
+            iteration: control.flags[1] as usize, max_iterations,
+            electronic_temperature: 0.0,
+            energy: f64::from(control.diagnostics[2]) + f64::from(control.diagnostics[3]),
+            delta_e: f64::from(control.diagnostics[0]), density_rmsd: f64::from(control.diagnostics[1]),
+            orbital_gradient: 0.0, status: crate::scf::ConvergenceStatus::NotConverged,
+        });
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct GxtbResidentConvergenceSettings {
     pub(super) max_cycles: usize,
@@ -2099,6 +2113,7 @@ impl GxtbResidentCanonicalMacrocycle {
 /// indirect macrocycle budget, one submission, and one terminal readback.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GxtbResidentScfExecutionInputF32<'a> {
+    pub(crate) progress_callback: Option<&'a crate::scf::ScfProgressCallback>,
     pub(crate) initial_density: &'a [f32],
     pub(crate) materialize_host_state: bool,
     pub(crate) restart_device_state: bool,
@@ -2293,6 +2308,26 @@ impl WebGpuContext {
                 graph.convergence, solve_generation,
             )))
         })
+    }
+
+    /// Read the accepted density without canonicalizing orbitals or changing the
+    /// retained solve. Independent derivative work uses this as a restart seed.
+    pub(crate) fn read_gxtb_resident_density<R>(
+        &self,
+        decode: impl FnOnce(&[u8]) -> Result<R>,
+    ) -> Result<R> {
+        let retained = self
+            .gxtb_resident_scf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let graph = retained.as_ref().ok_or_else(|| {
+            Error::InvalidInput("resident density was invalidated before snapshot".into())
+        })?;
+        self.readback_many(
+            &[(graph.final_density(), graph.square * size_of::<f32>())],
+            "independent derivative restart density",
+            |slices| decode(slices[0]),
+        )
     }
 
     pub(crate) fn read_gxtb_resident_orbitals<R>(
@@ -2567,6 +2602,16 @@ impl WebGpuContext {
             result => result,
         };
         if let Ok(output) = result.as_ref() {
+            if let Some(callback) = input.progress_callback {
+                callback.emit(crate::scf::ScfProgress {
+                    iteration: output.cycles, max_iterations: input.max_cycles,
+                    electronic_temperature: 0.0, energy: output.device_energy,
+                    delta_e: f64::from(output.delta_energy), density_rmsd: f64::from(output.density_rmsd),
+                    orbital_gradient: 0.0,
+                    status: if output.converged { crate::scf::ConvergenceStatus::FullyConverged }
+                        else { crate::scf::ConvergenceStatus::MaxIterationsReached },
+                });
+            }
             *self
                 .gxtb_last_resident_cycles
                 .lock()
@@ -2809,6 +2854,14 @@ impl WebGpuContext {
                         atom_count,
                     )?;
                     classical_static_pending = false;
+                    if let Some(callback) = input.progress_callback {
+                        callback.emit(crate::scf::ScfProgress {
+                            iteration: output.cycles, max_iterations: input.max_cycles,
+                            electronic_temperature: 0.0, energy: output.device_energy,
+                            delta_e: f64::from(output.delta_energy), density_rmsd: f64::from(output.density_rmsd),
+                            orbital_gradient: 0.0, status: crate::scf::ConvergenceStatus::NotConverged,
+                        });
+                    }
                     if output.error_code != 0 {
                         // This submission already produced the failing terminal
                         // certificate. Starting it again would erase that evidence.
@@ -2838,6 +2891,7 @@ impl WebGpuContext {
                             "resident scheduling control",
                         )?[0])
                     })?;
+                emit_resident_progress(input.progress_callback, control, input.max_cycles);
                 if control.flags[0] == 0 {
                     break;
                 }
@@ -2877,6 +2931,7 @@ impl WebGpuContext {
                     };
                     Ok((control, coefficients))
                 })?;
+            emit_resident_progress(input.progress_callback, control, input.max_cycles);
             if trace_cycles {
                 eprintln!(
                     "DBG_RESIDENT_SCF_CONV iter={} energy={:.16e} delta_e={:.16e} delta_p={:.16e} energy_latch={} density_latch={} active={} error={} coefficients={:?}",

@@ -47,26 +47,11 @@ fn xtb_singlepoint_with_runtime_impl_inner(
     let mol = canonical_mol.as_ref().unwrap_or(mol);
     let target_occupation = reference_electron_occupation(&xtb_calc.h0, &xtb_calc.basis, mol);
     let target_electrons = target_occupation.round().max(0.0) as usize;
-    if accuracy.initial_magnetic_moments.is_some() && !xtb_calc.h0.is_gxtb() {
-        return Err(Error::InvalidInput(
-            "atom-resolved initial magnetic moments are supported only for g-xTB".to_string(),
-        ));
-    }
-    let calculator_unrestricted = calculator_spin_polarized(calc);
-    let baseline_spin =
-        validate_spin_occupation_runtime(mol, target_electrons, calculator_unrestricted)?;
-    let moment_unrestricted = accuracy
-        .initial_magnetic_moments
-        .as_deref()
-        .map(|moments| {
-            validate_atom_resolved_initial_magnetic_moments(mol, baseline_spin.nuhf, moments)
-        })
-        .transpose()?
-        .unwrap_or(false);
-    let spin = validate_spin_occupation_runtime(
+    let spin = resolve_runtime_spin(
         mol,
+        calc,
         target_electrons,
-        calculator_unrestricted || moment_unrestricted,
+        accuracy.initial_magnetic_moments.as_deref(),
     )?;
 
     // 1. Initialize wavefunction if needed.
@@ -108,7 +93,12 @@ fn xtb_singlepoint_with_runtime_impl_inner(
     let host_classical_energy = if device_total {
         None
     } else {
-        Some(prepare_classical_prescf(mol, xtb_calc, accuracy.compute_gradient, runtime)?)
+        Some(prepare_classical_prescf(
+            mol,
+            xtb_calc,
+            accuracy.compute_gradient,
+            runtime,
+        )?)
     };
     if let Some(started) = stage_started.replace(Instant::now()) {
         eprintln!(
@@ -133,11 +123,17 @@ fn xtb_singlepoint_with_runtime_impl_inner(
     // Follow Fortran tblite directly: no additional post-SCF atomic shift is applied.
     let scf_energy = scf_result.energy;
     let (classical_energy, total_energy) = match (
-        scf_result.classical_energy, scf_result.total_energy, host_classical_energy,
+        scf_result.classical_energy,
+        scf_result.total_energy,
+        host_classical_energy,
     ) {
         (Some(classical), Some(total), _) => (classical, total),
         (None, None, Some(classical)) => (classical, classical + scf_energy),
-        _ => return Err(Error::InvalidInput("SCF energy ownership is incomplete".into())),
+        _ => {
+            return Err(Error::InvalidInput(
+                "SCF energy ownership is incomplete".into(),
+            ))
+        }
     };
     let energies = if accuracy.atom_energy_mode == AtomEnergyMode::Atomwise {
         compute_singlepoint_energies_fortran(

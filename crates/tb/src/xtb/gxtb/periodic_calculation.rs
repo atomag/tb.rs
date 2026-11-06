@@ -105,6 +105,10 @@ impl GxtbPeriodicCalculation {
             self.accepted.as_ref().map(|s| s.density.as_slice()),
             kt,
         )?;
+        Ok(self.accept(result))
+    }
+
+    fn accept(&mut self, result: ScfResult) -> EnergyResult {
         let pre_scf = self.objective.fixed_energy();
         let energy = EnergyResult {
             total: result.energy,
@@ -119,7 +123,7 @@ impl GxtbPeriodicCalculation {
             solvation: None,
         };
         self.accepted = Some(result);
-        Ok(energy)
+        energy
     }
 
     /// Solve the coupled periodic electronic problem and return Hartree energy.
@@ -136,6 +140,87 @@ impl GxtbPeriodicCalculation {
         self.solve(controls, kt)
     }
 
+    /// Numerical Cartesian Hessian at fixed lattice and zero electronic temperature.
+    ///
+    /// Returns the raw atom-major xyz matrix in Hartree/Bohr². The positive finite
+    /// step is in Bohr. Sampling, geometry, objective caches and accepted state
+    /// remain unchanged, including on error.
+    pub fn nuclear_hessian(
+        &self,
+        controls: &ScfControls,
+        step: f64,
+    ) -> Result<ndarray::Array2<f64>> {
+        self.nuclear_hessian_at_temperature(controls, 0.0, step)
+    }
+
+    /// Numerical fixed-cell Hessian of free energy at the specified kT in Hartree.
+    ///
+    /// All displacements start from the same privately converged sampled density.
+    /// Its normalization is transferred to each new overlap metric before SCF.
+    pub fn nuclear_hessian_at_temperature(
+        &self,
+        controls: &ScfControls,
+        kt: f64,
+        step: f64,
+    ) -> Result<ndarray::Array2<f64>> {
+        crate::xtb::hessian::validate_step(&self.structure, step)?;
+        let mut reference = Self::new(self.structure.clone(), self.sampling)?;
+        let state = reference.objective.solve_at_temperature(
+            controls,
+            self.accepted.as_ref().map(|state| state.density.as_slice()),
+            kt,
+        )?;
+        let energy = reference.accept(state);
+        crate::xtb::hessian::require_converged(&energy, "sampled reference")?;
+        let density = &reference
+            .accepted
+            .as_ref()
+            .expect("qualified sampled state")
+            .density;
+        let electrons = reference
+            .objective
+            .one_electron()
+            .populations
+            .project(density)?
+            .shell_electrons
+            .sum();
+        crate::xtb::hessian::differentiate_gradients(&self.structure, step, |displaced| {
+            let mut trial = Self::new(displaced.clone(), self.sampling)?;
+            // The sampled solver checks Tr(P S) before accepting a restart. Keep
+            // the common reference density's shape, Hermiticity and positivity,
+            // scaling only its electron normalization in the displaced metric.
+            let population = trial
+                .objective
+                .one_electron()
+                .populations
+                .project(density)?
+                .shell_electrons
+                .sum();
+            let scale = if electrons == 0.0 && population == 0.0 {
+                1.0
+            } else if electrons.is_finite()
+                && population.is_finite()
+                && electrons > 0.0
+                && population > 0.0
+            {
+                electrons / population
+            } else {
+                return Err(Error::Numerical(
+                    "invalid sampled Hessian restart population".into(),
+                ));
+            };
+            let restart = density
+                .iter()
+                .map(|matrix| matrix.mapv(|value| value * scale))
+                .collect::<Vec<_>>();
+            let state = trial
+                .objective
+                .solve_at_temperature(controls, Some(&restart), kt)?;
+            let energy = trial.accept(state);
+            trial.gradient_result(energy)
+        })
+    }
+
     /// Solve and evaluate analytic gradient and volume-normalized stress.
     pub fn gradient(&mut self, controls: &ScfControls) -> Result<GradientResult> {
         self.gradient_at_temperature(controls, 0.0)
@@ -148,6 +233,10 @@ impl GxtbPeriodicCalculation {
         kt: f64,
     ) -> Result<GradientResult> {
         let energy = self.solve(controls, kt)?;
+        self.gradient_result(energy)
+    }
+
+    fn gradient_result(&mut self, energy: EnergyResult) -> Result<GradientResult> {
         let response = self
             .objective
             .response(self.accepted.as_ref().expect("accepted state"))?;

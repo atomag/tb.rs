@@ -426,6 +426,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
     let half_electrons = 0.5 * target_electrons as f32;
 
     let resident = context.run_gxtb_resident_scf_f32(GxtbResidentScfExecutionInputF32 {
+        progress_callback: settings.progress_callback.as_ref(),
         initial_density: &initial_density,
         materialize_host_state,
         restart_device_state,
@@ -941,7 +942,7 @@ impl ResidentScfEligibilityInput {
             macrocycle_traces: settings.collect_macrocycle_traces,
             level_shift: settings.level_shift.is_some(),
             initial_magnetic_moments: settings.initial_magnetic_moments.is_some(),
-            progress_callback: settings.progress_callback.is_some(),
+            progress_callback: settings.progress_callback.as_ref().is_some_and(|callback| callback.needs_orbital_gradient()),
             generic_coulomb,
             interactions,
             external_dispersion,
@@ -1008,7 +1009,7 @@ pub(super) fn validate_resident_scf_eligibility(input: ResidentScfEligibilityInp
     }
     if input.level_shift || input.initial_magnetic_moments || input.progress_callback {
         return Err(Error::InvalidInput(
-            "resident g-xTB WebGPU SCF does not support host level shifting, initial spin seeds, or progress callbacks"
+            "resident g-xTB WebGPU SCF does not support host level shifting, initial spin seeds, or orbital-gradient progress callbacks"
                 .to_string(),
         ));
     }

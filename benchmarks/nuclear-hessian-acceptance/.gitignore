@@ -1,0 +1,2 @@
+# Keep the compact acceptance summaries; full run artifacts remain under target/.
+!*.json

@@ -149,8 +149,8 @@ pub(super) fn run_scf(
     scf_settings.eigensolver = accuracy.eigensolver;
     // Bulk resident response builds W in the accepted device graph; the generic
     // flag also requests host W materialization and belongs to the CPU ladder.
-    scf_settings.build_xmat = accuracy.compute_gradient
-        && !resident_periodic_response_requested(mol, calc, accuracy);
+    scf_settings.build_xmat =
+        accuracy.compute_gradient && !resident_periodic_response_requested(mol, calc, accuracy);
     scf_settings.collect_info = false;
     scf_settings.external_electric_field = accuracy.external_electric_field;
     scf_settings.symmetrize_blocks = accuracy.symmetrize_blocks;
@@ -324,6 +324,30 @@ pub(super) struct SpinOccupation {
 
 pub(super) fn calculator_spin_polarized(calc: &impl PreparedXtbSystem) -> bool {
     calc.is_spin_polarized()
+}
+
+pub(super) fn resolve_runtime_spin(
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    total_electrons: usize,
+    moments: Option<&[Real]>,
+) -> Result<SpinOccupation> {
+    if moments.is_some() && !calc.h0.is_gxtb() {
+        return Err(Error::InvalidInput(
+            "atom-resolved initial magnetic moments are supported only for g-xTB".into(),
+        ));
+    }
+    let calculator_unrestricted = calculator_spin_polarized(calc);
+    let baseline = validate_spin_occupation_runtime(mol, total_electrons, calculator_unrestricted)?;
+    let moment_unrestricted = moments
+        .map(|moments| validate_atom_resolved_initial_magnetic_moments(mol, baseline.nuhf, moments))
+        .transpose()?
+        .unwrap_or(false);
+    validate_spin_occupation_runtime(
+        mol,
+        total_electrons,
+        calculator_unrestricted || moment_unrestricted,
+    )
 }
 
 pub(super) fn validate_spin_occupation_runtime(
