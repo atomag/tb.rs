@@ -352,29 +352,34 @@ impl<'a> ResidentMatched<'a> {
             .checked_mul(18)
             .and_then(|n| n.checked_add(1))
             .ok_or_else(|| invalid("resident trial budget overflow"))?;
-        let mut status = [0u32; 4];
-        let mut checkpoints = 0;
-        for first in (0..attempts).step_by(8) {
+        let mut encoder = gpu
+            .context
+            .device
+            .create_command_encoder(&Default::default());
+        self.initialize(gpu, &mut encoder)?;
+        self.evaluate(gpu, &mut encoder)?;
+        self.optimizer.initialize(
+            gpu,
+            &mut encoder,
+            &self.diagonal,
+            &self.gradient,
+            &self.energy,
+            &self.external.status,
+        )?;
+        let mut status = self.optimizer.checkpoint(gpu, encoder)?;
+        let mut checkpoints = 1;
+        for _ in 0..attempts {
+            if status[0] >= 2 {
+                break;
+            }
             let mut encoder = gpu
                 .context
                 .device
                 .create_command_encoder(&Default::default());
-            if first == 0 {
-                self.initialize(gpu, &mut encoder)?;
-                self.evaluate(gpu, &mut encoder)?;
-                self.optimizer.initialize(
-                    gpu,
-                    &mut encoder,
-                    &self.diagonal,
-                    &self.gradient,
-                    &self.energy,
-                    &self.external.status,
-                )?;
-            }
-            for _ in first..(first + 8).min(attempts) {
-                direction.encode(gpu, &mut encoder);
-                trial.encode(gpu, &mut encoder);
-            }
+            // Each trial can contain a complete hybrid DFT evaluation. Observe its
+            // status before recording another trial, including after convergence.
+            direction.encode(gpu, &mut encoder);
+            trial.encode(gpu, &mut encoder);
             status = self.optimizer.checkpoint(gpu, encoder)?;
             checkpoints += 1;
             if status[0] >= 2 {
