@@ -1,12 +1,11 @@
 use crate::basis::BasisSet;
 use crate::electronic::{save_wavefunction, ElectronicState};
 use crate::error::{Error, Result};
-use crate::io::cube::{
-    automatic_cube_grid, evaluate_orbital_cube, evaluate_spin_density_cube, validate_cube_basis,
-    write_cube, write_density_cube, CubeGridSettings,
-};
+use crate::fields::{validate_field_basis, FieldEvaluator, FieldKind};
+use crate::io::cube::{automatic_cube_grid, write_field_cube};
 use crate::io::density::{validate_density_archive, write_density_archive, DensityArchiveMode};
 use crate::io::molden::{validate_molden, write_molden};
+use atomio::cube::CubeGridSettings;
 use mctc::io::Structure;
 use std::path::{Component, Path, PathBuf};
 use std::{fs::File, io::BufWriter, io::Write};
@@ -40,7 +39,9 @@ impl XtbArtifactRequest {
         structure: &Structure,
         wavefunction: &ElectronicState,
     ) -> Result<()> {
-        self.cube_grid.validate()?;
+        self.cube_grid
+            .validate()
+            .map_err(|error| Error::InvalidInput(error.to_string()))?;
         let nao = basis.nao();
         if structure.natoms == 0 {
             return Err(Error::InvalidInput(
@@ -73,7 +74,7 @@ impl XtbArtifactRequest {
             validate_molden(structure, basis, wavefunction)?;
         }
         if !self.cubes.is_empty() {
-            validate_cube_basis(structure, basis)?;
+            validate_field_basis(structure, basis)?;
             automatic_cube_grid(structure, self.cube_grid)?;
         }
 
@@ -149,43 +150,37 @@ impl XtbArtifactRequest {
             return Ok(());
         }
         let grid = automatic_cube_grid(structure, self.cube_grid)?;
+        let mut evaluator = FieldEvaluator::new(structure, basis, wavefunction)?;
         for cube in &self.cubes {
             let mut writer = artifact_writer(&cube.path)?;
             match cube.kind {
-                CubeArtifactKind::TotalDensity => write_density_cube(
+                CubeArtifactKind::TotalDensity => write_field_cube(
                     &mut writer,
-                    structure,
-                    basis,
-                    wavefunction,
+                    &mut evaluator,
                     &grid,
+                    FieldKind::Density,
                     "tb.rs total electron density",
                     "values in electron/bohr^3; coordinates in bohr",
                 )?,
                 CubeArtifactKind::SpinDensity => {
-                    let values = evaluate_spin_density_cube(structure, basis, wavefunction, &grid)?;
-                    write_cube(
+                    write_field_cube(
                         &mut writer,
-                        structure,
+                        &mut evaluator,
                         &grid,
-                        &values,
+                        FieldKind::SpinDensity,
                         "tb.rs spin density",
                         "alpha minus beta; coordinates in bohr",
                     )?;
                 }
                 CubeArtifactKind::Orbital { spin, orbital } => {
-                    let values = evaluate_orbital_cube(
-                        structure,
-                        basis,
-                        wavefunction,
-                        spin,
-                        orbital,
-                        &grid,
-                    )?;
-                    write_cube(
+                    write_field_cube(
                         &mut writer,
-                        structure,
+                        &mut evaluator,
                         &grid,
-                        &values,
+                        FieldKind::Orbital {
+                            spin,
+                            band: orbital,
+                        },
                         &format!("tb.rs molecular orbital spin={spin} orbital={orbital}"),
                         "orbital amplitude; coordinates in bohr",
                     )?;
@@ -306,6 +301,32 @@ mod tests {
             .validate(calculator.basis(), &structure, &wavefunction)
             .unwrap_err();
         assert!(error.to_string().contains("output path collision"));
+    }
+
+    #[test]
+    fn periodic_fields_rejected() {
+        let (structure, calculator, wavefunction) = hydrogen();
+        let structure = structure.with_lattice(
+            mctc::io::Lattice::new(nalgebra::Matrix3::identity() * 10.0),
+            mctc::io::PeriodicBoundary::Bulk,
+        );
+        let directory = temp_dir();
+        let request = XtbArtifactRequest {
+            wavefunction: Some(directory.join("state.h5")),
+            cubes: vec![CubeArtifactRequest {
+                path: directory.join("density.cube"),
+                kind: CubeArtifactKind::TotalDensity,
+            }],
+            ..XtbArtifactRequest::default()
+        };
+        assert!(FieldEvaluator::new(&structure, calculator.basis(), &wavefunction).is_err());
+        let error = request
+            .write(calculator.basis(), &structure, &wavefunction)
+            .unwrap_err();
+        assert!(error.to_string().contains("periodic lattice sums"));
+        assert!(!directory.join("state.h5").exists());
+        assert!(!directory.join("density.cube").exists());
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

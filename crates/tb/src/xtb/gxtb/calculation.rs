@@ -924,6 +924,38 @@ impl GxtbCalculation {
         )
     }
 
+    /// Copy reference occupations and total atomic charges without reading device matrices.
+    pub fn atomic_field_data(&self) -> Result<Option<(Vec<Real>, Vec<Real>)>> {
+        self.require_gamma_state()?;
+        let copy = |state: &ElectronicState| -> Result<(Vec<Real>, Vec<Real>)> {
+            let charges = state.qat.first().ok_or_else(|| {
+                Error::InvalidInput("atomic charge channel is unavailable".into())
+            })?;
+            if charges.len() != self.system.structure.natoms || state.n0at.len() != charges.len() {
+                return Err(Error::InvalidInput(
+                    "atomic field metadata does not match geometry".into(),
+                ));
+            }
+            Ok((state.n0at.clone(), charges.to_vec()))
+        };
+        if let Some(state) = self.state.get() {
+            return copy(state).map(Some);
+        }
+        let pending = self
+            .pending_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.as_ref().map(copy).transpose()
+    }
+
+    /// Whether matrix data from a retained GPU state still awaits host readback.
+    pub fn has_pending_matrices(&self) -> bool {
+        self.pending_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
     /// Borrow the last completed SCF state, materializing resident matrices once.
     ///
     /// GPU readback failures are returned and may be retried. Repeated successful
