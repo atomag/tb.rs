@@ -243,6 +243,11 @@ impl PhysicalWb97mV {
         Ok((sl, vv10.energy))
     }
 
+    /// Retain the Gaussian evaluator without retaining solver buffers or integrals.
+    pub fn ao_evaluator(&self) -> AoGridEvaluation {
+        self.ao_grid.clone()
+    }
+
     /// Physical AO dimension of this $\omega$B97M-V provider.
     pub fn dimension(&self) -> usize {
         self.overlap.nrows()
