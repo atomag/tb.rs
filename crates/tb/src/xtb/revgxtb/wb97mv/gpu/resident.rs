@@ -24,7 +24,7 @@ impl MatchedExternalWb97mV<'_> {
     /// coordinates for `grad_tol >= 1e-5`, followed by the complete RCCSD(T) energy
     /// and density correction. The native anchor is prepared once before upload.
     /// All WB97M-V, optimizer and CC electronic intermediates stay on the GPU.
-    /// Host orchestration reads a 16-byte integer status after each trial batch; only
+    /// Host orchestration reads a 16-byte integer status after each trial; only
     /// the final coordinates, gradient, energies and densities are materialized.
     /// Geometry and integral preparation remain the responsibility of the space.
     /// Coupled retained-space polish and finite-field response use separate APIs.

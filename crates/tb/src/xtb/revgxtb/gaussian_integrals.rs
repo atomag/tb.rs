@@ -43,6 +43,19 @@ pub struct AoGridEvaluation {
 }
 
 impl AoGridEvaluation {
+    /// Evaluate AO values in the density-matrix order at coordinates in Bohr.
+    pub fn evaluate_values(&self, points: &[[f64; 3]]) -> Result<Array2<f64>> {
+        if points.iter().flatten().any(|value| !value.is_finite()) {
+            return Err(invalid("AO coordinates must be finite"));
+        }
+        let len = points.len().checked_mul(self.nao)
+            .ok_or_else(|| invalid("AO grid size overflow"))?;
+        let mut values = vec![0.0; len];
+        evaluate_grid_fields::<false>(&self.shells, self.nao, points, &mut values);
+        Array2::from_shape_vec((points.len(), self.nao), values)
+            .map_err(|_| invalid("AO value dimensions differ"))
+    }
+
     /// Evaluate `[phi, gx, gy, gz]` for `coords[start..end]` into `out` (`4 * (end - start) * nao`).
     pub(crate) fn evaluate_chunk(&self, start: usize, end: usize, out: &mut [f64]) {
         evaluate_grid_chunk(&self.shells, self.nao, &self.coords[start..end], out);
@@ -1416,8 +1429,18 @@ pub(crate) fn evaluate_grid_chunk(
     coords: &[[f64; 3]],
     val_grad: &mut [f64],
 ) {
+    evaluate_grid_fields::<true>(shells, nao, coords, val_grad);
+}
+
+fn evaluate_grid_fields<const GRADIENT: bool>(
+    shells: &[ShellSpec],
+    nao: usize,
+    coords: &[[f64; 3]],
+    val_grad: &mut [f64],
+) {
     let ngrids = coords.len();
-    val_grad[..4 * ngrids * nao].fill(0.0);
+    let fields = if GRADIENT { 4 } else { 1 };
+    val_grad[..fields * ngrids * nao].fill(0.0);
     if ngrids == 0 || shells.is_empty() {
         return;
     }
@@ -1490,7 +1513,7 @@ pub(crate) fn evaluate_grid_chunk(
         return;
     }
     for (g, &pt) in coords.iter().enumerate() {
-        let vg_base = 4 * g * nao;
+        let vg_base = fields * g * nao;
         for &(sh_idx, min_exp) in active_shells {
             let sh = &shells[sh_idx];
             let dx = pt[0] - sh.center[0];
@@ -1509,7 +1532,9 @@ pub(crate) fn evaluate_grid_chunk(
                 }
                 let e = coeff * (-ar2).exp();
                 rad += e;
-                grad_r2 -= 2.0 * alpha * e;
+                if GRADIENT {
+                    grad_r2 -= 2.0 * alpha * e;
+                }
             }
             if rad == 0.0 && grad_r2 == 0.0 {
                 continue;
@@ -1530,16 +1555,15 @@ pub(crate) fn evaluate_grid_chunk(
                 let pz = pow_z[lz];
                 let poly = px * py * pz;
                 let v = poly * rad;
-                let dpx = dpow_x[lx];
-                let dpy = dpow_y[ly];
-                let dpz = dpow_z[lz];
-                let gx = dpx * py * pz * rad + poly * dx * grad_r2;
-                let gy = px * dpy * pz * rad + poly * dy * grad_r2;
-                let gz = px * py * dpz * rad + poly * dz * grad_r2;
                 val_grad[vg_base + ao] = v;
-                val_grad[vg_base + nao + ao] = gx;
-                val_grad[vg_base + 2 * nao + ao] = gy;
-                val_grad[vg_base + 3 * nao + ao] = gz;
+                if GRADIENT {
+                    let gx = dpow_x[lx] * py * pz * rad + poly * dx * grad_r2;
+                    let gy = px * dpow_y[ly] * pz * rad + poly * dy * grad_r2;
+                    let gz = px * py * dpow_z[lz] * rad + poly * dz * grad_r2;
+                    val_grad[vg_base + nao + ao] = gx;
+                    val_grad[vg_base + 2 * nao + ao] = gy;
+                    val_grad[vg_base + 3 * nao + ao] = gz;
+                }
             }
         }
     }
@@ -3326,4 +3350,31 @@ pub(crate) fn canonicalize_periodic_with_margin(raw: &dftd4::Structure) -> Resul
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod value_tests {
+    use super::*;
+
+    #[test]
+    fn values_match_gradient_grid() {
+        let shells = (0..=3).map(|l| ShellSpec {
+            center: [0.1, -0.2, 0.3], l, ao_offset: l,
+            components: vec![[l, 0, 0]], exponents: vec![0.5, 1.2],
+            coefficients: vec![0.7, -0.1],
+        }).collect::<Vec<_>>();
+        let points = [[0.0, 0.0, 0.0], [0.5, -0.4, 0.9], [30.0; 3]];
+        let basis = AoGridEvaluation {
+            ngrids: 0, nao: 4, shells: std::sync::Arc::new(shells),
+            coords: std::sync::Arc::new(Vec::new()),
+        };
+        let values = basis.evaluate_values(&points).unwrap();
+        let mut fields = vec![0.0; 4 * 4 * points.len()];
+        evaluate_grid_chunk(&basis.shells, 4, &points, &mut fields);
+        for ((point, ao), &value) in values.indexed_iter() {
+            assert_eq!(value, fields[16 * point + ao]);
+        }
+        assert!(basis.evaluate_values(&[[f64::NAN, 0.0, 0.0]]).is_err());
+        assert_eq!(basis.evaluate_values(&[]).unwrap().dim(), (0, 4));
+    }
 }
