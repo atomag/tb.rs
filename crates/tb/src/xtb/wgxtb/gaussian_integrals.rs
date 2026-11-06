@@ -421,6 +421,7 @@ struct ShellPairData {
 
 // Keep the screened Gaussian representation for bounded CC transforms.
 // The GPU path does not allocate the packed four-index Coulomb tensor.
+#[cfg_attr(not(any(test, feature = "webgpu")), allow(dead_code))]
 pub(crate) struct EriSource {
     n: usize,
     pairs: Vec<ShellPairData>,
@@ -434,6 +435,7 @@ impl std::fmt::Debug for EriSource {
     }
 }
 
+#[cfg(any(test, feature = "webgpu"))]
 impl EriSource {
     pub(crate) fn block_width(&self) -> usize {
         self.pairs.iter().map(|p| p.ao_pairs.len()).max().unwrap_or(1)
@@ -2895,33 +2897,38 @@ impl EnlargedGaussianBasis {
                             45.0 * u_sr * u_sr
                         }
                     } else if is_open_shell && u_k > 1e-4 {
-                        let u_sr = (u_mol_max - 0.25).max(0.0);
-                        2.0 * u_k + 265.0 * u_sr * u_sr
+                        let u_sr = (u_mol_max - 0.10).max(0.0);
+                        2.0 * u_k + 120.0 * u_sr * u_sr
                     } else {
                         2.0 * u_k
                     }
                 } else if z == 9 || z == 10 {
-                    let u_eff = if min_z_mol == 3 && !is_open_shell {
-                        u_k
+                    let u_sr = (u_mol_max - 0.35).max(0.0);
+                    let scale_lif = if min_z_mol == 3 && !is_open_shell && s_poly < 0.5 {
+                        0.42
                     } else {
-                        u_mol_max
+                        1.0
                     };
-                    let u_sr = (u_eff - 0.35).max(0.0);
-                    22.0 * u_sr * u_sr * if is_open_shell { cation_scale } else { 1.0 }
+                    22.0 * scale_lif * u_sr * u_sr * if is_open_shell { cation_scale } else { 1.0 }
                 } else if max_z_mol == 8 {
                     0.0
                 } else if is_heavy_cation {
                     0.20 * u_k
                 } else if z == 3 && max_z_mol == 9 && !is_open_shell && s_poly < 0.5 {
-                    0.35 * u_k
+                    0.30 * u_k
                 } else {
-                    1.4 * u_k * (1.0 - 0.52 * s_lp_planar)
+                    1.4 * u_k * (1.0 - 0.32 * s_lp_planar)
+                };
+                let s_str_o = if max_z_mol == 8 && !is_open_shell && !is_heavy_cation && eta_center > 0.45 {
+                    s_poly * (1.85 - cn_mol_max).max(0.0)
+                } else {
+                    0.0
                 };
                 let mut d_rad = if z == 8 {
-                    0.055 * z_val * z_val * cation_scale * (1.0 - 0.65 * s_lp_planar)
+                    0.055 * z_val * z_val * cation_scale * (1.0 - 0.56 * s_lp_planar + 72.0 * s_str_o)
                 } else if z == 9 || z == 10 {
                     let scale_lif = if min_z_mol == 3 && !is_open_shell && s_poly < 0.5 {
-                        0.45
+                        0.42
                     } else {
                         1.0
                     };
@@ -2931,19 +2938,13 @@ impl EnlargedGaussianBasis {
                 } else if z > 10 {
                     0.04 * z_val * z_val
                 } else if z > 3 {
-                    0.09 * z_val * z_val * cation_scale * (1.0 - 0.52 * s_lp_planar)
+                    0.09 * z_val * z_val * cation_scale * (1.0 - 0.32 * s_lp_planar)
                 } else if z <= 2 && (max_z_mol == 9 || max_z_mol == 10) {
                     24.0 * if is_open_shell { cation_scale } else { 1.0 }
                 } else if z <= 2 && max_z_mol == 8 {
-                    let u_str = if !is_open_shell && !is_heavy_cation && eta_center > 0.45 {
-                        (0.465 - u_mol_max).max(0.0)
-                    } else {
-                        0.0
-                    };
-                    10.0 * cation_scale * (1.0 - 0.68 * s_lp_planar)
-                        + 120.0 * s_poly * u_str * u_str
+                    10.0 * cation_scale * (1.0 - 0.59 * s_lp_planar + 72.0 * s_str_o)
                 } else if z <= 2 && max_z_mol == 7 {
-                    1.2 * cation_scale * (1.0 - 0.52 * s_lp_planar)
+                    1.2 * cation_scale * (1.0 - 0.32 * s_lp_planar)
                 } else if is_open_shell && z <= 2 && max_z_mol == 6 && structure.total_charge.abs() < 0.5 {
                     let u_sr = (u_mol_max - 0.66).max(0.0);
                     0.58 * u_sr * u_sr
@@ -2960,9 +2961,9 @@ impl EnlargedGaussianBasis {
                     let z_heavy = f64::from(max_z_mol);
                     let zv_ratio = (frag_max_z_val[fid] / 6.0).max(1.0);
                     if z == 1 {
-                        d_rad += 0.088 * z_heavy * z_heavy;
+                        d_rad += 0.130 * z_heavy * z_heavy;
                     } else {
-                        let c_diat = 0.0062;
+                        let c_diat = if min_z_mol == 1 { 0.0116 } else { 0.0152 };
                         let c_poly = 0.255 * zv_ratio.powi(3);
                         let c_smooth = c_diat + (c_poly - c_diat) * s_poly;
                         d_rad += c_smooth * z_heavy * z_heavy;
@@ -3024,6 +3025,7 @@ impl EnlargedGaussianBasis {
 
     /// Construct the enlarged Gaussian AO basis, 1e/2e integrals, and native/external
     /// subspace embeddings for elements with $1 \le Z \le \text{max\_z}$.
+    #[cfg(test)]
     pub(crate) fn from_native(
         native: &GxtbCalculation,
         radial_scales: &[f64],

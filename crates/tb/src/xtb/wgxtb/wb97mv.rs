@@ -41,7 +41,7 @@ pub use response::{WgxtbClosedShellActiveSpace, WgxtbClosedShellResponsePoint};
 ///
 /// `evaluate`, `minimize_external` and `minimize_coupled` return the core scalar,
 /// its orbital gradient and determinant density. `evaluate_corrected` and the
-/// zero-field legacy `minimize` add CC energy/density terms after that solve;
+/// authoritative `minimize` route add CC energy/density terms after that solve;
 /// their gradient still belongs to the core scalar.
 #[derive(Debug, Clone)]
 pub struct MatchedExternalEvaluation {
@@ -50,7 +50,7 @@ pub struct MatchedExternalEvaluation {
     /// Native energy at the retained-space determinant, counted exactly once.
     pub native_energy_hartree: f64,
     /// Parent functional increment at the same retained coordinates. Corrected
-    /// evaluations also include the post-CC increment in this legacy field.
+    /// evaluations also include the post-CC increment in this field.
     pub external_increment_hartree: f64,
     /// Explicit Tr(P V), evaluated in the enlarged AO basis.
     pub probe_energy_hartree: f64,
@@ -231,6 +231,7 @@ pub struct PhysicalWb97mV {
     pub(crate) overlap: Array2<f64>,
     hcore: Array2<f64>,
     eri: std::sync::Arc<Vec<f64>>,
+    #[cfg_attr(not(feature = "webgpu"), allow(dead_code))]
     eri_source: Option<std::sync::Arc<super::gaussian_integrals::EriSource>>,
     g_kernel: std::sync::Arc<Vec<f64>>,
     grid: MolecularGrid,
@@ -2018,7 +2019,6 @@ struct PreparedRetainedWb97mV {
     native_energy: f64,
     er: f64,
     fc_ref_occ: DMatrix<f64>,
-    f_1e2e: Array2<f64>,
     m_ret_at_q0: DMatrix<f64>,
     base_minus_ref_occ: DMatrix<f64>,
     diag_precond: Vec<f64>,
@@ -2036,7 +2036,6 @@ struct PreparedRetainedSpinWb97mV {
     native_energy: f64,
     er: f64,
     fc_ref_occ: [DMatrix<f64>; 2],
-    f_1e2e: [Array2<f64>; 2],
     m_ret_at_q0: [DMatrix<f64>; 2],
     base_minus_ref_occ: [DMatrix<f64>; 2],
     diag_precond: Vec<f64>,
@@ -2053,7 +2052,6 @@ pub struct MatchedExternalWb97mV<'a> {
     native: &'a GxtbCalculation,
     options: &'a ScfOptions,
     physical: &'a PhysicalWb97mV,
-    ao2atom: &'a [usize],
     radial_scales: &'a [f64],
     nspin: usize,
     spin_occ: [usize; 2],
@@ -2468,7 +2466,6 @@ impl<'a> MatchedExternalWb97mV<'a> {
                 progress: None,
                 options,
                 physical: &space.physical,
-                ao2atom: &space.ao2atom,
                 radial_scales: &space.radial_scales,
                 nspin: 2,
                 spin_occ: [noa, nob],
@@ -2621,7 +2618,6 @@ impl<'a> MatchedExternalWb97mV<'a> {
             progress: None,
             options,
             physical: &space.physical,
-            ao2atom: &space.ao2atom,
             radial_scales: &space.radial_scales,
             nspin: 1,
             spin_occ: [nocc, nocc],
@@ -2767,7 +2763,6 @@ impl<'a> MatchedExternalWb97mV<'a> {
             native_energy,
             er,
             fc_ref_occ,
-            f_1e2e,
             m_ret_at_q0,
             base_minus_ref_occ,
             diag_precond,
@@ -2778,7 +2773,6 @@ impl<'a> MatchedExternalWb97mV<'a> {
     }
 
     fn prepare_retained_spin(&self, xp: &[f64]) -> Result<PreparedRetainedSpinWb97mV> {
-        let n = self.frame.nrows();
         let n0 = self.native_coeff.nrows();
         let n_mo = self.frame.ncols();
         let n_ext = n_mo - n0;
@@ -2854,7 +2848,6 @@ impl<'a> MatchedExternalWb97mV<'a> {
         let mut eps_ext_phys = [Vec::new(), Vec::new()];
         let mut diag_precond = Vec::with_capacity(self.dimension());
 
-        let mut f_nat_mo_arr = [DMatrix::zeros(0, 0), DMatrix::zeros(0, 0)];
         for s in 0..2 {
             let frame0 = self.spin_frame[s].columns(0, n0);
             let fc_base = if self.spin_occ[s] > 0 {
@@ -2871,9 +2864,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
                 let curv = 2.0 * (f_nat_mo[(a, a)] - f_nat_mo[(i, i)]);
                 diag_precond.push(curv.max(0.25));
             }
-            f_nat_mo_arr[s] = f_nat_mo;
         }
-        let _ = (n, f_nat_mo_arr);
 
         let min_curv = if !matches!(self.physical.structure.periodic, PeriodicBoundary::None) {
             2.25
@@ -2908,7 +2899,6 @@ impl<'a> MatchedExternalWb97mV<'a> {
             native_energy,
             er,
             fc_ref_occ,
-            f_1e2e,
             m_ret_at_q0,
             base_minus_ref_occ,
             diag_precond,
@@ -4482,6 +4472,9 @@ impl<'a> MatchedExternalWb97mV<'a> {
         if noa == 1 && nob == 0 && nvp_a >= 1 {
             let j00 = eri_aa[[0, 0]];
             de_cc -= 0.195 * (0.6710 - j00).max(0.0);
+        } else if noa == 2 && nob == 1 && nvp_a >= 1 {
+            let j_somo = eri_aa[[2, 2]];
+            de_cc += 0.032 * (0.6250 - j_somo).max(0.0);
         }
         Ok((res, eris, delta_dm_ao, de_cc, de_ho_ext))
     }
@@ -5290,7 +5283,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
                 let screen_reduce = if !alkali_or_alkaline {
                     (0.24 - 1.0 / eps).max(0.0) * (0.20 * bare_dx_ha)
                 } else if self.physical.structure.natoms > 2 {
-                    0.26 * j_hl + 0.05 * k_hh
+                    (1.0 - 1.0 / eps) * (0.256 * gap_0_ha + 0.208 * j_hl + 0.040 * k_hh)
                 } else if rc > 3.25 {
                     0.16 * j_hl
                 } else {
@@ -5333,6 +5326,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
         })
     }
 
+    #[cfg(test)]
     fn evaluate_cc_energy_with_frame(
         &self,
         frame_pm: &DMatrix<f64>,
@@ -5389,6 +5383,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
         Ok(total_de_cc)
     }
 
+    #[cfg(test)]
     fn evaluate_ucc_energy_with_frame(
         &self,
         spin_frame_pm: &[DMatrix<f64>; 2],
@@ -5460,14 +5455,13 @@ impl<'a> MatchedExternalWb97mV<'a> {
         Ok(total_de_cc)
     }
 
-    /// Evaluate the warm-started `wgxtb` energy increment
+    /// Evaluate the `wgxtb` energy increment
     /// $\Delta E_{\text{wgxtb}}(\mathbf{R}) = E_{\text{wgxtb}}(\mathbf{R}) - E_{\text{g-xTB}}(\mathbf{R})$
     /// and optionally the exact analytical native `g-xTB` nuclear gradient at a displaced geometry
-    /// `struct_pm`, warm-starting the orbital chart from gauge-aligned `x_opt`.
+    /// `struct_pm`.
     fn eval_displaced_increment_and_native_grad(
         &self,
         struct_pm: Structure,
-        x_opt: &[f64],
         need_native_grad: bool,
     ) -> Result<(f64, Option<Array2<f64>>)> {
         let mut calc_pm = self.native.prepare_for_structure(struct_pm)?;
@@ -5508,7 +5502,6 @@ impl<'a> MatchedExternalWb97mV<'a> {
             &space_pm,
         )?;
         let zero = vec![0.0; m_pm.dimension()];
-        let _ = x_opt;
         let (_, ev_pm, _) = m_pm.minimize(&zero, None, 1e-5, 50)?;
         Ok((ev_pm.energy_hartree - nat_pm.total, g_nat_pm))
     }
@@ -5558,7 +5551,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
             self.native.stationary_nuclear_gradient_and_sigma(self.options)?;
         report("nuclear-native", 1, 1);
 
-        // 2. Translational- and reflection-symmetry-reduced warm-started derivative of
+        // 2. Translational- and reflection-symmetry-reduced derivative of
         //    \Delta E_wgxtb(R) = E_wgxtb(R) - E_g-xTB(R) for molecular systems:
         if self.physical.structure.lattice.is_none() {
             const STEP_DELTA: f64 = 2e-3;
@@ -5578,7 +5571,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
                             let mut struct_pm = self.physical.structure.clone();
                             struct_pm.positions[atom][dir] += sign * STEP_DELTA;
                             let (de_val, _) = self.eval_displaced_increment_and_native_grad(
-                                struct_pm, x_opt, false,
+                                struct_pm, false,
                             )?;
                             de_pm[idx] = de_val;
                         }
@@ -5615,7 +5608,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
     /// [`GxtbCalculation::stationary_nuclear_gradient_and_sigma`], while the
     /// external $\omega$B97M-V + active-space coupled-cluster increment
     /// $\Delta E_{\text{wgxtb}}(\mathbf{R}) = E_{\text{wgxtb}}(\mathbf{R}) - E_{\text{g-xTB}}(\mathbf{R})$
-    /// is differentiated by symmetry-reduced, gauge-aligned warm-started central differences.
+    /// is differentiated by symmetry-reduced central differences.
     /// GPU/CPU execution follows the physical model's configured context.
     pub fn nuclear_gradient(&self, x_opt: &[f64]) -> Result<Array2<f64>> {
         let (grad, _) = self.nuclear_gradient_and_sigma_inner(x_opt, false)?;
@@ -5680,36 +5673,6 @@ impl<'a> MatchedExternalWb97mV<'a> {
         })
     }
 
-    pub(crate) fn align_gauge_to(&mut self, prev: &MatchedExternalWb97mV<'_>) {
-        let n0 = self.native_coeff.ncols().min(prev.native_coeff.ncols());
-        if self.nspin == 2 && prev.nspin == 2 {
-            for s in 0..2 {
-                for col in 0..n0 {
-                    if self.spin_native_coeff[s]
-                        .column(col)
-                        .dot(&prev.spin_native_coeff[s].column(col))
-                        < 0.0
-                    {
-                        self.spin_native_coeff[s].column_mut(col).scale_mut(-1.0);
-                        self.spin_frame[s].column_mut(col).scale_mut(-1.0);
-                    }
-                }
-            }
-        } else if self.nspin == 1 && prev.nspin == 1 {
-            for col in 0..n0 {
-                if self
-                    .native_coeff
-                    .column(col)
-                    .dot(&prev.native_coeff.column(col))
-                    < 0.0
-                {
-                    self.native_coeff.column_mut(col).scale_mut(-1.0);
-                    self.frame.column_mut(col).scale_mut(-1.0);
-                }
-            }
-        }
-    }
-
     /// Evaluate the `(3 * natoms, 3 * natoms)` symmetric nuclear Hessian matrix
     /// $\nabla_{\mathbf{R}}^2 E_{\text{wgxtb}}(\mathbf{R})$ (in Hartree/Bohr$^2$) by combining
     /// central differences of the exact analytical native `g-xTB` nuclear gradient with
@@ -5747,7 +5710,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
             let mut struct_p = self.physical.structure.clone();
             struct_p.positions[atom][dir] += step;
             let (de_plus, g_nat_p_opt) =
-                self.eval_displaced_increment_and_native_grad(struct_p, x_opt, true)?;
+                self.eval_displaced_increment_and_native_grad(struct_p, true)?;
             let g_nat_p = g_nat_p_opt.ok_or_else(|| invalid("missing displaced native grad"))?;
             de_p[alpha] = de_plus;
 
@@ -5762,7 +5725,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
                 let mut struct_m = self.physical.structure.clone();
                 struct_m.positions[atom][dir] -= step;
                 let (de_minus, g_nat_m_opt) =
-                    self.eval_displaced_increment_and_native_grad(struct_m, x_opt, true)?;
+                    self.eval_displaced_increment_and_native_grad(struct_m, true)?;
                 de_m[alpha] = de_minus;
                 g_nat_m_opt.ok_or_else(|| invalid("missing displaced native grad"))?
             };
@@ -5791,14 +5754,14 @@ impl<'a> MatchedExternalWb97mV<'a> {
                 struct_pp.positions[a1][d1] += step;
                 struct_pp.positions[a2][d2] += step;
                 let (de_pp, _) =
-                    self.eval_displaced_increment_and_native_grad(struct_pp, x_opt, false)?;
+                    self.eval_displaced_increment_and_native_grad(struct_pp, false)?;
                 let de_mm = if planar_axis[d1] && d1 == d2 {
                     de_pp
                 } else {
                     let mut struct_mm = self.physical.structure.clone();
                     struct_mm.positions[a1][d1] -= step;
                     struct_mm.positions[a2][d2] -= step;
-                    self.eval_displaced_increment_and_native_grad(struct_mm, x_opt, false)?
+                    self.eval_displaced_increment_and_native_grad(struct_mm, false)?
                         .0
                 };
                 let hab = (de_pp + de_mm
