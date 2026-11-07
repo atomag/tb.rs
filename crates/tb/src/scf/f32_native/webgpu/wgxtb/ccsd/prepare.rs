@@ -235,6 +235,33 @@ impl ResidentCcPreparation {
         Ok(())
     }
 
+    pub(in super::super) fn encode_unnormalized_orbitals_if_periodic(
+        &self, cc: &ResidentRccsd, gpu: &WgxtbGpu, encoder: &mut impl CommandSink,
+        frame: &wgpu::Buffer, reference_occ: &wgpu::Buffer, full_occ: &wgpu::Buffer,
+        rotation: &wgpu::Buffer,
+    ) -> Result<()> {
+        if !self.periodic {
+            return Ok(());
+        }
+        let m = cc.layout.at(0) + cc.layout.at(1);
+        self.dispatch(
+            cc,
+            gpu,
+            encoder,
+            "wgxtb_ccsd_orbitals_main",
+            &[
+                (1, frame),
+                (2, reference_occ),
+                (3, full_occ),
+                (4, rotation),
+                (6, &self.topology),
+                (7, &self.selected),
+                (8, &self.mo),
+            ],
+            gpu.n * m,
+        )
+    }
+
     pub(in super::super) fn encode_streamed_many(
         gpu: &WgxtbGpu, encoder: &mut impl CommandSink, preparations: &[Option<Self>],
     ) -> Result<()> {
@@ -261,6 +288,14 @@ impl ResidentCcPreparation {
             ],
             m.pow(4),
         )
+    }
+}
+
+impl Drop for ResidentCcPreparation {
+    fn drop(&mut self) {
+        self.topology.destroy();
+        self.selected.destroy();
+        self.mo.destroy();
     }
 }
 
@@ -355,6 +390,15 @@ impl WgxtbGpu {
         )?;
         cc.encode_solve(self, &mut commands)?;
         cc.encode_post(self, &mut commands)?;
+        prep.encode_unnormalized_orbitals_if_periodic(
+            &cc,
+            self,
+            &mut commands,
+            &frame,
+            &reference,
+            &full,
+            &rotation,
+        )?;
         cc.encode_density_ao(self, &mut commands, &prep.mo)?;
         commands.encode(&self.context, &mut encoder);
         let eri_len = cc.layout.eri_len;
@@ -370,7 +414,6 @@ impl WgxtbGpu {
             ],
             "resident CC terminal output",
         )?;
-        drop((cc, prep, uploaded_ao, frame, reference, full, rotation, spectra));
         let out = ticket.finish(|s| {
             Ok(ResidentCcOutput {
                 eris: unpack(s[0], eri_len)?,
@@ -381,6 +424,15 @@ impl WgxtbGpu {
                 amplitudes: unpack(s[4], amp_len)?,
             })
         });
+        if let Some(ao) = &uploaded_ao {
+            ao.destroy();
+        }
+        frame.destroy();
+        reference.destroy();
+        full.destroy();
+        rotation.destroy();
+        spectra.destroy();
+        drop((cc, prep));
         self.context.reclaim_resources();
         out
     }

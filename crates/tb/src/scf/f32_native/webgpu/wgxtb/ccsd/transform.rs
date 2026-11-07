@@ -17,6 +17,8 @@ pub(super) struct CcTransform {
     pub(super) result: wgpu::Buffer,
     m: usize,
     batch: usize,
+    owns_scratch: bool,
+    owns_half: bool,
 }
 impl CcTransform {
     pub(super) fn new(gpu: &WgxtbGpu, m: usize) -> Result<Self> {
@@ -58,6 +60,8 @@ impl CcTransform {
                 result: output("CC transformed MO pairs", mp * mp)?,
                 m,
                 batch,
+                owns_scratch: shared.is_none(),
+                owns_half: shared.is_none(),
             });
         }
         let (input, first, second) = if let Some(shared) = shared {
@@ -74,6 +78,8 @@ impl CcTransform {
             result: output("CC transformed MO pairs", mp * mp)?,
             m,
             batch,
+            owns_scratch: shared.is_none(),
+            owns_half: true,
         })
     }
 
@@ -253,6 +259,7 @@ impl CcTransform {
         let (n, m) = (gpu.n, self.m);
         let mp = m * (m + 1) / 2;
         let batch = unpack_batch(n, self.batch, gpu.context.limits().max_compute_workgroups_per_dimension)?;
+        let rows = gpu.context.create_storage("CC unused pair indices", &[0u32])?;
         for start in (0..mp).step_by(batch) {
             let width = (mp - start).min(batch);
             let shape = gpu.context.create_uniform("CC second half shape",
@@ -264,12 +271,25 @@ impl CcTransform {
                 &self.input, Some(mo), &self.first)?;
             gpu.encode(encoder, "wgxtb_matmul_main", [m, width * m, n, 1],
                 mo, Some(&self.first), &self.second)?;
-            let rows = gpu.context.create_storage("CC unused pair indices", &[0u32])?;
             encoder.dispatch(&gpu.context, find_kernel("wgxtb_ccsd_pack_main")?,
                 &[(0, &shape), (1, &self.second), (2, &self.result), (3, &rows)],
                 [(mp * width).div_ceil(64) as u32, 1, 1]);
         }
         Ok(())
+    }
+}
+
+impl Drop for CcTransform {
+    fn drop(&mut self) {
+        if self.owns_scratch {
+            self.input.destroy();
+            self.first.destroy();
+            self.second.destroy();
+        }
+        if self.owns_half {
+            self.half.destroy();
+        }
+        self.result.destroy();
     }
 }
 

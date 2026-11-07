@@ -59,6 +59,7 @@ impl CommandSink for wgpu::CommandEncoder {
 
 enum Command {
     Dispatch {
+        entry_point: &'static str,
         pipeline: wgpu::ComputePipeline,
         bindings: wgpu::BindGroup,
         groups: [u32; 3],
@@ -111,6 +112,7 @@ impl CommandSink for RecordedCommands {
                 entries: &entries,
             });
         self.commands.push(Command::Dispatch {
+            entry_point: kernel.entry_point,
             pipeline,
             bindings,
             groups,
@@ -175,17 +177,31 @@ impl RecordedCommands {
                         label: Some("wgxtb resident graph"),
                         ..Default::default()
                     });
+                    let mut pass_dispatches = 0usize;
                     while let Some(Command::Dispatch {
+                        entry_point,
                         pipeline,
                         bindings,
                         groups,
                     }) = self.commands.get(index)
                     {
+                        let heavy = *entry_point == "wgxtb_vv10_res_main";
+                        if heavy && pass_dispatches > 0 {
+                            break;
+                        }
                         pass.set_pipeline(pipeline);
                         pass.set_bind_group(0, bindings, &[]);
                         cursor.dispatch(&mut pass, *groups);
                         context.telemetry.record_dispatch();
                         index += 1;
+                        pass_dispatches += 1;
+                        if heavy || pass_dispatches >= 16 {
+                            break;
+                        }
+                    }
+                    drop(pass);
+                    if index < self.commands.len() {
+                        CommandSink::submit(encoder, context);
                     }
                 }
                 Command::Copy {

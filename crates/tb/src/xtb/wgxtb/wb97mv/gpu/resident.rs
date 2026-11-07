@@ -112,6 +112,17 @@ impl MatchedExternalWb97mV<'_> {
         };
         let graph = ResidentMatched::new(gpu, &input, initial, grad_tol)?;
         let result = graph.minimize(gpu, max_iter, self.progress.as_ref())?;
+        if result.spectra.len() == n0 + self.nocc + nq {
+            let f_nat_diag = result.spectra[..n0].to_vec();
+            let eps_occ_phys = result.spectra[n0..n0 + self.nocc].to_vec();
+            let eps_ext_phys = result.spectra[n0 + self.nocc..].to_vec();
+            *self.retained_spectra_cache.borrow_mut() = Some((
+                xp.to_vec(),
+                f_nat_diag,
+                eps_occ_phys,
+                eps_ext_phys,
+            ));
+        }
         let report = WgxtbGpuReport {
             adapter: gpu.adapter_name().to_owned(),
             status_checkpoints: result.status_checkpoints,

@@ -16,6 +16,7 @@ pub(super) struct ResidentBfgs {
     pub(super) accepted_g: wgpu::Buffer,
     dim: usize,
     full: usize,
+    keep_accepted_x: bool,
 }
 
 impl ResidentBfgs {
@@ -67,7 +68,12 @@ impl ResidentBfgs {
             accepted_g: output("wgxtb resident accepted gradient", full)?,
             dim,
             full,
+            keep_accepted_x: false,
         })
+    }
+    pub(super) fn take_accepted_x(mut self) -> wgpu::Buffer {
+        self.keep_accepted_x = true;
+        self.accepted_x.clone()
     }
     fn dispatch(
         &self,
@@ -252,5 +258,20 @@ impl ResidentBfgs {
             });
         gpu.context.reclaim_resources();
         out
+    }
+}
+
+impl Drop for ResidentBfgs {
+    fn drop(&mut self) {
+        self.mask.destroy();
+        self.history.destroy();
+        self.vectors.destroy();
+        self.scalars.destroy();
+        self.control.destroy();
+        if !self.keep_accepted_x {
+            self.accepted_x.destroy();
+        }
+        self.trial_x.destroy();
+        self.accepted_g.destroy();
     }
 }

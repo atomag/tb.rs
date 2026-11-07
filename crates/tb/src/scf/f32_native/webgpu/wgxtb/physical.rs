@@ -35,6 +35,7 @@ pub(super) struct ResidentPhysical {
     pub(super) action: wgpu::Buffer,
     pub(super) energy: wgpu::Buffer,
     occupied: usize,
+    keep_density: bool,
 }
 
 impl ResidentPhysical {
@@ -107,7 +108,13 @@ impl ResidentPhysical {
             action: output("wgxtb resident occupied action", n * occupied)?,
             energy: output("wgxtb resident physical energy", 2)?,
             occupied,
+            keep_density: false,
         })
+    }
+
+    pub(super) fn take_density(mut self) -> wgpu::Buffer {
+        self.keep_density = true;
+        self.density.clone()
     }
 
     fn dispatch(
@@ -287,6 +294,29 @@ impl ResidentPhysical {
     }
 }
 
+impl Drop for ResidentPhysical {
+    fn drop(&mut self) {
+        self.geometry.destroy();
+        self.zero_probe.destroy();
+        self.val_grad_tile.destroy();
+        self.mo_tile.destroy();
+        self.moments.destroy();
+        self.semilocal.destroy();
+        self.packed_density.destroy();
+        self.packed_fock.destroy();
+        self.factors.destroy();
+        self.grid_energy.destroy();
+        self.one_two_action.destroy();
+        self.xc_action.destroy();
+        if !self.keep_density {
+            self.density.destroy();
+        }
+        self.fock.destroy();
+        self.action.destroy();
+        self.energy.destroy();
+    }
+}
+
 impl WgxtbGpu {
     pub(crate) fn evaluate_resident_physical(
         &self,
@@ -323,7 +353,6 @@ impl WgxtbGpu {
             ],
             "resident physical terminal result",
         )?;
-        drop((graph, c, probe));
         let out = ticket.finish(|s| {
             let e = unpack(s[0], 2)?;
             Ok((
@@ -334,6 +363,11 @@ impl WgxtbGpu {
                 unpack(s[3], self.n * self.n)?,
             ))
         });
+        c.destroy();
+        if let Some(probe) = &probe {
+            probe.destroy();
+        }
+        drop(graph);
         self.context.reclaim_resources();
         out
     }

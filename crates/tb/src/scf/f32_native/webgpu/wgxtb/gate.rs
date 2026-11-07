@@ -4,6 +4,7 @@ use super::*;
 pub(super) struct GatedCommands {
     commands: RecordedCommands,
     gate: RecordedCommands,
+    sizes_buffer: wgpu::Buffer,
     indirect: wgpu::Buffer,
 }
 impl GatedCommands {
@@ -50,6 +51,7 @@ impl GatedCommands {
         Ok(Self {
             commands,
             gate,
+            sizes_buffer,
             indirect,
         })
     }
@@ -57,5 +59,12 @@ impl GatedCommands {
         self.gate.encode(&gpu.context, encoder);
         self.commands
             .encode_indirect(&gpu.context, encoder, &self.indirect);
+    }
+}
+
+impl Drop for GatedCommands {
+    fn drop(&mut self) {
+        self.sizes_buffer.destroy();
+        self.indirect.destroy();
     }
 }

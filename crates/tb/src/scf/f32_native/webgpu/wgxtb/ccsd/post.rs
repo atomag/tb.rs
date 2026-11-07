@@ -133,3 +133,14 @@ impl CcPost {
         )
     }
 }
+
+impl Drop for CcPost {
+    fn drop(&mut self) {
+        self.triples.destroy();
+        self.triple_indices.destroy();
+        self.coefficients.destroy();
+        self.rdm.destroy();
+        self.density_temp.destroy();
+        self.density_ao.destroy();
+    }
+}

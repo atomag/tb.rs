@@ -78,7 +78,10 @@ fn upload_ds(context: &WebGpuContext, label: &str, values: &[f64]) -> Result<wgp
         }
         context.queue.write_buffer(&buffer, offset, bytemuck::cast_slice(&staging));
         context.queue.submit([]);
-        let _ = context.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = context.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+        }
         offset += bytes as u64;
     }
     Ok(buffer)
@@ -170,10 +173,13 @@ fn upload_f32_as_ds(context: &WebGpuContext, label: &str, values: &[f32]) -> Res
             .queue
             .write_buffer(&buffer, offset, bytemuck::cast_slice(&staging));
         context.queue.submit([]);
-        let _ = context.device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: None,
-        });
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = context.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            });
+        }
         offset += bytes as u64;
     }
     Ok(buffer)
@@ -302,7 +308,6 @@ pub(crate) struct WgxtbGpu {
 
 impl Drop for WgxtbGpu {
     fn drop(&mut self) {
-        self.arithmetic.destroy();
         self.ao_meta.destroy();
         self.ao_params.destroy();
         self.g_kernel.destroy();
@@ -310,6 +315,13 @@ impl Drop for WgxtbGpu {
             ao_eri.destroy();
         }
         self.wb97mv_constants.destroy();
+    }
+}
+
+impl Drop for WgxtbGridEvaluation<'_> {
+    fn drop(&mut self) {
+        self.val_grad_tile.destroy();
+        self.mo.destroy();
     }
 }
 
@@ -779,7 +791,7 @@ impl WgxtbGpu {
         let n = self.n;
         let pairs = self.pairs;
         let has_ri = self.ri.is_some();
-        let (moments, packed_fock) = self
+        let readback = self
             .context
             .begin_readback_many(
                 encoder,
@@ -804,7 +816,12 @@ impl WgxtbGpu {
                     raw_fock
                 };
                 Ok((moments, packed_fock))
-            })?;
+            });
+        c.destroy();
+        p.destroy();
+        moments.destroy();
+        fock.destroy();
+        let (moments, packed_fock) = readback?;
         Ok(WgxtbGridEvaluation {
             gpu: self,
             val_grad_tile,
@@ -879,12 +896,18 @@ impl WgxtbGridEvaluation<'_> {
                 &action,
             )?;
         }
-        gpu.context
+        let out = gpu.context
             .begin_readback_many(
                 encoder,
                 &[(&action, len * size_of::<Ds>())],
                 "wgxtb backward readback",
             )?
-            .finish(|slices| unpack(slices[0], len))
+            .finish(|slices| unpack(slices[0], len));
+        factors.destroy();
+        action.destroy();
+        if let Some(partials) = &partials {
+            partials.destroy();
+        }
+        out
     }
 }

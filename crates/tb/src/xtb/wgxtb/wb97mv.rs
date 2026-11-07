@@ -1643,6 +1643,16 @@ impl PhysicalWb97mV {
 pub struct Wb97mVExternalSpace {
     /// Physical $\omega$B97M-V integral and quadrature provider in the enlarged AO basis.
     pub physical: PhysicalWb97mV,
+    /// Spherical-harmonic enlarged `BasisSet` (`nao == n_sph == n0 + n_ext`) for wavefunction/Molden/WFN/field evaluation.
+    pub enlarged_basis: crate::basis::BasisSet,
+    /// Cartesian-to-spherical basis transformation `sph_to_cart` (`(n_cart, n_sph)`).
+    pub sph_to_cart: Array2<f64>,
+    /// Metric-dual spherical projection `cart_to_sph` (`(n_sph, n_cart)`, satisfying `cart_to_sph * sph_to_cart = I`).
+    pub cart_to_sph: Array2<f64>,
+    /// Overlap matrix $S_{\text{sph}}$ (`(n_sph, n_sph)`) in the spherical enlarged basis.
+    pub spherical_overlap: Array2<f64>,
+    /// One-electron core Hamiltonian $H_{\text{core,sph}}$ (`(n_sph, n_sph)`) in the spherical enlarged basis.
+    pub spherical_hcore: Array2<f64>,
     /// Embedding matrix `(n, n0)` mapping native `g-xTB` AOs into the enlarged AO basis.
     pub embedding: Array2<f64>,
     /// S-orthonormal external complement `(n, n - n0)` orthogonal to the native span.
@@ -1817,6 +1827,11 @@ impl Wb97mVExternalSpace {
         };
         Ok(Self {
             physical,
+            enlarged_basis: enlarged.enlarged_basis,
+            sph_to_cart: enlarged.sph_to_cart,
+            cart_to_sph: enlarged.cart_to_sph,
+            spherical_overlap: enlarged.spherical_overlap,
+            spherical_hcore: enlarged.spherical_hcore,
             embedding: enlarged.embedding,
             external: enlarged.external,
             dipoles: enlarged.dipoles,
@@ -1990,6 +2005,8 @@ pub struct MatchedExternalWb97mV<'a> {
     anchor_native_eval: std::cell::RefCell<Option<(f64, DMatrix<f64>)>>,
     spin_anchor_native_eval: std::cell::RefCell<Option<(f64, [DMatrix<f64>; 2])>>,
     retained_cache: std::cell::RefCell<Option<(Vec<f64>, PreparedRetainedWb97mV)>>,
+    retained_spectra_cache:
+        std::cell::RefCell<Option<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>)>>,
     spin_retained_cache: std::cell::RefCell<Option<(Vec<f64>, PreparedRetainedSpinWb97mV)>>,
     ccsd_cache: std::cell::RefCell<
         Option<(
@@ -2404,6 +2421,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
                 anchor_native_eval: std::cell::RefCell::new(None),
                 spin_anchor_native_eval: std::cell::RefCell::new(spin_anchor_native_eval),
                 retained_cache: std::cell::RefCell::new(None),
+                retained_spectra_cache: std::cell::RefCell::new(None),
                 spin_retained_cache: std::cell::RefCell::new(None),
                 ccsd_cache: std::cell::RefCell::new(None),
                 uccsd_cache: std::cell::RefCell::new(None),
@@ -2556,6 +2574,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
             anchor_native_eval: std::cell::RefCell::new(anchor_native_eval),
             spin_anchor_native_eval: std::cell::RefCell::new(None),
             retained_cache: std::cell::RefCell::new(None),
+            retained_spectra_cache: std::cell::RefCell::new(None),
             spin_retained_cache: std::cell::RefCell::new(None),
             ccsd_cache: std::cell::RefCell::new(None),
             uccsd_cache: std::cell::RefCell::new(None),
@@ -3883,6 +3902,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
             self.native_coeff.nrows(),
             &mut mo_act.slice_mut(ndarray::s![.., nocc_act + nvir_p_act..]),
         );
+        let mo_act_rdm = mo_act.clone();
         if !matches!(self.physical.structure.periodic, PeriodicBoundary::None) {
             for col in 0..n_mo_act {
                 let norm_sq: f64 = (0..n).map(|r| mo_act[[r, col]] * mo_act[[r, col]]).sum();
@@ -3963,7 +3983,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
             }
         }
         let gamma1 = super::ccsd::rccsd_gamma1_unrelaxed(&amps_rdm);
-        let delta_dm_ao = super::ccsd::build_rccsd_rdm1(&gamma1, Some(&mo_act), false);
+        let delta_dm_ao = super::ccsd::build_rccsd_rdm1(&gamma1, Some(&mo_act_rdm), false);
 
         let mut e_pp = 0.0;
         let mut e_mp2_pp = 0.0;
@@ -4089,6 +4109,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
         }
 
         let mut mo_spin: [Array2<f64>; 2] = [Array2::zeros((n, 0)), Array2::zeros((n, 0))];
+        let mut mo_spin_rdm: [Array2<f64>; 2] = [Array2::zeros((n, 0)), Array2::zeros((n, 0))];
         for s in 0..2 {
             if occ_act[s].is_empty() {
                 continue;
@@ -4123,6 +4144,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
                     &mut q_view,
                 );
             }
+            mo_spin_rdm[s] = c_s.clone();
             if periodic {
                 for col in 0..n_orb_s {
                     let norm_sq: f64 = (0..n).map(|r| c_s[[r, col]] * c_s[[r, col]]).sum();
@@ -4300,6 +4322,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
             }
         }
 
+        let [mo_a_rdm, mo_b_rdm] = mo_spin_rdm;
         let gamma1 = super::ccsd::uccsd_gamma1_unrelaxed(&amps_rdm);
         let delta_dm_ao = super::ccsd::build_uccsd_rdm1(
             &gamma1,
@@ -4307,7 +4330,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
             nob,
             nva,
             nvb,
-            Some((&mo_a, &mo_b)),
+            Some((&mo_a_rdm, &mo_b_rdm)),
             false,
         );
 
@@ -5925,6 +5948,377 @@ impl<'a> MatchedExternalWb97mV<'a> {
         }
         Ok(hess)
     }
+
+    /// Construct a complete [`ElectronicState`] in the spherical enlarged AO basis
+    /// (`space.enlarged_basis`) from the optimized chart coordinates `x` and
+    /// [`MatchedExternalEvaluation`] `ev`.
+    pub fn build_enlarged_electronic_state(
+        &self,
+        x: &[f64],
+        ev: &MatchedExternalEvaluation,
+        space: &Wb97mVExternalSpace,
+    ) -> Result<ElectronicState> {
+        let n_cart = space.physical.dimension();
+        let n_sph = space.enlarged_basis.nao();
+        let nsh = space.enlarged_basis.nsh();
+        let nat = space.physical.structure.natoms;
+        let n0 = self.native_coeff.nrows();
+        let n_mo = self.frame.ncols();
+        let nvir_q = n_mo - n0;
+        let p = self.retained_dimension();
+        if x.len() != self.dimension() || n_mo != n_sph || ev.density.dim() != (n_cart, n_cart) {
+            return Err(invalid(
+                "inconsistent dimensions in build_enlarged_electronic_state",
+            ));
+        }
+
+        let n0at = space.valence_charges.clone();
+        let mut n0sh = vec![0.0_f64; nsh];
+        let nat_basis = self.native.basis();
+        let anchor_n0sh = self
+            .native
+            .state()
+            .ok()
+            .flatten()
+            .map(|st| st.n0sh.as_slice());
+        for atom in 0..nat {
+            let ish_enl = space.enlarged_basis.ish_at[atom];
+            let nsh_enl = space.enlarged_basis.nsh_at[atom];
+            let ish_nat = nat_basis.ish_at[atom];
+            let nsh_nat = nat_basis.nsh_at[atom];
+            if let Some(src_n0sh) = anchor_n0sh.filter(|s| s.len() >= ish_nat + nsh_nat) {
+                for k in 0..nsh_nat.min(nsh_enl) {
+                    n0sh[ish_enl + k] = src_n0sh[ish_nat + k];
+                }
+            } else if nsh_enl > 0 {
+                n0sh[ish_enl] = n0at[atom];
+            }
+        }
+
+        let dmatrix_to_array2 = |m: &DMatrix<f64>| -> Array2<f64> {
+            Array2::from_shape_fn((m.nrows(), m.ncols()), |(r, c)| m[(r, c)])
+        };
+        let sort_subspace = |c_mat: &mut Array2<f64>, emo_vec: &mut [f64], start: usize, end: usize| {
+            let len = end.saturating_sub(start);
+            if len <= 1 {
+                return;
+            }
+            let mut order: Vec<usize> = (0..len).collect();
+            order.sort_by(|&a, &b| emo_vec[start + a].total_cmp(&emo_vec[start + b]));
+            if order.iter().enumerate().all(|(i, &o)| i == o) {
+                return;
+            }
+            let old_cols = c_mat.slice(ndarray::s![.., start..end]).to_owned();
+            let old_emo: Vec<f64> = emo_vec[start..end].to_vec();
+            for (dst, &src) in order.iter().enumerate() {
+                emo_vec[start + dst] = old_emo[src];
+                c_mat
+                    .column_mut(start + dst)
+                    .assign(&old_cols.column(src));
+            }
+        };
+
+        if self.nspin == 2 {
+            let [noa, nob] = self.spin_occ;
+            if self
+                .spin_retained_cache
+                .borrow()
+                .as_ref()
+                .is_none_or(|(cached_xp, _)| cached_xp.as_slice() != &x[..p])
+            {
+                let retained_state = self.prepare_retained_spin(&x[..p])?;
+                *self.spin_retained_cache.borrow_mut() = Some((x[..p].to_vec(), retained_state));
+            }
+            let cache_borrow = self.spin_retained_cache.borrow();
+            let retained_state = &cache_borrow.as_ref().unwrap().1;
+
+            let qa_len = self.spin_external[0].len();
+            let xq_a = &x[p..p + qa_len];
+            let xq_b = &x[p + qa_len..];
+            let cayley_q = [
+                bipartite_cayley_occ(noa, nvir_q, xq_a)?,
+                bipartite_cayley_occ(nob, nvir_q, xq_b)?,
+            ];
+
+            let mut coeff_sph = Vec::with_capacity(2);
+            let mut emo_channels = Vec::with_capacity(2);
+            let mut focc_channels = Vec::with_capacity(2);
+            let mut p_core_cart = [
+                Array2::<f64>::zeros((n_cart, n_cart)),
+                Array2::<f64>::zeros((n_cart, n_cart)),
+            ];
+
+            for s in 0..2 {
+                let nocc_s = self.spin_occ[s];
+                let nvir_ps = n0.saturating_sub(nocc_s);
+                let frame0_occ = self.spin_frame[s].columns(0, nocc_s).into_owned();
+                let frame0_vir = self.spin_frame[s].columns(nocc_s, nvir_ps).into_owned();
+                let ref_occ = &retained_state.ref_occ[s];
+                let mut ref_vir = frame0_vir;
+                if nocc_s > 0 && nvir_ps > 0 {
+                    let sum_occ = ref_occ + &frame0_occ;
+                    ref_vir.gemm(-0.5, &sum_occ, &retained_state.cayley_p[s].b.transpose(), 1.0);
+                }
+                let frame_ext = self.spin_frame[s].columns(n0, nvir_q).into_owned();
+                let mut full_occ = if nocc_s > 0 {
+                    ref_occ * &cayley_q[s].u11
+                } else {
+                    DMatrix::<f64>::zeros(n_cart, 0)
+                };
+                if nocc_s > 0 && nvir_q > 0 {
+                    full_occ.gemm(1.0, &frame_ext, &cayley_q[s].u21, 1.0);
+                }
+                let mut full_vir_q = frame_ext;
+                if nocc_s > 0 && nvir_q > 0 {
+                    let sum_occ_q = &full_occ + ref_occ;
+                    full_vir_q.gemm(-0.5, &sum_occ_q, &cayley_q[s].b.transpose(), 1.0);
+                }
+                p_core_cart[s] = spin_density(&full_occ, nocc_s);
+
+                let mut c_cart = DMatrix::<f64>::zeros(n_cart, n_mo);
+                if nocc_s > 0 {
+                    c_cart.columns_mut(0, nocc_s).copy_from(&full_occ);
+                }
+                if nvir_ps > 0 {
+                    c_cart.columns_mut(nocc_s, nvir_ps).copy_from(&ref_vir);
+                }
+                if nvir_q > 0 {
+                    c_cart.columns_mut(n0, nvir_q).copy_from(&full_vir_q);
+                }
+                let c_cart_arr = dmatrix_to_array2(&c_cart);
+                let mut c_sph = space.cart_to_sph.dot(&c_cart_arr);
+
+                let mut emo_s = vec![0.0_f64; n_sph];
+                for i in 0..n0 {
+                    emo_s[i] = retained_state.f_nat_diag[s].get(i).copied().unwrap_or(0.0);
+                }
+                let homo_idx = nocc_s.saturating_sub(1);
+                let eps_homo_nat = retained_state.f_nat_diag[s]
+                    .get(homo_idx)
+                    .copied()
+                    .unwrap_or(0.0);
+                let eps_homo_phys = retained_state.eps_occ_phys[s]
+                    .get(homo_idx)
+                    .copied()
+                    .unwrap_or(0.0);
+                for a_rel in 0..nvir_q {
+                    let eps_ext = retained_state.eps_ext_phys[s]
+                        .get(a_rel)
+                        .copied()
+                        .unwrap_or(eps_homo_phys + 0.5);
+                    let phys_gap = (eps_ext - eps_homo_phys).max(0.5);
+                    emo_s[n0 + a_rel] = eps_homo_nat + phys_gap;
+                }
+                sort_subspace(&mut c_sph, &mut emo_s, 0, nocc_s);
+                sort_subspace(&mut c_sph, &mut emo_s, nocc_s, n_sph);
+
+                let mut focc_s = ndarray::Array1::<f64>::zeros(n_sph);
+                for i in 0..nocc_s {
+                    focc_s[i] = 1.0;
+                }
+                coeff_sph.push(c_sph);
+                emo_channels.push(ndarray::Array1::from_vec(emo_s));
+                focc_channels.push(focc_s);
+            }
+
+            let p_cart_spin = match &*self.uccsd_cache.borrow() {
+                Some((cached_x, _, _, dm)) if cached_x.as_slice() == x => [
+                    &p_core_cart[0] + &(1.2 * &dm[0]),
+                    &p_core_cart[1] + &(1.2 * &dm[1]),
+                ],
+                _ => {
+                    let diff = &ev.density - &(&p_core_cart[0] + &p_core_cart[1]);
+                    [
+                        &p_core_cart[0] + &(0.5 * &diff),
+                        &p_core_cart[1] + &(0.5 * &diff),
+                    ]
+                }
+            };
+
+            let p_sph_a = space
+                .cart_to_sph
+                .dot(&p_cart_spin[0])
+                .dot(&space.cart_to_sph.t());
+            let p_sph_b = space
+                .cart_to_sph
+                .dot(&p_cart_spin[1])
+                .dot(&space.cart_to_sph.t());
+
+            let s_sph = &space.spherical_overlap;
+            let mut qat_charge = ndarray::Array1::from_vec(n0at.clone());
+            let mut qat_magnet = ndarray::Array1::<f64>::zeros(nat);
+            let mut qsh_charge = ndarray::Array1::from_vec(n0sh.clone());
+            let mut qsh_magnet = ndarray::Array1::<f64>::zeros(nsh);
+            for mu in 0..n_sph {
+                let atom = space.enlarged_basis.ao2at[mu];
+                let sh = space.enlarged_basis.ao2sh[mu];
+                let mut pop_a = 0.0;
+                let mut pop_b = 0.0;
+                for nu in 0..n_sph {
+                    let s_nm = s_sph[[nu, mu]];
+                    pop_a += p_sph_a[[mu, nu]] * s_nm;
+                    pop_b += p_sph_b[[mu, nu]] * s_nm;
+                }
+                qat_charge[atom] -= pop_a + pop_b;
+                qat_magnet[atom] -= pop_a - pop_b;
+                qsh_charge[sh] -= pop_a + pop_b;
+                qsh_magnet[sh] -= pop_a - pop_b;
+            }
+
+            let nel = vec![noa as f64, nob as f64];
+            return Ok(ElectronicState::from_loaded_channels(
+                &space.enlarged_basis,
+                &space.physical.structure,
+                0.0,
+                (noa + nob) as f64,
+                noa as f64 - nob as f64,
+                2,
+                nel,
+                n0at,
+                n0sh,
+                vec![p_sph_a, p_sph_b],
+                coeff_sph,
+                emo_channels,
+                focc_channels,
+                vec![qat_charge, qat_magnet],
+                vec![qsh_charge, qsh_magnet],
+                vec![Array2::zeros((3, nat)), Array2::zeros((3, nat))],
+                vec![Array2::zeros((6, nat)), Array2::zeros((6, nat))],
+            ));
+        }
+
+        // Restricted closed-shell (nspin == 1):
+        let (f_nat_diag, eps_occ_phys, eps_ext_phys) = {
+            let from_ret = match &*self.retained_cache.borrow() {
+                Some((cached_xp, st)) if cached_xp.as_slice() == &x[..p] => Some((
+                    st.f_nat_diag.clone(),
+                    st.eps_occ_phys.clone(),
+                    st.eps_ext_phys.clone(),
+                )),
+                _ => None,
+            };
+            if let Some(res) = from_ret {
+                res
+            } else {
+                let from_spec = match &*self.retained_spectra_cache.borrow() {
+                    Some((cached_xp, fnat, eocc, eext)) if cached_xp.as_slice() == &x[..p] => {
+                        Some((fnat.clone(), eocc.clone(), eext.clone()))
+                    }
+                    _ => None,
+                };
+                if let Some(res) = from_spec {
+                    res
+                } else {
+                    let st = self.prepare_retained(&x[..p])?;
+                    let res = (
+                        st.f_nat_diag.clone(),
+                        st.eps_occ_phys.clone(),
+                        st.eps_ext_phys.clone(),
+                    );
+                    *self.retained_cache.borrow_mut() = Some((x[..p].to_vec(), st));
+                    res
+                }
+            }
+        };
+
+        let nvir_p = n0.saturating_sub(self.nocc);
+        let cayley_p = bipartite_cayley_occ(self.nocc, nvir_p, &x[..p])?;
+        let frame0_occ = self.frame.columns(0, self.nocc).into_owned();
+        let frame0_vir = self.frame.columns(self.nocc, nvir_p).into_owned();
+        let mut ref_occ = &frame0_occ * &cayley_p.u11;
+        if nvir_p > 0 {
+            ref_occ.gemm(1.0, &frame0_vir, &cayley_p.u21, 1.0);
+        }
+        let mut ref_vir = frame0_vir;
+        if nvir_p > 0 {
+            let sum_occ = &ref_occ + &frame0_occ;
+            ref_vir.gemm(-0.5, &sum_occ, &cayley_p.b.transpose(), 1.0);
+        }
+
+        let cayley_q = bipartite_cayley_occ(self.nocc, nvir_q, &x[p..])?;
+        let frame_ext = self.frame.columns(n0, nvir_q).into_owned();
+        let mut full_occ = &ref_occ * &cayley_q.u11;
+        if nvir_q > 0 {
+            full_occ.gemm(1.0, &frame_ext, &cayley_q.u21, 1.0);
+        }
+        let mut full_vir_q = frame_ext;
+        if nvir_q > 0 {
+            let sum_occ_q = &full_occ + &ref_occ;
+            full_vir_q.gemm(-0.5, &sum_occ_q, &cayley_q.b.transpose(), 1.0);
+        }
+
+        let mut c_cart = DMatrix::<f64>::zeros(n_cart, n_mo);
+        c_cart.columns_mut(0, self.nocc).copy_from(&full_occ);
+        if nvir_p > 0 {
+            c_cart.columns_mut(self.nocc, nvir_p).copy_from(&ref_vir);
+        }
+        if nvir_q > 0 {
+            c_cart.columns_mut(n0, nvir_q).copy_from(&full_vir_q);
+        }
+        let c_cart_arr = dmatrix_to_array2(&c_cart);
+        let mut c_sph = space.cart_to_sph.dot(&c_cart_arr);
+
+        let mut emo = vec![0.0_f64; n_sph];
+        for i in 0..n0 {
+            emo[i] = f_nat_diag.get(i).copied().unwrap_or(0.0);
+        }
+        let homo_idx = self.nocc.saturating_sub(1);
+        let eps_homo_nat = f_nat_diag.get(homo_idx).copied().unwrap_or(0.0);
+        let eps_homo_phys = eps_occ_phys.get(homo_idx).copied().unwrap_or(0.0);
+        for a_rel in 0..nvir_q {
+            let eps_ext = eps_ext_phys
+                .get(a_rel)
+                .copied()
+                .unwrap_or(eps_homo_phys + 0.5);
+            let phys_gap = (eps_ext - eps_homo_phys).max(0.5);
+            emo[n0 + a_rel] = eps_homo_nat + phys_gap;
+        }
+        sort_subspace(&mut c_sph, &mut emo, 0, self.nocc);
+        sort_subspace(&mut c_sph, &mut emo, self.nocc, n_sph);
+
+        let p_sph = space
+            .cart_to_sph
+            .dot(&ev.density)
+            .dot(&space.cart_to_sph.t());
+        let s_sph = &space.spherical_overlap;
+        let mut qat_0 = ndarray::Array1::from_vec(n0at.clone());
+        let mut qsh_0 = ndarray::Array1::from_vec(n0sh.clone());
+        for mu in 0..n_sph {
+            let atom = space.enlarged_basis.ao2at[mu];
+            let sh = space.enlarged_basis.ao2sh[mu];
+            let mut pop = 0.0;
+            for nu in 0..n_sph {
+                pop += p_sph[[mu, nu]] * s_sph[[nu, mu]];
+            }
+            qat_0[atom] -= pop;
+            qsh_0[sh] -= pop;
+        }
+
+        let mut focc_half = ndarray::Array1::<f64>::zeros(n_sph);
+        for i in 0..self.nocc {
+            focc_half[i] = 1.0;
+        }
+        let nel = vec![self.nocc as f64, self.nocc as f64];
+        Ok(ElectronicState::from_loaded_channels(
+            &space.enlarged_basis,
+            &space.physical.structure,
+            0.0,
+            2.0 * self.nocc as f64,
+            0.0,
+            1,
+            nel,
+            n0at,
+            n0sh,
+            vec![p_sph],
+            vec![c_sph],
+            vec![ndarray::Array1::from_vec(emo)],
+            vec![focc_half.clone(), focc_half],
+            vec![qat_0],
+            vec![qsh_0],
+            vec![Array2::zeros((3, nat))],
+            vec![Array2::zeros((6, nat))],
+        ))
+    }
 }
 
 /// Quasiparticle frontier levels and fundamental bandgap decomposition from [`MatchedExternalWb97mV`].
@@ -6033,6 +6427,7 @@ impl WgxtbModel {
             space: None,
             x_opt: None,
             last_eval: None,
+            enlarged_state: None,
             last_grad: None,
         })
     }
@@ -6049,6 +6444,7 @@ pub struct WgxtbCalculation {
     space: Option<Wb97mVExternalSpace>,
     x_opt: Option<Vec<f64>>,
     last_eval: Option<MatchedExternalEvaluation>,
+    enlarged_state: Option<ElectronicState>,
     last_grad: Option<Array2<f64>>,
 }
 
@@ -6068,14 +6464,63 @@ impl WgxtbCalculation {
         self.native.basis()
     }
 
+    /// Borrow the spherical-harmonic enlarged `BasisSet` (`nao == n_sph == n0 + n_ext`), if prepared.
+    pub fn enlarged_basis(&self) -> Option<&crate::basis::BasisSet> {
+        self.space.as_ref().map(|space| &space.enlarged_basis)
+    }
+
+    /// Borrow the `wgxtb` enlarged-basis [`ElectronicState`], if a `wgxtb` evaluation has completed.
+    pub fn enlarged_state(&self) -> Option<&ElectronicState> {
+        self.enlarged_state.as_ref()
+    }
+
+    /// Borrow the spherical-harmonic enlarged overlap matrix $S_{\text{sph}}$ (`(n_sph, n_sph)`), if prepared.
+    pub fn enlarged_spherical_overlap(&self) -> Option<&Array2<f64>> {
+        self.space.as_ref().map(|space| &space.spherical_overlap)
+    }
+
+    /// Borrow the spherical-harmonic enlarged core Hamiltonian $H_{\text{core,sph}}$ (`(n_sph, n_sph)`), if prepared.
+    pub fn enlarged_spherical_hcore(&self) -> Option<&Array2<f64>> {
+        self.space.as_ref().map(|space| &space.spherical_hcore)
+    }
+
+    /// Construct effective single-particle Hamiltonians $H_{\text{eff},\sigma} = S_{\text{sph}} C_{\sigma} \operatorname{diag}(\varepsilon_\sigma) C_{\sigma}^T S_{\text{sph}}$
+    /// in the spherical enlarged AO basis (`(n_sph, n_sph)` per spin channel).
+    pub fn enlarged_effective_hamiltonians(&self) -> Result<Option<Vec<Array2<f64>>>> {
+        let (Some(space), Some(state)) = (&self.space, &self.enlarged_state) else {
+            return Ok(None);
+        };
+        let s = &space.spherical_overlap;
+        let n_sph = s.nrows();
+        let mut hams = Vec::with_capacity(state.nspin);
+        for spin in 0..state.nspin {
+            let c = &state.coeff[spin];
+            let emo = &state.emo[spin];
+            let sc = s.dot(c);
+            let mut sc_eps = sc.clone();
+            for col in 0..n_sph {
+                let eps = emo[col];
+                for row in 0..n_sph {
+                    sc_eps[[row, col]] *= eps;
+                }
+            }
+            hams.push(sc_eps.dot(&sc.t()));
+        }
+        Ok(Some(hams))
+    }
+
+    /// Construct a [`crate::fields::FieldEvaluator`] bound to the `wgxtb` spherical enlarged basis
+    /// and solved `enlarged_state` (supporting both molecular and periodic `Chain`/`Slab`/`Bulk` grids).
+    pub fn field_evaluator(&self) -> Result<crate::fields::FieldEvaluator<'_>> {
+        let (Some(space), Some(state)) = (&self.space, &self.enlarged_state) else {
+            return Err(invalid(
+                "wgxtb calculation has not been evaluated yet; call energy() or gradient() first",
+            ));
+        };
+        crate::fields::FieldEvaluator::new(self.structure(), &space.enlarged_basis, state)
+    }
+
     /// Borrow the accepted native `g-xTB` anchor electronic state.
-    ///
-    /// Note: `wgxtb` is a $\Delta$-matched external-space $\omega$B97M-V + active-space
-    /// `CCSD(T)` method without a single canonical orbital eigensystem. This accessor
-    /// returns only the uncorrected native `g-xTB` anchor state; use
-    /// [`Self::corrected_density`], [`Self::evaluate_density_points_cached`],
-    /// [`Self::atomic_charges_cached`], and [`Self::atomic_field_data`] for `wgxtb`
-    /// corrected-density properties and real-space fields.
     pub fn state(&self) -> Result<Option<&ElectronicState>> {
         self.native.state()
     }
@@ -6224,6 +6669,11 @@ impl WgxtbCalculation {
     /// Evaluate the `wgxtb` corrected electron density $\rho(\mathbf{r})$ at Cartesian points
     /// in Bohr using the cached `wgxtb` solution.
     pub fn evaluate_density_points_cached(&self, points: &[[f64; 3]]) -> Result<Vec<f64>> {
+        if self.structure().periodic != PeriodicBoundary::None {
+            let mut evaluator = self.field_evaluator()?;
+            let mut cols = evaluator.evaluate_points(&[crate::fields::FieldKind::Density], points)?;
+            return Ok(cols.pop().unwrap_or_default());
+        }
         let (Some(space), Some(ev)) = (&self.space, &self.last_eval) else {
             return Err(invalid(
                 "wgxtb calculation has not been evaluated yet; call energy() or gradient() first",
@@ -6252,6 +6702,10 @@ impl WgxtbCalculation {
         &self,
         points: &[[f64; 3]],
     ) -> Result<(Vec<f64>, Vec<[f64; 3]>)> {
+        if self.structure().periodic != PeriodicBoundary::None {
+            let mut evaluator = self.field_evaluator()?;
+            return evaluator.evaluate_density_and_gradient_points(points);
+        }
         let (Some(space), Some(ev)) = (&self.space, &self.last_eval) else {
             return Err(invalid(
                 "wgxtb calculation has not been evaluated yet; call energy() or gradient() first",
@@ -6261,6 +6715,41 @@ impl WgxtbCalculation {
             .physical
             .ao_grid
             .evaluate_density_and_gradient_points(&ev.density, points)
+    }
+
+    /// Evaluate the `wgxtb` corrected electron density $\rho(\mathbf{r})$, its Cartesian
+    /// gradient $\nabla\rho(\mathbf{r})$, and the positive-definite kinetic energy density
+    /// $\tau(\mathbf{r})$ at points in Bohr using the cached solution.
+    pub fn evaluate_density_gradient_and_tau_points_cached(
+        &self,
+        points: &[[f64; 3]],
+    ) -> Result<(Vec<f64>, Vec<[f64; 3]>, Vec<f64>)> {
+        if self.structure().periodic != PeriodicBoundary::None {
+            let mut evaluator = self.field_evaluator()?;
+            return evaluator.evaluate_density_gradient_and_tau_points(points);
+        }
+        let (Some(space), Some(ev)) = (&self.space, &self.last_eval) else {
+            return Err(invalid(
+                "wgxtb calculation has not been evaluated yet; call energy() or gradient() first",
+            ));
+        };
+        space
+            .physical
+            .ao_grid
+            .evaluate_density_gradient_and_tau_points(&ev.density, points)
+    }
+
+    /// Evaluate a single `wgxtb` molecular/crystalline orbital $\psi_{\sigma, b}(\mathbf{r})$
+    /// at Cartesian points in Bohr using the cached enlarged electronic state.
+    pub fn evaluate_orbital_points_cached(
+        &self,
+        spin: usize,
+        band: usize,
+        points: &[[f64; 3]],
+    ) -> Result<Vec<f64>> {
+        let mut evaluator = self.field_evaluator()?;
+        let mut cols = evaluator.evaluate_points(&[crate::fields::FieldKind::Orbital { spin, band }], points)?;
+        Ok(cols.pop().unwrap_or_default())
     }
 
     /// Write a Gaussian cube file of the `wgxtb` corrected electron density using the cached solution.
@@ -6325,52 +6814,92 @@ impl WgxtbCalculation {
         value_writer.finish().map_err(Error::Io)
     }
 
-    /// Identify that a canonical orbital spectrum (`get_electronic_state`) is unavailable for `wgxtb`
-    /// because `wgxtb` is a post-SCF $\Delta$-matched external-space $\omega$B97M-V + `CCSD(T)` method
-    /// without a single canonical orbital eigensystem.
-    pub fn electronic_spectrum(&self) -> Result<std::convert::Infallible> {
-        Err(Error::UnsupportedProperty(
-            "wgxtb: canonical orbital spectrum and electronic state (wgxtb is a post-SCF matched external-space omegaB97M-V + CCSD(T) method without a single canonical eigensystem)".into(),
+    /// Borrow the `wgxtb` enlarged-basis [`ElectronicState`] containing the relaxed orbital
+    /// spectrum, occupations, spherical AO coefficients, and corrected 1-RDM.
+    pub fn electronic_spectrum(&self) -> Result<&ElectronicState> {
+        self.enlarged_state.as_ref().ok_or_else(|| {
+            invalid("wgxtb calculation has not been evaluated yet; call energy() or gradient() first")
+        })
+    }
+
+    /// Borrow `(spherical_overlap, density_channels, orbital_coefficients)` in the `wgxtb`
+    /// spherical enlarged AO basis (`n_sph x n_sph`).
+    pub fn electronic_matrices(&self) -> Result<(&Array2<f64>, &[Array2<f64>], &[Array2<f64>])> {
+        let (Some(space), Some(state)) = (&self.space, &self.enlarged_state) else {
+            return Err(invalid(
+                "wgxtb calculation has not been evaluated yet; call energy() or gradient() first",
+            ));
+        };
+        Ok((
+            &space.spherical_overlap,
+            state.density.as_slice(),
+            state.coeff.as_slice(),
         ))
     }
 
-    /// Identify that single-basis canonical electronic-state matrices (`overlap`, `hamiltonian`,
-    /// `density_matrices`, `orbital_coefficients`) are unavailable for `wgxtb`.
-    pub fn electronic_matrices(&self) -> Result<std::convert::Infallible> {
-        Err(Error::UnsupportedProperty(
-            "wgxtb: canonical electronic-state matrices (use corrected_density() and enlarged_overlap() for the enlarged-basis 1-RDM)".into(),
-        ))
+    /// Serialize the solved `wgxtb` enlarged-basis [`ElectronicState`] into an HDF5 archive at `path`.
+    pub fn write_wavefunction_hdf5<P: AsRef<std::path::Path>>(&self, path: P) -> Result<()> {
+        let bytes = self.write_wavefunction_hdf5_bytes()?;
+        std::fs::write(path, bytes).map_err(Error::Io)
     }
 
-    /// Identify that total density of states (`get_dos`) is unavailable for `wgxtb` because
-    /// `wgxtb` does not define a canonical one-electron eigenvalue spectrum.
-    pub fn dos(&self) -> Result<std::convert::Infallible> {
-        Err(Error::UnsupportedProperty(
-            "wgxtb: density of states (DOS requires a canonical orbital eigenvalue spectrum)".into(),
-        ))
+    /// Serialize the solved `wgxtb` enlarged-basis [`ElectronicState`] into in-memory HDF5 bytes.
+    pub fn write_wavefunction_hdf5_bytes(&self) -> Result<Vec<u8>> {
+        let (Some(space), Some(state), Some(ev)) =
+            (&self.space, &self.enlarged_state, &self.last_eval)
+        else {
+            return Err(invalid(
+                "wgxtb calculation has not been evaluated yet; call energy() or gradient() first",
+            ));
+        };
+        let info = crate::electronic::WavefunctionArchiveInfo {
+            total_energy_hartree: Some(ev.energy_hartree),
+            electronvolt_per_hartree: Some(27.211_386_245_988),
+            overlap: Some(&space.spherical_overlap),
+            calculator_identity: Some("wgxtb"),
+            initial_magnetic_moments: None,
+        };
+        crate::electronic::wavefunction_with_info(
+            state,
+            self.structure(),
+            &space.enlarged_basis,
+            &info,
+        )
     }
 
-    /// Identify that projected density of states (`get_pdos`) is unavailable for `wgxtb` because
-    /// `wgxtb` does not define canonical orbitals or orbital eigenvalue spectra.
-    pub fn pdos(&self) -> Result<std::convert::Infallible> {
-        Err(Error::UnsupportedProperty(
-            "wgxtb: projected density of states (PDOS requires canonical orbitals and eigenvalues)".into(),
-        ))
+    /// Write a Molden archive of the solved `wgxtb` enlarged-basis orbitals and occupations.
+    pub fn write_molden<W: std::io::Write>(&self, writer: W) -> Result<()> {
+        let (Some(space), Some(state)) = (&self.space, &self.enlarged_state) else {
+            return Err(invalid(
+                "wgxtb calculation has not been evaluated yet; call energy() or gradient() first",
+            ));
+        };
+        crate::io::molden::write_molden(
+            writer,
+            self.structure(),
+            &space.enlarged_basis,
+            state,
+            "wgxtb",
+        )
     }
 
-    /// Identify that single-determinant HDF5 wavefunction serialization (`write_wavefunction`)
-    /// is unavailable for `wgxtb`.
-    pub fn write_wavefunction_hdf5<P: AsRef<std::path::Path>>(&self, _path: P) -> Result<()> {
-        Err(Error::UnsupportedProperty(
-            "wgxtb: HDF5 single-determinant wavefunction export (wgxtb is a post-SCF matched external-space omegaB97M-V + CCSD(T) method)".into(),
-        ))
-    }
-
-    /// Identify that Molden orbital serialization (`write_molden`) is unavailable for `wgxtb`.
-    pub fn write_molden<W: std::io::Write>(&self, _writer: W) -> Result<()> {
-        Err(Error::UnsupportedProperty(
-            "wgxtb: Molden orbital export (wgxtb does not define a single canonical orbital set)".into(),
-        ))
+    /// Write a GAMESS `.wfn` archive of the solved `wgxtb` enlarged-basis occupied orbitals.
+    pub fn write_wfn<W: std::io::Write>(&self, writer: W) -> Result<()> {
+        let (Some(space), Some(state), Some(ev)) =
+            (&self.space, &self.enlarged_state, &self.last_eval)
+        else {
+            return Err(invalid(
+                "wgxtb calculation has not been evaluated yet; call energy() or gradient() first",
+            ));
+        };
+        crate::io::wfn::write_wfn(
+            writer,
+            self.structure(),
+            &space.enlarged_basis,
+            state,
+            "wgxtb",
+            Some(ev.energy_hartree),
+        )
     }
 
     /// Borrow the most recently optimized orbital-response chart coordinates `x_opt`, if solved.
@@ -6384,6 +6913,7 @@ impl WgxtbCalculation {
         self.space = None;
         self.x_opt = None;
         self.last_eval = None;
+        self.enlarged_state = None;
         self.last_grad = None;
     }
 
@@ -6400,6 +6930,7 @@ impl WgxtbCalculation {
         self.native.replace_structure(structure, reuse)?;
         self.space = None;
         self.last_eval = None;
+        self.enlarged_state = None;
         self.last_grad = None;
         if matches!(reuse, crate::xtb::StateReuse::Reset) {
             self.x_opt = None;
@@ -6428,7 +6959,7 @@ impl WgxtbCalculation {
                 self.model.grid_level,
             )?;
             #[cfg(feature = "webgpu")]
-            let space = if self.model.use_webgpu {
+            let space = if self.model.use_webgpu && anchor.nspin == 1 {
                 Wb97mVExternalSpace::from_native_for_webgpu(&self.native,
                     &self.model.radial_scales, self.model.grid_level, None)?.with_webgpu()?
             } else {
@@ -6451,8 +6982,10 @@ impl WgxtbCalculation {
         };
         let (x_opt, ev, _) =
             matched.minimize(&x_init, None, self.model.grad_tol, self.model.max_iter)?;
+        let enlarged_state = matched.build_enlarged_electronic_state(&x_opt, &ev, space_ref)?;
         self.x_opt = Some(x_opt);
         self.last_eval = Some(ev.clone());
+        self.enlarged_state = Some(enlarged_state);
         Ok(ev)
     }
 

@@ -53,12 +53,15 @@ fn wgxtb_gpu_residency_audit() {
     let measured = device.execution_telemetry().delta_since(before);
     let n = gpu.physical.dimension();
     let n0 = gpu.native_coeff.nrows();
+    let nq = gpu.frame.ncols() - n0;
+    let spectra_len = n0 + gpu.nocc + nq;
     let terminal_bytes = 16 * gpu.dimension()
         + 32
         + 8 * n * n
         + 8 * n0 * n0
         + 4
         + 48 * gpu.n_frags.max(1)
+        + 8 * spectra_len
         + 128 * report.coupled_cluster_fragments;
     assert_eq!(
         measured.readback_calls as usize,
@@ -93,4 +96,65 @@ fn wgxtb_gpu_residency_audit() {
     for (a, b) in cpu_dm.iter().zip(&gpu_dm) {
         assert!((a - b).abs() < 1e-6);
     }
+}
+
+#[test]
+fn wgxtb_caffeine_cpu_vs_gpu_displaced_convergence() {
+    let bohr = 1.0 / 0.52917721092;
+    let elements = [
+        Element::Carbon, Element::Carbon, Element::Carbon, Element::Carbon,
+        Element::Carbon, Element::Carbon, Element::Carbon, Element::Carbon,
+        Element::H, Element::H, Element::H, Element::H, Element::H,
+        Element::H, Element::H, Element::H, Element::H, Element::H,
+        Element::Nitrogen, Element::Nitrogen, Element::Nitrogen, Element::Nitrogen,
+        Element::Oxygen, Element::Oxygen,
+    ];
+    let coords_ang = [
+        [8.985000, 8.938450, 8.661750],
+        [8.516800, 7.652850, 8.662150],
+        [8.157800, 10.101250, 8.661950],
+        [6.221000, 8.429750, 8.662150],
+        [10.630300, 7.479450, 8.662850],
+        [6.699500, 5.983250, 8.663350],
+        [11.319700, 9.885350, 8.662850],
+        [5.830200, 10.867350, 8.663250],
+        [11.643400, 7.100550, 8.663350],
+        [7.082000, 5.481950, 7.768850],
+        [5.608500, 5.919650, 8.663650],
+        [7.082400, 5.482950, 9.558250],
+        [12.326300, 9.459350, 8.662750],
+        [11.173900, 10.488450, 7.763350],
+        [11.173700, 10.487550, 9.562950],
+        [6.318400, 11.844350, 8.662250],
+        [5.194900, 10.781950, 9.550650],
+        [5.192500, 10.781350, 7.777650],
+        [7.158500, 7.366750, 8.662550],
+        [10.345300, 8.820450, 8.662250],
+        [6.779400, 9.758950, 8.662450],
+        [9.539000, 6.742050, 8.662750],
+        [8.597100, 11.248050, 8.663150],
+        [5.000000, 8.235650, 8.662250],
+    ];
+    let molecule = Structure::new(
+        elements.to_vec(),
+        coords_ang.iter().map(|c| Point3::new(c[0] * bohr, c[1] * bohr, c[2] * bohr)).collect(),
+    )
+    .unwrap();
+    let options = ScfOptions::default();
+    let mut native = Gxtb::default().prepare(molecule).unwrap();
+    assert!(native.energy(&options).unwrap().convergence.converged);
+    let anchor = native.state().unwrap().unwrap();
+    let cpu_space = Wb97mVExternalSpace::from_native(&native, &[1.0], 1).unwrap();
+    let gpu_space = cpu_space.clone().with_webgpu().expect("hardware WebGPU required");
+    let cpu = MatchedExternalWb97mV::prepare_from_space(&native, &options, anchor, &cpu_space).unwrap();
+    let gpu = MatchedExternalWb97mV::prepare_from_space(&native, &options, anchor, &gpu_space).unwrap();
+    let base_struct = crate::xtb::wgxtb::gaussian_integrals::canonicalize_periodic_with_margin(
+        &gpu.physical.structure,
+    )
+    .unwrap();
+    let mut s_pm = base_struct;
+    s_pm.positions[0][1] -= 2e-3;
+    let (e_cpu, _) = cpu.eval_displaced_with_convergence(s_pm.clone(), false, 1e-5, 50).unwrap();
+    let (e_gpu, _) = gpu.eval_displaced_with_convergence(s_pm, false, 1e-5, 50).unwrap();
+    assert!((e_cpu - e_gpu).abs() < 5e-7, "e_cpu={e_cpu} e_gpu={e_gpu}");
 }

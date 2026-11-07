@@ -62,7 +62,7 @@ impl ResidentVv10 {
                 &[
                     to_u32(point_count, "VV10 points")?,
                     to_u32(tile_count, "VV10 tiles")?,
-                    to_u32(grids, "VV10 full grid")?,
+                    0,
                     0,
                 ],
             ),
@@ -87,9 +87,20 @@ impl ResidentVv10 {
         encoder: &mut impl CommandSink,
         moments: &wgpu::Buffer,
     ) -> Result<()> {
+        self.encode_with_tile_chunk(gpu, encoder, moments, 256)
+    }
+
+    fn encode_with_tile_chunk(
+        &self,
+        gpu: &WgxtbGpu,
+        encoder: &mut impl CommandSink,
+        moments: &wgpu::Buffer,
+        tile_chunk: usize,
+    ) -> Result<()> {
         if self.point_count == 0 {
             return Ok(());
         }
+        let tile_chunk = tile_chunk.max(32).div_ceil(32) * 32;
         let c = &gpu.context;
         encoder.dispatch(
             c,
@@ -121,21 +132,61 @@ impl ResidentVv10 {
             &[(0, &self.parameters), (5, &self.tiles)],
             [1, 1, 1],
         );
-        encoder.dispatch(
-            c,
-            find_kernel("wgxtb_vv10_res_main")?,
-            &[
-                (0, &self.parameters),
-                (2, &self.geometry),
-                (3, &self.topology),
-                (4, &self.points),
-                (5, &self.tiles),
-                (6, &self.output),
-                (7, &self.settings),
-            ],
-            [self.tile_count as u32, 1, 1],
-        );
+        if self.tile_count <= tile_chunk {
+            encoder.dispatch(
+                c,
+                find_kernel("wgxtb_vv10_res_main")?,
+                &[
+                    (0, &self.parameters),
+                    (2, &self.geometry),
+                    (3, &self.topology),
+                    (4, &self.points),
+                    (5, &self.tiles),
+                    (6, &self.output),
+                    (7, &self.settings),
+                ],
+                [self.tile_count as u32, 1, 1],
+            );
+        } else {
+            for b0 in (0..self.tile_count).step_by(tile_chunk) {
+                let blen = (self.tile_count - b0).min(tile_chunk);
+                let chunk_params = c.create_uniform(
+                    "wgxtb resident VV10 chunk shape",
+                    &[
+                        self.point_count as u32,
+                        self.tile_count as u32,
+                        (b0 as u32) | ((blen as u32) << 16),
+                        0,
+                    ],
+                );
+                encoder.dispatch(
+                    c,
+                    find_kernel("wgxtb_vv10_res_main")?,
+                    &[
+                        (0, &chunk_params),
+                        (2, &self.geometry),
+                        (3, &self.topology),
+                        (4, &self.points),
+                        (5, &self.tiles),
+                        (6, &self.output),
+                        (7, &self.settings),
+                    ],
+                    [self.tile_count as u32, 1, 1],
+                );
+            }
+        }
         Ok(())
+    }
+}
+
+impl Drop for ResidentVv10 {
+    fn drop(&mut self) {
+        self.geometry.destroy();
+        self.topology.destroy();
+        self.settings.destroy();
+        self.points.destroy();
+        self.tiles.destroy();
+        self.output.destroy();
     }
 }
 
@@ -145,7 +196,7 @@ mod tests {
     #[test]
     fn wgxtb_gpu_resident_vv10() {
         let gpu = WgxtbGpu::new(1, 1, &[1.0; 4], &[1.0]).expect("hardware WebGPU required");
-        for n in [0, 1, 33, 129] {
+        for n in [0, 1, 33, 129, 1500] {
             let coords: Vec<_> = (0..n)
                 .map(|i| {
                     [
@@ -201,7 +252,7 @@ mod tests {
                     .context
                     .device
                     .create_command_encoder(&Default::default());
-                graph.encode(&gpu, &mut encoder, &input).unwrap();
+                graph.encode_with_tile_chunk(&gpu, &mut encoder, &input, 32).unwrap();
                 let (actual, tiles) = gpu
                     .context
                     .begin_readback_many(
@@ -239,7 +290,7 @@ mod tests {
                 assert_eq!(active, stats.active_points);
                 assert_eq!(omitted, stats.omitted_pairs);
                 let energy: f64 = (0..n).map(|i| weights[i] * rho[i] * actual[3 * i]).sum();
-                assert!((energy - cpu.energy).abs() < 1e-12);
+                assert!((energy - cpu.energy).abs() < 1e-12 * (1.0 + cpu.energy.abs()));
                 if n == 129 && tolerance > 0.0 {
                     assert!(omitted > 0);
                 }

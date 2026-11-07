@@ -328,6 +328,8 @@ impl ReadbackPool {
                 staging.buffer.unmap();
                 if self.free.len() < 8 {
                     self.free.push(staging);
+                } else {
+                    staging.buffer.destroy();
                 }
             } else {
                 index += 1;
@@ -469,6 +471,8 @@ impl ReadbackTicket {
             .as_ref()
             .expect("readback ticket must own its staging buffer");
         staging.signal.wait(&self.label).map_err(|error| {
+            #[cfg(target_arch = "wasm32")]
+            crate::browser::yield_pending();
             let lost = self.shared.lost_reason.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let validation = self.shared.uncaptured_error.lock()
@@ -538,6 +542,8 @@ impl ReadbackTicket {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if pool.free.len() < 8 {
             pool.free.push(staging);
+        } else {
+            staging.buffer.destroy();
         }
         output
     }
@@ -562,15 +568,18 @@ impl Drop for ReadbackTicket {
             self.mapped = false;
             if pool.free.len() < 8 {
                 pool.free.push(staging);
+            } else {
+                staging.buffer.destroy();
             }
+        } else if staging.signal.try_reclaim() {
+            staging.buffer.destroy();
         } else if pool.pending.len() < 8 {
             pool.pending.push(staging);
         }
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-static NATIVE_WEBGPU_SHARED: LazyLock<
+static WEBGPU_SHARED: LazyLock<
     Mutex<HashMap<gxtb::scf::AdapterSelector, Arc<WebGpuShared>>>,
 > = LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -610,24 +619,46 @@ impl Deref for WebGpuContext {
 
 impl Drop for WebGpuContext {
     fn drop(&mut self) {
-        self.uniforms
+        for (_, buffer) in self
+            .uniforms
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-        self.geometry_buffers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entries
-            .clear();
-        self.geometry_static_buffers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-        self.prepared_geometry_buffers
+            .drain()
+        {
+            buffer.destroy();
+        }
+        for (_, entries) in self
+            .geometry_buffers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entries
-            .clear();
+            .drain()
+        {
+            for entry in entries {
+                for buffer in entry.buffers {
+                    buffer.destroy();
+                }
+            }
+        }
+        for (_, entry) in self
+            .geometry_static_buffers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+        {
+            entry.buffer.destroy();
+        }
+        for (_, entry) in self
+            .prepared_geometry_buffers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .drain()
+        {
+            for buffer in entry.buffers {
+                buffer.destroy();
+            }
+        }
         *self
             .projector_resident
             .lock()
@@ -660,18 +691,34 @@ impl Drop for WebGpuContext {
             .gxtb_resident_scf
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        *self
+        if let Some(buffer) = self
             .gxtb_restart_density
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            buffer.destroy();
+        }
         {
             let mut pool = self
                 .readback_pool
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             pool.reclaim_completed();
-            pool.free.clear();
-            pool.pending.clear();
+            for staging in pool.free.drain(..) {
+                staging.buffer.destroy();
+            }
+            for staging in pool.pending.drain(..) {
+                staging.buffer.destroy();
+            }
+        }
+        for (_, buffer) in self
+            .uniforms
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+        {
+            buffer.destroy();
         }
         self.reclaim_resources();
     }
@@ -900,8 +947,22 @@ impl WebGpuContext {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn request_blocking_with_selector(selector: &gxtb::scf::AdapterSelector) -> Result<Self> {
-        let shared = crate::browser::block_on(Self::request_shared(selector))?;
-        Ok(Self::from_shared(Arc::new(shared), 1))
+        {
+            let shared = WEBGPU_SHARED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(existing) = shared.get(selector) {
+                if existing.check_health().is_ok() {
+                    return Ok(Self::from_shared(Arc::clone(existing), 0));
+                }
+            }
+        }
+        let created = Arc::new(crate::browser::block_on(Self::request_shared(selector))?);
+        let mut shared = WEBGPU_SHARED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        shared.insert(selector.clone(), Arc::clone(&created));
+        Ok(Self::from_shared(created, 1))
     }
 
     /// Request a native calculation context backed by the process-shared device.
@@ -915,7 +976,7 @@ impl WebGpuContext {
     pub(crate) fn request_blocking_with_selector(
         selector: &gxtb::scf::AdapterSelector,
     ) -> Result<Self> {
-        let mut shared = NATIVE_WEBGPU_SHARED
+        let mut shared = WEBGPU_SHARED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(existing) = shared.get(selector) {
@@ -1158,7 +1219,7 @@ impl WebGpuContext {
         // Geometry-owned uniforms are mutable across a same-topology update and
         // are occurrence-indexed by the geometry pool. Other small immutable
         // payloads remain content-addressed.
-        const MAX_ENTRIES: usize = 256;
+        const MAX_ENTRIES: usize = 4096;
         const MAX_PAYLOAD: usize = 256;
         let contents = bytemuck::bytes_of(value);
         let descriptor = wgpu::util::BufferInitDescriptor {

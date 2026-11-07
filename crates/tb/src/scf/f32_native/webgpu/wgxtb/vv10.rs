@@ -85,7 +85,11 @@ impl WgxtbGpu {
                 &[(&output, len * size_of::<Ds>())],
                 "wgxtb VV10 readback",
             )?
-            .finish(|slices| unpack(slices[0], len))?;
+            .finish(|slices| unpack(slices[0], len));
+        input.destroy();
+        topology.destroy();
+        output.destroy();
+        let flat = flat?;
         Ok(flat.chunks_exact(3).map(|r| [r[0], r[1], r[2]]).collect())
     }
 }

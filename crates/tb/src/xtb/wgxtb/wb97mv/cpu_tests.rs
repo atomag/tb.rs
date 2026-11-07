@@ -427,6 +427,13 @@ fn wgxtb_periodic_lattice_translation_invariance() {
         let model = MatchedExternalWb97mV::prepare_from_space(&native, &opts, &state, &space).unwrap();
         let x0 = vec![0.0; model.dimension()];
         let (x_opt, ev, _) = model.minimize(&x0, None, 1e-4, 25).unwrap();
+        let overlap = model.physical.overlap();
+        let nelec_tr: f64 = (0..overlap.nrows())
+            .map(|mu| (0..overlap.ncols()).map(|nu| ev.density[[mu, nu]] * overlap[[nu, mu]]).sum::<f64>())
+            .sum();
+        assert!((nelec_tr - 2.0).abs() < 1e-10, "periodic wgxtb charge not conserved: {nelec_tr}");
+        let enlarged_state = model.build_enlarged_electronic_state(&x_opt, &ev, &space).unwrap();
+        assert_eq!(enlarged_state.nspin, 1);
         let g = model.nuclear_gradient_and_stress(&x_opt).unwrap();
         (ev.energy_hartree, nat_e.total, g.gradient, g.stress.unwrap())
     };
@@ -730,28 +737,34 @@ fn wgxtb_calculation_exposes_corrected_density_charges_and_rejects_unavailable_s
         assert!((actual - expected).abs() <= 1e-13 * (1.0 + expected.abs()));
     }
 
-    assert!(matches!(
-        calc.electronic_spectrum(),
-        Err(Error::UnsupportedProperty(msg)) if msg.contains("wgxtb")
-    ));
-    assert!(matches!(
-        calc.electronic_matrices(),
-        Err(Error::UnsupportedProperty(msg)) if msg.contains("wgxtb")
-    ));
-    assert!(matches!(
-        calc.dos(),
-        Err(Error::UnsupportedProperty(msg)) if msg.contains("wgxtb")
-    ));
-    assert!(matches!(
-        calc.pdos(),
-        Err(Error::UnsupportedProperty(msg)) if msg.contains("wgxtb")
-    ));
-    assert!(matches!(
-        calc.write_wavefunction_hdf5("unused.h5"),
-        Err(Error::UnsupportedProperty(msg)) if msg.contains("wgxtb")
-    ));
-    assert!(matches!(
-        calc.write_molden(Vec::new()),
-        Err(Error::UnsupportedProperty(msg)) if msg.contains("wgxtb")
-    ));
+    let (rho3, grad3, tau3) = calc
+        .evaluate_density_gradient_and_tau_points_cached(&pts)
+        .unwrap();
+    for i in 0..pts.len() {
+        assert!((rho[i] - rho3[i]).abs() <= 1e-12 * (1.0 + rho[i].abs()));
+        for d in 0..3 {
+            assert!((grad[i][d] - grad3[i][d]).abs() <= 1e-12 * (1.0 + grad[i][d].abs()));
+        }
+        assert!(tau3[i].is_finite() && tau3[i] >= 0.0);
+    }
+
+    let state = calc.electronic_spectrum().unwrap();
+    let (s_sph, den_sph, coeff_sph) = calc.electronic_matrices().unwrap();
+    assert_eq!(state.nspin, 1);
+    assert_eq!(s_sph.nrows(), calc.enlarged_basis().unwrap().nao());
+    assert_eq!(den_sph.len(), 1);
+    assert_eq!(coeff_sph.len(), 1);
+
+    let h5_bytes = calc.write_wavefunction_hdf5_bytes().unwrap();
+    assert!(!h5_bytes.is_empty());
+
+    let mut molden_buf = Vec::new();
+    calc.write_molden(&mut molden_buf).unwrap();
+    let molden_str = String::from_utf8(molden_buf).unwrap();
+    assert!(molden_str.contains("[Molden Format]") && molden_str.contains("[MO]"));
+
+    let mut wfn_buf = Vec::new();
+    calc.write_wfn(&mut wfn_buf).unwrap();
+    let wfn_str = String::from_utf8(wfn_buf).unwrap();
+    assert!(wfn_str.contains("GAUSSIAN") && wfn_str.contains("END DATA"));
 }

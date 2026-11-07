@@ -419,5 +419,22 @@ impl ResidentRccsd {
     }
 }
 
+impl Drop for ResidentRccsd {
+    fn drop(&mut self) {
+        self.eris.destroy();
+        self.amplitudes.destroy();
+        self.next.destroy();
+        self.work.destroy();
+        self.tau.destroy();
+        self.virtual_action.destroy();
+        self.ovvv_action.destroy();
+        self.state.destroy();
+        self.vectors.destroy();
+        self.history.destroy();
+        self.diis.destroy();
+        self.mapping.destroy();
+    }
+}
+
 #[cfg(test)]
 mod tests;

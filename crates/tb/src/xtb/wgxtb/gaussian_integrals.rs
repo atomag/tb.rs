@@ -228,6 +228,108 @@ impl AoGridEvaluation {
         Ok((rho_out, grad_out))
     }
 
+    /// Evaluate the real-space electron density $\rho(\mathbf{r})$, its Cartesian gradient
+    /// $\nabla \rho(\mathbf{r})$, and the positive-definite kinetic energy density
+    /// $\tau(\mathbf{r}) = \frac{1}{2}\sum_{\mu\nu} P_{\mu\nu}\nabla\phi_\mu(\mathbf{r})\cdot\nabla\phi_\nu(\mathbf{r})$
+    /// at coordinates in Bohr using bounded 256-point blocks.
+    pub fn evaluate_density_gradient_and_tau_points(
+        &self,
+        density: &Array2<f64>,
+        points: &[[f64; 3]],
+    ) -> Result<(Vec<f64>, Vec<[f64; 3]>, Vec<f64>)> {
+        if points.iter().flatten().any(|value| !value.is_finite()) {
+            return Err(invalid("AO coordinates must be finite"));
+        }
+        let nao = self.nao;
+        if density.dim() != (nao, nao) || density.iter().any(|value| !value.is_finite()) {
+            return Err(invalid("density matrix dimensions or values are invalid"));
+        }
+        let mut sym_density = vec![0.0_f64; nao * nao];
+        for mu in 0..nao {
+            sym_density[mu * nao + mu] = density[[mu, mu]];
+            for nu in (mu + 1)..nao {
+                let v = 0.5 * (density[[mu, nu]] + density[[nu, mu]]);
+                sym_density[mu * nao + nu] = v;
+                sym_density[nu * nao + mu] = v;
+            }
+        }
+        let mut rho_out = Vec::with_capacity(points.len());
+        let mut grad_out = Vec::with_capacity(points.len());
+        let mut tau_out = Vec::with_capacity(points.len());
+        if points.is_empty() || nao == 0 {
+            rho_out.resize(points.len(), 0.0);
+            grad_out.resize(points.len(), [0.0; 3]);
+            tau_out.resize(points.len(), 0.0);
+            return Ok((rho_out, grad_out, tau_out));
+        }
+        let mut tile = CompactAoTile::default();
+        let mut density_active = vec![0.0_f64; nao * nao];
+        let mut contracted = vec![0.0_f64; 4 * nao];
+        for block in points.chunks(256) {
+            evaluate_compact_grid_chunk(&self.shells, block, &mut tile);
+            let n_active = tile.active_aos.len();
+            let clen = block.len();
+            if n_active == 0 {
+                rho_out.extend(std::iter::repeat_n(0.0, clen));
+                grad_out.extend(std::iter::repeat_n([0.0; 3], clen));
+                tau_out.extend(std::iter::repeat_n(0.0, clen));
+                continue;
+            }
+            for (i, &ao_i) in tile.active_aos.iter().enumerate() {
+                let src_row = &sym_density[ao_i * nao..(ao_i + 1) * nao];
+                let dst_row = &mut density_active[i * n_active..(i + 1) * n_active];
+                for (j, &ao_j) in tile.active_aos.iter().enumerate() {
+                    dst_row[j] = src_row[ao_j];
+                }
+            }
+            for g in 0..clen {
+                let base = 4 * g * n_active;
+                let phi = &tile.values[base..base + n_active];
+                let gx = &tile.values[base + n_active..base + 2 * n_active];
+                let gy = &tile.values[base + 2 * n_active..base + 3 * n_active];
+                let gz = &tile.values[base + 3 * n_active..base + 4 * n_active];
+                let (c_phi, rest) = contracted[..4 * n_active].split_at_mut(n_active);
+                let (c_gx, rest) = rest.split_at_mut(n_active);
+                let (c_gy, c_gz) = rest.split_at_mut(n_active);
+                for i in 0..n_active {
+                    let p_row = &density_active[i * n_active..(i + 1) * n_active];
+                    let mut s_phi = 0.0;
+                    let mut s_gx = 0.0;
+                    let mut s_gy = 0.0;
+                    let mut s_gz = 0.0;
+                    for j in 0..n_active {
+                        let pij = p_row[j];
+                        s_phi += pij * phi[j];
+                        s_gx += pij * gx[j];
+                        s_gy += pij * gy[j];
+                        s_gz += pij * gz[j];
+                    }
+                    c_phi[i] = s_phi;
+                    c_gx[i] = s_gx;
+                    c_gy[i] = s_gy;
+                    c_gz[i] = s_gz;
+                }
+                let mut rho = 0.0;
+                let mut dx = 0.0;
+                let mut dy = 0.0;
+                let mut dz = 0.0;
+                let mut tau2 = 0.0;
+                for i in 0..n_active {
+                    let w = c_phi[i];
+                    rho += phi[i] * w;
+                    dx += 2.0 * gx[i] * w;
+                    dy += 2.0 * gy[i] * w;
+                    dz += 2.0 * gz[i] * w;
+                    tau2 += gx[i] * c_gx[i] + gy[i] * c_gy[i] + gz[i] * c_gz[i];
+                }
+                rho_out.push(rho);
+                grad_out.push([dx, dy, dz]);
+                tau_out.push(0.5 * tau2);
+            }
+        }
+        Ok((rho_out, grad_out, tau_out))
+    }
+
     /// Evaluate `[phi, gx, gy, gz]` for `coords[start..end]` into `out` (`4 * (end - start) * nao`).
     pub(crate) fn evaluate_chunk(&self, start: usize, end: usize, out: &mut [f64]) {
         evaluate_grid_chunk(&self.shells, self.nao, &self.coords[start..end], out);
@@ -273,6 +375,11 @@ impl AoGridEvaluation {
 #[derive(Clone, Debug)]
 pub(crate) struct EnlargedGaussianBasis {
     pub(crate) shells: Vec<ShellSpec>,
+    pub(crate) enlarged_basis: crate::basis::BasisSet,
+    pub(crate) sph_to_cart: Array2<f64>,
+    pub(crate) cart_to_sph: Array2<f64>,
+    pub(crate) spherical_overlap: Array2<f64>,
+    pub(crate) spherical_hcore: Array2<f64>,
     pub(crate) overlap: Array2<f64>,
     pub(crate) hcore: Array2<f64>,
     pub(crate) dipoles: [Array2<f64>; 3],
@@ -2444,6 +2551,11 @@ impl EnlargedGaussianBasis {
         omega: Option<f64>,
     ) -> Result<(
         Vec<ShellSpec>,
+        crate::basis::BasisSet,
+        Array2<f64>,
+        Array2<f64>,
+        Array2<f64>,
+        Array2<f64>,
         Array2<f64>,
         Array2<f64>,
         [Array2<f64>; 3],
@@ -2478,6 +2590,9 @@ impl EnlargedGaussianBasis {
             }
         }
         let mut shells = Vec::new();
+        let mut atom_cgtos: Vec<Vec<crate::basis::r#type::Cgto>> =
+            Vec::with_capacity(structure.natoms);
+        let mut sph_cols: Vec<Vec<(usize, f64)>> = Vec::new();
         let mut native_cols: Vec<Vec<(usize, f64)>> = Vec::new();
         let mut trial_cols: Vec<Vec<(usize, f64)>> = Vec::new();
         let mut ext_atoms: Vec<usize> = Vec::new();
@@ -2486,6 +2601,7 @@ impl EnlargedGaussianBasis {
         let mut n = 0usize;
 
         for atom in 0..structure.natoms {
+            let mut cgtos_for_atom: Vec<crate::basis::r#type::Cgto> = Vec::new();
             let has_second_row = frag_max_z[atom_frag[atom]] > 2;
             let z = structure.elements[atom].atomic_number();
             let z_idx = (z - 1) as usize;
@@ -2518,9 +2634,11 @@ impl EnlargedGaussianBasis {
             // Record native shells in exact native AO order.
             for local_sh in 0..nsh_atom {
                 let cg = basis.shell_cgto(sh_start + local_sh)?;
+                cgtos_for_atom.push(cg.clone());
                 match cg.angular {
                     0 => {
                         native_cols.push(vec![(n, 1.0)]);
+                        sph_cols.push(vec![(n, 1.0)]);
                         ao2atom.push(atom);
                         shells.push(ShellSpec {
                             center,
@@ -2538,6 +2656,9 @@ impl EnlargedGaussianBasis {
                         native_cols.push(vec![(n, 1.0)]);
                         native_cols.push(vec![(n + 1, 1.0)]);
                         native_cols.push(vec![(n + 2, 1.0)]);
+                        sph_cols.push(vec![(n, 1.0)]);
+                        sph_cols.push(vec![(n + 1, 1.0)]);
+                        sph_cols.push(vec![(n + 2, 1.0)]);
                         ao2atom.extend([atom, atom, atom]);
                         shells.push(ShellSpec {
                             center,
@@ -2572,18 +2693,22 @@ impl EnlargedGaussianBasis {
                         let sqrt3 = 3.0_f64.sqrt();
                         let half_sqrt3 = 0.5 * sqrt3;
                         // tblite/g-xTB D_TRAFO spherical order m = -2, -1, 0, +1, +2:
-                        native_cols.push(vec![(d_offset + 3, sqrt3)]); // m = -2: d_xy
-                        native_cols.push(vec![(d_offset + 5, sqrt3)]); // m = -1: d_yz
-                        native_cols.push(vec![
-                            (d_offset, -0.5),
-                            (d_offset + 1, -0.5),
-                            (d_offset + 2, 1.0),
-                        ]); // m = 0: d_{3z^2 - r^2}
-                        native_cols.push(vec![(d_offset + 4, sqrt3)]); // m = +1: d_xz
-                        native_cols.push(vec![
-                            (d_offset, half_sqrt3),
-                            (d_offset + 1, -half_sqrt3),
-                        ]); // m = +2: d_{x^2 - y^2}
+                        let d_cols = [
+                            vec![(d_offset + 3, sqrt3)], // m = -2: d_xy
+                            vec![(d_offset + 5, sqrt3)], // m = -1: d_yz
+                            vec![
+                                (d_offset, -0.5),
+                                (d_offset + 1, -0.5),
+                                (d_offset + 2, 1.0),
+                            ], // m = 0: d_{3z^2 - r^2}
+                            vec![(d_offset + 4, sqrt3)], // m = +1: d_xz
+                            vec![
+                                (d_offset, half_sqrt3),
+                                (d_offset + 1, -half_sqrt3),
+                            ], // m = +2: d_{x^2 - y^2}
+                        ];
+                        native_cols.extend(d_cols.iter().cloned());
+                        sph_cols.extend(d_cols);
                     }
                     3 => {
                         let f_offset = n;
@@ -2622,7 +2747,8 @@ impl EnlargedGaussianBasis {
                                 .filter(|&(_, &c)| c != 0.0)
                                 .map(|(ic, &c)| (f_offset + ic, c))
                                 .collect();
-                            native_cols.push(col);
+                            native_cols.push(col.clone());
+                            sph_cols.push(col);
                         }
                     }
                     _ => return Err(invalid("unsupported native shell angular momentum > 3")),
@@ -2660,6 +2786,13 @@ impl EnlargedGaussianBasis {
                         return Err(invalid("invalid external d-shell normalization"));
                     }
                     let coeff_d = 1.0 / norm_d_sq.sqrt();
+                    cgtos_for_atom.push(crate::basis::r#type::Cgto {
+                        angular: 2,
+                        nprim: 1,
+                        exponents: vec![alpha_d],
+                        coefficients: vec![coeff_d],
+                        gamma: 0.0,
+                    });
                     let d_offset = n;
                     ao2atom.extend([atom; 6]);
                     shells.push(ShellSpec {
@@ -2693,6 +2826,19 @@ impl EnlargedGaussianBasis {
                         (d_offset, -0.5),
                         (d_offset + 1, -0.5),
                     ]); // d_{3z^2 - r^2}
+                    // Spherical BasisSet order m = -2, -1, 0, +1, +2:
+                    sph_cols.push(vec![(d_offset + 3, sqrt3)]); // m = -2: d_xy
+                    sph_cols.push(vec![(d_offset + 5, sqrt3)]); // m = -1: d_yz
+                    sph_cols.push(vec![
+                        (d_offset, -0.5),
+                        (d_offset + 1, -0.5),
+                        (d_offset + 2, 1.0),
+                    ]); // m = 0: d_{3z^2 - r^2}
+                    sph_cols.push(vec![(d_offset + 4, sqrt3)]); // m = +1: d_xz
+                    sph_cols.push(vec![
+                        (d_offset, half_sqrt3),
+                        (d_offset + 1, -half_sqrt3),
+                    ]); // m = +2: d_{x^2 - y^2}
                     ext_atoms.extend([atom; 5]);
                     continue;
                 }
@@ -2735,10 +2881,21 @@ impl EnlargedGaussianBasis {
                 }
                 let inv_norm = 1.0 / norm_sq.sqrt();
                 let cp: Vec<f64> = raw_cp.iter().map(|&c| c * inv_norm).collect();
+                cgtos_for_atom.push(crate::basis::r#type::Cgto {
+                    angular: 1,
+                    nprim: ap.len(),
+                    exponents: ap.clone(),
+                    coefficients: cp.clone(),
+                    gamma: 0.0,
+                });
                 let p_offset = n;
                 trial_cols.push(vec![(p_offset, 1.0)]);
                 trial_cols.push(vec![(p_offset + 1, 1.0)]);
                 trial_cols.push(vec![(p_offset + 2, 1.0)]);
+                // Spherical BasisSet l=1 order m = -1, 0, +1 -> (py, pz, px):
+                sph_cols.push(vec![(p_offset + 1, 1.0)]);
+                sph_cols.push(vec![(p_offset + 2, 1.0)]);
+                sph_cols.push(vec![(p_offset, 1.0)]);
                 ext_atoms.extend([atom, atom, atom]);
                 ao2atom.extend([atom, atom, atom]);
                 shells.push(ShellSpec {
@@ -2751,6 +2908,7 @@ impl EnlargedGaussianBasis {
                 });
                 n += 3;
             }
+            atom_cgtos.push(cgtos_for_atom);
         }
 
         let n0 = native_cols.len();
@@ -3338,8 +3496,38 @@ impl EnlargedGaussianBasis {
             }
         }
         let external = Array2::from_shape_fn((n, n_ext), |(i, j)| q_mat[(i, j)]);
+        let enlarged_basis = crate::basis::BasisSet::from_atom_cgtos(raw_structure, atom_cgtos)?;
+        let n_mo = sph_cols.len();
+        if enlarged_basis.nao() != n_mo || n_mo != n0 + n_ext {
+            return Err(invalid("inconsistent spherical enlarged BasisSet dimension"));
+        }
+        let mut t_mat = DMatrix::<f64>::zeros(n, n_mo);
+        for (col, entries) in sph_cols.iter().enumerate() {
+            for &(row, weight) in entries {
+                t_mat[(row, col)] = weight;
+            }
+        }
+        let t_gram = t_mat.transpose() * &t_mat;
+        let cart_to_sph_dm = t_gram
+            .lu()
+            .solve(&t_mat.transpose())
+            .ok_or_else(|| invalid("singular spherical-to-Cartesian transform"))?;
+        let hcore_mat = DMatrix::from_fn(n, n, |i, j| hcore[[i, j]]);
+        let sph_s_dm = t_mat.transpose() * &s_mat * &t_mat;
+        let sph_h_dm = t_mat.transpose() * &hcore_mat * &t_mat;
+        let sph_to_cart = Array2::from_shape_fn((n, n_mo), |(i, j)| t_mat[(i, j)]);
+        let cart_to_sph = Array2::from_shape_fn((n_mo, n), |(i, j)| cart_to_sph_dm[(i, j)]);
+        let spherical_overlap =
+            Array2::from_shape_fn((n_mo, n_mo), |(i, j)| 0.5 * (sph_s_dm[(i, j)] + sph_s_dm[(j, i)]));
+        let spherical_hcore =
+            Array2::from_shape_fn((n_mo, n_mo), |(i, j)| 0.5 * (sph_h_dm[(i, j)] + sph_h_dm[(j, i)]));
         Ok((
             shells,
+            enlarged_basis,
+            sph_to_cart,
+            cart_to_sph,
+            spherical_overlap,
+            spherical_hcore,
             overlap,
             hcore,
             dipoles,
@@ -3372,6 +3560,11 @@ impl EnlargedGaussianBasis {
         let native_overlap = native.overlap()?;
         let (
             shells,
+            enlarged_basis,
+            sph_to_cart,
+            cart_to_sph,
+            spherical_overlap,
+            spherical_hcore,
             overlap,
             hcore,
             dipoles,
@@ -3485,6 +3678,11 @@ impl EnlargedGaussianBasis {
         };
         Ok(Self {
             shells,
+            enlarged_basis,
+            sph_to_cart,
+            cart_to_sph,
+            spherical_overlap,
+            spherical_hcore,
             overlap,
             hcore,
             dipoles,
@@ -3513,6 +3711,11 @@ impl EnlargedGaussianBasis {
         let native_overlap = native.overlap()?;
         let (
             shells,
+            enlarged_basis,
+            sph_to_cart,
+            cart_to_sph,
+            spherical_overlap,
+            spherical_hcore,
             overlap,
             hcore,
             dipoles,
@@ -3601,6 +3804,11 @@ impl EnlargedGaussianBasis {
         )?;
         Ok(Self {
             shells,
+            enlarged_basis,
+            sph_to_cart,
+            cart_to_sph,
+            spherical_overlap,
+            spherical_hcore,
             overlap,
             hcore,
             dipoles,

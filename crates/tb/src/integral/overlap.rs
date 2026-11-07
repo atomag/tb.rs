@@ -418,6 +418,102 @@ pub fn solid_harmonic_values(
     Ok(())
 }
 
+/// Evaluate real solid harmonics and their Cartesian gradients `[gx, gy, gz]`
+/// for tblite's spherical AO basis (`0 <= l <= 4`).
+#[allow(clippy::too_many_arguments)]
+pub fn solid_harmonic_values_and_gradients(
+    angular: usize,
+    delta: [Real; 3],
+    radial: Real,
+    d_radial: Real,
+    output: &mut [Real],
+    gx_out: &mut [Real],
+    gy_out: &mut [Real],
+    gz_out: &mut [Real],
+) -> Result<()> {
+    if angular > 4 {
+        return Err(Error::InvalidInput(format!(
+            "solid harmonics above g are not supported, got l={angular}"
+        )));
+    }
+    let spherical_count = MSAO[angular];
+    if output.len() != spherical_count
+        || gx_out.len() != spherical_count
+        || gy_out.len() != spherical_count
+        || gz_out.len() != spherical_count
+    {
+        return Err(Error::InvalidInput(format!(
+            "solid-harmonic gradient outputs must have {spherical_count} values for l={angular}",
+        )));
+    }
+    let cartesian_count = MLAO[angular];
+    let cartesian_offset = LMAP[angular];
+    let mut cart_val = [0.0; MLAO[4]];
+    let mut cart_gx = [0.0; MLAO[4]];
+    let mut cart_gy = [0.0; MLAO[4]];
+    let mut cart_gz = [0.0; MLAO[4]];
+    let [dx, dy, dz] = delta;
+    let dr_dx = d_radial * dx;
+    let dr_dy = d_radial * dy;
+    let dr_dz = d_radial * dz;
+    for local in 0..cartesian_count {
+        let index = cartesian_offset + local;
+        let lx = LX[0][index] as i32;
+        let ly = LX[1][index] as i32;
+        let lz = LX[2][index] as i32;
+        let px = dx.powi(lx);
+        let py = dy.powi(ly);
+        let pz = dz.powi(lz);
+        let m = px * py * pz;
+        let dmx = if lx > 0 {
+            (lx as Real) * dx.powi(lx - 1) * py * pz
+        } else {
+            0.0
+        };
+        let dmy = if ly > 0 {
+            (ly as Real) * px * dy.powi(ly - 1) * pz
+        } else {
+            0.0
+        };
+        let dmz = if lz > 0 {
+            (lz as Real) * px * py * dz.powi(lz - 1)
+        } else {
+            0.0
+        };
+        cart_val[local] = m * radial;
+        cart_gx[local] = dmx * radial + m * dr_dx;
+        cart_gy[local] = dmy * radial + m * dr_dy;
+        cart_gz[local] = dmz * radial + m * dr_dz;
+    }
+
+    if let Some((transform, rows, columns)) = trafo_matrix(angular) {
+        debug_assert_eq!((rows, columns), (spherical_count, cartesian_count));
+        for row in 0..rows {
+            let mut v = 0.0;
+            let mut vx = 0.0;
+            let mut vy = 0.0;
+            let mut vz = 0.0;
+            for column in 0..columns {
+                let w = transform[row * columns + column];
+                v += w * cart_val[column];
+                vx += w * cart_gx[column];
+                vy += w * cart_gy[column];
+                vz += w * cart_gz[column];
+            }
+            output[row] = v;
+            gx_out[row] = vx;
+            gy_out[row] = vy;
+            gz_out[row] = vz;
+        }
+    } else {
+        output.copy_from_slice(&cart_val[..spherical_count]);
+        gx_out.copy_from_slice(&cart_gx[..spherical_count]);
+        gy_out.copy_from_slice(&cart_gy[..spherical_count]);
+        gz_out.copy_from_slice(&cart_gz[..spherical_count]);
+    }
+    Ok(())
+}
+
 #[inline]
 fn trafo_matrix_ceh_layout(l: usize) -> Option<(&'static [Real], usize, usize)> {
     match l {

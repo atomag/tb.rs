@@ -15,6 +15,8 @@ pub(super) struct ResidentCayley {
     pub(super) occupied: usize,
     pub(super) virtuals: usize,
     offset: usize,
+    keep_coordinates: bool,
+    keep_status: bool,
 }
 impl ResidentCayley {
     pub(super) fn new(
@@ -57,7 +59,17 @@ impl ResidentCayley {
             occupied,
             virtuals,
             offset,
+            keep_coordinates: false,
+            keep_status: false,
         })
+    }
+    pub(super) fn take_coordinates(mut self) -> wgpu::Buffer {
+        self.keep_coordinates = true;
+        self.coordinates.clone()
+    }
+    pub(super) fn take_status(mut self) -> wgpu::Buffer {
+        self.keep_status = true;
+        self.status.clone()
     }
     fn dispatch(
         &self,
@@ -214,6 +226,24 @@ impl ResidentCayley {
             ],
             (o * v).div_ceil(64),
         )
+    }
+}
+
+impl Drop for ResidentCayley {
+    fn drop(&mut self) {
+        self.gram.destroy();
+        self.factors.destroy();
+        self.rhs.destroy();
+        self.w1.destroy();
+        self.bw1.destroy();
+        if !self.keep_coordinates {
+            self.coordinates.destroy();
+        }
+        self.inverse.destroy();
+        self.chart.destroy();
+        if !self.keep_status {
+            self.status.destroy();
+        }
     }
 }
 
