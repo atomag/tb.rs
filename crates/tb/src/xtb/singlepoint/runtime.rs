@@ -283,7 +283,6 @@ impl SinglepointExecutionRuntime {
         self.interaction_cache = interaction_cache;
     }
 
-    #[cfg(test)]
     pub(crate) fn prepared_overlap(&self) -> Option<&Array2<Real>> {
         self.scf
             .geometry()

@@ -236,6 +236,11 @@ impl Gfn2Calculation {
         self.state.as_ref()
     }
 
+    /// Borrow the cached AO overlap matrix when SCF geometry preparation has already run.
+    pub fn overlap_cached(&self) -> Option<&Array2<Real>> {
+        self.work.prepared_overlap()
+    }
+
     /// Validate model reference occupations and resolved spin before restart import.
     pub fn validate_restart_reference(
         &self,

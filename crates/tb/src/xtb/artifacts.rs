@@ -412,7 +412,7 @@ mod tests {
         }
         let molden = std::fs::read_to_string(directory.join("orbitals.molden")).unwrap();
         assert!(molden.starts_with("[Molden Format]"));
-        let archive = hdf5_lite::File::open(directory.join("state.h5")).unwrap();
+        let archive = atomio::hdf5::File::open(directory.join("state.h5")).unwrap();
         assert_eq!(
             archive
                 .dataset("tb/basis/ao_to_atom")
