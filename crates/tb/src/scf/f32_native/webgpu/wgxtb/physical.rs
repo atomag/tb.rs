@@ -13,11 +13,14 @@ pub(crate) struct ResidentPhysicalInput<'a> {
     pub(crate) nuclear: f64,
 }
 
+const GRID_TILE_POINTS: usize = 1024;
+
 pub(super) struct ResidentPhysical {
     parameters: wgpu::Buffer,
     geometry: wgpu::Buffer,
     zero_probe: wgpu::Buffer,
-    mo: wgpu::Buffer,
+    val_grad_tile: wgpu::Buffer,
+    mo_tile: wgpu::Buffer,
     moments: wgpu::Buffer,
     semilocal: wgpu::Buffer,
     vv10: ResidentVv10,
@@ -27,13 +30,11 @@ pub(super) struct ResidentPhysical {
     grid_energy: wgpu::Buffer,
     one_two_action: wgpu::Buffer,
     xc_action: wgpu::Buffer,
-    partials: Option<wgpu::Buffer>,
     pub(super) density: wgpu::Buffer,
     pub(super) fock: wgpu::Buffer,
     pub(super) action: wgpu::Buffer,
     pub(super) energy: wgpu::Buffer,
     occupied: usize,
-    chunks: usize,
 }
 
 impl ResidentPhysical {
@@ -65,11 +66,7 @@ impl ResidentPhysical {
             WgxtbGpu::check_len(c, len, 1)?;
             c.create_output::<Ds>(label, len)
         };
-        let chunks = (4 * ng).div_ceil(GRID_CONTRACTION_CHUNK);
-        let partial_len = n
-            .checked_mul(occupied)
-            .and_then(|v| v.checked_mul(chunks))
-            .ok_or_else(|| invalid("resident physical partial size overflow"))?;
+        let tile_points = ng.min(GRID_TILE_POINTS);
         WgxtbGpu::check_len(c, geometry.len(), 1)?;
         Ok(Self {
             parameters: c.create_uniform(
@@ -83,7 +80,11 @@ impl ResidentPhysical {
             ),
             geometry: upload_ds(c, "wgxtb physical geometry", &geometry)?,
             zero_probe: output("wgxtb zero physical probe", n * n)?,
-            mo: output("wgxtb resident grid orbitals", 4 * ng * occupied)?,
+            val_grad_tile: output(
+                "wgxtb resident AO tile",
+                (4 * tile_points * n).max(n * occupied.max(1)),
+            )?,
+            mo_tile: output("wgxtb resident grid orbital tile", 4 * tile_points * occupied)?,
             moments: output("wgxtb resident grid moments", 6 * ng)?,
             semilocal: output("wgxtb resident semilocal potential", 4 * ng)?,
             vv10: ResidentVv10::new(
@@ -101,17 +102,11 @@ impl ResidentPhysical {
             grid_energy: output("wgxtb resident grid energy", ng)?,
             one_two_action: output("wgxtb resident one/two action", n * occupied)?,
             xc_action: output("wgxtb resident XC action", n * occupied)?,
-            partials: if chunks > 1 {
-                Some(output("wgxtb resident XC partials", partial_len)?)
-            } else {
-                None
-            },
             density: output("wgxtb resident density", n * n)?,
             fock: output("wgxtb resident Fock", n * n)?,
             action: output("wgxtb resident occupied action", n * occupied)?,
             energy: output("wgxtb resident physical energy", 2)?,
             occupied,
-            chunks,
         })
     }
 
@@ -149,42 +144,64 @@ impl ResidentPhysical {
             &[(1, occupied), (6, &self.density), (7, &self.packed_density)],
             n.pow(2).div_ceil(64) as u32,
         )?;
-        gpu.encode(
-            encoder,
-            "wgxtb_matmul_main",
-            [gpu.pairs, 1, gpu.pairs, 16],
-            &gpu.g_kernel,
-            Some(&self.packed_density),
-            &self.packed_fock,
-        )?;
-        self.dispatch(
-            gpu,
-            encoder,
-            "wgxtb_physical_fock_main",
-            &[
-                (1, &self.packed_fock),
-                (2, probe),
-                (5, &self.geometry),
-                (6, &self.fock),
-            ],
-            n.pow(2).div_ceil(64) as u32,
-        )?;
-        gpu.encode(
-            encoder,
-            "wgxtb_matmul_main",
-            [4 * ng, no, n, 2],
-            &gpu.val_grad,
-            Some(occupied),
-            &self.mo,
-        )?;
-        gpu.encode(
-            encoder,
-            "wgxtb_grid_density_main",
-            [ng, no, 0, 8],
-            &self.mo,
-            None,
-            &self.moments,
-        )?;
+        if let Some(ri) = &gpu.ri {
+            let tile_points = GRID_TILE_POINTS.min(ng).max(1);
+            let aux_tile = (4 * tile_points / no.max(1)).clamp(1, 64);
+            gpu.encode_ri_fock_1e2e(
+                encoder,
+                ri,
+                occupied,
+                no,
+                &self.packed_density,
+                &self.geometry,
+                probe,
+                &self.val_grad_tile,
+                aux_tile,
+                &self.fock,
+                0,
+            )?;
+        } else {
+            gpu.encode(
+                encoder,
+                "wgxtb_matmul_main",
+                [gpu.pairs, 1, gpu.pairs, 16],
+                &gpu.g_kernel,
+                Some(&self.packed_density),
+                &self.packed_fock,
+            )?;
+            self.dispatch(
+                gpu,
+                encoder,
+                "wgxtb_physical_fock_main",
+                &[
+                    (1, &self.packed_fock),
+                    (2, probe),
+                    (5, &self.geometry),
+                    (6, &self.fock),
+                ],
+                n.pow(2).div_ceil(64) as u32,
+            )?;
+        }
+        for g0 in (0..ng).step_by(GRID_TILE_POINTS) {
+            let clen = (ng - g0).min(GRID_TILE_POINTS);
+            gpu.encode_ao_tile(encoder, g0, clen, &self.val_grad_tile)?;
+            gpu.encode(
+                encoder,
+                "wgxtb_matmul_main",
+                [4 * clen, no, n, 2],
+                &self.val_grad_tile,
+                Some(occupied),
+                &self.mo_tile,
+            )?;
+            gpu.encode(
+                encoder,
+                "wgxtb_grid_density_main",
+                [clen, no, 0, 8 | (g0 << 8)],
+                &self.mo_tile,
+                None,
+                &self.moments,
+            )?;
+        }
         gpu.encode_wb97mv(encoder, ng, &self.moments, &self.semilocal)?;
         self.vv10.encode(gpu, encoder, &self.moments)?;
         self.dispatch(
@@ -201,29 +218,35 @@ impl ResidentPhysical {
             ],
             ng.div_ceil(64) as u32,
         )?;
-        gpu.encode(
-            encoder,
-            "wgxtb_grid_weight_main",
-            [ng, no, 0, 0],
-            &self.factors,
-            None,
-            &self.mo,
-        )?;
-        gpu.encode(
-            encoder,
-            "wgxtb_matmul_main",
-            [no, n, 4 * ng, if self.chunks > 1 { 5 } else { 1 }],
-            &self.mo,
-            Some(&gpu.val_grad),
-            self.partials.as_ref().unwrap_or(&self.xc_action),
-        )?;
-        if let Some(partials) = &self.partials {
+        let multi_tile = ng > GRID_TILE_POINTS;
+        for (tile_idx, g0) in (0..ng).step_by(GRID_TILE_POINTS).enumerate() {
+            let clen = (ng - g0).min(GRID_TILE_POINTS);
+            if multi_tile {
+                gpu.encode_ao_tile(encoder, g0, clen, &self.val_grad_tile)?;
+                gpu.encode(
+                    encoder,
+                    "wgxtb_matmul_main",
+                    [4 * clen, no, n, 2],
+                    &self.val_grad_tile,
+                    Some(occupied),
+                    &self.mo_tile,
+                )?;
+            }
             gpu.encode(
                 encoder,
-                "wgxtb_grid_reduce_main",
-                [no, n, self.chunks, 0],
-                partials,
+                "wgxtb_grid_weight_main",
+                [clen, no, 0, g0 << 8],
+                &self.factors,
                 None,
+                &self.mo_tile,
+            )?;
+            let flags = if tile_idx == 0 { 1 } else { 1 | 32 };
+            gpu.encode(
+                encoder,
+                "wgxtb_matmul_main",
+                [no, n, 4 * clen, flags],
+                &self.mo_tile,
+                Some(&self.val_grad_tile),
                 &self.xc_action,
             )?;
         }
@@ -282,11 +305,14 @@ impl WgxtbGpu {
         let probe = potential
             .map(|v| upload_ds(&self.context, "wgxtb physical probe", v))
             .transpose()?;
+        let mut commands = RecordedCommands::default();
+        graph.encode(self, &mut commands, &c, probe.as_ref())?;
         let mut encoder = self
             .context
             .device
             .create_command_encoder(&Default::default());
-        graph.encode(self, &mut encoder, &c, probe.as_ref())?;
+        commands.encode(&self.context, &mut encoder);
+        drop(commands);
         let ticket = self.context.begin_readback_many(
             encoder,
             &[

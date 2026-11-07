@@ -105,7 +105,7 @@ impl MatchedExternalWb97mV<'_> {
             native_coeff: self.native_coeff.as_slice(),
             native_fock: native_fock.as_slice(),
             native_energy,
-            ao_eri: &self.physical.eri,
+            ao_eri: &[],
             fragments: &fragments,
             rotation_mask: &rotation_mask,
             periodic: !matches!(self.physical.structure.periodic, PeriodicBoundary::None),

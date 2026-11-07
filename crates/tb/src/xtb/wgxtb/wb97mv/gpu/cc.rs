@@ -49,7 +49,7 @@ impl MatchedExternalWb97mV<'_> {
                 nq,
                 fragment: &fragment,
                 periodic: !matches!(self.physical.structure.periodic, PeriodicBoundary::None),
-                ao_eri: &self.physical.eri,
+                ao_eri: &[],
                 frame: frame.as_slice(),
                 reference_occ: ref_occ.as_slice(),
                 full_occ: full_occ.as_slice(),

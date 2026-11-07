@@ -452,3 +452,104 @@ fn wgxtb_periodic_lattice_translation_invariance() {
         "wgxtb lattice-translation gradient drift: +L={grad_diff_p:e}, -L={grad_diff_m:e}"
     );
 }
+
+#[test]
+fn wgxtb_ri_auxiliary_basis_fitting_error_audit() {
+    let (native, opts) = water(0.0);
+    let state = native.state().unwrap().unwrap();
+    let enlarged = EnlargedGaussianBasis::from_native(&native, &[1.0], 86, Some(WB97M_V_OMEGA)).unwrap();
+    let space = Wb97mVExternalSpace::from_native(&native, &[1.0], 0).unwrap();
+    let model = MatchedExternalWb97mV::prepare_from_space(&native, &opts, state, &space).unwrap();
+    let n = enlarged.overlap.nrows();
+    let npairs = n * (n + 1) / 2;
+
+    let x0 = vec![0.0; model.dimension()];
+    let (x_opt, ev_opt, _) = model.minimize(&x0, None, 1e-5, 40).unwrap();
+    let p_dim = model.retained_dimension();
+    let retained = model.prepare_retained(&x_opt[..p_dim]).unwrap();
+    let n0 = model.native_coeff.nrows();
+    let nq = model.frame.ncols() - n0;
+    let cq = bipartite_cayley_occ(model.nocc, nq, &x_opt[p_dim..]).unwrap();
+    let full_occ = &retained.ref_occ * &cq.u11 + model.frame.columns(n0, nq) * &cq.u21;
+    let dm = density(&full_occ, model.nocc);
+
+    // 1. Compare RI 1e+2e Fock matrix against 4-center g_kernel contraction:
+    let f_ri_occ = enlarged.ri.fock_1e2e_from_occ(&enlarged.hcore, &full_occ, &dm);
+    let f_ri_den = enlarged.ri.fock_1e2e_from_density(&enlarged.hcore, &dm);
+    let max_occ_vs_den = (&f_ri_occ - &f_ri_den).iter().map(|d| d.abs()).fold(0.0_f64, f64::max);
+    assert!(
+        max_occ_vs_den < 1e-6,
+        "fock_1e2e_from_occ vs fock_1e2e_from_density mismatch: {max_occ_vs_den:e}"
+    );
+
+    let g_kernel = enlarged.eri_lr.as_ref().unwrap();
+    let mut p_vec = vec![0.0_f64; npairs];
+    for i in 0..n {
+        let base = i * (i + 1) / 2;
+        for j in 0..i {
+            p_vec[base + j] = 2.0 * dm[[i, j]];
+        }
+        p_vec[base + i] = dm[[i, i]];
+    }
+    let mut f_4c = enlarged.hcore.clone();
+    for p_idx in 0..npairs {
+        let base = p_idx * (p_idx + 1) / 2;
+        let mut s = 0.0;
+        for q_idx in 0..=p_idx {
+            let g_pq = g_kernel[base + q_idx];
+            s += g_pq * p_vec[q_idx];
+        }
+        for q_idx in (p_idx + 1)..npairs {
+            let g_qp = g_kernel[q_idx * (q_idx + 1) / 2 + p_idx];
+            s += g_qp * p_vec[q_idx];
+        }
+        let i = (((8 * p_idx + 1) as f64).sqrt() as usize - 1) / 2;
+        let j = p_idx - i * (i + 1) / 2;
+        f_4c[[i, j]] += s;
+        if i != j {
+            f_4c[[j, i]] += s;
+        }
+    }
+    let e_2e_ri: f64 = 0.5 * (&dm * (&f_ri_occ - &enlarged.hcore)).sum();
+    let e_2e_4c: f64 = 0.5 * (&dm * (&f_4c - &enlarged.hcore)).sum();
+    let de_2e = (e_2e_ri - e_2e_4c).abs();
+    let rms_fock = ((&f_ri_occ - &f_4c).iter().map(|d| d * d).sum::<f64>() / ((n * n) as f64)).sqrt();
+
+    // 2. Compare active-space MO ERI blocks and RCCSD(T) correlation energy against 4-center ERI:
+    let mut mo_act = Array2::<f64>::zeros((n, n0));
+    for col in 0..model.nocc {
+        for row in 0..n {
+            mo_act[[row, col]] = full_occ[(row, col)];
+        }
+    }
+    for col in model.nocc..n0 {
+        for row in 0..n {
+            mo_act[[row, col]] = model.frame[(row, col)];
+        }
+    }
+    let mo_eri_ri = enlarged.ri.transform_mo_eri_pairs(&mo_act);
+    let blocks_ri = crate::xtb::wgxtb::ccsd::unpack_mo_eri_blocks(&mo_eri_ri, n0, model.nocc);
+    let blocks_4c = crate::xtb::wgxtb::ccsd::transform_packed_ao_eri_blocks(
+        &enlarged.eri,
+        n,
+        &mo_act,
+        model.nocc,
+    )
+    .unwrap();
+    let max_oovv_diff = (&blocks_ri.3 - &blocks_4c.3)
+        .iter()
+        .map(|d| d.abs())
+        .fold(0.0_f64, f64::max);
+    let grad = model.nuclear_gradient(&x_opt).unwrap();
+    println!(
+        "WGXTB_RI_AUDIT n={n} n_sig={} naux_full={} naux_lr={} |dE_2e|={de_2e:.3e} rms_dF={rms_fock:.3e} max|d(oovv)|={max_oovv_diff:.3e} E_tot={:.8} |grad|={:.3e}",
+        enlarged.ri.sig_pairs.len(),
+        enlarged.ri.naux_full,
+        enlarged.ri.naux_lr,
+        ev_opt.energy_hartree,
+        grad.iter().map(|g| g * g).sum::<f64>().sqrt(),
+    );
+    assert!(de_2e < 2e-4, "RI 2e energy fitting error too large: {de_2e:e}");
+    assert!(rms_fock < 2e-4, "RI Fock RMS fitting error too large: {rms_fock:e}");
+    assert!(max_oovv_diff < 5e-4, "RI active-space MO ERI fitting error too large: {max_oovv_diff:e}");
+}

@@ -565,10 +565,7 @@ impl GxtbCalculation {
 
     /// Evaluate the analytical nuclear gradient `(natoms, 3)` in Hartree/Bohr
     /// at the current converged SCF state without mutating the calculation session.
-    pub(crate) fn stationary_nuclear_gradient(
-        &self,
-        options: &ScfOptions,
-    ) -> Result<Array2<Real>> {
+    pub(crate) fn stationary_nuclear_gradient(&self, options: &ScfOptions) -> Result<Array2<Real>> {
         let (gradient, _sigma) = self.stationary_nuclear_gradient_and_sigma(options)?;
         Ok(gradient)
     }
@@ -584,9 +581,18 @@ impl GxtbCalculation {
         let state = self
             .state()?
             .ok_or_else(|| Error::InvalidInput("missing stationary state".into()))?;
-        let has_multipoles = state.qsh.first().is_some_and(|q| q.iter().any(|&v| v != 0.0))
-            || state.dpat.first().is_some_and(|d| d.iter().any(|&v| v != 0.0))
-            || state.qpat.first().is_some_and(|q| q.iter().any(|&v| v != 0.0));
+        let has_multipoles = state
+            .qsh
+            .first()
+            .is_some_and(|q| q.iter().any(|&v| v != 0.0))
+            || state
+                .dpat
+                .first()
+                .is_some_and(|d| d.iter().any(|&v| v != 0.0))
+            || state
+                .qpat
+                .first()
+                .is_some_and(|q| q.iter().any(|&v| v != 0.0));
         if has_multipoles {
             return crate::xtb::singlepoint::xtb_gxtb_nuclear_derivatives_at_state(
                 self.system.prepared_structure(),

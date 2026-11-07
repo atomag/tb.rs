@@ -128,7 +128,7 @@ pub(super) fn select_external_cc_virtuals(
     select_ranked_cc_virtuals(ranked, count)
 }
 
-fn select_ranked_cc_virtuals(
+pub(super) fn select_ranked_cc_virtuals(
     mut ranked: Vec<(usize, f64)>,
     count: usize,
 ) -> (Vec<usize>, Option<f64>) {

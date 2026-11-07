@@ -8,6 +8,7 @@ use crate::error::{Error, Result};
 mod execution_audit;
 mod gaussian_integrals;
 pub use gaussian_integrals::AoGridEvaluation;
+pub(crate) use gaussian_integrals::RiOperator;
 #[cfg(any(test, feature = "webgpu"))]
 pub(crate) use gaussian_integrals::EriSource;
 mod dft_grid;

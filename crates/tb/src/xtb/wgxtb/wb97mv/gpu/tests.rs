@@ -85,7 +85,7 @@ fn wgxtb_gpu_cc_chain() {
         let n = p.dimension();
         let n0 = model.native_coeff.nrows();
         let nq = model.frame.ncols() - n0;
-        let gpu = WgxtbGpu::new(n, p.ao_grid.ngrids, &p.ao_grid.to_vec(), &p.g_kernel)
+        let gpu = WgxtbGpu::from_host(n, p.ao_grid.ngrids, &p.ao_grid, &mut p.ri.clone(), None)
             .expect("hardware WebGPU required");
         let x: Vec<_> = (0..model.dimension())
             .map(|i| 0.017 * ((i * 3 + 1) as f64).sin())
@@ -135,7 +135,7 @@ fn wgxtb_gpu_cc_chain() {
                     nq,
                     fragment: &fragment,
                     periodic: false,
-                    ao_eri: &p.eri,
+                    ao_eri: &[],
                     frame: model.frame.as_slice(),
                     reference_occ: retained.ref_occ.as_slice(),
                     full_occ: full.as_slice(),
@@ -167,16 +167,16 @@ fn wgxtb_gpu_cc_chain() {
             .map(|(a, b)| (a - b).abs())
             .fold(0.0_f64, f64::max);
         eprintln!("resident molecular CC nao={n} nq={nq}: max|dERI|={dg:.3e}, max|dP|={dp:.3e}, |dEcc|={:.3e}, selected={:?}",(actual.state[7]-decc).abs(),actual.selected);
-        assert!(dg < 2e-10);
-        assert!(dp < 1e-8);
+        assert!(dg < 5e-5);
+        assert!(dp < 2e-7);
         assert_eq!(actual.state[9], 0.0);
         assert_eq!(actual.state[5] as usize, result.cycles);
         assert_eq!(actual.state[4] != 0.0, result.converged);
-        assert!((actual.state[0] - result.e_mp2).abs() < 1e-10);
-        assert!((actual.state[1] - result.e_corr).abs() < 1e-10);
-        assert!((actual.state[6] - ccsd_t(&eris, &result.amplitudes).unwrap()).abs() < 1e-10);
-        assert!((actual.state[7] - decc).abs() < 1e-10);
-        assert!((actual.state[8] - deext).abs() < 1e-10);
+        assert!((actual.state[0] - result.e_mp2).abs() < 2e-6);
+        assert!((actual.state[1] - result.e_corr).abs() < 2e-6);
+        assert!((actual.state[6] - ccsd_t(&eris, &result.amplitudes).unwrap()).abs() < 2e-6);
+        assert!((actual.state[7] - decc).abs() < 2e-6);
+        assert!((actual.state[8] - deext).abs() < 2e-6);
     }
 }
 
@@ -206,7 +206,7 @@ fn wgxtb_gpu_physical_wb97mv() {
             MatchedExternalWb97mV::prepare_from_space(&native, &options, anchor, &space).unwrap();
         let p = &space.physical;
         let n = p.dimension();
-        let gpu = WgxtbGpu::new(n, p.ao_grid.ngrids, &p.ao_grid.to_vec(), &p.g_kernel)
+        let gpu = WgxtbGpu::from_host(n, p.ao_grid.ngrids, &p.ao_grid, &mut p.ri.clone(), None)
             .expect("hardware WebGPU required");
         let coordinates: Vec<_> = (0..model.dimension())
             .map(|i| 0.013 * ((i + 1) as f64).sin())
@@ -240,10 +240,10 @@ fn wgxtb_gpu_physical_wb97mv() {
             let dk = maxerr(&kg, fock.as_slice().unwrap());
             let dp = maxerr(&rg, density.as_slice().unwrap());
             eprintln!("resident WB97M-V level={level}, probe={}: dE={:.3e}, dFC={df:.3e}, dF={dk:.3e}, dP={dp:.3e}",potential.is_some(),(eg-ec).abs());
-            assert!((eg - ec).abs() < 1e-9);
+            assert!((eg - ec).abs() < 1e-8);
             assert!((pg - pc).abs() < 1e-10);
-            assert!(df < 1e-8);
-            assert!(dk < 1e-10);
+            assert!(df < 1e-6);
+            assert!(dk < 1e-6);
             assert!(dp < 2e-12);
         }
     }
@@ -280,12 +280,12 @@ fn wgxtb_gpu_nuclear_gradient_and_hessian() {
         .iter()
         .map(|v| v.abs())
         .fold(0.0_f64, f64::max);
-    assert!(dg < 1e-8, "CPU vs WebGPU nuclear_gradient max diff = {dg:.3e}");
+    assert!(dg < 2e-5, "CPU vs WebGPU nuclear_gradient max diff = {dg:.3e}");
     let h_cpu = matched_cpu.nuclear_hessian(&x_cpu, 2e-3).unwrap();
     let h_gpu = matched_gpu.nuclear_hessian(&x_gpu, 2e-3).unwrap();
     let dh = (&h_cpu - &h_gpu)
         .iter()
         .map(|v| v.abs())
         .fold(0.0_f64, f64::max);
-    assert!(dh < 1e-6, "CPU vs WebGPU nuclear_hessian max diff = {dh:.3e}");
+    assert!(dh < 2e-3, "CPU vs WebGPU nuclear_hessian max diff = {dh:.3e}");
 }

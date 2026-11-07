@@ -241,9 +241,39 @@ pub fn transform_packed_ao_eri_blocks(
             Array4::zeros((nvir, nvir, nvir, nvir)),
         ));
     }
-    let n_mo_pair = nmo * (nmo + 1) / 2;
     let mo_packed = transform::staged_pairs(packed_eri, nao, mo_act)?;
-    // 4. Unpack symmetric MO pairs into the 7 required RCCSD(T) blocks.
+    Ok(unpack_mo_eri_blocks(&mo_packed, nmo, nocc))
+}
+
+/// Unpack a symmetric active-space MO-pair ERI matrix `mo_packed` of shape `(n_mo_pair, n_mo_pair)`
+/// (`n_mo_pair = nmo * (nmo + 1) / 2`) into the 7 required `RCCSD(T)` blocks
+/// `(oooo, ovoo, ovov, oovv, ovvo, ovvv, vvvv)`.
+pub fn unpack_mo_eri_blocks(
+    mo_packed: &Array2<Real>,
+    nmo: usize,
+    nocc: usize,
+) -> (
+    Array4<Real>,
+    Array4<Real>,
+    Array4<Real>,
+    Array4<Real>,
+    Array4<Real>,
+    Array4<Real>,
+    Array4<Real>,
+) {
+    let nvir = nmo.saturating_sub(nocc);
+    if nocc == 0 || nvir == 0 {
+        return (
+            Array4::zeros((nocc, nocc, nocc, nocc)),
+            Array4::zeros((nocc, nvir, nocc, nocc)),
+            Array4::zeros((nocc, nvir, nocc, nvir)),
+            Array4::zeros((nocc, nocc, nvir, nvir)),
+            Array4::zeros((nocc, nvir, nvir, nocc)),
+            Array4::zeros((nocc, nvir, nvir, nvir)),
+            Array4::zeros((nvir, nvir, nvir, nvir)),
+        );
+    }
+    let n_mo_pair = nmo * (nmo + 1) / 2;
     let mp_s = mo_packed.as_slice().expect("contiguous mo_packed");
     let mut oooo = Array4::<Real>::zeros((nocc, nocc, nocc, nocc));
     let mut ovoo = Array4::<Real>::zeros((nocc, nvir, nocc, nocc));
@@ -304,7 +334,7 @@ pub fn transform_packed_ao_eri_blocks(
         }
     }
 
-    Ok((oooo, ovoo, ovov, oovv, ovvo, ovvv, vvvv))
+    (oooo, ovoo, ovov, oovv, ovvo, ovvv, vvvv)
 }
 
 // ============================================================================

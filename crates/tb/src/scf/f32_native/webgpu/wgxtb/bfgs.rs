@@ -1,11 +1,13 @@
-//! GPU-owned BFGS state. The host only submits work and observes integer status.
+//! GPU-owned L-BFGS state. The host only submits work and observes integer status.
 use super::*;
+
+const LBFGS_HISTORY: usize = 8;
 
 pub(super) struct ResidentBfgs {
     parameters: wgpu::Buffer,
     settings: wgpu::Buffer,
     mask: wgpu::Buffer,
-    inverse: wgpu::Buffer,
+    history: wgpu::Buffer,
     vectors: wgpu::Buffer,
     scalars: wgpu::Buffer,
     pub(super) control: wgpu::Buffer,
@@ -36,7 +38,7 @@ impl ResidentBfgs {
             WgxtbGpu::check_len(c, len, 1)?;
             c.create_output::<Ds>(label, len)
         };
-        let matrix_len = WgxtbGpu::check_len(c, dim, dim)?;
+        let history_len = WgxtbGpu::check_len(c, 2 * LBFGS_HISTORY, dim)?;
         Ok(Self {
             parameters: c.create_uniform(
                 "wgxtb BFGS shape",
@@ -53,10 +55,10 @@ impl ResidentBfgs {
                     .map_err(|_| invalid("BFGS control layout"))?,
             ),
             mask: c.create_storage("wgxtb fragment rotation mask", mask)?,
-            inverse: output("wgxtb resident BFGS inverse Hessian", matrix_len)?,
-            vectors: output("wgxtb resident BFGS vectors", 4 * dim)?,
-            scalars: output("wgxtb resident BFGS scalars", 8)?,
-            control: c.create_output::<u32>("wgxtb resident optimizer status", 4)?,
+            history: output("wgxtb resident L-BFGS history", history_len)?,
+            vectors: output("wgxtb resident BFGS vectors", 3 * dim)?,
+            scalars: output("wgxtb resident BFGS scalars", 24)?,
+            control: c.create_output::<u32>("wgxtb resident optimizer status", 8)?,
             accepted_x: output("wgxtb resident accepted coordinates", full)?,
             trial_x: c.create_mutable_readback_storage(
                 "wgxtb resident trial coordinates",
@@ -96,7 +98,7 @@ impl ResidentBfgs {
         &self,
         gpu: &WgxtbGpu,
         encoder: &mut impl CommandSink,
-        diagonal: &wgpu::Buffer,
+        _diagonal: &wgpu::Buffer,
         gradient: &wgpu::Buffer,
         energy: &wgpu::Buffer,
         status: &wgpu::Buffer,
@@ -110,10 +112,8 @@ impl ResidentBfgs {
                 (2, &self.trial_x),
                 (3, &self.accepted_g),
                 (4, gradient),
-                (5, diagonal),
-                (6, &self.inverse),
             ],
-            self.full.max(self.dim * self.dim),
+            self.full,
         )?;
         self.dispatch(
             gpu,
@@ -140,22 +140,11 @@ impl ResidentBfgs {
         self.dispatch(
             gpu,
             encoder,
-            "wgxtb_bfgs_direction_main",
-            &[
-                (3, &self.accepted_g),
-                (6, &self.inverse),
-                (7, &self.vectors),
-                (10, &self.mask),
-            ],
-            self.dim,
-        )?;
-        self.dispatch(
-            gpu,
-            encoder,
             "wgxtb_bfgs_dir_main",
             &[
                 (3, &self.accepted_g),
                 (5, diagonal),
+                (6, &self.history),
                 (7, &self.vectors),
                 (8, &self.scalars),
                 (9, &self.control),
@@ -163,13 +152,6 @@ impl ResidentBfgs {
                 (11, &self.settings),
             ],
             64,
-        )?;
-        self.dispatch(
-            gpu,
-            encoder,
-            "wgxtb_bfgs_reset_main",
-            &[(5, diagonal), (6, &self.inverse), (9, &self.control)],
-            self.dim * self.dim,
         )
     }
     pub(super) fn trial(&self, gpu: &WgxtbGpu, encoder: &mut impl CommandSink) -> Result<()> {
@@ -228,28 +210,13 @@ impl ResidentBfgs {
         self.dispatch(
             gpu,
             encoder,
-            "wgxtb_bfgs_hy_main",
-            &[(6, &self.inverse), (7, &self.vectors), (9, &self.control)],
-            self.dim,
-        )?;
-        self.dispatch(
-            gpu,
-            encoder,
-            "wgxtb_bfgs_ctrl_main",
-            &[(7, &self.vectors), (8, &self.scalars), (9, &self.control)],
-            64,
-        )?;
-        self.dispatch(
-            gpu,
-            encoder,
             "wgxtb_bfgs_update_main",
             &[
-                (6, &self.inverse),
+                (6, &self.history),
                 (7, &self.vectors),
-                (8, &self.scalars),
                 (9, &self.control),
             ],
-            self.dim * self.dim,
+            self.dim,
         )?;
         self.dispatch(
             gpu,
@@ -272,7 +239,8 @@ impl ResidentBfgs {
         gpu: &WgxtbGpu,
         encoder: wgpu::CommandEncoder,
     ) -> Result<[u32; 4]> {
-        gpu.context
+        let out = gpu
+            .context
             .begin_readback_many(
                 encoder,
                 &[(&self.control, 16)],
@@ -281,6 +249,8 @@ impl ResidentBfgs {
             .finish(|s| {
                 let words = pod_vec_from_bytes::<u32>(s[0], 4, "wgxtb optimizer status")?;
                 Ok([words[0], words[1], words[2], words[3]])
-            })
+            });
+        gpu.context.reclaim_resources();
+        out
     }
 }

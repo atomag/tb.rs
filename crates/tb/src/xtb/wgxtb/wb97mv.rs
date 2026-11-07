@@ -97,27 +97,55 @@ where
         return Ok((x, current, 0));
     }
 
-    let mut inv_h = DMatrix::<f64>::zeros(dim, dim);
-    for i in 0..dim {
-        inv_h[(i, i)] = 1.0 / diag_precond[i].max(0.25);
-    }
+    const LBFGS_HISTORY: usize = 8;
+    let mut s_hist: Vec<Vec<f64>> = Vec::with_capacity(LBFGS_HISTORY);
+    let mut y_hist: Vec<Vec<f64>> = Vec::with_capacity(LBFGS_HISTORY);
+    let mut rho_hist: Vec<f64> = Vec::with_capacity(LBFGS_HISTORY);
+    let mut alphas = [0.0_f64; LBFGS_HISTORY];
+    let mut dir_vec = vec![0.0_f64; dim];
 
     for iteration in 0..max_iter {
-        let g = nalgebra::DVector::from_column_slice(&current.gradient);
-        let mut dir_vec = -&inv_h * &g;
-        let mut slope = dir_vec.dot(&g);
-        if !slope.is_finite() || slope >= -1e-14 * dir_vec.norm() * g.norm() {
-            inv_h.fill(0.0);
-            for i in 0..dim {
-                inv_h[(i, i)] = 1.0 / diag_precond[i].max(0.25);
-            }
-            dir_vec = -&inv_h * &g;
-            slope = dir_vec.dot(&g);
+        let g = &current.gradient;
+        for (d, &gi) in dir_vec.iter_mut().zip(g) {
+            *d = -gi;
         }
-        let step_len = dir_vec.norm();
+        for k in (0..s_hist.len()).rev() {
+            let dot_sq: f64 = s_hist[k].iter().zip(&dir_vec).map(|(&s, &q)| s * q).sum();
+            let alpha_k = rho_hist[k] * dot_sq;
+            alphas[k] = alpha_k;
+            for (q, &y) in dir_vec.iter_mut().zip(&y_hist[k]) {
+                *q -= alpha_k * y;
+            }
+        }
+        for (q, &diag) in dir_vec.iter_mut().zip(diag_precond) {
+            *q /= diag.max(0.25);
+        }
+        for k in 0..s_hist.len() {
+            let dot_yr: f64 = y_hist[k].iter().zip(&dir_vec).map(|(&y, &r)| y * r).sum();
+            let beta_k = rho_hist[k] * dot_yr;
+            let diff = alphas[k] - beta_k;
+            for (r, &s) in dir_vec.iter_mut().zip(&s_hist[k]) {
+                *r += diff * s;
+            }
+        }
+        let mut slope: f64 = dir_vec.iter().zip(g).map(|(&d, &gi)| d * gi).sum();
+        let mut step_len = norm(&dir_vec);
+        let g_norm = norm(g);
+        if !slope.is_finite() || slope >= -1e-14 * step_len * g_norm {
+            s_hist.clear();
+            y_hist.clear();
+            rho_hist.clear();
+            for ((d, &gi), &diag) in dir_vec.iter_mut().zip(g).zip(diag_precond) {
+                *d = -gi / diag.max(0.25);
+            }
+            slope = dir_vec.iter().zip(g).map(|(&d, &gi)| d * gi).sum();
+            step_len = norm(&dir_vec);
+        }
         if step_len > 0.3 {
             let scale = 0.3 / step_len;
-            dir_vec *= scale;
+            for d in &mut dir_vec {
+                *d *= scale;
+            }
             slope *= scale;
         }
         let mut accepted = None;
@@ -145,21 +173,23 @@ where
         if norm(&next_eval.gradient) < grad_tol {
             return Ok((next_x, next_eval, iteration + 1));
         }
-        let s = nalgebra::DVector::from_fn(dim, |i, _| next_x[i] - x[i]);
-        let y = nalgebra::DVector::from_fn(dim, |i, _| next_eval.gradient[i] - current.gradient[i]);
-        let sy = s.dot(&y);
-        if sy.is_finite() && sy > 1e-14 * s.norm() * y.norm() {
-            let rho = 1.0 / sy;
-            let hy = &inv_h * &y;
-            let yhy = y.dot(&hy);
-            let coef = (1.0 + rho * yhy) * rho;
-            for i in 0..dim {
-                for j in 0..=i {
-                    let val = inv_h[(i, j)] - rho * (s[i] * hy[j] + hy[i] * s[j]) + coef * s[i] * s[j];
-                    inv_h[(i, j)] = val;
-                    inv_h[(j, i)] = val;
-                }
+        let s: Vec<f64> = next_x.iter().zip(&x).map(|(&nx, &ox)| nx - ox).collect();
+        let y: Vec<f64> = next_eval
+            .gradient
+            .iter()
+            .zip(&current.gradient)
+            .map(|(&ng, &og)| ng - og)
+            .collect();
+        let sy: f64 = s.iter().zip(&y).map(|(&si, &yi)| si * yi).sum();
+        if sy.is_finite() && sy > 1e-14 * norm(&s) * norm(&y) {
+            if s_hist.len() == LBFGS_HISTORY {
+                s_hist.remove(0);
+                y_hist.remove(0);
+                rho_hist.remove(0);
             }
+            s_hist.push(s);
+            y_hist.push(y);
+            rho_hist.push(1.0 / sy);
         }
         x = next_x;
         current = next_eval;
@@ -230,10 +260,8 @@ pub struct PhysicalWb97mV {
     pub(crate) structure: Structure,
     pub(crate) overlap: Array2<f64>,
     hcore: Array2<f64>,
-    eri: std::sync::Arc<Vec<f64>>,
-    #[cfg_attr(not(feature = "webgpu"), allow(dead_code))]
-    eri_source: Option<std::sync::Arc<super::gaussian_integrals::EriSource>>,
-    g_kernel: std::sync::Arc<Vec<f64>>,
+    pub(crate) ri: std::sync::Arc<super::gaussian_integrals::RiOperator>,
+    pub(crate) cc_host_enabled: bool,
     grid: MolecularGrid,
     ao_grid: AoGridEvaluation,
     vv10_indices: Vec<usize>,
@@ -292,10 +320,10 @@ impl PhysicalWb97mV {
         &self.overlap
     }
 
-    /// Packed lower-triangular 4-center Coulomb AO ERI tensor `(μν|λσ)`.
+    /// Screen-packed full-range 3-center RI Coulomb factor $B^{\text{full}}_{\mu\nu, Q}$.
     /// Empty after GPU activation transfers ownership of the integrals to the device.
-    pub fn eri(&self) -> &[f64] {
-        &self.eri
+    pub fn eri(&self) -> &[f32] {
+        &self.ri.b_full
     }
 
     /// Number of molecular quadrature grid points.
@@ -322,7 +350,7 @@ impl PhysicalWb97mV {
     /// Keep a CPU-space clone before activation when a dense CPU oracle is required.
     pub fn energy_fock(&self, p: &Array2<f64>) -> Result<(f64, Array2<f64>)> {
         let n = self.dimension();
-        if self.g_kernel.is_empty() {
+        if self.ri.is_empty() {
             return Err(invalid("CPU energy_fock requires host integrals; retain a CPU space before with_webgpu"));
         }
         if p.dim() != (n, n) || !symmetric(p) {
@@ -333,42 +361,9 @@ impl PhysicalWb97mV {
             return Err(invalid("density changes physical valence electron count"));
         }
 
-        // 1. One-electron + Coulomb + range-separated exact exchange (c_SR = 0.15, c_LR = 1.0, omega = 0.3).
-        let mut f_1e2e = self.hcore.clone();
+        // 1. One-electron + RI-J + range-separated RI-K (c_SR = 0.15, c_LR = 1.0, omega = 0.3).
         let p_slice = p.as_slice().ok_or_else(|| invalid("non-contiguous density"))?;
-        let npairs = n * (n + 1) / 2;
-        let mut p_pack = vec![0.0; npairs];
-        for k in 0..n {
-            let base = k * (k + 1) / 2;
-            let p_row = &p_slice[k * n..k * n + k];
-            for l in 0..k {
-                p_pack[base + l] = 2.0 * p_row[l];
-            }
-            p_pack[base + k] = p_slice[k * n + k];
-        }
-        let mut f_pack = vec![0.0; npairs];
-        for p_idx in 0..npairs {
-            let row_start = p_idx * (p_idx + 1) / 2;
-            let g_row = &self.g_kernel[row_start..row_start + p_idx + 1];
-            let p_p = p_pack[p_idx];
-            let mut sum = 0.0;
-            for q_idx in 0..p_idx {
-                let g_pq = g_row[q_idx];
-                sum += g_pq * p_pack[q_idx];
-                f_pack[q_idx] += g_pq * p_p;
-            }
-            f_pack[p_idx] += sum + g_row[p_idx] * p_p;
-        }
-        let mut pair_idx = 0;
-        for i in 0..n {
-            for j in 0..=i {
-                f_1e2e[[i, j]] += f_pack[pair_idx];
-                if i != j {
-                    f_1e2e[[j, i]] = f_1e2e[[i, j]];
-                }
-                pair_idx += 1;
-            }
-        }
+        let f_1e2e = self.ri.fock_1e2e_from_density(&self.hcore, p);
         let e_1e2e = self.nuclear
             + 0.5
                 * p.iter()
@@ -509,45 +504,13 @@ impl PhysicalWb97mV {
             return self.energy_fock_occ_webgpu(gpu, c_occ, p, potential);
         }
         let n = self.dimension();
+        if self.ri.is_empty() {
+            return Err(invalid(
+                "CPU energy_fock_occ requires host integrals; retain a CPU space before with_webgpu",
+            ));
+        }
         let nocc = c_occ.ncols();
-        let p_slice = p.as_slice().ok_or_else(|| invalid("non-contiguous density"))?;
-        let npairs = n * (n + 1) / 2;
-        let mut p_pack = vec![0.0; npairs];
-        for k in 0..n {
-            let base = k * (k + 1) / 2;
-            let p_row = &p_slice[k * n..k * n + k];
-            for l in 0..k {
-                p_pack[base + l] = 2.0 * p_row[l];
-            }
-            p_pack[base + k] = p_slice[k * n + k];
-        }
-
-        let mut f_1e2e = self.hcore.clone();
-        let f_slice = f_1e2e
-            .as_slice_mut()
-            .ok_or_else(|| invalid("non-contiguous f_1e2e"))?;
-        let mut f_pack = vec![0.0; npairs];
-        for p_idx in 0..npairs {
-            let row_start = p_idx * (p_idx + 1) / 2;
-            let g_row = &self.g_kernel[row_start..row_start + p_idx + 1];
-            let p_p = p_pack[p_idx];
-            let mut sum = 0.0;
-            for q_idx in 0..p_idx {
-                let g_pq = g_row[q_idx];
-                sum += g_pq * p_pack[q_idx];
-                f_pack[q_idx] += g_pq * p_p;
-            }
-            f_pack[p_idx] += sum + g_row[p_idx] * p_p;
-        }
-        let mut pair_idx = 0;
-        for i in 0..n {
-            for j in 0..=i {
-                let val = f_slice[i * n + j] + f_pack[pair_idx];
-                f_slice[i * n + j] = val;
-                f_slice[j * n + i] = val;
-                pair_idx += 1;
-            }
-        }
+        let mut f_1e2e = self.ri.fock_1e2e_from_occ(&self.hcore, c_occ, p);
         let e_1e2e = self.nuclear
             + 0.5
                 * p.iter()
@@ -562,39 +525,51 @@ impl PhysicalWb97mV {
         }
         let mut fc_occ = matrix(&f_1e2e) * c_occ;
 
-        // 2. Evaluate occupied MOs psi_i(r) and grad psi_i(r) on the quadrature grid in L2-resident chunks.
+        // 2. Evaluate occupied MOs psi_i(r) and grad psi_i(r) on the quadrature grid in L2-resident compact tiles.
         const GRID_CHUNK: usize = 512;
         let ngrids = self.ao_grid.ngrids;
         let max_chunk = GRID_CHUNK.min(ngrids).max(1);
-        let (ao_cache, keep_mo) = self.grid_cache.plan(&self.ao_grid, nocc)?;
-        let mut vg_chunk = vec![0.0; if ao_cache.is_some() { 0 } else { 4 * max_chunk * n }];
-        let mo_rows = if keep_mo { ngrids } else { max_chunk };
-        let mut mo_grid = Array2::<f64>::zeros((4 * mo_rows, nocc));
-        let c_row_view = ndarray::ArrayView2::from_shape((nocc, n), c_occ.as_slice())
-            .map_err(|e| invalid(&format!("c_occ view error: {e}")))?;
+        let cached_tiles = self.grid_cache.compact_tiles(&self.ao_grid);
+        let mut scratch_tile = super::gaussian_integrals::CompactAoTile::default();
+        let mut mo_grid = Array2::<f64>::zeros((4 * max_chunk, nocc));
+        let mut c_active_buf = vec![0.0_f64; n * nocc];
+        let mut fc_active_buf = vec![0.0_f64; nocc * n];
+        let c_slice = c_occ.as_slice();
 
         let mut rho = vec![0.0; ngrids];
         let mut grad_rho = vec![[0.0; 3]; ngrids];
         let mut sigma = vec![0.0; ngrids];
         let mut tau = vec![0.0; ngrids];
 
-        for chunk_start in (0..ngrids).step_by(GRID_CHUNK) {
+        for (chunk_idx, chunk_start) in (0..ngrids).step_by(GRID_CHUNK).enumerate() {
             let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
             let clen = chunk_end - chunk_start;
-            let vg = if let Some(values) = ao_cache {
-                &values[4 * chunk_start * n..4 * chunk_end * n]
+            let tile = if let Some(t) = cached_tiles.get(chunk_idx) {
+                t
             } else {
-                self.ao_grid.evaluate_chunk(chunk_start, chunk_end, &mut vg_chunk[..4 * clen * n]);
-                &vg_chunk[..4 * clen * n]
+                self.ao_grid
+                    .evaluate_compact_chunk(chunk_start, chunk_end, &mut scratch_tile);
+                &scratch_tile
             };
-            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n), vg)
-                .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
-            let first = if keep_mo { chunk_start } else { 0 };
-            {
-                let mut mo_view = mo_grid.slice_mut(ndarray::s![4 * first..4 * (first + clen), ..]);
-                ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_row_view.t(), 0.0, &mut mo_view);
+            let n_active = tile.active_aos.len();
+            if n_active == 0 {
+                continue;
             }
-            let mo_s = &mo_grid.as_slice().expect("contiguous mo_grid")[4 * first * nocc..];
+            for (k, &ao) in tile.active_aos.iter().enumerate() {
+                for i in 0..nocc {
+                    c_active_buf[k * nocc + i] = c_slice[i * n + ao];
+                }
+            }
+            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n_active), &tile.values)
+                .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
+            let c_act_view =
+                ndarray::ArrayView2::from_shape((n_active, nocc), &c_active_buf[..n_active * nocc])
+                    .map_err(|e| invalid(&format!("c_active view error: {e}")))?;
+            {
+                let mut mo_view = mo_grid.slice_mut(ndarray::s![..4 * clen, ..]);
+                ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_act_view, 0.0, &mut mo_view);
+            }
+            let mo_s = mo_grid.as_slice().expect("contiguous mo_grid");
             for g_local in 0..clen {
                 let g = chunk_start + g_local;
                 let base = 4 * g_local * nocc;
@@ -625,26 +600,37 @@ impl PhysicalWb97mV {
 
         // 3. Semilocal Libxc 531 omegaB97M-V MGGA + coarse-grid nonlocal VV10.
         let (sl, mut e_xc) = self.xc_potential(&rho, &sigma, &tau)?;
-        let mut fc_row_view = ndarray::ArrayViewMut2::from_shape((nocc, n), fc_occ.as_mut_slice())
-            .map_err(|e| invalid(&format!("fc_occ view error: {e}")))?;
-        for chunk_start in (0..ngrids).step_by(GRID_CHUNK) {
+        let fc_slice = fc_occ.as_mut_slice();
+        for (chunk_idx, chunk_start) in (0..ngrids).step_by(GRID_CHUNK).enumerate() {
             let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
             let clen = chunk_end - chunk_start;
-            let vg = if let Some(values) = ao_cache {
-                &values[4 * chunk_start * n..4 * chunk_end * n]
+            let tile = if let Some(t) = cached_tiles.get(chunk_idx) {
+                t
             } else {
-                self.ao_grid.evaluate_chunk(chunk_start, chunk_end, &mut vg_chunk[..4 * clen * n]);
-                &vg_chunk[..4 * clen * n]
+                self.ao_grid
+                    .evaluate_compact_chunk(chunk_start, chunk_end, &mut scratch_tile);
+                &scratch_tile
             };
-            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n), vg)
+            let n_active = tile.active_aos.len();
+            if n_active == 0 {
+                continue;
+            }
+            for (k, &ao) in tile.active_aos.iter().enumerate() {
+                for i in 0..nocc {
+                    c_active_buf[k * nocc + i] = c_slice[i * n + ao];
+                }
+            }
+            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n_active), &tile.values)
                 .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
-            let first = if keep_mo { chunk_start } else { 0 };
-            if !keep_mo {
+            let c_act_view =
+                ndarray::ArrayView2::from_shape((n_active, nocc), &c_active_buf[..n_active * nocc])
+                    .map_err(|e| invalid(&format!("c_active view error: {e}")))?;
+            {
                 let mut mo_view = mo_grid.slice_mut(ndarray::s![..4 * clen, ..]);
-                ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_row_view.t(), 0.0, &mut mo_view);
+                ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_act_view, 0.0, &mut mo_view);
             }
             {
-                let mo_s = &mut mo_grid.as_slice_mut().expect("contiguous mo_grid")[4 * first * nocc..];
+                let mo_s = mo_grid.as_slice_mut().expect("contiguous mo_grid");
                 for g_local in 0..clen {
                     let g = chunk_start + g_local;
                     let base = 4 * g_local * nocc;
@@ -673,8 +659,20 @@ impl PhysicalWb97mV {
                     }
                 }
             }
-            let mo_view = mo_grid.slice(ndarray::s![4 * first..4 * (first + clen), ..]);
-            ndarray::linalg::general_mat_mul(1.0, &mo_view.t(), &vg_view, 1.0, &mut fc_row_view);
+            let mo_view = mo_grid.slice(ndarray::s![..4 * clen, ..]);
+            let mut fc_act_view = ndarray::ArrayViewMut2::from_shape(
+                (nocc, n_active),
+                &mut fc_active_buf[..nocc * n_active],
+            )
+            .map_err(|e| invalid(&format!("fc_active view error: {e}")))?;
+            ndarray::linalg::general_mat_mul(1.0, &mo_view.t(), &vg_view, 0.0, &mut fc_act_view);
+            for i in 0..nocc {
+                let row_in = &fc_active_buf[i * n_active..(i + 1) * n_active];
+                let col_out = &mut fc_slice[i * n..(i + 1) * n];
+                for (k, &ao) in tile.active_aos.iter().enumerate() {
+                    col_out[ao] += row_in[k];
+                }
+            }
         }
 
         let total_energy = e_1e2e + e_xc;
@@ -739,7 +737,7 @@ impl PhysicalWb97mV {
         p_beta: &Array2<f64>,
     ) -> Result<(f64, [Array2<f64>; 2])> {
         let n = self.dimension();
-        if self.g_kernel.is_empty() || self.eri.is_empty() {
+        if self.ri.is_empty() {
             return Err(invalid(
                 "CPU energy_fock_polarized requires host integrals; retain a CPU space before with_webgpu",
             ));
@@ -771,61 +769,9 @@ impl PhysicalWb97mV {
         let pb_s = p_beta
             .as_slice()
             .ok_or_else(|| invalid("non-contiguous beta density"))?;
-        let npairs = n * (n + 1) / 2;
-        let mut p_tot_pack = vec![0.0; npairs];
-        let mut p_s_pack = vec![0.0; npairs];
-        for k in 0..n {
-            let base = k * (k + 1) / 2;
-            let pa_row = &pa_s[k * n..k * n + k];
-            let pb_row = &pb_s[k * n..k * n + k];
-            for l in 0..k {
-                p_tot_pack[base + l] = 2.0 * (pa_row[l] + pb_row[l]);
-                p_s_pack[base + l] = 2.0 * (pa_row[l] - pb_row[l]);
-            }
-            p_tot_pack[base + k] = pa_s[k * n + k] + pb_s[k * n + k];
-            p_s_pack[base + k] = pa_s[k * n + k] - pb_s[k * n + k];
-        }
-
-        let mut f_tot_pack = vec![0.0; npairs];
-        let mut f_s_pack = vec![0.0; npairs];
-        for p_idx in 0..npairs {
-            let row_start = p_idx * (p_idx + 1) / 2;
-            let g_row = &self.g_kernel[row_start..row_start + p_idx + 1];
-            let eri_row = &self.eri[row_start..row_start + p_idx + 1];
-            let pt_p = p_tot_pack[p_idx];
-            let ps_p = p_s_pack[p_idx];
-            let mut sum_tot = 0.0;
-            let mut sum_s = 0.0;
-            for q_idx in 0..p_idx {
-                let g_pq = g_row[q_idx];
-                let k_pq = g_pq - eri_row[q_idx];
-                sum_tot += g_pq * p_tot_pack[q_idx];
-                f_tot_pack[q_idx] += g_pq * pt_p;
-                sum_s += k_pq * p_s_pack[q_idx];
-                f_s_pack[q_idx] += k_pq * ps_p;
-            }
-            let g_pp = g_row[p_idx];
-            let k_pp = g_pp - eri_row[p_idx];
-            f_tot_pack[p_idx] += sum_tot + g_pp * pt_p;
-            f_s_pack[p_idx] += sum_s + k_pp * ps_p;
-        }
-
-        let mut f_1e2e_a = self.hcore.clone();
-        let mut f_1e2e_b = self.hcore.clone();
-        let mut pair_idx = 0;
-        for i in 0..n {
-            for j in 0..=i {
-                let ft = f_tot_pack[pair_idx];
-                let fs = f_s_pack[pair_idx];
-                let va = f_1e2e_a[[i, j]] + ft + fs;
-                let vb = f_1e2e_b[[i, j]] + ft - fs;
-                f_1e2e_a[[i, j]] = va;
-                f_1e2e_a[[j, i]] = va;
-                f_1e2e_b[[i, j]] = vb;
-                f_1e2e_b[[j, i]] = vb;
-                pair_idx += 1;
-            }
-        }
+        let [f_1e2e_a, f_1e2e_b] = self
+            .ri
+            .fock_1e2e_polarized_from_density(&self.hcore, &[p_alpha.clone(), p_beta.clone()]);
         let e_1e2e = self.nuclear
             + 0.5
                 * (p_alpha
@@ -1001,7 +947,7 @@ impl PhysicalWb97mV {
         potential: Option<&[Array2<f64>; 2]>,
     ) -> Result<(f64, f64, [DMatrix<f64>; 2], [Array2<f64>; 2])> {
         let n = self.dimension();
-        if self.g_kernel.is_empty() || self.eri.is_empty() {
+        if self.ri.is_empty() {
             return Err(invalid(
                 "CPU energy_fock_occ_polarized requires host integrals; retain a CPU space before with_webgpu",
             ));
@@ -1009,73 +955,8 @@ impl PhysicalWb97mV {
         let noa = c_occ[0].ncols();
         let nob = c_occ[1].ncols();
         let nocc_tot = noa + nob;
-        let pa_s = p[0]
-            .as_slice()
-            .ok_or_else(|| invalid("non-contiguous alpha density"))?;
-        let pb_s = p[1]
-            .as_slice()
-            .ok_or_else(|| invalid("non-contiguous beta density"))?;
-        let npairs = n * (n + 1) / 2;
-        let mut p_tot_pack = vec![0.0; npairs];
-        let mut p_s_pack = vec![0.0; npairs];
-        for k in 0..n {
-            let base = k * (k + 1) / 2;
-            let pa_row = &pa_s[k * n..k * n + k];
-            let pb_row = &pb_s[k * n..k * n + k];
-            for l in 0..k {
-                p_tot_pack[base + l] = 2.0 * (pa_row[l] + pb_row[l]);
-                p_s_pack[base + l] = 2.0 * (pa_row[l] - pb_row[l]);
-            }
-            p_tot_pack[base + k] = pa_s[k * n + k] + pb_s[k * n + k];
-            p_s_pack[base + k] = pa_s[k * n + k] - pb_s[k * n + k];
-        }
-
-        let mut f_tot_pack = vec![0.0; npairs];
-        let mut f_s_pack = vec![0.0; npairs];
-        for p_idx in 0..npairs {
-            let row_start = p_idx * (p_idx + 1) / 2;
-            let g_row = &self.g_kernel[row_start..row_start + p_idx + 1];
-            let eri_row = &self.eri[row_start..row_start + p_idx + 1];
-            let pt_p = p_tot_pack[p_idx];
-            let ps_p = p_s_pack[p_idx];
-            let mut sum_tot = 0.0;
-            let mut sum_s = 0.0;
-            for q_idx in 0..p_idx {
-                let g_pq = g_row[q_idx];
-                let k_pq = g_pq - eri_row[q_idx];
-                sum_tot += g_pq * p_tot_pack[q_idx];
-                f_tot_pack[q_idx] += g_pq * pt_p;
-                sum_s += k_pq * p_s_pack[q_idx];
-                f_s_pack[q_idx] += k_pq * ps_p;
-            }
-            let g_pp = g_row[p_idx];
-            let k_pp = g_pp - eri_row[p_idx];
-            f_tot_pack[p_idx] += sum_tot + g_pp * pt_p;
-            f_s_pack[p_idx] += sum_s + k_pp * ps_p;
-        }
-
-        let mut f_1e2e_a = self.hcore.clone();
-        let mut f_1e2e_b = self.hcore.clone();
-        let fa_slice = f_1e2e_a
-            .as_slice_mut()
-            .ok_or_else(|| invalid("non-contiguous f_1e2e_a"))?;
-        let fb_slice = f_1e2e_b
-            .as_slice_mut()
-            .ok_or_else(|| invalid("non-contiguous f_1e2e_b"))?;
-        let mut pair_idx = 0;
-        for i in 0..n {
-            for j in 0..=i {
-                let ft = f_tot_pack[pair_idx];
-                let fs = f_s_pack[pair_idx];
-                let va = fa_slice[i * n + j] + ft + fs;
-                let vb = fb_slice[i * n + j] + ft - fs;
-                fa_slice[i * n + j] = va;
-                fa_slice[j * n + i] = va;
-                fb_slice[i * n + j] = vb;
-                fb_slice[j * n + i] = vb;
-                pair_idx += 1;
-            }
-        }
+        let [mut f_1e2e_a, mut f_1e2e_b] =
+            self.ri.fock_1e2e_polarized_from_occ(&self.hcore, c_occ, p);
         let e_1e2e = self.nuclear
             + 0.5
                 * (p[0]
@@ -1129,12 +1010,12 @@ impl PhysicalWb97mV {
         const GRID_CHUNK: usize = 512;
         let ngrids = self.ao_grid.ngrids;
         let max_chunk = GRID_CHUNK.min(ngrids).max(1);
-        let (ao_cache, keep_mo) = self.grid_cache.plan(&self.ao_grid, nocc_tot)?;
-        let mut vg_chunk = vec![0.0; if ao_cache.is_some() { 0 } else { 4 * max_chunk * n }];
-        let mo_rows = if keep_mo { ngrids } else { max_chunk };
-        let mut mo_grid = Array2::<f64>::zeros((4 * mo_rows, nocc_tot));
-        let c_row_view = ndarray::ArrayView2::from_shape((nocc_tot, n), c_comb.as_slice())
-            .map_err(|e| invalid(&format!("c_comb view error: {e}")))?;
+        let cached_tiles = self.grid_cache.compact_tiles(&self.ao_grid);
+        let mut scratch_tile = super::gaussian_integrals::CompactAoTile::default();
+        let mut mo_grid = Array2::<f64>::zeros((4 * max_chunk, nocc_tot));
+        let mut c_active_buf = vec![0.0_f64; n * nocc_tot];
+        let mut fc_active_buf = vec![0.0_f64; nocc_tot * n];
+        let c_slice = c_comb.as_slice();
 
         let mut rho_a = vec![0.0; ngrids];
         let mut rho_b = vec![0.0; ngrids];
@@ -1146,24 +1027,37 @@ impl PhysicalWb97mV {
         let mut tau_a = vec![0.0; ngrids];
         let mut tau_b = vec![0.0; ngrids];
 
-        for chunk_start in (0..ngrids).step_by(GRID_CHUNK) {
+        for (chunk_idx, chunk_start) in (0..ngrids).step_by(GRID_CHUNK).enumerate() {
             let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
             let clen = chunk_end - chunk_start;
-            let vg = if let Some(values) = ao_cache {
-                &values[4 * chunk_start * n..4 * chunk_end * n]
+            let tile = if let Some(t) = cached_tiles.get(chunk_idx) {
+                t
             } else {
                 self.ao_grid
-                    .evaluate_chunk(chunk_start, chunk_end, &mut vg_chunk[..4 * clen * n]);
-                &vg_chunk[..4 * clen * n]
+                    .evaluate_compact_chunk(chunk_start, chunk_end, &mut scratch_tile);
+                &scratch_tile
             };
-            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n), vg)
-                .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
-            let first = if keep_mo { chunk_start } else { 0 };
-            {
-                let mut mo_view = mo_grid.slice_mut(ndarray::s![4 * first..4 * (first + clen), ..]);
-                ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_row_view.t(), 0.0, &mut mo_view);
+            let n_active = tile.active_aos.len();
+            if n_active == 0 {
+                continue;
             }
-            let mo_s = &mo_grid.as_slice().expect("contiguous mo_grid")[4 * first * nocc_tot..];
+            for (k, &ao) in tile.active_aos.iter().enumerate() {
+                for i in 0..nocc_tot {
+                    c_active_buf[k * nocc_tot + i] = c_slice[i * n + ao];
+                }
+            }
+            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n_active), &tile.values)
+                .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
+            let c_act_view = ndarray::ArrayView2::from_shape(
+                (n_active, nocc_tot),
+                &c_active_buf[..n_active * nocc_tot],
+            )
+            .map_err(|e| invalid(&format!("c_active view error: {e}")))?;
+            {
+                let mut mo_view = mo_grid.slice_mut(ndarray::s![..4 * clen, ..]);
+                ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_act_view, 0.0, &mut mo_view);
+            }
+            let mo_s = mo_grid.as_slice().expect("contiguous mo_grid");
             for g_local in 0..clen {
                 let g = chunk_start + g_local;
                 let base = 4 * g_local * nocc_tot;
@@ -1207,30 +1101,40 @@ impl PhysicalWb97mV {
         let (sl, mut e_xc) = self.xc_potential_polarized(
             &rho_a, &rho_b, &sigma_aa, &sigma_ab, &sigma_bb, &tau_a, &tau_b,
         )?;
-        let mut fc_row_view =
-            ndarray::ArrayViewMut2::from_shape((nocc_tot, n), fc_comb.as_mut_slice())
-                .map_err(|e| invalid(&format!("fc_comb view error: {e}")))?;
+        let fc_slice = fc_comb.as_mut_slice();
 
-        for chunk_start in (0..ngrids).step_by(GRID_CHUNK) {
+        for (chunk_idx, chunk_start) in (0..ngrids).step_by(GRID_CHUNK).enumerate() {
             let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
             let clen = chunk_end - chunk_start;
-            let vg = if let Some(values) = ao_cache {
-                &values[4 * chunk_start * n..4 * chunk_end * n]
+            let tile = if let Some(t) = cached_tiles.get(chunk_idx) {
+                t
             } else {
                 self.ao_grid
-                    .evaluate_chunk(chunk_start, chunk_end, &mut vg_chunk[..4 * clen * n]);
-                &vg_chunk[..4 * clen * n]
+                    .evaluate_compact_chunk(chunk_start, chunk_end, &mut scratch_tile);
+                &scratch_tile
             };
-            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n), vg)
+            let n_active = tile.active_aos.len();
+            if n_active == 0 {
+                continue;
+            }
+            for (k, &ao) in tile.active_aos.iter().enumerate() {
+                for i in 0..nocc_tot {
+                    c_active_buf[k * nocc_tot + i] = c_slice[i * n + ao];
+                }
+            }
+            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n_active), &tile.values)
                 .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
-            let first = if keep_mo { chunk_start } else { 0 };
-            if !keep_mo {
+            let c_act_view = ndarray::ArrayView2::from_shape(
+                (n_active, nocc_tot),
+                &c_active_buf[..n_active * nocc_tot],
+            )
+            .map_err(|e| invalid(&format!("c_active view error: {e}")))?;
+            {
                 let mut mo_view = mo_grid.slice_mut(ndarray::s![..4 * clen, ..]);
-                ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_row_view.t(), 0.0, &mut mo_view);
+                ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_act_view, 0.0, &mut mo_view);
             }
             {
-                let mo_s = &mut mo_grid.as_slice_mut().expect("contiguous mo_grid")
-                    [4 * first * nocc_tot..];
+                let mo_s = mo_grid.as_slice_mut().expect("contiguous mo_grid");
                 for g_local in 0..clen {
                     let g = chunk_start + g_local;
                     let base = 4 * g_local * nocc_tot;
@@ -1278,8 +1182,20 @@ impl PhysicalWb97mV {
                     }
                 }
             }
-            let mo_view = mo_grid.slice(ndarray::s![4 * first..4 * (first + clen), ..]);
-            ndarray::linalg::general_mat_mul(1.0, &mo_view.t(), &vg_view, 1.0, &mut fc_row_view);
+            let mo_view = mo_grid.slice(ndarray::s![..4 * clen, ..]);
+            let mut fc_act_view = ndarray::ArrayViewMut2::from_shape(
+                (nocc_tot, n_active),
+                &mut fc_active_buf[..nocc_tot * n_active],
+            )
+            .map_err(|e| invalid(&format!("fc_active view error: {e}")))?;
+            ndarray::linalg::general_mat_mul(1.0, &mo_view.t(), &vg_view, 0.0, &mut fc_act_view);
+            for i in 0..nocc_tot {
+                let row_in = &fc_active_buf[i * n_active..(i + 1) * n_active];
+                let col_out = &mut fc_slice[i * n..(i + 1) * n];
+                for (k, &ao) in tile.active_aos.iter().enumerate() {
+                    col_out[ao] += row_in[k];
+                }
+            }
         }
 
         let total_energy = e_1e2e + e_xc;
@@ -1801,13 +1717,10 @@ impl Wb97mVExternalSpace {
         let canon_structure =
             super::gaussian_integrals::canonicalize_periodic_with_margin(&structure)?;
         if let Some(p) = progress { p.stage("integrals", 0, 1); }
-        let enlarged = EnlargedGaussianBasis::from_native_storage(
-            native, radial_scales, 86, Some(WB97M_V_OMEGA), keep_eri)?;
+        let enlarged = EnlargedGaussianBasis::from_native_ri(
+            native, radial_scales, 86, Some(WB97M_V_OMEGA))?;
         if let Some(p) = progress { p.stage("integrals", 1, 1); }
         let n = enlarged.overlap.nrows();
-        let g_kernel = enlarged
-            .eri_lr
-            .ok_or_else(|| invalid("missing range-separated kernel"))?;
 
         let valence_electrons = enlarged.valence_charges.iter().sum::<f64>() - structure.total_charge;
         let n_unpaired = structure.num_unpaired as f64;
@@ -1886,9 +1799,8 @@ impl Wb97mVExternalSpace {
             structure,
             overlap: enlarged.overlap,
             hcore: enlarged.hcore,
-            eri: std::sync::Arc::new(enlarged.eri),
-            eri_source: enlarged.eri_source,
-            g_kernel: std::sync::Arc::new(g_kernel),
+            ri: std::sync::Arc::new(enlarged.ri),
+            cc_host_enabled: keep_eri,
             grid,
             ao_grid,
             vv10_indices,
@@ -3978,8 +3890,14 @@ impl<'a> MatchedExternalWb97mV<'a> {
             }
         }
 
+        if !self.physical.cc_host_enabled || self.physical.ri.is_empty() {
+            return Err(invalid(
+                "CPU CCSD(T) requires host integrals; use from_native or activate WebGPU with with_webgpu",
+            ));
+        }
+        let mo_eri = self.physical.ri.transform_mo_eri_pairs(&mo_act);
         let (oooo, ovoo, ovov, oovv, ovvo, ovvv, vvvv) =
-            super::ccsd::transform_packed_ao_eri_blocks(&self.physical.eri, n, &mo_act, nocc_act)?;
+            super::ccsd::unpack_mo_eri_blocks(&mo_eri, n_mo_act, nocc_act);
 
         let mut fock_mo = Array2::<f64>::zeros((n_mo_act, n_mo_act));
         let eps_homo_nat = retained_state.f_nat_diag[homo_idx];
@@ -4149,7 +4067,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
                 vir_q_cols.to_vec()
             } else {
                 let eps_homo_phys = retained_state.eps_occ_phys[s][homo_idx[s]];
-                let mut ranked: Vec<(usize, f64)> = vir_q_cols
+                let ranked: Vec<(usize, f64)> = vir_q_cols
                     .iter()
                     .map(|&a_rel| {
                         let mut rot_sq = 0.0;
@@ -4161,14 +4079,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
                         (a_rel, rot_sq + 1e-6 / gap)
                     })
                     .collect();
-                ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-                let mut chosen: Vec<usize> = ranked
-                    .into_iter()
-                    .take(nvir_q_act_s)
-                    .map(|(idx, _)| idx)
-                    .collect();
-                chosen.sort_unstable();
-                chosen
+                response::select_ranked_cc_virtuals(ranked, nvir_q_act_s).0
             };
         }
 
@@ -4221,9 +4132,14 @@ impl<'a> MatchedExternalWb97mV<'a> {
             mo_spin[s] = c_s;
         }
 
+        if !self.physical.cc_host_enabled || self.physical.ri.is_empty() {
+            return Err(invalid(
+                "CPU UCCSD(T) requires host integrals; use from_native or activate WebGPU with with_webgpu",
+            ));
+        }
         let [mo_a, mo_b] = mo_spin;
-        let (eri_aa, eri_ab, eri_bb) =
-            super::ccsd::transform_packed_ao_eri_spin_pairs(&self.physical.eri, n, &mo_a, &mo_b)?;
+        let [eri_aa, eri_ab, eri_bb] =
+            self.physical.ri.transform_mo_eri_spin_pairs([&mo_a, &mo_b]);
         let eri_diag_spin = [&eri_aa, &eri_bb];
 
         let mut fock_spin: [Array2<f64>; 2] = [Array2::zeros((0, 0)), Array2::zeros((0, 0))];
@@ -5008,8 +4924,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
                     }
                 }
             }
-            let frontier_pairs =
-                super::ccsd::transform_packed_ao_eri_pairs(&self.physical.eri, n, &frontier_mo)?;
+            let frontier_pairs = self.physical.ri.transform_mo_eri_pairs(&frontier_mo);
             let k_hh = frontier_pairs[[0, 0]];
             let k_hl = frontier_pairs[[1, 1]];
             let j_hl = frontier_pairs[[0, 2]];

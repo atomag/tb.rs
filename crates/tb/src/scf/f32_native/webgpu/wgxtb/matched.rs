@@ -86,7 +86,7 @@ impl<'a> ResidentMatched<'a> {
             || input.frame.len() != n * (n0 + nq)
             || input.native_coeff.len() != n0 * n0
             || input.native_fock.len() != n0 * n0
-            || (gpu.ao_eri.is_none() && gpu.eri_source.is_none() && input.ao_eri.len() != gpu.quartets)
+            || (gpu.ao_eri.is_none() && gpu.eri_source.is_none() && gpu.ri.is_none() && input.ao_eri.len() != gpu.quartets)
             || (gpu.ao_eri.is_some()
                 && !input.ao_eri.is_empty()
                 && input.ao_eri.len() != gpu.quartets)
@@ -343,20 +343,23 @@ impl<'a> ResidentMatched<'a> {
             .checked_mul(18)
             .and_then(|n| n.checked_add(1))
             .ok_or_else(|| invalid("resident trial budget overflow"))?;
-        let mut encoder = gpu
-            .context
-            .device
-            .create_command_encoder(&Default::default());
-        self.initialize(gpu, &mut encoder)?;
-        self.evaluate(gpu, &mut encoder)?;
+        let mut init_commands = RecordedCommands::default();
+        self.initialize(gpu, &mut init_commands)?;
+        self.evaluate(gpu, &mut init_commands)?;
         self.optimizer.initialize(
             gpu,
-            &mut encoder,
+            &mut init_commands,
             &self.diagonal,
             &self.gradient,
             &self.energy,
             &self.external.status,
         )?;
+        let mut encoder = gpu
+            .context
+            .device
+            .create_command_encoder(&Default::default());
+        init_commands.encode(&gpu.context, &mut encoder);
+        drop(init_commands);
         let mut status = self.optimizer.checkpoint(gpu, encoder)?;
         let mut checkpoints = 1;
         for _ in 0..attempts {
@@ -497,7 +500,7 @@ impl<'a> ResidentMatched<'a> {
             upload_ds(c, label, data)
         };
         let fragment_results = output("wgxtb resident fragment results", 6 * fragment_count)?;
-        let uploaded_ao_eri = if gpu.ao_eri.is_none() && gpu.eri_source.is_none() {
+        let uploaded_ao_eri = if gpu.ao_eri.is_none() && gpu.eri_source.is_none() && gpu.ri.is_none() {
             Some(upload("wgxtb resident CC AO integrals", ao_eri)?)
         } else {
             None
@@ -598,6 +601,8 @@ impl<'a> ResidentMatched<'a> {
                         cc_graphs.push(old_meta);
                     }
                 } else {
+                    reusable_cc = None;
+                    c.reclaim_resources();
                     let new_cc = ResidentRccsd::new(gpu, fo, vp + vq, vp, &options)?;
                     let new_prep = if streamed { None } else { Some(
                         ResidentCcPreparation::new(gpu, &new_cc, o, n0, nq, fragment, periodic)?) };
@@ -635,6 +640,7 @@ impl<'a> ResidentMatched<'a> {
             cc.encode_post(gpu, &mut cc_commands)?;
             cc.encode_density_ao(gpu, &mut cc_commands, &prepare.mo)?;
             cc_commands.encode(c, &mut encoder);
+            drop(cc_commands);
             dispatch_stage(
                 &mut encoder,
                 "wgxtb_cc_density_main",
@@ -655,8 +661,21 @@ impl<'a> ResidentMatched<'a> {
             )?;
             let state_out = output("wgxtb fragment CC state", 16)?;
             encoder.copy_buffer_to_buffer(&cc.state, 0, &state_out, 0, 128);
+            CommandSink::submit(&mut encoder, c);
+            cc_graphs.clear();
             cc_states.push((state_out, frag_params));
         }
+        drop((
+            reusable_cc,
+            preparations,
+            cc_graphs,
+            reference_occ,
+            full_occ,
+            ext_coords,
+            spectra,
+            uploaded_ao_eri,
+        ));
+        c.reclaim_resources();
         dispatch_stage(
             &mut encoder,
             "wgxtb_cc_finalize_main",
@@ -682,21 +701,13 @@ impl<'a> ResidentMatched<'a> {
             constants,
             frame,
             native_density,
-            reference_occ,
-            full_occ,
-            spectra,
             gradient,
             energy,
             corrected_density,
             accepted_x,
             retained_status,
-            ext_coords,
             fragment_results,
-            uploaded_ao_eri,
             cc_states,
-            cc_graphs,
-            reusable_cc,
-            preparations,
         ));
         let out = ticket.finish(|s| {
             if pod_vec_from_bytes::<u32>(s[5], 1, "retained chart status")?[0] != 0 {

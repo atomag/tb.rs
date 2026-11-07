@@ -39,9 +39,7 @@ impl Wb97mVExternalSpace {
                 n,
                 ngrids,
                 &self.physical.ao_grid,
-                &mut self.physical.g_kernel,
-                &mut self.physical.eri,
-                self.physical.eri_source.clone(),
+                &mut self.physical.ri,
                 progress,
             )?;
             self.physical.grid_cache = cache::GridCache::new(0);

@@ -680,6 +680,7 @@ impl Drop for WebGpuContext {
 impl WebGpuContext {
     fn instance_descriptor() -> wgpu::InstanceDescriptor {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.flags = wgpu::InstanceFlags::empty().with_env();
         #[cfg(target_arch = "wasm32")]
         {
             descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;

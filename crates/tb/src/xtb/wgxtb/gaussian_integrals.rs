@@ -37,6 +37,21 @@ pub(crate) struct ShellSpec {
     pub(crate) coefficients: Vec<f64>,
 }
 
+/// Spatially compact AO value and gradient tile for a chunk of quadrature grid points.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CompactAoTile {
+    pub(crate) clen: usize,
+    pub(crate) active_aos: Vec<usize>,
+    pub(crate) values: Vec<f64>,
+}
+
+impl CompactAoTile {
+    pub(crate) fn byte_len(&self) -> usize {
+        self.values.len() * std::mem::size_of::<f64>()
+            + self.active_aos.len() * std::mem::size_of::<usize>()
+    }
+}
+
 /// AO basis shells and quadrature coordinates for chunked grid evaluation.
 #[derive(Clone, Debug)]
 pub struct AoGridEvaluation {
@@ -65,6 +80,11 @@ impl AoGridEvaluation {
     /// Evaluate `[phi, gx, gy, gz]` for `coords[start..end]` into `out` (`4 * (end - start) * nao`).
     pub(crate) fn evaluate_chunk(&self, start: usize, end: usize, out: &mut [f64]) {
         evaluate_grid_chunk(&self.shells, self.nao, &self.coords[start..end], out);
+    }
+
+    /// Evaluate spatially compact `[phi, gx, gy, gz]` for `coords[start..end]` into `tile`.
+    pub(crate) fn evaluate_compact_chunk(&self, start: usize, end: usize, tile: &mut CompactAoTile) {
+        evaluate_compact_grid_chunk(&self.shells, &self.coords[start..end], tile);
     }
 
     /// Accumulate the exact analytical AO-center and grid-host nuclear gradient of the MGGA+VV10
@@ -105,14 +125,44 @@ pub(crate) struct EnlargedGaussianBasis {
     pub(crate) overlap: Array2<f64>,
     pub(crate) hcore: Array2<f64>,
     pub(crate) dipoles: [Array2<f64>; 3],
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) eri: Vec<f64>,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) eri_source: Option<std::sync::Arc<EriSource>>,
     /// Packed full Coulomb-plus-hybrid-exchange Fock kernel (not raw LR ERIs).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) eri_lr: Option<Vec<f64>>,
+    pub(crate) ri: RiOperator,
     pub(crate) embedding: Array2<f64>,
     pub(crate) external: Array2<f64>,
     pub(crate) ao2atom: Vec<usize>,
     pub(crate) valence_charges: Vec<f64>,
+}
+
+/// Metadata for a single screened significant AO pair $(\mu, \nu)$ ($\mu \ge \nu$).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RiAoPair {
+    pub(crate) mu: u16,
+    pub(crate) nu: u16,
+    pub(crate) packed_idx: u32,
+    pub(crate) sym: f32,
+}
+
+/// Separate density-fitting Coulomb (RI-J), range-separated exchange (RI-K),
+/// and active-space MO ERI operator on screened significant AO pairs.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RiOperator {
+    pub(crate) n: usize,
+    pub(crate) naux_full: usize,
+    pub(crate) naux_lr: usize,
+    /// Significant AO pairs `s in 0..n_sig`.
+    pub(crate) sig_pairs: Vec<RiAoPair>,
+    /// Mapping from packed lower-triangular AO pair `mu * (mu + 1) / 2 + nu` to `s` (`u32::MAX` if screened).
+    pub(crate) pair_to_sig: Vec<u32>,
+    /// Row-major `(n_sig, naux_full)` whitened 3-center Coulomb factor $B^{\text{full}}_{s, a}$.
+    pub(crate) b_full: Vec<f32>,
+    /// Row-major `(n_sig, naux_lr)` whitened 3-center long-range factor $B^{\text{LR}}_{s, a}$.
+    pub(crate) b_lr: Vec<f32>,
 }
 
 fn invalid(msg: &str) -> Error {
@@ -451,11 +501,7 @@ impl EriSource {
     ) -> Result<()> {
         let n = self.n;
         if batch == 0 { return Err(invalid("empty ERI staging batch")); }
-        let mut scratch = Box::new(EriDualScratch {
-            r0: [[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1],
-            r0_ic: [[[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; 4],
-            v: [[[0.0; 2]; 100]; 84], ao_h: [[[0.0; 2]; 84]; 100],
-        });
+        let mut scratch = EriDualScratch::new();
         let mut full = vec![0.0; 10000];
         let mut lr = vec![0.0; 10000];
         let mut slab = vec![0.0; n * n * self.block_width()];
@@ -525,6 +571,23 @@ fn shell_self_overlap(l: usize, exps: &[f64], coeffs: &[f64]) -> f64 {
         s += ci * ci * (2.0 * ai).powf(-power);
         for j in (i + 1)..exps.len() {
             s += 2.0 * ci * coeffs[j] * (ai + exps[j]).powf(-power);
+        }
+    }
+    s
+}
+
+fn shell_cross_overlap(
+    l: usize,
+    exps1: &[f64],
+    coeffs1: &[f64],
+    exps2: &[f64],
+    coeffs2: &[f64],
+) -> f64 {
+    let power = (l as f64) + 1.5;
+    let mut s = 0.0;
+    for (&a1, &c1) in exps1.iter().zip(coeffs1) {
+        for (&a2, &c2) in exps2.iter().zip(coeffs2) {
+            s += c1 * c2 * (a1 + a2).powf(-power);
         }
     }
     s
@@ -1002,9 +1065,24 @@ fn compute_one_electron_shells(
 
 struct EriDualScratch {
     r0: [[[[f64; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1],
-    r0_ic: [[[[[f64; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; 4],
-    v: [[[f64; 2]; 100]; 84],
-    ao_h: [[[f64; 2]; 84]; 100],
+    r0_ic: Vec<[[[[f64; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]>,
+    v: Vec<[[f64; 2]; 100]>,
+    ao_h: Vec<[[f64; 2]; 84]>,
+}
+
+impl EriDualScratch {
+    fn new() -> Self {
+        Self {
+            r0: [[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1],
+            r0_ic: vec![
+                [[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1];
+                    MAX_HERMITE_ORDER + 1];
+                4
+            ],
+            v: vec![[[0.0; 2]; 100]; 84],
+            ao_h: vec![[[0.0; 2]; 84]; 100],
+        }
+    }
 }
 
 #[inline(always)]
@@ -1675,6 +1753,115 @@ fn evaluate_grid_fields<const GRADIENT: bool>(
     }
 }
 
+fn evaluate_compact_grid_chunk(
+    shells: &[ShellSpec],
+    coords: &[[f64; 3]],
+    tile: &mut CompactAoTile,
+) {
+    let ngrids = coords.len();
+    tile.clen = ngrids;
+    tile.active_aos.clear();
+    if ngrids == 0 || shells.is_empty() {
+        tile.values.clear();
+        return;
+    }
+    let mut lo = coords[0];
+    let mut hi = coords[0];
+    for &pt in &coords[1..] {
+        for d in 0..3 {
+            if pt[d] < lo[d] {
+                lo[d] = pt[d];
+            }
+            if pt[d] > hi[d] {
+                hi[d] = pt[d];
+            }
+        }
+    }
+    let mut active_shells = Vec::with_capacity(shells.len());
+    for (sh_idx, sh) in shells.iter().enumerate() {
+        let min_exp = sh
+            .exponents
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min);
+        let mut box_r2 = 0.0;
+        for d in 0..3 {
+            let c = sh.center[d];
+            let delta = if c < lo[d] {
+                lo[d] - c
+            } else if c > hi[d] {
+                c - hi[d]
+            } else {
+                0.0
+            };
+            box_r2 += delta * delta;
+        }
+        if min_exp * box_r2 <= 36.0 {
+            let compact_offset = tile.active_aos.len();
+            tile.active_aos
+                .extend(sh.ao_offset..sh.ao_offset + sh.components.len());
+            active_shells.push((sh_idx, min_exp, compact_offset));
+        }
+    }
+    let n_active = tile.active_aos.len();
+    tile.values.clear();
+    tile.values.resize(4 * ngrids * n_active, 0.0);
+    if n_active == 0 {
+        return;
+    }
+    for (g, &pt) in coords.iter().enumerate() {
+        let vg_base = 4 * g * n_active;
+        for &(sh_idx, min_exp, compact_offset) in &active_shells {
+            let sh = &shells[sh_idx];
+            let dx = pt[0] - sh.center[0];
+            let dy = pt[1] - sh.center[1];
+            let dz = pt[2] - sh.center[2];
+            let r2 = dx * dx + dy * dy + dz * dz;
+            if min_exp * r2 > 36.0 {
+                continue;
+            }
+            let mut rad = 0.0;
+            let mut grad_r2 = 0.0;
+            for (&alpha, &coeff) in sh.exponents.iter().zip(&sh.coefficients) {
+                let ar2 = alpha * r2;
+                if ar2 > 36.0 {
+                    continue;
+                }
+                let e = coeff * (-ar2).exp();
+                rad += e;
+                grad_r2 -= 2.0 * alpha * e;
+            }
+            if rad == 0.0 && grad_r2 == 0.0 {
+                continue;
+            }
+            let dx2 = dx * dx;
+            let dy2 = dy * dy;
+            let dz2 = dz * dz;
+            let pow_x = [1.0, dx, dx2, dx2 * dx];
+            let pow_y = [1.0, dy, dy2, dy2 * dy];
+            let pow_z = [1.0, dz, dz2, dz2 * dz];
+            let dpow_x = [0.0, 1.0, 2.0 * dx, 3.0 * dx2];
+            let dpow_y = [0.0, 1.0, 2.0 * dy, 3.0 * dy2];
+            let dpow_z = [0.0, 1.0, 2.0 * dz, 3.0 * dz2];
+            for (comp_idx, &[lx, ly, lz]) in sh.components.iter().enumerate() {
+                let ao = compact_offset + comp_idx;
+                let px = pow_x[lx];
+                let py = pow_y[ly];
+                let pz = pow_z[lz];
+                let poly = px * py * pz;
+                let v = poly * rad;
+                let gx = dpow_x[lx] * py * pz * rad + poly * dx * grad_r2;
+                let gy = px * dpow_y[ly] * pz * rad + poly * dy * grad_r2;
+                let gz = px * py * dpow_z[lz] * rad + poly * dz * grad_r2;
+                tile.values[vg_base + ao] = v;
+                tile.values[vg_base + n_active + ao] = gx;
+                tile.values[vg_base + 2 * n_active + ao] = gy;
+                tile.values[vg_base + 3 * n_active + ao] = gz;
+            }
+        }
+    }
+}
+
 /// Accumulate the exact analytical AO-center and grid-host nuclear gradient of the MGGA+VV10
 /// grid potential `delta_u` (`4 * coords.len() * nao`) into `grad` (`(natoms, 3)`).
 fn accumulate_grid_xc_nuclear_gradient(
@@ -1844,6 +2031,7 @@ pub(crate) fn ao_pair_idx(a: usize, b: usize) -> usize {
 
 // All three pairings have the same largest AO. The owning shell row can update
 // these entries without synchronization. Each screened quartet is visited once.
+#[cfg(test)]
 fn add_kernel_quartet(g: &mut [f64], start: usize, [x, y, z, w]: [usize; 4], full: f64, exchange: f64) {
     g[ao_pair_idx(ao_pair_idx(x, y), ao_pair_idx(z, w)) - start] += full;
     if exchange == 0.0 { return; }
@@ -1857,6 +2045,7 @@ fn add_kernel_quartet(g: &mut [f64], start: usize, [x, y, z, w]: [usize; 4], ful
 
 /// Assemble packed lower-triangular `(npairs * (npairs + 1) / 2)` full-range ERI
 /// and range-separated Coulomb-exchange kernel matrices where `npairs = n * (n + 1) / 2`.
+#[cfg(test)]
 fn assemble_eri_pairs_dual(
     n: usize,
     shell_pairs: &[ShellPairData],
@@ -1954,14 +2143,7 @@ fn assemble_eri_pairs_dual(
         std::thread::scope(|s| {
             for _ in 0..n_threads {
                 s.spawn(|| {
-                    let mut scratch = Box::new(EriDualScratch {
-                        r0: [[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1];
-                            MAX_HERMITE_ORDER + 1],
-                        r0_ic: [[[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1];
-                            MAX_HERMITE_ORDER + 1]; 4],
-                        v: [[[0.0_f64; 2]; 100]; 84],
-                        ao_h: [[[0.0_f64; 2]; 84]; 100],
-                    });
+                    let mut scratch = EriDualScratch::new();
                     loop {
                         let item = queue.lock().unwrap().pop();
                         let Some((ish, q_start, eri_slice, g_slice)) = item else {
@@ -1973,13 +2155,7 @@ fn assemble_eri_pairs_dual(
             }
         });
     } else {
-        let mut scratch = Box::new(EriDualScratch {
-            r0: [[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1],
-            r0_ic: [[[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1];
-                MAX_HERMITE_ORDER + 1]; 4],
-            v: [[[0.0_f64; 2]; 100]; 84],
-            ao_h: [[[0.0_f64; 2]; 84]; 100],
-        });
+        let mut scratch = EriDualScratch::new();
         for ish in 0..nsh {
             eval_ish(ish, 0, &mut eri_pair, &mut g_kernel, &mut scratch);
         }
@@ -3035,6 +3211,7 @@ impl EnlargedGaussianBasis {
         Self::from_native_storage(native, radial_scales, max_z, omega, true)
     }
 
+    #[cfg(test)]
     pub(crate) fn from_native_storage(
         native: &GxtbCalculation, radial_scales: &[f64], max_z: u8,
         omega: Option<f64>, keep_eri: bool,
@@ -3135,16 +3312,24 @@ impl EnlargedGaussianBasis {
                 pair_heavy.push(heavy);
             }
         }
-        let (eri, eri_lr) = if let Some(w) = omega {
+        let w = omega.ok_or_else(|| invalid("range-separation parameter omega is required"))?;
+        let ri = RiOperator::build(
+            n,
+            &eri_shells,
+            &shell_heavy,
+            &ao2atom,
+            w,
+            lat_inv.is_some(),
+            &min_image_vec,
+        )?;
+        let (eri, eri_lr) = {
             let (full, lr) = assemble_eri_pairs_dual(n, &shell_pairs, w, &pair_heavy, keep_eri);
             (full, Some(lr))
-        } else {
-            return Err(invalid("range-separation parameter omega is required"));
         };
 
         let eri_source = if keep_eri { None } else {
             Some(std::sync::Arc::new(EriSource {
-                n, pairs: shell_pairs, heavy: pair_heavy, omega: omega.unwrap(),
+                n, pairs: shell_pairs, heavy: pair_heavy, omega: w,
             }))
         };
         Ok(Self {
@@ -3155,11 +3340,1137 @@ impl EnlargedGaussianBasis {
             eri,
             eri_source,
             eri_lr,
+            ri,
             embedding,
             external,
             ao2atom,
             valence_charges,
         })
+    }
+
+    /// Construct the enlarged Gaussian AO basis, 1e integrals, and range-separated
+    /// RI-J / RI-K / active-space RI-CCSD(T) operators without allocating any
+    /// $O(N^4)$ 4-center `eri` or `g_kernel` tensor.
+    pub(crate) fn from_native_ri(
+        native: &GxtbCalculation,
+        radial_scales: &[f64],
+        max_z: u8,
+        omega: Option<f64>,
+    ) -> Result<Self> {
+        let raw_structure = native.structure();
+        let structure = canonicalize_periodic_with_margin(raw_structure)?;
+        let native_overlap = native.overlap()?;
+        let (
+            shells,
+            overlap,
+            hcore,
+            dipoles,
+            embedding,
+            external,
+            ao2atom,
+            valence_charges,
+        ) = Self::one_electron_from_basis(
+            raw_structure,
+            native.basis(),
+            Some(native_overlap),
+            radial_scales,
+            max_z,
+            omega,
+        )?;
+        let n = overlap.nrows();
+        let nsh = shells.len();
+        let lat_inv = if !matches!(structure.periodic, dftd4::PeriodicBoundary::None) {
+            structure
+                .lattice
+                .as_ref()
+                .and_then(|l| l.vectors.try_inverse().map(|inv| (l.vectors, inv)))
+        } else {
+            None
+        };
+        let min_image_vec = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] {
+            let dx = a[0] - b[0];
+            let dy = a[1] - b[1];
+            let dz = a[2] - b[2];
+            if let Some((lat, inv)) = &lat_inv {
+                let fx = inv[(0, 0)] * dx + inv[(0, 1)] * dy + inv[(0, 2)] * dz;
+                let fy = inv[(1, 0)] * dx + inv[(1, 1)] * dy + inv[(1, 2)] * dz;
+                let fz = inv[(2, 0)] * dx + inv[(2, 1)] * dy + inv[(2, 2)] * dz;
+                let rx = fx - fx.round();
+                let ry = fy - fy.round();
+                let rz = fz - fz.round();
+                let mut best_r2 = (dx * dx + dy * dy + dz * dz) * (1.0 - 1e-3);
+                let mut best = [dx, dy, dz];
+                for ix in -1..=1 {
+                    for iy in -1..=1 {
+                        for iz in -1..=1 {
+                            let ux = rx + f64::from(ix);
+                            let uy = ry + f64::from(iy);
+                            let uz = rz + f64::from(iz);
+                            let cx = lat[(0, 0)] * ux + lat[(0, 1)] * uy + lat[(0, 2)] * uz;
+                            let cy = lat[(1, 0)] * ux + lat[(1, 1)] * uy + lat[(1, 2)] * uz;
+                            let cz = lat[(2, 0)] * ux + lat[(2, 1)] * uy + lat[(2, 2)] * uz;
+                            let r2 = cx * cx + cy * cy + cz * cz;
+                            if r2 < best_r2 {
+                                best_r2 = r2;
+                                best = [cx, cy, cz];
+                            }
+                        }
+                    }
+                }
+                best
+            } else {
+                [dx, dy, dz]
+            }
+        };
+
+        let heavy_atoms = eri_heavy_atoms(&structure);
+        let shell_heavy: Vec<bool> = shells
+            .iter()
+            .map(|sh| heavy_atoms[ao2atom[sh.ao_offset]])
+            .collect();
+        let eri_shells: Vec<ShellSpec> = if omega.is_some() {
+            shells
+                .iter()
+                .zip(&shell_heavy)
+                .map(|(sh, &heavy)| condense_eri_shell(sh, heavy))
+                .collect()
+        } else {
+            shells.clone()
+        };
+        let _ = nsh;
+        let w = omega.ok_or_else(|| invalid("range-separation parameter omega is required"))?;
+        let ri = RiOperator::build(
+            n,
+            &eri_shells,
+            &shell_heavy,
+            &ao2atom,
+            w,
+            lat_inv.is_some(),
+            &min_image_vec,
+        )?;
+        Ok(Self {
+            shells,
+            overlap,
+            hcore,
+            dipoles,
+            eri: Vec::new(),
+            eri_source: None,
+            eri_lr: None,
+            ri,
+            embedding,
+            external,
+            ao2atom,
+            valence_charges,
+        })
+    }
+}
+
+fn aux_shell_components(l: usize) -> Vec<[usize; 3]> {
+    match l {
+        0 => vec![[0, 0, 0]],
+        1 => vec![[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+        2 => vec![
+            [2, 0, 0],
+            [0, 2, 0],
+            [0, 0, 2],
+            [1, 1, 0],
+            [1, 0, 1],
+            [0, 1, 1],
+        ],
+        3 => vec![
+            [3, 0, 0],
+            [0, 3, 0],
+            [0, 0, 3],
+            [2, 1, 0],
+            [2, 0, 1],
+            [1, 2, 0],
+            [0, 2, 1],
+            [1, 0, 2],
+            [0, 1, 2],
+            [1, 1, 1],
+        ],
+        _ => unreachable!(),
+    }
+}
+
+fn whiten_ri_metric(
+    v: &nalgebra::DMatrix<f64>,
+    atom_ranges: &[(usize, usize)],
+    stage1_tol: f64,
+    stage2_tol: f64,
+) -> Array2<f64> {
+    let naux_raw = v.nrows();
+    if naux_raw == 0 {
+        return Array2::zeros((0, 0));
+    }
+    let mut d = vec![0.0_f64; naux_raw];
+    for i in 0..naux_raw {
+        let diag = v[(i, i)];
+        if diag > 1e-16 {
+            d[i] = 1.0 / diag.sqrt();
+        }
+    }
+    // Stage 1: Exact intra-atomic orthonormalization under the atomic diagonal block of V.
+    // This removes intra-atomic linear dependence locally on each atom so that distant
+    // spectator atoms cannot alter any atom's retained auxiliary space.
+    let mut atom_blocks: Vec<(usize, usize, nalgebra::DMatrix<f64>)> =
+        Vec::with_capacity(atom_ranges.len());
+    let mut naux_mid = 0usize;
+    for &(start, end) in atom_ranges {
+        let len = end - start;
+        if len == 0 {
+            continue;
+        }
+        let mut v_atom = nalgebra::DMatrix::<f64>::zeros(len, len);
+        for i in 0..len {
+            let di = d[start + i];
+            for j in 0..=i {
+                let val = v[(start + i, start + j)] * di * d[start + j];
+                v_atom[(i, j)] = val;
+                v_atom[(j, i)] = val;
+            }
+        }
+        let eig = nalgebra::SymmetricEigen::new(v_atom);
+        let kept: Vec<(usize, f64)> = eig
+            .eigenvalues
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, ev)| ev > stage1_tol)
+            .collect();
+        if kept.is_empty() {
+            continue;
+        }
+        let mut t_block = nalgebra::DMatrix::<f64>::zeros(len, kept.len());
+        for (col, &(k, ev)) in kept.iter().enumerate() {
+            let inv_sqrt = 1.0 / ev.sqrt();
+            for row in 0..len {
+                t_block[(row, col)] = d[start + row] * eig.eigenvectors[(row, k)] * inv_sqrt;
+            }
+        }
+        naux_mid += kept.len();
+        atom_blocks.push((start, len, t_block));
+    }
+    if naux_mid == 0 {
+        return Array2::zeros((naux_raw, 0));
+    }
+    let mut t_atom = nalgebra::DMatrix::<f64>::zeros(naux_raw, naux_mid);
+    let mut col_off = 0usize;
+    for (start, len, t_block) in &atom_blocks {
+        let ncols = t_block.ncols();
+        t_atom
+            .view_mut((*start, col_off), (*len, ncols))
+            .copy_from(t_block);
+        col_off += ncols;
+    }
+
+    // Stage 2: Global Coulomb metric whitening on the atom-orthonormalized basis.
+    let vt = v * &t_atom;
+    let mut v_mid = t_atom.transpose() * vt;
+    for i in 0..naux_mid {
+        for j in 0..i {
+            let avg = 0.5 * (v_mid[(i, j)] + v_mid[(j, i)]);
+            v_mid[(i, j)] = avg;
+            v_mid[(j, i)] = avg;
+        }
+    }
+    let eig_global = nalgebra::SymmetricEigen::new(v_mid);
+    let kept_global: Vec<(usize, f64)> = eig_global
+        .eigenvalues
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|&(_, ev)| ev > stage2_tol)
+        .collect();
+    let naux_eff = kept_global.len();
+    if naux_eff == 0 {
+        return Array2::zeros((naux_raw, 0));
+    }
+    let mut w_mid = nalgebra::DMatrix::<f64>::zeros(naux_mid, naux_eff);
+    for (col, &(k, ev)) in kept_global.iter().enumerate() {
+        let inv_sqrt = 1.0 / ev.sqrt();
+        for row in 0..naux_mid {
+            w_mid[(row, col)] = eig_global.eigenvectors[(row, k)] * inv_sqrt;
+        }
+    }
+    let w_combined = &t_atom * w_mid;
+    let mut out = Array2::<f64>::zeros((naux_raw, naux_eff));
+    for r in 0..naux_raw {
+        for c in 0..naux_eff {
+            out[[r, c]] = w_combined[(r, c)];
+        }
+    }
+    out
+}
+
+impl RiOperator {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build(
+        n: usize,
+        eri_shells: &[ShellSpec],
+        shell_heavy: &[bool],
+        ao2atom: &[usize],
+        omega: f64,
+        is_periodic: bool,
+        min_image_vec: &(impl Fn([f64; 3], [f64; 3]) -> [f64; 3] + Sync),
+    ) -> Result<Self> {
+        let natoms = ao2atom.iter().copied().max().map_or(0, |m| m + 1);
+        let mut aux_shells: Vec<ShellSpec> = Vec::new();
+        let mut atom_ranges: Vec<(usize, usize)> = Vec::with_capacity(natoms);
+        let mut naux_raw = 0usize;
+
+        for atom in 0..natoms {
+            let atom_sh: Vec<usize> = (0..eri_shells.len())
+                .filter(|&ish| ao2atom[eri_shells[ish].ao_offset] == atom)
+                .collect();
+            if atom_sh.is_empty() {
+                continue;
+            }
+            let center = eri_shells[atom_sh[0]].center;
+            let ao_start = naux_raw;
+            let atom_sh_start = aux_shells.len();
+            let mut min_exp = f64::INFINITY;
+            let mut max_l = 0usize;
+            for &ish in &atom_sh {
+                max_l = max_l.max(eri_shells[ish].l);
+                for &e in &eri_shells[ish].exponents {
+                    if e > 0.0 && e < min_exp {
+                        min_exp = e;
+                    }
+                }
+            }
+
+            let try_push_aux = |aux_shells: &mut Vec<ShellSpec>,
+                                naux_raw: &mut usize,
+                                l_aux: usize,
+                                exps: Vec<f64>,
+                                norm_coeffs: Vec<f64>| {
+                let duplicate = aux_shells[atom_sh_start..].iter().any(|existing| {
+                    existing.l == l_aux
+                        && shell_cross_overlap(
+                            l_aux,
+                            &existing.exponents,
+                            &existing.coefficients,
+                            &exps,
+                            &norm_coeffs,
+                        )
+                        .abs()
+                            > 0.88
+                });
+                if !duplicate {
+                    let comps = aux_shell_components(l_aux);
+                    let ncomp = comps.len();
+                    aux_shells.push(ShellSpec {
+                        center,
+                        l: l_aux,
+                        ao_offset: *naux_raw,
+                        components: comps,
+                        exponents: exps,
+                        coefficients: norm_coeffs,
+                    });
+                    *naux_raw += ncomp;
+                }
+            };
+
+            // 1. Exact one-center shell-pair product auxiliary shells on `atom`.
+            for ia in 0..atom_sh.len() {
+                let sh_a = &eri_shells[atom_sh[ia]];
+                for ib in 0..=ia {
+                    let sh_b = &eri_shells[atom_sh[ib]];
+                    let mut pairs = Vec::with_capacity(sh_a.exponents.len() * sh_b.exponents.len());
+                    for (&ea, &ca) in sh_a.exponents.iter().zip(&sh_a.coefficients) {
+                        for (&eb, &cb) in sh_b.exponents.iter().zip(&sh_b.coefficients) {
+                            let c = ca * cb;
+                            if c.abs() > 1e-12 {
+                                pairs.push((ea + eb, c));
+                            }
+                        }
+                    }
+                    if pairs.is_empty() {
+                        continue;
+                    }
+                    pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                    let mut exps: Vec<f64> = Vec::with_capacity(pairs.len());
+                    let mut coeffs: Vec<f64> = Vec::with_capacity(pairs.len());
+                    for (e, c) in pairs {
+                        if let Some(&last_e) = exps.last() {
+                            if ((e - last_e) / e.max(1e-12)).abs() < 1e-4 {
+                                *coeffs.last_mut().unwrap() += c;
+                                continue;
+                            }
+                        }
+                        exps.push(e);
+                        coeffs.push(c);
+                    }
+                    let l_sum = sh_a.l + sh_b.l;
+                    let target_ls: &[usize] = match l_sum {
+                        0 => &[0],
+                        1 => &[1],
+                        2 => &[2],
+                        3 => &[3],
+                        _ => {
+                            if l_sum % 2 == 0 {
+                                &[0, 2]
+                            } else {
+                                &[1, 3]
+                            }
+                        }
+                    };
+                    for &l_aux in target_ls {
+                        if max_l <= 1 && ia != ib && l_aux >= 2 {
+                            continue;
+                        }
+                        if max_l <= 2 && l_aux >= 3 {
+                            continue;
+                        }
+                        let s_self = shell_self_overlap(l_aux, &exps, &coeffs);
+                        if s_self <= 1e-24 || !s_self.is_finite() {
+                            continue;
+                        }
+                        let inv_norm = 1.0 / s_self.sqrt();
+                        let norm_coeffs: Vec<f64> =
+                            coeffs.iter().map(|&c| c * inv_norm).collect();
+                        try_push_aux(
+                            &mut aux_shells,
+                            &mut naux_raw,
+                            l_aux,
+                            exps.clone(),
+                            norm_coeffs,
+                        );
+                    }
+                }
+            }
+
+            // 2. Uncontracted valence even-tempered auxiliary shells for smooth 2-center bond fitting.
+            if min_exp.is_finite() && min_exp > 0.0 {
+                for &mult in &[1.3, 3.0, 7.0] {
+                    let e = min_exp * mult;
+                    let s = shell_self_overlap(0, &[e], &[1.0]);
+                    if s > 0.0 {
+                        try_push_aux(
+                            &mut aux_shells,
+                            &mut naux_raw,
+                            0,
+                            vec![e],
+                            vec![1.0 / s.sqrt()],
+                        );
+                    }
+                }
+                for &mult in &[1.5, 3.8] {
+                    let e = min_exp * mult;
+                    let s = shell_self_overlap(1, &[e], &[1.0]);
+                    if s > 0.0 {
+                        try_push_aux(
+                            &mut aux_shells,
+                            &mut naux_raw,
+                            1,
+                            vec![e],
+                            vec![1.0 / s.sqrt()],
+                        );
+                    }
+                }
+                if max_l >= 2 {
+                    let e = min_exp * 2.0;
+                    let s = shell_self_overlap(2, &[e], &[1.0]);
+                    if s > 0.0 {
+                        try_push_aux(
+                            &mut aux_shells,
+                            &mut naux_raw,
+                            2,
+                            vec![e],
+                            vec![1.0 / s.sqrt()],
+                        );
+                    }
+                }
+            }
+
+            if naux_raw > ao_start {
+                atom_ranges.push((ao_start, naux_raw));
+            }
+        }
+
+        let naux_sh = aux_shells.len();
+        let aux_unit_pairs: Vec<ShellPairData> = aux_shells
+            .iter()
+            .map(|sh| {
+                let unit_s = ShellSpec {
+                    center: sh.center,
+                    l: 0,
+                    ao_offset: 0,
+                    components: vec![[0, 0, 0]],
+                    exponents: vec![0.0],
+                    coefficients: vec![1.0],
+                };
+                build_shell_pair(sh, &unit_s, false, None, 0.0)
+            })
+            .collect();
+
+        // Evaluate 2-center auxiliary Coulomb metrics V_full and V_lr without keeping
+        // two dense `(naux_raw, naux_raw)` matrices alive simultaneously.
+        let mut v_mat = nalgebra::DMatrix::<f64>::zeros(naux_raw, naux_raw);
+        let mut v_lr_packed = vec![0.0_f64; naux_raw * (naux_raw + 1) / 2];
+        {
+            let mut scratch = EriDualScratch::new();
+            let mut buf_f = [0.0_f64; 100];
+            let mut buf_l = [0.0_f64; 100];
+            for psh in 0..naux_sh {
+                let pair_p = &aux_unit_pairs[psh];
+                let off_p = aux_shells[psh].ao_offset;
+                let np = pair_p.ao_pairs.len();
+                for qsh in 0..=psh {
+                    let pair_q = &aux_unit_pairs[qsh];
+                    let off_q = aux_shells[qsh].ao_offset;
+                    let nq = pair_q.ao_pairs.len();
+                    let bf = &mut buf_f[..np * nq];
+                    let bl = &mut buf_l[..np * nq];
+                    eval_quartet_eri_dual(pair_p, pair_q, omega, &mut scratch, bf, bl);
+                    for ip in 0..np {
+                        let row = off_p + ip;
+                        let row_base = row * (row + 1) / 2;
+                        let max_iq = if psh == qsh { ip } else { nq - 1 };
+                        for iq in 0..=max_iq {
+                            let col = off_q + iq;
+                            let vf = bf[ip * nq + iq];
+                            let vl = bl[ip * nq + iq];
+                            v_mat[(row, col)] = vf;
+                            v_mat[(col, row)] = vf;
+                            let (hi, lo) = if row >= col { (row, col) } else { (col, row) };
+                            let _ = row_base;
+                            v_lr_packed[hi * (hi + 1) / 2 + lo] = vl;
+                        }
+                    }
+                }
+            }
+        }
+
+        let w_full = whiten_ri_metric(&v_mat, &atom_ranges, 5e-4, 1e-4);
+        for row in 0..naux_raw {
+            let row_base = row * (row + 1) / 2;
+            for col in 0..=row {
+                let vl = v_lr_packed[row_base + col];
+                v_mat[(row, col)] = vl;
+                v_mat[(col, row)] = vl;
+            }
+        }
+        drop(v_lr_packed);
+        let w_lr = whiten_ri_metric(&v_mat, &atom_ranges, 2e-3, 5e-4);
+        drop(v_mat);
+        let naux_full = w_full.ncols();
+        let naux_lr = w_lr.ncols();
+
+        let make_pair = |ish: usize, jsh: usize| -> ShellPairData {
+            let ab = if is_periodic {
+                min_image_vec(eri_shells[ish].center, eri_shells[jsh].center)
+            } else {
+                [
+                    eri_shells[ish].center[0] - eri_shells[jsh].center[0],
+                    eri_shells[ish].center[1] - eri_shells[jsh].center[1],
+                    eri_shells[ish].center[2] - eri_shells[jsh].center[2],
+                ]
+            };
+            let r2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+            let ab_opt = if is_periodic { Some(ab) } else { None };
+            let heavy = shell_heavy[ish] || shell_heavy[jsh];
+            let base_cutoff = eri_primitive_cutoff(heavy);
+            let bound_cutoff = if r2 > 36.0 {
+                base_cutoff.max(5e-4)
+            } else if r2 > 16.0 {
+                base_cutoff.max(5e-5)
+            } else {
+                base_cutoff
+            };
+            build_shell_pair(
+                &eri_shells[ish],
+                &eri_shells[jsh],
+                ish == jsh,
+                ab_opt,
+                bound_cutoff,
+            )
+        };
+
+        // Collect significant AO pairs on the fly without retaining a 100 MB Vec<ShellPairData>.
+        let nsh = eri_shells.len();
+        let mut sig_pairs: Vec<RiAoPair> = Vec::new();
+        let mut pair_to_sig = vec![u32::MAX; n * (n + 1) / 2];
+        let mut sig_sp_list: Vec<(usize, usize, usize)> = Vec::new();
+        let mut max_n_ab = 1usize;
+        for ish in 0..nsh {
+            for jsh in 0..=ish {
+                let pair_ij = make_pair(ish, jsh);
+                if pair_ij.primitives.is_empty() {
+                    continue;
+                }
+                let n_ab = pair_ij.ao_pairs.len();
+                max_n_ab = max_n_ab.max(n_ab);
+                for &(a, b) in &pair_ij.ao_pairs {
+                    let (mu, nu) = if a >= b { (a, b) } else { (b, a) };
+                    let packed_idx = (mu * (mu + 1) / 2 + nu) as u32;
+                    let s_idx = sig_pairs.len() as u32;
+                    pair_to_sig[packed_idx as usize] = s_idx;
+                    sig_pairs.push(RiAoPair {
+                        mu: mu as u16,
+                        nu: nu as u16,
+                        packed_idx,
+                        sym: if mu == nu { 1.0 } else { 2.0 },
+                    });
+                }
+                sig_sp_list.push((ish, jsh, n_ab));
+            }
+        }
+        let n_sig = sig_pairs.len();
+        let mut b_full = vec![0.0_f32; n_sig * naux_full];
+        let mut b_lr = vec![0.0_f32; n_sig * naux_lr];
+
+        // Evaluate 3-center integrals shell-pair by shell-pair and immediately whiten
+        // into `b_full` and `b_lr` so no global `(n_sig, naux_raw)` buffer is ever allocated.
+        struct SpChunk<'a> {
+            ish: usize,
+            jsh: usize,
+            n_ab: usize,
+            bf_dst: &'a mut [f32],
+            bl_dst: &'a mut [f32],
+        }
+        let mut chunks: Vec<SpChunk<'_>> = Vec::with_capacity(sig_sp_list.len());
+        let mut bf_rem = b_full.as_mut_slice();
+        let mut bl_rem = b_lr.as_mut_slice();
+        for &(ish, jsh, n_ab) in &sig_sp_list {
+            let (bf_head, bf_tail) = bf_rem.split_at_mut(n_ab * naux_full);
+            let (bl_head, bl_tail) = bl_rem.split_at_mut(n_ab * naux_lr);
+            bf_rem = bf_tail;
+            bl_rem = bl_tail;
+            chunks.push(SpChunk {
+                ish,
+                jsh,
+                n_ab,
+                bf_dst: bf_head,
+                bl_dst: bl_head,
+            });
+        }
+
+        let eval_chunk = |chunk: SpChunk<'_>,
+                          scratch: &mut EriDualScratch,
+                          raw_f: &mut Array2<f64>,
+                          raw_l: &mut Array2<f64>,
+                          out_f: &mut Array2<f64>,
+                          out_l: &mut Array2<f64>| {
+            let pair_ij = make_pair(chunk.ish, chunk.jsh);
+            let n_ab = chunk.n_ab;
+            let mut rf_view = raw_f.slice_mut(ndarray::s![..n_ab, ..]);
+            let mut rl_view = raw_l.slice_mut(ndarray::s![..n_ab, ..]);
+            rf_view.fill(0.0);
+            rl_view.fill(0.0);
+            let mut buf_f = [0.0_f64; 1000];
+            let mut buf_l = [0.0_f64; 1000];
+            for psh in 0..naux_sh {
+                let pair_p = &aux_unit_pairs[psh];
+                let off_p = aux_shells[psh].ao_offset;
+                let np = pair_p.ao_pairs.len();
+                let bf = &mut buf_f[..n_ab * np];
+                let bl = &mut buf_l[..n_ab * np];
+                eval_quartet_eri_dual(&pair_ij, pair_p, omega, scratch, bf, bl);
+                for m in 0..n_ab {
+                    let src_off = m * np;
+                    for ip in 0..np {
+                        rf_view[[m, off_p + ip]] = bf[src_off + ip];
+                        rl_view[[m, off_p + ip]] = bl[src_off + ip];
+                    }
+                }
+            }
+            if naux_full > 0 {
+                let mut of_view = out_f.slice_mut(ndarray::s![..n_ab, ..]);
+                ndarray::linalg::general_mat_mul(
+                    1.0,
+                    &rf_view.view(),
+                    &w_full.view(),
+                    0.0,
+                    &mut of_view,
+                );
+                for m in 0..n_ab {
+                    let dst_row = &mut chunk.bf_dst[m * naux_full..(m + 1) * naux_full];
+                    for q in 0..naux_full {
+                        dst_row[q] = of_view[[m, q]] as f32;
+                    }
+                }
+            }
+            if naux_lr > 0 {
+                let mut ol_view = out_l.slice_mut(ndarray::s![..n_ab, ..]);
+                ndarray::linalg::general_mat_mul(
+                    1.0,
+                    &rl_view.view(),
+                    &w_lr.view(),
+                    0.0,
+                    &mut ol_view,
+                );
+                for m in 0..n_ab {
+                    let dst_row = &mut chunk.bl_dst[m * naux_lr..(m + 1) * naux_lr];
+                    for q in 0..naux_lr {
+                        dst_row[q] = ol_view[[m, q]] as f32;
+                    }
+                }
+            }
+        };
+
+        let n_threads = std::thread::available_parallelism()
+            .map(|k| k.get())
+            .unwrap_or(1)
+            .min(4);
+        if chunks.len() >= 8 && n_threads > 1 {
+            let queue = std::sync::Mutex::new(chunks);
+            std::thread::scope(|s| {
+                for _ in 0..n_threads {
+                    s.spawn(|| {
+                        let mut scratch = EriDualScratch::new();
+                        let mut raw_f = Array2::<f64>::zeros((max_n_ab, naux_raw));
+                        let mut raw_l = Array2::<f64>::zeros((max_n_ab, naux_raw));
+                        let mut out_f = Array2::<f64>::zeros((max_n_ab, naux_full));
+                        let mut out_l = Array2::<f64>::zeros((max_n_ab, naux_lr));
+                        loop {
+                            let item = queue.lock().unwrap().pop();
+                            let Some(chunk) = item else {
+                                break;
+                            };
+                            eval_chunk(
+                                chunk,
+                                &mut scratch,
+                                &mut raw_f,
+                                &mut raw_l,
+                                &mut out_f,
+                                &mut out_l,
+                            );
+                        }
+                    });
+                }
+            });
+        } else {
+            let mut scratch = EriDualScratch::new();
+            let mut raw_f = Array2::<f64>::zeros((max_n_ab, naux_raw));
+            let mut raw_l = Array2::<f64>::zeros((max_n_ab, naux_raw));
+            let mut out_f = Array2::<f64>::zeros((max_n_ab, naux_full));
+            let mut out_l = Array2::<f64>::zeros((max_n_ab, naux_lr));
+            for chunk in chunks {
+                eval_chunk(
+                    chunk,
+                    &mut scratch,
+                    &mut raw_f,
+                    &mut raw_l,
+                    &mut out_f,
+                    &mut out_l,
+                );
+            }
+        }
+
+        Ok(Self {
+            n,
+            naux_full,
+            naux_lr,
+            sig_pairs,
+            pair_to_sig,
+            b_full,
+            b_lr,
+        })
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.b_full.is_empty()
+    }
+
+    fn accumulate_ri_j(&self, p: &Array2<f64>, fock: &mut Array2<f64>) {
+        let n_sig = self.sig_pairs.len();
+        let naux = self.naux_full;
+        if n_sig == 0 || naux == 0 {
+            return;
+        }
+        let mut v_aux = vec![0.0_f64; naux];
+        for (s, pair) in self.sig_pairs.iter().enumerate() {
+            let mu = pair.mu as usize;
+            let nu = pair.nu as usize;
+            let p_s = p[[mu, nu]] * f64::from(pair.sym);
+            if p_s == 0.0 {
+                continue;
+            }
+            let b_row = &self.b_full[s * naux..(s + 1) * naux];
+            for a in 0..naux {
+                v_aux[a] += f64::from(b_row[a]) * p_s;
+            }
+        }
+        for (s, pair) in self.sig_pairs.iter().enumerate() {
+            let mu = pair.mu as usize;
+            let nu = pair.nu as usize;
+            let b_row = &self.b_full[s * naux..(s + 1) * naux];
+            let mut val = 0.0_f64;
+            for a in 0..naux {
+                val += f64::from(b_row[a]) * v_aux[a];
+            }
+            fock[[mu, nu]] += val;
+            if mu != nu {
+                fock[[nu, mu]] += val;
+            }
+        }
+    }
+
+    fn accumulate_ri_k(
+        &self,
+        b_mat: &[f32],
+        naux: usize,
+        c_occ: &nalgebra::DMatrix<f64>,
+        scale: f64,
+        fock: &mut Array2<f64>,
+    ) {
+        let n = self.n;
+        let nocc = c_occ.ncols();
+        let n_sig = self.sig_pairs.len();
+        if n == 0 || nocc == 0 || naux == 0 || n_sig == 0 || scale == 0.0 {
+            return;
+        }
+        let mut c_row = vec![0.0_f64; n * nocc];
+        let c_slice = c_occ.as_slice();
+        for i in 0..nocc {
+            for mu in 0..n {
+                c_row[mu * nocc + i] = c_slice[i * n + mu];
+            }
+        }
+        const AUX_TILE: usize = 64;
+        let max_cols = nocc * AUX_TILE.min(naux);
+        let mut x_tile = vec![0.0_f64; n * max_cols];
+        let mut k_tile = Array2::<f64>::zeros((n, n));
+        let mut b_f64 = [0.0_f64; AUX_TILE];
+
+        for a0 in (0..naux).step_by(AUX_TILE) {
+            let alen = (a0 + AUX_TILE).min(naux) - a0;
+            let ncols = nocc * alen;
+            let x_slice = &mut x_tile[..n * ncols];
+            x_slice.fill(0.0);
+            for (s, pair) in self.sig_pairs.iter().enumerate() {
+                let mu = pair.mu as usize;
+                let nu = pair.nu as usize;
+                let b_row = &b_mat[s * naux + a0..s * naux + a0 + alen];
+                for q in 0..alen {
+                    b_f64[q] = f64::from(b_row[q]);
+                }
+                let b_slice = &b_f64[..alen];
+                let c_nu = &c_row[nu * nocc..(nu + 1) * nocc];
+                let x_mu = &mut x_slice[mu * ncols..(mu + 1) * ncols];
+                for i in 0..nocc {
+                    let ci = c_nu[i];
+                    if ci != 0.0 {
+                        let dst = &mut x_mu[i * alen..(i + 1) * alen];
+                        for q in 0..alen {
+                            dst[q] += ci * b_slice[q];
+                        }
+                    }
+                }
+                if mu != nu {
+                    let c_mu = &c_row[mu * nocc..(mu + 1) * nocc];
+                    let x_nu = &mut x_slice[nu * ncols..(nu + 1) * ncols];
+                    for i in 0..nocc {
+                        let ci = c_mu[i];
+                        if ci != 0.0 {
+                            let dst = &mut x_nu[i * alen..(i + 1) * alen];
+                            for q in 0..alen {
+                                dst[q] += ci * b_slice[q];
+                            }
+                        }
+                    }
+                }
+            }
+            let x_view =
+                ndarray::ArrayView2::from_shape((n, ncols), x_slice).expect("valid x_tile shape");
+            let beta = if a0 == 0 { 0.0_f64 } else { 1.0_f64 };
+            ndarray::linalg::general_mat_mul(1.0_f64, &x_view, &x_view.t(), beta, &mut k_tile);
+        }
+
+        for mu in 0..n {
+            for nu in 0..=mu {
+                let val = scale * k_tile[[mu, nu]];
+                fock[[mu, nu]] += val;
+                if mu != nu {
+                    fock[[nu, mu]] += val;
+                }
+            }
+        }
+    }
+
+    /// Evaluate the closed-shell 1e + 2e Fock matrix $F_{1e2e} = H_{\text{core}} + J - \frac{1}{2} K$
+    /// directly from occupied MOs $C_{\text{occ}}$ and density matrix $P = 2 C_{\text{occ}} C_{\text{occ}}^T$.
+    pub(crate) fn fock_1e2e_from_occ(
+        &self,
+        hcore: &Array2<f64>,
+        c_occ: &nalgebra::DMatrix<f64>,
+        p: &Array2<f64>,
+    ) -> Array2<f64> {
+        use super::wb97mv_xc::{WB97M_V_HF_LONG_RANGE, WB97M_V_HF_SHORT_RANGE};
+        let c_sr = WB97M_V_HF_SHORT_RANGE;
+        let c_lr_diff = WB97M_V_HF_LONG_RANGE - WB97M_V_HF_SHORT_RANGE;
+        let mut fock = hcore.clone();
+        self.accumulate_ri_j(p, &mut fock);
+        self.accumulate_ri_k(&self.b_full, self.naux_full, c_occ, -c_sr, &mut fock);
+        self.accumulate_ri_k(&self.b_lr, self.naux_lr, c_occ, -c_lr_diff, &mut fock);
+        fock
+    }
+
+    /// Evaluate the closed-shell 1e + 2e Fock matrix from a symmetric density matrix $P$.
+    pub(crate) fn fock_1e2e_from_density(
+        &self,
+        hcore: &Array2<f64>,
+        p: &Array2<f64>,
+    ) -> Array2<f64> {
+        use super::wb97mv_xc::{WB97M_V_HF_LONG_RANGE, WB97M_V_HF_SHORT_RANGE};
+        let c_sr = WB97M_V_HF_SHORT_RANGE;
+        let c_lr_diff = WB97M_V_HF_LONG_RANGE - WB97M_V_HF_SHORT_RANGE;
+        let mut fock = hcore.clone();
+        self.accumulate_ri_j(p, &mut fock);
+        let n = self.n;
+        let mut half_p = nalgebra::DMatrix::<f64>::zeros(n, n);
+        for i in 0..n {
+            for j in 0..=i {
+                let v = 0.25 * (p[[i, j]] + p[[j, i]]);
+                half_p[(i, j)] = v;
+                half_p[(j, i)] = v;
+            }
+        }
+        let eig = nalgebra::SymmetricEigen::new(half_p);
+        let pos: Vec<(usize, f64)> = eig
+            .eigenvalues
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, ev)| ev > 1e-12)
+            .collect();
+        if !pos.is_empty() {
+            let mut c_pos = nalgebra::DMatrix::<f64>::zeros(n, pos.len());
+            for (col, &(k, ev)) in pos.iter().enumerate() {
+                let s = ev.sqrt();
+                for row in 0..n {
+                    c_pos[(row, col)] = eig.eigenvectors[(row, k)] * s;
+                }
+            }
+            self.accumulate_ri_k(&self.b_full, self.naux_full, &c_pos, -c_sr, &mut fock);
+            self.accumulate_ri_k(&self.b_lr, self.naux_lr, &c_pos, -c_lr_diff, &mut fock);
+        }
+        let neg: Vec<(usize, f64)> = eig
+            .eigenvalues
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, ev)| ev < -1e-12)
+            .collect();
+        if !neg.is_empty() {
+            let mut c_neg = nalgebra::DMatrix::<f64>::zeros(n, neg.len());
+            for (col, &(k, ev)) in neg.iter().enumerate() {
+                let s = (-ev).sqrt();
+                for row in 0..n {
+                    c_neg[(row, col)] = eig.eigenvectors[(row, k)] * s;
+                }
+            }
+            self.accumulate_ri_k(&self.b_full, self.naux_full, &c_neg, c_sr, &mut fock);
+            self.accumulate_ri_k(&self.b_lr, self.naux_lr, &c_neg, c_lr_diff, &mut fock);
+        }
+        fock
+    }
+
+    /// Evaluate the spin-polarized 1e + 2e Fock matrices $[F_\alpha, F_\beta]$ from occupied MOs
+    /// $[C_{\text{occ},\alpha}, C_{\text{occ},\beta}]$ and spin densities $[P_\alpha, P_\beta]$.
+    pub(crate) fn fock_1e2e_polarized_from_occ(
+        &self,
+        hcore: &Array2<f64>,
+        c_occ: &[nalgebra::DMatrix<f64>; 2],
+        p: &[Array2<f64>; 2],
+    ) -> [Array2<f64>; 2] {
+        use super::wb97mv_xc::{WB97M_V_HF_LONG_RANGE, WB97M_V_HF_SHORT_RANGE};
+        let c_sr = WB97M_V_HF_SHORT_RANGE;
+        let c_lr_diff = WB97M_V_HF_LONG_RANGE - WB97M_V_HF_SHORT_RANGE;
+        let p_tot = &p[0] + &p[1];
+        let mut f_j = hcore.clone();
+        self.accumulate_ri_j(&p_tot, &mut f_j);
+        let mut f_a = f_j.clone();
+        let mut f_b = f_j;
+        self.accumulate_ri_k(&self.b_full, self.naux_full, &c_occ[0], -c_sr, &mut f_a);
+        self.accumulate_ri_k(&self.b_lr, self.naux_lr, &c_occ[0], -c_lr_diff, &mut f_a);
+        self.accumulate_ri_k(&self.b_full, self.naux_full, &c_occ[1], -c_sr, &mut f_b);
+        self.accumulate_ri_k(&self.b_lr, self.naux_lr, &c_occ[1], -c_lr_diff, &mut f_b);
+        [f_a, f_b]
+    }
+
+    /// Evaluate the spin-polarized 1e + 2e Fock matrices $[F_\alpha, F_\beta]$ from spin densities.
+    pub(crate) fn fock_1e2e_polarized_from_density(
+        &self,
+        hcore: &Array2<f64>,
+        p: &[Array2<f64>; 2],
+    ) -> [Array2<f64>; 2] {
+        use super::wb97mv_xc::{WB97M_V_HF_LONG_RANGE, WB97M_V_HF_SHORT_RANGE};
+        let c_sr = WB97M_V_HF_SHORT_RANGE;
+        let c_lr_diff = WB97M_V_HF_LONG_RANGE - WB97M_V_HF_SHORT_RANGE;
+        let p_tot = &p[0] + &p[1];
+        let mut f_j = hcore.clone();
+        self.accumulate_ri_j(&p_tot, &mut f_j);
+        let mut out = [f_j.clone(), f_j];
+        let n = self.n;
+        for spin in 0..2 {
+            let mut p_mat = nalgebra::DMatrix::<f64>::zeros(n, n);
+            for i in 0..n {
+                for j in 0..=i {
+                    let v = 0.5 * (p[spin][[i, j]] + p[spin][[j, i]]);
+                    p_mat[(i, j)] = v;
+                    p_mat[(j, i)] = v;
+                }
+            }
+            let eig = nalgebra::SymmetricEigen::new(p_mat);
+            let pos: Vec<(usize, f64)> = eig
+                .eigenvalues
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(_, ev)| ev > 1e-12)
+                .collect();
+            if !pos.is_empty() {
+                let mut c_pos = nalgebra::DMatrix::<f64>::zeros(n, pos.len());
+                for (col, &(k, ev)) in pos.iter().enumerate() {
+                    let s = ev.sqrt();
+                    for row in 0..n {
+                        c_pos[(row, col)] = eig.eigenvectors[(row, k)] * s;
+                    }
+                }
+                self.accumulate_ri_k(
+                    &self.b_full,
+                    self.naux_full,
+                    &c_pos,
+                    -c_sr,
+                    &mut out[spin],
+                );
+                self.accumulate_ri_k(
+                    &self.b_lr,
+                    self.naux_lr,
+                    &c_pos,
+                    -c_lr_diff,
+                    &mut out[spin],
+                );
+            }
+            let neg: Vec<(usize, f64)> = eig
+                .eigenvalues
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(_, ev)| ev < -1e-12)
+                .collect();
+            if !neg.is_empty() {
+                let mut c_neg = nalgebra::DMatrix::<f64>::zeros(n, neg.len());
+                for (col, &(k, ev)) in neg.iter().enumerate() {
+                    let s = (-ev).sqrt();
+                    for row in 0..n {
+                        c_neg[(row, col)] = eig.eigenvectors[(row, k)] * s;
+                    }
+                }
+                self.accumulate_ri_k(&self.b_full, self.naux_full, &c_neg, c_sr, &mut out[spin]);
+                self.accumulate_ri_k(
+                    &self.b_lr,
+                    self.naux_lr,
+                    &c_neg,
+                    c_lr_diff,
+                    &mut out[spin],
+                );
+            }
+        }
+        out
+    }
+
+    /// Project the RI factor `b_full` directly into active-space MO pairs `L_{pq, Q}` (`p >= q`)
+    /// for active orbitals `c_act` of shape `(n, m)` (`mp = m * (m + 1) / 2`).
+    pub(crate) fn project_active_mo_pairs(&self, c_act: &Array2<f64>) -> Array2<f64> {
+        let n = self.n;
+        let m = c_act.ncols();
+        let mp = m * (m + 1) / 2;
+        let n_sig = self.sig_pairs.len();
+        let naux = self.naux_full;
+        if n == 0 || m == 0 || n_sig == 0 || naux == 0 {
+            return Array2::zeros((mp, naux));
+        }
+        const SIG_TILE: usize = 256;
+        let tile_cap = SIG_TILE.min(n_sig);
+        let mut pair_tile = vec![0.0_f64; tile_cap * mp];
+        let mut b_tile = vec![0.0_f64; tile_cap * naux];
+        let mut l_mat = Array2::<f64>::zeros((mp, naux));
+
+        for s0 in (0..n_sig).step_by(SIG_TILE) {
+            let slen = (s0 + SIG_TILE).min(n_sig) - s0;
+            for (t, pair) in self.sig_pairs[s0..s0 + slen].iter().enumerate() {
+                let mu = pair.mu as usize;
+                let nu = pair.nu as usize;
+                let row = &mut pair_tile[t * mp..(t + 1) * mp];
+                if mu == nu {
+                    let mut pq = 0usize;
+                    for p in 0..m {
+                        let c_mp = c_act[[mu, p]];
+                        for q in 0..=p {
+                            row[pq] = c_mp * c_act[[mu, q]];
+                            pq += 1;
+                        }
+                    }
+                } else {
+                    let mut pq = 0usize;
+                    for p in 0..m {
+                        let c_mup = c_act[[mu, p]];
+                        let c_nup = c_act[[nu, p]];
+                        for q in 0..=p {
+                            row[pq] = c_mup * c_act[[nu, q]] + c_nup * c_act[[mu, q]];
+                            pq += 1;
+                        }
+                    }
+                }
+                let src_b = &self.b_full[(s0 + t) * naux..(s0 + t + 1) * naux];
+                let dst_b = &mut b_tile[t * naux..(t + 1) * naux];
+                for a in 0..naux {
+                    dst_b[a] = f64::from(src_b[a]);
+                }
+            }
+            let pair_view =
+                ndarray::ArrayView2::from_shape((slen, mp), &pair_tile[..slen * mp]).unwrap();
+            let b_view =
+                ndarray::ArrayView2::from_shape((slen, naux), &b_tile[..slen * naux]).unwrap();
+            let beta = if s0 == 0 { 0.0_f64 } else { 1.0_f64 };
+            ndarray::linalg::general_mat_mul(1.0_f64, &pair_view.t(), &b_view, beta, &mut l_mat);
+        }
+        l_mat
+    }
+
+    /// Transform full-range ERIs into the active MO pair basis `(mp, mp)` via RI factor projection
+    /// $L = C_{\text{pair}}^T B^{\text{full}}$, $\text{ERI}_{\text{MO}} = L L^T$, without allocating
+    /// any `(npairs, mp)` AO-MO half-transformed buffer.
+    pub(crate) fn transform_mo_eri_pairs(&self, c_act: &Array2<f64>) -> Array2<f64> {
+        let m = c_act.ncols();
+        let mp = m * (m + 1) / 2;
+        if mp == 0 {
+            return Array2::zeros((0, 0));
+        }
+        let l_mat = self.project_active_mo_pairs(c_act);
+        let mut mo_eri = Array2::<f64>::zeros((mp, mp));
+        ndarray::linalg::general_mat_mul(1.0_f64, &l_mat, &l_mat.t(), 0.0_f64, &mut mo_eri);
+        mo_eri
+    }
+
+    /// Transform full-range ERIs into `[eri_aaaa, eri_aabb, eri_bbbb]` for unrestricted active
+    /// spaces `[c_act_a, c_act_b]` via RI factor projection.
+    pub(crate) fn transform_mo_eri_spin_pairs(
+        &self,
+        c_act: [&Array2<f64>; 2],
+    ) -> [Array2<f64>; 3] {
+        let l_a = self.project_active_mo_pairs(c_act[0]);
+        let l_b = self.project_active_mo_pairs(c_act[1]);
+        let mpa = l_a.nrows();
+        let mpb = l_b.nrows();
+        let mut aaaa = Array2::<f64>::zeros((mpa, mpa));
+        let mut aabb = Array2::<f64>::zeros((mpa, mpb));
+        let mut bbbb = Array2::<f64>::zeros((mpb, mpb));
+        if mpa > 0 && self.naux_full > 0 {
+            ndarray::linalg::general_mat_mul(1.0_f64, &l_a, &l_a.t(), 0.0_f64, &mut aaaa);
+        }
+        if mpa > 0 && mpb > 0 && self.naux_full > 0 {
+            ndarray::linalg::general_mat_mul(1.0_f64, &l_a, &l_b.t(), 0.0_f64, &mut aabb);
+        }
+        if mpb > 0 && self.naux_full > 0 {
+            ndarray::linalg::general_mat_mul(1.0_f64, &l_b, &l_b.t(), 0.0_f64, &mut bbbb);
+        }
+        [aaaa, aabb, bbbb]
     }
 }
 
@@ -3381,17 +4692,11 @@ pub(crate) fn contract_eri_nuclear_gradient_increment(
     };
 
     let mut grad = Array2::<f64>::zeros((natoms, 3));
-    let mut scratch = Box::new(EriDualScratch {
-        r0: [[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1],
-        r0_ic: [[[[[0.0; 2]; MAX_HERMITE_ORDER + 1]; MAX_HERMITE_ORDER + 1];
-            MAX_HERMITE_ORDER + 1]; 4],
-        v: [[[0.0_f64; 2]; 100]; 84],
-        ao_h: [[[0.0_f64; 2]; 84]; 100],
-    });
-    let mut bf_p = [0.0_f64; 10000];
-    let mut bl_p = [0.0_f64; 10000];
-    let mut bf_m = [0.0_f64; 10000];
-    let mut bl_m = [0.0_f64; 10000];
+    let mut scratch = EriDualScratch::new();
+    let mut bf_p = vec![0.0_f64; 10000];
+    let mut bl_p = vec![0.0_f64; 10000];
+    let mut bf_m = vec![0.0_f64; 10000];
+    let mut bl_m = vec![0.0_f64; 10000];
 
     let report = |completed| {
         if let Some(progress) = progress {

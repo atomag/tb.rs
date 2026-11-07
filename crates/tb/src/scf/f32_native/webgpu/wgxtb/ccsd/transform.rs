@@ -7,6 +7,8 @@ fn unpack_batch(n: usize, batch: usize, max_groups: u32) -> Result<usize> {
     Ok(batch.min(pairs))
 }
 
+const CC_RI_PAIR_TILE: usize = 16;
+
 pub(super) struct CcTransform {
     input: wgpu::Buffer,
     first: wgpu::Buffer,
@@ -31,10 +33,33 @@ impl CcTransform {
         let batch = shared.map_or_else(
             || ((2 * 1024 * 1024 / 8) / per_pair).clamp(1, 64), |s| s.batch);
         let c = &gpu.context;
-        let output = |label, len| -> Result<wgpu::Buffer> {
-            WgxtbGpu::check_len(c, len, 1)?;
-            c.create_output::<Ds>(label, len)
+        let output = |label, len: usize| -> Result<wgpu::Buffer> {
+            WgxtbGpu::check_len(c, len.max(1), 1)?;
+            c.create_output::<Ds>(label, len.max(1))
         };
+        if let Some(ri) = &gpu.ri {
+            let tile_pairs = mp.min(CC_RI_PAIR_TILE).max(1);
+            let (input, first, second, half) = if let Some(shared) = shared {
+                if shared.m < m { return Err(invalid("shared CC scratch is too small")); }
+                (shared.input.clone(), shared.first.clone(), shared.second.clone(), shared.half.clone())
+            } else {
+                (
+                    output("CC RI pair_mo tile", tile_pairs * ri.n_sig.max(1))?,
+                    output("CC RI L factor", mp * ri.naux_full.max(1))?,
+                    output("CC RI L tile", tile_pairs * ri.naux_full.max(1))?,
+                    output("CC RI unused half", 1)?,
+                )
+            };
+            return Ok(Self {
+                input,
+                first,
+                second,
+                half,
+                result: output("CC transformed MO pairs", mp * mp)?,
+                m,
+                batch,
+            });
+        }
         let (input, first, second) = if let Some(shared) = shared {
             if shared.m < m { return Err(invalid("shared CC scratch is too small")); }
             (shared.input.clone(), shared.first.clone(), shared.second.clone())
@@ -50,6 +75,67 @@ impl CcTransform {
             m,
             batch,
         })
+    }
+
+    pub(super) fn encode_ri(
+        &self,
+        gpu: &WgxtbGpu,
+        encoder: &mut impl CommandSink,
+        mo: &wgpu::Buffer,
+    ) -> Result<()> {
+        let ri = gpu.ri.as_ref().ok_or_else(|| invalid("missing GPU RI operator"))?;
+        let m = self.m;
+        let mp = m * (m + 1) / 2;
+        if mp == 0 || ri.n_sig == 0 || ri.naux_full == 0 {
+            encoder.clear_buffer(&self.result, 0, None);
+            return Ok(());
+        }
+        for p0 in (0..mp).step_by(CC_RI_PAIR_TILE) {
+            let plen = (mp - p0).min(CC_RI_PAIR_TILE);
+            let total = plen * ri.n_sig;
+            let groups = total.div_ceil(64) as u32;
+            if groups > gpu.context.limits().max_compute_workgroups_per_dimension {
+                return Err(invalid("CC RI pair_mo dispatch exceeds device workgroup limits"));
+            }
+            let params = gpu.context.create_uniform(
+                "CC RI pair_mo params",
+                &[m as u32, ri.n_sig as u32, plen as u32, p0 as u32],
+            );
+            encoder.dispatch(
+                &gpu.context,
+                find_kernel("wgxtb_ri_cc_pair_mo_main")?,
+                &[
+                    (0, &params),
+                    (1, mo),
+                    (6, &self.input),
+                    (9, &ri.ri_meta),
+                ],
+                [groups, 1, 1],
+            );
+            gpu.encode(
+                encoder,
+                "wgxtb_matmul_main",
+                [plen, ri.naux_full, ri.n_sig, 0],
+                &self.input,
+                Some(&ri.b_full),
+                &self.second,
+            )?;
+            encoder.copy_buffer_to_buffer(
+                &self.second,
+                0,
+                &self.first,
+                (p0 * ri.naux_full * size_of::<Ds>()) as u64,
+                (plen * ri.naux_full * size_of::<Ds>()) as u64,
+            );
+        }
+        gpu.encode(
+            encoder,
+            "wgxtb_matmul_main",
+            [mp, mp, ri.naux_full, 2],
+            &self.first,
+            Some(&self.first),
+            &self.result,
+        )
     }
     pub(super) fn encode(
         &self,

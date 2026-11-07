@@ -10,7 +10,7 @@ type Ds = [f32; 2];
 
 // Matched by the split-K branch in wgxtb_matmul_main.
 const GRID_CONTRACTION_CHUNK: usize = 512;
-const UPLOAD_BATCH_BYTES: usize = 64 * 1024 * 1024;
+const UPLOAD_BATCH_BYTES: usize = 1024 * 1024;
 
 mod bfgs;
 mod cayley;
@@ -78,6 +78,7 @@ fn upload_ds(context: &WebGpuContext, label: &str, values: &[f64]) -> Result<wgp
         }
         context.queue.write_buffer(&buffer, offset, bytemuck::cast_slice(&staging));
         context.queue.submit([]);
+        let _ = context.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
         offset += bytes as u64;
     }
     Ok(buffer)
@@ -86,45 +87,40 @@ fn upload_ds(context: &WebGpuContext, label: &str, values: &[f64]) -> Result<wgp
 fn upload_ao_grid(
     context: &WebGpuContext,
     ao_grid: &crate::xtb::wgxtb::AoGridEvaluation,
-) -> Result<wgpu::Buffer> {
-    let total_elems = ao_grid.ngrids.checked_mul(4).and_then(|r| r.checked_mul(ao_grid.nao))
-        .ok_or_else(|| invalid("grid size overflow"))?;
-    if total_elems == 0 {
-        return context.create_storage("wgxtb AO grid", &[[0.0f32; 2]]);
+) -> Result<(wgpu::Buffer, wgpu::Buffer)> {
+    let mut meta = vec![0u32; 1 + 4 * ao_grid.nao];
+    let nshells = ao_grid.shells.len();
+    let nprims: usize = ao_grid.shells.iter().map(|s| s.exponents.len()).sum();
+    let mut params_f64 = Vec::with_capacity(4 * nshells + 2 * nprims + 3 * ao_grid.ngrids);
+    for sh in ao_grid.shells.iter() {
+        let min_exp = sh
+            .exponents
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min);
+        params_f64.extend_from_slice(&[sh.center[0], sh.center[1], sh.center[2], min_exp]);
     }
-    let bytes = total_elems.checked_mul(size_of::<Ds>()).ok_or_else(|| invalid("buffer size overflow"))?;
-    let buffer = context.allocate_buffer(&wgpu::BufferDescriptor {
-        label: Some("wgxtb AO grid"), size: bytes as u64,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    context.telemetry.record_initialization(bytes);
-    const GRID_CHUNK: usize = 512;
-    let point_bytes = 4 * ao_grid.nao * size_of::<Ds>();
-    let batch_points = (UPLOAD_BATCH_BYTES / point_bytes / GRID_CHUNK).max(1) * GRID_CHUNK;
-    let mut chunk_f64 = vec![0.0_f64; 4 * GRID_CHUNK.min(ao_grid.ngrids) * ao_grid.nao];
-    let mut staging = vec![[0.0f32; 2]; batch_points.min(ao_grid.ngrids) * 4 * ao_grid.nao];
-    for first in (0..ao_grid.ngrids).step_by(batch_points) {
-        let last = (first + batch_points).min(ao_grid.ngrids);
-        for g0 in (first..last).step_by(GRID_CHUNK) {
-                let g1 = (g0 + GRID_CHUNK).min(last);
-                let elems = 4 * (g1 - g0) * ao_grid.nao;
-                ao_grid.evaluate_chunk(g0, g1, &mut chunk_f64[..elems]);
-                let offset = (g0 - first) * 4 * ao_grid.nao;
-                for (dst, &value) in staging[offset..offset + elems].iter_mut().zip(&chunk_f64) {
-                    let hi = value as f32;
-                    let lo = (value - f64::from(hi)) as f32;
-                    if !hi.is_finite() || !lo.is_finite() {
-                        return Err(invalid("input exceeds finite double-single range"));
-                    }
-                    *dst = [hi, lo];
-                }
+    for (sh_idx, sh) in ao_grid.shells.iter().enumerate() {
+        let prim_base = params_f64.len() as u32;
+        for (&alpha, &coeff) in sh.exponents.iter().zip(&sh.coefficients) {
+            params_f64.extend_from_slice(&[alpha, coeff]);
         }
-        context.queue.write_buffer(&buffer, (first * point_bytes) as u64,
-            bytemuck::cast_slice(&staging[..(last - first) * 4 * ao_grid.nao]));
-        context.queue.submit([]);
+        for (comp_idx, &[lx, ly, lz]) in sh.components.iter().enumerate() {
+            let ao = sh.ao_offset + comp_idx;
+            let base = 1 + 4 * ao;
+            meta[base] = sh_idx as u32;
+            meta[base + 1] = prim_base;
+            meta[base + 2] = sh.exponents.len() as u32;
+            meta[base + 3] = (lx as u32) | ((ly as u32) << 8) | ((lz as u32) << 16);
+        }
     }
-    Ok(buffer)
+    meta[0] = params_f64.len() as u32;
+    for &[px, py, pz] in ao_grid.coords.iter() {
+        params_f64.extend_from_slice(&[px, py, pz]);
+    }
+    let ao_meta = context.create_storage("wgxtb AO meta", &meta)?;
+    let ao_params = upload_ds(context, "wgxtb AO params", &params_f64)?;
+    Ok((ao_meta, ao_params))
 }
 
 fn unpack(bytes: &[u8], len: usize) -> Result<Vec<f64>> {
@@ -143,13 +139,159 @@ fn unpack(bytes: &[u8], len: usize) -> Result<Vec<f64>> {
         .collect()
 }
 
+fn upload_f32_as_ds(context: &WebGpuContext, label: &str, values: &[f32]) -> Result<wgpu::Buffer> {
+    let len = values.len().max(1);
+    let bytes = len
+        .checked_mul(size_of::<Ds>())
+        .ok_or_else(|| invalid("buffer size overflow"))?;
+    let buffer = context.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: bytes as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    context.telemetry.record_initialization(bytes);
+    if values.is_empty() {
+        return Ok(buffer);
+    }
+    const CHUNK_LEN: usize = UPLOAD_BATCH_BYTES / size_of::<Ds>();
+    let mut staging = Vec::with_capacity(CHUNK_LEN.min(values.len()));
+    let mut offset = 0u64;
+    for chunk in values.chunks(CHUNK_LEN) {
+        let bytes = chunk.len() * size_of::<Ds>();
+        staging.clear();
+        for &value in chunk {
+            if !value.is_finite() {
+                return Err(invalid("input exceeds finite double-single range"));
+            }
+            staging.push([value, 0.0]);
+        }
+        context
+            .queue
+            .write_buffer(&buffer, offset, bytemuck::cast_slice(&staging));
+        context.queue.submit([]);
+        let _ = context.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        offset += bytes as u64;
+    }
+    Ok(buffer)
+}
+
+pub(crate) struct GpuRiOperator {
+    pub(crate) n_sig: usize,
+    pub(crate) naux_full: usize,
+    pub(crate) naux_lr: usize,
+    pub(crate) ri_meta: wgpu::Buffer,
+    pub(crate) b_full: wgpu::Buffer,
+    pub(crate) b_lr: wgpu::Buffer,
+    pub(crate) p_sig: wgpu::Buffer,
+    pub(crate) v_aux: wgpu::Buffer,
+    pub(crate) j_sig: wgpu::Buffer,
+    pub(crate) zero_n2: wgpu::Buffer,
+}
+
+impl Drop for GpuRiOperator {
+    fn drop(&mut self) {
+        self.ri_meta.destroy();
+        self.b_full.destroy();
+        self.b_lr.destroy();
+        self.p_sig.destroy();
+        self.v_aux.destroy();
+        self.j_sig.destroy();
+        self.zero_n2.destroy();
+    }
+}
+
+fn upload_ri_operator(
+    context: &WebGpuContext,
+    ri: &mut std::sync::Arc<crate::xtb::wgxtb::RiOperator>,
+) -> Result<GpuRiOperator> {
+    let n = ri.n;
+    let npairs = n * (n + 1) / 2;
+    let n_sig = ri.sig_pairs.len();
+    let naux_full = ri.naux_full;
+    let naux_lr = ri.naux_lr;
+
+    let mut adj: Vec<Vec<(u32, u32)>> = vec![Vec::new(); n];
+    for (s, pair) in ri.sig_pairs.iter().enumerate() {
+        let mu = pair.mu as usize;
+        let nu = pair.nu as usize;
+        adj[mu].push((nu as u32, s as u32));
+        if mu != nu {
+            adj[nu].push((mu as u32, s as u32));
+        }
+    }
+    let pairs_off = 4usize;
+    let map_off = pairs_off + 2 * n_sig;
+    let csr_row_off = map_off + npairs;
+    let nnz: usize = adj.iter().map(|v| v.len()).sum();
+    let mut meta = Vec::with_capacity(csr_row_off + (n + 1) + 2 * nnz);
+    meta.push(n_sig as u32);
+    meta.push(pairs_off as u32);
+    meta.push(map_off as u32);
+    meta.push(csr_row_off as u32);
+    for pair in &ri.sig_pairs {
+        meta.push((pair.mu as u32) | ((pair.nu as u32) << 16));
+        meta.push(pair.packed_idx);
+    }
+    meta.extend_from_slice(&ri.pair_to_sig);
+    let mut cur = 0u32;
+    for list in &adj {
+        meta.push(cur);
+        cur += list.len() as u32;
+    }
+    meta.push(cur);
+    for list in &adj {
+        for &(nu, s) in list {
+            meta.push(nu);
+            meta.push(s);
+        }
+    }
+    let ri_meta = context.create_storage("wgxtb RI meta", &meta)?;
+    drop(meta);
+    drop(adj);
+    let (b_full_host, b_lr_host) = if let Some(ri_mut) = std::sync::Arc::get_mut(ri) {
+        (
+            std::mem::take(&mut ri_mut.b_full),
+            std::mem::take(&mut ri_mut.b_lr),
+        )
+    } else {
+        (ri.b_full.clone(), ri.b_lr.clone())
+    };
+    *ri = std::sync::Arc::new(crate::xtb::wgxtb::RiOperator::default());
+    let b_full = upload_f32_as_ds(context, "wgxtb RI B_full", &b_full_host)?;
+    drop(b_full_host);
+    let b_lr = upload_f32_as_ds(context, "wgxtb RI B_lr", &b_lr_host)?;
+    drop(b_lr_host);
+    let p_sig = context.create_output::<Ds>("wgxtb RI p_sig", n_sig.max(1))?;
+    let v_aux = context.create_output::<Ds>("wgxtb RI v_aux", naux_full.max(naux_lr).max(1))?;
+    let j_sig = context.create_output::<Ds>("wgxtb RI j_sig", n_sig.max(1))?;
+    let zero_n2 = upload_f32_as_ds(context, "wgxtb RI zero n^2", &vec![0.0_f32; (n * n).max(1)])?;
+    Ok(GpuRiOperator {
+        n_sig,
+        naux_full,
+        naux_lr,
+        ri_meta,
+        b_full,
+        b_lr,
+        p_sig,
+        v_aux,
+        j_sig,
+        zero_n2,
+    })
+}
+
 /// Immutable geometry buffers; each evaluation owns its transient orbital buffers.
 pub(crate) struct WgxtbGpu {
     arithmetic: wgpu::Buffer,
-    val_grad: wgpu::Buffer,
+    ao_meta: wgpu::Buffer,
+    ao_params: wgpu::Buffer,
     g_kernel: wgpu::Buffer,
     ao_eri: Option<wgpu::Buffer>,
     eri_source: Option<std::sync::Arc<crate::xtb::wgxtb::EriSource>>,
+    pub(crate) ri: Option<GpuRiOperator>,
     wb97mv_constants: wgpu::Buffer,
     n: usize,
     grids: usize,
@@ -161,7 +303,8 @@ pub(crate) struct WgxtbGpu {
 impl Drop for WgxtbGpu {
     fn drop(&mut self) {
         self.arithmetic.destroy();
-        self.val_grad.destroy();
+        self.ao_meta.destroy();
+        self.ao_params.destroy();
         self.g_kernel.destroy();
         if let Some(ao_eri) = &self.ao_eri {
             ao_eri.destroy();
@@ -182,6 +325,7 @@ impl std::fmt::Debug for WgxtbGpu {
 
 pub(crate) struct WgxtbGridEvaluation<'a> {
     gpu: &'a WgxtbGpu,
+    val_grad_tile: wgpu::Buffer,
     mo: wgpu::Buffer,
     occupied: usize,
     /// Grid-major rho, grad-rho xyz, sigma and tau.
@@ -215,9 +359,7 @@ impl WgxtbGpu {
         n: usize,
         grids: usize,
         ao_grid: &crate::xtb::wgxtb::AoGridEvaluation,
-        g_kernel_host: &mut std::sync::Arc<Vec<f64>>,
-        eri_host: &mut std::sync::Arc<Vec<f64>>,
-        eri_source: Option<std::sync::Arc<crate::xtb::wgxtb::EriSource>>,
+        ri_host: &mut std::sync::Arc<crate::xtb::wgxtb::RiOperator>,
         progress: Option<&crate::xtb::wgxtb::WgxtbProgressCallback>,
     ) -> Result<Self> {
         if n == 0 || grids == 0 {
@@ -232,32 +374,23 @@ impl WgxtbGpu {
             .checked_add(1)
             .and_then(|v| pairs.checked_mul(v))
             .map(|v| v / 2)
-            .ok_or_else(|| invalid("AO quartet count overflow"))?;
+            .unwrap_or(1);
         let rows = grids
             .checked_mul(4)
             .ok_or_else(|| invalid("grid size overflow"))?;
         let context = WebGpuContext::request_blocking()?;
         Self::check_len(&context, rows, n)?;
-        let expected_quartets = Self::check_len(&context, quartets, 1)?;
-        if ao_grid.nao != n
-            || ao_grid.ngrids != grids
-            || g_kernel_host.len() != expected_quartets
-            || (eri_source.is_none() && eri_host.len() != expected_quartets)
-        {
+        if ao_grid.nao != n || ao_grid.ngrids != grids || ri_host.n != n || ri_host.is_empty() {
             return Err(invalid("geometry buffer shape mismatch"));
         }
         Self::check_len(&context, grids, 6)?;
         let arithmetic = context.create_uniform("wgxtb double-single arithmetic", &[0u32; 4]);
         if let Some(p) = progress { p.stage("upload-grid", 0, 1); }
-        let val_grad = upload_ao_grid(&context, ao_grid)?;
+        let (ao_meta, ao_params) = upload_ao_grid(&context, ao_grid)?;
         if let Some(p) = progress { p.stage("upload-grid", 1, 1); p.stage("upload-kernel", 0, 1); }
-        let g_kernel = upload_ds(&context, "wgxtb Coulomb-exchange kernel", g_kernel_host)?;
-        *g_kernel_host = std::sync::Arc::new(Vec::new());
+        let ri = upload_ri_operator(&context, ri_host)?;
+        let g_kernel = upload_ds(&context, "wgxtb dummy kernel", &[0.0])?;
         if let Some(p) = progress { p.stage("upload-kernel", 1, 1); }
-        let ao_eri = if eri_source.is_none() {
-            Some(upload_ds(&context, "wgxtb resident CC AO integrals", eri_host)?)
-        } else { None };
-        *eri_host = std::sync::Arc::new(Vec::new());
         let wb97mv_constants = context.create_storage(
             "wgxtb omegaB97M-V constants",
             &pack(&crate::xtb::wgxtb::wb97mv_xc::shader_constants())?,
@@ -273,10 +406,12 @@ impl WgxtbGpu {
         Ok(Self {
             arithmetic,
             wb97mv_constants,
-            val_grad,
+            ao_meta,
+            ao_params,
             g_kernel,
-            ao_eri,
-            eri_source,
+            ao_eri: None,
+            eri_source: None,
+            ri: Some(ri),
             n,
             grids,
             pairs,
@@ -310,7 +445,8 @@ impl WgxtbGpu {
         }
         Self::check_len(&context, grids, 6)?;
         let arithmetic = context.create_uniform("wgxtb double-single arithmetic", &[0u32; 4]);
-        let val_grad = upload_ds(&context, "wgxtb AO grid", val_grad)?;
+        let ao_meta = context.create_storage("wgxtb AO meta", &[0xffff_ffffu32])?;
+        let ao_params = upload_ds(&context, "wgxtb AO grid", val_grad)?;
         let g_kernel = upload_ds(&context, "wgxtb Coulomb-exchange kernel", g_kernel)?;
         let wb97mv_constants = context.create_storage(
             "wgxtb omegaB97M-V constants",
@@ -326,10 +462,12 @@ impl WgxtbGpu {
         Ok(Self {
             arithmetic,
             wb97mv_constants,
-            val_grad,
+            ao_meta,
+            ao_params,
             g_kernel,
             ao_eri: None,
             eri_source: None,
+            ri: None,
             n,
             grids,
             pairs,
@@ -345,6 +483,160 @@ impl WgxtbGpu {
     #[cfg(test)]
     pub(crate) fn execution_telemetry(&self) -> WebGpuTelemetrySnapshot {
         self.context.telemetry_snapshot()
+    }
+
+    pub(super) fn encode_ao_tile(
+        &self,
+        encoder: &mut impl CommandSink,
+        point_offset: usize,
+        tile_points: usize,
+        val_grad_tile: &wgpu::Buffer,
+    ) -> Result<()> {
+        let shape = [
+            to_u32(self.n, "AO count")?,
+            to_u32(tile_points, "tile grid count")?,
+            to_u32(point_offset, "tile grid offset")?,
+            0,
+        ];
+        let groups = (self.n * tile_points).div_ceil(64) as u32;
+        if groups > self.context.limits().max_compute_workgroups_per_dimension {
+            return Err(invalid("AO tile dispatch exceeds device workgroup limits"));
+        }
+        let tile_params = self.context.create_uniform("wgxtb AO tile shape", &shape);
+        encoder.dispatch(
+            &self.context,
+            find_kernel("wgxtb_ao_tile_main")?,
+            &[
+                (0, &tile_params),
+                (1, &self.ao_params),
+                (6, val_grad_tile),
+                (9, &self.ao_meta),
+            ],
+            [groups, 1, 1],
+        );
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn encode_ri_fock_1e2e<E: CommandSink>(
+        &self,
+        encoder: &mut E,
+        ri: &GpuRiOperator,
+        occupied: &wgpu::Buffer,
+        nocc: usize,
+        p_packed: &wgpu::Buffer,
+        geometry: &wgpu::Buffer,
+        perturbation: &wgpu::Buffer,
+        x_tile_scratch: &wgpu::Buffer,
+        aux_tile: usize,
+        fock_out: &wgpu::Buffer,
+        rounding_mask: u32,
+    ) -> Result<()> {
+        let n = self.n;
+        let n_sig = ri.n_sig;
+        if n_sig > 0 && ri.naux_full > 0 {
+            let gather_params = self.context.create_uniform(
+                "wgxtb RI gather params",
+                &[n_sig as u32, 0, 0, rounding_mask],
+            );
+            encoder.dispatch(
+                &self.context,
+                find_kernel("wgxtb_ri_gather_density_main")?,
+                &[
+                    (0, &gather_params),
+                    (1, p_packed),
+                    (6, &ri.p_sig),
+                    (9, &ri.ri_meta),
+                ],
+                [(n_sig.div_ceil(64)) as u32, 1, 1],
+            );
+            self.encode(
+                encoder,
+                "wgxtb_matmul_main",
+                [ri.naux_full, 1, n_sig, 1],
+                &ri.b_full,
+                Some(&ri.p_sig),
+                &ri.v_aux,
+            )?;
+            self.encode(
+                encoder,
+                "wgxtb_matmul_main",
+                [n_sig, 1, ri.naux_full, 0],
+                &ri.b_full,
+                Some(&ri.v_aux),
+                &ri.j_sig,
+            )?;
+        }
+        let init_params = self
+            .context
+            .create_uniform("wgxtb RI fock init params", &[n as u32, 0, 0, rounding_mask]);
+        encoder.dispatch(
+            &self.context,
+            find_kernel("wgxtb_ri_fock_init_main")?,
+            &[
+                (0, &init_params),
+                (1, &ri.j_sig),
+                (2, perturbation),
+                (5, geometry),
+                (6, fock_out),
+                (9, &ri.ri_meta),
+            ],
+            [((n * n).div_ceil(64)) as u32, 1, 1],
+        );
+
+        let encode_k = |encoder: &mut E,
+                        b_mat: &wgpu::Buffer,
+                        naux: usize,
+                        scale_flag: usize|
+         -> Result<()> {
+            if nocc == 0 || naux == 0 || n_sig == 0 {
+                return Ok(());
+            }
+            let tile = aux_tile.max(1).min(naux);
+            for a0 in (0..naux).step_by(tile) {
+                let alen = (a0 + tile).min(naux) - a0;
+                let ncols = nocc * alen;
+                let total = n * ncols;
+                let groups = total.div_ceil(64) as u32;
+                if groups > self.context.limits().max_compute_workgroups_per_dimension {
+                    return Err(invalid("RI-K tile dispatch exceeds device workgroup limits"));
+                }
+                let x_params = self.context.create_uniform(
+                    "wgxtb RI X tile params",
+                    &[
+                        (n as u32) | ((nocc as u32) << 16),
+                        naux as u32,
+                        (a0 as u32) | ((alen as u32) << 16),
+                        rounding_mask,
+                    ],
+                );
+                encoder.dispatch(
+                    &self.context,
+                    find_kernel("wgxtb_ri_build_x_tile_main")?,
+                    &[
+                        (0, &x_params),
+                        (1, occupied),
+                        (2, b_mat),
+                        (6, x_tile_scratch),
+                        (9, &ri.ri_meta),
+                    ],
+                    [groups, 1, 1],
+                );
+                self.encode(
+                    encoder,
+                    "wgxtb_matmul_main",
+                    [n, n, ncols, 2 | 32 | scale_flag],
+                    x_tile_scratch,
+                    Some(x_tile_scratch),
+                    fock_out,
+                )?;
+            }
+            Ok(())
+        };
+
+        encode_k(encoder, &ri.b_full, ri.naux_full, 128)?;
+        encode_k(encoder, &ri.b_lr, ri.naux_lr, 256)?;
+        Ok(())
     }
 
     fn encode(
@@ -411,6 +703,7 @@ impl WgxtbGpu {
         {
             return Err(invalid("orbital or packed density shape mismatch"));
         }
+        let vg_len = Self::check_len(&self.context, 4 * self.grids, self.n)?;
         let mo_len = Self::check_len(&self.context, 4 * self.grids, occupied)?;
         let c = self
             .context
@@ -418,26 +711,60 @@ impl WgxtbGpu {
         let p = self
             .context
             .create_storage("wgxtb packed density", &pack(density)?)?;
+        let val_grad_tile = self
+            .context
+            .create_output::<Ds>("wgxtb AO grid tile", vg_len)?;
         let mo = self
             .context
             .create_output::<Ds>("wgxtb grid orbitals", mo_len)?;
         let moments = self
             .context
             .create_output::<Ds>("wgxtb grid moments", 6 * self.grids)?;
+        let fock_len = if self.ri.is_some() {
+            self.n * self.n
+        } else {
+            self.pairs
+        };
         let fock = self
             .context
-            .create_output::<Ds>("wgxtb packed Fock", self.pairs)?;
+            .create_output::<Ds>("wgxtb packed Fock", fock_len)?;
         let mut encoder =
             self.context
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("wgxtb forward contractions"),
                 });
+        if let Some(ri) = &self.ri {
+            let aux_tile = (4 * self.grids / occupied.max(1)).clamp(1, 64);
+            self.encode_ri_fock_1e2e(
+                &mut encoder,
+                ri,
+                &c,
+                occupied,
+                &p,
+                &ri.zero_n2,
+                &ri.zero_n2,
+                &val_grad_tile,
+                aux_tile,
+                &fock,
+                0,
+            )?;
+        } else {
+            self.encode(
+                &mut encoder,
+                "wgxtb_matmul_main",
+                [self.pairs, 1, self.pairs, 16],
+                &self.g_kernel,
+                Some(&p),
+                &fock,
+            )?;
+        }
+        self.encode_ao_tile(&mut encoder, 0, self.grids, &val_grad_tile)?;
         self.encode(
             &mut encoder,
             "wgxtb_matmul_main",
             [4 * self.grids, occupied, self.n, 2],
-            &self.val_grad,
+            &val_grad_tile,
             Some(&c),
             &mo,
         )?;
@@ -449,32 +776,38 @@ impl WgxtbGpu {
             None,
             &moments,
         )?;
-        self.encode(
-            &mut encoder,
-            "wgxtb_matmul_main",
-            [self.pairs, 1, self.pairs, 16],
-            &self.g_kernel,
-            Some(&p),
-            &fock,
-        )?;
+        let n = self.n;
+        let pairs = self.pairs;
+        let has_ri = self.ri.is_some();
         let (moments, packed_fock) = self
             .context
             .begin_readback_many(
                 encoder,
                 &[
                     (&moments, 6 * self.grids * size_of::<Ds>()),
-                    (&fock, self.pairs * size_of::<Ds>()),
+                    (&fock, fock_len * size_of::<Ds>()),
                 ],
                 "wgxtb forward readback",
             )?
             .finish(|slices| {
-                Ok((
-                    unpack(slices[0], 6 * self.grids)?,
-                    unpack(slices[1], self.pairs)?,
-                ))
+                let moments = unpack(slices[0], 6 * self.grids)?;
+                let raw_fock = unpack(slices[1], fock_len)?;
+                let packed_fock = if has_ri {
+                    let mut packed = Vec::with_capacity(pairs);
+                    for i in 0..n {
+                        for j in 0..=i {
+                            packed.push(raw_fock[i * n + j]);
+                        }
+                    }
+                    packed
+                } else {
+                    raw_fock
+                };
+                Ok((moments, packed_fock))
             })?;
         Ok(WgxtbGridEvaluation {
             gpu: self,
+            val_grad_tile,
             mo,
             occupied,
             moments,
@@ -533,7 +866,7 @@ impl WgxtbGridEvaluation<'_> {
                 if chunks > 1 { 5 } else { 1 },
             ],
             &self.mo,
-            Some(&gpu.val_grad),
+            Some(&self.val_grad_tile),
             partials.as_ref().unwrap_or(&action),
         )?;
         if let Some(partials) = &partials {

@@ -173,7 +173,9 @@ impl ResidentCcPreparation {
         spectra: &wgpu::Buffer,
     ) -> Result<()> {
         self.encode_orbitals(cc, gpu, encoder, frame, reference_occ, full_occ, rotation, spectra)?;
-        if let Some(ao_eri) = ao_eri {
+        if gpu.ri.is_some() {
+            self.transform.encode_ri(gpu, encoder, &self.mo)?;
+        } else if let Some(ao_eri) = ao_eri {
             self.transform.encode(gpu, encoder, ao_eri, &self.mo)?;
         } else {
             self.transform.encode_streamed(gpu, encoder, &self.mo)?;
@@ -292,7 +294,7 @@ impl WgxtbGpu {
         if input.nocc == 0
             || input.nocc > input.native
             || input.native + input.nq > self.n
-            || (self.ao_eri.is_none() && self.eri_source.is_none() && input.ao_eri.len() != self.quartets)
+            || (self.ao_eri.is_none() && self.eri_source.is_none() && self.ri.is_none() && input.ao_eri.len() != self.quartets)
             || (self.ao_eri.is_some()
                 && !input.ao_eri.is_empty()
                 && input.ao_eri.len() != self.quartets)
@@ -321,7 +323,7 @@ impl WgxtbGpu {
             Self::check_len(&self.context, data.len(), 1)?;
             upload_ds(&self.context, label, data)
         };
-        let uploaded_ao = if self.ao_eri.is_none() && self.eri_source.is_none() {
+        let uploaded_ao = if self.ao_eri.is_none() && self.eri_source.is_none() && self.ri.is_none() {
             Some(upload("CC test AO integrals", input.ao_eri)?)
         } else {
             None
