@@ -153,16 +153,45 @@ fn solve_duplicate_diis_histories(system: &Array2<f64>, rhs: &Array1<f64>) -> Re
         }
     }
     if retained.len() == n {
-        return Err(Error::Numerical(
-            "singular Fock DIIS system has no exact duplicate histories".into(),
-        ));
+        if let Some(zero_row) = (0..n).rev().find(|&r| {
+            rhs[r] == 0.0
+                && (0..n).all(|c| system[[r, c]] == 0.0 && system[[c, r]] == 0.0)
+        }) {
+            retained.clear();
+            retained.push(zero_row);
+        } else {
+            return Err(Error::Numerical(
+                "singular Fock DIIS system has no exact duplicate histories".into(),
+            ));
+        }
     }
     retained.push(n);
     let reduced = Array2::from_shape_fn((retained.len(), retained.len()), |(i, j)| {
         system[[retained[i], retained[j]]]
     });
     let reduced_rhs = Array1::from_iter(retained.iter().map(|&i| rhs[i]));
-    let reduced_solution = lapack::solve_linear(&reduced, &reduced_rhs)?;
+    let reduced_solution = match lapack::solve_linear(&reduced, &reduced_rhs) {
+        Ok(sol) => sol,
+        Err(err) => {
+            if let Some(zero_idx) = (0..retained.len() - 1).rev().find(|&idx| {
+                let r = retained[idx];
+                rhs[r] == 0.0
+                    && (0..n).all(|c| system[[r, c]] == 0.0 && system[[c, r]] == 0.0)
+            }) {
+                let zero_row = retained[zero_idx];
+                retained.clear();
+                retained.push(zero_row);
+                retained.push(n);
+                let red2 = Array2::from_shape_fn((2, 2), |(i, j)| {
+                    system[[retained[i], retained[j]]]
+                });
+                let rhs2 = Array1::from_iter(retained.iter().map(|&i| rhs[i]));
+                lapack::solve_linear(&red2, &rhs2)?
+            } else {
+                return Err(err);
+            }
+        }
+    };
     let mut solution = Array1::zeros(size);
     for (&row, &value) in retained.iter().zip(reduced_solution.iter()) {
         solution[row] = value;
@@ -561,6 +590,17 @@ mod tests {
         assert_eq!(
             solver.solve_fock_with_gram(2, |_, _| 0.0).unwrap(),
             array![1.0, 0.0]
+        );
+        let h2_cycle5_gram = array![
+            [0.03693749658606228, 0.029549997268849826, 0.0],
+            [0.029549997268849826, 0.02363999781507986, 0.0],
+            [0.0, 0.0, 0.0],
+        ];
+        assert_eq!(
+            solver
+                .solve_fock_with_gram(3, |i, j| h2_cycle5_gram[[i, j]])
+                .unwrap(),
+            array![0.0, 0.0, 1.0]
         );
     }
 

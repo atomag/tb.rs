@@ -4865,7 +4865,7 @@ pub(crate) fn canonicalize_periodic_with_margin(raw: &dftd4::Structure) -> Resul
     for pos in &mut out.positions {
         let f = inv * pos.coords;
         let wrap = |u: f64| -> f64 {
-            const MARGIN: f64 = 1e-4;
+            const MARGIN: f64 = 1e-2;
             let k = (u + MARGIN).floor();
             if k == 0.0 {
                 u

@@ -633,6 +633,24 @@ impl GxtbCalculation {
         self.method.clone().prepare(structure)
     }
 
+    /// Prepare a new `GxtbCalculation` for a displaced structure, selecting energy-only or
+    /// gradient response tables according to `need_gradient`.
+    pub(crate) fn prepare_for_structure_with_response(
+        &self,
+        structure: Structure,
+        need_gradient: bool,
+    ) -> Result<Self> {
+        let response = if need_gradient {
+            super::ResponseLevel::Gradient
+        } else {
+            super::ResponseLevel::Energy
+        };
+        self.method
+            .clone()
+            .with_response_level(response)
+            .prepare(structure)
+    }
+
     /// Run SCF and return atom-resolved Hartree energies in input atom order.
     ///
     /// This explicitly enables the decomposition pass. Electronic matrices stay in

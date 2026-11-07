@@ -428,11 +428,11 @@ fn wgxtb_periodic_lattice_translation_invariance() {
         let x0 = vec![0.0; model.dimension()];
         let (x_opt, ev, _) = model.minimize(&x0, None, 1e-4, 25).unwrap();
         let g = model.nuclear_gradient_and_stress(&x_opt).unwrap();
-        (ev.energy_hartree, nat_e.total, g.gradient)
+        (ev.energy_hartree, nat_e.total, g.gradient, g.stress.unwrap())
     };
-    let (e0, nat0, g0) = solve(0.0);
-    let (e1, nat1, g1) = solve(8.0);
-    let (em1, natm1, gm1) = solve(-8.0);
+    let (e0, nat0, g0, s0) = solve(0.0);
+    let (e1, nat1, g1, s1) = solve(8.0);
+    let (em1, natm1, gm1, sm1) = solve(-8.0);
     assert!(
         (nat1 - nat0).abs() < 1e-12 && (natm1 - nat0).abs() < 1e-12,
         "native g-xTB lattice-translation drift: +L={:e}, -L={:e}",
@@ -450,6 +450,128 @@ fn wgxtb_periodic_lattice_translation_invariance() {
     assert!(
         grad_diff_p < 1e-10 && grad_diff_m < 1e-10,
         "wgxtb lattice-translation gradient drift: +L={grad_diff_p:e}, -L={grad_diff_m:e}"
+    );
+    let stress_diff_p: f64 = (&s1 - &s0).iter().map(|d| d.abs()).fold(0.0, f64::max);
+    let stress_diff_m: f64 = (&sm1 - &s0).iter().map(|d| d.abs()).fold(0.0, f64::max);
+    assert!(
+        stress_diff_p < 1e-10 && stress_diff_m < 1e-10,
+        "wgxtb lattice-translation stress drift: +L={stress_diff_p:e}, -L={stress_diff_m:e}"
+    );
+}
+
+#[test]
+fn wgxtb_periodic_nuclear_gradient_and_stress_match_finite_differences() {
+    const ANG_TO_BOHR: f64 = 1.889_726_124_625_770_2;
+    let l_bohr = 8.0 * ANG_TO_BOHR;
+    let lattice = nalgebra::Matrix3::from_diagonal_element(l_bohr);
+    let base_structure = Structure::new(
+        vec![Element::H, Element::H],
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 0.0, 0.8 * ANG_TO_BOHR),
+        ],
+    )
+    .unwrap()
+    .with_lattice(mctc::io::Lattice::new(lattice), PeriodicBoundary::Bulk);
+
+    let opts = ScfOptions {
+        energy_threshold: 1e-12,
+        density_threshold: 1e-11,
+        max_iterations: 200,
+        ..Default::default()
+    };
+    let method = Gxtb::default()
+        .with_gamma_exchange_truncation(1.0 * ANG_TO_BOHR, 2.0 * ANG_TO_BOHR)
+        .unwrap();
+
+    let eval_energy = |s: Structure| -> f64 {
+        let mut native = method.clone().prepare(s).unwrap();
+        let nat_e = native.energy(&opts).unwrap();
+        assert!(nat_e.convergence.converged);
+        let state = native.state().unwrap().unwrap().clone();
+        let space = Wb97mVExternalSpace::from_native(&native, &[1.0], 0).unwrap();
+        let model =
+            MatchedExternalWb97mV::prepare_from_space(&native, &opts, &state, &space).unwrap();
+        let x0 = vec![0.0; model.dimension()];
+        let (_, ev, _) = model.minimize(&x0, None, 1e-5, 80).unwrap();
+        ev.energy_hartree
+    };
+
+    let t0 = std::time::Instant::now();
+    let mut native = method.clone().prepare(base_structure.clone()).unwrap();
+    let nat_e = native.energy(&opts).unwrap();
+    assert!(nat_e.convergence.converged);
+    let state = native.state().unwrap().unwrap().clone();
+    let space = Wb97mVExternalSpace::from_native(&native, &[1.0], 0).unwrap();
+    let model = MatchedExternalWb97mV::prepare_from_space(&native, &opts, &state, &space).unwrap();
+    let x0 = vec![0.0; model.dimension()];
+    let (x_opt, _ev0, _) = model.minimize(&x0, None, 1e-5, 80).unwrap();
+    let res = model
+        .nuclear_gradient_and_stress_with_convergence(&x_opt, 1e-5, 80)
+        .unwrap();
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
+    let grad = &res.gradient;
+    let sigma = res.deformation_derivative.as_ref().unwrap();
+    let stress = res.stress.as_ref().unwrap();
+
+    // 1. Translational invariance and reflection plane zeros:
+    for dir in 0..3 {
+        assert!((grad[[0, dir]] + grad[[1, dir]]).abs() < 1e-12);
+    }
+    assert!(grad[[0, 0]].abs() < 1e-12 && grad[[0, 1]].abs() < 1e-12);
+
+    // 2. Central finite difference for atomic coordinate z of atom 1:
+    let h_pos = 2e-3;
+    let mut sp = base_structure.clone();
+    sp.positions[1].z += h_pos;
+    let mut sm = base_structure.clone();
+    sm.positions[1].z -= h_pos;
+    let fd_gz = (eval_energy(sp) - eval_energy(sm)) / (2.0 * h_pos);
+    let err_gz = (grad[[1, 2]] - fd_gz).abs();
+    assert!(
+        err_gz < 5e-6,
+        "periodic wgxtb nuclear gradient mismatch: analytic={} fd={} err={err_gz:e}",
+        grad[[1, 2]],
+        fd_gz
+    );
+
+    // 3. Central finite differences for cell strain components (xx, zz, xz):
+    let h_strain = 2e-4;
+    for (alpha, beta) in [(0, 0), (2, 2), (0, 2)] {
+        let mut de_pm = [0.0_f64; 2];
+        for (idx, sign) in [1.0_f64, -1.0_f64].iter().enumerate() {
+            let s = sign * h_strain;
+            let mut f_mat = nalgebra::Matrix3::<f64>::identity();
+            if alpha == beta {
+                f_mat[(alpha, alpha)] += s;
+            } else {
+                f_mat[(alpha, beta)] += 0.5 * s;
+                f_mat[(beta, alpha)] += 0.5 * s;
+            }
+            let mut s_def = base_structure.clone();
+            s_def.lattice = Some(mctc::io::Lattice::new(f_mat * lattice));
+            for pos in &mut s_def.positions {
+                let c = f_mat * pos.coords;
+                *pos = Point3::new(c.x, c.y, c.z);
+            }
+            de_pm[idx] = eval_energy(s_def);
+        }
+        let fd_sigma = (de_pm[0] - de_pm[1]) / (2.0 * h_strain);
+        let err_sigma = (sigma[[alpha, beta]] - fd_sigma).abs();
+        assert!(
+            err_sigma < 5e-6,
+            "periodic wgxtb deformation derivative ({alpha},{beta}) mismatch: analytic={} fd={} err={err_sigma:e}",
+            sigma[[alpha, beta]],
+            fd_sigma
+        );
+    }
+    let vol = lattice.determinant().abs();
+    assert!((stress[[2, 2]] - sigma[[2, 2]] / vol).abs() < 1e-15);
+    println!(
+        "WGXTB_PERIODIC_FD_OK elapsed_ms={elapsed_ms:.1} g_z={:.8e} fd_gz={fd_gz:.8e} sigma_xx={:.8e} sigma_zz={:.8e}",
+        grad[[1, 2]],
+        sigma[[0, 0]],
+        sigma[[2, 2]],
     );
 }
 
