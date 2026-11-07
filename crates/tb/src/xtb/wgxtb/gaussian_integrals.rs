@@ -77,6 +77,157 @@ impl AoGridEvaluation {
             .map_err(|_| invalid("AO value dimensions differ"))
     }
 
+    /// Evaluate the real-space electron density $\rho(\mathbf{r}) = \sum_{\mu\nu} \phi_\mu(\mathbf{r}) P_{\mu\nu} \phi_\nu(\mathbf{r})$
+    /// at Cartesian coordinates in Bohr using bounded 256-point spatially screened blocks.
+    pub fn evaluate_density_points(
+        &self,
+        density: &Array2<f64>,
+        points: &[[f64; 3]],
+    ) -> Result<Vec<f64>> {
+        if points.iter().flatten().any(|value| !value.is_finite()) {
+            return Err(invalid("AO coordinates must be finite"));
+        }
+        let nao = self.nao;
+        if density.dim() != (nao, nao) || density.iter().any(|value| !value.is_finite()) {
+            return Err(invalid("density matrix dimensions or values are invalid"));
+        }
+        let mut sym_density = vec![0.0_f64; nao * nao];
+        for mu in 0..nao {
+            sym_density[mu * nao + mu] = density[[mu, mu]];
+            for nu in (mu + 1)..nao {
+                let v = 0.5 * (density[[mu, nu]] + density[[nu, mu]]);
+                sym_density[mu * nao + nu] = v;
+                sym_density[nu * nao + mu] = v;
+            }
+        }
+        let mut out = Vec::with_capacity(points.len());
+        if points.is_empty() || nao == 0 {
+            out.resize(points.len(), 0.0);
+            return Ok(out);
+        }
+        let mut tile = CompactAoTile::default();
+        let mut density_active = vec![0.0_f64; nao * nao];
+        let mut contracted = vec![0.0_f64; 256 * nao];
+        for block in points.chunks(256) {
+            evaluate_compact_grid_chunk(&self.shells, block, &mut tile);
+            let n_active = tile.active_aos.len();
+            let clen = block.len();
+            if n_active == 0 {
+                out.extend(std::iter::repeat_n(0.0, clen));
+                continue;
+            }
+            for (i, &ao_i) in tile.active_aos.iter().enumerate() {
+                let src_row = &sym_density[ao_i * nao..(ao_i + 1) * nao];
+                let dst_row = &mut density_active[i * n_active..(i + 1) * n_active];
+                for (j, &ao_j) in tile.active_aos.iter().enumerate() {
+                    dst_row[j] = src_row[ao_j];
+                }
+            }
+            let p_act = ndarray::ArrayView2::from_shape(
+                (n_active, n_active),
+                &density_active[..n_active * n_active],
+            )
+            .expect("valid active density shape");
+            for g in 0..clen {
+                let phi = &tile.values[4 * g * n_active..(4 * g + 1) * n_active];
+                let c_row = &mut contracted[g * n_active..(g + 1) * n_active];
+                for i in 0..n_active {
+                    let p_row = &p_act.as_slice().unwrap()[i * n_active..(i + 1) * n_active];
+                    let mut sum = 0.0;
+                    for j in 0..n_active {
+                        sum += p_row[j] * phi[j];
+                    }
+                    c_row[i] = sum;
+                }
+                let rho: f64 = phi.iter().zip(c_row.iter()).map(|(a, b)| a * b).sum();
+                out.push(rho);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Evaluate both the real-space electron density $\rho(\mathbf{r})$ and its Cartesian
+    /// gradient $\nabla \rho(\mathbf{r})$ at coordinates in Bohr using bounded 256-point blocks.
+    pub fn evaluate_density_and_gradient_points(
+        &self,
+        density: &Array2<f64>,
+        points: &[[f64; 3]],
+    ) -> Result<(Vec<f64>, Vec<[f64; 3]>)> {
+        if points.iter().flatten().any(|value| !value.is_finite()) {
+            return Err(invalid("AO coordinates must be finite"));
+        }
+        let nao = self.nao;
+        if density.dim() != (nao, nao) || density.iter().any(|value| !value.is_finite()) {
+            return Err(invalid("density matrix dimensions or values are invalid"));
+        }
+        let mut sym_density = vec![0.0_f64; nao * nao];
+        for mu in 0..nao {
+            sym_density[mu * nao + mu] = density[[mu, mu]];
+            for nu in (mu + 1)..nao {
+                let v = 0.5 * (density[[mu, nu]] + density[[nu, mu]]);
+                sym_density[mu * nao + nu] = v;
+                sym_density[nu * nao + mu] = v;
+            }
+        }
+        let mut rho_out = Vec::with_capacity(points.len());
+        let mut grad_out = Vec::with_capacity(points.len());
+        if points.is_empty() || nao == 0 {
+            rho_out.resize(points.len(), 0.0);
+            grad_out.resize(points.len(), [0.0; 3]);
+            return Ok((rho_out, grad_out));
+        }
+        let mut tile = CompactAoTile::default();
+        let mut density_active = vec![0.0_f64; nao * nao];
+        let mut contracted = vec![0.0_f64; nao];
+        for block in points.chunks(256) {
+            evaluate_compact_grid_chunk(&self.shells, block, &mut tile);
+            let n_active = tile.active_aos.len();
+            let clen = block.len();
+            if n_active == 0 {
+                rho_out.extend(std::iter::repeat_n(0.0, clen));
+                grad_out.extend(std::iter::repeat_n([0.0; 3], clen));
+                continue;
+            }
+            for (i, &ao_i) in tile.active_aos.iter().enumerate() {
+                let src_row = &sym_density[ao_i * nao..(ao_i + 1) * nao];
+                let dst_row = &mut density_active[i * n_active..(i + 1) * n_active];
+                for (j, &ao_j) in tile.active_aos.iter().enumerate() {
+                    dst_row[j] = src_row[ao_j];
+                }
+            }
+            for g in 0..clen {
+                let base = 4 * g * n_active;
+                let phi = &tile.values[base..base + n_active];
+                let gx = &tile.values[base + n_active..base + 2 * n_active];
+                let gy = &tile.values[base + 2 * n_active..base + 3 * n_active];
+                let gz = &tile.values[base + 3 * n_active..base + 4 * n_active];
+                let c_row = &mut contracted[..n_active];
+                for i in 0..n_active {
+                    let p_row = &density_active[i * n_active..(i + 1) * n_active];
+                    let mut sum = 0.0;
+                    for j in 0..n_active {
+                        sum += p_row[j] * phi[j];
+                    }
+                    c_row[i] = sum;
+                }
+                let mut rho = 0.0;
+                let mut dx = 0.0;
+                let mut dy = 0.0;
+                let mut dz = 0.0;
+                for i in 0..n_active {
+                    let w = c_row[i];
+                    rho += phi[i] * w;
+                    dx += 2.0 * gx[i] * w;
+                    dy += 2.0 * gy[i] * w;
+                    dz += 2.0 * gz[i] * w;
+                }
+                rho_out.push(rho);
+                grad_out.push([dx, dy, dz]);
+            }
+        }
+        Ok((rho_out, grad_out))
+    }
+
     /// Evaluate `[phi, gx, gy, gz]` for `coords[start..end]` into `out` (`4 * (end - start) * nao`).
     pub(crate) fn evaluate_chunk(&self, start: usize, end: usize, out: &mut [f64]) {
         evaluate_grid_chunk(&self.shells, self.nao, &self.coords[start..end], out);

@@ -157,6 +157,51 @@ impl XtbCalculation {
         }
     }
 
+    /// Borrow or compute the normal-basis AO overlap matrix.
+    pub fn overlap(&self) -> Result<std::borrow::Cow<'_, Array2<Real>>> {
+        match self {
+            Self::Gfn2(calculation) => calculation.overlap(),
+            Self::Gxtb(calculation) => calculation.overlap().map(std::borrow::Cow::Borrowed),
+        }
+    }
+
+    /// Borrow the cached AO overlap matrix when available.
+    pub fn overlap_cached(&self) -> Option<&Array2<Real>> {
+        match self {
+            Self::Gfn2(calculation) => calculation.overlap_cached(),
+            Self::Gxtb(calculation) => calculation.overlap_cached(),
+        }
+    }
+
+    /// Copy reference occupations and total atomic charges from the retained state.
+    pub fn atomic_field_data(&self) -> Result<Option<(Vec<Real>, Vec<Real>)>> {
+        match self {
+            Self::Gfn2(calculation) => calculation.atomic_field_data(),
+            Self::Gxtb(calculation) => calculation.atomic_field_data(),
+        }
+    }
+
+    /// Evaluate the retained electron density (or spin density) at Cartesian points in Bohr.
+    pub fn evaluate_density_points(&self, points: &[[Real; 3]], spin: bool) -> Result<Vec<Real>> {
+        match self {
+            Self::Gfn2(calculation) => calculation.evaluate_density_points(points, spin),
+            Self::Gxtb(calculation) => calculation.evaluate_density_points(points, spin),
+        }
+    }
+
+    /// Evaluate one signed molecular orbital at Cartesian points in Bohr.
+    pub fn evaluate_orbital_points(
+        &self,
+        points: &[[Real; 3]],
+        spin: usize,
+        band: usize,
+    ) -> Result<Vec<Real>> {
+        match self {
+            Self::Gfn2(calculation) => calculation.evaluate_orbital_points(points, spin, band),
+            Self::Gxtb(calculation) => calculation.evaluate_orbital_points(points, spin, band),
+        }
+    }
+
     /// Borrow the accepted state, returning any device materialization error.
     pub fn state(&self) -> Result<Option<&ElectronicState>> {
         match self {

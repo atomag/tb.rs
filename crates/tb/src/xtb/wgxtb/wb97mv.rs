@@ -1651,6 +1651,8 @@ pub struct Wb97mVExternalSpace {
     pub dipoles: [Array2<f64>; 3],
     /// Atom index `(0..natoms)` owning each AO in the enlarged basis.
     pub ao2atom: Vec<usize>,
+    /// Effective valence nuclear charges `Z_val` per atom `(0..natoms)` in the enlarged basis.
+    pub valence_charges: Vec<f64>,
     /// Radial exponent scales used to construct the external complement.
     pub radial_scales: Vec<f64>,
 }
@@ -1819,6 +1821,7 @@ impl Wb97mVExternalSpace {
             external: enlarged.external,
             dipoles: enlarged.dipoles,
             ao2atom: enlarged.ao2atom,
+            valence_charges: enlarged.valence_charges,
             radial_scales: radial_scales.to_vec(),
         })
     }
@@ -6065,9 +6068,309 @@ impl WgxtbCalculation {
         self.native.basis()
     }
 
-    /// Borrow the accepted native `g-xTB` electronic state.
+    /// Borrow the accepted native `g-xTB` anchor electronic state.
+    ///
+    /// Note: `wgxtb` is a $\Delta$-matched external-space $\omega$B97M-V + active-space
+    /// `CCSD(T)` method without a single canonical orbital eigensystem. This accessor
+    /// returns only the uncorrected native `g-xTB` anchor state; use
+    /// [`Self::corrected_density`], [`Self::evaluate_density_points_cached`],
+    /// [`Self::atomic_charges_cached`], and [`Self::atomic_field_data`] for `wgxtb`
+    /// corrected-density properties and real-space fields.
     pub fn state(&self) -> Result<Option<&ElectronicState>> {
         self.native.state()
+    }
+
+    /// Borrow the accepted native `g-xTB` anchor electronic state explicitly.
+    pub fn native_state(&self) -> Result<Option<&ElectronicState>> {
+        self.native.state()
+    }
+
+    /// Borrow the spin-summed `wgxtb` corrected density matrix $P$ in the enlarged AO basis,
+    /// if a `wgxtb` evaluation has completed.
+    pub fn corrected_density(&self) -> Option<&Array2<f64>> {
+        self.last_eval.as_ref().map(|ev| &ev.density)
+    }
+
+    /// Borrow the overlap matrix $S$ in the enlarged AO basis, if prepared.
+    pub fn enlarged_overlap(&self) -> Option<&Array2<f64>> {
+        self.space.as_ref().map(|space| space.physical.overlap())
+    }
+
+    /// Borrow the enlarged-basis AO-to-atom ownership map (`0..natoms`), if prepared.
+    pub fn ao_to_atom(&self) -> Option<&[usize]> {
+        self.space.as_ref().map(|space| space.ao2atom.as_slice())
+    }
+
+    /// Borrow the effective valence nuclear charges `Z_val` per atom (`0..natoms`), if prepared.
+    pub fn valence_charges(&self) -> Option<&[f64]> {
+        self.space
+            .as_ref()
+            .map(|space| space.valence_charges.as_slice())
+    }
+
+    /// Retain the enlarged-basis Gaussian AO evaluator, if prepared.
+    pub fn ao_evaluator(&self) -> Option<AoGridEvaluation> {
+        self.space
+            .as_ref()
+            .map(|space| space.physical.ao_evaluator())
+    }
+
+    /// Evaluate enlarged-basis AO values at finite Cartesian coordinates in Bohr.
+    pub fn evaluate_ao(&self, points: &[[f64; 3]]) -> Result<Array2<f64>> {
+        let space = self.space.as_ref().ok_or_else(|| {
+            invalid("wgxtb calculation has not been evaluated yet; call energy() or gradient() first")
+        })?;
+        space.physical.evaluate_ao(points)
+    }
+
+    /// Compute Mulliken atomic charges $q_A = Z_{\text{val}, A} - \sum_{\mu \in A} (P S)_{\mu\mu}$
+    /// from the cached `wgxtb` corrected density in the enlarged AO basis.
+    pub fn atomic_charges_cached(&self) -> Result<Option<ndarray::Array1<f64>>> {
+        let (Some(space), Some(ev)) = (&self.space, &self.last_eval) else {
+            return Ok(None);
+        };
+        let natoms = self.structure().natoms;
+        let n = space.physical.dimension();
+        let s = space.physical.overlap();
+        let p = &ev.density;
+        if p.dim() != (n, n)
+            || s.dim() != (n, n)
+            || space.ao2atom.len() != n
+            || space.valence_charges.len() != natoms
+        {
+            return Err(invalid("inconsistent enlarged basis dimensions for Mulliken charges"));
+        }
+        let mut charges = ndarray::Array1::from_vec(space.valence_charges.clone());
+        for mu in 0..n {
+            let atom = space.ao2atom[mu];
+            let mut pop = 0.0;
+            for nu in 0..n {
+                pop += p[[mu, nu]] * s[[nu, mu]];
+            }
+            charges[atom] -= pop;
+        }
+        Ok(Some(charges))
+    }
+
+    /// Compute Mulliken atomic charges from the `wgxtb` corrected density in the enlarged AO basis,
+    /// running the `wgxtb` solve first if needed.
+    pub fn atomic_charges(&mut self, options: &ScfOptions) -> Result<ndarray::Array1<f64>> {
+        let _ = self.ensure_solved(options)?;
+        self.atomic_charges_cached()?
+            .ok_or_else(|| invalid("missing wgxtb state after ensure_solved"))
+    }
+
+    /// Return `(valence_charges, atomic_charges)` for the solved `wgxtb` state, matching
+    /// [`GxtbCalculation::atomic_field_data`].
+    pub fn atomic_field_data(&self) -> Result<Option<(Vec<f64>, Vec<f64>)>> {
+        let Some(charges) = self.atomic_charges_cached()? else {
+            return Ok(None);
+        };
+        let valence = self
+            .valence_charges()
+            .ok_or_else(|| invalid("missing valence charges for atomic_field_data"))?
+            .to_vec();
+        Ok(Some((valence, charges.to_vec())))
+    }
+
+    /// Compute the molecular electric dipole moment (in atomic units, $e \cdot a_0$) from the
+    /// cached `wgxtb` corrected density in the enlarged AO basis.
+    pub fn dipole_moment_cached(&self) -> Result<Option<[f64; 3]>> {
+        if self.structure().periodic != PeriodicBoundary::None {
+            return Err(Error::UnsupportedProperty(
+                "wgxtb: periodic molecular dipole moment".into(),
+            ));
+        }
+        let (Some(space), Some(ev)) = (&self.space, &self.last_eval) else {
+            return Ok(None);
+        };
+        let mut dipole = [0.0_f64; 3];
+        for (atom, (&z_val, pos)) in space
+            .valence_charges
+            .iter()
+            .zip(&self.structure().positions)
+            .enumerate()
+        {
+            let _ = atom;
+            dipole[0] += z_val * pos.x;
+            dipole[1] += z_val * pos.y;
+            dipole[2] += z_val * pos.z;
+        }
+        for (axis, d_mat) in space.dipoles.iter().enumerate() {
+            let elec: f64 = ev
+                .density
+                .iter()
+                .zip(d_mat.iter())
+                .map(|(p_ij, d_ij)| p_ij * d_ij)
+                .sum();
+            dipole[axis] -= elec;
+        }
+        Ok(Some(dipole))
+    }
+
+    /// Compute the molecular electric dipole moment (in atomic units, $e \cdot a_0$) from the
+    /// `wgxtb` corrected density, running the `wgxtb` solve first if needed.
+    pub fn dipole_moment(&mut self, options: &ScfOptions) -> Result<[f64; 3]> {
+        if self.structure().periodic != PeriodicBoundary::None {
+            return Err(Error::UnsupportedProperty(
+                "wgxtb: periodic molecular dipole moment".into(),
+            ));
+        }
+        let _ = self.ensure_solved(options)?;
+        self.dipole_moment_cached()?
+            .ok_or_else(|| invalid("missing wgxtb state after ensure_solved"))
+    }
+
+    /// Evaluate the `wgxtb` corrected electron density $\rho(\mathbf{r})$ at Cartesian points
+    /// in Bohr using the cached `wgxtb` solution.
+    pub fn evaluate_density_points_cached(&self, points: &[[f64; 3]]) -> Result<Vec<f64>> {
+        let (Some(space), Some(ev)) = (&self.space, &self.last_eval) else {
+            return Err(invalid(
+                "wgxtb calculation has not been evaluated yet; call energy() or gradient() first",
+            ));
+        };
+        space
+            .physical
+            .ao_grid
+            .evaluate_density_points(&ev.density, points)
+    }
+
+    /// Evaluate the `wgxtb` corrected electron density $\rho(\mathbf{r})$ at Cartesian points
+    /// in Bohr, running the `wgxtb` solve first if needed.
+    pub fn evaluate_density_points(
+        &mut self,
+        points: &[[f64; 3]],
+        options: &ScfOptions,
+    ) -> Result<Vec<f64>> {
+        let _ = self.ensure_solved(options)?;
+        self.evaluate_density_points_cached(points)
+    }
+
+    /// Evaluate both the `wgxtb` corrected electron density $\rho(\mathbf{r})$ and its
+    /// Cartesian gradient $\nabla \rho(\mathbf{r})$ at points in Bohr using the cached solution.
+    pub fn evaluate_density_and_gradient_points_cached(
+        &self,
+        points: &[[f64; 3]],
+    ) -> Result<(Vec<f64>, Vec<[f64; 3]>)> {
+        let (Some(space), Some(ev)) = (&self.space, &self.last_eval) else {
+            return Err(invalid(
+                "wgxtb calculation has not been evaluated yet; call energy() or gradient() first",
+            ));
+        };
+        space
+            .physical
+            .ao_grid
+            .evaluate_density_and_gradient_points(&ev.density, points)
+    }
+
+    /// Write a Gaussian cube file of the `wgxtb` corrected electron density using the cached solution.
+    pub fn write_density_cube<W: std::io::Write>(
+        &self,
+        mut writer: W,
+        grid: &atomio::cube::CubeGrid,
+        title: &str,
+        comment: &str,
+    ) -> Result<()> {
+        crate::fields::validate_structure_atoms(self.structure())?;
+        let ngrid = atomio::cube::validate_grid(grid)
+            .map_err(|e| Error::InvalidInput(e.to_string()))?;
+        let charges = self
+            .valence_charges()
+            .ok_or_else(|| invalid("wgxtb calculation has not been evaluated yet"))?;
+        let atoms: Vec<atomio::cube::CubeAtom> = self
+            .structure()
+            .elements
+            .iter()
+            .zip(charges)
+            .zip(&self.structure().positions)
+            .map(|((element, &charge), p)| atomio::cube::CubeAtom {
+                atomic_number: element.atomic_number(),
+                charge,
+                position: [p.x, p.y, p.z],
+            })
+            .collect();
+        atomio::cube::write_cube_header(&mut writer, &atoms, grid, title, comment)
+            .map_err(Error::Io)?;
+        let mut value_writer = atomio::cube::CubeValueWriter::new(&mut writer, ngrid);
+        let [nx, ny, nz] = grid.dims;
+        let origin = grid.origin;
+        let [a0, a1, a2] = grid.axes;
+        const BLOCK: usize = 4096;
+        let mut points = Vec::with_capacity(BLOCK.min(ngrid));
+        let mut idx = 0usize;
+        for ix in 0..nx {
+            let x_base = origin[0] + ix as f64 * a0[0];
+            let y_base = origin[1] + ix as f64 * a0[1];
+            let z_base = origin[2] + ix as f64 * a0[2];
+            for iy in 0..ny {
+                let x_line = x_base + iy as f64 * a1[0];
+                let y_line = y_base + iy as f64 * a1[1];
+                let z_line = z_base + iy as f64 * a1[2];
+                for iz in 0..nz {
+                    points.push([
+                        x_line + iz as f64 * a2[0],
+                        y_line + iz as f64 * a2[1],
+                        z_line + iz as f64 * a2[2],
+                    ]);
+                    if points.len() == BLOCK || idx + 1 == ngrid {
+                        for value in self.evaluate_density_points_cached(&points)? {
+                            value_writer.push(value).map_err(Error::Io)?;
+                        }
+                        points.clear();
+                    }
+                    idx += 1;
+                }
+            }
+        }
+        value_writer.finish().map_err(Error::Io)
+    }
+
+    /// Identify that a canonical orbital spectrum (`get_electronic_state`) is unavailable for `wgxtb`
+    /// because `wgxtb` is a post-SCF $\Delta$-matched external-space $\omega$B97M-V + `CCSD(T)` method
+    /// without a single canonical orbital eigensystem.
+    pub fn electronic_spectrum(&self) -> Result<std::convert::Infallible> {
+        Err(Error::UnsupportedProperty(
+            "wgxtb: canonical orbital spectrum and electronic state (wgxtb is a post-SCF matched external-space omegaB97M-V + CCSD(T) method without a single canonical eigensystem)".into(),
+        ))
+    }
+
+    /// Identify that single-basis canonical electronic-state matrices (`overlap`, `hamiltonian`,
+    /// `density_matrices`, `orbital_coefficients`) are unavailable for `wgxtb`.
+    pub fn electronic_matrices(&self) -> Result<std::convert::Infallible> {
+        Err(Error::UnsupportedProperty(
+            "wgxtb: canonical electronic-state matrices (use corrected_density() and enlarged_overlap() for the enlarged-basis 1-RDM)".into(),
+        ))
+    }
+
+    /// Identify that total density of states (`get_dos`) is unavailable for `wgxtb` because
+    /// `wgxtb` does not define a canonical one-electron eigenvalue spectrum.
+    pub fn dos(&self) -> Result<std::convert::Infallible> {
+        Err(Error::UnsupportedProperty(
+            "wgxtb: density of states (DOS requires a canonical orbital eigenvalue spectrum)".into(),
+        ))
+    }
+
+    /// Identify that projected density of states (`get_pdos`) is unavailable for `wgxtb` because
+    /// `wgxtb` does not define canonical orbitals or orbital eigenvalue spectra.
+    pub fn pdos(&self) -> Result<std::convert::Infallible> {
+        Err(Error::UnsupportedProperty(
+            "wgxtb: projected density of states (PDOS requires canonical orbitals and eigenvalues)".into(),
+        ))
+    }
+
+    /// Identify that single-determinant HDF5 wavefunction serialization (`write_wavefunction`)
+    /// is unavailable for `wgxtb`.
+    pub fn write_wavefunction_hdf5<P: AsRef<std::path::Path>>(&self, _path: P) -> Result<()> {
+        Err(Error::UnsupportedProperty(
+            "wgxtb: HDF5 single-determinant wavefunction export (wgxtb is a post-SCF matched external-space omegaB97M-V + CCSD(T) method)".into(),
+        ))
+    }
+
+    /// Identify that Molden orbital serialization (`write_molden`) is unavailable for `wgxtb`.
+    pub fn write_molden<W: std::io::Write>(&self, _writer: W) -> Result<()> {
+        Err(Error::UnsupportedProperty(
+            "wgxtb: Molden orbital export (wgxtb does not define a single canonical orbital set)".into(),
+        ))
     }
 
     /// Borrow the most recently optimized orbital-response chart coordinates `x_opt`, if solved.

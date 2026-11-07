@@ -304,9 +304,9 @@ mod tests {
     }
 
     #[test]
-    fn periodic_fields_rejected() {
+    fn periodic_fields_supported_and_missing_lattice_rejected() {
         let (structure, calculator, wavefunction) = hydrogen();
-        let structure = structure.with_lattice(
+        let periodic_structure = structure.clone().with_lattice(
             mctc::io::Lattice::new(nalgebra::Matrix3::identity() * 10.0),
             mctc::io::PeriodicBoundary::Bulk,
         );
@@ -317,15 +317,22 @@ mod tests {
                 path: directory.join("density.cube"),
                 kind: CubeArtifactKind::TotalDensity,
             }],
+            cube_grid: CubeGridSettings {
+                spacing: 2.5,
+                padding: 1.0,
+            },
             ..XtbArtifactRequest::default()
         };
-        assert!(FieldEvaluator::new(&structure, calculator.basis(), &wavefunction).is_err());
-        let error = request
-            .write(calculator.basis(), &structure, &wavefunction)
-            .unwrap_err();
-        assert!(error.to_string().contains("periodic lattice sums"));
-        assert!(!directory.join("state.h5").exists());
-        assert!(!directory.join("density.cube").exists());
+        assert!(FieldEvaluator::new(&periodic_structure, calculator.basis(), &wavefunction).is_ok());
+        request
+            .write(calculator.basis(), &periodic_structure, &wavefunction)
+            .unwrap();
+        assert!(directory.join("state.h5").exists());
+        assert!(directory.join("density.cube").exists());
+
+        let mut missing_lattice = periodic_structure;
+        missing_lattice.lattice = None;
+        assert!(FieldEvaluator::new(&missing_lattice, calculator.basis(), &wavefunction).is_err());
         std::fs::remove_dir_all(directory).unwrap();
     }
 

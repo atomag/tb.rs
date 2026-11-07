@@ -241,6 +241,69 @@ impl Gfn2Calculation {
         self.work.prepared_overlap()
     }
 
+    /// Borrow the cached AO overlap matrix or evaluate it on demand for the current geometry.
+    pub fn overlap(&self) -> Result<std::borrow::Cow<'_, Array2<Real>>> {
+        if let Some(overlap) = self.work.prepared_overlap() {
+            return Ok(std::borrow::Cow::Borrowed(overlap));
+        }
+        let overlap = crate::integral::overlap::compute_overlap(
+            self.system.basis(),
+            &self.system.structure,
+            self.system.structure.lattice.as_ref(),
+        )?;
+        Ok(std::borrow::Cow::Owned(overlap))
+    }
+
+    /// Copy reference occupations and total atomic charges from the retained electronic state.
+    pub fn atomic_field_data(&self) -> Result<Option<(Vec<Real>, Vec<Real>)>> {
+        let Some(state) = self.state.as_ref() else {
+            return Ok(None);
+        };
+        let charges = state.qat.first().ok_or_else(|| {
+            Error::InvalidInput("atomic charge channel is unavailable".into())
+        })?;
+        if charges.len() != self.system.structure.natoms || state.n0at.len() != charges.len() {
+            return Err(Error::InvalidInput(
+                "atomic field metadata does not match geometry".into(),
+            ));
+        }
+        Ok(Some((state.n0at.clone(), charges.to_vec())))
+    }
+
+    /// Evaluate the retained electron density (or spin density) at Cartesian points in Bohr.
+    pub fn evaluate_density_points(&self, points: &[[Real; 3]], spin: bool) -> Result<Vec<Real>> {
+        let state = self.state.as_ref().ok_or_else(|| {
+            Error::InvalidInput("GFN2 state is empty; run energy() or gradient() first".into())
+        })?;
+        crate::fields::evaluate_density_points(
+            &self.system.structure,
+            self.system.basis(),
+            state,
+            points,
+            spin,
+        )
+    }
+
+    /// Evaluate one signed molecular orbital at Cartesian points in Bohr.
+    pub fn evaluate_orbital_points(
+        &self,
+        points: &[[Real; 3]],
+        spin: usize,
+        band: usize,
+    ) -> Result<Vec<Real>> {
+        let state = self.state.as_ref().ok_or_else(|| {
+            Error::InvalidInput("GFN2 state is empty; run energy() or gradient() first".into())
+        })?;
+        crate::fields::evaluate_orbital_points(
+            &self.system.structure,
+            self.system.basis(),
+            state,
+            points,
+            spin,
+            band,
+        )
+    }
+
     /// Validate model reference occupations and resolved spin before restart import.
     pub fn validate_restart_reference(
         &self,

@@ -675,3 +675,83 @@ fn wgxtb_ri_auxiliary_basis_fitting_error_audit() {
     assert!(rms_fock < 2e-4, "RI Fock RMS fitting error too large: {rms_fock:e}");
     assert!(max_oovv_diff < 5e-4, "RI active-space MO ERI fitting error too large: {max_oovv_diff:e}");
 }
+
+#[test]
+fn wgxtb_calculation_exposes_corrected_density_charges_and_rejects_unavailable_spectrum() {
+    let structure = Structure::new(
+        vec![Element::O, Element::H, Element::H],
+        vec![
+            Point3::new(0.0, 0.0, 0.2217),
+            Point3::new(0.0, 1.4309, -0.8867),
+            Point3::new(0.0, -1.4309, -0.8867),
+        ],
+    )
+    .unwrap();
+    let opts = ScfOptions::default();
+    let mut calc = WgxtbModel::new().prepare(structure).unwrap();
+    assert!(calc.corrected_density().is_none());
+    assert!(calc.atomic_charges_cached().unwrap().is_none());
+
+    let charges = calc.atomic_charges(&opts).unwrap();
+    assert_eq!(charges.len(), 3);
+    assert!(charges.sum().abs() < 1e-10);
+    assert!(charges[0] < -0.2 && charges[1] > 0.1 && charges[2] > 0.1);
+    assert!((charges[1] - charges[2]).abs() < 1e-10);
+
+    let (valence, field_charges) = calc.atomic_field_data().unwrap().unwrap();
+    assert_eq!(valence, vec![6.0, 1.0, 1.0]);
+    for (a, b) in charges.iter().zip(&field_charges) {
+        assert!((a - b).abs() < 1e-14);
+    }
+
+    let dipole = calc.dipole_moment_cached().unwrap().unwrap();
+    assert!(dipole[0].abs() < 1e-10 && dipole[1].abs() < 1e-10 && dipole[2].abs() > 0.1);
+
+    let pts = [[0.0, 0.0, 0.2217], [0.0, 1.4309, -0.8867], [5.0, 5.0, 5.0]];
+    let rho = calc.evaluate_density_points_cached(&pts).unwrap();
+    let (rho2, grad) = calc
+        .evaluate_density_and_gradient_points_cached(&pts)
+        .unwrap();
+    assert_eq!(rho.len(), 3);
+    assert!(
+        rho[0] > 0.0 && rho[1] > 0.0 && rho[0] > rho[2] && rho[1] > rho[2] && rho[2] >= 0.0,
+        "unexpected density values: {rho:?}"
+    );
+    for (a, b) in rho.iter().zip(&rho2) {
+        assert!((a - b).abs() <= 1e-13 * (1.0 + a.abs()));
+    }
+    assert!(grad.iter().flatten().all(|g| g.is_finite()));
+
+    let ao_vals = calc.evaluate_ao(&pts).unwrap();
+    let p = calc.corrected_density().unwrap();
+    for (g, &actual) in rho.iter().enumerate() {
+        let phi = ao_vals.row(g);
+        let expected: f64 = phi.dot(&p.dot(&phi));
+        assert!((actual - expected).abs() <= 1e-13 * (1.0 + expected.abs()));
+    }
+
+    assert!(matches!(
+        calc.electronic_spectrum(),
+        Err(Error::UnsupportedProperty(msg)) if msg.contains("wgxtb")
+    ));
+    assert!(matches!(
+        calc.electronic_matrices(),
+        Err(Error::UnsupportedProperty(msg)) if msg.contains("wgxtb")
+    ));
+    assert!(matches!(
+        calc.dos(),
+        Err(Error::UnsupportedProperty(msg)) if msg.contains("wgxtb")
+    ));
+    assert!(matches!(
+        calc.pdos(),
+        Err(Error::UnsupportedProperty(msg)) if msg.contains("wgxtb")
+    ));
+    assert!(matches!(
+        calc.write_wavefunction_hdf5("unused.h5"),
+        Err(Error::UnsupportedProperty(msg)) if msg.contains("wgxtb")
+    ));
+    assert!(matches!(
+        calc.write_molden(Vec::new()),
+        Err(Error::UnsupportedProperty(msg)) if msg.contains("wgxtb")
+    ));
+}
