@@ -61,6 +61,10 @@ pub(super) const RESIDENT_SCF_MAX_NAO: usize = 1088;
 #[path = "pbc_resident_tests.rs"]
 mod pbc_resident_tests;
 
+#[cfg(all(test, feature = "webgpu", not(target_arch = "wasm32")))]
+#[path = "electric_field_tests.rs"]
+mod electric_field_tests;
+
 /// Complete ownership boundary for the device-resident g-xTB SCF executor.
 ///
 /// The generic SCF state machine must never consume this policy. Keeping every
@@ -427,6 +431,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
 
     let resident = context.run_gxtb_resident_scf_f32(GxtbResidentScfExecutionInputF32 {
         progress_callback: settings.progress_callback.as_ref(),
+        external_field: settings.external_electric_field.map(|field| field.map(|value| value as f32)),
         initial_density: &initial_density,
         materialize_host_state,
         restart_device_state,
@@ -900,7 +905,7 @@ pub(super) struct ResidentScfEligibilityInput {
     pub(super) auto_trah: bool,
     pub(super) trah: bool,
     pub(super) translation_blocks: ScfTranslationBlockPolicy,
-    pub(super) external_field: bool,
+    pub(super) external_field: Option<[f64; 3]>,
     pub(super) symmetrize_blocks: bool,
     pub(super) macrocycle_traces: bool,
     pub(super) level_shift: bool,
@@ -937,7 +942,7 @@ impl ResidentScfEligibilityInput {
             auto_trah: settings.auto_trah.enabled,
             trah: settings.trah.enabled,
             translation_blocks: settings.execution.translation_blocks,
-            external_field: settings.external_electric_field.is_some(),
+            external_field: settings.external_electric_field,
             symmetrize_blocks: settings.symmetrize_blocks,
             macrocycle_traces: settings.collect_macrocycle_traces,
             level_shift: settings.level_shift.is_some(),
@@ -996,10 +1001,17 @@ pub(super) fn validate_resident_scf_eligibility(input: ResidentScfEligibilityInp
                 .to_string(),
         ));
     }
-    if input.external_field {
-        return Err(Error::InvalidInput(
-            "resident g-xTB WebGPU SCF does not yet support an external electric field".to_string(),
-        ));
+    if let Some(field) = input.external_field {
+        if input.periodic != PeriodicBoundary::None {
+            return Err(Error::InvalidInput(
+                "resident g-xTB uniform electric field requires a finite structure".into(),
+            ));
+        }
+        if !field.iter().all(|value| (*value as f32).is_finite()) {
+            return Err(Error::InvalidInput(
+                "resident g-xTB electric field exceeds finite f32 range".into(),
+            ));
+        }
     }
     if input.symmetrize_blocks || input.macrocycle_traces {
         return Err(Error::InvalidInput(
@@ -1048,7 +1060,7 @@ mod tests {
             auto_trah: false,
             trah: false,
             translation_blocks: ScfTranslationBlockPolicy::Automatic,
-            external_field: false,
+            external_field: None,
             symmetrize_blocks: false,
             macrocycle_traces: false,
             level_shift: false,
@@ -1267,6 +1279,20 @@ mod tests {
     }
 
     #[test]
+    fn finite_electric_field_is_eligible_and_nonfinite_fields_fail() {
+        for field in [[0.0; 3], [0.001, -0.002, 0.0005]] {
+            let mut input = eligible();
+            input.external_field = Some(field);
+            validate_resident_scf_eligibility(input).unwrap();
+        }
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX] {
+            let mut input = eligible();
+            input.external_field = Some([value, 0.0, 0.0]);
+            assert!(validate_resident_scf_eligibility(input).is_err());
+        }
+    }
+
+    #[test]
     fn resident_request_rejects_each_unsupported_boundary() {
         let mutations: [fn(&mut ResidentScfEligibilityInput); 16] = [
             |x| x.periodic = PeriodicBoundary::Slab,
@@ -1276,7 +1302,7 @@ mod tests {
             |x| x.temperature = 1.0e-6,
             |x| x.kdiis = true,
             |x| x.translation_blocks = ScfTranslationBlockPolicy::Enabled,
-            |x| x.external_field = true,
+            |x| { x.periodic = PeriodicBoundary::Bulk; x.external_field = Some([0.001, 0.0, 0.0]); },
             |x| x.level_shift = true,
             |x| x.initial_magnetic_moments = true,
             |x| x.progress_callback = true,

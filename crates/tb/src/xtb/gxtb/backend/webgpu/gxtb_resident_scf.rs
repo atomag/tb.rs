@@ -65,6 +65,7 @@ fn resident_command_batch_hint_preserves_full_budget() {
 const RESIDENT_EXTRA_ENERGY_SLOTS: usize = 4;
 const RESIDENT_REPULSION_ENERGY_SLOT: usize = 0;
 const RESIDENT_D4_ENERGY_SLOT: usize = 1;
+const RESIDENT_FIELD_ENERGY_SLOT: usize = 2;
 const RESIDENT_SCF_TIMESTAMP_STAGES: &[&str] = &[
     "diis",
     "canonical_eigensolve_and_density",
@@ -974,7 +975,7 @@ impl GxtbResidentCanonicalMacrocycle {
         context: &WebGpuContext,
         input: GxtbResidentCanonicalMacrocycleInput<'_>,
     ) -> Result<Self> {
-        Self::new_with_physics(context, input, None, None)
+        Self::new_with_physics(context, input, None, None, None)
     }
 
     pub(super) fn new_with_repulsion(
@@ -982,7 +983,7 @@ impl GxtbResidentCanonicalMacrocycle {
         input: GxtbResidentCanonicalMacrocycleInput<'_>,
         repulsion: Option<GxtbResidentRepulsionInputF32<'_>>,
     ) -> Result<Self> {
-        Self::new_with_physics(context, input, repulsion, None)
+        Self::new_with_physics(context, input, repulsion, None, None)
     }
 
     pub(super) fn new_with_physics(
@@ -990,6 +991,7 @@ impl GxtbResidentCanonicalMacrocycle {
         input: GxtbResidentCanonicalMacrocycleInput<'_>,
         repulsion: Option<GxtbResidentRepulsionInputF32<'_>>,
         d4: Option<GxtbResidentD4InputF32<'_>>,
+        external_field: Option<[f32; 3]>,
     ) -> Result<Self> {
         let n = input.mulliken.ao_to_shell.len();
         let square = n.checked_mul(n).ok_or_else(|| {
@@ -1126,6 +1128,7 @@ impl GxtbResidentCanonicalMacrocycle {
             &extra_energy,
             RESIDENT_REPULSION_ENERGY_SLOT,
             RESIDENT_D4_ENERGY_SLOT,
+            external_field.map(|field| (field, RESIDENT_FIELD_ENERGY_SLOT)),
         )?;
         let kfock = GxtbKfockResident::new_with_buffers(
             context,
@@ -1369,6 +1372,7 @@ impl GxtbResidentCanonicalMacrocycle {
             && self.electron_counts == input.electron_counts
             && self.max_jacobi_sweeps == input.max_jacobi_sweeps
             && self.jacobi_tolerance == input.jacobi_tolerance
+            && self.density_fock.has_external_field() == input.external_field.is_some()
             && self.has_d4
             && self.classical.is_some()
     }
@@ -2114,6 +2118,7 @@ impl GxtbResidentCanonicalMacrocycle {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GxtbResidentScfExecutionInputF32<'a> {
     pub(crate) progress_callback: Option<&'a crate::scf::ScfProgressCallback>,
+    pub(crate) external_field: Option<[f32; 3]>,
     pub(crate) initial_density: &'a [f32],
     pub(crate) materialize_host_state: bool,
     pub(crate) restart_device_state: bool,
@@ -2711,11 +2716,13 @@ impl WebGpuContext {
                     atom_count: input.atom_count,
                 }),
                 d4,
+                input.external_field,
             )?);
         }
         let graph = retained
             .as_mut()
             .expect("resident SCF graph prepared above");
+        graph.density_fock.update_external_field(self, input.external_field);
         graph.canonical_orbitals_valid = false;
         if !reuse {
             graph.classical = Some(GxtbResidentClassicalGraph::new(

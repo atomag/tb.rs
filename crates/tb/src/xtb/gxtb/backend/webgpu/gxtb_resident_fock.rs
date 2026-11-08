@@ -12,6 +12,10 @@ use super::*;
 use crate::error::{Error, Result};
 use bytemuck::{Pod, Zeroable};
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "gxtb_resident_electric_field_tests.rs"]
+mod electric_field_tests;
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct ResidentShellParamsGpu {
@@ -19,6 +23,13 @@ struct ResidentShellParamsGpu {
     offsets0: [u32; 4],
     offsets1: [u32; 4],
     switch_values: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ResidentElectricFieldParamsGpu {
+    field: [f32; 4],
+    counts: [u32; 4],
 }
 
 fn mulliken_signature(input: GxtbMullikenReferenceF32<'_>) -> u64 {
@@ -56,6 +67,7 @@ pub(super) struct GxtbResidentDensityFockGraph {
     repulsion: Option<GxtbResidentRepulsionGraph>,
     d4: Option<GxtbResidentD4Graph>,
     potential_dispatches: Box<[ResidentDispatch]>,
+    external_field: Option<(wgpu::Buffer, ResidentElectricFieldParamsGpu)>,
     final_atom_scalar: wgpu::Buffer,
     final_atom_scalar_dispatch: ResidentDispatch,
 }
@@ -148,8 +160,9 @@ impl GxtbResidentDensityFockGraph {
         extra_energy: &wgpu::Buffer,
         repulsion_energy_slot: usize,
         d4_energy_slot: usize,
+        external_field: Option<([f32; 3], usize)>,
     ) -> Result<Self> {
-        Self::new_with_density_impl(
+        let mut graph = Self::new_with_density_impl(
             context,
             potential,
             fock,
@@ -157,7 +170,54 @@ impl GxtbResidentDensityFockGraph {
             mulliken_input,
             repulsion_input.map(|input| (input, extra_energy, repulsion_energy_slot)),
             d4_input.map(|input| (input, extra_energy, d4_energy_slot)),
-        )
+        )?;
+        if let Some((field, energy_slot)) = external_field {
+            if !field.iter().all(|value| value.is_finite()) {
+                return Err(Error::InvalidInput("resident electric field must be finite".into()));
+            }
+            let params = ResidentElectricFieldParamsGpu {
+                field: [field[0], field[1], field[2], 0.0],
+                counts: [
+                    to_u32(potential.atom_count, "electric field atom count")?,
+                    to_u32(energy_slot, "electric field energy slot")?, 0, 0,
+                ],
+            };
+            // Mutable per-calculation data must stay outside the shared uniform cache.
+            let buffer = context.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("SCF external electric field"),
+                contents: bytemuck::bytes_of(&params),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
+            let dispatch = resident_dispatch(
+                context, "resident electric field", "gxtb_resident_electric_field_main",
+                &[
+                    (0, &buffer), (1, &potential.positions),
+                    (2, &graph.mulliken.atom_output), (3, &potential.aes_scalar_output),
+                    (4, &fock.atom_buffer), (5, extra_energy),
+                ],
+                [1, 1, 1],
+            )?;
+            // AES first, then the external field, then vat-to-vsh assembly.
+            let mut dispatches = graph.potential_dispatches.into_vec();
+            dispatches.insert(1, dispatch);
+            graph.potential_dispatches = dispatches.into_boxed_slice();
+            graph.external_field = Some((buffer, params));
+        }
+        Ok(graph)
+    }
+
+    pub(super) fn has_external_field(&self) -> bool {
+        self.external_field.is_some()
+    }
+
+    pub(super) fn update_external_field(&mut self, context: &WebGpuContext, field: Option<[f32; 3]>) {
+        if let (Some((buffer, params)), Some(field)) = (self.external_field.as_mut(), field) {
+            let value = [field[0], field[1], field[2], 0.0];
+            if params.field != value {
+                params.field = value;
+                context.write_buffer(buffer, 0, bytemuck::bytes_of(params));
+            }
+        }
     }
 
     fn new_with_density_impl(
@@ -380,6 +440,7 @@ impl GxtbResidentDensityFockGraph {
             repulsion,
             d4,
             potential_dispatches: vec![atom_dispatch, shell_dispatch].into_boxed_slice(),
+            external_field: None,
             final_atom_scalar,
             final_atom_scalar_dispatch,
         })

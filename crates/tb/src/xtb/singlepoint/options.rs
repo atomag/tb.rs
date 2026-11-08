@@ -425,7 +425,10 @@ pub struct ScfOptions {
     pub atom_energy_mode: AtomEnergyMode,
     /// Retain integral data explicitly requested by audit or artifact consumers.
     pub save_integrals: bool,
-    /// Optional Cartesian electric field in atomic units.
+    /// Optional Cartesian electric field in atomic units, at the laboratory origin.
+    /// The interaction energy is `-field dot molecular_dipole`.
+    /// Resident WebGPU SCF supports this for finite structures and keeps the
+    /// field-dependent Hamiltonian, populations and energy on the selected device.
     pub external_electric_field: Option<[Real; 3]>,
     /// Project equivalent disconnected AO-block state variables during SCF.
     /// Default is `false`.
