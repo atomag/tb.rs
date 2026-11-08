@@ -2823,6 +2823,31 @@ pub(crate) fn gxtb_h0_qvszp_normal_effective_charge_adjoint(
     potential: &FinalizedScfPotential<'_>,
     derivative_cgtos: &[Vec<Cgto>],
 ) -> Result<Array1<Real>> {
+    gxtb_h0_qvszp_normal_effective_charge_adjoint_with_anisotropy(
+        h0,
+        structure,
+        h0_basis,
+        normal_basis,
+        context,
+        spin_inputs,
+        potential,
+        derivative_cgtos,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gxtb_h0_qvszp_normal_effective_charge_adjoint_with_anisotropy(
+    h0: &CoreHamiltonian,
+    structure: &Structure,
+    h0_basis: &BasisSet,
+    normal_basis: &BasisSet,
+    context: &HamiltonianDerivativeContext,
+    spin_inputs: HamiltonianSpinInputs<'_>,
+    potential: &FinalizedScfPotential<'_>,
+    derivative_cgtos: &[Vec<Cgto>],
+    include_anisotropy_field: bool,
+) -> Result<Array1<Real>> {
     if !h0.is_gxtb() {
         return Err(Error::InvalidInput(
             "q-vSZP H0 coefficient adjoints are defined only for g-xTB".to_string(),
@@ -2868,7 +2893,11 @@ pub(crate) fn gxtb_h0_qvszp_normal_effective_charge_adjoint(
     // omits this term; restoring it accounts for the entire tail delta.  The
     // contraction below uses the same recovered local-origin dipole operator
     // as the forward H0 field, with no fitted scale or residual correction.
-    let anisotropy_field = gxtb_h0_anisotropy_field(structure)?;
+    let anisotropy_field = if include_anisotropy_field {
+        gxtb_h0_anisotropy_field(structure)?
+    } else {
+        Array2::zeros((structure.natoms, 3))
+    };
     let vao_charge = potential.vao.column(0).to_vec();
     let vao_magnet = if potential.nspin > 1 {
         spin_inputs

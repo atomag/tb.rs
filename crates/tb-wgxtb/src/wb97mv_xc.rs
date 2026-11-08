@@ -585,6 +585,353 @@ pub fn evaluate_wb97mv_unpolarized(
     })
 }
 
+/// Forward-mode tangent over `Dual<D>` for analytical second-derivative JVP evaluation.
+#[derive(Clone, Copy, Debug)]
+struct TanDual<const D: usize> {
+    v: Dual<D>,
+    d: Dual<D>,
+}
+
+type TanDual3 = TanDual<3>;
+type TanDual6 = TanDual<6>;
+
+impl<const D: usize> TanDual<D> {
+    #[inline]
+    fn from_f64(re: f64) -> Self {
+        Self {
+            v: Dual::from(re),
+            d: Dual::from(0.0),
+        }
+    }
+
+    #[inline]
+    fn variable_with_tangent(re: f64, dot: f64, idx: usize, minimum: f64) -> Self {
+        if re < minimum {
+            Self::from_f64(minimum)
+        } else {
+            Self {
+                v: Dual::<D>::variable(re, idx),
+                d: Dual::from(dot),
+            }
+        }
+    }
+
+    #[inline]
+    fn re(self) -> f64 {
+        self.v.re()
+    }
+
+    #[inline]
+    fn recip(self) -> Self {
+        let inv = self.v.recip();
+        Self {
+            v: inv,
+            d: -self.d * inv * inv,
+        }
+    }
+
+    #[inline]
+    fn sqrt(self) -> Self {
+        let s = self.v.sqrt();
+        Self {
+            v: s,
+            d: self.d / (Dual::from(2.0) * s),
+        }
+    }
+
+    #[inline]
+    fn cbrt(self) -> Self {
+        let c = self.v.cbrt();
+        Self {
+            v: c,
+            d: self.d / (Dual::from(3.0) * c * c),
+        }
+    }
+
+    #[inline]
+    fn powi(self, n: i32) -> Self {
+        Self {
+            v: self.v.powi(n),
+            d: Dual::from(f64::from(n)) * self.v.powi(n - 1) * self.d,
+        }
+    }
+
+    #[inline]
+    fn exp_m1(self) -> Self {
+        let e = self.v.exp_m1();
+        Self {
+            v: e,
+            d: self.d * (e + Dual::from(1.0)),
+        }
+    }
+
+    #[inline]
+    fn ln_1p(self) -> Self {
+        let l = self.v.ln_1p();
+        Self {
+            v: l,
+            d: self.d / (Dual::from(1.0) + self.v),
+        }
+    }
+}
+
+impl<const D: usize> Neg for TanDual<D> {
+    type Output = Self;
+    #[inline]
+    fn neg(self) -> Self::Output {
+        Self {
+            v: -self.v,
+            d: -self.d,
+        }
+    }
+}
+
+impl<const D: usize> Add for TanDual<D> {
+    type Output = Self;
+    #[inline]
+    fn add(self, rhs: Self) -> Self::Output {
+        Self {
+            v: self.v + rhs.v,
+            d: self.d + rhs.d,
+        }
+    }
+}
+
+impl<const D: usize> Sub for TanDual<D> {
+    type Output = Self;
+    #[inline]
+    fn sub(self, rhs: Self) -> Self::Output {
+        Self {
+            v: self.v - rhs.v,
+            d: self.d - rhs.d,
+        }
+    }
+}
+
+impl<const D: usize> Mul for TanDual<D> {
+    type Output = Self;
+    #[inline]
+    fn mul(self, rhs: Self) -> Self::Output {
+        Self {
+            v: self.v * rhs.v,
+            d: self.d * rhs.v + self.v * rhs.d,
+        }
+    }
+}
+
+impl<const D: usize> Div for TanDual<D> {
+    type Output = Self;
+    #[inline]
+    fn div(self, rhs: Self) -> Self::Output {
+        let inv = rhs.v.recip();
+        Self {
+            v: self.v * inv,
+            d: (self.d * rhs.v - self.v * rhs.d) * inv * inv,
+        }
+    }
+}
+
+#[inline]
+fn erf_tan_dual<const D: usize>(x: TanDual<D>) -> TanDual<D> {
+    let v = erf_dual(x.v);
+    let neg_x2_exp = (-x.v * x.v).exp_m1() + Dual::from(1.0);
+    let deriv = Dual::from(2.0 / PI.sqrt()) * neg_x2_exp;
+    TanDual { v, d: deriv * x.d }
+}
+
+#[inline]
+fn attenuation_tan<const D: usize>(a: TanDual<D>) -> TanDual<D> {
+    if a.re() >= 1.35 {
+        let inv2 = a.recip().powi(2);
+        let coefficients = [
+            1.0 / 36.0,
+            -1.0 / 960.0,
+            1.0 / 26880.0,
+            -1.0 / 829440.0,
+            1.0 / 28385280.0,
+            -1.0 / 1073479680.0,
+            1.0 / 44590694400.0,
+            -1.0 / 2021444812800.0,
+        ];
+        return inv2
+            * coefficients
+                .iter()
+                .rev()
+                .fold(TanDual::from_f64(0.0), |p, &c| {
+                    p * inv2 + TanDual::from_f64(c)
+                });
+    }
+    let aux2 = (-TanDual::from_f64(0.25) / (a * a)).exp_m1();
+    let aux3 = TanDual::from_f64(2.0) * a * a * aux2 + TanDual::from_f64(0.5);
+    TanDual::from_f64(1.0)
+        - TanDual::from_f64(8.0 / 3.0)
+            * a
+            * (TanDual::from_f64(PI.sqrt()) * erf_tan_dual(TanDual::from_f64(0.5) / a)
+                + TanDual::from_f64(2.0) * a * (aux2 - aux3))
+}
+
+#[inline]
+fn pw92_tan<const D: usize>(r: TanDual<D>, i: usize, modified: bool) -> TanDual<D> {
+    let a_values = if modified {
+        [0.0310907, 0.01554535, 0.0168869]
+    } else {
+        [0.031091, 0.015545, 0.016887]
+    };
+    const A1: [f64; 3] = [0.21370, 0.20548, 0.11125];
+    const B1: [f64; 3] = [7.5957, 14.1189, 10.357];
+    const B2: [f64; 3] = [3.5876, 6.1977, 3.6231];
+    const B3: [f64; 3] = [1.6382, 3.3662, 0.88026];
+    const B4: [f64; 3] = [0.49294, 0.62517, 0.49671];
+    let sr = r.sqrt();
+    let q = TanDual::from_f64(B1[i]) * sr
+        + TanDual::from_f64(B2[i]) * r
+        + TanDual::from_f64(B3[i]) * r * sr
+        + TanDual::from_f64(B4[i]) * r * r;
+    let a = TanDual::from_f64(2.0 * a_values[i]);
+    -a * (TanDual::from_f64(1.0) + TanDual::from_f64(A1[i]) * r) * (a * q).recip().ln_1p()
+}
+
+#[inline]
+fn u_tan<const D: usize>(gamma: f64, x2: TanDual<D>) -> TanDual<D> {
+    let q = TanDual::from_f64(gamma) * x2;
+    q / (TanDual::from_f64(1.0) + q)
+}
+
+#[inline]
+fn energy_unpolarized_tan(n: TanDual3, sigma: TanDual3, tau: TanDual3) -> TanDual3 {
+    let half = TanDual3::from_f64(0.5);
+    let na = n * half;
+    let saa = sigma * TanDual3::from_f64(0.25);
+    let ta = tau * half;
+
+    let n_cbrt = n.cbrt();
+    let rs = TanDual3::from_f64(RS_FACTOR) / n_cbrt;
+    let na_cbrt = na.cbrt();
+    let na_2_3 = na_cbrt * na_cbrt;
+    let na_5_3 = na * na_2_3;
+    let na_8_3 = na * na_5_3;
+
+    let x2 = saa / na_8_3;
+    let t = ta / na_5_3;
+    let k = TanDual3::from_f64(K_SPIN);
+    let prefactor = TanDual3::from_f64(LDA_X_FACTOR * TWO_POW_M4_3 * RS_FACTOR) / rs;
+    let a_const = (4.0 / (9.0 * PI)).cbrt() * WB97M_V_OMEGA / 2.0;
+
+    let w = (k - t) / (k + t);
+    let w2 = w * w;
+    let w4 = w2 * w2;
+    let w6 = w4 * w2;
+
+    let (ex, parallel, stoll_sum) = if na.re() > THRESHOLD {
+        let a = TanDual3::from_f64(a_const) * rs;
+        let ux = u_tan(0.004, x2);
+        let ex_spin = prefactor
+            * attenuation_tan(a)
+            * (TanDual3::from_f64(0.85)
+                + TanDual3::from_f64(1.007) * ux
+                + TanDual3::from_f64(0.259) * w);
+        let us = u_tan(0.2, x2);
+        let us3 = us * us * us;
+        let us4 = us3 * us;
+        let stoll_spin = half * pw92_tan(TanDual3::from_f64(RS_FACTOR) / na_cbrt, 1, true);
+        let par_spin = stoll_spin
+            * (TanDual3::from_f64(0.443)
+                - TanDual3::from_f64(1.437) * us4
+                - TanDual3::from_f64(4.535) * w
+                - TanDual3::from_f64(3.39) * w2
+                + TanDual3::from_f64(4.278) * w4 * us3);
+        let two = TanDual3::from_f64(2.0);
+        (two * ex_spin, two * par_spin, two * stoll_spin)
+    } else {
+        (
+            TanDual3::from_f64(0.0),
+            TanDual3::from_f64(0.0),
+            TanDual3::from_f64(0.0),
+        )
+    };
+
+    let opposite = pw92_tan(rs, 0, true) - stoll_sum;
+    let uo = u_tan(0.006, x2);
+    let os = TanDual3::from_f64(1.0) + TanDual3::from_f64(1.358) * w + TanDual3::from_f64(2.924) * w2
+        - TanDual3::from_f64(8.812) * w2 * uo
+        - TanDual3::from_f64(1.39) * w6
+        + TanDual3::from_f64(9.142) * w6 * uo;
+    n * (ex + parallel + opposite * os)
+}
+
+/// Semilocal $\omega$B97M-V primal potentials and directional JVP along `(dot_rho, dot_sigma, dot_tau)`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wb97mvUnpolarizedTangentOutput {
+    /// Primal derivative $\partial (n \epsilon_{\text{xc}}) / \partial n$.
+    pub vrho: Vec<f64>,
+    /// Primal derivative $\partial (n \epsilon_{\text{xc}}) / \partial \sigma$.
+    pub vsigma: Vec<f64>,
+    /// Primal derivative $\partial (n \epsilon_{\text{xc}}) / \partial \tau$.
+    pub vtau: Vec<f64>,
+    /// Directional derivative $\dot{v}_\rho = d v_\rho / d\eta|_{\eta=0}$ along `(dot_rho, dot_sigma, dot_tau)`.
+    pub dot_vrho: Vec<f64>,
+    /// Directional derivative $\dot{v}_\sigma = d v_\sigma / d\eta|_{\eta=0}$ along `(dot_rho, dot_sigma, dot_tau)`.
+    pub dot_vsigma: Vec<f64>,
+    /// Directional derivative $\dot{v}_\tau = d v_\tau / d\eta|_{\eta=0}$ along `(dot_rho, dot_sigma, dot_tau)`.
+    pub dot_vtau: Vec<f64>,
+}
+
+/// Evaluate the unpolarized semilocal $\omega$B97M-V first derivatives (`vrho`, `vsigma`, `vtau`)
+/// and their analytical directional derivatives (`dot_vrho`, `dot_vsigma`, `dot_vtau`) along
+/// a tangent density perturbation `(dot_rho, dot_sigma, dot_tau)`.
+pub fn evaluate_wb97mv_unpolarized_tangent(
+    rho: &[f64],
+    sigma: &[f64],
+    tau: &[f64],
+    dot_rho: &[f64],
+    dot_sigma: &[f64],
+    dot_tau: &[f64],
+) -> Result<Wb97mvUnpolarizedTangentOutput, String> {
+    let ngrids = rho.len();
+    if sigma.len() != ngrids
+        || tau.len() != ngrids
+        || dot_rho.len() != ngrids
+        || dot_sigma.len() != ngrids
+        || dot_tau.len() != ngrids
+    {
+        return Err(
+            "omegaB97M-V tangent requires matching rho, sigma, tau, and tangent slice lengths"
+                .into(),
+        );
+    }
+    let mut vrho = vec![0.0; ngrids];
+    let mut vsigma = vec![0.0; ngrids];
+    let mut vtau = vec![0.0; ngrids];
+    let mut dot_vrho = vec![0.0; ngrids];
+    let mut dot_vsigma = vec![0.0; ngrids];
+    let mut dot_vtau = vec![0.0; ngrids];
+    let sigma_min = THRESHOLD.powf(8.0 / 3.0);
+    for g in 0..ngrids {
+        let total = rho[g];
+        if total < THRESHOLD {
+            continue;
+        }
+        let n = TanDual3::variable_with_tangent(total, dot_rho[g], 0, THRESHOLD);
+        let s = TanDual3::variable_with_tangent(sigma[g], dot_sigma[g], 1, sigma_min);
+        let t = TanDual3::variable_with_tangent(tau[g], dot_tau[g], 2, 1e-20);
+        let val = energy_unpolarized_tan(n, s, t);
+        vrho[g] = val.v.eps[0];
+        vsigma[g] = val.v.eps[1];
+        vtau[g] = val.v.eps[2];
+        dot_vrho[g] = val.d.eps[0];
+        dot_vsigma[g] = val.d.eps[1];
+        dot_vtau[g] = val.d.eps[2];
+    }
+    Ok(Wb97mvUnpolarizedTangentOutput {
+        vrho,
+        vsigma,
+        vtau,
+        dot_vrho,
+        dot_vsigma,
+        dot_vtau,
+    })
+}
+
 /// Semilocal $\omega$B97M-V grid evaluation output for spin-polarized (open-shell / UKS) densities.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wb97mvPolarizedOutput {
@@ -697,6 +1044,249 @@ pub fn evaluate_wb97mv_polarized(
         vsigma_bb,
         vtau_a,
         vtau_b,
+    })
+}
+
+#[inline]
+fn spin_channel_x_and_ss_tan(
+    n_sig: TanDual6,
+    s_sig: TanDual6,
+    t_sig: TanDual6,
+    a_spin_const: f64,
+) -> (TanDual6, TanDual6, TanDual6, TanDual6, TanDual6, TanDual6) {
+    let n_cbrt = n_sig.cbrt();
+    let n_2_3 = n_cbrt * n_cbrt;
+    let n_5_3 = n_sig * n_2_3;
+    let n_8_3 = n_sig * n_5_3;
+    let rs_sig = TanDual6::from_f64(RS_FACTOR) / n_cbrt;
+
+    let a = TanDual6::from_f64(a_spin_const) * rs_sig;
+    let fx_lda_att =
+        n_sig * (TanDual6::from_f64(LDA_X_FACTOR * RS_FACTOR) / rs_sig) * attenuation_tan(a);
+    let stoll = n_sig * pw92_tan(rs_sig, 1, true);
+
+    let x2_sig = s_sig / n_8_3;
+    let t_kin = t_sig / n_5_3;
+
+    let k = TanDual6::from_f64(K_SPIN);
+    let w = (k - t_kin) / (k + t_kin);
+    let w2 = w * w;
+    let w4 = w2 * w2;
+
+    let ux = u_tan(0.004, x2_sig);
+    let ex_density = fx_lda_att
+        * (TanDual6::from_f64(0.85)
+            + TanDual6::from_f64(1.007) * ux
+            + TanDual6::from_f64(0.259) * w);
+
+    let us = u_tan(0.2, x2_sig);
+    let us3 = us * us * us;
+    let us4 = us3 * us;
+    let par_density = stoll
+        * (TanDual6::from_f64(0.443)
+            - TanDual6::from_f64(1.437) * us4
+            - TanDual6::from_f64(4.535) * w
+            - TanDual6::from_f64(3.39) * w2
+            + TanDual6::from_f64(4.278) * w4 * us3);
+
+    (ex_density, par_density, stoll, n_cbrt, x2_sig, t_kin)
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn energy_polarized_tan(
+    na: TanDual6,
+    nb: TanDual6,
+    saa: TanDual6,
+    sbb: TanDual6,
+    ta: TanDual6,
+    tb: TanDual6,
+    a_spin_const: f64,
+    has_a: bool,
+    has_b: bool,
+) -> TanDual6 {
+    let (ex_a, par_a, stoll_a, na_cbrt, x2_a, t_a) = if has_a {
+        spin_channel_x_and_ss_tan(na, saa, ta, a_spin_const)
+    } else {
+        let z = TanDual6::from_f64(0.0);
+        (z, z, z, z, z, z)
+    };
+    let (ex_b, par_b, stoll_b, nb_cbrt, x2_b, t_b) = if has_b {
+        spin_channel_x_and_ss_tan(nb, sbb, tb, a_spin_const)
+    } else {
+        let z = TanDual6::from_f64(0.0);
+        (z, z, z, z, z, z)
+    };
+
+    let mut total_e = ex_a + ex_b + par_a + par_b;
+
+    if has_a && has_b {
+        let n = na + nb;
+        let n_cbrt = n.cbrt();
+        let rs = TanDual6::from_f64(RS_FACTOR) / n_cbrt;
+        let ec0 = pw92_tan(rs, 0, true);
+        let ec1 = pw92_tan(rs, 1, true);
+        let alpha_c = -pw92_tan(rs, 2, true);
+
+        let zeta = (na - nb) / n;
+        let zeta2 = zeta * zeta;
+        let zeta4 = zeta2 * zeta2;
+        let na_4_3 = na * na_cbrt;
+        let nb_4_3 = nb * nb_cbrt;
+        let n_4_3 = n * n_cbrt;
+        let f_zeta = (TanDual6::from_f64(TWO_POW_4_3) * (na_4_3 + nb_4_3) / n_4_3
+            - TanDual6::from_f64(2.0))
+            / TanDual6::from_f64(DENOM_F_ZETA);
+        let ec_pw92 = ec0
+            + alpha_c * f_zeta * TanDual6::from_f64(FZZ_INV) * (TanDual6::from_f64(1.0) - zeta4)
+            + (ec1 - ec0) * f_zeta * zeta4;
+        let stoll_sum = stoll_a + stoll_b;
+        let opposite_lda = n * ec_pw92 - stoll_sum;
+
+        let half = TanDual6::from_f64(0.5);
+        let x2_ab = half * (x2_a + x2_b);
+        let t_ab = half * (t_a + t_b);
+        let uo = u_tan(0.006, x2_ab);
+        let k = TanDual6::from_f64(K_SPIN);
+        let w = (k - t_ab) / (k + t_ab);
+        let w2 = w * w;
+        let w6 = w2 * w2 * w2;
+        let os_enh = TanDual6::from_f64(1.0)
+            + TanDual6::from_f64(1.358) * w
+            + TanDual6::from_f64(2.924) * w2
+            - TanDual6::from_f64(8.812) * w2 * uo
+            - TanDual6::from_f64(1.39) * w6
+            + TanDual6::from_f64(9.142) * w6 * uo;
+
+        total_e = total_e + opposite_lda * os_enh;
+    }
+
+    total_e
+}
+
+/// Semilocal $\omega$B97M-V spin-polarized primal potentials and directional JVP.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wb97mvPolarizedTangentOutput {
+    pub vrho_a: Vec<f64>,
+    pub vrho_b: Vec<f64>,
+    pub vsigma_aa: Vec<f64>,
+    pub vsigma_ab: Vec<f64>,
+    pub vsigma_bb: Vec<f64>,
+    pub vtau_a: Vec<f64>,
+    pub vtau_b: Vec<f64>,
+    pub dot_vrho_a: Vec<f64>,
+    pub dot_vrho_b: Vec<f64>,
+    pub dot_vsigma_aa: Vec<f64>,
+    pub dot_vsigma_ab: Vec<f64>,
+    pub dot_vsigma_bb: Vec<f64>,
+    pub dot_vtau_a: Vec<f64>,
+    pub dot_vtau_b: Vec<f64>,
+}
+
+/// Evaluate the spin-polarized semilocal $\omega$B97M-V first derivatives (`vrho_a/b`,
+/// `vsigma_aa/ab/bb`, `vtau_a/b`) and their analytical directional derivatives (`dot_*`)
+/// along a tangent density perturbation.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_wb97mv_polarized_tangent(
+    rho_a: &[f64],
+    rho_b: &[f64],
+    sigma_aa: &[f64],
+    sigma_ab: &[f64],
+    sigma_bb: &[f64],
+    tau_a: &[f64],
+    tau_b: &[f64],
+    dot_rho_a: &[f64],
+    dot_rho_b: &[f64],
+    dot_sigma_aa: &[f64],
+    dot_sigma_ab: &[f64],
+    dot_sigma_bb: &[f64],
+    dot_tau_a: &[f64],
+    dot_tau_b: &[f64],
+) -> Result<Wb97mvPolarizedTangentOutput, String> {
+    let ngrids = rho_a.len();
+    if rho_b.len() != ngrids
+        || sigma_aa.len() != ngrids
+        || sigma_ab.len() != ngrids
+        || sigma_bb.len() != ngrids
+        || tau_a.len() != ngrids
+        || tau_b.len() != ngrids
+        || dot_rho_a.len() != ngrids
+        || dot_rho_b.len() != ngrids
+        || dot_sigma_aa.len() != ngrids
+        || dot_sigma_ab.len() != ngrids
+        || dot_sigma_bb.len() != ngrids
+        || dot_tau_a.len() != ngrids
+        || dot_tau_b.len() != ngrids
+    {
+        return Err(
+            "omegaB97M-V polarized tangent requires matching slice lengths".into(),
+        );
+    }
+    let mut vrho_a = vec![0.0; ngrids];
+    let mut vrho_b = vec![0.0; ngrids];
+    let mut vsigma_aa = vec![0.0; ngrids];
+    let vsigma_ab = vec![0.0; ngrids];
+    let mut vsigma_bb = vec![0.0; ngrids];
+    let mut vtau_a = vec![0.0; ngrids];
+    let mut vtau_b = vec![0.0; ngrids];
+    let mut dot_vrho_a = vec![0.0; ngrids];
+    let mut dot_vrho_b = vec![0.0; ngrids];
+    let mut dot_vsigma_aa = vec![0.0; ngrids];
+    let dot_vsigma_ab = vec![0.0; ngrids];
+    let mut dot_vsigma_bb = vec![0.0; ngrids];
+    let mut dot_vtau_a = vec![0.0; ngrids];
+    let mut dot_vtau_b = vec![0.0; ngrids];
+    let spin_thresh = 0.5 * THRESHOLD;
+    let sigma_min = spin_thresh.powf(8.0 / 3.0);
+    let a_spin_const = (2.0 / (9.0 * PI)).cbrt() * WB97M_V_OMEGA / 2.0;
+    for g in 0..ngrids {
+        let ra = rho_a[g].max(0.0);
+        let rb = rho_b[g].max(0.0);
+        let total = ra + rb;
+        if total < THRESHOLD {
+            continue;
+        }
+        let has_a = ra > spin_thresh;
+        let has_b = rb > spin_thresh;
+        let na = TanDual6::variable_with_tangent(ra.max(spin_thresh), dot_rho_a[g], 0, spin_thresh);
+        let nb = TanDual6::variable_with_tangent(rb.max(spin_thresh), dot_rho_b[g], 1, spin_thresh);
+        let saa = TanDual6::variable_with_tangent(sigma_aa[g], dot_sigma_aa[g], 2, sigma_min);
+        let sbb = TanDual6::variable_with_tangent(sigma_bb[g], dot_sigma_bb[g], 3, sigma_min);
+        let ta = TanDual6::variable_with_tangent(tau_a[g], dot_tau_a[g], 4, 1e-20);
+        let tb = TanDual6::variable_with_tangent(tau_b[g], dot_tau_b[g], 5, 1e-20);
+        let val = energy_polarized_tan(na, nb, saa, sbb, ta, tb, a_spin_const, has_a, has_b);
+        if has_a {
+            vrho_a[g] = val.v.eps[0];
+            vsigma_aa[g] = val.v.eps[2];
+            vtau_a[g] = val.v.eps[4];
+            dot_vrho_a[g] = val.d.eps[0];
+            dot_vsigma_aa[g] = val.d.eps[2];
+            dot_vtau_a[g] = val.d.eps[4];
+        }
+        if has_b {
+            vrho_b[g] = val.v.eps[1];
+            vsigma_bb[g] = val.v.eps[3];
+            vtau_b[g] = val.v.eps[5];
+            dot_vrho_b[g] = val.d.eps[1];
+            dot_vsigma_bb[g] = val.d.eps[3];
+            dot_vtau_b[g] = val.d.eps[5];
+        }
+    }
+    Ok(Wb97mvPolarizedTangentOutput {
+        vrho_a,
+        vrho_b,
+        vsigma_aa,
+        vsigma_ab,
+        vsigma_bb,
+        vtau_a,
+        vtau_b,
+        dot_vrho_a,
+        dot_vrho_b,
+        dot_vsigma_aa,
+        dot_vsigma_ab,
+        dot_vsigma_bb,
+        dot_vtau_a,
+        dot_vtau_b,
     })
 }
 

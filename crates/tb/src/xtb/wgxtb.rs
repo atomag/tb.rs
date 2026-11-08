@@ -7,6 +7,8 @@ use crate::error::{Error, Result};
 #[cfg(test)]
 mod execution_audit;
 mod gaussian_integrals;
+#[allow(dead_code)]
+mod deriv_integrals;
 pub use gaussian_integrals::AoGridEvaluation;
 pub(crate) use gaussian_integrals::RiOperator;
 #[cfg(any(test, feature = "webgpu"))]

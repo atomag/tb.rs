@@ -510,6 +510,13 @@ impl Fock {
         })
     }
 
+    /// Whether the exchange owner is the released exclusive KFOCK topology with no
+    /// local-response correction. Only then is the closed-shell Fock a polynomial of
+    /// degree at most two in the AO density (see `gxtb::fock_response`).
+    pub(crate) fn supports_quadratic_density_response(&self) -> bool {
+        self.uses_combined_exchange_topology() && self.local_response.is_none()
+    }
+
     fn uses_combined_exchange_topology(&self) -> bool {
         self.term_weights.mfx == 0.0
             && self.term_weights.ofx == 0.0

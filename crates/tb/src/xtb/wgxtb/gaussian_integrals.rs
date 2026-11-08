@@ -363,6 +363,32 @@ impl AoGridEvaluation {
         );
     }
 
+    /// Accumulate both the explicit AO-center / grid-host nuclear gradient `grad` (`(natoms, 3)`)
+    /// and the q-vSZP basis-parameter sensitivity `de_dq` (`natoms`) for `coords[start..end]`.
+    pub(crate) fn accumulate_xc_nuclear_and_param_gradient_chunk(
+        &self,
+        start: usize,
+        end: usize,
+        ao2atom: &[usize],
+        host_atoms: &[usize],
+        all_shell_dots: &[(Vec<f64>, Vec<f64>)],
+        delta_u: &[f64],
+        grad: &mut Array2<f64>,
+        de_dq: &mut [f64],
+    ) {
+        accumulate_grid_xc_nuclear_and_param_gradient(
+            &self.shells,
+            ao2atom,
+            self.nao,
+            &self.coords[start..end],
+            host_atoms,
+            all_shell_dots,
+            delta_u,
+            grad,
+            de_dq,
+        );
+    }
+
     #[cfg(test)]
     pub(crate) fn to_vec(&self) -> Vec<f64> {
         let mut out = vec![0.0; 4 * self.ngrids * self.nao];
@@ -820,7 +846,7 @@ impl EriSource {
     }
 }
 
-fn shell_self_overlap(l: usize, exps: &[f64], coeffs: &[f64]) -> f64 {
+pub(crate) fn shell_self_overlap(l: usize, exps: &[f64], coeffs: &[f64]) -> f64 {
     let power = (l as f64) + 1.5;
     let mut s = 0.0;
     for i in 0..exps.len() {
@@ -834,7 +860,7 @@ fn shell_self_overlap(l: usize, exps: &[f64], coeffs: &[f64]) -> f64 {
     s
 }
 
-fn shell_cross_overlap(
+pub(crate) fn shell_cross_overlap(
     l: usize,
     exps1: &[f64],
     coeffs1: &[f64],
@@ -2267,6 +2293,184 @@ fn accumulate_grid_xc_nuclear_gradient(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn accumulate_grid_xc_nuclear_and_param_gradient(
+    shells: &[ShellSpec],
+    ao2atom: &[usize],
+    nao: usize,
+    coords: &[[f64; 3]],
+    host_atoms: &[usize],
+    all_shell_dots: &[(Vec<f64>, Vec<f64>)],
+    delta_u: &[f64],
+    grad: &mut Array2<f64>,
+    de_dq: &mut [f64],
+) {
+    if coords.is_empty() || nao == 0 || shells.is_empty() {
+        return;
+    }
+    let mut lo = coords[0];
+    let mut hi = coords[0];
+    for pt in &coords[1..] {
+        for d in 0..3 {
+            if pt[d] < lo[d] {
+                lo[d] = pt[d];
+            }
+            if pt[d] > hi[d] {
+                hi[d] = pt[d];
+            }
+        }
+    }
+    let mut active_vec = Vec::with_capacity(shells.len());
+    for (sh_idx, sh) in shells.iter().enumerate() {
+        let min_exp = sh
+            .exponents
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min);
+        let mut box_r2 = 0.0;
+        for d in 0..3 {
+            let c = sh.center[d];
+            let delta = if c < lo[d] {
+                lo[d] - c
+            } else if c > hi[d] {
+                c - hi[d]
+            } else {
+                0.0
+            };
+            box_r2 += delta * delta;
+        }
+        if min_exp * box_r2 <= 36.0 {
+            active_vec.push((sh_idx, min_exp));
+        }
+    }
+    if active_vec.is_empty() {
+        return;
+    }
+    for (g, (&pt, &host_atom)) in coords.iter().zip(host_atoms).enumerate() {
+        let vg_base = 4 * g * nao;
+        for &(sh_idx, min_exp) in &active_vec {
+            let sh = &shells[sh_idx];
+            let atom = ao2atom[sh.ao_offset];
+            let dx = pt[0] - sh.center[0];
+            let dy = pt[1] - sh.center[1];
+            let dz = pt[2] - sh.center[2];
+            let r2 = dx * dx + dy * dy + dz * dz;
+            if min_exp * r2 > 36.0 {
+                continue;
+            }
+            let (ref dot_exps, ref dot_coeffs) = all_shell_dots[sh_idx];
+            let mut rad = 0.0;
+            let mut grad_r2 = 0.0;
+            let mut hess_r2 = 0.0;
+            let mut dot_rad = 0.0;
+            let mut dot_grad_r2 = 0.0;
+            for ((&alpha, &coeff), (&d_alpha, &d_coeff)) in sh
+                .exponents
+                .iter()
+                .zip(&sh.coefficients)
+                .zip(dot_exps.iter().zip(dot_coeffs.iter()))
+            {
+                let ar2 = alpha * r2;
+                if ar2 > 36.0 {
+                    continue;
+                }
+                let exp_ar2 = (-ar2).exp();
+                let e = coeff * exp_ar2;
+                rad += e;
+                grad_r2 -= 2.0 * alpha * e;
+                hess_r2 += 4.0 * alpha * alpha * e;
+                if d_alpha != 0.0 || d_coeff != 0.0 {
+                    let dot_e = (d_coeff - coeff * r2 * d_alpha) * exp_ar2;
+                    dot_rad += dot_e;
+                    dot_grad_r2 += -2.0 * (d_alpha * e + alpha * dot_e);
+                }
+            }
+            if rad == 0.0 && grad_r2 == 0.0 && dot_rad == 0.0 && dot_grad_r2 == 0.0 {
+                continue;
+            }
+            let dx2 = dx * dx;
+            let dy2 = dy * dy;
+            let dz2 = dz * dz;
+            let pow_x = [1.0, dx, dx2, dx2 * dx];
+            let pow_y = [1.0, dy, dy2, dy2 * dy];
+            let pow_z = [1.0, dz, dz2, dz2 * dz];
+            let dpow_x = [0.0, 1.0, 2.0 * dx, 3.0 * dx2];
+            let dpow_y = [0.0, 1.0, 2.0 * dy, 3.0 * dy2];
+            let dpow_z = [0.0, 1.0, 2.0 * dz, 3.0 * dz2];
+            let d2pow_x = [0.0, 0.0, 2.0, 6.0 * dx];
+            let d2pow_y = [0.0, 0.0, 2.0, 6.0 * dy];
+            let d2pow_z = [0.0, 0.0, 2.0, 6.0 * dz];
+            for (comp_idx, &[lx, ly, lz]) in sh.components.iter().enumerate() {
+                let ao = sh.ao_offset + comp_idx;
+                let u0 = delta_u[vg_base + ao];
+                let ux = delta_u[vg_base + nao + ao];
+                let uy = delta_u[vg_base + 2 * nao + ao];
+                let uz = delta_u[vg_base + 3 * nao + ao];
+                if u0 == 0.0 && ux == 0.0 && uy == 0.0 && uz == 0.0 {
+                    continue;
+                }
+                let px = pow_x[lx];
+                let py = pow_y[ly];
+                let pz = pow_z[lz];
+                let dpx = dpow_x[lx];
+                let dpy = dpow_y[ly];
+                let dpz = dpow_z[lz];
+                let poly = px * py * pz;
+                let poly_x = dpx * py * pz;
+                let poly_y = px * dpy * pz;
+                let poly_z = px * py * dpz;
+
+                if dot_rad != 0.0 || dot_grad_r2 != 0.0 {
+                    let dot_v = poly * dot_rad;
+                    let dot_gx = poly_x * dot_rad + poly * dx * dot_grad_r2;
+                    let dot_gy = poly_y * dot_rad + poly * dy * dot_grad_r2;
+                    let dot_gz = poly_z * dot_rad + poly * dz * dot_grad_r2;
+                    de_dq[atom] += u0 * dot_v + ux * dot_gx + uy * dot_gy + uz * dot_gz;
+                }
+
+                if atom != host_atom {
+                    let gx = poly_x * rad + poly * dx * grad_r2;
+                    let gy = poly_y * rad + poly * dy * grad_r2;
+                    let gz = poly_z * rad + poly * dz * grad_r2;
+
+                    let poly_xx = d2pow_x[lx] * py * pz;
+                    let poly_yy = px * d2pow_y[ly] * pz;
+                    let poly_zz = px * py * d2pow_z[lz];
+                    let poly_xy = dpx * dpy * pz;
+                    let poly_xz = dpx * py * dpz;
+                    let poly_yz = px * dpy * dpz;
+
+                    let hxx =
+                        poly_xx * rad + (2.0 * poly_x * dx + poly) * grad_r2 + poly * dx2 * hess_r2;
+                    let hyy =
+                        poly_yy * rad + (2.0 * poly_y * dy + poly) * grad_r2 + poly * dy2 * hess_r2;
+                    let hzz =
+                        poly_zz * rad + (2.0 * poly_z * dz + poly) * grad_r2 + poly * dz2 * hess_r2;
+                    let hxy = poly_xy * rad
+                        + (poly_x * dy + poly_y * dx) * grad_r2
+                        + poly * dx * dy * hess_r2;
+                    let hxz = poly_xz * rad
+                        + (poly_x * dz + poly_z * dx) * grad_r2
+                        + poly * dx * dz * hess_r2;
+                    let hyz = poly_yz * rad
+                        + (poly_y * dz + poly_z * dy) * grad_r2
+                        + poly * dy * dz * hess_r2;
+
+                    let fx = u0 * gx + ux * hxx + uy * hxy + uz * hxz;
+                    let fy = u0 * gy + ux * hxy + uy * hyy + uz * hyz;
+                    let fz = u0 * gz + ux * hxz + uy * hyz + uz * hzz;
+                    grad[[atom, 0]] -= fx;
+                    grad[[atom, 1]] -= fy;
+                    grad[[atom, 2]] -= fz;
+                    grad[[host_atom, 0]] += fx;
+                    grad[[host_atom, 1]] += fy;
+                    grad[[host_atom, 2]] += fz;
+                }
+            }
+        }
+    }
+}
+
 /// Bind enlarged AO basis shells and quadrature coordinates for chunked evaluation.
 pub(crate) fn evaluate_shells_on_grid(
     shells: &[ShellSpec],
@@ -2519,7 +2723,7 @@ pub(crate) fn covalent_fragments(structure: &mctc::Structure) -> (Vec<usize>, us
 /// 290-303 (2012), DOI 10.1002/wcms.78, depends only on the participating AOs
 /// and operator. A remote spectator must therefore leave an unchanged fragment's
 /// Coulomb/exchange matrix elements invariant. Periodic input retains one policy.
-fn eri_heavy_atoms(structure: &mctc::Structure) -> Vec<bool> {
+pub(crate) fn eri_heavy_atoms(structure: &mctc::Structure) -> Vec<bool> {
     let (atom_frag, n_frags) = covalent_fragments(structure);
     let mut fragment_heavy = vec![false; n_frags];
     for (atom, element) in structure.elements.iter().enumerate() {
@@ -3824,7 +4028,7 @@ impl EnlargedGaussianBasis {
     }
 }
 
-fn aux_shell_components(l: usize) -> Vec<[usize; 3]> {
+pub(crate) fn aux_shell_components(l: usize) -> Vec<[usize; 3]> {
     match l {
         0 => vec![[0, 0, 0]],
         1 => vec![[1, 0, 0], [0, 1, 0], [0, 0, 1]],
@@ -3852,15 +4056,38 @@ fn aux_shell_components(l: usize) -> Vec<[usize; 3]> {
     }
 }
 
-fn whiten_ri_metric(
+#[allow(dead_code)]
+pub(crate) struct RiAtomWhitenBlock {
+    pub(crate) start: usize,
+    pub(crate) len: usize,
+    pub(crate) col_off: usize,
+    pub(crate) d: Vec<f64>,
+    pub(crate) eigenvalues: Vec<f64>,
+    pub(crate) eigenvectors: nalgebra::DMatrix<f64>,
+    pub(crate) kept: Vec<(usize, f64)>,
+}
+
+/// Intermediate state of the two-stage RI metric whitening: block-diagonal atomic
+/// orthonormalizer `t_atom`, the eigenpairs of the global metric on that space, and the
+/// retained (above tolerance) eigen-indices. Shared by the energy build and its analytic derivative.
+pub(crate) struct RiWhitenParts {
+    #[allow(dead_code)]
+    pub(crate) atom_blocks: Vec<RiAtomWhitenBlock>,
+    pub(crate) t_atom: nalgebra::DMatrix<f64>,
+    pub(crate) eigenvalues: Vec<f64>,
+    pub(crate) eigenvectors: nalgebra::DMatrix<f64>,
+    pub(crate) kept: Vec<(usize, f64)>,
+}
+
+pub(crate) fn whiten_ri_parts(
     v: &nalgebra::DMatrix<f64>,
     atom_ranges: &[(usize, usize)],
     stage1_tol: f64,
     stage2_tol: f64,
-) -> Array2<f64> {
+) -> Option<RiWhitenParts> {
     let naux_raw = v.nrows();
     if naux_raw == 0 {
-        return Array2::zeros((0, 0));
+        return None;
     }
     let mut d = vec![0.0_f64; naux_raw];
     for i in 0..naux_raw {
@@ -3874,6 +4101,7 @@ fn whiten_ri_metric(
     // spectator atoms cannot alter any atom's retained auxiliary space.
     let mut atom_blocks: Vec<(usize, usize, nalgebra::DMatrix<f64>)> =
         Vec::with_capacity(atom_ranges.len());
+    let mut atom_info: Vec<RiAtomWhitenBlock> = Vec::with_capacity(atom_ranges.len());
     let mut naux_mid = 0usize;
     for &(start, end) in atom_ranges {
         let len = end - start;
@@ -3907,11 +4135,21 @@ fn whiten_ri_metric(
                 t_block[(row, col)] = d[start + row] * eig.eigenvectors[(row, k)] * inv_sqrt;
             }
         }
+        let col_off = naux_mid;
         naux_mid += kept.len();
+        atom_info.push(RiAtomWhitenBlock {
+            start,
+            len,
+            col_off,
+            d: d[start..end].to_vec(),
+            eigenvalues: eig.eigenvalues.iter().copied().collect(),
+            eigenvectors: eig.eigenvectors,
+            kept,
+        });
         atom_blocks.push((start, len, t_block));
     }
     if naux_mid == 0 {
-        return Array2::zeros((naux_raw, 0));
+        return None;
     }
     let mut t_atom = nalgebra::DMatrix::<f64>::zeros(naux_raw, naux_mid);
     let mut col_off = 0usize;
@@ -3941,6 +4179,23 @@ fn whiten_ri_metric(
         .enumerate()
         .filter(|&(_, ev)| ev > stage2_tol)
         .collect();
+    let eigenvalues: Vec<f64> = eig_global.eigenvalues.iter().copied().collect();
+    Some(RiWhitenParts { atom_blocks: atom_info, t_atom, eigenvalues, eigenvectors: eig_global.eigenvectors.clone(), kept: kept_global })
+}
+
+fn whiten_ri_metric(
+    v: &nalgebra::DMatrix<f64>,
+    atom_ranges: &[(usize, usize)],
+    stage1_tol: f64,
+    stage2_tol: f64,
+) -> Array2<f64> {
+    let naux_raw = v.nrows();
+    let Some(parts) = whiten_ri_parts(v, atom_ranges, stage1_tol, stage2_tol) else {
+        return Array2::zeros((naux_raw, 0));
+    };
+    let RiWhitenParts { t_atom, eigenvectors, kept: kept_global, .. } = parts;
+    let naux_mid = t_atom.ncols();
+    let eig_global_vectors = eigenvectors;
     let naux_eff = kept_global.len();
     if naux_eff == 0 {
         return Array2::zeros((naux_raw, 0));
@@ -3949,7 +4204,7 @@ fn whiten_ri_metric(
     for (col, &(k, ev)) in kept_global.iter().enumerate() {
         let inv_sqrt = 1.0 / ev.sqrt();
         for row in 0..naux_mid {
-            w_mid[(row, col)] = eig_global.eigenvectors[(row, k)] * inv_sqrt;
+            w_mid[(row, col)] = eig_global_vectors[(row, k)] * inv_sqrt;
         }
     }
     let w_combined = &t_atom * w_mid;
@@ -3960,6 +4215,212 @@ fn whiten_ri_metric(
         }
     }
     out
+}
+
+/// Condensed ERI shells and per-shell heavy-system flags exactly as the RI build consumes them
+/// (`omega = Some(..)` branch): the shells whose 3-center and 2-center integrals define the energy.
+#[allow(dead_code)]
+pub(crate) fn ri_eri_shells(
+    structure: &mctc::Structure,
+    shells: &[ShellSpec],
+    ao2atom: &[usize],
+) -> Result<(Vec<ShellSpec>, Vec<bool>)> {
+    let structure = canonicalize_periodic_with_margin(structure)?;
+    let heavy_atoms = eri_heavy_atoms(&structure);
+    let shell_heavy: Vec<bool> = shells.iter().map(|sh| heavy_atoms[ao2atom[sh.ao_offset]]).collect();
+    let eri_shells = shells.iter().zip(&shell_heavy).map(|(sh, &h)| condense_eri_shell(sh, h)).collect();
+    Ok((eri_shells, shell_heavy))
+}
+
+/// Raw (pre-whitening) density-fitting auxiliary shells derived from the ERI orbital shells.
+/// The construction depends on exponents/contractions only, never on shell centers beyond the
+/// atom each shell sits on, so it is frozen under nuclear displacement at fixed exponents.
+pub(crate) struct RiAuxLayout {
+    pub(crate) shells: Vec<ShellSpec>,
+    pub(crate) atom_of_shell: Vec<usize>,
+    pub(crate) atom_ranges: Vec<(usize, usize)>,
+    pub(crate) naux_raw: usize,
+}
+
+pub(crate) fn build_ri_aux_layout(eri_shells: &[ShellSpec], ao2atom: &[usize]) -> RiAuxLayout {
+    let natoms = ao2atom.iter().copied().max().map_or(0, |m| m + 1);
+    let mut aux_shells: Vec<ShellSpec> = Vec::new();
+    let mut atom_ranges: Vec<(usize, usize)> = Vec::with_capacity(natoms);
+    let mut aux_atom: Vec<usize> = Vec::new();
+    let mut naux_raw = 0usize;
+
+    for atom in 0..natoms {
+        let atom_sh: Vec<usize> = (0..eri_shells.len())
+            .filter(|&ish| ao2atom[eri_shells[ish].ao_offset] == atom)
+            .collect();
+        if atom_sh.is_empty() {
+            continue;
+        }
+        let center = eri_shells[atom_sh[0]].center;
+        let ao_start = naux_raw;
+        let atom_sh_start = aux_shells.len();
+        let mut min_exp = f64::INFINITY;
+        let mut max_l = 0usize;
+        for &ish in &atom_sh {
+            max_l = max_l.max(eri_shells[ish].l);
+            for &e in &eri_shells[ish].exponents {
+                if e > 0.0 && e < min_exp {
+                    min_exp = e;
+                }
+            }
+        }
+
+        let try_push_aux = |aux_shells: &mut Vec<ShellSpec>,
+                            naux_raw: &mut usize,
+                            l_aux: usize,
+                            exps: Vec<f64>,
+                            norm_coeffs: Vec<f64>| {
+            let duplicate = aux_shells[atom_sh_start..].iter().any(|existing| {
+                existing.l == l_aux
+                    && shell_cross_overlap(
+                        l_aux,
+                        &existing.exponents,
+                        &existing.coefficients,
+                        &exps,
+                        &norm_coeffs,
+                    )
+                    .abs()
+                        > 0.88
+            });
+            if !duplicate {
+                let comps = aux_shell_components(l_aux);
+                let ncomp = comps.len();
+                aux_shells.push(ShellSpec {
+                    center,
+                    l: l_aux,
+                    ao_offset: *naux_raw,
+                    components: comps,
+                    exponents: exps,
+                    coefficients: norm_coeffs,
+                });
+                *naux_raw += ncomp;
+            }
+        };
+
+        // 1. Exact one-center shell-pair product auxiliary shells on `atom`.
+        for ia in 0..atom_sh.len() {
+            let sh_a = &eri_shells[atom_sh[ia]];
+            for ib in 0..=ia {
+                let sh_b = &eri_shells[atom_sh[ib]];
+                let mut pairs = Vec::with_capacity(sh_a.exponents.len() * sh_b.exponents.len());
+                for (&ea, &ca) in sh_a.exponents.iter().zip(&sh_a.coefficients) {
+                    for (&eb, &cb) in sh_b.exponents.iter().zip(&sh_b.coefficients) {
+                        let c = ca * cb;
+                        if c.abs() > 1e-12 {
+                            pairs.push((ea + eb, c));
+                        }
+                    }
+                }
+                if pairs.is_empty() {
+                    continue;
+                }
+                pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                let mut exps: Vec<f64> = Vec::with_capacity(pairs.len());
+                let mut coeffs: Vec<f64> = Vec::with_capacity(pairs.len());
+                for (e, c) in pairs {
+                    if let Some(&last_e) = exps.last() {
+                        if ((e - last_e) / e.max(1e-12)).abs() < 1e-4 {
+                            *coeffs.last_mut().unwrap() += c;
+                            continue;
+                        }
+                    }
+                    exps.push(e);
+                    coeffs.push(c);
+                }
+                let l_sum = sh_a.l + sh_b.l;
+                let target_ls: &[usize] = match l_sum {
+                    0 => &[0],
+                    1 => &[1],
+                    2 => &[2],
+                    3 => &[3],
+                    _ => {
+                        if l_sum % 2 == 0 {
+                            &[0, 2]
+                        } else {
+                            &[1, 3]
+                        }
+                    }
+                };
+                for &l_aux in target_ls {
+                    if max_l <= 1 && ia != ib && l_aux >= 2 {
+                        continue;
+                    }
+                    if max_l <= 2 && l_aux >= 3 {
+                        continue;
+                    }
+                    let s_self = shell_self_overlap(l_aux, &exps, &coeffs);
+                    if s_self <= 1e-24 || !s_self.is_finite() {
+                        continue;
+                    }
+                    let inv_norm = 1.0 / s_self.sqrt();
+                    let norm_coeffs: Vec<f64> =
+                        coeffs.iter().map(|&c| c * inv_norm).collect();
+                    try_push_aux(
+                        &mut aux_shells,
+                        &mut naux_raw,
+                        l_aux,
+                        exps.clone(),
+                        norm_coeffs,
+                    );
+                }
+            }
+        }
+
+        // 2. Uncontracted valence even-tempered auxiliary shells for smooth 2-center bond fitting.
+        if min_exp.is_finite() && min_exp > 0.0 {
+            for &mult in &[1.3, 3.0, 7.0] {
+                let e = min_exp * mult;
+                let s = shell_self_overlap(0, &[e], &[1.0]);
+                if s > 0.0 {
+                    try_push_aux(
+                        &mut aux_shells,
+                        &mut naux_raw,
+                        0,
+                        vec![e],
+                        vec![1.0 / s.sqrt()],
+                    );
+                }
+            }
+            for &mult in &[1.5, 3.8] {
+                let e = min_exp * mult;
+                let s = shell_self_overlap(1, &[e], &[1.0]);
+                if s > 0.0 {
+                    try_push_aux(
+                        &mut aux_shells,
+                        &mut naux_raw,
+                        1,
+                        vec![e],
+                        vec![1.0 / s.sqrt()],
+                    );
+                }
+            }
+            if max_l >= 2 {
+                let e = min_exp * 2.0;
+                let s = shell_self_overlap(2, &[e], &[1.0]);
+                if s > 0.0 {
+                    try_push_aux(
+                        &mut aux_shells,
+                        &mut naux_raw,
+                        2,
+                        vec![e],
+                        vec![1.0 / s.sqrt()],
+                    );
+                }
+            }
+        }
+
+        if naux_raw > ao_start {
+            atom_ranges.push((ao_start, naux_raw));
+        }
+        aux_atom.resize(aux_shells.len(), atom);
+    }
+
+    RiAuxLayout { shells: aux_shells, atom_of_shell: aux_atom, atom_ranges, naux_raw }
 }
 
 impl RiOperator {
@@ -3973,181 +4434,8 @@ impl RiOperator {
         is_periodic: bool,
         min_image_vec: &(impl Fn([f64; 3], [f64; 3]) -> [f64; 3] + Sync),
     ) -> Result<Self> {
-        let natoms = ao2atom.iter().copied().max().map_or(0, |m| m + 1);
-        let mut aux_shells: Vec<ShellSpec> = Vec::new();
-        let mut atom_ranges: Vec<(usize, usize)> = Vec::with_capacity(natoms);
-        let mut naux_raw = 0usize;
-
-        for atom in 0..natoms {
-            let atom_sh: Vec<usize> = (0..eri_shells.len())
-                .filter(|&ish| ao2atom[eri_shells[ish].ao_offset] == atom)
-                .collect();
-            if atom_sh.is_empty() {
-                continue;
-            }
-            let center = eri_shells[atom_sh[0]].center;
-            let ao_start = naux_raw;
-            let atom_sh_start = aux_shells.len();
-            let mut min_exp = f64::INFINITY;
-            let mut max_l = 0usize;
-            for &ish in &atom_sh {
-                max_l = max_l.max(eri_shells[ish].l);
-                for &e in &eri_shells[ish].exponents {
-                    if e > 0.0 && e < min_exp {
-                        min_exp = e;
-                    }
-                }
-            }
-
-            let try_push_aux = |aux_shells: &mut Vec<ShellSpec>,
-                                naux_raw: &mut usize,
-                                l_aux: usize,
-                                exps: Vec<f64>,
-                                norm_coeffs: Vec<f64>| {
-                let duplicate = aux_shells[atom_sh_start..].iter().any(|existing| {
-                    existing.l == l_aux
-                        && shell_cross_overlap(
-                            l_aux,
-                            &existing.exponents,
-                            &existing.coefficients,
-                            &exps,
-                            &norm_coeffs,
-                        )
-                        .abs()
-                            > 0.88
-                });
-                if !duplicate {
-                    let comps = aux_shell_components(l_aux);
-                    let ncomp = comps.len();
-                    aux_shells.push(ShellSpec {
-                        center,
-                        l: l_aux,
-                        ao_offset: *naux_raw,
-                        components: comps,
-                        exponents: exps,
-                        coefficients: norm_coeffs,
-                    });
-                    *naux_raw += ncomp;
-                }
-            };
-
-            // 1. Exact one-center shell-pair product auxiliary shells on `atom`.
-            for ia in 0..atom_sh.len() {
-                let sh_a = &eri_shells[atom_sh[ia]];
-                for ib in 0..=ia {
-                    let sh_b = &eri_shells[atom_sh[ib]];
-                    let mut pairs = Vec::with_capacity(sh_a.exponents.len() * sh_b.exponents.len());
-                    for (&ea, &ca) in sh_a.exponents.iter().zip(&sh_a.coefficients) {
-                        for (&eb, &cb) in sh_b.exponents.iter().zip(&sh_b.coefficients) {
-                            let c = ca * cb;
-                            if c.abs() > 1e-12 {
-                                pairs.push((ea + eb, c));
-                            }
-                        }
-                    }
-                    if pairs.is_empty() {
-                        continue;
-                    }
-                    pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-                    let mut exps: Vec<f64> = Vec::with_capacity(pairs.len());
-                    let mut coeffs: Vec<f64> = Vec::with_capacity(pairs.len());
-                    for (e, c) in pairs {
-                        if let Some(&last_e) = exps.last() {
-                            if ((e - last_e) / e.max(1e-12)).abs() < 1e-4 {
-                                *coeffs.last_mut().unwrap() += c;
-                                continue;
-                            }
-                        }
-                        exps.push(e);
-                        coeffs.push(c);
-                    }
-                    let l_sum = sh_a.l + sh_b.l;
-                    let target_ls: &[usize] = match l_sum {
-                        0 => &[0],
-                        1 => &[1],
-                        2 => &[2],
-                        3 => &[3],
-                        _ => {
-                            if l_sum % 2 == 0 {
-                                &[0, 2]
-                            } else {
-                                &[1, 3]
-                            }
-                        }
-                    };
-                    for &l_aux in target_ls {
-                        if max_l <= 1 && ia != ib && l_aux >= 2 {
-                            continue;
-                        }
-                        if max_l <= 2 && l_aux >= 3 {
-                            continue;
-                        }
-                        let s_self = shell_self_overlap(l_aux, &exps, &coeffs);
-                        if s_self <= 1e-24 || !s_self.is_finite() {
-                            continue;
-                        }
-                        let inv_norm = 1.0 / s_self.sqrt();
-                        let norm_coeffs: Vec<f64> =
-                            coeffs.iter().map(|&c| c * inv_norm).collect();
-                        try_push_aux(
-                            &mut aux_shells,
-                            &mut naux_raw,
-                            l_aux,
-                            exps.clone(),
-                            norm_coeffs,
-                        );
-                    }
-                }
-            }
-
-            // 2. Uncontracted valence even-tempered auxiliary shells for smooth 2-center bond fitting.
-            if min_exp.is_finite() && min_exp > 0.0 {
-                for &mult in &[1.3, 3.0, 7.0] {
-                    let e = min_exp * mult;
-                    let s = shell_self_overlap(0, &[e], &[1.0]);
-                    if s > 0.0 {
-                        try_push_aux(
-                            &mut aux_shells,
-                            &mut naux_raw,
-                            0,
-                            vec![e],
-                            vec![1.0 / s.sqrt()],
-                        );
-                    }
-                }
-                for &mult in &[1.5, 3.8] {
-                    let e = min_exp * mult;
-                    let s = shell_self_overlap(1, &[e], &[1.0]);
-                    if s > 0.0 {
-                        try_push_aux(
-                            &mut aux_shells,
-                            &mut naux_raw,
-                            1,
-                            vec![e],
-                            vec![1.0 / s.sqrt()],
-                        );
-                    }
-                }
-                if max_l >= 2 {
-                    let e = min_exp * 2.0;
-                    let s = shell_self_overlap(2, &[e], &[1.0]);
-                    if s > 0.0 {
-                        try_push_aux(
-                            &mut aux_shells,
-                            &mut naux_raw,
-                            2,
-                            vec![e],
-                            vec![1.0 / s.sqrt()],
-                        );
-                    }
-                }
-            }
-
-            if naux_raw > ao_start {
-                atom_ranges.push((ao_start, naux_raw));
-            }
-        }
-
+        let RiAuxLayout { shells: aux_shells, atom_ranges, naux_raw, .. } =
+            build_ri_aux_layout(eri_shells, ao2atom);
         let naux_sh = aux_shells.len();
         let aux_unit_pairs: Vec<ShellPairData> = aux_shells
             .iter()
@@ -4792,6 +5080,79 @@ impl RiOperator {
         l_mat
     }
 
+    /// Pull back an adjoint `l_bar` of shape `(mp, naux_full)` through `project_active_mo_pairs`
+    /// to obtain `c_act_bar` of shape `(n, m)`.
+    pub(crate) fn pullback_active_mo_pairs(
+        &self,
+        c_act: &Array2<f64>,
+        l_bar: &Array2<f64>,
+    ) -> Array2<f64> {
+        let n = self.n;
+        let m = c_act.ncols();
+        let mp = m * (m + 1) / 2;
+        let n_sig = self.sig_pairs.len();
+        let naux = self.naux_full;
+        let mut c_bar = Array2::<f64>::zeros((n, m));
+        if n == 0 || m == 0 || n_sig == 0 || naux == 0 {
+            return c_bar;
+        }
+        const SIG_TILE: usize = 256;
+        let tile_cap = SIG_TILE.min(n_sig);
+        let mut pair_bar_tile = vec![0.0_f64; tile_cap * mp];
+        let mut b_tile = vec![0.0_f64; tile_cap * naux];
+
+        for s0 in (0..n_sig).step_by(SIG_TILE) {
+            let slen = (s0 + SIG_TILE).min(n_sig) - s0;
+            for t in 0..slen {
+                let src_b = &self.b_full[(s0 + t) * naux..(s0 + t + 1) * naux];
+                let dst_b = &mut b_tile[t * naux..(t + 1) * naux];
+                for a in 0..naux {
+                    dst_b[a] = f64::from(src_b[a]);
+                }
+            }
+            let b_view =
+                ndarray::ArrayView2::from_shape((slen, naux), &b_tile[..slen * naux]).unwrap();
+            let mut pb_view =
+                ndarray::ArrayViewMut2::from_shape((slen, mp), &mut pair_bar_tile[..slen * mp])
+                    .unwrap();
+            ndarray::linalg::general_mat_mul(1.0_f64, &b_view, &l_bar.t(), 0.0_f64, &mut pb_view);
+            for (t, pair) in self.sig_pairs[s0..s0 + slen].iter().enumerate() {
+                let mu = pair.mu as usize;
+                let nu = pair.nu as usize;
+                let row = &pair_bar_tile[t * mp..(t + 1) * mp];
+                if mu == nu {
+                    let mut pq = 0usize;
+                    for p in 0..m {
+                        let c_mp = c_act[[mu, p]];
+                        for q in 0..=p {
+                            let v = row[pq];
+                            c_bar[[mu, p]] += v * c_act[[mu, q]];
+                            c_bar[[mu, q]] += v * c_mp;
+                            pq += 1;
+                        }
+                    }
+                } else {
+                    let mut pq = 0usize;
+                    for p in 0..m {
+                        let c_mup = c_act[[mu, p]];
+                        let c_nup = c_act[[nu, p]];
+                        for q in 0..=p {
+                            let v = row[pq];
+                            let c_muq = c_act[[mu, q]];
+                            let c_nuq = c_act[[nu, q]];
+                            c_bar[[mu, p]] += v * c_nuq;
+                            c_bar[[nu, q]] += v * c_mup;
+                            c_bar[[nu, p]] += v * c_muq;
+                            c_bar[[mu, q]] += v * c_nup;
+                            pq += 1;
+                        }
+                    }
+                }
+            }
+        }
+        c_bar
+    }
+
     /// Transform full-range ERIs into the active MO pair basis `(mp, mp)` via RI factor projection
     /// $L = C_{\text{pair}}^T B^{\text{full}}$, $\text{ERI}_{\text{MO}} = L L^T$, without allocating
     /// any `(npairs, mp)` AO-MO half-transformed buffer.
@@ -4835,6 +5196,7 @@ impl RiOperator {
 
 /// Contract the explicit nuclear gradient of the range-separated 2e ERI increment
 /// $E_{2e}(P_{\text{full}}) - E_{2e}(P_{\text{ref}})$ at fixed densities into `(natoms, 3)`.
+#[cfg(test)]
 #[allow(dead_code, clippy::too_many_arguments)]
 pub(crate) fn contract_eri_nuclear_gradient_increment(
     raw_structure: &mctc::Structure,

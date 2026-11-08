@@ -130,14 +130,14 @@ fn compute_final_derivatives(
                     )
                 })?;
                 let coulomb_grad =
-                    coulomb.gradient(charges.as_slice().unwrap_or(&[]), &mol.positions);
+                    coulomb.gradient(charges.as_slice().unwrap_or(&[]), &mol.positions)?;
                 for (iat, g) in coulomb_grad.iter().enumerate().take(mol.natoms) {
                     gradient[[iat, 0]] += g[0];
                     gradient[[iat, 1]] += g[1];
                     gradient[[iat, 2]] += g[2];
                 }
                 sigma +=
-                    &coulomb.calculate_sigma(charges.as_slice().unwrap_or(&[]), &mol.positions);
+                    &coulomb.calculate_sigma(charges.as_slice().unwrap_or(&[]), &mol.positions)?;
             }
             if let (Some(stats), Some(started)) = (timing.as_mut(), shell_started) {
                 stats.shell_coulomb_time += started.elapsed();
@@ -748,25 +748,34 @@ fn compute_final_derivatives(
                         potential: &h0_potential,
                         derivative_context: gxtb_h0_derivative_context
                             .expect("g-xTB q-vSZP H0 derivative context"),
-                        exchange_shell_potential: gxtb_exchange_shell_potential_handoff
-                            .as_ref()
-                            .ok_or_else(|| {
-                                Error::InvalidInput(
-                                    "normal g-xTB q-vSZP response is missing the recovered KFOCK shell-potential handoff"
-                                        .to_string(),
+                        exchange_shell_potential: Some(
+                            gxtb_exchange_shell_potential_handoff
+                                .as_ref()
+                                .ok_or_else(|| {
+                                    Error::InvalidInput(
+                                        "normal g-xTB q-vSZP response is missing the recovered KFOCK shell-potential handoff"
+                                            .to_string(),
                                     )
-                            })?,
-                        shell_charges: wfn.qsh.first().ok_or_else(|| {
-                            Error::InvalidInput(
-                                "normal g-xTB q-vSZP response is missing accepted charge-channel qsh"
-                                    .to_string(),
-                            )
-                        })?.view(),
+                                })?
+                                .view(),
+                        ),
+                        shell_charges: Some(
+                            wfn.qsh
+                                .first()
+                                .ok_or_else(|| {
+                                    Error::InvalidInput(
+                                        "normal g-xTB q-vSZP response is missing accepted charge-channel qsh"
+                                            .to_string(),
+                                    )
+                                })?
+                                .view(),
+                        ),
                         prepared_finite_acp_basis_response: prepared_finite_acp_basis_response
                             .as_ref(),
                         prepared_normal_derivative_cgtos:
                             prepared_finite_normal_derivative_cgtos.as_deref(),
                         prepared_h0_basis_response: prepared_h0_qeff_adjoint.as_ref(),
+                        include_core_hamiltonian: true,
                     },
                     &mut gradient,
                     &mut sigma,
@@ -917,4 +926,1026 @@ fn compute_final_derivatives(
         #[cfg(feature = "gxtb-audit")]
         periodic_trace: gxtb_periodic_writer_ledger.into_boundaries(),
     })
+}
+
+/// Evaluate the g-xTB H0 + ACP + H1 anisotropy + overlap/multipole AO-lowering +
+/// q-vSZP basis response + CN-chain derivative ladder for arbitrary supplied
+/// `(charge_density, charge_xmat, finalized_potential, exchange_shell_potential_handoff,
+/// shell_charges_for_qvszp, extra_d_edcn)`.
+///
+/// Sign convention for `charge_xmat`:
+/// The overlap/Pulay contraction inside the H0/q-vSZP kernels evaluates
+/// `d/dR (-Tr[charge_xmat . S(R)])`. Therefore, to evaluate `+Tr[D_S . dS(R)/dR]`,
+/// callers must pass `charge_xmat = -D_S` (plus any exchange overlap handoff
+/// adjoint when applicable).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_gxtb_hamiltonian_ladder_response_gradient(
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    accuracy: &ScfOptions,
+    runtime: &mut SinglepointExecutionRuntime,
+    charge_density: &Array2<Real>,
+    charge_xmat: &Array2<Real>,
+    finalized_potential: &FinalizedScfPotential<'_>,
+    exchange_shell_potential_handoff: Option<ArrayView1<'_, Real>>,
+    shell_charges_for_qvszp: Option<ArrayView1<'_, Real>>,
+    extra_d_edcn: Option<ArrayView1<'_, Real>>,
+) -> Result<GxtbCartesianDerivativeComponent> {
+    compute_gxtb_hamiltonian_ladder_response_gradient_with_core_flag(
+        mol,
+        calc,
+        accuracy,
+        runtime,
+        charge_density,
+        charge_xmat,
+        finalized_potential,
+        exchange_shell_potential_handoff,
+        shell_charges_for_qvszp,
+        extra_d_edcn,
+        true,
+    )
+}
+
+/// Evaluate only the overlap/multipole AO-lowering + Pulay + normal-basis q-vSZP
+/// basis response + extra CN-chain part of the g-xTB ladder
+/// (`Tr[D . (dL/dR)[V]] - Tr[X . dS/dR]`), omitting the density-independent
+/// `H0 + H_ACP + H_aniso` core Hamiltonian terms.
+///
+/// This is used both for `Tr[P_0 . (dL/dR)[dV]]` in coupled-perturbed / Z-vector
+/// nuclear derivatives and for isolated verification of the AO-lowering
+/// derivative at a fixed external potential `V_fixed`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_gxtb_ao_lowering_response_gradient(
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    accuracy: &ScfOptions,
+    runtime: &mut SinglepointExecutionRuntime,
+    charge_density: &Array2<Real>,
+    charge_xmat: &Array2<Real>,
+    finalized_potential: &FinalizedScfPotential<'_>,
+    exchange_shell_potential_handoff: Option<ArrayView1<'_, Real>>,
+    shell_charges_for_qvszp: Option<ArrayView1<'_, Real>>,
+    extra_d_edcn: Option<ArrayView1<'_, Real>>,
+) -> Result<GxtbCartesianDerivativeComponent> {
+    compute_gxtb_hamiltonian_ladder_response_gradient_with_core_flag(
+        mol,
+        calc,
+        accuracy,
+        runtime,
+        charge_density,
+        charge_xmat,
+        finalized_potential,
+        exchange_shell_potential_handoff,
+        shell_charges_for_qvszp,
+        extra_d_edcn,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_gxtb_hamiltonian_ladder_response_gradient_with_core_flag(
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    accuracy: &ScfOptions,
+    runtime: &mut SinglepointExecutionRuntime,
+    charge_density: &Array2<Real>,
+    charge_xmat: &Array2<Real>,
+    finalized_potential: &FinalizedScfPotential<'_>,
+    exchange_shell_potential_handoff: Option<ArrayView1<'_, Real>>,
+    shell_charges_for_qvszp: Option<ArrayView1<'_, Real>>,
+    extra_d_edcn: Option<ArrayView1<'_, Real>>,
+    include_core_hamiltonian: bool,
+) -> Result<GxtbCartesianDerivativeComponent> {
+    compute_gxtb_hamiltonian_ladder_response_gradient_with_spin_and_core_flag(
+        mol,
+        calc,
+        accuracy,
+        runtime,
+        charge_density,
+        None,
+        charge_xmat,
+        finalized_potential,
+        exchange_shell_potential_handoff,
+        shell_charges_for_qvszp,
+        extra_d_edcn,
+        include_core_hamiltonian,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_gxtb_hamiltonian_ladder_response_gradient_with_spin_and_core_flag(
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    accuracy: &ScfOptions,
+    runtime: &mut SinglepointExecutionRuntime,
+    charge_density: &Array2<Real>,
+    magnet_density: Option<&Array2<Real>>,
+    charge_xmat: &Array2<Real>,
+    finalized_potential: &FinalizedScfPotential<'_>,
+    exchange_shell_potential_handoff: Option<ArrayView1<'_, Real>>,
+    shell_charges_for_qvszp: Option<ArrayView1<'_, Real>>,
+    extra_d_edcn: Option<ArrayView1<'_, Real>>,
+    include_core_hamiltonian: bool,
+) -> Result<GxtbCartesianDerivativeComponent> {
+    if !calc.h0.is_gxtb() {
+        return Err(Error::InvalidInput(
+            "g-xTB Hamiltonian ladder response requires a native g-xTB system".to_string(),
+        ));
+    }
+    let nat = mol.natoms;
+    let nsh = calc.basis.nsh;
+    let nao = calc.basis.nao;
+    if charge_density.dim() != (nao, nao)
+        || !charge_density.iter().all(|value| value.is_finite())
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB Hamiltonian ladder charge_density must be finite with shape ({nao}, {nao}), got {:?}",
+            charge_density.dim()
+        )));
+    }
+    if let Some(md) = magnet_density {
+        if md.dim() != (nao, nao) || !md.iter().all(|value| value.is_finite()) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB Hamiltonian ladder magnet_density must be finite with shape ({nao}, {nao}), got {:?}",
+                md.dim()
+            )));
+        }
+    }
+    if charge_xmat.dim() != (nao, nao) || !charge_xmat.iter().all(|value| value.is_finite()) {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB Hamiltonian ladder charge_xmat must be finite with shape ({nao}, {nao}), got {:?}",
+            charge_xmat.dim()
+        )));
+    }
+    let nspin = finalized_potential.nspin;
+    if nspin == 0
+        || (magnet_density.is_some() && nspin < 2)
+        || finalized_potential.nat != nat
+        || finalized_potential.nsh != nsh
+        || finalized_potential.nao != nao
+        || finalized_potential.vat.dim() != (nat, nspin)
+        || finalized_potential.vsh.dim() != (nsh, nspin)
+        || finalized_potential.vao.dim() != (nao, nspin)
+        || finalized_potential.vdp.dim() != (3, nat, nspin)
+        || finalized_potential.vqp.dim() != (6, nat, nspin)
+        || !finalized_potential
+            .vat
+            .iter()
+            .chain(finalized_potential.vsh.iter())
+            .chain(finalized_potential.vao.iter())
+            .chain(finalized_potential.vdp.iter())
+            .chain(finalized_potential.vqp.iter())
+            .all(|value| value.is_finite())
+    {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB Hamiltonian ladder potential shape/finiteness mismatch for nat={nat}, nsh={nsh}, nao={nao}, nspin={nspin}"
+        )));
+    }
+    if let Some(shell_handoff) = exchange_shell_potential_handoff {
+        if shell_handoff.len() != nsh || !shell_handoff.iter().all(|value| value.is_finite()) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB Hamiltonian ladder exchange shell-potential handoff must be finite with length {nsh}, got {}",
+                shell_handoff.len()
+            )));
+        }
+    }
+    if let Some(shell_charges) = shell_charges_for_qvszp {
+        if shell_charges.len() != nsh || !shell_charges.iter().all(|value| value.is_finite()) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB Hamiltonian ladder shell_charges_for_qvszp must be finite with length {nsh}, got {}",
+                shell_charges.len()
+            )));
+        }
+    }
+    if let Some(extra) = extra_d_edcn {
+        if extra.len() != nat || !extra.iter().all(|value| value.is_finite()) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB Hamiltonian ladder extra_d_edcn must be finite with length {nat}, got {}",
+                extra.len()
+            )));
+        }
+    }
+
+    let runtime_ready = runtime
+        .scf
+        .gxtb_runtime()
+        .and_then(|gxtb| gxtb.pre_scf_components.as_deref())
+        .is_some_and(|components| {
+            components.internal_coordination_derivatives.is_some()
+                && components.acp_basis.nao == nao
+                && components.acp_basis.nsh == nsh
+                && components.state.atomic_numbers().len() == nat
+                && components.state.positions().dim() == (nat, 3)
+                && mol.positions.iter().enumerate().all(|(iat, pos)| {
+                    components.state.positions()[[iat, 0]] == pos.x
+                        && components.state.positions()[[iat, 1]] == pos.y
+                        && components.state.positions()[[iat, 2]] == pos.z
+                })
+        })
+        && runtime.scf.shell_selfenergy().is_some()
+        && runtime.scf.dsedcn().is_some();
+    if !runtime_ready {
+        runtime.derivative_context = None;
+        prepare_singlepoint_runtime(
+            runtime,
+            mol,
+            calc,
+            true,
+            accuracy.integral_cutoff,
+            &accuracy.gxtb_execution,
+            &accuracy.gxtb_adapter,
+        )?;
+    }
+
+    let mut adjusted_h0_vsh = None;
+    let mut adjusted_h0_vao = None;
+    let vao_needs_materialization = finalized_potential.vao.iter().all(|&x| x == 0.0)
+        && (finalized_potential.vsh.iter().any(|&x| x != 0.0)
+            || finalized_potential.vat.iter().any(|&x| x != 0.0));
+    if vao_needs_materialization || exchange_shell_potential_handoff.is_some() {
+        let mut vsh = finalized_potential.vsh.to_owned();
+        let mut vao = finalized_potential.vao.to_owned();
+        if vao_needs_materialization {
+            let vsh_was_zero = vsh.iter().all(|&x| x == 0.0);
+            for ispin in 0..nspin {
+                for ish in 0..nsh {
+                    if vsh_was_zero {
+                        let iat = calc.basis.sh2at[ish];
+                        vsh[[ish, ispin]] += finalized_potential.vat[[iat, ispin]];
+                    }
+                    let first_ao = calc.basis.iao_sh[ish];
+                    let shell_nao = calc.basis.nao_sh[ish];
+                    for local_ao in 0..shell_nao {
+                        vao[[first_ao + local_ao, ispin]] = vsh[[ish, ispin]];
+                    }
+                }
+            }
+        }
+        if let Some(shell_handoff) = exchange_shell_potential_handoff {
+            for ish in 0..nsh {
+                vsh[[ish, 0]] += shell_handoff[ish];
+                let first_ao = calc.basis.iao_sh[ish];
+                let shell_nao = calc.basis.nao_sh[ish];
+                for local_ao in 0..shell_nao {
+                    vao[[first_ao + local_ao, 0]] += shell_handoff[ish];
+                }
+            }
+        }
+        adjusted_h0_vsh = Some(vsh);
+        adjusted_h0_vao = Some(vao);
+    }
+    let h0_potential = FinalizedScfPotential {
+        nspin: finalized_potential.nspin,
+        nat: finalized_potential.nat,
+        nsh: finalized_potential.nsh,
+        nao: finalized_potential.nao,
+        vat: finalized_potential.vat,
+        vsh: adjusted_h0_vsh.as_ref().unwrap_or(finalized_potential.vsh),
+        vao: adjusted_h0_vao.as_ref().unwrap_or(finalized_potential.vao),
+        vdp: finalized_potential.vdp,
+        vqp: finalized_potential.vqp,
+    };
+
+    let adjusted_h0_vdp = if include_core_hamiltonian {
+        let field = gxtb_h0_anisotropy_field(mol)?;
+        let mut vdp = h0_potential.vdp.to_owned();
+        for atom in 0..nat {
+            for dir in 0..3 {
+                vdp[[dir, atom, 0]] += field[[atom, dir]];
+            }
+        }
+        Some(vdp)
+    } else {
+        None
+    };
+    let fused_h0_potential = FinalizedScfPotential {
+        nspin: h0_potential.nspin,
+        nat: h0_potential.nat,
+        nsh: h0_potential.nsh,
+        nao: h0_potential.nao,
+        vat: h0_potential.vat,
+        vsh: h0_potential.vsh,
+        vao: h0_potential.vao,
+        vdp: adjusted_h0_vdp.as_ref().unwrap_or(h0_potential.vdp),
+        vqp: h0_potential.vqp,
+    };
+
+    let h0_spin_inputs = if let Some(md) = magnet_density {
+        HamiltonianSpinInputs::unrestricted(charge_density, md, charge_xmat)
+    } else {
+        HamiltonianSpinInputs::restricted(charge_density, charge_xmat)
+    };
+
+    let (gxtb_h0_effective_charges, h0_basis) = {
+        let components = runtime
+            .scf
+            .gxtb_runtime()
+            .and_then(|gxtb| gxtb.pre_scf_components.as_deref())
+            .ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB H0 derivative is missing its prepared dual-basis state".to_string(),
+                )
+            })?;
+        (
+            components.state.h0_qvszp_effective_charges().to_vec(),
+            components.h0_basis.clone(),
+        )
+    };
+    if h0_basis.nao != nao || h0_basis.nsh != nsh {
+        return Err(Error::InvalidInput(format!(
+            "g-xTB H0 derivative dual bases must share AO/shell dimensions, normal=({nao},{nsh}) h0=({},{})",
+            h0_basis.nao, h0_basis.nsh
+        )));
+    }
+    if runtime.derivative_context.is_none() {
+        runtime.derivative_context = Some(build_hamiltonian_derivative_context(
+            mol,
+            &h0_basis,
+            accuracy.integral_cutoff,
+        )?);
+    }
+    let deriv_context = runtime
+        .derivative_context
+        .as_ref()
+        .expect("Hamiltonian derivative context must be initialized");
+
+    let mut gradient = Array2::<Real>::zeros((nat, 3));
+    let mut sigma = Array2::<Real>::zeros((3, 3));
+    let mut d_edcn = Array1::<Real>::zeros(nat);
+    let mut prepared_finite_acp_basis_response = None;
+    let mut prepared_finite_normal_derivative_cgtos = None;
+
+    if include_core_hamiltonian {
+        let components = runtime
+            .scf
+            .gxtb_runtime()
+            .and_then(|gxtb| gxtb.pre_scf_components.as_deref())
+            .ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB ACP derivative owner is missing its prepared pre-SCF state".to_string(),
+                )
+            })?;
+        let internal_coordination = components
+            .internal_coordination_derivatives
+            .as_ref()
+            .ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB ACP response is missing the prepared internal-CN derivative bundle"
+                        .to_string(),
+                )
+            })?;
+        let normal_derivative_cgtos = qvszp_descriptor_derivative_cgtos(
+            mol,
+            components.state.qvszp_effective_charges(),
+            false,
+        )?;
+        let (acp, basis_response) =
+            gxtb_acp_fixed_density_and_qvszp_basis_response_from_charge_density(
+                mol,
+                components,
+                charge_density.view(),
+                internal_coordination.cartesian_derivatives(),
+                &normal_derivative_cgtos,
+            )?;
+        gradient += &acp.auxiliary_overlap.gradient;
+        gradient += &acp.cn_coefficient.gradient;
+        sigma += &acp.auxiliary_overlap.sigma;
+        sigma += &acp.cn_coefficient.sigma;
+        prepared_finite_acp_basis_response = Some(basis_response);
+        prepared_finite_normal_derivative_cgtos = Some(normal_derivative_cgtos);
+    }
+
+    let zero_shell_vec;
+    let (shell_selfenergy, dsedcn): (&[Real], &[Real]) = if include_core_hamiltonian {
+        let se = runtime.scf.shell_selfenergy().ok_or_else(|| {
+            Error::InvalidInput("missing cached shell selfenergy runtime".to_string())
+        })?;
+        let ds = runtime.scf.dsedcn().ok_or_else(|| {
+            Error::InvalidInput(
+                "missing cached shell selfenergy derivative runtime".to_string(),
+            )
+        })?;
+        (se, ds)
+    } else {
+        zero_shell_vec = vec![0.0; nsh];
+        (&zero_shell_vec, &zero_shell_vec)
+    };
+    let mut prepared_h0_qeff_adjoint = Array1::<Real>::zeros(nat);
+    if include_core_hamiltonian {
+        let h0_derivative_cgtos =
+            qvszp_descriptor_derivative_cgtos(mol, &gxtb_h0_effective_charges, true)?;
+        calc.h0
+            .get_gxtb_hamiltonian_gradient_and_qvszp_adjoint_into_dual_basis(
+                mol,
+                deriv_context,
+                &h0_basis,
+                &calc.basis,
+                &h0_spin_inputs,
+                &fused_h0_potential,
+                shell_selfenergy,
+                dsedcn,
+                &h0_derivative_cgtos,
+                &mut prepared_h0_qeff_adjoint,
+                &mut d_edcn,
+                &mut gradient,
+                &mut sigma,
+                &mut runtime.hamiltonian_workspace,
+            )?;
+    } else {
+        calc.h0.get_gxtb_hamiltonian_gradient_into_dual_basis(
+            mol,
+            deriv_context,
+            &h0_basis,
+            &calc.basis,
+            &h0_spin_inputs,
+            &fused_h0_potential,
+            shell_selfenergy,
+            dsedcn,
+            &mut d_edcn,
+            &mut gradient,
+            &mut sigma,
+            &mut runtime.hamiltonian_workspace,
+        )?;
+    }
+
+    if include_core_hamiltonian && mol.periodic == PeriodicBoundary::None {
+        let components = runtime
+            .scf
+            .gxtb_runtime()
+            .and_then(|gxtb| gxtb.pre_scf_components.as_deref())
+            .ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB anisotropy derivative owner is missing its prepared pre-SCF state"
+                        .to_string(),
+                )
+            })?;
+        let anisotropy = gxtb_h0_anisotropy_fixed_density_field_response_from_charge_density(
+            mol,
+            components,
+            charge_density.view(),
+        )?;
+        gradient += &anisotropy.gradient;
+        sigma += &anisotropy.sigma;
+    }
+
+    if let Some(gxtb) = runtime.scf.gxtb_runtime() {
+        let components = gxtb.pre_scf_components.as_deref().ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB q-vSZP response is missing prepared components".to_string(),
+            )
+        })?;
+        let model = &gxtb.model;
+        add_gxtb_qvszp_basis_response_gradient_sigma(
+            mol,
+            model,
+            components,
+            &h0_spin_inputs,
+            GxtbQvszpNormalAdjointSource::RuntimeFinalPotential {
+                potential: &h0_potential,
+                derivative_context: deriv_context,
+                exchange_shell_potential: exchange_shell_potential_handoff,
+                shell_charges: shell_charges_for_qvszp,
+                prepared_finite_acp_basis_response: prepared_finite_acp_basis_response.as_ref(),
+                prepared_normal_derivative_cgtos: prepared_finite_normal_derivative_cgtos
+                    .as_deref(),
+                prepared_h0_basis_response: Some(&prepared_h0_qeff_adjoint),
+                include_core_hamiltonian,
+            },
+            &mut gradient,
+            &mut sigma,
+        )?;
+    }
+
+    if let Some(extra) = extra_d_edcn {
+        d_edcn += &extra;
+    }
+    let internal = runtime
+        .scf
+        .gxtb_runtime()
+        .and_then(|gxtb| gxtb.pre_scf_components.as_deref())
+        .and_then(|components| components.internal_coordination_derivatives.as_ref())
+        .ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB H0 CN chain is missing the shared internal-CN derivative bundle".to_string(),
+            )
+        })?;
+    apply_cn_chain_rule_views(
+        &mut gradient,
+        &mut sigma,
+        internal.cartesian_derivatives(),
+        internal.lattice_derivatives(),
+        &d_edcn,
+    );
+
+    if include_core_hamiltonian && mol.periodic != PeriodicBoundary::None {
+        let components = runtime
+            .scf
+            .gxtb_runtime()
+            .and_then(|gxtb| gxtb.pre_scf_components.as_deref())
+            .ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB post-H0 anisotropy writer is missing its prepared pre-SCF state"
+                        .to_string(),
+                )
+            })?;
+        let anisotropy = gxtb_h0_anisotropy_fixed_density_field_response_from_charge_density(
+            mol,
+            components,
+            charge_density.view(),
+        )?;
+        gradient += &anisotropy.gradient;
+        for row in 0..3 {
+            for col in 0..3 {
+                sigma[[row, col]] +=
+                    0.5 * (anisotropy.sigma[[row, col]] + anisotropy.sigma[[col, row]]);
+            }
+        }
+    }
+
+    Ok(GxtbCartesianDerivativeComponent { gradient, sigma })
+}
+
+#[cfg(test)]
+mod hamiltonian_ladder_response_tests {
+    use super::*;
+    use mctc::io::Element;
+    use nalgebra::Point3;
+
+    fn test_molecule(name: &str) -> Structure {
+        let (elements, coords, charge): (Vec<Element>, Vec<[f64; 3]>, f64) = match name {
+            "H2" => (
+                vec![Element::Hydrogen, Element::Hydrogen],
+                vec![[0.0, 0.0, 0.0], [0.0, 0.0, 1.45]],
+                0.0,
+            ),
+            "LiH" => (
+                vec![Element::Lithium, Element::Hydrogen],
+                vec![[0.0, 0.0, 0.0], [0.1, 0.0, 3.05]],
+                0.0,
+            ),
+            "H2O" => (
+                vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+                vec![[0.1, 0.2, 0.3], [1.5, 0.1, 0.9], [-0.4, 1.6, -0.1]],
+                0.0,
+            ),
+            "NH3" => (
+                vec![
+                    Element::Nitrogen,
+                    Element::Hydrogen,
+                    Element::Hydrogen,
+                    Element::Hydrogen,
+                ],
+                vec![
+                    [0.0, 0.05, 0.1],
+                    [1.95, 0.2, -0.4],
+                    [-0.9, 1.5, -0.55],
+                    [-0.5, -1.3, -0.95],
+                ],
+                0.0,
+            ),
+            "OH-" => (
+                vec![Element::Oxygen, Element::Hydrogen],
+                vec![[0.0, 0.0, 0.0], [0.1, 0.0, 1.85]],
+                -1.0,
+            ),
+            other => panic!("unknown test molecule {other}"),
+        };
+        let mut s = Structure::new(
+            elements,
+            coords
+                .iter()
+                .map(|c| Point3::new(c[0], c[1], c[2]))
+                .collect(),
+        )
+        .unwrap();
+        s.total_charge = charge;
+        s
+    }
+
+    fn random_symmetric_matrix(n: usize, seed: u64, scale: Real) -> Array2<Real> {
+        let mut x = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let mut next = move || {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((x >> 11) as f64 / (1u64 << 53) as f64) - 0.5
+        };
+        let mut mat = Array2::<Real>::zeros((n, n));
+        for i in 0..n {
+            for j in 0..=i {
+                let v = next();
+                mat[[i, j]] = v;
+                mat[[j, i]] = v;
+            }
+        }
+        let norm = mat.iter().map(|v| v * v).sum::<Real>().sqrt().max(1.0e-12);
+        mat * (scale / norm)
+    }
+
+    fn random_fixed_potential_scratch(
+        mol: &Structure,
+        basis: &BasisSet,
+        seed: u64,
+    ) -> ScfPotentialScratch {
+        let mut x = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let mut next = move || {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            0.35 * (((x >> 11) as f64 / (1u64 << 53) as f64) - 0.5)
+        };
+        let mut scratch = ScfPotentialScratch::new(mol, basis, 1);
+        for iat in 0..mol.natoms {
+            scratch.vat[[iat, 0]] = next();
+            for dir in 0..3 {
+                scratch.vdp[[dir, iat, 0]] = next();
+            }
+            for comp in 0..6 {
+                scratch.vqp[[comp, iat, 0]] = next();
+            }
+        }
+        for ish in 0..basis.nsh {
+            scratch.vsh[[ish, 0]] = next();
+        }
+        crate::scf::fock::prepare_shell_potential_for_fock(&mut scratch, basis, mol);
+        scratch
+    }
+
+    fn richardson_fd_gradient(
+        mol: &Structure,
+        h: Real,
+         mut eval_scalar: impl FnMut(&Structure) -> Result<Real>,
+    ) -> Result<Array2<Real>> {
+        let mut grad = Array2::<Real>::zeros((mol.natoms, 3));
+        let mut central = |atom: usize, dir: usize, step: Real| -> Result<Real> {
+            let mut plus = mol.clone();
+            let mut minus = mol.clone();
+            plus.positions[atom][dir] += step;
+            minus.positions[atom][dir] -= step;
+            let ep = eval_scalar(&plus)?;
+            let em = eval_scalar(&minus)?;
+            Ok((ep - em) / (2.0 * step))
+        };
+        for atom in 0..mol.natoms {
+            for dir in 0..3 {
+                let g1 = central(atom, dir, h)?;
+                let g2 = central(atom, dir, 0.5 * h)?;
+                grad[[atom, dir]] = (4.0 * g2 - g1) / 3.0;
+            }
+        }
+        Ok(grad)
+    }
+
+    fn max_abs_diff(a: &Array2<Real>, b: &Array2<Real>) -> Real {
+        (a - b)
+            .iter()
+            .map(|v| v.abs())
+            .fold(0.0_f64, Real::max)
+    }
+
+    #[test]
+    fn hamiltonian_ladder_pure_overlap_pulay_matches_richardson_fd() {
+        let _env_lock = crate::scf::test_env::gxtb_env_guard();
+        let accuracy = ScfOptions::default();
+        for (idx, name) in ["H2", "LiH", "H2O", "NH3", "OH-"].iter().enumerate() {
+            let mol = test_molecule(name);
+            let calc = crate::xtb::gxtb::GxtbSystem::new(
+                &mol,
+                crate::xtb::gxtb::ResponseLevel::Gradient,
+            )
+            .unwrap();
+            let nao = calc.basis.nao;
+            let zero_df = Array2::<Real>::zeros((nao, nao));
+            let d_s = random_symmetric_matrix(nao, 101 + idx as u64, 0.8);
+            let charge_xmat = d_s.mapv(|v| -v);
+            let scratch_zero = ScfPotentialScratch::new(&mol, &calc.basis, 1);
+            let mut vao_zero = Array2::<Real>::zeros((nao, 1));
+            let v_zero =
+                finalize_scf_potential_from_scratch(&scratch_zero, &calc.basis, &mut vao_zero);
+            let mut runtime =
+                build_singlepoint_runtime(&mol, &calc, true, accuracy.integral_cutoff).unwrap();
+
+            let analytic = compute_gxtb_hamiltonian_ladder_response_gradient(
+                &mol,
+                &calc,
+                &accuracy,
+                &mut runtime,
+                &zero_df,
+                &charge_xmat,
+                &v_zero,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let analytic_lowering_only = compute_gxtb_ao_lowering_response_gradient(
+                &mol,
+                &calc,
+                &accuracy,
+                &mut runtime,
+                &zero_df,
+                &charge_xmat,
+                &v_zero,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(
+                max_abs_diff(&analytic.gradient, &analytic_lowering_only.gradient) <= 1.0e-15,
+                "{name}: zero-D_F core flag should not change pure Pulay gradient"
+            );
+
+            let fd_grad = richardson_fd_gradient(&mol, 1.0e-4, |disp_mol| {
+                let disp_calc = crate::xtb::gxtb::GxtbSystem::new(
+                    disp_mol,
+                    crate::xtb::gxtb::ResponseLevel::Energy,
+                )?;
+                let disp_runtime = build_singlepoint_runtime(
+                    disp_mol,
+                    &disp_calc,
+                    false,
+                    accuracy.integral_cutoff,
+                )?;
+                let s = &disp_runtime
+                    .scf
+                    .geometry()
+                    .expect("prepared displaced geometry")
+                    .integrals
+                    .overlap;
+                Ok((&d_s * s).sum())
+            })
+            .unwrap();
+
+            let err = max_abs_diff(&analytic.gradient, &fd_grad);
+            println!("LADDER_PULAY {name} max_err={err:.3e}");
+            assert!(
+                err < 1.0e-10,
+                "{name}: pure overlap/Pulay gradient error {err:.3e} >= 1e-10 Ha/Bohr"
+            );
+        }
+    }
+
+    #[test]
+    fn hamiltonian_ladder_core_hamiltonian_matches_richardson_fd() {
+        let _env_lock = crate::scf::test_env::gxtb_env_guard();
+        let accuracy = ScfOptions::default();
+        for (idx, name) in ["H2", "LiH", "H2O", "NH3", "OH-"].iter().enumerate() {
+            let mol = test_molecule(name);
+            let calc = crate::xtb::gxtb::GxtbSystem::new(
+                &mol,
+                crate::xtb::gxtb::ResponseLevel::Gradient,
+            )
+            .unwrap();
+            let nao = calc.basis.nao;
+            let d_f = random_symmetric_matrix(nao, 202 + idx as u64, 0.75);
+            let zero_xmat = Array2::<Real>::zeros((nao, nao));
+            let scratch_zero = ScfPotentialScratch::new(&mol, &calc.basis, 1);
+            let mut vao_zero = Array2::<Real>::zeros((nao, 1));
+            let v_zero =
+                finalize_scf_potential_from_scratch(&scratch_zero, &calc.basis, &mut vao_zero);
+            let mut runtime =
+                build_singlepoint_runtime(&mol, &calc, true, accuracy.integral_cutoff).unwrap();
+
+            let analytic = compute_gxtb_hamiltonian_ladder_response_gradient(
+                &mol,
+                &calc,
+                &accuracy,
+                &mut runtime,
+                &d_f,
+                &zero_xmat,
+                &v_zero,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+
+            let fd_grad = richardson_fd_gradient(&mol, 1.0e-4, |disp_mol| {
+                let disp_calc = crate::xtb::gxtb::GxtbSystem::new(
+                    disp_mol,
+                    crate::xtb::gxtb::ResponseLevel::Energy,
+                )?;
+                let disp_runtime = build_singlepoint_runtime(
+                    disp_mol,
+                    &disp_calc,
+                    false,
+                    accuracy.integral_cutoff,
+                )?;
+                let h_core = &disp_runtime
+                    .scf
+                    .geometry()
+                    .expect("prepared displaced geometry")
+                    .h0_matrix;
+                Ok((&d_f * &**h_core).sum())
+            })
+            .unwrap();
+
+            let err = max_abs_diff(&analytic.gradient, &fd_grad);
+            println!("LADDER_HCORE {name} max_err={err:.3e}");
+            assert!(
+                err < 1.0e-8,
+                "{name}: core Hamiltonian (H0 + H_ACP + H_aniso) gradient error {err:.3e} >= 1e-8 Ha/Bohr"
+            );
+        }
+    }
+
+    #[test]
+    fn hamiltonian_ladder_ao_lowering_fixed_potential_matches_richardson_fd() {
+        let _env_lock = crate::scf::test_env::gxtb_env_guard();
+        let accuracy = ScfOptions::default();
+        for (idx, name) in ["H2", "LiH", "H2O", "NH3", "OH-"].iter().enumerate() {
+            let mol = test_molecule(name);
+            let calc = crate::xtb::gxtb::GxtbSystem::new(
+                &mol,
+                crate::xtb::gxtb::ResponseLevel::Gradient,
+            )
+            .unwrap();
+            let nao = calc.basis.nao;
+            let d_f = random_symmetric_matrix(nao, 303 + idx as u64, 0.7);
+            let zero_xmat = Array2::<Real>::zeros((nao, nao));
+            let scratch_v_fixed =
+                random_fixed_potential_scratch(&mol, &calc.basis, 404 + idx as u64);
+            let mut vao_fixed = Array2::<Real>::zeros((nao, 1));
+            let v_fixed =
+                finalize_scf_potential_from_scratch(&scratch_v_fixed, &calc.basis, &mut vao_fixed);
+
+            let scratch_zero = ScfPotentialScratch::new(&mol, &calc.basis, 1);
+            let mut vao_zero = Array2::<Real>::zeros((nao, 1));
+            let v_zero =
+                finalize_scf_potential_from_scratch(&scratch_zero, &calc.basis, &mut vao_zero);
+
+            let mut runtime =
+                build_singlepoint_runtime(&mol, &calc, true, accuracy.integral_cutoff).unwrap();
+
+            let analytic_lowering = compute_gxtb_ao_lowering_response_gradient(
+                &mol,
+                &calc,
+                &accuracy,
+                &mut runtime,
+                &d_f,
+                &zero_xmat,
+                &v_fixed,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+
+            let full_with_v = compute_gxtb_hamiltonian_ladder_response_gradient(
+                &mol,
+                &calc,
+                &accuracy,
+                &mut runtime,
+                &d_f,
+                &zero_xmat,
+                &v_fixed,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let full_zero_v = compute_gxtb_hamiltonian_ladder_response_gradient(
+                &mol,
+                &calc,
+                &accuracy,
+                &mut runtime,
+                &d_f,
+                &zero_xmat,
+                &v_zero,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let diff_from_full = &full_with_v.gradient - &full_zero_v.gradient;
+            let linearity_err = max_abs_diff(&analytic_lowering.gradient, &diff_from_full);
+            assert!(
+                linearity_err < 1.0e-13,
+                "{name}: AO-lowering direct vs difference mismatch {linearity_err:.3e}"
+            );
+
+            let fd_grad = richardson_fd_gradient(&mol, 1.0e-4, |disp_mol| {
+                let disp_calc = crate::xtb::gxtb::GxtbSystem::new(
+                    disp_mol,
+                    crate::xtb::gxtb::ResponseLevel::Energy,
+                )?;
+                let disp_runtime = build_singlepoint_runtime(
+                    disp_mol,
+                    &disp_calc,
+                    false,
+                    accuracy.integral_cutoff,
+                )?;
+                let geometry = disp_runtime
+                    .scf
+                    .geometry()
+                    .expect("prepared displaced geometry");
+                let zero_h0 = Array2::<Real>::zeros((nao, nao));
+                let mut fock_lowering = Array2::<Real>::zeros((nao, nao));
+                build_restricted_fock_upper_from_scratch_integrals_cached(
+                    &mut fock_lowering,
+                    &zero_h0,
+                    &geometry.integrals.overlap,
+                    &scratch_v_fixed,
+                    &disp_calc.basis,
+                    0,
+                    1.0,
+                    &geometry.integrals,
+                    &geometry.sparse_kernel_cache,
+                );
+                mirror_upper_to_lower_local(&mut fock_lowering);
+                Ok((&d_f * &fock_lowering).sum())
+            })
+            .unwrap();
+
+            let err = max_abs_diff(&analytic_lowering.gradient, &fd_grad);
+            println!("LADDER_LOWERING {name} max_err={err:.3e}");
+            assert!(
+                err < 1.0e-8,
+                "{name}: AO-lowering at fixed potential gradient error {err:.3e} >= 1e-8 Ha/Bohr"
+            );
+        }
+    }
+
+    #[test]
+    fn hamiltonian_ladder_combined_and_production_parity() {
+        let _env_lock = crate::scf::test_env::gxtb_env_guard();
+        let accuracy = ScfOptions::default();
+        for (idx, name) in ["H2", "LiH", "H2O", "NH3", "OH-"].iter().enumerate() {
+            let mol = test_molecule(name);
+            let calc = crate::xtb::gxtb::GxtbSystem::new(
+                &mol,
+                crate::xtb::gxtb::ResponseLevel::Gradient,
+            )
+            .unwrap();
+            let nao = calc.basis.nao;
+            let d_f = random_symmetric_matrix(nao, 505 + idx as u64, 0.65);
+            let d_s = random_symmetric_matrix(nao, 606 + idx as u64, 0.55);
+            let charge_xmat = d_s.mapv(|v| -v);
+            let scratch_v_fixed =
+                random_fixed_potential_scratch(&mol, &calc.basis, 707 + idx as u64);
+            let mut vao_fixed = Array2::<Real>::zeros((nao, 1));
+            let v_fixed =
+                finalize_scf_potential_from_scratch(&scratch_v_fixed, &calc.basis, &mut vao_fixed);
+            let mut runtime =
+                build_singlepoint_runtime(&mol, &calc, true, accuracy.integral_cutoff).unwrap();
+
+            let analytic = compute_gxtb_hamiltonian_ladder_response_gradient(
+                &mol,
+                &calc,
+                &accuracy,
+                &mut runtime,
+                &d_f,
+                &charge_xmat,
+                &v_fixed,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+
+            let fd_grad = richardson_fd_gradient(&mol, 1.0e-4, |disp_mol| {
+                let disp_calc = crate::xtb::gxtb::GxtbSystem::new(
+                    disp_mol,
+                    crate::xtb::gxtb::ResponseLevel::Energy,
+                )?;
+                let disp_runtime = build_singlepoint_runtime(
+                    disp_mol,
+                    &disp_calc,
+                    false,
+                    accuracy.integral_cutoff,
+                )?;
+                let geometry = disp_runtime
+                    .scf
+                    .geometry()
+                    .expect("prepared displaced geometry");
+                let mut fock = Array2::<Real>::zeros((nao, nao));
+                build_restricted_fock_upper_from_scratch_integrals_cached(
+                    &mut fock,
+                    &geometry.h0_matrix,
+                    &geometry.integrals.overlap,
+                    &scratch_v_fixed,
+                    &disp_calc.basis,
+                    0,
+                    1.0,
+                    &geometry.integrals,
+                    &geometry.sparse_kernel_cache,
+                );
+                mirror_upper_to_lower_local(&mut fock);
+                Ok((&d_f * &fock).sum() + (&d_s * &geometry.integrals.overlap).sum())
+            })
+            .unwrap();
+
+            let err = max_abs_diff(&analytic.gradient, &fd_grad);
+            println!("LADDER_COMBINED {name} max_err={err:.3e}");
+            assert!(
+                err < 1.0e-8,
+                "{name}: combined H_core + AO-lowering + Pulay gradient error {err:.3e} >= 1e-8 Ha/Bohr"
+            );
+        }
+    }
 }

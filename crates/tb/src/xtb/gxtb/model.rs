@@ -34,8 +34,9 @@ use crate::multicharge::eeqbc2025::{
 };
 use crate::multicharge::{EeqbcFragmentModel, EeqbcFragmentSpec};
 use crate::repulsion::gxtb::{
-    repulsion_charge_potential, repulsion_energy, repulsion_energy_atomwise,
-    repulsion_gradient_sigma_with_convention, update_repulsion_cache_with_convention,
+    repulsion_charge_potential, repulsion_charge_potential_response, repulsion_energy, repulsion_energy_atomwise,
+    repulsion_gradient_sigma_response_with_convention, repulsion_gradient_sigma_with_convention,
+    update_repulsion_cache_with_convention,
     GxtbRepulsionCache, GxtbRepulsionChargeLaw, GxtbRepulsionDamping,
     GxtbRepulsionDerivativeConvention, GxtbRepulsionImageConvention,
     GxtbRepulsionInverseKernel, GxtbRepulsionPairParameters, GxtbRepulsionParameters,
@@ -91,7 +92,7 @@ const REPULSION_FOURTH_ORDER: Real = 0.011607795128002491;
 const INTERNAL_CN_KCN: Real = 2.068;
 const INTERNAL_CN_CUTOFF: Real = 25.0;
 const INTERNAL_CN_EPSILON: Real = 1.0e-12;
-const D4S_REV_CN_CUTOFF: Real = 30.0;
+pub(crate) const D4S_REV_CN_CUTOFF: Real = 30.0;
 const D4S_REV_CN_RADIUS_SCALE: Real = 4.0 / 3.0;
 const D4S_REV_CN_MAX_ATOMIC_NUMBER: usize = 103;
 
@@ -3481,6 +3482,58 @@ impl Model {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn repulsion_gradient_sigma_response_from_pre_scf_state_fixed_charges(
+        &self,
+        state: &AtomicEnvironment,
+        coordination_derivatives: ArrayView3<'_, Real>,
+        coordination_strain_derivatives: ArrayView3<'_, Real>,
+        charges: &[Real],
+        charge_response: &[Real],
+        cache: &mut RuntimeCache,
+        gradient: &mut Array2<Real>,
+        sigma: &mut Array2<Real>,
+    ) -> Result<Real> {
+        self.validate_pre_scf_state(state)?;
+        self.validate_repulsion_parts(
+            state.positions(),
+            state.translations(),
+            state.coordination_numbers().internal(),
+            charges,
+        )?;
+        if charge_response.len() != self.atom_map.natoms() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB repulsion charge response length {} does not match atom count {}",
+                charge_response.len(),
+                self.atom_map.natoms()
+            )));
+        }
+        if charge_response.iter().any(|value| !value.is_finite()) {
+            return Err(Error::InvalidInput(
+                "g-xTB repulsion charge response contains non-finite values".into(),
+            ));
+        }
+        Ok(repulsion_gradient_sigma_response_with_convention(
+            state.positions(),
+            self.atom_map.element_ids(),
+            self.atom_map.atomic_numbers(),
+            state.coordination_numbers().internal(),
+            coordination_derivatives,
+            coordination_strain_derivatives,
+            charges,
+            charge_response,
+            self.repulsion.element.rep_alpha.as_slice(),
+            self.repulsion.element.rep_cn.as_slice(),
+            self.repulsion.element.charge_law(),
+            state.translations(),
+            &self.repulsion.parameters,
+            &mut cache.repulsion,
+            gradient,
+            sigma,
+            GxtbRepulsionDerivativeConvention::PeriodicPairEnergy,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn repulsion_gradient_sigma_from_pre_scf_state_with_derivatives(
         &self,
         state: &AtomicEnvironment,
@@ -3520,6 +3573,29 @@ impl Model {
     /// The closed `get_potential` path uses the same internal CN channel as
     /// non-gradient repulsion energy, but the charges come from the current SCF
     /// wavefunction (`wfn%qat`), not from the pre-SCF EEQBC seed.
+    /// Tangent of the SCF repulsion charge potential (pre-SCF geometry/CN state).
+    pub fn repulsion_charge_potential_response_from_pre_scf_state_with_charges(
+        &self,
+        state: &AtomicEnvironment,
+        charges: &[Real],
+        charge_response: &[Real],
+        cache: &mut RuntimeCache,
+        potential: &mut [Real],
+    ) -> Result<()> {
+        self.validate_pre_scf_state(state)?;
+        self.repulsion_charge_potential_response(
+            RepulsionInput {
+                positions: state.positions(),
+                translations: state.translations(),
+                coordination_numbers: state.coordination_numbers().internal(),
+                charges,
+            },
+            charge_response,
+            cache,
+            potential,
+        )
+    }
+
     pub fn repulsion_charge_potential_from_pre_scf_state_with_charges(
         &self,
         state: &AtomicEnvironment,
@@ -5184,6 +5260,26 @@ impl Model {
             self.atom_map.atomic_numbers(),
             self.repulsion.element.charge_law(),
             input.charges,
+            &mut cache.repulsion,
+            potential,
+        );
+        Ok(())
+    }
+
+    /// Exact tangent of [`Self::repulsion_charge_potential`] along `charge_response`.
+    pub fn repulsion_charge_potential_response(
+        &self,
+        input: RepulsionInput<'_>,
+        charge_response: &[Real],
+        cache: &mut RuntimeCache,
+        potential: &mut [Real],
+    ) -> Result<()> {
+        self.update_repulsion(input, cache)?;
+        repulsion_charge_potential_response(
+            self.atom_map.atomic_numbers(),
+            self.repulsion.element.charge_law(),
+            input.charges,
+            charge_response,
             &mut cache.repulsion,
             potential,
         );

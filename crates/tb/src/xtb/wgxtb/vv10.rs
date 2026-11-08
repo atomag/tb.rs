@@ -577,4 +577,542 @@ impl Vv10Plan {
         }
         Ok((out, stats))
     }
+
+    /// Evaluate VV10 energy, potential derivatives (`exc`, `vrho`, `vsigma`), and explicit
+    /// inter-point coordinate gradient $\partial E_{\text{VV10}} / \partial \mathbf{r}_i\big|_{\text{explicit }\mathbf{r}}$
+    /// (`[f64; 3]` per grid point `i`) using the identical tile screening as [`Self::evaluate`].
+    pub(crate) fn evaluate_with_coord_grad(
+        &self,
+        params: Vv10Parameters,
+        tolerance: f64,
+        weights: &[f64],
+        rho: &[f64],
+        sigma: &[f64],
+    ) -> Result<(Vv10Output, Vec<[f64; 3]>)> {
+        let n = self.coords.len();
+        if weights.len() != n || rho.len() != n || sigma.len() != n {
+            return Err(Error::InvalidInput("wgxtb: mismatched VV10 slice lengths".into()));
+        }
+        let kfactor = params.b * 1.5 * PI * (9.0 * PI).powf(-1.0 / 6.0);
+        let beta = (3.0 / (params.b * params.b)).powf(0.75) / 32.0;
+        let mut points = Vec::with_capacity(n);
+        let mut indices = Vec::with_capacity(n);
+        let mut tiles = Vec::new();
+        for geometry in &self.tiles {
+            let mut tile = Tile {
+                geometry: geometry.clone(),
+                range: points.len()..points.len(),
+                lanes: Vec::new(),
+                omega_min: f64::INFINITY,
+                kappa_min: f64::INFINITY,
+                kappa_max: 0.0,
+                weight_abs_sum: 0.0,
+                rho_derivative_max: 0.0,
+                sigma_derivative_max: 0.0,
+            };
+            for &i in &self.order[geometry.range.clone()] {
+                if !rho[i].is_finite()
+                    || !sigma[i].is_finite()
+                    || sigma[i] < 0.0
+                    || !weights[i].is_finite()
+                {
+                    return Err(Error::InvalidInput(format!("wgxtb: invalid VV10 point {i}")));
+                }
+                if rho[i] <= 0.0 || rho[i] < params.density_threshold || weights[i] == 0.0 {
+                    continue;
+                }
+                let gap = params.c * (sigma[i] / (rho[i] * rho[i])).powi(2);
+                let omega = (gap + (4.0 * PI / 3.0) * rho[i]).sqrt();
+                let kappa = kfactor * rho[i].powf(1.0 / 6.0);
+                let rw = weights[i] * rho[i];
+                let dr = ((2.0 * PI / 3.0) * rho[i] - 2.0 * gap) / omega;
+                let ds = params.c * sigma[i] / (rho[i] * rho[i] * rho[i] * omega);
+                if [omega, kappa, rw, dr, ds].iter().any(|x| !x.is_finite()) {
+                    return Err(Error::Numerical("wgxtb: VV10 preparation overflow".into()));
+                }
+                tile.omega_min = tile.omega_min.min(omega);
+                tile.kappa_min = tile.kappa_min.min(kappa);
+                tile.kappa_max = tile.kappa_max.max(kappa);
+                tile.weight_abs_sum += rw.abs();
+                tile.rho_derivative_max = tile.rho_derivative_max.max(dr.abs());
+                tile.sigma_derivative_max = tile.sigma_derivative_max.max(ds.abs());
+                points.push(Point {
+                    position: self.coords[i],
+                    rho: rho[i],
+                    sigma: sigma[i],
+                    weighted_rho: rw,
+                    omega,
+                    omega_gap_squared: gap,
+                    kappa,
+                });
+                indices.push(i);
+            }
+            tile.range.end = points.len();
+            if !tile.range.is_empty() {
+                tiles.push(tile);
+            }
+        }
+        let mut lane_offsets = Vec::with_capacity(tiles.len() + 1);
+        lane_offsets.push(0);
+        for tile in &mut tiles {
+            tile.lanes = points[tile.range.clone()].chunks(4).map(Lanes4::new).collect();
+            lane_offsets.push(lane_offsets.last().copied().unwrap() + tile.lanes.len());
+        }
+        let n_tiles = tiles.len();
+        let n_lanes = lane_offsets[n_tiles];
+        let mut rows = vec![Sums4::default(); n_lanes];
+        let mut g_lanes = vec![[[0.0_f64; 3]; 4]; n_lanes];
+
+        for ia in 0..n_tiles {
+            let a = &tiles[ia];
+            for ib in ia..n_tiles {
+                let b = &tiles[ib];
+                if screened_bound(a, b, tolerance, points.len()).is_some() {
+                    continue;
+                }
+                if ia == ib {
+                    let pts_a = &points[a.range.clone()];
+                    let rows_a = &mut rows[lane_offsets[ia]..lane_offsets[ia + 1]];
+                    let g_a = &mut g_lanes[lane_offsets[ia]..lane_offsets[ia + 1]];
+                    for (local, p) in pts_a.iter().enumerate() {
+                        let mut f = [0.0; 4];
+                        let mut u = [0.0; 4];
+                        let mut w = [0.0; 4];
+                        let mut gp = [0.0; 3];
+                        for q in &a.lanes {
+                            let pair = pair4(p, q);
+                            for lane in 0..4 {
+                                let d = q.weighted_rho[lane] * pair.left[lane];
+                                f[lane] += q.weighted_rho[lane] * pair.kernel[lane];
+                                u[lane] += d;
+                                w[lane] += d * pair.r2[lane];
+                                let c = 3.0
+                                    * p.weighted_rho
+                                    * q.weighted_rho[lane]
+                                    * (p.omega * pair.left[lane] + q.omega[lane] * pair.right[lane]);
+                                gp[0] += c * (p.position[0] - q.x[lane]);
+                                gp[1] += c * (p.position[1] - q.y[lane]);
+                                gp[2] += c * (p.position[2] - q.z[lane]);
+                            }
+                        }
+                        let r_slot = local / 4;
+                        let l_slot = local % 4;
+                        rows_a[r_slot].f[l_slot] += f.into_iter().sum::<f64>();
+                        rows_a[r_slot].u[l_slot] += u.into_iter().sum::<f64>();
+                        rows_a[r_slot].w[l_slot] += w.into_iter().sum::<f64>();
+                        for d in 0..3 {
+                            g_a[r_slot][l_slot][d] += gp[d];
+                        }
+                    }
+                } else {
+                    let pts_a = &points[a.range.clone()];
+                    let (rows_l, rows_r) = rows.split_at_mut(lane_offsets[ib]);
+                    let rows_a = &mut rows_l[lane_offsets[ia]..lane_offsets[ia + 1]];
+                    let rows_b = &mut rows_r[..b.lanes.len()];
+                    let (g_l, g_r) = g_lanes.split_at_mut(lane_offsets[ib]);
+                    let g_a = &mut g_l[lane_offsets[ia]..lane_offsets[ia + 1]];
+                    let g_b = &mut g_r[..b.lanes.len()];
+                    for (local, p) in pts_a.iter().enumerate() {
+                        let mut f = [0.0; 4];
+                        let mut u = [0.0; 4];
+                        let mut w = [0.0; 4];
+                        let mut gp = [0.0; 3];
+                        for ((q, qrow), qg) in b.lanes.iter().zip(rows_b.iter_mut()).zip(g_b.iter_mut()) {
+                            let pair = pair4(p, q);
+                            for lane in 0..4 {
+                                let d = q.weighted_rho[lane] * pair.left[lane];
+                                f[lane] += q.weighted_rho[lane] * pair.kernel[lane];
+                                u[lane] += d;
+                                w[lane] += d * pair.r2[lane];
+                                let reverse = p.weighted_rho * pair.right[lane];
+                                qrow.f[lane] += p.weighted_rho * pair.kernel[lane];
+                                qrow.u[lane] += reverse;
+                                qrow.w[lane] += reverse * pair.r2[lane];
+                                let c = 3.0
+                                    * p.weighted_rho
+                                    * q.weighted_rho[lane]
+                                    * (p.omega * pair.left[lane] + q.omega[lane] * pair.right[lane]);
+                                let fx = c * (p.position[0] - q.x[lane]);
+                                let fy = c * (p.position[1] - q.y[lane]);
+                                let fz = c * (p.position[2] - q.z[lane]);
+                                gp[0] += fx;
+                                gp[1] += fy;
+                                gp[2] += fz;
+                                qg[lane][0] -= fx;
+                                qg[lane][1] -= fy;
+                                qg[lane][2] -= fz;
+                            }
+                        }
+                        let r_slot = local / 4;
+                        let l_slot = local % 4;
+                        rows_a[r_slot].f[l_slot] += f.into_iter().sum::<f64>();
+                        rows_a[r_slot].u[l_slot] += u.into_iter().sum::<f64>();
+                        rows_a[r_slot].w[l_slot] += w.into_iter().sum::<f64>();
+                        for d in 0..3 {
+                            g_a[r_slot][l_slot][d] += gp[d];
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut out = Vv10Output {
+            energy: 0.0,
+            exc: vec![0.0; n],
+            vrho: vec![0.0; n],
+            vsigma: vec![0.0; n],
+        };
+        let mut coord_grad = vec![[0.0_f64; 3]; n];
+        for (itile, tile) in tiles.iter().enumerate() {
+            for (local, idx) in tile.range.clone().enumerate() {
+                let r_slot = lane_offsets[itile] + local / 4;
+                let lane = local % 4;
+                let sums = &rows[r_slot];
+                let row = potential_row(
+                    params,
+                    beta,
+                    &points[idx],
+                    [sums.f[lane], sums.u[lane], sums.w[lane]],
+                );
+                if row.iter().any(|x| !x.is_finite()) {
+                    return Err(Error::Numerical("wgxtb: VV10 accumulation overflow".into()));
+                }
+                let i = indices[idx];
+                out.exc[i] = row[0];
+                out.vrho[i] = row[1];
+                out.vsigma[i] = row[2];
+                coord_grad[i] = g_lanes[r_slot][lane];
+            }
+        }
+        out.energy = (0..n).map(|i| weights[i] * rho[i] * out.exc[i]).sum();
+        Ok((out, coord_grad))
+    }
+
+    /// Evaluate VV10 primal outputs (`exc`, `vrho`, `vsigma`, `coord_grad`) and their analytical
+    /// directional derivatives (`dot_exc`, `dot_vrho`, `dot_vsigma`, `dot_coord_grad`) along
+    /// a tangent density perturbation `(dot_rho, dot_sigma)` using the identical active-point
+    /// and tile screening schedule as [`Self::evaluate_with_coord_grad`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn evaluate_tangent_with_coord_grad(
+        &self,
+        params: Vv10Parameters,
+        tolerance: f64,
+        weights: &[f64],
+        rho: &[f64],
+        sigma: &[f64],
+        dot_rho: &[f64],
+        dot_sigma: &[f64],
+    ) -> Result<Vv10TangentOutput> {
+        let n = self.coords.len();
+        if weights.len() != n
+            || rho.len() != n
+            || sigma.len() != n
+            || dot_rho.len() != n
+            || dot_sigma.len() != n
+        {
+            return Err(Error::InvalidInput(
+                "wgxtb: mismatched VV10 tangent slice lengths".into(),
+            ));
+        }
+        let kfactor = params.b * 1.5 * PI * (9.0 * PI).powf(-1.0 / 6.0);
+        let beta = (3.0 / (params.b * params.b)).powf(0.75) / 32.0;
+        let mut points = Vec::with_capacity(n);
+        let mut tan_points = Vec::with_capacity(n);
+        let mut indices = Vec::with_capacity(n);
+        let mut tiles = Vec::new();
+        for geometry in &self.tiles {
+            let mut tile = Tile {
+                geometry: geometry.clone(),
+                range: points.len()..points.len(),
+                lanes: Vec::new(),
+                omega_min: f64::INFINITY,
+                kappa_min: f64::INFINITY,
+                kappa_max: 0.0,
+                weight_abs_sum: 0.0,
+                rho_derivative_max: 0.0,
+                sigma_derivative_max: 0.0,
+            };
+            for &i in &self.order[geometry.range.clone()] {
+                if !rho[i].is_finite()
+                    || !sigma[i].is_finite()
+                    || sigma[i] < 0.0
+                    || !weights[i].is_finite()
+                {
+                    return Err(Error::InvalidInput(format!("wgxtb: invalid VV10 point {i}")));
+                }
+                if rho[i] <= 0.0 || rho[i] < params.density_threshold || weights[i] == 0.0 {
+                    continue;
+                }
+                let r_t = Tan1::new(rho[i], dot_rho[i]);
+                let s_t = Tan1::new(sigma[i], dot_sigma[i]);
+                let ratio_t = s_t / (r_t * r_t);
+                let gap_t = Tan1::constant(params.c) * ratio_t * ratio_t;
+                let omega_t = (gap_t + Tan1::constant(4.0 * PI / 3.0) * r_t).sqrt();
+                let r_1_6 = rho[i].powf(1.0 / 6.0);
+                let kappa_t = Tan1::new(
+                    kfactor * r_1_6,
+                    kfactor * (r_1_6 / (6.0 * rho[i])) * dot_rho[i],
+                );
+                let rw_t = Tan1::constant(weights[i]) * r_t;
+                let dr = ((2.0 * PI / 3.0) * rho[i] - 2.0 * gap_t.v) / omega_t.v;
+                let ds = params.c * sigma[i] / (rho[i] * rho[i] * rho[i] * omega_t.v);
+
+                tile.omega_min = tile.omega_min.min(omega_t.v);
+                tile.kappa_min = tile.kappa_min.min(kappa_t.v);
+                tile.kappa_max = tile.kappa_max.max(kappa_t.v);
+                tile.weight_abs_sum += rw_t.v.abs();
+                tile.rho_derivative_max = tile.rho_derivative_max.max(dr.abs());
+                tile.sigma_derivative_max = tile.sigma_derivative_max.max(ds.abs());
+                points.push(Point {
+                    position: self.coords[i],
+                    rho: rho[i],
+                    sigma: sigma[i],
+                    weighted_rho: rw_t.v,
+                    omega: omega_t.v,
+                    omega_gap_squared: gap_t.v,
+                    kappa: kappa_t.v,
+                });
+                tan_points.push(TanPoint {
+                    position: self.coords[i],
+                    rho: r_t,
+                    sigma: s_t,
+                    weighted_rho: rw_t,
+                    omega: omega_t,
+                    omega_gap_squared: gap_t,
+                    kappa: kappa_t,
+                });
+                indices.push(i);
+            }
+            tile.range.end = points.len();
+            if !tile.range.is_empty() {
+                tiles.push(tile);
+            }
+        }
+
+        let n_pts = tan_points.len();
+        let mut f_acc = vec![Tan1::default(); n_pts];
+        let mut u_acc = vec![Tan1::default(); n_pts];
+        let mut w_acc = vec![Tan1::default(); n_pts];
+        let mut g_acc = vec![[Tan1::default(); 3]; n_pts];
+
+        let n_tiles = tiles.len();
+        for ia in 0..n_tiles {
+            let a = &tiles[ia];
+            for ib in ia..n_tiles {
+                let b = &tiles[ib];
+                if screened_bound(a, b, tolerance, n_pts).is_some() {
+                    continue;
+                }
+                if ia == ib {
+                    for p_idx in a.range.clone() {
+                        let p = &tan_points[p_idx];
+                        let (mut f_s, mut u_s, mut w_s) =
+                            (Tan1::default(), Tan1::default(), Tan1::default());
+                        let mut gp = [Tan1::default(); 3];
+                        for q_idx in a.range.clone() {
+                            let q = &tan_points[q_idx];
+                            let (kern, left, right, r2) = tan_pair(p, q);
+                            let d = q.weighted_rho * left;
+                            f_s = f_s + q.weighted_rho * kern;
+                            u_s = u_s + d;
+                            w_s = w_s + d * Tan1::constant(r2);
+                            let c = Tan1::constant(3.0)
+                                * p.weighted_rho
+                                * q.weighted_rho
+                                * (p.omega * left + q.omega * right);
+                            for axis in 0..3 {
+                                gp[axis] =
+                                    gp[axis] + c * Tan1::constant(p.position[axis] - q.position[axis]);
+                            }
+                        }
+                        f_acc[p_idx] = f_acc[p_idx] + f_s;
+                        u_acc[p_idx] = u_acc[p_idx] + u_s;
+                        w_acc[p_idx] = w_acc[p_idx] + w_s;
+                        for axis in 0..3 {
+                            g_acc[p_idx][axis] = g_acc[p_idx][axis] + gp[axis];
+                        }
+                    }
+                } else {
+                    for p_idx in a.range.clone() {
+                        let p = &tan_points[p_idx];
+                        let (mut f_s, mut u_s, mut w_s) =
+                            (Tan1::default(), Tan1::default(), Tan1::default());
+                        let mut gp = [Tan1::default(); 3];
+                        for q_idx in b.range.clone() {
+                            let q = &tan_points[q_idx];
+                            let (kern, left, right, r2) = tan_pair(p, q);
+                            let d = q.weighted_rho * left;
+                            f_s = f_s + q.weighted_rho * kern;
+                            u_s = u_s + d;
+                            w_s = w_s + d * Tan1::constant(r2);
+
+                            let rev = p.weighted_rho * right;
+                            f_acc[q_idx] = f_acc[q_idx] + p.weighted_rho * kern;
+                            u_acc[q_idx] = u_acc[q_idx] + rev;
+                            w_acc[q_idx] = w_acc[q_idx] + rev * Tan1::constant(r2);
+
+                            let c = Tan1::constant(3.0)
+                                * p.weighted_rho
+                                * q.weighted_rho
+                                * (p.omega * left + q.omega * right);
+                            for axis in 0..3 {
+                                let f_axis =
+                                    c * Tan1::constant(p.position[axis] - q.position[axis]);
+                                gp[axis] = gp[axis] + f_axis;
+                                g_acc[q_idx][axis] = g_acc[q_idx][axis] - f_axis;
+                            }
+                        }
+                        f_acc[p_idx] = f_acc[p_idx] + f_s;
+                        u_acc[p_idx] = u_acc[p_idx] + u_s;
+                        w_acc[p_idx] = w_acc[p_idx] + w_s;
+                        for axis in 0..3 {
+                            g_acc[p_idx][axis] = g_acc[p_idx][axis] + gp[axis];
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut out = Vv10TangentOutput {
+            exc: vec![0.0; n],
+            vrho: vec![0.0; n],
+            vsigma: vec![0.0; n],
+            dot_exc: vec![0.0; n],
+            dot_vrho: vec![0.0; n],
+            dot_vsigma: vec![0.0; n],
+            dot_coord_grad: vec![[0.0; 3]; n],
+        };
+        for idx in 0..n_pts {
+            let p = &tan_points[idx];
+            let f = f_acc[idx];
+            let u = u_acc[idx];
+            let w = w_acc[idx];
+            let dr = (Tan1::constant(2.0 * PI / 3.0) * p.rho
+                - Tan1::constant(2.0) * p.omega_gap_squared)
+                / p.omega;
+            let ds = Tan1::constant(params.c) * p.sigma / (p.rho * p.rho * p.rho * p.omega);
+            let exc_t = Tan1::constant(beta) - Tan1::constant(0.75) * f;
+            let vrho_t = Tan1::constant(beta) - Tan1::constant(1.5) * f
+                + Tan1::constant(1.5) * (u * p.kappa * Tan1::constant(1.0 / 6.0) + w * dr);
+            let vsigma_t = Tan1::constant(1.5) * w * ds;
+            let i = indices[idx];
+            out.exc[i] = exc_t.v;
+            out.vrho[i] = vrho_t.v;
+            out.vsigma[i] = vsigma_t.v;
+            out.dot_exc[i] = exc_t.d;
+            out.dot_vrho[i] = vrho_t.d;
+            out.dot_vsigma[i] = vsigma_t.d;
+            out.dot_coord_grad[i] = [g_acc[idx][0].d, g_acc[idx][1].d, g_acc[idx][2].d];
+        }
+        Ok(out)
+    }
+}
+
+/// Primal and directional tangent outputs for VV10 nonlocal correlation.
+#[derive(Debug, Clone)]
+pub(crate) struct Vv10TangentOutput {
+    pub(crate) exc: Vec<f64>,
+    pub(crate) vrho: Vec<f64>,
+    pub(crate) vsigma: Vec<f64>,
+    pub(crate) dot_exc: Vec<f64>,
+    pub(crate) dot_vrho: Vec<f64>,
+    pub(crate) dot_vsigma: Vec<f64>,
+    pub(crate) dot_coord_grad: Vec<[f64; 3]>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Tan1 {
+    v: f64,
+    d: f64,
+}
+
+impl Tan1 {
+    #[inline(always)]
+    fn new(v: f64, d: f64) -> Self {
+        Self { v, d }
+    }
+    #[inline(always)]
+    fn constant(v: f64) -> Self {
+        Self { v, d: 0.0 }
+    }
+    #[inline(always)]
+    fn sqrt(self) -> Self {
+        let s = self.v.sqrt();
+        Self {
+            v: s,
+            d: 0.5 * self.d / s,
+        }
+    }
+}
+
+impl std::ops::Add for Tan1 {
+    type Output = Self;
+    #[inline(always)]
+    fn add(self, rhs: Self) -> Self {
+        Self {
+            v: self.v + rhs.v,
+            d: self.d + rhs.d,
+        }
+    }
+}
+
+impl std::ops::Sub for Tan1 {
+    type Output = Self;
+    #[inline(always)]
+    fn sub(self, rhs: Self) -> Self {
+        Self {
+            v: self.v - rhs.v,
+            d: self.d - rhs.d,
+        }
+    }
+}
+
+impl std::ops::Mul for Tan1 {
+    type Output = Self;
+    #[inline(always)]
+    fn mul(self, rhs: Self) -> Self {
+        Self {
+            v: self.v * rhs.v,
+            d: self.d * rhs.v + self.v * rhs.d,
+        }
+    }
+}
+
+impl std::ops::Div for Tan1 {
+    type Output = Self;
+    #[inline(always)]
+    fn div(self, rhs: Self) -> Self {
+        let inv = 1.0 / rhs.v;
+        Self {
+            v: self.v * inv,
+            d: (self.d * rhs.v - self.v * rhs.d) * inv * inv,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TanPoint {
+    position: [f64; 3],
+    rho: Tan1,
+    sigma: Tan1,
+    weighted_rho: Tan1,
+    omega: Tan1,
+    omega_gap_squared: Tan1,
+    kappa: Tan1,
+}
+
+#[inline(always)]
+fn tan_pair(p: &TanPoint, q: &TanPoint) -> (Tan1, Tan1, Tan1, f64) {
+    let dx = q.position[0] - p.position[0];
+    let dy = q.position[1] - p.position[1];
+    let dz = q.position[2] - p.position[2];
+    let r2 = dx * dx + dy * dy + dz * dz;
+    let r2_t = Tan1::constant(r2);
+    let g = p.omega * r2_t + p.kappa;
+    let gp = q.omega * r2_t + q.kappa;
+    let gt = g + gp;
+    let kern = (Tan1::constant(1.0) / g) / gp / gt;
+    let left = kern * (kern * gp) * (g + gt);
+    let right = kern * (kern * g) * (gp + gt);
+    (kern, left, right, r2)
 }

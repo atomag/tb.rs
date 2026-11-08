@@ -188,6 +188,11 @@ impl<'a> GxtbRepulsionChargeLaw<'a> {
         zeff * (1.0 - q_scale * charge + q2_scale * charge * charge)
     }
 
+    pub fn scaled_effective_charge_second_derivative(self, element: usize) -> Real {
+        let (zeff, _q_scale, q2_scale) = self.parameters(element);
+        2.0 * zeff * q2_scale
+    }
+
     pub fn scaled_effective_charge_derivative(self, element: usize, charge: Real) -> Real {
         let (zeff, q_scale, q2_scale) = self.parameters(element);
         zeff * (-q_scale + 2.0 * q2_scale * charge)
@@ -689,6 +694,184 @@ pub fn repulsion_gradient_sigma_with_convention(
     energy
 }
 
+/// Evaluate the exact fixed-charge mixed derivative `(d^2 E_rep / dq dR) . dq`
+/// and corresponding strain derivative `(d^2 E_rep / dq d_eps) . dq` along
+/// `charge_response = dq` at fixed base `charges = q_0`.
+///
+/// With `E_rep(q, R) = (1/2) sum_{i,j} Z_i(q_i) M_{ij}(R, CN(R)) Z_j(q_j)`,
+/// the directional derivative along `dq` at fixed `(q_0, dq)` replaces every
+/// pair factor `Z_i Z_j` with `dZ_i Z_j + Z_i dZ_j`, where
+/// `dZ_i = Z'_i(q_{0,i}) * dq_i`. Returns `dq^T V_rep(q_0; R)`.
+#[allow(clippy::too_many_arguments)]
+pub fn repulsion_gradient_sigma_response_with_convention(
+    positions: ArrayView2<'_, Real>,
+    element_ids: &[usize],
+    atomic_numbers: &[usize],
+    coordination_numbers: &[Real],
+    coordination_derivatives: ArrayView3<'_, Real>,
+    coordination_strain_derivatives: ArrayView3<'_, Real>,
+    charges: &[Real],
+    charge_response: &[Real],
+    rep_alpha: &[Real],
+    rep_cn: &[Real],
+    charge_law: GxtbRepulsionChargeLaw<'_>,
+    translations: ArrayView2<'_, Real>,
+    parameters: &GxtbRepulsionParameters,
+    cache: &mut GxtbRepulsionCache,
+    gradient: &mut Array2<Real>,
+    sigma: &mut Array2<Real>,
+    convention: GxtbRepulsionDerivativeConvention,
+) -> Real {
+    let natoms = positions.nrows();
+    assert_eq!(positions.ncols(), 3, "g-xTB positions must be natoms x 3");
+    assert_eq!(gradient.dim(), (natoms, 3), "gradient shape mismatch");
+    assert_eq!(sigma.dim(), (3, 3), "sigma shape mismatch");
+    assert_eq!(element_ids.len(), natoms, "missing element ids");
+    assert_eq!(atomic_numbers.len(), natoms, "missing atomic numbers");
+    assert_eq!(
+        coordination_numbers.len(),
+        natoms,
+        "missing coordination numbers"
+    );
+    assert_eq!(charges.len(), natoms, "missing repulsion charges");
+    assert_eq!(
+        charge_response.len(),
+        natoms,
+        "missing repulsion charge response"
+    );
+
+    let image_convention = match convention {
+        GxtbRepulsionDerivativeConvention::PeriodicPairEnergy => {
+            GxtbRepulsionImageConvention::PeriodicPairs
+        }
+        _ => GxtbRepulsionImageConvention::ReleasedDoubleDiagonal,
+    };
+    update_repulsion_cache_with_convention(
+        positions,
+        element_ids,
+        atomic_numbers,
+        coordination_numbers,
+        rep_alpha,
+        rep_cn,
+        translations,
+        parameters,
+        cache,
+        image_convention,
+    );
+    update_scaled_zeff_and_matvec(atomic_numbers, charge_law, charges, cache);
+    {
+        let GxtbRepulsionCache {
+            matrix,
+            scaled_zeff,
+            matvec,
+            ..
+        } = cache;
+        symmetric_matrix_vector_product(matrix, scaled_zeff, 1.0, matvec);
+    }
+
+    let mut d_scaled_zeff = vec![0.0; natoms];
+    let mut energy_response = 0.0;
+    for iat in 0..natoms {
+        let element = atomic_numbers[iat]
+            .checked_sub(1)
+            .expect("atomic numbers are one-based");
+        d_scaled_zeff[iat] = charge_law.scaled_effective_charge_derivative(element, charges[iat])
+            * charge_response[iat];
+        energy_response += d_scaled_zeff[iat] * cache.matvec[iat];
+    }
+
+    let mut alpha_adjoint = vec![0.0; natoms];
+    let cutoff2 = parameters.cutoff * parameters.cutoff;
+    const EPSILON: Real = 1.0e-12;
+
+    for iat in 0..natoms {
+        let type_i = element_ids[iat];
+        for jat in 0..=iat {
+            let type_j = element_ids[jat];
+            let pair_parameters = parameters
+                .pairs
+                .get((type_j, type_i))
+                .copied()
+                .expect("missing g-xTB repulsion pair parameters");
+
+            for itr in 0..translations.nrows() {
+                let rij = [
+                    positions[[iat, 0]] - positions[[jat, 0]] - translations[[itr, 0]],
+                    positions[[iat, 1]] - positions[[jat, 1]] - translations[[itr, 1]],
+                    positions[[iat, 2]] - positions[[jat, 2]] - translations[[itr, 2]],
+                ];
+                let r2 = rij[0] * rij[0] + rij[1] * rij[1] + rij[2] * rij[2];
+                if r2 > cutoff2 || r2 < EPSILON {
+                    continue;
+                }
+                let distance = r2.sqrt();
+                let alpha_i = cache.atomic_alpha[iat];
+                let alpha_j = cache.atomic_alpha[jat];
+                let alpha = reduced_pair_alpha(alpha_i, alpha_j);
+                let pair = GxtbRepulsionPair {
+                    alpha,
+                    r_offset: pair_parameters.r_offset,
+                    inverse: pair_parameters.inverse,
+                    damping: pair_parameters.damping,
+                };
+                let (_, d_kernel_dr, d_kernel_dalpha) =
+                    repulsion_pair_kernel_derivatives(distance, pair);
+                let d_charge_factor = d_scaled_zeff[iat] * cache.scaled_zeff[jat]
+                    + cache.scaled_zeff[iat] * d_scaled_zeff[jat];
+                let pair_weight = if iat == jat
+                    && convention != GxtbRepulsionDerivativeConvention::EnergyConsistent
+                {
+                    0.5
+                } else {
+                    1.0
+                };
+
+                let prefactor = pair_weight * d_charge_factor * d_kernel_dr / distance;
+                let direction = [prefactor * rij[0], prefactor * rij[1], prefactor * rij[2]];
+
+                if iat != jat {
+                    for cart in 0..3 {
+                        gradient[[iat, cart]] += direction[cart];
+                        gradient[[jat, cart]] -= direction[cart];
+                    }
+                }
+
+                for row in 0..3 {
+                    for col in 0..3 {
+                        sigma[[row, col]] += direction[row] * rij[col];
+                    }
+                }
+
+                let pair_alpha_adjoint = pair_weight * d_charge_factor * d_kernel_dalpha;
+                let (dalpha_dai, dalpha_daj) = reduced_pair_alpha_derivatives(alpha_i, alpha_j);
+                alpha_adjoint[iat] += pair_alpha_adjoint * dalpha_dai;
+                alpha_adjoint[jat] += pair_alpha_adjoint * dalpha_daj;
+            }
+        }
+    }
+
+    let mut cn_adjoint = vec![0.0; natoms];
+    for iat in 0..natoms {
+        let element = atomic_numbers[iat]
+            .checked_sub(1)
+            .expect("atomic numbers are one-based");
+        let alpha0 = rep_alpha
+            .get(element)
+            .copied()
+            .expect("missing g-xTB repulsion alpha parameter");
+        let cn_scale = rep_cn
+            .get(element)
+            .copied()
+            .expect("missing g-xTB repulsion CN alpha-scale parameter");
+        cn_adjoint[iat] = alpha_adjoint[iat]
+            * coordination_dependent_alpha_derivative(alpha0, cn_scale, coordination_numbers[iat]);
+    }
+    add_atomic_adjoint_cartesian(&cn_adjoint, coordination_derivatives, gradient);
+    add_atomic_adjoint_strain(&cn_adjoint, coordination_strain_derivatives, sigma);
+
+    energy_response
+}
+
 /// Fill the released-binary repulsion matrix for an explicit boundary audit.
 ///
 /// This preserves the decompiled double-diagonal scalar. The CPU model selects
@@ -969,6 +1152,47 @@ pub fn repulsion_charge_potential(
             .expect("atomic numbers are one-based");
         potential[iat] += charge_law.scaled_effective_charge_derivative(element, charges[iat])
             * cache.matvec[iat];
+    }
+}
+
+/// Exact tangent of [`repulsion_charge_potential`] along a charge change.
+///
+/// With `E = (1/2) Z^T M Z`, `Z_i = Z_i(q_i)` and the potential
+/// `V_i = Z'_i (M Z)_i`, the tangent is
+/// `dV_i = Z''_i dq_i (M Z)_i + Z'_i (M (Z' o dq))_i`.
+/// The pair matrix must already match the current geometry.
+pub fn repulsion_charge_potential_response(
+    atomic_numbers: &[usize],
+    charge_law: GxtbRepulsionChargeLaw<'_>,
+    charges: &[Real],
+    charge_response: &[Real],
+    cache: &mut GxtbRepulsionCache,
+    potential: &mut [Real],
+) {
+    let natoms = atomic_numbers.len();
+    assert!(
+        potential.len() >= natoms && charge_response.len() == natoms,
+        "g-xTB repulsion response vectors must match the atom list"
+    );
+    update_scaled_zeff_and_matvec(atomic_numbers, charge_law, charges, cache);
+    let mut mz = Array1::<Real>::zeros(natoms);
+    symmetric_matrix_vector_product(&cache.matrix, &cache.scaled_zeff, 1.0, &mut mz);
+    let mut zprime_dq = Array1::<Real>::zeros(natoms);
+    let mut zprime = vec![0.0; natoms];
+    let mut zsecond = vec![0.0; natoms];
+    for iat in 0..natoms {
+        let element = atomic_numbers[iat]
+            .checked_sub(1)
+            .expect("atomic numbers are one-based");
+        zprime[iat] = charge_law.scaled_effective_charge_derivative(element, charges[iat]);
+        zsecond[iat] = charge_law.scaled_effective_charge_second_derivative(element);
+        zprime_dq[iat] = zprime[iat] * charge_response[iat];
+    }
+    let mut m_zprime_dq = Array1::<Real>::zeros(natoms);
+    symmetric_matrix_vector_product(&cache.matrix, &zprime_dq, 1.0, &mut m_zprime_dq);
+    for iat in 0..natoms {
+        potential[iat] +=
+            zsecond[iat] * charge_response[iat] * mz[iat] + zprime[iat] * m_zprime_dq[iat];
     }
 }
 

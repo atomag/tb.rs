@@ -403,6 +403,59 @@ impl D4Dispersion {
         Ok((gradient, sigma))
     }
 
+    /// Evaluate the exact fixed-charge mixed derivative `(d^2 E_D4 / dq dR) . dq`
+    /// and corresponding strain derivative `(d^2 E_D4 / dq d_eps) . dq` along
+    /// `response_wavefunction.qat` at fixed `base_wavefunction.qat`.
+    pub fn accumulate_scf_gradient_sigma_response(
+        &self,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        base_wavefunction: &ElectronicState,
+        response_wavefunction: &ElectronicState,
+        gradient: &mut Array2<Real>,
+        sigma: &mut Array2<Real>,
+    ) -> Result<()> {
+        let nat = structure.natoms;
+        if nat == 0 || (nat < 2 && structure.periodic == mctc::io::PeriodicBoundary::None) {
+            return Ok(());
+        }
+
+        let d4_cache = self.require_cache(cache)?;
+        let q = wavefunction_charge_slice(base_wavefunction, nat);
+        let dq = wavefunction_charge_slice(response_wavefunction, nat);
+        if q.iter().any(|x| !x.is_finite()) || dq.iter().any(|x| !x.is_finite()) {
+            return Err(Error::InvalidInput(
+                "D4S-rev response needs finite atom charges".into(),
+            ));
+        }
+        let Some(rev) = d4_cache.rev_factor.as_ref() else {
+            return Err(Error::InvalidInput(
+                "analytic SCF dispersion gradient response requires the D4S-rev factorized backend"
+                    .to_string(),
+            ));
+        };
+        let mut c6_response = Array2::<Real>::zeros((nat, nat));
+        let mut dc6dcn_response = Array2::<Real>::zeros((nat, nat));
+        rev.atomic_c6_response_into(
+            q.as_ref(),
+            dq.as_ref(),
+            &mut c6_response,
+            &mut dc6dcn_response,
+        );
+        let mut dedcn = Array1::zeros(nat);
+        self.accumulate_two_body_derivatives(
+            structure,
+            &c6_response,
+            &dc6dcn_response,
+            d4_cache.disp_lattice_points.as_ref(),
+            gradient,
+            sigma,
+            &mut dedcn,
+        )?;
+        accumulate_d4_cn_chain_rule(d4_cache, &dedcn, gradient, sigma);
+        Ok(())
+    }
+
     /// Evaluate charge dependent potential shift from the dispersion correction
     ///
     /// Reference: tblite/disp/d4.f90::get_potential
@@ -463,6 +516,15 @@ impl D4Dispersion {
             return Ok(());
         }
 
+        if let Some(rev) = self.require_cache(cache)?.rev_factor.as_ref() {
+            let q = wavefunction_charge_slice(base_wavefunction, nat);
+            let dq = wavefunction_charge_slice(response_wavefunction, nat);
+            let response = rev.potential_response(q.as_ref(), dq.as_ref());
+            for iat in 0..active_nat {
+                potential[iat] += response[iat];
+            }
+            return Ok(());
+        }
         let standard = self.model.as_standard().ok_or_else(|| {
             Error::InvalidInput(
                 "analytic SCF potential response requires the standard D4 backend".to_string(),

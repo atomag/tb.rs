@@ -31,7 +31,9 @@ fn gemm_view(
     Ok(())
 }
 
-fn symmetric_eigenvalues_eigenvectors(mat: &Array2<Real>) -> Result<(Array1<Real>, Array2<Real>)> {
+pub(crate) fn symmetric_eigenvalues_eigenvectors(
+    mat: &Array2<Real>,
+) -> Result<(Array1<Real>, Array2<Real>)> {
     let n = mat.nrows();
     if mat.ncols() != n {
         return Err(invalid("symmetric_eigenvalues_eigenvectors expects square matrix"));
@@ -47,7 +49,7 @@ fn symmetric_eigenvalues_eigenvectors(mat: &Array2<Real>) -> Result<(Array1<Real
 // DIIS Extrapolation
 // ============================================================================
 
-const DIIS_LINDEP: Real = 1.0e-14;
+pub(crate) const DIIS_LINDEP: Real = 1.0e-14;
 
 /// Amplitude DIIS extrapolator matching `pyscf.lib.diis.DIIS`
 
@@ -733,6 +735,57 @@ impl RccsdPrecomputed {
     }
 }
 
+/// Accumulated adjoints of [`RccsdEris`] blocks during reverse-mode differentiation.
+#[derive(Debug, Clone)]
+pub(crate) struct RccsdEriAdjoints {
+    pub(crate) d_fock: Array2<Real>,
+    pub(crate) d_mo_energy: Array1<Real>,
+    pub(crate) d_oooo: Array4<Real>,
+    pub(crate) d_ovoo: Array4<Real>,
+    pub(crate) d_ovov: Array4<Real>,
+    pub(crate) d_oovv: Array4<Real>,
+    pub(crate) d_ovvo: Array4<Real>,
+    pub(crate) d_ovvv: Array4<Real>,
+    pub(crate) d_vvvv: Array4<Real>,
+}
+
+impl RccsdEriAdjoints {
+    pub(crate) fn zeros(nocc: usize, nvir: usize) -> Self {
+        let n = nocc + nvir;
+        Self {
+            d_fock: Array2::zeros((n, n)),
+            d_mo_energy: Array1::zeros(n),
+            d_oooo: Array4::zeros((nocc, nocc, nocc, nocc)),
+            d_ovoo: Array4::zeros((nocc, nvir, nocc, nocc)),
+            d_ovov: Array4::zeros((nocc, nvir, nocc, nvir)),
+            d_oovv: Array4::zeros((nocc, nocc, nvir, nvir)),
+            d_ovvo: Array4::zeros((nocc, nvir, nvir, nocc)),
+            d_ovvv: Array4::zeros((nocc, nvir, nvir, nvir)),
+            d_vvvv: Array4::zeros((nvir, nvir, nvir, nvir)),
+        }
+    }
+
+    pub(crate) fn add_into_mo_eri(&self, d_g: &mut Array4<Real>) {
+        let nocc = self.d_oooo.dim().0;
+        let nvir = self.d_vvvv.dim().0;
+        let nmo = nocc + nvir;
+        d_g.slice_mut(ndarray::s![0..nocc, 0..nocc, 0..nocc, 0..nocc])
+            .scaled_add(1.0, &self.d_oooo);
+        d_g.slice_mut(ndarray::s![0..nocc, nocc..nmo, 0..nocc, 0..nocc])
+            .scaled_add(1.0, &self.d_ovoo);
+        d_g.slice_mut(ndarray::s![0..nocc, nocc..nmo, 0..nocc, nocc..nmo])
+            .scaled_add(1.0, &self.d_ovov);
+        d_g.slice_mut(ndarray::s![0..nocc, 0..nocc, nocc..nmo, nocc..nmo])
+            .scaled_add(1.0, &self.d_oovv);
+        d_g.slice_mut(ndarray::s![0..nocc, nocc..nmo, nocc..nmo, 0..nocc])
+            .scaled_add(1.0, &self.d_ovvo);
+        d_g.slice_mut(ndarray::s![0..nocc, nocc..nmo, nocc..nmo, nocc..nmo])
+            .scaled_add(1.0, &self.d_ovvv);
+        d_g.slice_mut(ndarray::s![nocc..nmo, nocc..nmo, nocc..nmo, nocc..nmo])
+            .scaled_add(1.0, &self.d_vvvv);
+    }
+}
+
 /// Spatial-orbital Restricted CCSD solver (`pyscf.cc.rccsd.RCCSD`).
 #[derive(Debug, Clone)]
 pub struct Rccsd {
@@ -820,7 +873,7 @@ impl Rccsd {
         self.update_amps_with_cache(amps, &pre)
     }
 
-    fn update_amps_with_cache(
+    pub(crate) fn update_amps_with_cache(
         &self,
         amps: &RccsdAmplitudes,
         pre: &RccsdPrecomputed,
@@ -1532,6 +1585,706 @@ impl Rccsd {
             t1: t1new,
             t2: t2new,
         })
+    }
+
+    /// Reverse-mode VJP of [`Self::update_amps_with_cache`] at `amps`, accumulating cotangents
+    /// `(d_u1, d_u2)` of the output `(t1new, t2new)` into `(d_t1, d_t2)` and `d_eris` / `d_mo_energy`.
+    pub(crate) fn update_amps_vjp(
+        &self,
+        amps: &RccsdAmplitudes,
+        u_out: &RccsdAmplitudes,
+        d_u1: &Array2<Real>,
+        d_u2: &Array4<Real>,
+        d_eris: &mut RccsdEriAdjoints,
+    ) -> Result<RccsdAmplitudes> {
+        let t1 = &amps.t1;
+        let t2 = &amps.t2;
+        let nocc = self.eris.nocc;
+        let nvir = self.eris.nvir;
+        let eris = &self.eris;
+
+        let mo_e_o = eris.mo_energy.slice(ndarray::s![0..nocc]);
+        let mo_e_v: Vec<Real> = (0..nvir)
+            .map(|a| eris.mo_energy[nocc + a] + self.options.level_shift)
+            .collect();
+
+        let foo = eris.fock.slice(ndarray::s![0..nocc, 0..nocc]);
+        let fov = eris.fock.slice(ndarray::s![0..nocc, nocc..nocc + nvir]);
+        let fvv = eris
+            .fock
+            .slice(ndarray::s![nocc..nocc + nvir, nocc..nocc + nvir]);
+
+        let mut d_t1 = Array2::<Real>::zeros((nocc, nvir));
+        let mut d_t2 = Array4::<Real>::zeros((nocc, nocc, nvir, nvir));
+        let mut bar_tau = Array4::<Real>::zeros((nocc, nocc, nvir, nvir));
+
+        // Recompute lightweight forward intermediates needed in reverse pass
+        let tau = Array4::from_shape_fn((nocc, nocc, nvir, nvir), |(i, j, a, b)| {
+            t2[[i, j, a, b]] + t1[[i, a]] * t1[[j, b]]
+        });
+        let theta_ovov = Array4::from_shape_fn((nocc, nvir, nocc, nvir), |(k, c, l, d)| {
+            2.0 * eris.ovov[[k, c, l, d]] - eris.ovov[[k, d, l, c]]
+        });
+        let theta_ovoo = Array4::from_shape_fn((nocc, nvir, nocc, nocc), |(l, c, k, i)| {
+            2.0 * eris.ovoo[[l, c, k, i]] - eris.ovoo[[k, c, l, i]]
+        });
+
+        let mut f_ov = fov.to_owned();
+        for k in 0..nocc {
+            for c in 0..nvir {
+                let mut acc = 0.0;
+                for l in 0..nocc {
+                    for d in 0..nvir {
+                        acc += theta_ovov[[k, c, l, d]] * t1[[l, d]];
+                    }
+                }
+                f_ov[[k, c]] += acc;
+            }
+        }
+
+        let mut f_oo = foo.to_owned();
+        for k in 0..nocc {
+            for i in 0..nocc {
+                let mut acc = 0.0;
+                for l in 0..nocc {
+                    for c in 0..nvir {
+                        for d in 0..nvir {
+                            acc += theta_ovov[[k, c, l, d]] * tau[[i, l, c, d]];
+                        }
+                    }
+                }
+                f_oo[[k, i]] += acc;
+            }
+        }
+
+        let mut f_vv = fvv.to_owned();
+        for a in 0..nvir {
+            for c in 0..nvir {
+                let mut acc = 0.0;
+                for k in 0..nocc {
+                    for l in 0..nocc {
+                        for d in 0..nvir {
+                            acc -= tau[[k, l, d, a]] * theta_ovov[[k, d, l, c]];
+                        }
+                    }
+                }
+                f_vv[[a, c]] += acc;
+            }
+        }
+
+        let mut l_oo = f_oo.clone();
+        for k in 0..nocc {
+            for i in 0..nocc {
+                let mut acc = 0.0;
+                for c in 0..nvir {
+                    acc += fov[[k, c]] * t1[[i, c]];
+                    for l in 0..nocc {
+                        acc += t1[[l, c]] * theta_ovoo[[l, c, k, i]];
+                    }
+                }
+                l_oo[[k, i]] += acc;
+            }
+        }
+
+        let mut v_t1_4d = Array4::<Real>::zeros((nocc, nvir, nvir, nocc));
+        for k in 0..nocc {
+            for a in 0..nvir {
+                for b in 0..nvir {
+                    for j in 0..nocc {
+                        let mut acc = 0.0;
+                        for c in 0..nvir {
+                            acc += eris.ovvv[[k, a, b, c]] * t1[[j, c]];
+                        }
+                        v_t1_4d[[k, a, b, j]] = acc;
+                    }
+                }
+            }
+        }
+
+        let mut l_vv = f_vv.clone();
+        for a in 0..nvir {
+            for c in 0..nvir {
+                let mut acc = 0.0;
+                for k in 0..nocc {
+                    acc -= t1[[k, a]] * fov[[k, c]];
+                    acc -= v_t1_4d[[k, c, a, k]];
+                    for d in 0..nvir {
+                        acc += 2.0 * t1[[k, d]] * eris.ovvv[[k, d, a, c]];
+                    }
+                }
+                l_vv[[a, c]] += acc;
+            }
+        }
+
+        for i in 0..nocc {
+            f_oo[[i, i]] -= mo_e_o[i];
+            l_oo[[i, i]] -= mo_e_o[i];
+        }
+        for a in 0..nvir {
+            f_vv[[a, a]] -= mo_e_v[a];
+            l_vv[[a, a]] -= mo_e_v[a];
+        }
+
+        let mut m_4d = Array4::<Real>::zeros((nocc, nocc, nvir, nocc));
+        for i in 0..nocc {
+            for j in 0..nocc {
+                for a in 0..nvir {
+                    for k in 0..nocc {
+                        let mut acc = 0.0;
+                        for c in 0..nvir {
+                            for d in 0..nvir {
+                                acc += tau[[i, j, c, d]] * eris.ovvv[[k, d, a, c]];
+                            }
+                        }
+                        m_4d[[i, j, a, k]] = acc;
+                    }
+                }
+            }
+        }
+
+        // Step 1: Denominator division VJP (lines 1515-1541)
+        let mut bar_t1new = Array2::<Real>::zeros((nocc, nvir));
+        for i in 0..nocc {
+            for a in 0..nvir {
+                let e_ia = mo_e_o[i] - mo_e_v[a];
+                let bt1 = d_u1[[i, a]] / e_ia;
+                bar_t1new[[i, a]] = bt1;
+                let q1 = bt1 * u_out.t1[[i, a]];
+                d_eris.d_mo_energy[i] -= q1;
+                d_eris.d_mo_energy[nocc + a] += q1;
+            }
+        }
+        let mut bar_t2new = Array4::<Real>::zeros((nocc, nocc, nvir, nvir));
+        for i in 0..nocc {
+            for j in 0..nocc {
+                let e_ij = mo_e_o[i] + mo_e_o[j];
+                for a in 0..nvir {
+                    let e_ija = e_ij - mo_e_v[a];
+                    for b in 0..nvir {
+                        let denom = e_ija - mo_e_v[b];
+                        let bt2 = d_u2[[i, j, a, b]] / denom;
+                        bar_t2new[[i, j, a, b]] = bt2;
+                        let q2 = bt2 * u_out.t2[[i, j, a, b]];
+                        d_eris.d_mo_energy[i] -= q2;
+                        d_eris.d_mo_energy[j] -= q2;
+                        d_eris.d_mo_energy[nocc + a] += q2;
+                        d_eris.d_mo_energy[nocc + b] += q2;
+                    }
+                }
+            }
+        }
+        let bar_tmp = Array4::from_shape_fn((nocc, nocc, nvir, nvir), |(i, j, a, b)| {
+            bar_t2new[[i, j, a, b]] + bar_t2new[[j, i, b, a]]
+        });
+
+        // Step 2: Ring terms into `tmp` (lines 1308-1513)
+        let mut v_t1_d_4d = Array4::<Real>::zeros((nocc, nvir, nvir, nocc));
+        for k in 0..nocc {
+            for a in 0..nvir {
+                for c in 0..nvir {
+                    for i in 0..nocc {
+                        let mut acc = 0.0;
+                        for d in 0..nvir {
+                            acc += eris.ovvv[[k, d, a, c]] * t1[[i, d]];
+                        }
+                        v_t1_d_4d[[k, a, c, i]] = acc;
+                    }
+                }
+            }
+        }
+        let mut ovoo_t1_1_4d = Array4::<Real>::zeros((nocc, nvir, nocc, nvir));
+        let mut ovoo_t1_2_4d = Array4::<Real>::zeros((nocc, nvir, nocc, nvir));
+        for k in 0..nocc {
+            for c in 0..nvir {
+                for i in 0..nocc {
+                    for a in 0..nvir {
+                        let mut a1 = 0.0;
+                        let mut a2 = 0.0;
+                        for l in 0..nocc {
+                            a1 += eris.ovoo[[k, c, l, i]] * t1[[l, a]];
+                            a2 += eris.ovoo[[l, c, k, i]] * t1[[l, a]];
+                        }
+                        ovoo_t1_1_4d[[k, c, i, a]] = a1;
+                        ovoo_t1_2_4d[[k, c, i, a]] = a2;
+                    }
+                }
+            }
+        }
+        let tau_tilde = Array4::from_shape_fn((nocc, nvir, nocc, nvir), |(i, a, l, d)| {
+            0.5 * t2[[i, l, d, a]] + t1[[i, d]] * t1[[l, a]]
+        });
+        let mut voov_corr_4d = Array4::<Real>::zeros((nocc, nvir, nocc, nvir));
+        let mut vovo_corr_4d = Array4::<Real>::zeros((nocc, nvir, nocc, nvir));
+        for i in 0..nocc {
+            for a in 0..nvir {
+                for k in 0..nocc {
+                    for c in 0..nvir {
+                        let mut vc1 = 0.0;
+                        let mut vc2 = 0.0;
+                        for l in 0..nocc {
+                            for d in 0..nvir {
+                                vc1 += 0.5 * t2[[i, l, a, d]] * theta_ovov[[l, d, k, c]]
+                                    - tau_tilde[[i, a, l, d]] * eris.ovov[[l, d, k, c]];
+                                vc2 -= tau_tilde[[i, a, l, d]] * eris.ovov[[l, c, k, d]];
+                            }
+                        }
+                        voov_corr_4d[[i, a, k, c]] = vc1;
+                        vovo_corr_4d[[i, a, k, c]] = vc2;
+                    }
+                }
+            }
+        }
+        let mut w_voov = Array4::<Real>::zeros((nocc, nvir, nocc, nvir));
+        let mut w_vovo = Array4::<Real>::zeros((nocc, nvir, nocc, nvir));
+        for i in 0..nocc {
+            for a in 0..nvir {
+                for k in 0..nocc {
+                    for c in 0..nvir {
+                        w_voov[[i, a, k, c]] = eris.ovvo[[k, c, a, i]]
+                            + v_t1_4d[[k, c, a, i]]
+                            + voov_corr_4d[[i, a, k, c]]
+                            - ovoo_t1_1_4d[[k, c, i, a]];
+                        w_vovo[[i, a, k, c]] = eris.oovv[[k, i, a, c]]
+                            + v_t1_d_4d[[k, a, c, i]]
+                            + vovo_corr_4d[[i, a, k, c]]
+                            - ovoo_t1_2_4d[[k, c, i, a]];
+                    }
+                }
+            }
+        }
+
+        // Ring contractions VJP:
+        // tmp[[i, j, a, b]] += sum_{k,c} (2*w_voov[[i,a,k,c]] - w_vovo[[i,a,k,c]]) * t2[[k, j, c, b]]
+        //                    - sum_{k,c} w_voov[[i,a,k,c]] * t2[[k, j, b, c]]
+        //                    - sum_{k,c} t2[[k, j, a, c]] * w_vovo[[i,b,k,c]]
+        let mut bar_w_voov = Array4::<Real>::zeros((nocc, nvir, nocc, nvir));
+        let mut bar_w_vovo = Array4::<Real>::zeros((nocc, nvir, nocc, nvir));
+        for i in 0..nocc {
+            for j in 0..nocc {
+                for a in 0..nvir {
+                    for b in 0..nvir {
+                        let bt = bar_tmp[[i, j, a, b]];
+                        for k in 0..nocc {
+                            for c in 0..nvir {
+                                let w1 = w_voov[[i, a, k, c]];
+                                let w2 = w_vovo[[i, a, k, c]];
+                                bar_w_voov[[i, a, k, c]] +=
+                                    bt * (2.0 * t2[[k, j, c, b]] - t2[[k, j, b, c]]);
+                                bar_w_vovo[[i, a, k, c]] -= bt * t2[[k, j, c, b]];
+                                d_t2[[k, j, c, b]] += bt * (2.0 * w1 - w2);
+                                d_t2[[k, j, b, c]] -= bt * w1;
+
+                                bar_w_vovo[[i, b, k, c]] -= bt * t2[[k, j, a, c]];
+                                d_t2[[k, j, a, c]] -= bt * w_vovo[[i, b, k, c]];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Step 3: `l_oo` and `l_vv` into `tmp` (lines 1432-1448)
+        let mut bar_l_oo = Array2::<Real>::zeros((nocc, nocc));
+        let mut bar_l_vv = Array2::<Real>::zeros((nvir, nvir));
+        for i in 0..nocc {
+            for j in 0..nocc {
+                for a in 0..nvir {
+                    for b in 0..nvir {
+                        let bt = bar_tmp[[i, j, a, b]];
+                        for k in 0..nocc {
+                            bar_l_oo[[k, i]] -= bt * t2[[k, j, a, b]];
+                            d_t2[[k, j, a, b]] -= l_oo[[k, i]] * bt;
+                        }
+                        for c in 0..nvir {
+                            bar_l_vv[[b, c]] += bt * t2[[i, j, a, c]];
+                            d_t2[[i, j, a, c]] += bt * l_vv[[b, c]];
+                        }
+                    }
+                }
+            }
+        }
+
+        // Step 4: Backpropagate `bar_w_voov` and `bar_w_vovo`
+        let mut bar_v_t1_4d = Array4::<Real>::zeros((nocc, nvir, nvir, nocc));
+        let mut bar_theta_ovov = Array4::<Real>::zeros((nocc, nvir, nocc, nvir));
+        let mut bar_tau_tilde = Array4::<Real>::zeros((nocc, nvir, nocc, nvir));
+        for i in 0..nocc {
+            for a in 0..nvir {
+                for k in 0..nocc {
+                    for c in 0..nvir {
+                        let bw1 = bar_w_voov[[i, a, k, c]];
+                        let bw2 = bar_w_vovo[[i, a, k, c]];
+                        d_eris.d_ovvo[[k, c, a, i]] += bw1;
+                        bar_v_t1_4d[[k, c, a, i]] += bw1;
+                        d_eris.d_oovv[[k, i, a, c]] += bw2;
+
+                        // From v_t1_d_4d[[k, a, c, i]] = sum_d eris.ovvv[[k, d, a, c]] * t1[[i, d]]
+                        for d in 0..nvir {
+                            d_eris.d_ovvv[[k, d, a, c]] += bw2 * t1[[i, d]];
+                            d_t1[[i, d]] += eris.ovvv[[k, d, a, c]] * bw2;
+                        }
+                        // From -ovoo_t1_1_4d and -ovoo_t1_2_4d
+                        for l in 0..nocc {
+                            d_eris.d_ovoo[[k, c, l, i]] -= bw1 * t1[[l, a]];
+                            d_t1[[l, a]] -= eris.ovoo[[k, c, l, i]] * bw1;
+                            d_eris.d_ovoo[[l, c, k, i]] -= bw2 * t1[[l, a]];
+                            d_t1[[l, a]] -= eris.ovoo[[l, c, k, i]] * bw2;
+                        }
+                        // From voov_corr_4d and vovo_corr_4d
+                        for l in 0..nocc {
+                            for d in 0..nvir {
+                                d_t2[[i, l, a, d]] += 0.5 * bw1 * theta_ovov[[l, d, k, c]];
+                                bar_theta_ovov[[l, d, k, c]] += 0.5 * t2[[i, l, a, d]] * bw1;
+                                bar_tau_tilde[[i, a, l, d]] -= bw1 * eris.ovov[[l, d, k, c]]
+                                    + bw2 * eris.ovov[[l, c, k, d]];
+                                d_eris.d_ovov[[l, d, k, c]] -= tau_tilde[[i, a, l, d]] * bw1;
+                                d_eris.d_ovov[[l, c, k, d]] -= tau_tilde[[i, a, l, d]] * bw2;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for i in 0..nocc {
+            for a in 0..nvir {
+                for l in 0..nocc {
+                    for d in 0..nvir {
+                        let btt = bar_tau_tilde[[i, a, l, d]];
+                        d_t2[[i, l, d, a]] += 0.5 * btt;
+                        d_t1[[i, d]] += btt * t1[[l, a]];
+                        d_t1[[l, a]] += btt * t1[[i, d]];
+                    }
+                }
+            }
+        }
+
+        // Step 5: `p_mat = m_3d * t1` into `t2new` (lines 1283-1306)
+        let mut bar_m_4d = Array4::<Real>::zeros((nocc, nocc, nvir, nocc));
+        for i in 0..nocc {
+            for j in 0..nocc {
+                for a in 0..nvir {
+                    for b in 0..nvir {
+                        let bp = -(bar_t2new[[i, j, a, b]] + bar_t2new[[j, i, b, a]]);
+                        for k in 0..nocc {
+                            bar_m_4d[[i, j, a, k]] += bp * t1[[k, b]];
+                            d_t1[[k, b]] += m_4d[[i, j, a, k]] * bp;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Step 6: `tau * vvvv` into `t2new` (lines 1217-1282)
+        for i in 0..nocc {
+            for j in 0..nocc {
+                for a in 0..nvir {
+                    for b in 0..nvir {
+                        let bt2 = bar_t2new[[i, j, a, b]];
+                        for c in 0..nvir {
+                            for d in 0..nvir {
+                                bar_tau[[i, j, c, d]] += bt2 * eris.vvvv[[a, c, b, d]];
+                                d_eris.d_vvvv[[a, c, b, d]] += tau[[i, j, c, d]] * bt2;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Step 7: `w_oooo` into `t2new` (lines 1181-1215)
+        let mut oo_t1_4d = Array4::<Real>::zeros((nocc, nocc, nocc, nocc));
+        for l in 0..nocc {
+            for k in 0..nocc {
+                for i in 0..nocc {
+                    for j in 0..nocc {
+                        let mut acc = 0.0;
+                        for c in 0..nvir {
+                            acc += eris.ovoo[[l, c, k, i]] * t1[[j, c]];
+                        }
+                        oo_t1_4d[[l, k, i, j]] = acc;
+                    }
+                }
+            }
+        }
+        let mut w_oooo = Array4::from_shape_fn((nocc, nocc, nocc, nocc), |(k, l, i, j)| {
+            let mut acc = eris.oooo[[k, i, l, j]] + oo_t1_4d[[l, k, i, j]] + oo_t1_4d[[k, l, j, i]];
+            for c in 0..nvir {
+                for d in 0..nvir {
+                    acc += eris.ovov[[k, c, l, d]] * tau[[i, j, c, d]];
+                }
+            }
+            acc
+        });
+        let _ = &mut w_oooo;
+        let mut bar_w_oooo = Array4::<Real>::zeros((nocc, nocc, nocc, nocc));
+        for k in 0..nocc {
+            for l in 0..nocc {
+                for i in 0..nocc {
+                    for j in 0..nocc {
+                        let mut bw = 0.0;
+                        for a in 0..nvir {
+                            for b in 0..nvir {
+                                bw += tau[[k, l, a, b]] * bar_t2new[[i, j, a, b]];
+                                bar_tau[[k, l, a, b]] +=
+                                    w_oooo[[k, l, i, j]] * bar_t2new[[i, j, a, b]];
+                            }
+                        }
+                        bar_w_oooo[[k, l, i, j]] = bw;
+                    }
+                }
+            }
+        }
+        for k in 0..nocc {
+            for l in 0..nocc {
+                for i in 0..nocc {
+                    for j in 0..nocc {
+                        let bw = bar_w_oooo[[k, l, i, j]];
+                        d_eris.d_oooo[[k, i, l, j]] += bw;
+                        let boo = bw + bar_w_oooo[[l, k, j, i]];
+                        for c in 0..nvir {
+                            d_eris.d_ovoo[[l, c, k, i]] += boo * t1[[j, c]];
+                            d_t1[[j, c]] += eris.ovoo[[l, c, k, i]] * boo;
+                            for d in 0..nvir {
+                                d_eris.d_ovov[[k, c, l, d]] += bw * tau[[i, j, c, d]];
+                                bar_tau[[i, j, c, d]] += bw * eris.ovov[[k, c, l, d]];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Step 8: `u_t1`, `o_t1`, `v_t1`, `ovov` into `t2new` (lines 1116-1179)
+        for i in 0..nocc {
+            for j in 0..nocc {
+                for a in 0..nvir {
+                    for b in 0..nvir {
+                        let bt2 = bar_t2new[[i, j, a, b]];
+                        let bt2_sym = bt2 + bar_t2new[[j, i, b, a]];
+                        d_eris.d_ovov[[i, a, j, b]] += bt2;
+                        bar_v_t1_4d[[i, a, b, j]] += bt2_sym;
+
+                        // u_t1_4d[[a, i, b, j]] = sum_{k,c} t1[[k, a]] * eris.oovv[[k, i, b, c]] * t1[[j, c]]
+                        let bu = -bt2_sym;
+                        for k in 0..nocc {
+                            for c in 0..nvir {
+                                d_t1[[k, a]] += bu * eris.oovv[[k, i, b, c]] * t1[[j, c]];
+                                d_eris.d_oovv[[k, i, b, c]] += bu * t1[[k, a]] * t1[[j, c]];
+                                d_t1[[j, c]] += bu * t1[[k, a]] * eris.oovv[[k, i, b, c]];
+                            }
+                        }
+
+                        // o_t1_4d[[b, a, i, j]] = sum_k t1[[k, b]] * (eris.ovoo[[i, a, j, k]] + sum_c eris.ovvo[[k, c, a, i]] * t1[[j, c]])
+                        let bo = -bt2_sym;
+                        for k in 0..nocc {
+                            let mut tmp2_val = eris.ovoo[[i, a, j, k]];
+                            for c in 0..nvir {
+                                tmp2_val += eris.ovvo[[k, c, a, i]] * t1[[j, c]];
+                            }
+                            d_t1[[k, b]] += bo * tmp2_val;
+                            let btmp2 = bo * t1[[k, b]];
+                            d_eris.d_ovoo[[i, a, j, k]] += btmp2;
+                            for c in 0..nvir {
+                                d_eris.d_ovvo[[k, c, a, i]] += btmp2 * t1[[j, c]];
+                                d_t1[[j, c]] += btmp2 * eris.ovvo[[k, c, a, i]];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Step 9: `t1new` (lines 1072-1112)
+        let fov_t1 = fov.dot(&t1.t());
+        let f_ov_t1 = f_ov.dot(&t1.t());
+        let k_mat = -2.0 * &fov_t1 - &f_oo + &f_ov_t1;
+        let mut bar_f_oo = bar_l_oo.clone();
+        let mut bar_f_vv = bar_l_vv.clone();
+        let mut bar_f_ov = Array2::<Real>::zeros((nocc, nvir));
+        let mut bar_theta_ovoo = Array4::<Real>::zeros((nocc, nvir, nocc, nocc));
+
+        for i in 0..nocc {
+            for a in 0..nvir {
+                let bt1 = bar_t1new[[i, a]];
+                d_eris.d_fock[[i, nocc + a]] += bt1;
+                for k in 0..nocc {
+                    d_t1[[k, a]] += k_mat[[k, i]] * bt1;
+                    let bk = t1[[k, a]] * bt1;
+                    bar_f_oo[[k, i]] -= bk;
+                    for c in 0..nvir {
+                        d_eris.d_fock[[k, nocc + c]] -= 2.0 * bk * t1[[i, c]];
+                        d_t1[[i, c]] -= 2.0 * bk * fov[[k, c]];
+                        bar_f_ov[[k, c]] += bk * t1[[i, c]];
+                        d_t1[[i, c]] += bk * f_ov[[k, c]];
+
+                        d_eris.d_ovvo[[k, c, a, i]] += 2.0 * bt1 * t1[[k, c]];
+                        d_eris.d_oovv[[k, i, a, c]] -= bt1 * t1[[k, c]];
+                        d_t1[[k, c]] += (2.0 * eris.ovvo[[k, c, a, i]] - eris.oovv[[k, i, a, c]]) * bt1;
+
+                        bar_f_ov[[k, c]] += (2.0 * t2[[k, i, c, a]] - t2[[i, k, c, a]]) * bt1;
+                        d_t2[[k, i, c, a]] += 2.0 * f_ov[[k, c]] * bt1;
+                        d_t2[[i, k, c, a]] -= f_ov[[k, c]] * bt1;
+                    }
+                    bar_m_4d[[i, k, a, k]] += 2.0 * bt1;
+                    bar_m_4d[[k, i, a, k]] -= bt1;
+                    for l in 0..nocc {
+                        for c in 0..nvir {
+                            bar_theta_ovoo[[k, c, l, i]] -= tau[[k, l, c, a]] * bt1;
+                            bar_tau[[k, l, c, a]] -= theta_ovoo[[k, c, l, i]] * bt1;
+                        }
+                    }
+                }
+                for c in 0..nvir {
+                    d_t1[[i, c]] += bt1 * f_vv[[a, c]];
+                    bar_f_vv[[a, c]] += bt1 * t1[[i, c]];
+                }
+            }
+        }
+
+        // Step 10: `m_4d` (lines 1016-1070)
+        // Note: in `update_amps_with_cache`, `m_4d` is formed from `tau_plus` (`i >= j`) and `tau_minus` (`i > j`),
+        // which equals `sum_{c,d} tau[[i, j, c, d]] * eris.ovvv[[k, d, a, c]]` since `tau` is symmetric.
+        for i in 0..nocc {
+            for j in 0..nocc {
+                for a in 0..nvir {
+                    for k in 0..nocc {
+                        let bm = bar_m_4d[[i, j, a, k]];
+                        for c in 0..nvir {
+                            for d in 0..nvir {
+                                bar_tau[[i, j, c, d]] += bm * eris.ovvv[[k, d, a, c]];
+                                d_eris.d_ovvv[[k, d, a, c]] += tau[[i, j, c, d]] * bm;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Step 11: `l_vv`, `v_t1_4d`, `l_oo`, `f_vv`, `f_oo`, `f_ov` (lines 923-1015)
+        for a in 0..nvir {
+            for c in 0..nvir {
+                let blvv = bar_l_vv[[a, c]];
+                for k in 0..nocc {
+                    d_t1[[k, a]] -= blvv * fov[[k, c]];
+                    d_eris.d_fock[[k, nocc + c]] -= blvv * t1[[k, a]];
+                    bar_v_t1_4d[[k, c, a, k]] -= blvv;
+                    for d in 0..nvir {
+                        d_t1[[k, d]] += 2.0 * blvv * eris.ovvv[[k, d, a, c]];
+                        d_eris.d_ovvv[[k, d, a, c]] += 2.0 * blvv * t1[[k, d]];
+                    }
+                }
+            }
+        }
+        for k in 0..nocc {
+            for a in 0..nvir {
+                for b in 0..nvir {
+                    for j in 0..nocc {
+                        let bv = bar_v_t1_4d[[k, a, b, j]];
+                        for c in 0..nvir {
+                            d_eris.d_ovvv[[k, a, b, c]] += bv * t1[[j, c]];
+                            d_t1[[j, c]] += bv * eris.ovvv[[k, a, b, c]];
+                        }
+                    }
+                }
+            }
+        }
+        for k in 0..nocc {
+            for i in 0..nocc {
+                let bloo = bar_l_oo[[k, i]];
+                for c in 0..nvir {
+                    d_eris.d_fock[[k, nocc + c]] += bloo * t1[[i, c]];
+                    d_t1[[i, c]] += bloo * fov[[k, c]];
+                    for l in 0..nocc {
+                        d_t1[[l, c]] += bloo * theta_ovoo[[l, c, k, i]];
+                        bar_theta_ovoo[[l, c, k, i]] += bloo * t1[[l, c]];
+                    }
+                }
+            }
+        }
+        for i in 0..nocc {
+            d_eris.d_mo_energy[i] -= bar_f_oo[[i, i]];
+        }
+        for a in 0..nvir {
+            d_eris.d_mo_energy[nocc + a] -= bar_f_vv[[a, a]];
+        }
+        for a in 0..nvir {
+            for c in 0..nvir {
+                let bfvv = bar_f_vv[[a, c]];
+                d_eris.d_fock[[nocc + a, nocc + c]] += bfvv;
+                for k in 0..nocc {
+                    for l in 0..nocc {
+                        for d in 0..nvir {
+                            bar_tau[[k, l, d, a]] -= bfvv * theta_ovov[[k, d, l, c]];
+                            bar_theta_ovov[[k, d, l, c]] -= bfvv * tau[[k, l, d, a]];
+                        }
+                    }
+                }
+            }
+        }
+        for k in 0..nocc {
+            for i in 0..nocc {
+                let bfoo = bar_f_oo[[k, i]];
+                d_eris.d_fock[[k, i]] += bfoo;
+                for l in 0..nocc {
+                    for c in 0..nvir {
+                        for d in 0..nvir {
+                            bar_theta_ovov[[k, c, l, d]] += bfoo * tau[[i, l, c, d]];
+                            bar_tau[[i, l, c, d]] += bfoo * theta_ovov[[k, c, l, d]];
+                        }
+                    }
+                }
+            }
+        }
+        for k in 0..nocc {
+            for c in 0..nvir {
+                let bfov = bar_f_ov[[k, c]];
+                d_eris.d_fock[[k, nocc + c]] += bfov;
+                for l in 0..nocc {
+                    for d in 0..nvir {
+                        bar_theta_ovov[[k, c, l, d]] += bfov * t1[[l, d]];
+                        d_t1[[l, d]] += bfov * theta_ovov[[k, c, l, d]];
+                    }
+                }
+            }
+        }
+        for l in 0..nocc {
+            for c in 0..nvir {
+                for k in 0..nocc {
+                    for i in 0..nocc {
+                        let bth = bar_theta_ovoo[[l, c, k, i]];
+                        d_eris.d_ovoo[[l, c, k, i]] += 2.0 * bth;
+                        d_eris.d_ovoo[[k, c, l, i]] -= bth;
+                    }
+                }
+            }
+        }
+        for k in 0..nocc {
+            for c in 0..nvir {
+                for l in 0..nocc {
+                    for d in 0..nvir {
+                        let bth = bar_theta_ovov[[k, c, l, d]];
+                        d_eris.d_ovov[[k, c, l, d]] += 2.0 * bth;
+                        d_eris.d_ovov[[k, d, l, c]] -= bth;
+                    }
+                }
+            }
+        }
+
+        // Step 12: `tau[[i, j, a, b]] = t2[[i, j, a, b]] + t1[[i, a]] * t1[[j, b]]`
+        for i in 0..nocc {
+            for j in 0..nocc {
+                for a in 0..nvir {
+                    for b in 0..nvir {
+                        let btau = bar_tau[[i, j, a, b]];
+                        d_t2[[i, j, a, b]] += btau;
+                        d_t1[[i, a]] += btau * t1[[j, b]];
+                        d_t1[[j, b]] += btau * t1[[i, a]];
+                    }
+                }
+            }
+        }
+
+        Ok(RccsdAmplitudes { t1: d_t1, t2: d_t2 })
     }
 
     /// Pack `(t1, t2)` into a 1D vector (`t1` plus lower-triangular `(ia >= jb)` pairs of `t2`),

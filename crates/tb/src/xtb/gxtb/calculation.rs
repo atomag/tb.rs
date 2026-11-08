@@ -7,6 +7,11 @@
 #![deny(missing_docs)]
 
 mod density;
+mod fock_response;
+pub use fock_response::{
+    GxtbExchangeMixedDerivative, GxtbFockResponse, GxtbPotentialAndExchangeMixedDerivative,
+    GxtbPotentialSectorMixedDerivative, GxtbTbAesMixedDerivative, GxtbUnrestrictedFockResponse,
+};
 pub use density::{CpuDensityRequest, GxtbCpuDensityEvaluation};
 
 #[cfg(all(test, feature = "gxtb-audit"))]

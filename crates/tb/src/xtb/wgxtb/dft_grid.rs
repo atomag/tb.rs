@@ -629,6 +629,48 @@ fn nested_angular_weights(grid: &[[f64; 4]]) -> Result<Vec<f64>> {
     Ok(weights)
 }
 
+// Share the forward partition's image selection with its nuclear derivative.
+// Image indices are constant within each differentiable geometry branch.
+#[inline]
+fn partition_vector(
+    a: [f64; 3],
+    b: [f64; 3],
+    lattice: Option<&(nalgebra::Matrix3<f64>, nalgebra::Matrix3<f64>)>,
+) -> [f64; 3] {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    let dz = a[2] - b[2];
+    let Some((lat, inv)) = lattice else {
+        return [dx, dy, dz];
+    };
+    let fx = inv[(0, 0)] * dx + inv[(0, 1)] * dy + inv[(0, 2)] * dz;
+    let fy = inv[(1, 0)] * dx + inv[(1, 1)] * dy + inv[(1, 2)] * dz;
+    let fz = inv[(2, 0)] * dx + inv[(2, 1)] * dy + inv[(2, 2)] * dz;
+    let rx = fx - fx.round();
+    let ry = fy - fy.round();
+    let rz = fz - fz.round();
+    let mut best = [dx, dy, dz];
+    let mut best_r2 = f64::INFINITY;
+    for ix in -1..=1 {
+        for iy in -1..=1 {
+            for iz in -1..=1 {
+                let ux = rx + f64::from(ix);
+                let uy = ry + f64::from(iy);
+                let uz = rz + f64::from(iz);
+                let cx = lat[(0, 0)] * ux + lat[(0, 1)] * uy + lat[(0, 2)] * uz;
+                let cy = lat[(1, 0)] * ux + lat[(1, 1)] * uy + lat[(1, 2)] * uz;
+                let cz = lat[(2, 0)] * ux + lat[(2, 1)] * uy + lat[(2, 2)] * uz;
+                let r2 = cx * cx + cy * cy + cz * cz;
+                if r2 < best_r2 {
+                    best_r2 = r2;
+                    best = [cx, cy, cz];
+                }
+            }
+        }
+    }
+    best
+}
+
 struct AtomicGrid {
     coords: Vec<[f64; 3]>,
     weights: Vec<f64>,
@@ -682,34 +724,8 @@ impl MolecularGrid {
             None
         };
         let min_image_dist = |a: [f64; 3], b: [f64; 3]| -> f64 {
-            let dx = a[0] - b[0];
-            let dy = a[1] - b[1];
-            let dz = a[2] - b[2];
-            if let Some((lat, inv)) = &lat_inv {
-                let fx = inv[(0, 0)] * dx + inv[(0, 1)] * dy + inv[(0, 2)] * dz;
-                let fy = inv[(1, 0)] * dx + inv[(1, 1)] * dy + inv[(1, 2)] * dz;
-                let fz = inv[(2, 0)] * dx + inv[(2, 1)] * dy + inv[(2, 2)] * dz;
-                let rx = fx - fx.round();
-                let ry = fy - fy.round();
-                let rz = fz - fz.round();
-                let mut best_r2 = f64::INFINITY;
-                for ix in -1..=1 {
-                    for iy in -1..=1 {
-                        for iz in -1..=1 {
-                            let ux = rx + f64::from(ix);
-                            let uy = ry + f64::from(iy);
-                            let uz = rz + f64::from(iz);
-                            let cx = lat[(0, 0)] * ux + lat[(0, 1)] * uy + lat[(0, 2)] * uz;
-                            let cy = lat[(1, 0)] * ux + lat[(1, 1)] * uy + lat[(1, 2)] * uz;
-                            let cz = lat[(2, 0)] * ux + lat[(2, 1)] * uy + lat[(2, 2)] * uz;
-                            best_r2 = best_r2.min(cx * cx + cy * cy + cz * cz);
-                        }
-                    }
-                }
-                best_r2.sqrt()
-            } else {
-                (dx * dx + dy * dy + dz * dz).sqrt()
-            }
+            let [dx, dy, dz] = partition_vector(a, b, lat_inv.as_ref());
+            (dx * dx + dy * dy + dz * dz).sqrt()
         };
 
         let adjustment = treutler_radii_adjustment(&atomic_numbers)?;
@@ -885,5 +901,167 @@ impl MolecularGrid {
             #[cfg(test)]
             nlc_weights,
         })
+    }
+
+    /// Accumulate $\sum_g (\partial E / \partial w_g)\, \nabla_{\mathbf{R}_A} w_g$ into `grad` (`(natoms, 3)`),
+    /// differentiating the Treutler–Becke cell partition weights at moving host-centered grid points
+    /// $\mathbf{r}_g(\mathbf{R}) = \mathbf{R}_{\text{host}[g]} + \mathbf{r}_{g,\text{local}}$.
+    pub(crate) fn accumulate_weight_nuclear_gradient(
+        &self,
+        structure: &Structure,
+        d_e_dw: &[f64],
+        grad: &mut ndarray::Array2<f64>,
+    ) -> Result<()> {
+        let ncentre = structure.natoms;
+        if ncentre <= 1 || self.coords.is_empty() {
+            return Ok(());
+        }
+        let atomic_numbers: Vec<usize> = structure
+            .elements
+            .iter()
+            .map(|e| e.atomic_number() as usize)
+            .collect();
+        let positions: Vec<[f64; 3]> = structure
+            .positions
+            .iter()
+            .map(|p| [p.x, p.y, p.z])
+            .collect();
+        let lat_inv = if !matches!(structure.periodic, dftd4::PeriodicBoundary::None) {
+            structure
+                .lattice
+                .as_ref()
+                .and_then(|l| l.vectors.try_inverse().map(|inv| (l.vectors, inv)))
+        } else {
+            None
+        };
+        let adjustment = treutler_radii_adjustment(&atomic_numbers)?;
+        let mut pairs = Vec::with_capacity(ncentre * (ncentre - 1) / 2);
+        let mut pair_unit = Vec::with_capacity(ncentre * (ncentre - 1) / 2);
+        for left in 0..ncentre {
+            for right in 0..left {
+                let [dx, dy, dz] =
+                    partition_vector(positions[left], positions[right], lat_inv.as_ref());
+                let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                if dist == 0.0 || !dist.is_finite() {
+                    return Err(invalid(
+                        "coincident or non-finite atomic center distance in Becke weight gradient",
+                    ));
+                }
+                pairs.push(BeckePair {
+                    left,
+                    right,
+                    centre_distance: dist,
+                    radius_adjustment: adjustment[left * ncentre + right],
+                });
+                pair_unit.push([dx / dist, dy / dist, dz / dist]);
+            }
+        }
+
+        let mut distances = vec![0.0_f64; ncentre];
+        let mut unit_vecs = vec![[0.0_f64; 3]; ncentre];
+        let mut products = vec![1.0_f64; ncentre];
+        #[inline]
+        fn h(x: f64) -> f64 {
+            1.5 * x - 0.5 * x * x * x
+        }
+        #[inline]
+        fn dh(x: f64) -> f64 {
+            1.5 * (1.0 - x * x)
+        }
+
+        for (g, (&pt, &ia)) in self.coords.iter().zip(&self.atom_indices).enumerate() {
+            let wg = self.weights[g];
+            let dedw = d_e_dw[g];
+            if wg == 0.0 || dedw == 0.0 {
+                continue;
+            }
+            for c in 0..ncentre {
+                let [dx, dy, dz] = partition_vector(pt, positions[c], lat_inv.as_ref());
+                let r = (dx * dx + dy * dy + dz * dz).sqrt();
+                distances[c] = r;
+                unit_vecs[c] = if r > 1e-18 {
+                    [dx / r, dy / r, dz / r]
+                } else {
+                    [0.0; 3]
+                };
+            }
+            products.fill(1.0);
+            for c in 0..ncentre {
+                if c == ia {
+                    continue;
+                }
+                let (left, right) = if ia > c { (ia, c) } else { (c, ia) };
+                pairs[left * (left - 1) / 2 + right].apply(&distances, &mut products);
+            }
+            for pair in &pairs {
+                if pair.left != ia && pair.right != ia {
+                    pair.apply(&distances, &mut products);
+                }
+            }
+            let z_sum: f64 = products.iter().sum();
+            if z_sum == 0.0 || !z_sum.is_finite() || products[ia] == 0.0 {
+                continue;
+            }
+            for (p_idx, pair) in pairs.iter().enumerate() {
+                let (left, right) = (pair.left, pair.right);
+                if products[left] == 0.0 && products[right] == 0.0 {
+                    continue;
+                }
+                let delta = distances[left] - distances[right];
+                if delta.abs() >= pair.centre_distance {
+                    continue;
+                }
+                let mu = delta / pair.centre_distance;
+                let nu = mu + pair.radius_adjustment * (1.0 - mu * mu);
+                if nu.abs() >= 1.0 {
+                    continue;
+                }
+                let x1 = h(nu);
+                let x2 = h(x1);
+                let s = h(x2);
+                let ds_dnu = dh(nu) * dh(x1) * dh(x2);
+                let dnu_dmu = 1.0 - 2.0 * pair.radius_adjustment * mu;
+                let ds_dmu = ds_dnu * dnu_dmu;
+                let f_l = 0.5 * (1.0 - s);
+                let f_r = 0.5 * (1.0 + s);
+                let term_l = if f_l > 1e-30 {
+                    ((if ia == left { 1.0 } else { 0.0 }) - products[left] / z_sum)
+                        * (-0.5 * ds_dmu / f_l)
+                } else {
+                    0.0
+                };
+                let term_r = if f_r > 1e-30 {
+                    ((if ia == right { 1.0 } else { 0.0 }) - products[right] / z_sum)
+                        * (0.5 * ds_dmu / f_r)
+                } else {
+                    0.0
+                };
+                let g_mu = dedw * wg * (term_l + term_r) / pair.centre_distance;
+                if g_mu == 0.0 {
+                    continue;
+                }
+                if left != ia {
+                    let u = unit_vecs[left];
+                    for d in 0..3 {
+                        grad[[ia, d]] += g_mu * u[d];
+                        grad[[left, d]] -= g_mu * u[d];
+                    }
+                }
+                if right != ia {
+                    let u = unit_vecs[right];
+                    for d in 0..3 {
+                        grad[[ia, d]] -= g_mu * u[d];
+                        grad[[right, d]] += g_mu * u[d];
+                    }
+                }
+                let u_lr = pair_unit[p_idx];
+                let g_r = g_mu * mu;
+                for d in 0..3 {
+                    grad[[left, d]] -= g_r * u_lr[d];
+                    grad[[right, d]] += g_r * u_lr[d];
+                }
+            }
+        }
+        Ok(())
     }
 }

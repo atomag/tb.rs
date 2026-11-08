@@ -167,6 +167,36 @@ impl RevD4Factors {
         (energies, potential)
     }
 
+    /// Exact tangent of the SCF potential in [`Self::energy_potential`].
+    ///
+    /// With `E = (1/2) n^T K n`, `n_i = a_i + b_i tanh(c_i q_i + d_i)`, the
+    /// potential is `V_i = n'_i (K n)_i`, so along `dq`
+    /// `dV_i = n''_i dq_i (K n)_i + n'_i (K (n' o dq))_i` with
+    /// `n'' = -2 b c^2 sech^2(arg) tanh(arg)`.
+    pub(super) fn potential_response(&self, q: &[Real], dq: &[Real]) -> Array1<Real> {
+        assert_eq!(q.len(), self.parameters.len());
+        assert_eq!(dq.len(), q.len());
+        let (values, first) = self.charge_values(q);
+        let n = values.len();
+        let mut second = vec![0.0; n];
+        for (i, (&qi, &[_, b, c, d])) in q.iter().zip(&self.parameters).enumerate() {
+            let arg = c * qi + d;
+            let sech = 1.0 / arg.cosh();
+            second[i] = -2.0 * b * c * c * sech * sech * arg.tanh();
+        }
+        let mut response = Array1::zeros(n);
+        for (i, row) in self.kernel.outer_iter().enumerate() {
+            let kn: Real = row.iter().zip(&values).map(|(k, v)| k * v).sum();
+            let k_dn: Real = row
+                .iter()
+                .zip(first.iter().zip(dq))
+                .map(|(k, (d1, dqj))| k * d1 * dqj)
+                .sum();
+            response[i] = second[i] * dq[i] * kn + first[i] * k_dn;
+        }
+        response
+    }
+
     pub(super) fn atomic_c6_into(
         &self,
         q: &[Real],
@@ -189,6 +219,36 @@ impl RevD4Factors {
                     dcn[[i, j]] = self.dc6dcn[[i, j]] * values[i] * values[j];
                     dcq[[i, j]] = self.c6[[i, j]] * dq[i] * values[j];
                 }
+            }
+        }
+    }
+
+    pub(super) fn atomic_c6_response_into(
+        &self,
+        q: &[Real],
+        dq: &[Real],
+        c6_response: &mut Array2<Real>,
+        dcn_response: &mut Array2<Real>,
+    ) {
+        assert_eq!(
+            q.len(),
+            dq.len(),
+            "D4S-rev response requires matching charge length"
+        );
+        let (values, first) = self.charge_values(q);
+        let n = q.len();
+        assert_eq!(c6_response.dim(), (n, n));
+        assert_eq!(dcn_response.dim(), (n, n));
+        let dn: Vec<Real> = first
+            .iter()
+            .zip(dq.iter())
+            .map(|(&di, &dqi)| di * dqi)
+            .collect();
+        for i in 0..n {
+            for j in 0..n {
+                let pair_factor = dn[i] * values[j] + values[i] * dn[j];
+                c6_response[[i, j]] = self.c6[[i, j]] * pair_factor;
+                dcn_response[[i, j]] = self.dc6dcn[[i, j]] * pair_factor;
             }
         }
     }

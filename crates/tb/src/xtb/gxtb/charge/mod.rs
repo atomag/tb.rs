@@ -249,6 +249,24 @@ impl ScreenedCoulombCache {
             .fixed_charge_gradient_sigma(model.effective_coulomb(), structure, basis, qsh)
     }
 
+    pub fn fixed_charge_gradient_sigma_response(
+        &mut self,
+        model: &SecondOrder,
+        structure: &Structure,
+        basis: &BasisSet,
+        qsh: &Array1<Real>,
+        dqsh: &Array1<Real>,
+    ) -> Result<(Array2<Real>, Array2<Real>)> {
+        self.inner.bilinear_fixed_charge_gradient_sigma(
+            model.effective_coulomb(),
+            structure,
+            basis,
+            qsh,
+            dqsh,
+            false,
+        )
+    }
+
     pub fn coordination_number_adjoint(
         &mut self,
         model: &SecondOrder,
@@ -300,6 +318,78 @@ impl ScreenedCoulombCache {
                     0.5 * qsh[ish] * qsh[ish]
                 } else {
                     qsh[ish] * qsh[jsh]
+                };
+                if pair_weight == 0.0 {
+                    continue;
+                }
+                let d_a_dgamma = dkernel_dgamma[[jsh, ish]];
+                let dgamma_dui = harmonic_average_derivative_lhs(ui, uj);
+                let dgamma_duj = harmonic_average_derivative_rhs(ui, uj);
+                if ish == jsh {
+                    adjoint[iat] += pair_weight * d_a_dgamma * (dgamma_dui + dgamma_duj) * dui_dcn;
+                } else {
+                    adjoint[iat] += pair_weight * d_a_dgamma * dgamma_dui * dui_dcn;
+                    adjoint[jat] += pair_weight * d_a_dgamma * dgamma_duj * duj_dcn;
+                }
+            }
+        }
+
+        Ok(adjoint)
+    }
+
+    pub fn coordination_number_adjoint_response(
+        &mut self,
+        model: &SecondOrder,
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        qsh: &Array1<Real>,
+        dqsh: &Array1<Real>,
+    ) -> Result<Array1<Real>> {
+        if qsh.len() != basis.nsh || dqsh.len() != basis.nsh {
+            return Err(Error::InvalidInput(format!(
+                "paper-screened TB2 response needs {} shell charges, got {} and {}",
+                basis.nsh,
+                qsh.len(),
+                dqsh.len()
+            )));
+        }
+        if coordination_numbers.len() != structure.natoms {
+            return Err(Error::InvalidInput(format!(
+                "paper-screened TB2 response needs {} coordination numbers, got {}",
+                structure.natoms,
+                coordination_numbers.len()
+            )));
+        }
+
+        let dkernel_dgamma =
+            self.inner
+                .gamma_derivative_matrix(model.effective_coulomb(), structure, basis)?;
+        let mut adjoint = Array1::zeros(structure.natoms);
+
+        for ish in 0..basis.nsh {
+            let iat = basis.sh2at[ish];
+            let local_i = ish - basis.ish_at[iat];
+            let ui = model.shell_hardness[[local_i, iat]];
+            let dui_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
+                structure.elements[iat].atomic_number() as usize,
+                local_i,
+                coordination_numbers[iat],
+            )?;
+
+            for jsh in 0..=ish {
+                let jat = basis.sh2at[jsh];
+                let local_j = jsh - basis.ish_at[jat];
+                let uj = model.shell_hardness[[local_j, jat]];
+                let duj_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
+                    structure.elements[jat].atomic_number() as usize,
+                    local_j,
+                    coordination_numbers[jat],
+                )?;
+                let pair_weight = if ish == jsh {
+                    qsh[ish] * dqsh[ish]
+                } else {
+                    qsh[ish] * dqsh[jsh] + dqsh[ish] * qsh[jsh]
                 };
                 if pair_weight == 0.0 {
                     continue;
@@ -667,6 +757,68 @@ impl Expansion {
         Ok(())
     }
 
+    /// Exact Jacobian-vector product of [`Self::add_potential_into`] along a
+    /// charge change `response` (restricted/charge channel only).
+    ///
+    /// The fixed-reference offsite TB1 term does not depend on the charges and
+    /// is therefore absent; TB2 is linear so its tangent is the same linear map
+    /// applied to the charge change.
+    pub fn add_potential_response_into(
+        &mut self,
+        basis: &BasisSet,
+        base: &ElectronicState,
+        response: &ElectronicState,
+        potential: &mut ScfPotentialScratch,
+    ) -> Result<()> {
+        let qsh = base.qsh.first().ok_or_else(|| {
+            Error::InvalidInput("g-xTB shell TB response needs shell charges".to_string())
+        })?;
+        let qat = base.qat.first().ok_or_else(|| {
+            Error::InvalidInput("g-xTB shell TB response needs atomic charges".to_string())
+        })?;
+        let dqsh = response.qsh.first().ok_or_else(|| {
+            Error::InvalidInput("g-xTB shell TB response needs shell charge change".to_string())
+        })?;
+        let dqat = response.qat.first().ok_or_else(|| {
+            Error::InvalidInput("g-xTB shell TB response needs atomic charge change".to_string())
+        })?;
+        validate_shell_tb_potential_inputs(basis, qsh, qat, potential)?;
+        validate_shell_tb_charge_inputs(basis, dqsh, dqat)?;
+
+        let mut tb1_atom = Array1::zeros(qat.len());
+        self.first_order.accumulate_onsite_potential_response_into(
+            basis,
+            qat.view(),
+            qsh.view(),
+            dqat.view(),
+            dqsh.view(),
+            tb1_atom.view_mut(),
+            potential.vsh.column_mut(0),
+        )?;
+        for iat in 0..tb1_atom.len() {
+            potential.vat[[iat, 0]] += tb1_atom[iat];
+        }
+        self.ensure_second_order_cache(basis)?;
+        self.second_order_cache
+            .as_mut()
+            .expect("Eq.101 cache was ensured before TB2 response contraction")
+            .accumulate_potential_into(dqsh, potential.vsh.column_mut(0))?;
+        self.ensure_third_order_tau(basis)?;
+        self.third_order.accumulate_shell_resolved_potential_response_into(
+            basis,
+            qsh.view(),
+            dqsh.view(),
+            potential.vsh.column_mut(0),
+        )?;
+        self.fourth_order.accumulate_shell_resolved_potential_response_into(
+            basis,
+            qsh.view(),
+            dqsh.view(),
+            potential.vsh.column_mut(0),
+        )?;
+        Ok(())
+    }
+
     fn add_potential_with_component_trace(
         &mut self,
         _structure: &Structure,
@@ -803,6 +955,88 @@ impl Expansion {
         self.ensure_third_order_tau(basis)?;
         let third_order = self.third_order.energy(basis, qat.view(), qsh.view())?;
         let fourth_order = self.fourth_order.shell_resolved_energy(basis, qsh.view())?;
+        Ok(Energy {
+            first_order_onsite,
+            first_order_offsite,
+            second_order,
+            third_order,
+            fourth_order,
+            total: first_order_onsite
+                + first_order_offsite
+                + second_order
+                + third_order
+                + fourth_order,
+        })
+    }
+
+    /// Evaluate the directional derivative `dq^T V_TB(q_0; R)` of each shell-TB energy
+    /// component along `response` (`dq_at`, `dq_sh`) at base `wfn` (`q_at`, `q_sh`).
+    pub fn energy_response(
+        &mut self,
+        basis: &BasisSet,
+        wfn: &ElectronicState,
+        response: &ElectronicState,
+    ) -> Result<Energy> {
+        let qsh = wfn.qsh.first().ok_or_else(|| {
+            Error::InvalidInput("g-xTB shell TB needs charge-channel shell charges".to_string())
+        })?;
+        let qat = wfn.qat.first().ok_or_else(|| {
+            Error::InvalidInput("g-xTB shell TB needs charge-channel atomic charges".to_string())
+        })?;
+        let dqsh = response.qsh.first().ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB shell TB response needs charge-channel shell charges".to_string(),
+            )
+        })?;
+        let dqat = response.qat.first().ok_or_else(|| {
+            Error::InvalidInput(
+                "g-xTB shell TB response needs charge-channel atomic charges".to_string(),
+            )
+        })?;
+        validate_shell_tb_charge_inputs(basis, qsh, qat)?;
+        validate_shell_tb_charge_inputs(basis, dqsh, dqat)?;
+
+        let mut vat = Array1::zeros(qat.len());
+        let mut vsh = Array1::zeros(basis.nsh);
+        self.first_order.accumulate_onsite_potential_into(
+            basis,
+            qat.view(),
+            qsh.view(),
+            vat.view_mut(),
+            vsh.view_mut(),
+        )?;
+        let first_order_onsite = dqat.dot(&vat) + dqsh.dot(&vsh);
+
+        self.ensure_first_order_offsite_potential(basis)?;
+        let first_order_offsite = dqsh.dot(self.cached_first_order_offsite_potential());
+
+        vsh.fill(0.0);
+        self.second_order_cache
+            .as_mut()
+            .expect("Eq.101 cache was ensured before TB2 energy response")
+            .accumulate_potential_into(qsh, vsh.view_mut())?;
+        let second_order = dqsh.dot(&vsh);
+
+        self.ensure_third_order_tau(basis)?;
+        vat.fill(0.0);
+        vsh.fill(0.0);
+        self.third_order.accumulate_potential_into(
+            basis,
+            qat.view(),
+            qsh.view(),
+            vat.view_mut(),
+            vsh.view_mut(),
+        )?;
+        let third_order = dqat.dot(&vat) + dqsh.dot(&vsh);
+
+        vsh.fill(0.0);
+        self.fourth_order.accumulate_shell_resolved_potential_into(
+            basis,
+            qsh.view(),
+            vsh.view_mut(),
+        )?;
+        let fourth_order = dqsh.dot(&vsh);
+
         Ok(Energy {
             first_order_onsite,
             first_order_offsite,
@@ -1140,6 +1374,319 @@ impl Expansion {
         out.rebuild_total();
         Ok(out)
     }
+
+    /// Evaluate the exact fixed-charge mixed derivative `(d^2 E_TB / dq dR) . dq`
+    /// along `(atomic_charge_response, shell_charge_response)` at fixed base
+    /// `(atomic_charges, shell_charges)`.
+    pub fn fixed_charge_explicit_gradient_response(
+        &mut self,
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        coordination_number_derivatives: ArrayView3<'_, Real>,
+        atomic_charges: ArrayView1<'_, Real>,
+        shell_charges: ArrayView1<'_, Real>,
+        atomic_charge_response: ArrayView1<'_, Real>,
+        shell_charge_response: ArrayView1<'_, Real>,
+    ) -> Result<GxtbShellTbFixedChargeGradient> {
+        let zero_lattice_derivatives = Array3::zeros((3, 3, structure.natoms));
+        self.fixed_charge_explicit_gradient_response_with_cn_lattice_derivatives(
+            structure,
+            basis,
+            coordination_numbers,
+            coordination_number_derivatives,
+            zero_lattice_derivatives.view(),
+            atomic_charges,
+            shell_charges,
+            atomic_charge_response,
+            shell_charge_response,
+        )
+    }
+
+    /// Variational fixed-charge mixed derivative `(d^2 E_TB / dq dR) . dq` and
+    /// lattice virial response including CN response to lattice strain.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fixed_charge_explicit_gradient_response_with_cn_lattice_derivatives(
+        &mut self,
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        coordination_number_derivatives: ArrayView3<'_, Real>,
+        coordination_number_lattice_derivatives: ArrayView3<'_, Real>,
+        atomic_charges: ArrayView1<'_, Real>,
+        shell_charges: ArrayView1<'_, Real>,
+        atomic_charge_response: ArrayView1<'_, Real>,
+        shell_charge_response: ArrayView1<'_, Real>,
+    ) -> Result<GxtbShellTbFixedChargeGradient> {
+        validate_gxtb_shell_tb_inputs(
+            "fixed-charge gradient response",
+            structure,
+            basis,
+            coordination_numbers,
+        )?;
+        validate_shell_tb_charge_inputs(
+            basis,
+            &shell_charges.to_owned(),
+            &atomic_charges.to_owned(),
+        )?;
+        validate_shell_tb_charge_inputs(
+            basis,
+            &shell_charge_response.to_owned(),
+            &atomic_charge_response.to_owned(),
+        )?;
+        if coordination_number_derivatives.dim() != (3, structure.natoms, structure.natoms) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB shell-TB fixed-charge gradient response CN derivative tensor needs shape (3, {}, {}), got {:?}",
+                structure.natoms,
+                structure.natoms,
+                coordination_number_derivatives.dim()
+            )));
+        }
+        if coordination_number_lattice_derivatives.dim() != (3, 3, structure.natoms) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB shell-TB fixed-charge gradient response CN lattice-derivative tensor needs shape (3, 3, {}), got {:?}",
+                structure.natoms,
+                coordination_number_lattice_derivatives.dim()
+            )));
+        }
+
+        self.ensure_second_order_cache(basis)?;
+        let mut out = GxtbShellTbFixedChargeGradient::new(structure.natoms);
+        let mut d_edcn_tb1_onsite = Array1::zeros(structure.natoms);
+        let mut d_edcn_tb1_offsite = Array1::zeros(structure.natoms);
+        let mut d_edcn_tb3 = Array1::zeros(structure.natoms);
+
+        let fixed_shell_charges = shell_charges.to_owned();
+        let fixed_shell_charge_response = shell_charge_response.to_owned();
+        let (tb2_gradient, tb2_sigma) = self
+            .second_order_cache
+            .as_mut()
+            .expect("Eq.101 cache was ensured before TB2 gradient response")
+            .fixed_charge_gradient_sigma_response(
+                &self.second_order,
+                structure,
+                basis,
+                &fixed_shell_charges,
+                &fixed_shell_charge_response,
+            )?;
+        out.second_order.assign(&tb2_gradient);
+        out.second_order_sigma.assign(&tb2_sigma);
+        let d_edcn_tb2 = self
+            .second_order_cache
+            .as_mut()
+            .expect("Eq.101 cache was ensured before TB2 CN adjoint response")
+            .coordination_number_adjoint_response(
+                &self.second_order,
+                structure,
+                basis,
+                coordination_numbers,
+                &fixed_shell_charges,
+                &fixed_shell_charge_response,
+            )?;
+
+        for iat in 0..structure.natoms {
+            let z = structure.elements[iat].atomic_number() as usize;
+            let switch = gxtb_tb1_discontinuity_switch(atomic_charges[iat]);
+            let dswitch = gxtb_tb1_discontinuity_derivative(atomic_charges[iat])
+                * atomic_charge_response[iat];
+            let start = basis.ish_at[iat];
+            for local_shell in 0..basis.nsh_at[iat] {
+                let ish = start + local_shell;
+                let dmu_dcn = gxtb_tb1_onsite_chemical_potential_cn_derivative(
+                    z,
+                    local_shell,
+                    coordination_numbers[iat],
+                )
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "g-xTB TB1 missing CN derivative for atomic number {z} shell {local_shell}"
+                    ))
+                })?;
+                d_edcn_tb1_onsite[iat] +=
+                    (shell_charge_response[ish] * switch + shell_charges[ish] * dswitch) * dmu_dcn;
+            }
+        }
+
+        let reference = self.first_order.reference_shell_charge().clone();
+        let (tb1_offsite_gradient, tb1_offsite_sigma) = self
+            .second_order_cache
+            .as_mut()
+            .expect("Eq.101 cache was ensured before TB1 offsite gradient response")
+            .inner
+            .bilinear_fixed_charge_gradient_sigma(
+                self.second_order.effective_coulomb(),
+                structure,
+                basis,
+                &fixed_shell_charge_response,
+                &reference,
+                false,
+            )?;
+        out.first_order_offsite.assign(&tb1_offsite_gradient);
+        out.first_order_offsite_sigma.assign(&tb1_offsite_sigma);
+
+        let dkernel_dgamma = self
+            .second_order_cache
+            .as_mut()
+            .expect("Eq.101 cache was ensured before TB1 CN adjoint response")
+            .inner
+            .gamma_derivative_matrix(self.second_order.effective_coulomb(), structure, basis)?;
+        for ish in 0..basis.nsh {
+            let iat = basis.sh2at[ish];
+            let local_i = ish - basis.ish_at[iat];
+            let ui = self.second_order.shell_hardness[[local_i, iat]];
+            let dui_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
+                structure.elements[iat].atomic_number() as usize,
+                local_i,
+                coordination_numbers[iat],
+            )?;
+
+            for jsh in 0..=ish {
+                let jat = basis.sh2at[jsh];
+                let local_j = jsh - basis.ish_at[jat];
+                let uj = self.second_order.shell_hardness[[local_j, jat]];
+                let duj_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
+                    structure.elements[jat].atomic_number() as usize,
+                    local_j,
+                    coordination_numbers[jat],
+                )?;
+                let pair_weight = if ish == jsh {
+                    fixed_shell_charge_response[ish] * reference[ish]
+                } else {
+                    fixed_shell_charge_response[ish] * reference[jsh]
+                        + fixed_shell_charge_response[jsh] * reference[ish]
+                };
+                if pair_weight == 0.0 {
+                    continue;
+                }
+                let d_a_dgamma = dkernel_dgamma[[jsh, ish]] - if iat == jat { 1.0 } else { 0.0 };
+                d_edcn_tb1_offsite[iat] +=
+                    pair_weight * d_a_dgamma * harmonic_average_derivative_lhs(ui, uj) * dui_dcn;
+                d_edcn_tb1_offsite[jat] +=
+                    pair_weight * d_a_dgamma * harmonic_average_derivative_rhs(ui, uj) * duj_dcn;
+            }
+        }
+
+        for ish in 0..basis.nsh {
+            let iat = basis.sh2at[ish];
+            let local_i = ish - basis.ish_at[iat];
+            let ui = self.second_order.shell_hardness[[local_i, iat]];
+            let dui_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
+                structure.elements[iat].atomic_number() as usize,
+                local_i,
+                coordination_numbers[iat],
+            )?;
+            let gamma_i = self.third_order.shell_hubbard_derivatives[ish];
+
+            for jsh in 0..basis.nsh {
+                let jat = basis.sh2at[jsh];
+                let local_j = jsh - basis.ish_at[jat];
+                let uj = self.second_order.shell_hardness[[local_j, jat]];
+                let duj_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
+                    structure.elements[jat].atomic_number() as usize,
+                    local_j,
+                    coordination_numbers[jat],
+                )?;
+                let qi = shell_charges[ish];
+                let qj = shell_charges[jsh];
+                let dqi = shell_charge_response[ish];
+                let dqj = shell_charge_response[jsh];
+                // Directional derivative of current_ij = gamma_i * qi^2 * qj / 3.
+                let d_current_ij = gamma_i * (2.0 * qi * dqi * qj + qi * qi * dqj) / 3.0;
+
+                let mut dtau_ij_dui = 0.0;
+                let mut dtau_ij_duj = 0.0;
+                for itrans in 0..self.translations.nrows() {
+                    let vec = [
+                        structure.positions[iat].x
+                            - structure.positions[jat].x
+                            - self.translations[[itrans, 0]],
+                        structure.positions[iat].y
+                            - structure.positions[jat].y
+                            - self.translations[[itrans, 1]],
+                        structure.positions[iat].z
+                            - structure.positions[jat].z
+                            - self.translations[[itrans, 2]],
+                    ];
+                    let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+                    if r2 <= 1.0e-24 {
+                        if iat == jat {
+                            dtau_ij_dui += gxtb_tb3_onsite_tau_derivative_lhs(ui, uj);
+                            dtau_ij_duj += gxtb_tb3_onsite_tau_derivative_rhs(ui, uj);
+                        }
+                        continue;
+                    }
+                    let r = r2.sqrt();
+                    let dtau_ij_dr_over_r =
+                        gxtb_tb3_offsite_tau_radial_derivative_over_r(ui, uj, r);
+                    let coeff = d_current_ij * dtau_ij_dr_over_r;
+                    let pair = [coeff * vec[0], coeff * vec[1], coeff * vec[2]];
+                    if iat != jat {
+                        add_shell_tb_gradient_pair(&mut out.third_order, iat, jat, &pair);
+                    }
+                    for row in 0..3 {
+                        for col in 0..3 {
+                            out.third_order_sigma[[row, col]] += pair[row] * vec[col];
+                        }
+                    }
+                    dtau_ij_dui += gxtb_tb3_offsite_tau_hardness_derivative_lhs(ui, uj, r);
+                    dtau_ij_duj += gxtb_tb3_offsite_tau_hardness_derivative_rhs(ui, uj, r);
+                }
+
+                d_edcn_tb3[iat] += d_current_ij * dtau_ij_dui * dui_dcn;
+                d_edcn_tb3[jat] += d_current_ij * dtau_ij_duj * duj_dcn;
+            }
+        }
+
+        out.first_order_onsite_dedcn.assign(&d_edcn_tb1_onsite);
+        out.first_order_offsite_dedcn.assign(&d_edcn_tb1_offsite);
+        out.second_order_dedcn.assign(&d_edcn_tb2);
+        out.third_order_dedcn.assign(&d_edcn_tb3);
+
+        chain_shell_tb_cn_gradient(
+            &mut out.first_order_onsite,
+            &d_edcn_tb1_onsite,
+            coordination_number_derivatives,
+        );
+        chain_shell_tb_cn_gradient(
+            &mut out.first_order_offsite,
+            &d_edcn_tb1_offsite,
+            coordination_number_derivatives,
+        );
+        chain_shell_tb_cn_gradient(
+            &mut out.second_order,
+            &d_edcn_tb2,
+            coordination_number_derivatives,
+        );
+        chain_shell_tb_cn_gradient(
+            &mut out.third_order,
+            &d_edcn_tb3,
+            coordination_number_derivatives,
+        );
+
+        chain_shell_tb_cn_sigma(
+            &mut out.first_order_onsite_sigma,
+            &d_edcn_tb1_onsite,
+            coordination_number_lattice_derivatives,
+        );
+        chain_shell_tb_cn_sigma(
+            &mut out.first_order_offsite_sigma,
+            &d_edcn_tb1_offsite,
+            coordination_number_lattice_derivatives,
+        );
+        chain_shell_tb_cn_sigma(
+            &mut out.second_order_sigma,
+            &d_edcn_tb2,
+            coordination_number_lattice_derivatives,
+        );
+        chain_shell_tb_cn_sigma(
+            &mut out.third_order_sigma,
+            &d_edcn_tb3,
+            coordination_number_lattice_derivatives,
+        );
+
+        out.rebuild_total();
+        Ok(out)
+    }
 }
 
 /// g-xTB first-order shell TB model.
@@ -1271,6 +1818,47 @@ impl FirstOrder {
             atom_potential[iat] += atom_derivative;
         }
 
+        Ok(())
+    }
+
+    /// Directional derivative of [`Self::accumulate_onsite_potential_into`].
+    ///
+    /// With `V_sh,l = mu_l f(q_A)` and `V_at,A = sum_l mu_l q_l f'(q_A)` the exact
+    /// tangent along `(dq_at, dq_sh)` is
+    /// `dV_sh,l = mu_l f'(q_A) dq_A` and
+    /// `dV_at,A = sum_l mu_l (dq_l f'(q_A) + q_l f''(q_A) dq_A)`.
+    pub fn accumulate_onsite_potential_response_into(
+        &self,
+        basis: &BasisSet,
+        atomic_charges: ArrayView1<'_, Real>,
+        shell_charges: ArrayView1<'_, Real>,
+        atomic_charge_response: ArrayView1<'_, Real>,
+        shell_charge_response: ArrayView1<'_, Real>,
+        mut atom_potential: ArrayViewMut1<'_, Real>,
+        mut shell_potential: ArrayViewMut1<'_, Real>,
+    ) -> Result<()> {
+        validate_tb1_charge_inputs(self, basis, atomic_charges, shell_charges)?;
+        validate_tb1_charge_inputs(self, basis, atomic_charge_response, shell_charge_response)?;
+        if atom_potential.len() != atomic_charges.len() || shell_potential.len() != basis.nsh {
+            return Err(Error::InvalidInput(
+                "g-xTB TB1 onsite response potential has the wrong shape".to_string(),
+            ));
+        }
+        for iat in 0..atomic_charges.len() {
+            let d1 = gxtb_tb1_discontinuity_derivative(atomic_charges[iat]);
+            let d2 = gxtb_tb1_discontinuity_second_derivative(atomic_charges[iat]);
+            let dq = atomic_charge_response[iat];
+            let mut atom_response = 0.0;
+            let start = basis.ish_at[iat];
+            for shell in 0..basis.nsh_at[iat] {
+                let ish = start + shell;
+                let mu = self.onsite_chemical_potential[ish];
+                shell_potential[ish] += mu * d1 * dq;
+                atom_response +=
+                    mu * (shell_charge_response[ish] * d1 + shell_charges[ish] * d2 * dq);
+            }
+            atom_potential[iat] += atom_response;
+        }
         Ok(())
     }
 
@@ -2027,6 +2615,51 @@ impl ThirdOrder {
         Ok(())
     }
 
+    /// Exact tangent of [`Self::accumulate_shell_resolved_potential_into`].
+    ///
+    /// `V_i = 2 q_i g_i u_i + (1/3) sum_j tau_ji g_j q_j^2` with
+    /// `u_i = (1/3) sum_j tau_ij q_j`, hence
+    /// `dV_i = 2 dq_i g_i u_i + 2 q_i g_i du_i + (2/3) sum_j tau_ji g_j q_j dq_j`.
+    pub fn accumulate_shell_resolved_potential_response_into(
+        &self,
+        basis: &BasisSet,
+        shell_charges: ArrayView1<'_, Real>,
+        shell_charge_response: ArrayView1<'_, Real>,
+        mut shell_potential: ArrayViewMut1<'_, Real>,
+    ) -> Result<()> {
+        validate_tb3_shell_charges(self, basis, shell_charges)?;
+        validate_tb3_shell_charges(self, basis, shell_charge_response)?;
+        if shell_potential.len() != basis.nsh {
+            return Err(Error::InvalidInput(
+                "g-xTB TB3 response potential has the wrong length".to_string(),
+            ));
+        }
+        for ish in 0..basis.nsh {
+            let mut u = 0.0;
+            let mut du = 0.0;
+            for jsh in 0..basis.nsh {
+                u += self.tau_matrix[[ish, jsh]] * shell_charges[jsh];
+                du += self.tau_matrix[[ish, jsh]] * shell_charge_response[jsh];
+            }
+            u /= 3.0;
+            du /= 3.0;
+            let g = self.shell_hubbard_derivatives[ish];
+            shell_potential[ish] += 2.0 * shell_charge_response[ish] * g * u
+                + 2.0 * shell_charges[ish] * g * du;
+        }
+        for ish in 0..basis.nsh {
+            let mut sum = 0.0;
+            for jsh in 0..basis.nsh {
+                sum += self.tau_matrix[[jsh, ish]]
+                    * self.shell_hubbard_derivatives[jsh]
+                    * shell_charges[jsh]
+                    * shell_charge_response[jsh];
+            }
+            shell_potential[ish] += 2.0 * sum / 3.0;
+        }
+        Ok(())
+    }
+
     /// Accumulate the sole production/current-release TB3 potential.
     ///
     /// The current-release TB3 term is shell-only, so the atom potential is
@@ -2198,6 +2831,31 @@ impl FourthOrder {
         Ok(())
     }
 
+    /// Exact tangent of [`Self::accumulate_shell_resolved_potential_into`]:
+    /// `dV_i = g_i q_i^2 dq_i / 2`.
+    pub fn accumulate_shell_resolved_potential_response_into(
+        &self,
+        basis: &BasisSet,
+        shell_charges: ArrayView1<'_, Real>,
+        shell_charge_response: ArrayView1<'_, Real>,
+        mut shell_potential: ArrayViewMut1<'_, Real>,
+    ) -> Result<()> {
+        if shell_charges.len() != basis.nsh
+            || shell_charge_response.len() != basis.nsh
+            || shell_potential.len() != basis.nsh
+        {
+            return Err(Error::InvalidInput(
+                "g-xTB TB4 response vectors must have one entry per shell".to_string(),
+            ));
+        }
+        let derivatives = self.shell_hubbard_derivatives(basis)?;
+        for ish in 0..basis.nsh {
+            shell_potential[ish] +=
+                shell_charges[ish].powi(2) * derivatives[ish] * shell_charge_response[ish] / 2.0;
+        }
+        Ok(())
+    }
+
     /// Build the sole production/current-release fourth-order shell potential.
     pub fn shell_resolved_potential(
         &self,
@@ -2277,6 +2935,19 @@ fn gxtb_tb1_discontinuity_derivative_with_weight(weight: Real, charge: Real) -> 
         * GXTB_TB1_ERF_SCALE
         * GXTB_TB1_TWO_OVER_SQRT_PI
         * ((-minus * minus).exp() + (-plus * plus).exp())
+}
+
+/// Second derivative `d2 f^(1)(q_A)/dq_A^2` of the current-release gate.
+pub fn gxtb_tb1_discontinuity_second_derivative(charge: Real) -> Real {
+    let weight = 0.5;
+    let minus = (charge - GXTB_TB1_CHARGE_OFFSET) * GXTB_TB1_ERF_SCALE;
+    let plus = (charge + GXTB_TB1_CHARGE_OFFSET) * GXTB_TB1_ERF_SCALE;
+    weight
+        * GXTB_TB1_DAMPING_STRENGTH
+        * GXTB_TB1_ERF_SCALE
+        * GXTB_TB1_ERF_SCALE
+        * GXTB_TB1_TWO_OVER_SQRT_PI
+        * (-2.0 * minus * (-minus * minus).exp() - 2.0 * plus * (-plus * plus).exp())
 }
 
 pub fn gxtb_tb2_base_shell_hardness(atomic_number: usize, shell: usize) -> Option<Real> {

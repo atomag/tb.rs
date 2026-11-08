@@ -75,6 +75,31 @@ impl DispersionCorrection {
         }
     }
 
+    /// Accumulate the exact fixed-charge mixed derivative `(d^2 E_disp / dq dR) . dq`
+    /// and virial along `response_wavefunction` at fixed `base_wavefunction`.
+    #[inline]
+    pub fn accumulate_scf_gradient_sigma_response(
+        &self,
+        structure: &Structure,
+        cache: &mut ContainerCache,
+        base_wavefunction: &ElectronicState,
+        response_wavefunction: &ElectronicState,
+        gradient: &mut Array2<Real>,
+        sigma: &mut Array2<Real>,
+    ) -> Result<()> {
+        match self {
+            Self::None | Self::D3(_) => Ok(()),
+            Self::D4(model) => model.accumulate_scf_gradient_sigma_response(
+                structure,
+                cache,
+                base_wavefunction,
+                response_wavefunction,
+                gradient,
+                sigma,
+            ),
+        }
+    }
+
     /// Evaluate the complete charge-independent dispersion energy.
     #[inline]
     pub fn non_scf_energy(

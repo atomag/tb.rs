@@ -35,6 +35,7 @@ pub mod one_electron;
 pub mod parameters;
 pub mod prepare;
 pub mod repulsion;
+pub mod orbital_response;
 pub mod response;
 pub mod scf;
 mod support;
@@ -42,7 +43,11 @@ mod support;
 #[cfg(feature = "gxtb-audit")]
 pub mod audit;
 
-pub use calculation::{CpuDensityRequest, GxtbCalculation, GxtbCpuDensityEvaluation};
+pub use calculation::{
+    CpuDensityRequest, GxtbCalculation, GxtbCpuDensityEvaluation, GxtbExchangeMixedDerivative,
+    GxtbFockResponse, GxtbPotentialAndExchangeMixedDerivative, GxtbPotentialSectorMixedDerivative,
+    GxtbTbAesMixedDerivative, GxtbUnrestrictedFockResponse,
+};
 pub use sampling::{GxtbPeriodicSampling, GxtbSampledResult, GxtbPhaseTranslationCheck};
 pub use root_search::{GxtbCpuRootSearch, CpuRootSeed, CpuRootDecision, CpuRootTrialReport, CpuRootThermalTrialReport,
     CpuRootCertificate, CpuRootSpinCheck, CpuRootWork, CpuRootReference, CpuRootContinuation,

@@ -2,6 +2,60 @@ use super::*;
 use mctc::io::Element;
 
 #[test]
+fn periodic_becke_weight_gradient_matches_displaced_grid() {
+    let lattice = nalgebra::Matrix3::new(
+        8.0, 0.4, 0.1,
+        0.0, 9.0, 0.2,
+        0.0, 0.0, 10.0,
+    );
+    let structure = Structure::new(
+        vec![Element::O, Element::H, Element::H],
+        vec![
+            [0.4, 0.3, 0.5].into(),
+            [6.95, 0.5, 0.65].into(),
+            [0.55, 1.9, 0.42].into(),
+        ],
+    ).unwrap().with_lattice(mctc::io::Lattice::new(lattice), mctc::io::PeriodicBoundary::Bulk);
+    let grid = MolecularGrid::build(&structure, 0, true).unwrap();
+    let weights: Vec<f64> = grid.coords.iter().zip(&grid.atom_indices)
+        .enumerate().map(|(index, (point, &host))| {
+            let origin = &structure.positions[host];
+            let r2 = (point[0] - origin[0]).powi(2)
+                + (point[1] - origin[1]).powi(2)
+                + (point[2] - origin[2]).powi(2);
+            (-0.2 * r2).exp() * (1.0 + 0.3 * (index as f64 * 0.71).sin())
+        }).collect();
+    let mut analytic = ndarray::Array2::zeros((structure.natoms, 3));
+    grid.accumulate_weight_nuclear_gradient(&structure, &weights, &mut analytic).unwrap();
+    let scalar = |geometry: &Structure| {
+        let displaced = MolecularGrid::build(geometry, 0, true).unwrap();
+        assert_eq!(displaced.atom_indices, grid.atom_indices);
+        displaced.weights.iter().zip(&weights).map(|(w, d)| w * d).sum::<f64>()
+    };
+    let h = 1e-5;
+    let mut max_err = 0.0_f64;
+    let mut signal = 0.0_f64;
+    for atom in 0..structure.natoms {
+        for axis in 0..3 {
+            let mut plus = structure.clone();
+            let mut minus = structure.clone();
+            plus.positions[atom][axis] += h;
+            minus.positions[atom][axis] -= h;
+            let fd = (scalar(&plus) - scalar(&minus)) / (2.0 * h);
+            max_err = max_err.max((analytic[[atom, axis]] - fd).abs());
+            signal = signal.max(fd.abs());
+        }
+    }
+    assert!(analytic.iter().all(|v| v.is_finite()));
+    assert!(signal > 1e-4, "periodic Becke derivative signal is too small: {signal:e}");
+    for axis in 0..3 {
+        assert!(analytic.column(axis).sum().abs() < 1e-10);
+    }
+    println!("PERIODIC_BECKE_WEIGHT_FD signal={signal:.3e} max_err={max_err:.3e}");
+    assert!(max_err < 2e-7, "periodic Becke weight derivative error {max_err:e}");
+}
+
+#[test]
 fn becke_distance_screening_preserves_the_original_switch() {
     for adjustment in [-0.5, 0.0, 0.5] {
         let pair = BeckePair { left: 0, right: 1, centre_distance: 2.0, radius_adjustment: adjustment };

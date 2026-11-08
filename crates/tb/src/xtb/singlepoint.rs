@@ -68,7 +68,7 @@ use crate::xtb::h0::{
     gxtb_h0_local_centered_anisotropy_field_adjoint,
     gxtb_h0_local_centered_anisotropy_fixed_field_derivative,
     gxtb_h0_qvszp_basis_derivative_adjoint, gxtb_h0_qvszp_basis_derivative_hamiltonian,
-    gxtb_h0_qvszp_normal_effective_charge_adjoint, CoreHamiltonian,
+    gxtb_h0_qvszp_normal_effective_charge_adjoint_with_anisotropy, CoreHamiltonian,
     GxtbCartesianDerivativeComponent, HamiltonianDerivativeContext, HamiltonianGradientWorkspace,
     HamiltonianMatrixInput, HamiltonianSpinInputs,
 };
@@ -152,6 +152,8 @@ pub(crate) fn xtb_gxtb_fixed_density_electronic_matrices(
 
 include!("singlepoint/fixed_density.rs");
 include!("singlepoint/stationary_derivatives.rs");
+include!("singlepoint/fock_response.rs");
+include!("singlepoint/potential_mixed_derivative.rs");
 
 pub(crate) fn xtb_singlepoint_with_runtime(
     mol: &Structure,
@@ -1432,12 +1434,12 @@ enum GxtbQvszpNormalAdjointSource<'a, 'potential> {
     RuntimeFinalPotential {
         potential: &'a FinalizedScfPotential<'potential>,
         derivative_context: &'a HamiltonianDerivativeContext,
-        exchange_shell_potential: &'a Array1<Real>,
+        exchange_shell_potential: Option<ArrayView1<'a, Real>>,
         /// Accepted charge-channel shell populations from the converged
         /// wavefunction.  The runtime already owns these values; rebuilding a
         /// fixed-density wavefunction here repeated the full multipole
         /// population analysis during every final derivative evaluation.
-        shell_charges: ArrayView1<'a, Real>,
+        shell_charges: Option<ArrayView1<'a, Real>>,
         /// Finite ACP coefficient adjoint produced together with its Cartesian
         /// derivative in the shared AO--auxiliary primitive traversal.
         prepared_finite_acp_basis_response: Option<&'a Array1<Real>>,
@@ -1448,6 +1450,10 @@ enum GxtbQvszpNormalAdjointSource<'a, 'potential> {
         /// Cartesian derivative traversal.  When present, the later q-vSZP
         /// chain consumes it directly instead of replaying the H0 pair graph.
         prepared_h0_basis_response: Option<&'a Array1<Real>>,
+        /// Whether to include the density-independent core Hamiltonian
+        /// (`H0 + H_ACP + H_aniso`) q-vSZP coefficient derivatives in addition
+        /// to the AO-lowering and overlap/Pulay terms.
+        include_core_hamiltonian: bool,
     },
     /// Focused component-test surface for the reconstructed fixed-density
     /// scalar ledger. Normal runtime never selects this route.
@@ -1682,13 +1688,23 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
                 potential.vqp.dim(),
             )));
         }
-        if exchange_shell_potential.len() != acp_basis.nsh || shell_charges.len() != acp_basis.nsh {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB q-vSZP runtime shell handoffs have exchange={} charge={} shells, expected {}",
-                exchange_shell_potential.len(),
-                shell_charges.len(),
-                acp_basis.nsh,
-            )));
+        if let Some(exchange_shell_potential) = exchange_shell_potential {
+            if exchange_shell_potential.len() != acp_basis.nsh {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB q-vSZP runtime exchange shell handoff has {} shells, expected {}",
+                    exchange_shell_potential.len(),
+                    acp_basis.nsh,
+                )));
+            }
+        }
+        if let Some(shell_charges) = shell_charges {
+            if shell_charges.len() != acp_basis.nsh {
+                return Err(Error::InvalidInput(format!(
+                    "g-xTB q-vSZP runtime shell-charge handoff has {} shells, expected {}",
+                    shell_charges.len(),
+                    acp_basis.nsh,
+                )));
+            }
         }
     }
 
@@ -1828,11 +1844,12 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
         derivative_context,
         shell_charges: _,
         prepared_finite_acp_basis_response,
+        include_core_hamiltonian,
         ..
     } = normal_source
     {
         let normal_started = collect_timing.then(Instant::now);
-        qeff_adjoint = gxtb_h0_qvszp_normal_effective_charge_adjoint(
+        qeff_adjoint = gxtb_h0_qvszp_normal_effective_charge_adjoint_with_anisotropy(
             &h0,
             mol,
             h0_basis,
@@ -1841,6 +1858,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
             *spin_inputs,
             potential,
             normal_derivative_cgtos,
+            include_core_hamiltonian,
         )?;
         if let Some(started) = normal_started {
             eprintln!(
@@ -1852,7 +1870,7 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
             eprintln!("DBG_QVSZP_DIRECT_H0_NORMAL_ADJOINT {qeff_adjoint:?}");
         }
 
-        {
+        if include_core_hamiltonian {
             let acp_started = collect_timing.then(Instant::now);
             // Released finite (`0d`) ownership is not the same as the periodic
             // (`3d`) callback recovered for O12.  In the released x86 water
@@ -1931,6 +1949,13 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
         }
     }
 
+    let include_core_h0_in_runtime = match normal_source {
+        GxtbQvszpNormalAdjointSource::RuntimeFinalPotential {
+            include_core_hamiltonian,
+            ..
+        } => include_core_hamiltonian,
+        GxtbQvszpNormalAdjointSource::ReconstructedDiagnostic => true,
+    };
     let h0_started = collect_timing.then(Instant::now);
     if let Some(prepared) = prepared_h0_basis_response {
         if prepared.len() != mol.natoms {
@@ -1940,20 +1965,24 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
                 mol.natoms
             )));
         }
-        h0_qeff_adjoint.assign(prepared);
+        if include_core_h0_in_runtime {
+            h0_qeff_adjoint.assign(prepared);
+        }
     } else if runtime_fused_owner {
-        let shell_selfenergy =
-            gxtb_h0_shell_selfenergy_from_internal_cn(&h0, h0_basis, mol, state)?;
-        h0_qeff_adjoint = gxtb_h0_qvszp_basis_derivative_adjoint(
-            &h0,
-            mol,
-            h0_basis,
-            &shell_selfenergy,
-            h0_derivative_cgtos
-                .as_deref()
-                .expect("runtime q-vSZP H0 derivative CGTOs"),
-            charge_density.view(),
-        )?;
+        if include_core_h0_in_runtime {
+            let shell_selfenergy =
+                gxtb_h0_shell_selfenergy_from_internal_cn(&h0, h0_basis, mol, state)?;
+            h0_qeff_adjoint = gxtb_h0_qvszp_basis_derivative_adjoint(
+                &h0,
+                mol,
+                h0_basis,
+                &shell_selfenergy,
+                h0_derivative_cgtos
+                    .as_deref()
+                    .expect("runtime q-vSZP H0 derivative CGTOs"),
+                charge_density.view(),
+            )?;
+        }
     } else {
         let shell_selfenergy =
             gxtb_h0_shell_selfenergy_from_internal_cn(&h0, h0_basis, mol, state)?;
@@ -2591,6 +2620,18 @@ pub fn gxtb_h0_anisotropy_fixed_density_field_adjoint(
     let spin_inputs =
         gxtb_fixed_density_hamiltonian_spin_inputs(mol, components, density, &zero_xmat)?;
     let charge_density = materialize_hamiltonian_matrix_input(spin_inputs.charge_density);
+    gxtb_h0_anisotropy_fixed_density_field_adjoint_from_charge_density(
+        mol,
+        components,
+        charge_density.view(),
+    )
+}
+
+pub(crate) fn gxtb_h0_anisotropy_fixed_density_field_adjoint_from_charge_density(
+    mol: &Structure,
+    components: &PreparedSystem,
+    charge_density: ArrayView2<'_, Real>,
+) -> Result<Array2<Real>> {
     if mol.periodic == PeriodicBoundary::None {
         // With only the central molecular image, the prepared dense normal-
         // basis multipoles retain the complete local-centered operator.  The
@@ -2600,14 +2641,14 @@ pub fn gxtb_h0_anisotropy_fixed_density_field_adjoint(
             &components.acp_basis,
             mol,
             &components.scf_integrals,
-            charge_density.view(),
+            charge_density,
         )?)
     } else {
         Ok(compute_multipole_fused_local_centered_vector_field_adjoint(
             &components.acp_basis,
             mol,
             mol.lattice.as_ref(),
-            charge_density.view(),
+            charge_density,
         )?)
     }
 }
@@ -2620,6 +2661,22 @@ pub fn gxtb_h0_anisotropy_fixed_density_field_response(
     density: &[Array2<Real>],
 ) -> Result<GxtbCartesianDerivativeComponent> {
     let field_adjoint = gxtb_h0_anisotropy_fixed_density_field_adjoint(mol, components, density)?;
+    Ok(gxtb_h0_anisotropy_field_gradient(
+        mol,
+        field_adjoint.view(),
+    )?)
+}
+
+pub(crate) fn gxtb_h0_anisotropy_fixed_density_field_response_from_charge_density(
+    mol: &Structure,
+    components: &PreparedSystem,
+    charge_density: ArrayView2<'_, Real>,
+) -> Result<GxtbCartesianDerivativeComponent> {
+    let field_adjoint = gxtb_h0_anisotropy_fixed_density_field_adjoint_from_charge_density(
+        mol,
+        components,
+        charge_density,
+    )?;
     Ok(gxtb_h0_anisotropy_field_gradient(
         mol,
         field_adjoint.view(),
