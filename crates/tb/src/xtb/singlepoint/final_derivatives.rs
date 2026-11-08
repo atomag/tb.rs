@@ -58,6 +58,27 @@ fn compute_final_derivatives(
     let mut timing = FinalDerivativeTimingSummary::from_env();
     let total_started = timing.as_ref().map(|_| Instant::now());
 
+    if let Some(field) = accuracy.external_electric_field {
+        // ref/tblite/src/tblite/external/field.f90:get_energy gives -E.(R_A q_A+d_A).
+        // The H0 multipole response below already differentiates the density
+        // and local dipole integrals. This is the remaining explicit R_A term,
+        // at fixed accepted charges. A neutral system has zero net field force.
+        let charges = wfn.qat.first().filter(|charges| charges.len() == mol.natoms)
+            .ok_or_else(|| Error::InvalidInput(
+                "electric-field derivatives require accepted atomic charges".into()))?;
+        for (atom, position) in mol.positions.iter().enumerate() {
+            let charge = charges[atom];
+            for axis in 0..3 {
+                gradient[[atom, axis]] -= charge * field[axis];
+                for other in 0..3 {
+                    // Retain the existing symmetric strain convention.
+                    sigma[[axis, other]] -= 0.5 * charge
+                        * (field[axis] * position[other] + field[other] * position[axis]);
+                }
+            }
+        }
+    }
+
     if gradient_components.classical {
         let classical = ensure_classical_prescf(mol, xtb_calc, true, runtime)?;
         if let Some(classical_grad) = classical.gradient.as_ref() {
