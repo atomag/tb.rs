@@ -62,6 +62,8 @@ fn resident_command_batch_hint_preserves_full_budget() {
     assert_eq!(resident_command_batch_cycles(false, true, 2, 1088), 2);
 }
 
+const LARGE_JACOBI_FALLBACK_SWEEPS: usize = 16;
+
 const RESIDENT_EXTRA_ENERGY_SLOTS: usize = 4;
 const RESIDENT_REPULSION_ENERGY_SLOT: usize = 0;
 const RESIDENT_D4_ENERGY_SLOT: usize = 1;
@@ -1324,7 +1326,7 @@ impl GxtbResidentCanonicalMacrocycle {
             diis,
             spectral,
             density_fock,
-            retry_density: (input.max_jacobi_sweeps == 12)
+            retry_density: (input.max_jacobi_sweeps < LARGE_JACOBI_FALLBACK_SWEEPS)
                 .then(|| context.create_output::<f32>("SCF preserved retry density", square))
                 .transpose()?,
             kfock_coefficients,
@@ -2550,17 +2552,15 @@ impl WebGpuContext {
     }
 
     /// Submit the full device-controlled budget and terminal state together.
-    /// Large matrices use a 12-sweep fast tier and retry once at 16 sweeps only
-    /// when the device residual explicitly reports sweep-budget exhaustion.
+    /// Fast tiers below 16 sweeps retry once at 16 sweeps when the device
+    /// residual explicitly reports sweep-budget exhaustion.
     pub(crate) fn run_gxtb_resident_scf_f32(
         &self,
         mut input: GxtbResidentScfExecutionInputF32<'_>,
     ) -> Result<GxtbResidentScfExecutionOutputF32> {
-        const LARGE_JACOBI_FAST_SWEEPS: usize = 12;
-        const LARGE_JACOBI_FALLBACK_SWEEPS: usize = 16;
         // Preserve a successful robust tier for the same geometry and controls.
         // Resetting to the fast tier here would rebuild and fail on every call.
-        if input.max_jacobi_sweeps == LARGE_JACOBI_FAST_SWEEPS {
+        if input.max_jacobi_sweeps < LARGE_JACOBI_FALLBACK_SWEEPS {
             let mut robust = input;
             robust.max_jacobi_sweeps = LARGE_JACOBI_FALLBACK_SWEEPS;
             if self
@@ -2575,7 +2575,7 @@ impl WebGpuContext {
         }
         let result = match self.run_gxtb_resident_scf_once_f32(input) {
             Err(Error::ScfSolver(message))
-                if input.max_jacobi_sweeps == LARGE_JACOBI_FAST_SWEEPS
+                if input.max_jacobi_sweeps < LARGE_JACOBI_FALLBACK_SWEEPS
                     && message.starts_with("resident block-Jacobi sweep budget exhausted") =>
             {
                 let failed = self
@@ -3537,6 +3537,14 @@ mod tests {
         context: &WebGpuContext,
         convergence: GxtbResidentConvergenceSettings,
     ) -> GxtbResidentCanonicalMacrocycle {
+        build_tiny_macrocycle_with_sweep_budget(context, convergence, 32)
+    }
+
+    fn build_tiny_macrocycle_with_sweep_budget(
+        context: &WebGpuContext,
+        convergence: GxtbResidentConvergenceSettings,
+        max_jacobi_sweeps: usize,
+    ) -> GxtbResidentCanonicalMacrocycle {
         prepare_static_graphs(
             context,
             &TINY_SHELL_TO_ATOM,
@@ -3585,7 +3593,7 @@ mod tests {
                 orthogonalizer: &orthogonalizer,
                 orthogonalizer_status: &orthogonalizer_status,
                 electron_counts: [1.0, 1.0],
-                max_jacobi_sweeps: 32,
+                max_jacobi_sweeps,
                 jacobi_tolerance: 1.0e-6,
                 mulliken: GxtbMullikenInputF32 {
                     overlap: &TINY_OVERLAP,
@@ -3623,6 +3631,66 @@ mod tests {
             bytemuck::cast_slice(&TINY_INITIAL_FOCK),
         );
         graph
+    }
+
+    #[test]
+    fn resident_fast_sweep_tiers_preserve_retry_density() {
+        let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+        for (budget, preserves_density) in [(2, true), (6, true), (12, true), (16, false), (32, false)] {
+            let graph = build_tiny_macrocycle_with_sweep_budget(
+                &context,
+                GxtbResidentConvergenceSettings::default(),
+                budget,
+            );
+            assert_eq!(graph.retry_density.is_some(), preserves_density, "sweep budget {budget}");
+            if let Some(snapshot) = graph.retry_density.as_ref() {
+                assert_eq!(snapshot.size(), (graph.square * size_of::<f32>()) as u64);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "release acceptance: all 6N caffeine vibration force evaluations"]
+    fn resident_caffeine_vibrational_displacements_complete() {
+        use crate::{ElectronicTemperature, Gxtb, ScfOptions, StateReuse};
+        use mctc::io::{read_structure, CoordinateUnit};
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../bench_data/caffeine.xyz");
+        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+        let mut calculation = Gxtb::default()
+            .with_execution(crate::xtb::gxtb::scf::ExecutionPolicy {
+                one_electron: crate::xtb::gxtb::scf::OneElectronPolicy::WebGpuF32Required,
+                scf: crate::xtb::gxtb::scf::IterationPolicy::WebGpuF32ResidentScfRequired,
+            })
+            .prepare(structure.clone())
+            .unwrap();
+        let nao = calculation.basis().nao();
+        assert!((33..=96).contains(&nao), "regression must exercise the six-sweep tier");
+        let options = ScfOptions {
+            electronic_temperature: ElectronicTemperature::Explicit(0.0),
+            ..ScfOptions::default()
+        };
+        let displacement = 0.005 / 0.529177210903;
+        let mut evaluations = 0;
+        for atom in 0..structure.positions.len() {
+            for axis in 0..3 {
+                for sign in [-1.0, 1.0] {
+                    let mut displaced = structure.clone();
+                    displaced.positions[atom][axis] += sign * displacement;
+                    calculation.replace_structure(displaced, StateReuse::Preserve).unwrap();
+                    let result = calculation.gradient(&options).unwrap_or_else(|error| {
+                        panic!("atom {atom}, axis {axis}, sign {sign}: {error}");
+                    });
+                    assert!(result.energy.convergence.converged);
+                    assert!(result.energy.total.is_finite());
+                    assert!(result.gradient.iter().all(|value| value.is_finite()));
+                    evaluations += 1;
+                }
+            }
+        }
+        assert_eq!(evaluations, 6 * structure.positions.len());
+        eprintln!("CAFFEINE_VIBRATION nao={nao} force_evaluations={evaluations} displacement_angstrom=0.005");
     }
 
     #[test]
