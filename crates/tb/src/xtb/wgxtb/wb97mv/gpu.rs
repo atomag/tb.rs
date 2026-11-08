@@ -42,7 +42,6 @@ impl Wb97mVExternalSpace {
                 &mut self.physical.ri,
                 progress,
             )?;
-            self.physical.grid_cache = cache::GridCache::new(0);
             self.physical.gpu = Some(Arc::new(gpu));
         }
         Ok(self)

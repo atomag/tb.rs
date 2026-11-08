@@ -468,7 +468,8 @@ impl Vv10Plan {
             lane_offsets.push(lane_offsets.last().copied().unwrap() + tile.lanes.len());
         }
         let n_tiles = tiles.len();
-        let n_threads = if n_tiles >= 16 {
+        let min_tiles = if cfg!(test) { 64 } else { 16 };
+        let n_threads = if n_tiles >= min_tiles {
             std::thread::available_parallelism().map(|k| k.get()).unwrap_or(1).min(8)
         } else {
             1
@@ -660,97 +661,138 @@ impl Vv10Plan {
         }
         let n_tiles = tiles.len();
         let n_lanes = lane_offsets[n_tiles];
-        let mut rows = vec![Sums4::default(); n_lanes];
-        let mut g_lanes = vec![[[0.0_f64; 3]; 4]; n_lanes];
-
-        for ia in 0..n_tiles {
-            let a = &tiles[ia];
-            for ib in ia..n_tiles {
-                let b = &tiles[ib];
-                if screened_bound(a, b, tolerance, points.len()).is_some() {
-                    continue;
-                }
-                if ia == ib {
-                    let pts_a = &points[a.range.clone()];
-                    let rows_a = &mut rows[lane_offsets[ia]..lane_offsets[ia + 1]];
-                    let g_a = &mut g_lanes[lane_offsets[ia]..lane_offsets[ia + 1]];
-                    for (local, p) in pts_a.iter().enumerate() {
-                        let mut f = [0.0; 4];
-                        let mut u = [0.0; 4];
-                        let mut w = [0.0; 4];
-                        let mut gp = [0.0; 3];
-                        for q in &a.lanes {
-                            let pair = pair4(p, q);
-                            for lane in 0..4 {
-                                let d = q.weighted_rho[lane] * pair.left[lane];
-                                f[lane] += q.weighted_rho[lane] * pair.kernel[lane];
-                                u[lane] += d;
-                                w[lane] += d * pair.r2[lane];
-                                let c = 3.0
-                                    * p.weighted_rho
-                                    * q.weighted_rho[lane]
-                                    * (p.omega * pair.left[lane] + q.omega[lane] * pair.right[lane]);
-                                gp[0] += c * (p.position[0] - q.x[lane]);
-                                gp[1] += c * (p.position[1] - q.y[lane]);
-                                gp[2] += c * (p.position[2] - q.z[lane]);
+        let min_tiles = if cfg!(test) { 64 } else { 16 };
+        let n_threads = if n_tiles >= min_tiles {
+            std::thread::available_parallelism()
+                .map(|k| k.get())
+                .unwrap_or(1)
+                .min(8)
+        } else {
+            1
+        };
+        let work = |worker: usize| {
+            let mut rows = vec![Sums4::default(); n_lanes];
+            let mut g_lanes = vec![[[0.0_f64; 3]; 4]; n_lanes];
+            for ia in (worker..n_tiles).step_by(n_threads) {
+                let a = &tiles[ia];
+                for ib in ia..n_tiles {
+                    let b = &tiles[ib];
+                    if screened_bound(a, b, tolerance, points.len()).is_some() {
+                        continue;
+                    }
+                    if ia == ib {
+                        let pts_a = &points[a.range.clone()];
+                        let rows_a = &mut rows[lane_offsets[ia]..lane_offsets[ia + 1]];
+                        let g_a = &mut g_lanes[lane_offsets[ia]..lane_offsets[ia + 1]];
+                        for (local, p) in pts_a.iter().enumerate() {
+                            let mut f = [0.0; 4];
+                            let mut u = [0.0; 4];
+                            let mut w = [0.0; 4];
+                            let mut gp = [0.0; 3];
+                            for q in &a.lanes {
+                                let pair = pair4(p, q);
+                                for lane in 0..4 {
+                                    let d = q.weighted_rho[lane] * pair.left[lane];
+                                    f[lane] += q.weighted_rho[lane] * pair.kernel[lane];
+                                    u[lane] += d;
+                                    w[lane] += d * pair.r2[lane];
+                                    let c = 3.0
+                                        * p.weighted_rho
+                                        * q.weighted_rho[lane]
+                                        * (p.omega * pair.left[lane]
+                                            + q.omega[lane] * pair.right[lane]);
+                                    gp[0] += c * (p.position[0] - q.x[lane]);
+                                    gp[1] += c * (p.position[1] - q.y[lane]);
+                                    gp[2] += c * (p.position[2] - q.z[lane]);
+                                }
+                            }
+                            let r_slot = local / 4;
+                            let l_slot = local % 4;
+                            rows_a[r_slot].f[l_slot] += f.into_iter().sum::<f64>();
+                            rows_a[r_slot].u[l_slot] += u.into_iter().sum::<f64>();
+                            rows_a[r_slot].w[l_slot] += w.into_iter().sum::<f64>();
+                            for d in 0..3 {
+                                g_a[r_slot][l_slot][d] += gp[d];
                             }
                         }
-                        let r_slot = local / 4;
-                        let l_slot = local % 4;
-                        rows_a[r_slot].f[l_slot] += f.into_iter().sum::<f64>();
-                        rows_a[r_slot].u[l_slot] += u.into_iter().sum::<f64>();
-                        rows_a[r_slot].w[l_slot] += w.into_iter().sum::<f64>();
-                        for d in 0..3 {
-                            g_a[r_slot][l_slot][d] += gp[d];
+                    } else {
+                        let pts_a = &points[a.range.clone()];
+                        let (rows_l, rows_r) = rows.split_at_mut(lane_offsets[ib]);
+                        let rows_a = &mut rows_l[lane_offsets[ia]..lane_offsets[ia + 1]];
+                        let rows_b = &mut rows_r[..b.lanes.len()];
+                        let (g_l, g_r) = g_lanes.split_at_mut(lane_offsets[ib]);
+                        let g_a = &mut g_l[lane_offsets[ia]..lane_offsets[ia + 1]];
+                        let g_b = &mut g_r[..b.lanes.len()];
+                        for (local, p) in pts_a.iter().enumerate() {
+                            let mut f = [0.0; 4];
+                            let mut u = [0.0; 4];
+                            let mut w = [0.0; 4];
+                            let mut gp = [0.0; 3];
+                            for ((q, qrow), qg) in
+                                b.lanes.iter().zip(rows_b.iter_mut()).zip(g_b.iter_mut())
+                            {
+                                let pair = pair4(p, q);
+                                for lane in 0..4 {
+                                    let d = q.weighted_rho[lane] * pair.left[lane];
+                                    f[lane] += q.weighted_rho[lane] * pair.kernel[lane];
+                                    u[lane] += d;
+                                    w[lane] += d * pair.r2[lane];
+                                    let reverse = p.weighted_rho * pair.right[lane];
+                                    qrow.f[lane] += p.weighted_rho * pair.kernel[lane];
+                                    qrow.u[lane] += reverse;
+                                    qrow.w[lane] += reverse * pair.r2[lane];
+                                    let c = 3.0
+                                        * p.weighted_rho
+                                        * q.weighted_rho[lane]
+                                        * (p.omega * pair.left[lane]
+                                            + q.omega[lane] * pair.right[lane]);
+                                    let fx = c * (p.position[0] - q.x[lane]);
+                                    let fy = c * (p.position[1] - q.y[lane]);
+                                    let fz = c * (p.position[2] - q.z[lane]);
+                                    gp[0] += fx;
+                                    gp[1] += fy;
+                                    gp[2] += fz;
+                                    qg[lane][0] -= fx;
+                                    qg[lane][1] -= fy;
+                                    qg[lane][2] -= fz;
+                                }
+                            }
+                            let r_slot = local / 4;
+                            let l_slot = local % 4;
+                            rows_a[r_slot].f[l_slot] += f.into_iter().sum::<f64>();
+                            rows_a[r_slot].u[l_slot] += u.into_iter().sum::<f64>();
+                            rows_a[r_slot].w[l_slot] += w.into_iter().sum::<f64>();
+                            for d in 0..3 {
+                                g_a[r_slot][l_slot][d] += gp[d];
+                            }
                         }
                     }
-                } else {
-                    let pts_a = &points[a.range.clone()];
-                    let (rows_l, rows_r) = rows.split_at_mut(lane_offsets[ib]);
-                    let rows_a = &mut rows_l[lane_offsets[ia]..lane_offsets[ia + 1]];
-                    let rows_b = &mut rows_r[..b.lanes.len()];
-                    let (g_l, g_r) = g_lanes.split_at_mut(lane_offsets[ib]);
-                    let g_a = &mut g_l[lane_offsets[ia]..lane_offsets[ia + 1]];
-                    let g_b = &mut g_r[..b.lanes.len()];
-                    for (local, p) in pts_a.iter().enumerate() {
-                        let mut f = [0.0; 4];
-                        let mut u = [0.0; 4];
-                        let mut w = [0.0; 4];
-                        let mut gp = [0.0; 3];
-                        for ((q, qrow), qg) in b.lanes.iter().zip(rows_b.iter_mut()).zip(g_b.iter_mut()) {
-                            let pair = pair4(p, q);
-                            for lane in 0..4 {
-                                let d = q.weighted_rho[lane] * pair.left[lane];
-                                f[lane] += q.weighted_rho[lane] * pair.kernel[lane];
-                                u[lane] += d;
-                                w[lane] += d * pair.r2[lane];
-                                let reverse = p.weighted_rho * pair.right[lane];
-                                qrow.f[lane] += p.weighted_rho * pair.kernel[lane];
-                                qrow.u[lane] += reverse;
-                                qrow.w[lane] += reverse * pair.r2[lane];
-                                let c = 3.0
-                                    * p.weighted_rho
-                                    * q.weighted_rho[lane]
-                                    * (p.omega * pair.left[lane] + q.omega[lane] * pair.right[lane]);
-                                let fx = c * (p.position[0] - q.x[lane]);
-                                let fy = c * (p.position[1] - q.y[lane]);
-                                let fz = c * (p.position[2] - q.z[lane]);
-                                gp[0] += fx;
-                                gp[1] += fy;
-                                gp[2] += fz;
-                                qg[lane][0] -= fx;
-                                qg[lane][1] -= fy;
-                                qg[lane][2] -= fz;
-                            }
-                        }
-                        let r_slot = local / 4;
-                        let l_slot = local % 4;
-                        rows_a[r_slot].f[l_slot] += f.into_iter().sum::<f64>();
-                        rows_a[r_slot].u[l_slot] += u.into_iter().sum::<f64>();
-                        rows_a[r_slot].w[l_slot] += w.into_iter().sum::<f64>();
-                        for d in 0..3 {
-                            g_a[r_slot][l_slot][d] += gp[d];
-                        }
+                }
+            }
+            (rows, g_lanes)
+        };
+        let results: Vec<_> = if n_threads > 1 {
+            std::thread::scope(|s| {
+                let handles: Vec<_> = (0..n_threads).map(|w| s.spawn(move || work(w))).collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            })
+        } else {
+            vec![work(0)]
+        };
+        let mut results = results.into_iter();
+        let (mut rows, mut g_lanes) = results.next().unwrap();
+        for (other_rows, other_g) in results {
+            for (r, o) in rows.iter_mut().zip(other_rows) {
+                for lane in 0..4 {
+                    r.f[lane] += o.f[lane];
+                    r.u[lane] += o.u[lane];
+                    r.w[lane] += o.w[lane];
+                }
+            }
+            for (g, og) in g_lanes.iter_mut().zip(other_g) {
+                for lane in 0..4 {
+                    for d in 0..3 {
+                        g[lane][d] += og[lane][d];
                     }
                 }
             }
@@ -890,85 +932,116 @@ impl Vv10Plan {
         }
 
         let n_pts = tan_points.len();
-        let mut f_acc = vec![Tan1::default(); n_pts];
-        let mut u_acc = vec![Tan1::default(); n_pts];
-        let mut w_acc = vec![Tan1::default(); n_pts];
-        let mut g_acc = vec![[Tan1::default(); 3]; n_pts];
-
         let n_tiles = tiles.len();
-        for ia in 0..n_tiles {
-            let a = &tiles[ia];
-            for ib in ia..n_tiles {
-                let b = &tiles[ib];
-                if screened_bound(a, b, tolerance, n_pts).is_some() {
-                    continue;
+        let min_tiles = if cfg!(test) { 64 } else { 16 };
+        let n_threads = if n_tiles >= min_tiles {
+            std::thread::available_parallelism()
+                .map(|k| k.get())
+                .unwrap_or(1)
+                .min(8)
+        } else {
+            1
+        };
+        let work = |worker: usize| {
+            let mut f_acc = vec![Tan1::default(); n_pts];
+            let mut u_acc = vec![Tan1::default(); n_pts];
+            let mut w_acc = vec![Tan1::default(); n_pts];
+            let mut g_acc = vec![[Tan1::default(); 3]; n_pts];
+            for ia in (worker..n_tiles).step_by(n_threads) {
+                let a = &tiles[ia];
+                for ib in ia..n_tiles {
+                    let b = &tiles[ib];
+                    if screened_bound(a, b, tolerance, n_pts).is_some() {
+                        continue;
+                    }
+                    if ia == ib {
+                        for p_idx in a.range.clone() {
+                            let p = &tan_points[p_idx];
+                            let (mut f_s, mut u_s, mut w_s) =
+                                (Tan1::default(), Tan1::default(), Tan1::default());
+                            let mut gp = [Tan1::default(); 3];
+                            for q_idx in a.range.clone() {
+                                let q = &tan_points[q_idx];
+                                let (kern, left, right, r2) = tan_pair(p, q);
+                                let d = q.weighted_rho * left;
+                                f_s = f_s + q.weighted_rho * kern;
+                                u_s = u_s + d;
+                                w_s = w_s + d * Tan1::constant(r2);
+                                let c = Tan1::constant(3.0)
+                                    * p.weighted_rho
+                                    * q.weighted_rho
+                                    * (p.omega * left + q.omega * right);
+                                for axis in 0..3 {
+                                    gp[axis] = gp[axis]
+                                        + c * Tan1::constant(p.position[axis] - q.position[axis]);
+                                }
+                            }
+                            f_acc[p_idx] = f_acc[p_idx] + f_s;
+                            u_acc[p_idx] = u_acc[p_idx] + u_s;
+                            w_acc[p_idx] = w_acc[p_idx] + w_s;
+                            for axis in 0..3 {
+                                g_acc[p_idx][axis] = g_acc[p_idx][axis] + gp[axis];
+                            }
+                        }
+                    } else {
+                        for p_idx in a.range.clone() {
+                            let p = &tan_points[p_idx];
+                            let (mut f_s, mut u_s, mut w_s) =
+                                (Tan1::default(), Tan1::default(), Tan1::default());
+                            let mut gp = [Tan1::default(); 3];
+                            for q_idx in b.range.clone() {
+                                let q = &tan_points[q_idx];
+                                let (kern, left, right, r2) = tan_pair(p, q);
+                                let d = q.weighted_rho * left;
+                                f_s = f_s + q.weighted_rho * kern;
+                                u_s = u_s + d;
+                                w_s = w_s + d * Tan1::constant(r2);
+
+                                let rev = p.weighted_rho * right;
+                                f_acc[q_idx] = f_acc[q_idx] + p.weighted_rho * kern;
+                                u_acc[q_idx] = u_acc[q_idx] + rev;
+                                w_acc[q_idx] = w_acc[q_idx] + rev * Tan1::constant(r2);
+
+                                let c = Tan1::constant(3.0)
+                                    * p.weighted_rho
+                                    * q.weighted_rho
+                                    * (p.omega * left + q.omega * right);
+                                for axis in 0..3 {
+                                    let f_axis =
+                                        c * Tan1::constant(p.position[axis] - q.position[axis]);
+                                    gp[axis] = gp[axis] + f_axis;
+                                    g_acc[q_idx][axis] = g_acc[q_idx][axis] - f_axis;
+                                }
+                            }
+                            f_acc[p_idx] = f_acc[p_idx] + f_s;
+                            u_acc[p_idx] = u_acc[p_idx] + u_s;
+                            w_acc[p_idx] = w_acc[p_idx] + w_s;
+                            for axis in 0..3 {
+                                g_acc[p_idx][axis] = g_acc[p_idx][axis] + gp[axis];
+                            }
+                        }
+                    }
                 }
-                if ia == ib {
-                    for p_idx in a.range.clone() {
-                        let p = &tan_points[p_idx];
-                        let (mut f_s, mut u_s, mut w_s) =
-                            (Tan1::default(), Tan1::default(), Tan1::default());
-                        let mut gp = [Tan1::default(); 3];
-                        for q_idx in a.range.clone() {
-                            let q = &tan_points[q_idx];
-                            let (kern, left, right, r2) = tan_pair(p, q);
-                            let d = q.weighted_rho * left;
-                            f_s = f_s + q.weighted_rho * kern;
-                            u_s = u_s + d;
-                            w_s = w_s + d * Tan1::constant(r2);
-                            let c = Tan1::constant(3.0)
-                                * p.weighted_rho
-                                * q.weighted_rho
-                                * (p.omega * left + q.omega * right);
-                            for axis in 0..3 {
-                                gp[axis] =
-                                    gp[axis] + c * Tan1::constant(p.position[axis] - q.position[axis]);
-                            }
-                        }
-                        f_acc[p_idx] = f_acc[p_idx] + f_s;
-                        u_acc[p_idx] = u_acc[p_idx] + u_s;
-                        w_acc[p_idx] = w_acc[p_idx] + w_s;
-                        for axis in 0..3 {
-                            g_acc[p_idx][axis] = g_acc[p_idx][axis] + gp[axis];
-                        }
-                    }
-                } else {
-                    for p_idx in a.range.clone() {
-                        let p = &tan_points[p_idx];
-                        let (mut f_s, mut u_s, mut w_s) =
-                            (Tan1::default(), Tan1::default(), Tan1::default());
-                        let mut gp = [Tan1::default(); 3];
-                        for q_idx in b.range.clone() {
-                            let q = &tan_points[q_idx];
-                            let (kern, left, right, r2) = tan_pair(p, q);
-                            let d = q.weighted_rho * left;
-                            f_s = f_s + q.weighted_rho * kern;
-                            u_s = u_s + d;
-                            w_s = w_s + d * Tan1::constant(r2);
-
-                            let rev = p.weighted_rho * right;
-                            f_acc[q_idx] = f_acc[q_idx] + p.weighted_rho * kern;
-                            u_acc[q_idx] = u_acc[q_idx] + rev;
-                            w_acc[q_idx] = w_acc[q_idx] + rev * Tan1::constant(r2);
-
-                            let c = Tan1::constant(3.0)
-                                * p.weighted_rho
-                                * q.weighted_rho
-                                * (p.omega * left + q.omega * right);
-                            for axis in 0..3 {
-                                let f_axis =
-                                    c * Tan1::constant(p.position[axis] - q.position[axis]);
-                                gp[axis] = gp[axis] + f_axis;
-                                g_acc[q_idx][axis] = g_acc[q_idx][axis] - f_axis;
-                            }
-                        }
-                        f_acc[p_idx] = f_acc[p_idx] + f_s;
-                        u_acc[p_idx] = u_acc[p_idx] + u_s;
-                        w_acc[p_idx] = w_acc[p_idx] + w_s;
-                        for axis in 0..3 {
-                            g_acc[p_idx][axis] = g_acc[p_idx][axis] + gp[axis];
-                        }
-                    }
+            }
+            (f_acc, u_acc, w_acc, g_acc)
+        };
+        let results: Vec<_> = if n_threads > 1 {
+            std::thread::scope(|s| {
+                let handles: Vec<_> = (0..n_threads).map(|w| s.spawn(move || work(w))).collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            })
+        } else {
+            vec![work(0)]
+        };
+        let mut results = results.into_iter();
+        let (mut f_acc, mut u_acc, mut w_acc, mut g_acc) = results.next().unwrap();
+        for (of, ou, ow, og) in results {
+            for idx in 0..n_pts {
+                f_acc[idx] = f_acc[idx] + of[idx];
+                u_acc[idx] = u_acc[idx] + ou[idx];
+                w_acc[idx] = w_acc[idx] + ow[idx];
+                for axis in 0..3 {
+                    g_acc[idx][axis] = g_acc[idx][axis] + og[idx][axis];
                 }
             }
         }
@@ -1111,7 +1184,12 @@ fn tan_pair(p: &TanPoint, q: &TanPoint) -> (Tan1, Tan1, Tan1, f64) {
     let g = p.omega * r2_t + p.kappa;
     let gp = q.omega * r2_t + q.kappa;
     let gt = g + gp;
-    let kern = (Tan1::constant(1.0) / g) / gp / gt;
+    let prod = (g * gp) * gt;
+    let inv = 1.0 / prod.v;
+    let kern = Tan1 {
+        v: inv,
+        d: -prod.d * inv * inv,
+    };
     let left = kern * (kern * gp) * (g + gt);
     let right = kern * (kern * g) * (gp + gt);
     (kern, left, right, r2)

@@ -270,7 +270,8 @@ impl<J: FockJacobian> ClosedShellOrbitalResponse<J> {
         Ok(out)
     }
 
-    /// Preconditioned conjugate gradients for `A x = rhs`.
+    /// Preconditioned conjugate gradients for `A x = rhs`, with preconditioned GMRES fallback
+    /// when `A` has non-positive curvature along a search direction (e.g. periodic gamma-point cells).
     fn solve_a(
         &mut self,
         rhs: &Array2<Real>,
@@ -294,11 +295,8 @@ impl<J: FockJacobian> ClosedShellOrbitalResponse<J> {
         for iteration in 1..=options.max_iterations {
             let ap = self.apply_a(&p)?;
             let curvature = (&p * &ap).sum();
-            if !(curvature > 0.0) || !curvature.is_finite() {
-                return Err(Error::Numerical(format!(
-                    "CPKS operator is not positive definite along the search direction ({curvature:e}); \
-                     the reference is orbitally unstable"
-                )));
+            if !(curvature > 1e-16) || !curvature.is_finite() || !rz.is_finite() || rz.abs() <= 1e-30 {
+                return self.solve_a_gmres(rhs, &precond, x, r, iteration - 1, options);
             }
             let alpha = rz / curvature;
             x = x + &p * alpha;
@@ -309,13 +307,126 @@ impl<J: FockJacobian> ClosedShellOrbitalResponse<J> {
             }
             z = &precond * &r;
             let rz_new = (&r * &z).sum();
+            if !rz_new.is_finite() || rz_new <= 0.0 {
+                return self.solve_a_gmres(rhs, &precond, x, r, iteration, options);
+            }
             let beta = rz_new / rz;
             rz = rz_new;
             p = &z + &p * beta;
         }
+        self.solve_a_gmres(rhs, &precond, x, r, options.max_iterations, options)
+    }
+
+    fn solve_a_gmres(
+        &mut self,
+        rhs: &Array2<Real>,
+        precond: &Array2<Real>,
+        mut x: Array2<Real>,
+        mut r: Array2<Real>,
+        mut total_iters: usize,
+        options: &CpksOptions,
+    ) -> Result<(Array2<Real>, usize, Real)> {
+        let max_norm = |m: &Array2<Real>| m.iter().fold(0.0_f64, |acc, v| acc.max(v.abs()));
+        let dot = |a: &Array2<Real>, b: &Array2<Real>| -> Real { (a * b).sum() };
+        let dim = rhs.len();
+        if dim == 0 {
+            return Ok((x, total_iters, 0.0));
+        }
+        let m_max = dim.min(options.max_iterations.max(40)).min(80);
+        for _restart in 0..3 {
+            let mut residual = max_norm(&r);
+            if residual < options.tolerance {
+                return Ok((x, total_iters, residual));
+            }
+            let r_norm = dot(&r, &r).sqrt();
+            if !r_norm.is_finite() {
+                return Err(Error::Numerical("CPKS residual is non-finite".into()));
+            }
+            if r_norm <= 1e-30 {
+                return Ok((x, total_iters, residual));
+            }
+            let mut v_basis: Vec<Array2<Real>> = Vec::with_capacity(m_max + 1);
+            let mut z_basis: Vec<Array2<Real>> = Vec::with_capacity(m_max);
+            v_basis.push(&r * (1.0 / r_norm));
+            let mut h_mat = vec![vec![0.0_f64; m_max]; m_max + 1];
+            let mut cs = vec![0.0_f64; m_max];
+            let mut sn = vec![0.0_f64; m_max];
+            let mut g_vec = vec![0.0_f64; m_max + 1];
+            g_vec[0] = r_norm;
+            let mut k_used = 0usize;
+
+            for j in 0..m_max {
+                let z_j = precond * &v_basis[j];
+                let mut w = self.apply_a(&z_j)?;
+                total_iters += 1;
+                z_basis.push(z_j);
+                for pass in 0..2 {
+                    for i in 0..=j {
+                        let hij = dot(&w, &v_basis[i]);
+                        h_mat[i][j] += hij;
+                        w = w - &v_basis[i] * hij;
+                    }
+                    let _ = pass;
+                }
+                let h_next = dot(&w, &w).sqrt();
+                h_mat[j + 1][j] = h_next;
+                if h_next > 1e-15 {
+                    v_basis.push(&w * (1.0 / h_next));
+                } else {
+                    v_basis.push(Array2::zeros(rhs.raw_dim()));
+                }
+                for i in 0..j {
+                    let temp = cs[i] * h_mat[i][j] + sn[i] * h_mat[i + 1][j];
+                    h_mat[i + 1][j] = -sn[i] * h_mat[i][j] + cs[i] * h_mat[i + 1][j];
+                    h_mat[i][j] = temp;
+                }
+                let a = h_mat[j][j];
+                let b = h_mat[j + 1][j];
+                let denom = a.hypot(b);
+                if denom <= 1e-18 {
+                    return Err(Error::Numerical(
+                        "CPKS operator is singular along the Krylov subspace".into(),
+                    ));
+                }
+                cs[j] = a / denom;
+                sn[j] = b / denom;
+                h_mat[j][j] = denom;
+                h_mat[j + 1][j] = 0.0;
+                let g_j = g_vec[j];
+                g_vec[j] = cs[j] * g_j;
+                g_vec[j + 1] = -sn[j] * g_j;
+                k_used = j + 1;
+                if g_vec[j + 1].abs() < options.tolerance * 0.25 || h_next <= 1e-15 {
+                    break;
+                }
+            }
+            let mut y = vec![0.0_f64; k_used];
+            for i in (0..k_used).rev() {
+                let mut sum = g_vec[i];
+                for l in (i + 1)..k_used {
+                    sum -= h_mat[i][l] * y[l];
+                }
+                if h_mat[i][i].abs() <= 1e-18 {
+                    return Err(Error::Numerical(
+                        "CPKS upper Hessenberg system is singular".into(),
+                    ));
+                }
+                y[i] = sum / h_mat[i][i];
+            }
+            for (j, &yj) in y.iter().enumerate() {
+                x = x + &z_basis[j] * yj;
+            }
+            let ax = self.apply_a(&x)?;
+            r = rhs - &ax;
+            residual = max_norm(&r);
+            if residual < options.tolerance {
+                return Ok((x, total_iters, residual));
+            }
+        }
+        let residual = max_norm(&r);
         Err(Error::Numerical(format!(
             "CPKS did not converge in {} iterations (residual {residual:e})",
-            options.max_iterations
+            total_iters
         )))
     }
 
@@ -711,11 +822,8 @@ impl<J: UnrestrictedFockJacobian> UnrestrictedOrbitalResponse<J> {
         for iteration in 1..=options.max_iterations {
             let ap = self.apply_a(&p)?;
             let curvature = dot_pair(&p, &ap);
-            if !(curvature > 0.0) || !curvature.is_finite() {
-                return Err(Error::Numerical(format!(
-                    "unrestricted CPKS operator is not positive definite ({curvature:e}); \
-                     the reference is orbitally unstable"
-                )));
+            if !(curvature > 1e-16) || !curvature.is_finite() || !rz.is_finite() || rz.abs() <= 1e-30 {
+                return self.solve_a_gmres(rhs, &precond, x, r, iteration - 1, options);
             }
             let alpha = rz / curvature;
             for s in 0..2 {
@@ -730,15 +838,140 @@ impl<J: UnrestrictedFockJacobian> UnrestrictedOrbitalResponse<J> {
                 z[s] = &precond[s] * &r[s];
             }
             let rz_new = dot_pair(&r, &z);
+            if !rz_new.is_finite() || rz_new <= 0.0 {
+                return self.solve_a_gmres(rhs, &precond, x, r, iteration, options);
+            }
             let beta = rz_new / rz;
             rz = rz_new;
             for s in 0..2 {
                 p[s] = &z[s] + &(&p[s] * beta);
             }
         }
+        self.solve_a_gmres(rhs, &precond, x, r, options.max_iterations, options)
+    }
+
+    fn solve_a_gmres(
+        &mut self,
+        rhs: &[Array2<Real>; 2],
+        precond: &[Array2<Real>; 2],
+        mut x: [Array2<Real>; 2],
+        mut r: [Array2<Real>; 2],
+        mut total_iters: usize,
+        options: &CpksOptions,
+    ) -> Result<([Array2<Real>; 2], usize, Real)> {
+        let max_norm = |m: &[Array2<Real>; 2]| -> Real {
+            m[0].iter()
+                .chain(m[1].iter())
+                .fold(0.0_f64, |acc, v| acc.max(v.abs()))
+        };
+        let dot_pair = |a: &[Array2<Real>; 2], b: &[Array2<Real>; 2]| -> Real {
+            (&a[0] * &b[0]).sum() + (&a[1] * &b[1]).sum()
+        };
+        let dim = rhs[0].len() + rhs[1].len();
+        if dim == 0 {
+            return Ok((x, total_iters, 0.0));
+        }
+        let m_max = dim.min(options.max_iterations.max(40)).min(80);
+        for _restart in 0..3 {
+            let mut residual = max_norm(&r);
+            if residual < options.tolerance {
+                return Ok((x, total_iters, residual));
+            }
+            let r_norm = dot_pair(&r, &r).sqrt();
+            if !r_norm.is_finite() {
+                return Err(Error::Numerical(
+                    "unrestricted CPKS residual is non-finite".into(),
+                ));
+            }
+            if r_norm <= 1e-30 {
+                return Ok((x, total_iters, residual));
+            }
+            let mut v_basis: Vec<[Array2<Real>; 2]> = Vec::with_capacity(m_max + 1);
+            let mut z_basis: Vec<[Array2<Real>; 2]> = Vec::with_capacity(m_max);
+            v_basis.push([&r[0] * (1.0 / r_norm), &r[1] * (1.0 / r_norm)]);
+            let mut h_mat = vec![vec![0.0_f64; m_max]; m_max + 1];
+            let mut cs = vec![0.0_f64; m_max];
+            let mut sn = vec![0.0_f64; m_max];
+            let mut g_vec = vec![0.0_f64; m_max + 1];
+            g_vec[0] = r_norm;
+            let mut k_used = 0usize;
+
+            for j in 0..m_max {
+                let z_j = [&precond[0] * &v_basis[j][0], &precond[1] * &v_basis[j][1]];
+                let mut w = self.apply_a(&z_j)?;
+                total_iters += 1;
+                z_basis.push(z_j);
+                for _ in 0..2 {
+                    for i in 0..=j {
+                        let hij = dot_pair(&w, &v_basis[i]);
+                        h_mat[i][j] += hij;
+                        w[0] = &w[0] - &(&v_basis[i][0] * hij);
+                        w[1] = &w[1] - &(&v_basis[i][1] * hij);
+                    }
+                }
+                let h_next = dot_pair(&w, &w).sqrt();
+                h_mat[j + 1][j] = h_next;
+                if h_next > 1e-15 {
+                    v_basis.push([&w[0] * (1.0 / h_next), &w[1] * (1.0 / h_next)]);
+                } else {
+                    v_basis.push([
+                        Array2::zeros(rhs[0].raw_dim()),
+                        Array2::zeros(rhs[1].raw_dim()),
+                    ]);
+                }
+                for i in 0..j {
+                    let temp = cs[i] * h_mat[i][j] + sn[i] * h_mat[i + 1][j];
+                    h_mat[i + 1][j] = -sn[i] * h_mat[i][j] + cs[i] * h_mat[i + 1][j];
+                    h_mat[i][j] = temp;
+                }
+                let a = h_mat[j][j];
+                let b = h_mat[j + 1][j];
+                let denom = a.hypot(b);
+                if denom <= 1e-18 {
+                    return Err(Error::Numerical(
+                        "unrestricted CPKS operator is singular along the Krylov subspace".into(),
+                    ));
+                }
+                cs[j] = a / denom;
+                sn[j] = b / denom;
+                h_mat[j][j] = denom;
+                h_mat[j + 1][j] = 0.0;
+                let g_j = g_vec[j];
+                g_vec[j] = cs[j] * g_j;
+                g_vec[j + 1] = -sn[j] * g_j;
+                k_used = j + 1;
+                if g_vec[j + 1].abs() < options.tolerance * 0.25 || h_next <= 1e-15 {
+                    break;
+                }
+            }
+            let mut y = vec![0.0_f64; k_used];
+            for i in (0..k_used).rev() {
+                let mut sum = g_vec[i];
+                for l in (i + 1)..k_used {
+                    sum -= h_mat[i][l] * y[l];
+                }
+                if h_mat[i][i].abs() <= 1e-18 {
+                    return Err(Error::Numerical(
+                        "unrestricted CPKS upper Hessenberg system is singular".into(),
+                    ));
+                }
+                y[i] = sum / h_mat[i][i];
+            }
+            for (j, &yj) in y.iter().enumerate() {
+                x[0] = &x[0] + &(&z_basis[j][0] * yj);
+                x[1] = &x[1] + &(&z_basis[j][1] * yj);
+            }
+            let ax = self.apply_a(&x)?;
+            r = [&rhs[0] - &ax[0], &rhs[1] - &ax[1]];
+            residual = max_norm(&r);
+            if residual < options.tolerance {
+                return Ok((x, total_iters, residual));
+            }
+        }
+        let residual = max_norm(&r);
         Err(Error::Numerical(format!(
             "unrestricted CPKS did not converge in {} iterations (residual {residual:e})",
-            options.max_iterations
+            total_iters
         )))
     }
 

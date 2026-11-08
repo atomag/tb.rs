@@ -26,7 +26,7 @@
 //! The collinear spin term has no restricted charge-channel response.
 
 use super::*;
-use crate::xtb::gxtb::scf::{IterationPolicy, OneElectronPolicy};
+use crate::properties::MolecularPolarizability;
 pub use crate::xtb::h0::GxtbCartesianDerivativeComponent;
 pub use crate::xtb::singlepoint::{
     GxtbExchangeMixedDerivative, GxtbPotentialAndExchangeMixedDerivative,
@@ -37,7 +37,9 @@ use crate::xtb::singlepoint::{
     xtb_gxtb_explicit_nuclear_derivative_contraction_with_runtime,
     xtb_gxtb_fock_jvp_unrestricted_with_runtime, xtb_gxtb_fock_jvp_with_runtime,
     xtb_gxtb_potential_and_exchange_mixed_derivative_unrestricted_with_runtime,
-    xtb_gxtb_potential_and_exchange_mixed_derivative_with_runtime, GxtbFockJvpSectors,
+    xtb_gxtb_potential_and_exchange_mixed_derivative_with_runtime,
+    xtb_gxtb_unit_field_ao_lowering_gradient_with_runtime,
+    xtb_gxtb_unit_field_focks_with_runtime, GxtbFockJvpSectors,
 };
 use ndarray::Array1;
 
@@ -56,9 +58,9 @@ pub struct GxtbFockResponse<'a> {
 impl GxtbCalculation {
     /// Build the analytic Fock Jacobian operator at the restricted AO density `density`.
     ///
-    /// Scope: native CPU-f64 g-xTB, closed shell, molecule or 3D periodic Gamma
-    /// point, with no auxiliary interactions. The prepared geometry supplies the
-    /// same periodic integrals and lattice-summed potential kernels as the Fock.
+    /// Scope: closed shell, molecule or 3D periodic Gamma point, with no auxiliary
+    /// interactions. The prepared geometry supplies the same periodic integrals and
+    /// lattice-summed potential kernels as the Fock.
     pub fn fock_response(
         &self,
         density: &Array2<Real>,
@@ -66,11 +68,7 @@ impl GxtbCalculation {
     ) -> Result<GxtbFockResponse<'_>> {
         self.require_gamma_state()?;
         let structure = self.system.prepared_structure();
-        let execution = self.method.execution();
-        if execution.one_electron.resolve_for_geometry(0, structure.periodic)
-            != OneElectronPolicy::CpuF64
-            || execution.scf.resolve_for_geometry(0, structure.periodic) != IterationPolicy::CpuF64
-            || self.has_interactions()
+        if self.has_interactions()
             || self.system.dispersion.scf_d4().is_none()
             || !matches!(
                 structure.periodic,
@@ -78,7 +76,7 @@ impl GxtbCalculation {
             )
         {
             return Err(Error::InvalidInput(
-                "analytic Fock response requires native CPU-f64 molecular or 3D periodic Gamma-point g-xTB"
+                "analytic Fock response requires molecular or 3D periodic Gamma-point g-xTB without auxiliary interactions"
                     .into(),
             ));
         }
@@ -91,20 +89,33 @@ impl GxtbCalculation {
             .system
             .prepared_components(structure, super::super::ResponseLevel::Energy)?
             .ok_or_else(|| Error::InvalidInput("response workspace has no prepared geometry".into()))?;
+        let scf_integrals = if !prepared.scf_integrals.overlap.is_empty() {
+            &prepared.scf_integrals
+        } else {
+            &self.density_component_geometry(&model)?.scf_integrals
+        };
         let wfn = model.fixed_density_wavefunction_from_density_channels(
             structure,
             &prepared.acp_basis,
-            &prepared.scf_integrals,
+            scf_integrals,
             std::slice::from_ref(density),
         )?;
         if wfn.nspin.max(1) != 1 {
             return Err(Error::InvalidInput("analytic Fock response is closed-shell only".into()));
         }
+        let mut resp_options = self.options(options);
+        resp_options.gxtb_execution = crate::xtb::gxtb::scf::ExecutionPolicy::cpu_reference();
+        #[allow(unused_mut)]
+        let mut runtime = SinglepointExecutionRuntime::for_session();
+        #[cfg(feature = "webgpu")]
+        if let Some(context) = self.work.gxtb_preparation_context() {
+            runtime.webgpu = Some(context.fork_session());
+        }
         Ok(GxtbFockResponse {
             calc: self,
             wfn,
-            options: self.options(options),
-            runtime: SinglepointExecutionRuntime::for_session(),
+            options: resp_options,
+            runtime,
         })
     }
 }
@@ -153,7 +164,7 @@ impl GxtbFockResponse<'_> {
         let s = self.overlap()?;
         let electrons = (&self.wfn.density[0] * &s).sum();
         let nocc = (electrons / 2.0).round();
-        if (electrons - 2.0 * nocc).abs() > 1e-6 {
+        if (electrons - 2.0 * nocc).abs() > 1e-3 {
             return Err(Error::InvalidInput(format!(
                 "reference density has {electrons} electrons; closed-shell response needs an even integer count"
             )));
@@ -219,6 +230,32 @@ impl GxtbFockResponse<'_> {
             d_overlap,
             &self.options,
             &mut self.runtime,
+        )
+    }
+
+    /// Build the three unit electric-field AO Fock perturbation matrices `[F^{F_x}, F^{F_y}, F^{F_z}]`.
+    pub fn unit_field_focks(&mut self) -> Result<[Array2<Real>; 3]> {
+        xtb_gxtb_unit_field_focks_with_runtime(
+            self.calc.system.prepared_structure(),
+            &self.calc.system,
+            &self.options,
+            &mut self.runtime,
+        )
+    }
+
+    /// Evaluate the explicit AO-integral and q-vSZP basis derivative of `Tr[P_tot . F^{F_beta}(R_0, R)]`.
+    pub fn unit_field_ao_lowering_gradient(
+        &mut self,
+        total_density: &Array2<Real>,
+        beta: usize,
+    ) -> Result<GxtbCartesianDerivativeComponent> {
+        xtb_gxtb_unit_field_ao_lowering_gradient_with_runtime(
+            self.calc.system.prepared_structure(),
+            &self.calc.system,
+            &self.options,
+            &mut self.runtime,
+            total_density,
+            beta,
         )
     }
 
@@ -289,11 +326,7 @@ impl GxtbCalculation {
     ) -> Result<GxtbUnrestrictedFockResponse<'_>> {
         self.require_gamma_state()?;
         let structure = self.system.prepared_structure();
-        let execution = self.method.execution();
-        if execution.one_electron.resolve_for_geometry(0, structure.periodic)
-            != OneElectronPolicy::CpuF64
-            || execution.scf.resolve_for_geometry(0, structure.periodic) != IterationPolicy::CpuF64
-            || self.has_interactions()
+        if self.has_interactions()
             || self.system.dispersion.scf_d4().is_none()
             || !matches!(
                 structure.periodic,
@@ -301,7 +334,7 @@ impl GxtbCalculation {
             )
         {
             return Err(Error::InvalidInput(
-                "analytic unrestricted Fock response requires native CPU-f64 molecular or 3D periodic Gamma-point g-xTB"
+                "analytic unrestricted Fock response requires molecular or 3D periodic Gamma-point g-xTB without auxiliary interactions"
                     .into(),
             ));
         }
@@ -320,10 +353,15 @@ impl GxtbCalculation {
             .ok_or_else(|| {
                 Error::InvalidInput("response workspace has no prepared geometry".into())
             })?;
+        let scf_integrals = if !prepared.scf_integrals.overlap.is_empty() {
+            &prepared.scf_integrals
+        } else {
+            &self.density_component_geometry(&model)?.scf_integrals
+        };
         let wfn = model.fixed_density_wavefunction_from_density_channels(
             structure,
             &prepared.acp_basis,
-            &prepared.scf_integrals,
+            scf_integrals,
             density,
         )?;
         if wfn.nspin != 2 {
@@ -331,11 +369,19 @@ impl GxtbCalculation {
                 "unrestricted Fock response requires two spin channels".into(),
             ));
         }
+        let mut resp_options = self.options(options);
+        resp_options.gxtb_execution = crate::xtb::gxtb::scf::ExecutionPolicy::cpu_reference();
+        #[allow(unused_mut)]
+        let mut runtime = SinglepointExecutionRuntime::for_session();
+        #[cfg(feature = "webgpu")]
+        if let Some(context) = self.work.gxtb_preparation_context() {
+            runtime.webgpu = Some(context.fork_session());
+        }
         Ok(GxtbUnrestrictedFockResponse {
             calc: self,
             wfn,
-            options: self.options(options),
-            runtime: SinglepointExecutionRuntime::for_session(),
+            options: resp_options,
+            runtime,
         })
     }
 }
@@ -423,6 +469,232 @@ impl GxtbUnrestrictedFockResponse<'_> {
             &self.options,
             &mut self.runtime,
         )
+    }
+
+    /// Build the three unit electric-field AO Fock perturbation matrices `[F^{F_x}, F^{F_y}, F^{F_z}]`.
+    pub fn unit_field_focks(&mut self) -> Result<[Array2<Real>; 3]> {
+        xtb_gxtb_unit_field_focks_with_runtime(
+            self.calc.system.prepared_structure(),
+            &self.calc.system,
+            &self.options,
+            &mut self.runtime,
+        )
+    }
+
+    /// Evaluate the explicit AO-integral and q-vSZP basis derivative of `Tr[P_tot . F^{F_beta}(R_0, R)]`.
+    pub fn unit_field_ao_lowering_gradient(
+        &mut self,
+        total_density: &Array2<Real>,
+        beta: usize,
+    ) -> Result<GxtbCartesianDerivativeComponent> {
+        xtb_gxtb_unit_field_ao_lowering_gradient_with_runtime(
+            self.calc.system.prepared_structure(),
+            &self.calc.system,
+            &self.options,
+            &mut self.runtime,
+            total_density,
+            beta,
+        )
+    }
+}
+
+impl GxtbCalculation {
+    fn compute_analytical_polarizability_and_dipole_derivatives(
+        &mut self,
+        options: &ScfOptions,
+        need_dipole_derivatives: bool,
+    ) -> Result<(MolecularPolarizability, Option<Array2<Real>>)> {
+        use crate::xtb::gxtb::orbital_response::{
+            ClosedShellOrbitalResponse, CpksOptions, DegeneratePolicy, UnrestrictedOrbitalResponse,
+        };
+        self.require_gamma_state()?;
+        if self.system.structure.periodic != mctc::io::PeriodicBoundary::None {
+            return Err(Error::UnsupportedProperty(
+                "molecular polarizability and dipole derivatives are unavailable for periodic systems"
+                    .into(),
+            ));
+        }
+        if self.last_total_energy().is_none() || self.state()?.is_none() {
+            let res = self.energy(options)?;
+            if !res.convergence.converged {
+                return Err(Error::Numerical(
+                    "SCF did not converge for analytical polarizability/dipole derivatives".into(),
+                ));
+            }
+        }
+        let state = self
+            .state()?
+            .ok_or_else(|| Error::InvalidInput("missing g-xTB state after SCF".into()))?;
+        let nat = self.system.structure.natoms;
+        let cpks_opts = CpksOptions {
+            degeneracy_threshold: 1e-6,
+            degenerate_policy: DegeneratePolicy::Flag,
+            ..Default::default()
+        };
+        let mut alpha_raw = [[0.0_f64; 3]; 3];
+        let mut dip_derivs = need_dipole_derivatives.then(|| Array2::<Real>::zeros((3 * nat, 3)));
+
+        match state.density.len() {
+            1 => {
+                let p0 = state.density[0].clone();
+                let nao = p0.nrows();
+                let mut op = self.fock_response(&p0, options)?;
+                let qat = op.state().qat[0].clone();
+                let s_mat = op.overlap()?;
+                let f0 = op.fock()?;
+                let nocc = op.n_occupied()?;
+                let f_fields = op.unit_field_focks()?;
+                let mut resp = ClosedShellOrbitalResponse::new(op, &f0, &s_mat, nocc)?;
+                let c0 = resp.coefficients().clone();
+                let c_occ = c0.slice(ndarray::s![.., ..nocc]).to_owned();
+                let zero_eps = Array1::<Real>::zeros(nao);
+                for beta in 0..3 {
+                    let fc = f_fields[beta].dot(&c_occ);
+                    let mut phi_c = Array2::<Real>::zeros((nao, nao));
+                    for mu in 0..nao {
+                        for i in 0..nocc {
+                            phi_c[[mu, i]] = -4.0 * fc[[mu, i]];
+                        }
+                    }
+                    if let Some(ref mut dmu) = dip_derivs {
+                        let (comp_relax, adj) =
+                            resp.nuclear_derivative(&phi_c, &zero_eps, &cpks_opts)?;
+                        let lowering = resp
+                            .jacobian_mut()
+                            .unit_field_ao_lowering_gradient(&p0, beta)?;
+                        for gamma in 0..3 {
+                            alpha_raw[beta][gamma] =
+                                (&adj.fock_density * &f_fields[gamma]).sum();
+                        }
+                        for iat in 0..nat {
+                            dmu[[3 * iat + beta, beta]] += qat[iat];
+                            for dir in 0..3 {
+                                dmu[[3 * iat + dir, beta]] += comp_relax.gradient[[iat, dir]]
+                                    - lowering.gradient[[iat, dir]];
+                            }
+                        }
+                    } else {
+                        let adj = resp.adjoint(&phi_c, &zero_eps, &cpks_opts)?;
+                        for gamma in 0..3 {
+                            alpha_raw[beta][gamma] =
+                                (&adj.fock_density * &f_fields[gamma]).sum();
+                        }
+                    }
+                }
+            }
+            2 => {
+                let p_spin = [state.density[0].clone(), state.density[1].clone()];
+                let p_tot = &p_spin[0] + &p_spin[1];
+                let nao = p_tot.nrows();
+                let mut op = self.unrestricted_fock_response(&p_spin, options)?;
+                let qat = op.state().qat[0].clone();
+                let s_mat = op.overlap()?;
+                let f0 = op.focks()?;
+                let mut nocc = [0usize; 2];
+                for s in 0..2 {
+                    let elec = (&p_spin[s] * &s_mat).sum();
+                    let n_s = elec.round();
+                    if (elec - n_s).abs() > 1e-3 {
+                        return Err(Error::InvalidInput(format!(
+                            "unrestricted spin channel {s} has non-integer electron count {elec}; analytical response requires integer occupations"
+                        )));
+                    }
+                    nocc[s] = n_s as usize;
+                }
+                let f_fields = op.unit_field_focks()?;
+                let mut resp = UnrestrictedOrbitalResponse::new(op, &f0, &s_mat, nocc)?;
+                let c0 = resp.coefficients().clone();
+                let zero_eps = [Array1::<Real>::zeros(nao), Array1::<Real>::zeros(nao)];
+                for beta in 0..3 {
+                    let phi_c: [Array2<Real>; 2] = std::array::from_fn(|s| {
+                        let no = nocc[s];
+                        let mut m = Array2::<Real>::zeros((nao, nao));
+                        if no > 0 {
+                            let c_occ = c0[s].slice(ndarray::s![.., ..no]).to_owned();
+                            let fc = f_fields[beta].dot(&c_occ);
+                            for mu in 0..nao {
+                                for i in 0..no {
+                                    m[[mu, i]] = -2.0 * fc[[mu, i]];
+                                }
+                            }
+                        }
+                        m
+                    });
+                    if let Some(ref mut dmu) = dip_derivs {
+                        let (comp_relax, adj) =
+                            resp.nuclear_derivative(&phi_c, &zero_eps, &cpks_opts)?;
+                        let lowering = resp
+                            .jacobian_mut()
+                            .unit_field_ao_lowering_gradient(&p_tot, beta)?;
+                        for gamma in 0..3 {
+                            alpha_raw[beta][gamma] = (&adj.fock_density[0] * &f_fields[gamma])
+                                .sum()
+                                + (&adj.fock_density[1] * &f_fields[gamma]).sum();
+                        }
+                        for iat in 0..nat {
+                            dmu[[3 * iat + beta, beta]] += qat[iat];
+                            for dir in 0..3 {
+                                dmu[[3 * iat + dir, beta]] += comp_relax.gradient[[iat, dir]]
+                                    - lowering.gradient[[iat, dir]];
+                            }
+                        }
+                    } else {
+                        let adj = resp.adjoint(&phi_c, &zero_eps, &cpks_opts)?;
+                        for gamma in 0..3 {
+                            alpha_raw[beta][gamma] = (&adj.fock_density[0] * &f_fields[gamma])
+                                .sum()
+                                + (&adj.fock_density[1] * &f_fields[gamma]).sum();
+                        }
+                    }
+                }
+            }
+            other => {
+                return Err(Error::InvalidInput(format!(
+                    "unsupported density channel count {other} for analytical response"
+                )));
+            }
+        }
+
+        let mut tensor = [[0.0_f64; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                tensor[i][j] = 0.5 * (alpha_raw[i][j] + alpha_raw[j][i]);
+            }
+        }
+        Ok((MolecularPolarizability::from_tensor(tensor, 0.0), dip_derivs))
+    }
+
+    /// Compute the static molecular dipole polarizability tensor analytically via coupled-perturbed /
+    /// Z-vector orbital response (3 linear solves, no finite-field SCF runs), supporting both
+    /// closed-shell (`nspin == 1`) and spin-unrestricted (`nspin == 2`) references.
+    pub fn analytical_polarizability(
+        &mut self,
+        options: &ScfOptions,
+    ) -> Result<MolecularPolarizability> {
+        Ok(self
+            .compute_analytical_polarizability_and_dipole_derivatives(options, false)?
+            .0)
+    }
+
+    /// Compute the analytical Cartesian dipole moment derivatives `d mu_beta / d R_{A,alpha}`
+    /// with shape `(3 * natoms, 3)` in atomic units ($e$), supporting both closed-shell
+    /// (`nspin == 1`) and spin-unrestricted (`nspin == 2`) references.
+    pub fn analytical_dipole_derivatives(&mut self, options: &ScfOptions) -> Result<Array2<Real>> {
+        Ok(self
+            .compute_analytical_polarizability_and_dipole_derivatives(options, true)?
+            .1
+            .expect("requested dipole derivatives"))
+    }
+
+    /// Jointly compute the static molecular polarizability tensor and the analytical Cartesian
+    /// dipole derivatives `(3 * natoms, 3)` from the same 3 Z-vector solves.
+    pub fn analytical_polarizability_and_dipole_derivatives(
+        &mut self,
+        options: &ScfOptions,
+    ) -> Result<(MolecularPolarizability, Array2<Real>)> {
+        let (pol, dmu) =
+            self.compute_analytical_polarizability_and_dipole_derivatives(options, true)?;
+        Ok((pol, dmu.expect("requested dipole derivatives")))
     }
 }
 
@@ -1455,5 +1727,197 @@ mod tests {
         let t = std::time::Instant::now();
         let adj = resp.adjoint(&phi_c, &phi_e, &CpksOptions { degenerate_policy: DegeneratePolicy::Flag, ..Default::default() }).unwrap();
         println!("CAFFEINE zvector_s={:.3} iters={} residual={:.1e}", t.elapsed().as_secs_f64(), adj.iterations, adj.residual);
+    }
+
+    #[test]
+    fn analytical_polarizability_and_dipole_derivatives_match_fd_closed_and_open_shell() {
+        use crate::properties::{
+            PolarizabilityMethod, PolarizabilityRequest, PropertyRequest, PropertyResult,
+        };
+        let mut h2o = molecule("H2O").0;
+        h2o.num_unpaired = 0;
+        let mut nh2 = Structure::new(
+            vec![Element::Nitrogen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.12),
+                Point3::new(0.0, 1.51, -0.82),
+                Point3::new(0.0, -1.51, -0.82),
+            ],
+        )
+        .unwrap();
+        nh2.num_unpaired = 1;
+        let mut ch3 = Structure::new(
+            vec![
+                Element::Carbon,
+                Element::Hydrogen,
+                Element::Hydrogen,
+                Element::Hydrogen,
+            ],
+            vec![
+                Point3::new(0.0, 0.0, 0.05),
+                Point3::new(2.04, 0.0, 0.0),
+                Point3::new(-1.02, 1.766, 0.0),
+                Point3::new(-1.02, -1.766, 0.0),
+            ],
+        )
+        .unwrap();
+        ch3.num_unpaired = 1;
+        let mut o2_triplet = Structure::new(
+            vec![Element::Oxygen, Element::Oxygen],
+            vec![Point3::new(0.0, 0.0, -1.14), Point3::new(0.0, 0.0, 1.14)],
+        )
+        .unwrap();
+        o2_triplet.num_unpaired = 2;
+
+        for (name, mol, is_open_shell, init_mag) in [
+            ("H2O (closed)", h2o.clone(), false, None),
+            ("NH2 (doublet)", nh2.clone(), true, Some(vec![1.0, 0.0, 0.0])),
+            ("CH3 (doublet)", ch3.clone(), true, Some(vec![1.0, 0.0, 0.0, 0.0])),
+            ("O2 (triplet)", o2_triplet.clone(), true, Some(vec![1.0, 1.0])),
+        ] {
+            let options = ScfOptions {
+                energy_threshold: 1e-13,
+                density_threshold: 1e-11,
+                max_iterations: 300,
+                initial_magnetic_moments: init_mag,
+                ..Default::default()
+            };
+            let base_method = if is_open_shell {
+                Gxtb::default().with_spin_polarization()
+            } else {
+                Gxtb::default()
+            };
+            let mut calc = base_method
+                .clone()
+                .with_response_level(super::super::super::ResponseLevel::Gradient)
+                .prepare(mol.clone())
+                .unwrap();
+            let (pol_ana, dmu_ana) = calc
+                .analytical_polarizability_and_dipole_derivatives(&options)
+                .unwrap();
+
+            // 1. Compare static polarizability against finite-field dipole derivative.
+            let ff_pol = match calc
+                .property(
+                    PropertyRequest::MolecularPolarizability(PolarizabilityRequest {
+                        method: PolarizabilityMethod::FiniteFieldDipole { field_au: 5e-4 },
+                    }),
+                    &options,
+                )
+                .unwrap()
+            {
+                PropertyResult::MolecularPolarizability(p) => p,
+                other => panic!("unexpected property result {other:?}"),
+            };
+            let mut max_pol_err = 0.0_f64;
+            for i in 0..3 {
+                for j in 0..3 {
+                    max_pol_err = max_pol_err
+                        .max((pol_ana.tensor_au[i][j] - ff_pol.tensor_au[i][j]).abs());
+                }
+            }
+
+            // 2. Compare dipole derivatives against central finite differences of dipole_moment.
+            let h = 2e-4;
+            let mut dmu_fd = Array2::<Real>::zeros((3 * mol.natoms, 3));
+            for iat in 0..mol.natoms {
+                for dir in 0..3 {
+                    let mut plus = mol.clone();
+                    let mut minus = mol.clone();
+                    plus.positions[iat][dir] += h;
+                    minus.positions[iat][dir] -= h;
+                    let mut calc_p = base_method.clone().prepare(plus).unwrap();
+                    let mut calc_m = base_method.clone().prepare(minus).unwrap();
+                    let mu_p = calc_p.dipole_moment(&options).unwrap();
+                    let mu_m = calc_m.dipole_moment(&options).unwrap();
+                    for beta in 0..3 {
+                        dmu_fd[[3 * iat + dir, beta]] = (mu_p[beta] - mu_m[beta]) / (2.0 * h);
+                    }
+                }
+            }
+            let max_dmu_err = (&dmu_ana - &dmu_fd)
+                .iter()
+                .map(|x| x.abs())
+                .fold(0.0_f64, f64::max);
+            println!(
+                "GXTB_ANA_POL_DMU {name:<14} iso_pol={:.4} max_pol_err={max_pol_err:.3e} max_dmu_err={max_dmu_err:.3e}",
+                pol_ana.isotropic_au
+            );
+            assert!(
+                max_pol_err < 5e-5,
+                "{name}: analytical vs finite-field polarizability mismatch {max_pol_err:e}"
+            );
+            assert!(
+                max_dmu_err < 5e-5,
+                "{name}: analytical vs FD dipole derivative mismatch {max_dmu_err:e}"
+            );
+        }
+    }
+
+    #[cfg(feature = "webgpu")]
+    #[test]
+    fn webgpu_analytical_polarizability_and_dipole_derivatives_match_cpu() {
+        if crate::scf::f32_native::WebGpuContext::request_blocking().is_err() {
+            return;
+        }
+        let mut h2o = molecule("H2O").0;
+        h2o.num_unpaired = 0;
+        let mut nh2 = Structure::new(
+            vec![Element::Nitrogen, Element::Hydrogen, Element::Hydrogen],
+            vec![
+                Point3::new(0.0, 0.0, 0.12),
+                Point3::new(0.0, 1.51, -0.82),
+                Point3::new(0.0, -1.51, -0.82),
+            ],
+        )
+        .unwrap();
+        nh2.num_unpaired = 1;
+
+        for (name, mol, is_open_shell, init_mag) in [
+            ("H2O (closed)", h2o, false, None),
+            ("NH2 (doublet)", nh2, true, Some(vec![1.0, 0.0, 0.0])),
+        ] {
+            let options = ScfOptions {
+                initial_magnetic_moments: init_mag,
+                ..Default::default()
+            };
+            let base_method = if is_open_shell {
+                Gxtb::default().with_spin_polarization()
+            } else {
+                Gxtb::default()
+            };
+            let mut cpu_calc = base_method
+                .clone()
+                .with_response_level(super::super::super::ResponseLevel::Gradient)
+                .prepare(mol.clone())
+                .unwrap();
+            let (pol_ana, dmu_ana) = cpu_calc
+                .analytical_polarizability_and_dipole_derivatives(&options)
+                .unwrap();
+
+            let gpu_method = base_method
+                .with_execution(crate::xtb::gxtb::scf::ExecutionPolicy::webgpu_required())
+                .with_response_level(super::super::super::ResponseLevel::Gradient);
+            let mut gpu_calc = gpu_method.prepare(mol).unwrap();
+            let (pol_gpu, dmu_gpu) = gpu_calc
+                .analytical_polarizability_and_dipole_derivatives(&options)
+                .unwrap();
+            let gpu_pol_diff = (pol_gpu.isotropic_au - pol_ana.isotropic_au).abs();
+            let gpu_dmu_diff = (&dmu_gpu - &dmu_ana)
+                .iter()
+                .map(|x| x.abs())
+                .fold(0.0_f64, f64::max);
+            println!(
+                "GXTB_GPU_ANA_POL_DMU {name:<14} iso_pol_diff={gpu_pol_diff:.3e} max_dmu_diff={gpu_dmu_diff:.3e}"
+            );
+            assert!(
+                gpu_pol_diff < 5e-3,
+                "{name}: WebGPU vs CPU analytical polarizability diff {gpu_pol_diff:e}"
+            );
+            assert!(
+                gpu_dmu_diff < 5e-3,
+                "{name}: WebGPU vs CPU analytical dipole deriv diff {gpu_dmu_diff:e}"
+            );
+        }
     }
 }

@@ -514,3 +514,84 @@ fn gxtb_exchange_jvp_unrestricted(
     mirror_upper_to_lower_local(&mut delta1);
     Ok([delta0, delta1])
 }
+
+/// Build the three unit electric-field AO Fock perturbation matrices `[F^{F_x}, F^{F_y}, F^{F_z}]`
+/// satisfying `Tr[P_tot . F^{F_beta}(R)] = sum_A Z_{val,A} R_{A,beta} - mu_beta(R, P_tot)`.
+pub(crate) fn xtb_gxtb_unit_field_focks_with_runtime(
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    accuracy: &ScfOptions,
+    runtime: &mut SinglepointExecutionRuntime,
+) -> Result<[Array2<Real>; 3]> {
+    prepare_singlepoint_runtime(
+        runtime,
+        mol,
+        calc,
+        false,
+        accuracy.integral_cutoff,
+        &accuracy.gxtb_execution,
+        &accuracy.gxtb_adapter,
+    )?;
+    let geometry = runtime
+        .scf
+        .geometry()
+        .ok_or_else(|| Error::InvalidInput("missing prepared geometry for unit-field Focks".into()))?;
+    let nao = calc.basis.nao();
+    let zero_h0 = Array2::<Real>::zeros((nao, nao));
+    Ok(std::array::from_fn(|beta| {
+        let mut scratch = ScfPotentialScratch::new(mol, &calc.basis, 1);
+        for iat in 0..mol.natoms {
+            scratch.vat[[iat, 0]] = -mol.positions[iat][beta];
+            scratch.vdp[[beta, iat, 0]] = -1.0;
+        }
+        crate::scf::fock::prepare_shell_potential_for_fock(&mut scratch, &calc.basis, mol);
+        let mut fock_lowering = Array2::<Real>::zeros((nao, nao));
+        build_restricted_fock_upper_from_scratch_integrals_cached(
+            &mut fock_lowering,
+            &zero_h0,
+            &geometry.integrals.overlap,
+            &scratch,
+            &calc.basis,
+            0,
+            1.0,
+            &geometry.integrals,
+            &geometry.sparse_kernel_cache,
+        );
+        mirror_upper_to_lower_local(&mut fock_lowering);
+        fock_lowering
+    }))
+}
+
+/// Evaluate the explicit AO-integral and q-vSZP basis derivative of `Tr[P_tot . F^{F_beta}(R_0, R)]`
+/// with respect to `R` at fixed unit-field potential `vat[A] = -R_{0,A,beta}, vdp[beta, A] = -1`.
+pub(crate) fn xtb_gxtb_unit_field_ao_lowering_gradient_with_runtime(
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    accuracy: &ScfOptions,
+    runtime: &mut SinglepointExecutionRuntime,
+    total_density: &Array2<Real>,
+    beta: usize,
+) -> Result<GxtbCartesianDerivativeComponent> {
+    let nao = calc.basis.nao();
+    let mut scratch = ScfPotentialScratch::new(mol, &calc.basis, 1);
+    for iat in 0..mol.natoms {
+        scratch.vat[[iat, 0]] = -mol.positions[iat][beta];
+        scratch.vdp[[beta, iat, 0]] = -1.0;
+    }
+    crate::scf::fock::prepare_shell_potential_for_fock(&mut scratch, &calc.basis, mol);
+    let mut vao = Array2::<Real>::zeros((nao, 1));
+    let v_fixed = finalize_scf_potential_from_scratch(&scratch, &calc.basis, &mut vao);
+    let zero_xmat = Array2::<Real>::zeros((nao, nao));
+    compute_gxtb_ao_lowering_response_gradient(
+        mol,
+        calc,
+        accuracy,
+        runtime,
+        total_density,
+        &zero_xmat,
+        &v_fixed,
+        None,
+        None,
+        None,
+    )
+}

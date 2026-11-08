@@ -73,10 +73,10 @@ impl MinimumImage {
                         lat[(1, 0)] * u[0] + lat[(1, 1)] * u[1] + lat[(1, 2)] * u[2],
                         lat[(2, 0)] * u[0] + lat[(2, 1)] * u[1] + lat[(2, 2)] * u[2],
                     ];
-                    let r2 = c.iter().map(|v| v * v).sum();
+                    let r2: f64 = c.iter().map(|v| v * v).sum();
                     if r2 < best_r2 {
                         best = c;
-                        best_r2 = r2;
+                        best_r2 = r2 * (1.0 - 1e-12);
                     }
                 }
             }
@@ -125,7 +125,8 @@ pub(crate) fn periodic_overlap_pullback(
     let e_tilde = (e.transpose() * &e).lu().solve(&e.transpose())
         .ok_or_else(|| crate::error::Error::InvalidInput("singular native embedding in periodic pullback".into()))?
         .transpose();
-    let p = &e_tilde * e.transpose();
+    let p_raw = &e * e_tilde.transpose();
+    let p = DMatrix::from_fn(n, n, |i, j| 0.5 * (p_raw[(i, j)] + p_raw[(j, i)]));
     let q = DMatrix::<f64>::identity(n, n) - &p;
     let s0_raw = e.transpose() * &raw_s * &e;
     let s1 = &raw_s + &e_tilde * (&s_native - s0_raw) * e_tilde.transpose();
@@ -151,8 +152,8 @@ pub(crate) fn periodic_overlap_pullback(
     let w_native = e_tilde.transpose() * &w * &e_tilde;
     let w_raw = &w - &p * &w * &p;
     Ok((
-        Array2::from_shape_fn((n, n), |(i, j)| w_raw[(i, j)]),
-        Array2::from_shape_fn((n0, n0), |(i, j)| w_native[(i, j)]),
+        Array2::from_shape_fn((n, n), |(i, j)| 0.5 * (w_raw[(i, j)] + w_raw[(j, i)])),
+        Array2::from_shape_fn((n0, n0), |(i, j)| 0.5 * (w_native[(i, j)] + w_native[(j, i)])),
     ))
 }
 
@@ -311,6 +312,9 @@ pub(crate) fn bra_prims(a: &ShellSpec, b: &ShellSpec, ab: [f64; 3]) -> Vec<BraPr
             let p = aa + ab_e;
             let mu = aa * ab_e / p;
             let k = (-mu * r2).exp() * ca * cb;
+            if k.abs() < 1e-18 {
+                continue;
+            }
             let center = [
                 (aa * a.center[0] + ab_e * b_c[0]) / p,
                 (aa * a.center[1] + ab_e * b_c[1]) / p,
@@ -541,7 +545,11 @@ pub(crate) fn unit_shell_at(center: [f64; 3]) -> ShellSpec {
 // Parallel helpers
 // ---------------------------------------------------------------------------------------
 
-fn n_threads() -> usize {
+fn n_threads(n_items: usize) -> usize {
+    let min_items = if cfg!(test) { 512 } else { 64 };
+    if n_items < min_items {
+        return 1;
+    }
     std::thread::available_parallelism().map(|k| k.get()).unwrap_or(1).clamp(1, 8)
 }
 
@@ -552,7 +560,7 @@ fn par_fold<A: Send>(
     work: impl Fn(&mut A, usize, &mut Ws) + Sync,
 ) -> Vec<A> {
     let counter = std::sync::atomic::AtomicUsize::new(0);
-    let nt = n_threads().min(n_items.max(1));
+    let nt = n_threads(n_items).min(n_items.max(1));
     let run = |_: usize| {
         let mut acc = init();
         let mut ws = Ws::default();
@@ -749,7 +757,13 @@ fn k_term(p: &Array2<f64>, w: f64) -> KTerm {
     let n = p.nrows();
     let sym = DMatrix::from_fn(n, n, |i, j| 0.5 * (p[[i, j]] + p[[j, i]]));
     let eig = nalgebra::SymmetricEigen::new(sym);
-    let keep: Vec<usize> = (0..n).filter(|&k| eig.eigenvalues[k].abs() > 1e-14).collect();
+    let max_ev = eig
+        .eigenvalues
+        .iter()
+        .map(|v| v.abs())
+        .fold(0.0_f64, f64::max);
+    let tol = (1e-11 * max_ev).max(1e-12);
+    let keep: Vec<usize> = (0..n).filter(|&k| eig.eigenvalues[k].abs() > tol).collect();
     let mut c = DMatrix::<f64>::zeros(n, keep.len());
     let mut s = Vec::with_capacity(keep.len());
     for (col, &k) in keep.iter().enumerate() {
@@ -1151,10 +1165,22 @@ fn ri_fixed_intermediates(
 /// Evaluate the fixed-density RI energy (always) and, optionally, its analytic gradient with
 /// respect to nuclear centers at frozen exponents/contractions and frozen auxiliary retention.
 pub(crate) fn ri_fixed_energy_gradient(inp: &RiFixedInput<'_>, want_grad: bool) -> RiFixedResult {
+    let inter = ri_fixed_intermediates(inp, want_grad);
+    ri_fixed_energy_gradient_from_inter(inp, want_grad, inter).0
+}
+
+fn ri_fixed_energy_gradient_from_inter(
+    inp: &RiFixedInput<'_>,
+    want_grad: bool,
+    inter: (RiFixedResult, RiAuxLayout, Vec<Option<ChanWork>>, PairList),
+) -> (
+    RiFixedResult,
+    (RiAuxLayout, Vec<Option<ChanWork>>, PairList),
+) {
     let n = inp.n;
     let images = MinimumImage::new(inp.structure);
     let npair = n * (n + 1) / 2;
-    let (mut res, aux, works, pl) = ri_fixed_intermediates(inp, want_grad);
+    let (mut res, aux, works, pl) = inter;
     let mut grad = Array2::<f64>::zeros((inp.natoms, 3));
 
     if want_grad {
@@ -1240,7 +1266,7 @@ pub(crate) fn ri_fixed_energy_gradient(inp: &RiFixedInput<'_>, want_grad: bool) 
         }
         res.gradient = Some(grad);
     }
-    res
+    (res, (aux, works, pl))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1425,6 +1451,9 @@ pub(crate) fn evaluate_one_electron_matrices(
                     let p = aa + bb;
                     let mu_red = aa * bb / p;
                     let kab = (-mu_red * ab2).exp();
+                    if (cc * kab).abs() < 1e-18 {
+                        continue;
+                    }
                     let rp = [sa.center[0] - bb * ab[0] / p,
                         sa.center[1] - bb * ab[1] / p, sa.center[2] - bb * ab[2] / p];
                     let pa = [
@@ -1618,191 +1647,258 @@ pub(crate) fn one_electron_term_gradients(
     let mut grad_t = Array2::<f64>::zeros((natoms, 3));
     let mut grad_v_nuc = Array2::<f64>::zeros((natoms, 3));
     let mut grad_v_hpk = Array2::<f64>::zeros((natoms, 3));
-    let mut ws = Ws::default();
 
-    for ish in 0..shells.len() {
-        for jsh in 0..=ish {
-            let (sa, sb) = (&shells[ish], &shells[jsh]);
-            let (la, lb) = (sa.l, sb.l);
-            let (at_a, at_b) = (ao2atom[sa.ao_offset], ao2atom[sb.ao_offset]);
-            let dbl = if ish == jsh { 1.0 } else { 2.0 };
-            let ab = images.displacement(sa.center, sb.center);
-            let ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+    let parts = par_fold(
+        shells.len(),
+        || {
+            (
+                Array2::<f64>::zeros((natoms, 3)),
+                Array2::<f64>::zeros((natoms, 3)),
+                Array2::<f64>::zeros((natoms, 3)),
+            )
+        },
+        |(gs, gt, gvn), ish, ws| {
+            for jsh in 0..=ish {
+                let (sa, sb) = (&shells[ish], &shells[jsh]);
+                let (la, lb) = (sa.l, sb.l);
+                let (at_a, at_b) = (ao2atom[sa.ao_offset], ao2atom[sb.ao_offset]);
+                let dbl = if ish == jsh { 1.0 } else { 2.0 };
+                let ab = images.displacement(sa.center, sb.center);
+                let ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
 
-            for (&aa, &ca) in sa.exponents.iter().zip(sa.coefficients.iter()) {
-                for (&bb, &cb) in sb.exponents.iter().zip(sb.coefficients.iter()) {
-                    let cc = ca * cb;
-                    let p = aa + bb;
-                    let mu_red = aa * bb / p;
-                    let kab = (-mu_red * ab2).exp();
-                    let rp = [sa.center[0] - bb * ab[0] / p,
-                        sa.center[1] - bb * ab[1] / p, sa.center[2] - bb * ab[2] / p];
-                    let pa = [
-                        rp[0] - sa.center[0],
-                        rp[1] - sa.center[1],
-                        rp[2] - sa.center[2],
-                    ];
-                    let pb = [aa * ab[0] / p, aa * ab[1] / p, aa * ab[2] / p];
-                    let ex = hermite_e(la + 1, lb + 3, p, pa[0], pb[0]);
-                    let ey = hermite_e(la + 1, lb + 3, p, pa[1], pb[1]);
-                    let ez = hermite_e(la + 1, lb + 3, p, pa[2], pb[2]);
-                    let sp = (PI / p).sqrt();
-                    let s1d = |e: &ETab, i: usize, j: usize| sp * e.get(i, j, 0);
-                    let ds_a = |e: &ETab, i: usize, j: usize| {
-                        2.0 * aa * s1d(e, i + 1, j)
-                            - if i > 0 { (i as f64) * s1d(e, i - 1, j) } else { 0.0 }
-                    };
-                    let ds_b = |e: &ETab, i: usize, j: usize| {
-                        2.0 * bb * s1d(e, i, j + 1)
-                            - if j > 0 { (j as f64) * s1d(e, i, j - 1) } else { 0.0 }
-                    };
-                    let t1d = |e: &ETab, i: usize, j: usize| -> f64 {
-                        let term0 = bb * (2.0 * j as f64 + 1.0) * s1d(e, i, j);
-                        let term_p2 = -2.0 * bb * bb * s1d(e, i, j + 2);
-                        let term_m2 = if j >= 2 {
-                            -0.5 * (j * (j - 1)) as f64 * s1d(e, i, j - 2)
-                        } else {
-                            0.0
+                for (&aa, &ca) in sa.exponents.iter().zip(sa.coefficients.iter()) {
+                    for (&bb, &cb) in sb.exponents.iter().zip(sb.coefficients.iter()) {
+                        let cc = ca * cb;
+                        let p = aa + bb;
+                        let mu_red = aa * bb / p;
+                        let kab = (-mu_red * ab2).exp();
+                        if (cc * kab).abs() < 1e-18 {
+                            continue;
+                        }
+                        let rp = [
+                            sa.center[0] - bb * ab[0] / p,
+                            sa.center[1] - bb * ab[1] / p,
+                            sa.center[2] - bb * ab[2] / p,
+                        ];
+                        let pa = [
+                            rp[0] - sa.center[0],
+                            rp[1] - sa.center[1],
+                            rp[2] - sa.center[2],
+                        ];
+                        let pb = [aa * ab[0] / p, aa * ab[1] / p, aa * ab[2] / p];
+                        let ex = hermite_e(la + 1, lb + 3, p, pa[0], pb[0]);
+                        let ey = hermite_e(la + 1, lb + 3, p, pa[1], pb[1]);
+                        let ez = hermite_e(la + 1, lb + 3, p, pa[2], pb[2]);
+                        let sp = (PI / p).sqrt();
+                        let s1d = |e: &ETab, i: usize, j: usize| sp * e.get(i, j, 0);
+                        let ds_a = |e: &ETab, i: usize, j: usize| {
+                            2.0 * aa * s1d(e, i + 1, j)
+                                - if i > 0 { (i as f64) * s1d(e, i - 1, j) } else { 0.0 }
                         };
-                        term0 + term_p2 + term_m2
-                    };
-                    let dt_a = |e: &ETab, i: usize, j: usize| {
-                        2.0 * aa * t1d(e, i + 1, j)
-                            - if i > 0 { (i as f64) * t1d(e, i - 1, j) } else { 0.0 }
-                    };
-                    let dt_b = |e: &ETab, i: usize, j: usize| {
-                        2.0 * bb * t1d(e, i, j + 1)
-                            - if j > 0 { (j as f64) * t1d(e, i, j - 1) } else { 0.0 }
-                    };
+                        let ds_b = |e: &ETab, i: usize, j: usize| {
+                            2.0 * bb * s1d(e, i, j + 1)
+                                - if j > 0 { (j as f64) * s1d(e, i, j - 1) } else { 0.0 }
+                        };
+                        let t1d = |e: &ETab, i: usize, j: usize| -> f64 {
+                            let term0 = bb * (2.0 * j as f64 + 1.0) * s1d(e, i, j);
+                            let term_p2 = -2.0 * bb * bb * s1d(e, i, j + 2);
+                            let term_m2 = if j >= 2 {
+                                -0.5 * (j * (j - 1)) as f64 * s1d(e, i, j - 2)
+                            } else {
+                                0.0
+                            };
+                            term0 + term_p2 + term_m2
+                        };
+                        let dt_a = |e: &ETab, i: usize, j: usize| {
+                            2.0 * aa * t1d(e, i + 1, j)
+                                - if i > 0 { (i as f64) * t1d(e, i - 1, j) } else { 0.0 }
+                        };
+                        let dt_b = |e: &ETab, i: usize, j: usize| {
+                            2.0 * bb * t1d(e, i, j + 1)
+                                - if j > 0 { (j as f64) * t1d(e, i, j - 1) } else { 0.0 }
+                        };
 
-                    for (ia, &[ax, ay, az]) in sa.components.iter().enumerate() {
-                        for (ib, &[bx, by, bz]) in sb.components.iter().enumerate() {
-                            let (mu, nu) = (sa.ao_offset + ia, sb.ao_offset + ib);
-                            let ws_mn =
-                                dbl * 0.5 * (w_s[[mu, nu]] + w_s[[nu, mu]]) * cc * kab;
-                            let wt_mn =
-                                dbl * 0.5 * (w_t[[mu, nu]] + w_t[[nu, mu]]) * cc * kab;
-                            if ws_mn == 0.0 && wt_mn == 0.0 {
-                                continue;
-                            }
-                            let s = [s1d(&ex, ax, bx), s1d(&ey, ay, by), s1d(&ez, az, bz)];
-                            let dsa = [ds_a(&ex, ax, bx), ds_a(&ey, ay, by), ds_a(&ez, az, bz)];
-                            let dsb = [ds_b(&ex, ax, bx), ds_b(&ey, ay, by), ds_b(&ez, az, bz)];
-                            let t = [t1d(&ex, ax, bx), t1d(&ey, ay, by), t1d(&ez, az, bz)];
-                            let dta = [dt_a(&ex, ax, bx), dt_a(&ey, ay, by), dt_a(&ez, az, bz)];
-                            let dtb = [dt_b(&ex, ax, bx), dt_b(&ey, ay, by), dt_b(&ez, az, bz)];
+                        for (ia, &[ax, ay, az]) in sa.components.iter().enumerate() {
+                            for (ib, &[bx, by, bz]) in sb.components.iter().enumerate() {
+                                let (mu, nu) = (sa.ao_offset + ia, sb.ao_offset + ib);
+                                let ws_mn =
+                                    dbl * 0.5 * (w_s[[mu, nu]] + w_s[[nu, mu]]) * cc * kab;
+                                let wt_mn =
+                                    dbl * 0.5 * (w_t[[mu, nu]] + w_t[[nu, mu]]) * cc * kab;
+                                if ws_mn == 0.0 && wt_mn == 0.0 {
+                                    continue;
+                                }
+                                let s = [s1d(&ex, ax, bx), s1d(&ey, ay, by), s1d(&ez, az, bz)];
+                                let dsa = [ds_a(&ex, ax, bx), ds_a(&ey, ay, by), ds_a(&ez, az, bz)];
+                                let dsb = [ds_b(&ex, ax, bx), ds_b(&ey, ay, by), ds_b(&ez, az, bz)];
+                                let t = [t1d(&ex, ax, bx), t1d(&ey, ay, by), t1d(&ez, az, bz)];
+                                let dta = [dt_a(&ex, ax, bx), dt_a(&ey, ay, by), dt_a(&ez, az, bz)];
+                                let dtb = [dt_b(&ex, ax, bx), dt_b(&ey, ay, by), dt_b(&ez, az, bz)];
 
-                            let ds_da = [
-                                dsa[0] * s[1] * s[2],
-                                s[0] * dsa[1] * s[2],
-                                s[0] * s[1] * dsa[2],
-                            ];
-                            let ds_db = [
-                                dsb[0] * s[1] * s[2],
-                                s[0] * dsb[1] * s[2],
-                                s[0] * s[1] * dsb[2],
-                            ];
-                            let dt_da = [
-                                dta[0] * s[1] * s[2] + dsa[0] * (t[1] * s[2] + s[1] * t[2]),
-                                dta[1] * s[0] * s[2] + dsa[1] * (t[0] * s[2] + s[0] * t[2]),
-                                dta[2] * s[0] * s[1] + dsa[2] * (t[0] * s[1] + s[0] * t[1]),
-                            ];
-                            let dt_db = [
-                                dtb[0] * s[1] * s[2] + dsb[0] * (t[1] * s[2] + s[1] * t[2]),
-                                dtb[1] * s[0] * s[2] + dsb[1] * (t[0] * s[2] + s[0] * t[2]),
-                                dtb[2] * s[0] * s[1] + dsb[2] * (t[0] * s[1] + s[0] * t[1]),
-                            ];
-                            for d in 0..3 {
-                                grad_s[[at_a, d]] += ws_mn * ds_da[d];
-                                grad_s[[at_b, d]] += ws_mn * ds_db[d];
-                                grad_t[[at_a, d]] += wt_mn * dt_da[d];
-                                grad_t[[at_b, d]] += wt_mn * dt_db[d];
+                                let ds_da = [
+                                    dsa[0] * s[1] * s[2],
+                                    s[0] * dsa[1] * s[2],
+                                    s[0] * s[1] * dsa[2],
+                                ];
+                                let ds_db = [
+                                    dsb[0] * s[1] * s[2],
+                                    s[0] * dsb[1] * s[2],
+                                    s[0] * s[1] * dsb[2],
+                                ];
+                                let dt_da = [
+                                    dta[0] * s[1] * s[2] + dsa[0] * (t[1] * s[2] + s[1] * t[2]),
+                                    dta[1] * s[0] * s[2] + dsa[1] * (t[0] * s[2] + s[0] * t[2]),
+                                    dta[2] * s[0] * s[1] + dsa[2] * (t[0] * s[1] + s[0] * t[1]),
+                                ];
+                                let dt_db = [
+                                    dtb[0] * s[1] * s[2] + dsb[0] * (t[1] * s[2] + s[1] * t[2]),
+                                    dtb[1] * s[0] * s[2] + dsb[1] * (t[0] * s[2] + s[0] * t[2]),
+                                    dtb[2] * s[0] * s[1] + dsb[2] * (t[0] * s[1] + s[0] * t[1]),
+                                ];
+                                for d in 0..3 {
+                                    gs[[at_a, d]] += ws_mn * ds_da[d];
+                                    gs[[at_b, d]] += ws_mn * ds_db[d];
+                                    gt[[at_a, d]] += wt_mn * dt_da[d];
+                                    gt[[at_b, d]] += wt_mn * dt_db[d];
+                                }
                             }
                         }
-                    }
 
-                    let pref = -2.0 * PI / p * kab;
-                    let ltot = la + lb + 1;
-                    let de_a = |e: &ETab, i: usize, j: usize, t: usize| {
-                        2.0 * aa * e.get(i + 1, j, t)
-                            - if i > 0 { (i as f64) * e.get(i - 1, j, t) } else { 0.0 }
-                    };
-                    let de_b = |e: &ETab, i: usize, j: usize, t: usize| {
-                        2.0 * bb * e.get(i, j + 1, t)
-                            - if j > 0 { (j as f64) * e.get(i, j - 1, t) } else { 0.0 }
-                    };
-
-                    for (at_c, &(rc, zc, beta_core)) in nuclei.iter().enumerate() {
-                        let pc = [rp[0] - rc[0], rp[1] - rc[1], rp[2] - rc[2]];
-                        let mut accum_r = |p_eff: f64, scale: f64| {
-                            let r_tab = hermite_r0_into(ltot, p_eff, pc, scale, &mut ws);
-                            for (ia, &[ax, ay, az]) in sa.components.iter().enumerate() {
-                                for (ib, &[bx, by, bz]) in sb.components.iter().enumerate() {
-                                    let (mu, nu) = (sa.ao_offset + ia, sb.ao_offset + ib);
-                                    let wv_mn = dbl
-                                        * 0.5
-                                        * (w_v_nuc[[mu, nu]] + w_v_nuc[[nu, mu]])
-                                        * cc;
-                                    if wv_mn == 0.0 {
-                                        continue;
-                                    }
-                                    let mut da = [0.0; 3];
-                                    let mut db = [0.0; 3];
-                                    let mut dc = [0.0; 3];
-                                    for t in 0..=ax + bx + 1 {
-                                        let ex0 = ex.get(ax, bx, t);
-                                        let exa = de_a(&ex, ax, bx, t);
-                                        let exb = de_b(&ex, ax, bx, t);
-                                        for u in 0..=ay + by + 1 {
-                                            if t + u > ltot {
-                                                break;
-                                            }
-                                            let ey0 = ey.get(ay, by, u);
-                                            let eya = de_a(&ey, ay, by, u);
-                                            let eyb = de_b(&ey, ay, by, u);
-                                            for v in 0..=az + bz + 1 {
-                                                if t + u + v > ltot {
-                                                    break;
-                                                }
-                                                let ez0 = ez.get(az, bz, v);
-                                                let eza = de_a(&ez, az, bz, v);
-                                                let ezb = de_b(&ez, az, bz, v);
-                                                let r0 = r_tab.get(t, u, v);
-                                                da[0] += exa * ey0 * ez0 * r0;
-                                                da[1] += ex0 * eya * ez0 * r0;
-                                                da[2] += ex0 * ey0 * eza * r0;
-                                                db[0] += exb * ey0 * ez0 * r0;
-                                                db[1] += ex0 * eyb * ez0 * r0;
-                                                db[2] += ex0 * ey0 * ezb * r0;
-                                                if t <= ax + bx && u <= ay + by && v <= az + bz {
-                                                    let e000 = ex0 * ey0 * ez0;
-                                                    dc[0] -= e000 * r_tab.get(t + 1, u, v);
-                                                    dc[1] -= e000 * r_tab.get(t, u + 1, v);
-                                                    dc[2] -= e000 * r_tab.get(t, u, v + 1);
-                                                }
-                                            }
+                        let pref = -2.0 * PI / p * kab;
+                        let l_sum = la + lb;
+                        let ltot = l_sum + 1;
+                        let mut e0_tab = [[[0.0_f64; 10]; 10]; 10];
+                        let mut any_wv = false;
+                        for (ia, &[ax, ay, az]) in sa.components.iter().enumerate() {
+                            for (ib, &[bx, by, bz]) in sb.components.iter().enumerate() {
+                                let (mu, nu) = (sa.ao_offset + ia, sb.ao_offset + ib);
+                                let wv_mn =
+                                    dbl * 0.5 * (w_v_nuc[[mu, nu]] + w_v_nuc[[nu, mu]]) * cc;
+                                if wv_mn == 0.0 {
+                                    continue;
+                                }
+                                any_wv = true;
+                                for t in 0..=ax + bx {
+                                    let wx = wv_mn * ex.get(ax, bx, t);
+                                    for u in 0..=ay + by {
+                                        let wxy = wx * ey.get(ay, by, u);
+                                        for v in 0..=az + bz {
+                                            e0_tab[t][u][v] += wxy * ez.get(az, bz, v);
                                         }
-                                    }
-                                    for d in 0..3 {
-                                        grad_v_nuc[[at_a, d]] += wv_mn * da[d];
-                                        grad_v_nuc[[at_b, d]] += wv_mn * db[d];
-                                        grad_v_nuc[[at_c, d]] += wv_mn * dc[d];
                                     }
                                 }
                             }
+                        }
+                        if !any_wv {
+                            continue;
+                        }
+                        let de_a = |e: &ETab, i: usize, j: usize, t: usize| {
+                            2.0 * aa * e.get(i + 1, j, t)
+                                - if i > 0 { (i as f64) * e.get(i - 1, j, t) } else { 0.0 }
                         };
-                        if let Some(beta) = beta_core {
-                            let z_full = zc + 2.0;
-                            accum_r(p, z_full * pref);
-                            let ratio = beta / (p + beta);
-                            accum_r(p * ratio, -2.0 * pref * ratio.sqrt());
-                        } else {
-                            accum_r(p, zc * pref);
+                        let de_b = |e: &ETab, i: usize, j: usize, t: usize| {
+                            2.0 * bb * e.get(i, j + 1, t)
+                                - if j > 0 { (j as f64) * e.get(i, j - 1, t) } else { 0.0 }
+                        };
+
+                        let mut r_sum = [[[0.0_f64; 10]; 10]; 10];
+                        for (at_c, &(rc, zc, beta_core)) in nuclei.iter().enumerate() {
+                            let pc = [rp[0] - rc[0], rp[1] - rc[1], rp[2] - rc[2]];
+                            let mut dc = [0.0; 3];
+                            let mut accum_r = |p_eff: f64, scale: f64| {
+                                let r_tab = hermite_r0_into(ltot, p_eff, pc, scale, ws);
+                                for t in 0..=ltot {
+                                    for u in 0..=ltot - t {
+                                        for v in 0..=ltot - t - u {
+                                            r_sum[t][u][v] += r_tab.get(t, u, v);
+                                        }
+                                    }
+                                }
+                                for t in 0..=l_sum {
+                                    for u in 0..=l_sum - t {
+                                        for v in 0..=l_sum - t - u {
+                                            let e000 = e0_tab[t][u][v];
+                                            if e000 != 0.0 {
+                                                dc[0] -= e000 * r_tab.get(t + 1, u, v);
+                                                dc[1] -= e000 * r_tab.get(t, u + 1, v);
+                                                dc[2] -= e000 * r_tab.get(t, u, v + 1);
+                                            }
+                                        }
+                                    }
+                                }
+                            };
+                            if let Some(beta) = beta_core {
+                                let z_full = zc + 2.0;
+                                accum_r(p, z_full * pref);
+                                let ratio = beta / (p + beta);
+                                accum_r(p * ratio, -2.0 * pref * ratio.sqrt());
+                            } else {
+                                accum_r(p, zc * pref);
+                            }
+                            for d in 0..3 {
+                                gvn[[at_c, d]] += dc[d];
+                            }
+                        }
+
+                        let mut da_tot = [0.0; 3];
+                        let mut db_tot = [0.0; 3];
+                        for (ia, &[ax, ay, az]) in sa.components.iter().enumerate() {
+                            for (ib, &[bx, by, bz]) in sb.components.iter().enumerate() {
+                                let (mu, nu) = (sa.ao_offset + ia, sb.ao_offset + ib);
+                                let wv_mn =
+                                    dbl * 0.5 * (w_v_nuc[[mu, nu]] + w_v_nuc[[nu, mu]]) * cc;
+                                if wv_mn == 0.0 {
+                                    continue;
+                                }
+                                let mut da = [0.0; 3];
+                                let mut db = [0.0; 3];
+                                for t in 0..=ax + bx + 1 {
+                                    let ex0 = ex.get(ax, bx, t);
+                                    let exa = de_a(&ex, ax, bx, t);
+                                    let exb = de_b(&ex, ax, bx, t);
+                                    for u in 0..=ay + by + 1 {
+                                        if t + u > ltot {
+                                            break;
+                                        }
+                                        let ey0 = ey.get(ay, by, u);
+                                        let eya = de_a(&ey, ay, by, u);
+                                        let eyb = de_b(&ey, ay, by, u);
+                                        for v in 0..=az + bz + 1 {
+                                            if t + u + v > ltot {
+                                                break;
+                                            }
+                                            let ez0 = ez.get(az, bz, v);
+                                            let eza = de_a(&ez, az, bz, v);
+                                            let ezb = de_b(&ez, az, bz, v);
+                                            let r0 = r_sum[t][u][v];
+                                            da[0] += exa * ey0 * ez0 * r0;
+                                            da[1] += ex0 * eya * ez0 * r0;
+                                            da[2] += ex0 * ey0 * eza * r0;
+                                            db[0] += exb * ey0 * ez0 * r0;
+                                            db[1] += ex0 * eyb * ez0 * r0;
+                                            db[2] += ex0 * ey0 * ezb * r0;
+                                        }
+                                    }
+                                }
+                                for d in 0..3 {
+                                    da_tot[d] += wv_mn * da[d];
+                                    db_tot[d] += wv_mn * db[d];
+                                }
+                            }
+                        }
+                        for d in 0..3 {
+                            gvn[[at_a, d]] += da_tot[d];
+                            gvn[[at_b, d]] += db_tot[d];
                         }
                     }
                 }
             }
-        }
+        },
+    );
+    for (gs, gt, gvn) in parts {
+        grad_s += &gs;
+        grad_t += &gt;
+        grad_v_nuc += &gvn;
     }
 
     let vc = valence_charges_for_structure(structure);
@@ -1911,7 +2007,11 @@ pub(crate) fn external_frame_lagrangian_to_w_s(
     let s0 = e_dm.transpose() * &s_dm * &e_dm;
     let s0_inv = s0.try_inverse().expect("reference overlap S_0 invertible");
     let proj_coeff = &s0_inv * (e_dm.transpose() * &s_dm * &t_dm);
-    let q0 = &t_dm - &e_dm * proj_coeff;
+    let q0_a = &t_dm - &e_dm * &proj_coeff;
+    let mut q0 = q0_a.clone();
+    let resid_rhs = e_dm.transpose() * &s_dm * &q0;
+    q0 -= &e_dm * (&s0_inv * resid_rhs);
+
     let mq_raw = q0.transpose() * &s_dm * &q0;
     let mq = DMatrix::from_fn(n_ext, n_ext, |i, j| 0.5 * (mq_raw[(i, j)] + mq_raw[(j, i)]));
     let eig_q = nalgebra::SymmetricEigen::new(mq);
@@ -1922,8 +2022,28 @@ pub(crate) fn external_frame_lagrangian_to_w_s(
         * DMatrix::from_diagonal(&nalgebra::DVector::from_fn(n_ext, |k, _| 1.0 / sqrt_lam[k]))
         * uq.transpose();
 
-    let q0_bar = &qb_dm * &y_dm;
-    let qt_qb = q0.transpose() * &qb_dm;
+    let q1 = &q0 * &y_dm;
+    let resid_q1 = &s0_inv * (e_dm.transpose() * &s_dm * &q1);
+    let q2 = &q1 - &e_dm * resid_q1;
+    let mq_ref_raw = q2.transpose() * &s_dm * &q2;
+    let mq_ref = DMatrix::from_fn(n_ext, n_ext, |i, j| 0.5 * (mq_ref_raw[(i, j)] + mq_ref_raw[(j, i)]));
+    let corr_q = DMatrix::from_fn(n_ext, n_ext, |i, j| {
+        (if i == j { 1.5 } else { 0.0 }) - 0.5 * mq_ref[(i, j)]
+    });
+
+    // Pull back through q_final = q2 * corr_q, where corr_q = 1.5 I - 0.5 (q2^T S q2)_sym
+    let q2_qt_qb = q2.transpose() * &qb_dm;
+    let corr_q_bar = DMatrix::from_fn(n_ext, n_ext, |i, j| 0.5 * (q2_qt_qb[(i, j)] + q2_qt_qb[(j, i)]));
+    let mq_ref_bar = -0.5 * corr_q_bar;
+    let q2_bar = &qb_dm * &corr_q + 2.0 * (&s_dm * &q2 * &mq_ref_bar);
+    let mut w_dm = &q2 * &mq_ref_bar * q2.transpose();
+
+    // Pull back through q2 = (I - E S0^{-1} E^T S) q1
+    let z_e2 = &e_dm * (&s0_inv * (e_dm.transpose() * &q2_bar));
+    let q1_bar = &q2_bar - &s_dm * &z_e2;
+    w_dm += -0.5 * (&q2 * z_e2.transpose() + &z_e2 * q2.transpose());
+
+    let qt_qb = q0.transpose() * &q1_bar;
     let y_bar_sym = DMatrix::from_fn(n_ext, n_ext, |i, j| 0.5 * (qt_qb[(i, j)] + qt_qb[(j, i)]));
     let ut_yb_u = uq.transpose() * y_bar_sym * uq;
     let mid_q = DMatrix::from_fn(n_ext, n_ext, |i, j| {
@@ -1938,9 +2058,15 @@ pub(crate) fn external_frame_lagrangian_to_w_s(
             }
         }
     }
-    let z_e = &e_dm * (&s0_inv * (e_dm.transpose() * &q0_bar));
-    let w_dm = &q0 * mq_bar_tot * q0.transpose()
-        - 0.5 * (&q0 * z_e.transpose() + &z_e * q0.transpose());
+    let q0_bar = &q1_bar * &y_dm + 2.0 * (&s_dm * &q0 * &mq_bar_tot);
+    let mut w_dm_q0 = &q0 * mq_bar_tot * q0.transpose();
+    // Pull back q0 = (I - E S0^{-1} E^T S) q0_a
+    let z_e0 = &e_dm * (&s0_inv * (e_dm.transpose() * &q0_bar));
+    let q0_a_bar = &q0_bar - &s_dm * &z_e0;
+    w_dm_q0 += -0.5 * (&q0 * z_e0.transpose() + &z_e0 * q0.transpose());
+    // Pull back q0_a = T - E S0^{-1} E^T S T
+    let z_e = &e_dm * (&s0_inv * (e_dm.transpose() * &q0_a_bar));
+    w_dm += w_dm_q0 - 0.5 * (&q0_a * z_e.transpose() + &z_e * q0_a.transpose());
     Array2::from_shape_fn((n, n), |(i, j)| 0.5 * (w_dm[(i, j)] + w_dm[(j, i)]))
 }
 
@@ -2281,16 +2407,15 @@ fn tangent_shells_for_param_deriv(
     out
 }
 
-fn build_dual_shells_for_atom_q_eff(
+fn build_all_dual_shells_for_q_eff(
     structure: &Structure,
     shells: &[ShellSpec],
     ao2atom: &[usize],
     q_eff: &[f64],
-    diff_atom: usize,
 ) -> Result<(
-    Vec<( Vec<f64>, Vec<f64> )>,
-    Vec<( Vec<f64>, Vec<f64> )>,
-    Vec<( Vec<f64>, Vec<f64> )>,
+    Vec<(Vec<f64>, Vec<f64>)>,
+    Vec<(Vec<f64>, Vec<f64>)>,
+    Vec<(Vec<f64>, Vec<f64>)>,
 )> {
     let deriv_cgtos = qvszp_descriptor_derivative_cgtos(structure, q_eff, false)?;
     let mut shell_dots: Vec<(Vec<f64>, Vec<f64>)> = Vec::with_capacity(shells.len());
@@ -2300,7 +2425,6 @@ fn build_dual_shells_for_atom_q_eff(
     for (atom, atom_cgtos) in deriv_cgtos.iter().enumerate() {
         let z = structure.elements[atom].atomic_number();
         let nsh_atom = NSHELL[(z - 1) as usize];
-        let is_diff = atom == diff_atom;
         let mut native_dual_coeffs: Vec<Vec<Dual>> = Vec::with_capacity(nsh_atom);
         let mut last_p_local = None;
         for local_sh in 0..nsh_atom {
@@ -2315,7 +2439,7 @@ fn build_dual_shells_for_atom_q_eff(
                 .zip(d_cgto.coefficients.iter())
                 .map(|(&c_norm, &dc_norm)| Dual {
                     v: c_norm,
-                    d: if is_diff { dc_norm } else { 0.0 },
+                    d: dc_norm,
                 })
                 .collect();
             shell_dots.push((
@@ -2527,131 +2651,157 @@ fn build_dual_shells_for_atom_q_eff(
     Ok((shell_dots, eri_dots, aux_dots))
 }
 
-fn one_electron_param_derivative_for_atom(
+fn one_electron_param_derivative_all_atoms(
     structure: &Structure,
     shells: &[ShellSpec],
     ao2atom: &[usize],
     shell_dots: &[(Vec<f64>, Vec<f64>)],
     w_s: &Array2<f64>,
     w_h: &Array2<f64>,
-) -> f64 {
+    de_dq: &mut [f64],
+) {
     let n_ao = w_s.nrows();
     let nuclei = nuclei_for_structure(structure);
     let images = MinimumImage::new(structure);
-    let mut d_energy = 0.0;
-    let mut ws = Ws::default();
-
-    for ish in 0..shells.len() {
-        let tan_i = tangent_shells_for_param_deriv(&shells[ish], &shell_dots[ish].0, &shell_dots[ish].1);
-        for jsh in 0..=ish {
-            let tan_j =
-                tangent_shells_for_param_deriv(&shells[jsh], &shell_dots[jsh].0, &shell_dots[jsh].1);
-            if tan_i.is_empty() && tan_j.is_empty() {
-                continue;
-            }
-            let dbl = if ish == jsh { 1.0 } else { 2.0 };
-            let mut eval_pair = |sa: &ShellSpec, sb: &ShellSpec| -> f64 {
-                let (na, nb) = (sa.components.len(), sb.components.len());
-                let (la, lb) = (sa.l, sb.l);
-                let ab = images.displacement(sa.center, sb.center);
-                let ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
-                let mut pair_sum = 0.0;
-                for (&aa, &ca) in sa.exponents.iter().zip(sa.coefficients.iter()) {
-                    for (&bb, &cb) in sb.exponents.iter().zip(sb.coefficients.iter()) {
-                        let cc = ca * cb;
-                        if cc == 0.0 {
-                            continue;
-                        }
-                        let p = aa + bb;
-                        let mu_red = aa * bb / p;
-                        let kab = (-mu_red * ab2).exp();
-                        let rp = [sa.center[0] - bb * ab[0] / p,
-                        sa.center[1] - bb * ab[1] / p, sa.center[2] - bb * ab[2] / p];
-                        let pa = [
-                            rp[0] - sa.center[0],
-                            rp[1] - sa.center[1],
-                            rp[2] - sa.center[2],
-                        ];
-                        let pb = [aa * ab[0] / p, aa * ab[1] / p, aa * ab[2] / p];
-                        let ex = hermite_e(la, lb + 2, p, pa[0], pb[0]);
-                        let ey = hermite_e(la, lb + 2, p, pa[1], pb[1]);
-                        let ez = hermite_e(la, lb + 2, p, pa[2], pb[2]);
-                        let sp = (PI / p).sqrt();
-                        let s1d = |e: &ETab, i: usize, j: usize| sp * e.get(i, j, 0);
-                        let t1d = |e: &ETab, i: usize, j: usize| -> f64 {
-                            let term0 = bb * (2.0 * j as f64 + 1.0) * s1d(e, i, j);
-                            let term_p2 = -2.0 * bb * bb * s1d(e, i, j + 2);
-                            let term_m2 = if j >= 2 {
-                                -0.5 * (j * (j - 1)) as f64 * s1d(e, i, j - 2)
-                            } else {
-                                0.0
-                            };
-                            term0 + term_p2 + term_m2
-                        };
-                        for (ia, &[ax, ay, az]) in sa.components.iter().enumerate() {
-                            for (ib, &[bx, by, bz]) in sb.components.iter().enumerate() {
-                                let (mu, nu) = (sa.ao_offset + ia, sb.ao_offset + ib);
-                                let ws_mn = 0.5 * (w_s[[mu, nu]] + w_s[[nu, mu]]);
-                                let wh_mn = 0.5 * (w_h[[mu, nu]] + w_h[[nu, mu]]);
-                                let sx = s1d(&ex, ax, bx);
-                                let sy = s1d(&ey, ay, by);
-                                let sz = s1d(&ez, az, bz);
-                                let tx = t1d(&ex, ax, bx);
-                                let ty = t1d(&ey, ay, by);
-                                let tz = t1d(&ez, az, bz);
-                                pair_sum += ws_mn * cc * kab * sx * sy * sz;
-                                pair_sum +=
-                                    wh_mn * cc * kab * (tx * sy * sz + sx * ty * sz + sx * sy * tz);
+    let tan_shells: Vec<Vec<ShellSpec>> = shells
+        .iter()
+        .zip(shell_dots.iter())
+        .map(|(sh, (de, dc))| tangent_shells_for_param_deriv(sh, de, dc))
+        .collect();
+    let natoms = structure.natoms;
+    let parts = par_fold(
+        shells.len(),
+        || vec![0.0_f64; natoms],
+        |loc_dq, ish, ws| {
+            let tan_i = &tan_shells[ish];
+            let at_i = ao2atom[shells[ish].ao_offset];
+            for jsh in 0..=ish {
+                let tan_j = &tan_shells[jsh];
+                if tan_i.is_empty() && tan_j.is_empty() {
+                    continue;
+                }
+                let at_j = ao2atom[shells[jsh].ao_offset];
+                let dbl = if ish == jsh { 1.0 } else { 2.0 };
+                let mut eval_pair = |sa: &ShellSpec, sb: &ShellSpec| -> f64 {
+                    let (la, lb) = (sa.l, sb.l);
+                    let ab = images.displacement(sa.center, sb.center);
+                    let ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+                    let mut pair_sum = 0.0;
+                    for (&aa, &ca) in sa.exponents.iter().zip(sa.coefficients.iter()) {
+                        for (&bb, &cb) in sb.exponents.iter().zip(sb.coefficients.iter()) {
+                            let cc = ca * cb;
+                            if cc == 0.0 {
+                                continue;
                             }
-                        }
-                        let pref = -2.0 * PI / p * kab;
-                        let ltot = la + lb;
-                        for &(rc, zc, beta_core) in &nuclei {
-                            let pc = [rp[0] - rc[0], rp[1] - rc[1], rp[2] - rc[2]];
-                            let mut add_v = |p_eff: f64, scale: f64| {
-                                let r_tab = hermite_r0_into(ltot, p_eff, pc, scale, &mut ws);
-                                for (ia, &[ax, ay, az]) in sa.components.iter().enumerate() {
-                                    for (ib, &[bx, by, bz]) in sb.components.iter().enumerate() {
-                                        let (mu, nu) = (sa.ao_offset + ia, sb.ao_offset + ib);
-                                        let wh_mn = 0.5 * (w_h[[mu, nu]] + w_h[[nu, mu]]);
-                                        if wh_mn == 0.0 {
-                                            continue;
-                                        }
-                                        let mut sum = 0.0;
+                            let p = aa + bb;
+                            let mu_red = aa * bb / p;
+                            let kab = (-mu_red * ab2).exp();
+                            if (cc * kab).abs() < 1e-18 {
+                                continue;
+                            }
+                            let rp = [
+                                sa.center[0] - bb * ab[0] / p,
+                                sa.center[1] - bb * ab[1] / p,
+                                sa.center[2] - bb * ab[2] / p,
+                            ];
+                            let pa = [
+                                rp[0] - sa.center[0],
+                                rp[1] - sa.center[1],
+                                rp[2] - sa.center[2],
+                            ];
+                            let pb = [aa * ab[0] / p, aa * ab[1] / p, aa * ab[2] / p];
+                            let ex = hermite_e(la, lb + 2, p, pa[0], pb[0]);
+                            let ey = hermite_e(la, lb + 2, p, pa[1], pb[1]);
+                            let ez = hermite_e(la, lb + 2, p, pa[2], pb[2]);
+                            let sp = (PI / p).sqrt();
+                            let s1d = |e: &ETab, i: usize, j: usize| sp * e.get(i, j, 0);
+                            let t1d = |e: &ETab, i: usize, j: usize| -> f64 {
+                                let term0 = bb * (2.0 * j as f64 + 1.0) * s1d(e, i, j);
+                                let term_p2 = -2.0 * bb * bb * s1d(e, i, j + 2);
+                                let term_m2 = if j >= 2 {
+                                    -0.5 * (j * (j - 1)) as f64 * s1d(e, i, j - 2)
+                                } else {
+                                    0.0
+                                };
+                                term0 + term_p2 + term_m2
+                            };
+                            let mut e0_tab = [[[0.0_f64; 10]; 10]; 10];
+                            let mut any_wh = false;
+                            for (ia, &[ax, ay, az]) in sa.components.iter().enumerate() {
+                                for (ib, &[bx, by, bz]) in sb.components.iter().enumerate() {
+                                    let (mu, nu) = (sa.ao_offset + ia, sb.ao_offset + ib);
+                                    let ws_mn = 0.5 * (w_s[[mu, nu]] + w_s[[nu, mu]]);
+                                    let wh_mn = 0.5 * (w_h[[mu, nu]] + w_h[[nu, mu]]);
+                                    let sx = s1d(&ex, ax, bx);
+                                    let sy = s1d(&ey, ay, by);
+                                    let sz = s1d(&ez, az, bz);
+                                    let tx = t1d(&ex, ax, bx);
+                                    let ty = t1d(&ey, ay, by);
+                                    let tz = t1d(&ez, az, bz);
+                                    pair_sum += ws_mn * cc * kab * sx * sy * sz;
+                                    pair_sum += wh_mn
+                                        * cc
+                                        * kab
+                                        * (tx * sy * sz + sx * ty * sz + sx * sy * tz);
+                                    if wh_mn != 0.0 {
+                                        any_wh = true;
+                                        let w_c = wh_mn * cc;
                                         for t in 0..=ax + bx {
-                                            let vx = ex.get(ax, bx, t);
+                                            let vx = w_c * ex.get(ax, bx, t);
                                             for u in 0..=ay + by {
                                                 let vxy = vx * ey.get(ay, by, u);
                                                 for v in 0..=az + bz {
-                                                    sum += vxy
-                                                        * ez.get(az, bz, v)
-                                                        * r_tab.get(t, u, v);
+                                                    e0_tab[t][u][v] += vxy * ez.get(az, bz, v);
                                                 }
                                             }
                                         }
-                                        pair_sum += wh_mn * cc * sum;
                                     }
                                 }
-                            };
-                            if let Some(beta) = beta_core {
-                                add_v(p, (zc + 2.0) * pref);
-                                let ratio = beta / (p + beta);
-                                add_v(p * ratio, -2.0 * pref * ratio.sqrt());
-                            } else {
-                                add_v(p, zc * pref);
+                            }
+                            if !any_wh {
+                                continue;
+                            }
+                            let pref = -2.0 * PI / p * kab;
+                            let ltot = la + lb;
+                            for &(rc, zc, beta_core) in &nuclei {
+                                let pc = [rp[0] - rc[0], rp[1] - rc[1], rp[2] - rc[2]];
+                                let mut add_v = |p_eff: f64, scale: f64| {
+                                    let r_tab = hermite_r0_into(ltot, p_eff, pc, scale, ws);
+                                    for t in 0..=ltot {
+                                        for u in 0..=ltot - t {
+                                            for v in 0..=ltot - t - u {
+                                                let e0 = e0_tab[t][u][v];
+                                                if e0 != 0.0 {
+                                                    pair_sum += e0 * r_tab.get(t, u, v);
+                                                }
+                                            }
+                                        }
+                                    }
+                                };
+                                if let Some(beta) = beta_core {
+                                    add_v(p, (zc + 2.0) * pref);
+                                    let ratio = beta / (p + beta);
+                                    add_v(p * ratio, -2.0 * pref * ratio.sqrt());
+                                } else {
+                                    add_v(p, zc * pref);
+                                }
                             }
                         }
-                        let _ = (na, nb);
                     }
+                    pair_sum
+                };
+                for ti in tan_i {
+                    loc_dq[at_i] += dbl * eval_pair(ti, &shells[jsh]);
                 }
-                pair_sum
-            };
-            for ti in &tan_i {
-                d_energy += dbl * eval_pair(ti, &shells[jsh]);
+                for tj in tan_j {
+                    loc_dq[at_j] += dbl * eval_pair(&shells[ish], tj);
+                }
             }
-            for tj in &tan_j {
-                d_energy += dbl * eval_pair(&shells[ish], tj);
-            }
+        },
+    );
+    for part in parts {
+        for a in 0..natoms {
+            de_dq[a] += part[a];
         }
     }
 
@@ -2699,17 +2849,15 @@ fn one_electron_param_derivative_for_atom(
             for nu in 0..n_ao {
                 u_mu += 0.5 * (w_h[[mu, nu]] + w_h[[nu, mu]]) * s_vec[nu];
             }
-            d_energy += 2.0 * b_pauli * ds_dq[mu] * u_mu;
+            de_dq[ao2atom[mu]] += 2.0 * b_pauli * ds_dq[mu] * u_mu;
         }
     }
-
-    let _ = ao2atom;
-    d_energy
 }
 
-fn ri_param_derivative_for_atom(
+fn ri_param_derivative_all_atoms(
     structure: &Structure,
     eri_shells: &[ShellSpec],
+    ao2atom: &[usize],
     eri_dots: &[(Vec<f64>, Vec<f64>)],
     aux: &RiAuxLayout,
     aux_dots: &[(Vec<f64>, Vec<f64>)],
@@ -2717,7 +2865,9 @@ fn ri_param_derivative_for_atom(
     pl: &PairList,
     n_ao: usize,
     omega: f64,
-) -> f64 {
+    de_dq: &mut [f64],
+) {
+    let natoms = structure.natoms;
     let npair = n_ao * (n_ao + 1) / 2;
     let images = MinimumImage::new(structure);
     let tan_eri: Vec<Vec<ShellSpec>> = eri_shells
@@ -2732,105 +2882,121 @@ fn ri_param_derivative_for_atom(
         .map(|(sh, (de, dc))| tangent_shells_for_param_deriv(sh, de, dc))
         .collect();
 
-    let mut total_dq = 0.0;
-    let mut ws = Ws::default();
     for (ci, w_opt) in works.iter().enumerate() {
         let Some(w) = w_opt else { continue };
         let op = if ci == 0 { CoulombOp::Full } else { CoulombOp::Erf(omega) };
 
-        // 1. Three-center (mu nu | P) parameter derivative
-        for &(ish, jsh) in &pl.pairs {
-            let (sa, sb) = (&eri_shells[ish], &eri_shells[jsh]);
-            let (na, nb) = (sa.components.len(), sb.components.len());
-            let dbl = if ish == jsh { 1.0 } else { 2.0 };
-            let ab = images.displacement(sa.center, sb.center);
-            let bra_00 = if !tan_aux.iter().all(|v| v.is_empty()) {
-                Some(bra_prims(sa, sb, ab))
-            } else {
-                None
-            };
-            for (ic, c) in aux.shells.iter().enumerate() {
-                if tan_eri[ish].is_empty() && tan_eri[jsh].is_empty() && tan_aux[ic].is_empty() {
-                    continue;
-                }
-                let nc = c.components.len();
-                let mut gamma = vec![0.0; na * nb * nc];
-                let mut nonzero = false;
-                for ia in 0..na {
-                    for ib in 0..nb {
-                        let pr = packed(sa.ao_offset + ia, sb.ao_offset + ib);
-                        for k in 0..nc {
-                            let v = dbl * w.gamma3[(c.ao_offset + k) * npair + pr];
-                            gamma[(ia * nb + ib) * nc + k] = v;
-                            nonzero |= v != 0.0;
+        // 1. Three-center (mu nu | P) parameter derivative (parallelized across shell pairs)
+        let parts = par_fold(
+            pl.pairs.len(),
+            || vec![0.0_f64; natoms],
+            |loc_dq, idx, ws| {
+                let (ish, jsh) = pl.pairs[idx];
+                let (sa, sb) = (&eri_shells[ish], &eri_shells[jsh]);
+                let (na, nb) = (sa.components.len(), sb.components.len());
+                let (at_a, at_b) = (ao2atom[sa.ao_offset], ao2atom[sb.ao_offset]);
+                let dbl = if ish == jsh { 1.0 } else { 2.0 };
+                let ab = images.displacement(sa.center, sb.center);
+                let mut bra_00: Option<Vec<BraPrim>> = None;
+                for (ic, c) in aux.shells.iter().enumerate() {
+                    if tan_eri[ish].is_empty() && tan_eri[jsh].is_empty() && tan_aux[ic].is_empty() {
+                        continue;
+                    }
+                    let nc = c.components.len();
+                    let mut gamma = vec![0.0; na * nb * nc];
+                    let mut nonzero = false;
+                    for ia in 0..na {
+                        for ib in 0..nb {
+                            let pr = packed(sa.ao_offset + ia, sb.ao_offset + ib);
+                            for k in 0..nc {
+                                let v = dbl * w.gamma3[(c.ao_offset + k) * npair + pr];
+                                gamma[(ia * nb + ib) * nc + k] = v;
+                                nonzero |= v != 0.0;
+                            }
+                        }
+                    }
+                    if !nonzero {
+                        continue;
+                    }
+                    let mut buf = vec![0.0; na * nb * nc];
+                    for ti in &tan_eri[ish] {
+                        buf.fill(0.0);
+                        let bra = bra_prims(ti, sb, ab);
+                        triple_kernel(ti, sb, &bra, c, op, TripleMode::Values(&mut buf), ws);
+                        loc_dq[at_a] += gamma.iter().zip(&buf).map(|(g, b)| g * b).sum::<f64>();
+                    }
+                    for tj in &tan_eri[jsh] {
+                        buf.fill(0.0);
+                        let bra = bra_prims(sa, tj, ab);
+                        triple_kernel(sa, tj, &bra, c, op, TripleMode::Values(&mut buf), ws);
+                        loc_dq[at_b] += gamma.iter().zip(&buf).map(|(g, b)| g * b).sum::<f64>();
+                    }
+                    if !tan_aux[ic].is_empty() {
+                        let bra0 = bra_00.get_or_insert_with(|| bra_prims(sa, sb, ab));
+                        let at_c = aux.atom_of_shell[ic];
+                        for tc in &tan_aux[ic] {
+                            buf.fill(0.0);
+                            triple_kernel(sa, sb, bra0, tc, op, TripleMode::Values(&mut buf), ws);
+                            loc_dq[at_c] += gamma.iter().zip(&buf).map(|(g, b)| g * b).sum::<f64>();
                         }
                     }
                 }
-                if !nonzero {
-                    continue;
-                }
-                let mut buf = vec![0.0; na * nb * nc];
-                for ti in &tan_eri[ish] {
-                    buf.fill(0.0);
-                    let bra = bra_prims(ti, sb, ab);
-                    triple_kernel(ti, sb, &bra, c, op, TripleMode::Values(&mut buf), &mut ws);
-                    total_dq += gamma.iter().zip(&buf).map(|(g, b)| g * b).sum::<f64>();
-                }
-                for tj in &tan_eri[jsh] {
-                    buf.fill(0.0);
-                    let bra = bra_prims(sa, tj, ab);
-                    triple_kernel(sa, tj, &bra, c, op, TripleMode::Values(&mut buf), &mut ws);
-                    total_dq += gamma.iter().zip(&buf).map(|(g, b)| g * b).sum::<f64>();
-                }
-                if let Some(ref bra0) = bra_00 {
-                    for tc in &tan_aux[ic] {
-                        buf.fill(0.0);
-                        triple_kernel(sa, sb, bra0, tc, op, TripleMode::Values(&mut buf), &mut ws);
-                        total_dq += gamma.iter().zip(&buf).map(|(g, b)| g * b).sum::<f64>();
-                    }
-                }
+            },
+        );
+        for part in parts {
+            for a in 0..natoms {
+                de_dq[a] += part[a];
             }
         }
 
         // 2. Two-center (P | Q) parameter derivative
-        for p in 0..aux.shells.len() {
-            let sp = &aux.shells[p];
-            let np = sp.components.len();
-            let unit = unit_shell_at(sp.center);
-            let bra_p0 = bra_prims(sp, &unit, [0.0; 3]);
-            for q in 0..=p {
-                if tan_aux[p].is_empty() && tan_aux[q].is_empty() {
-                    continue;
-                }
-                let sq = &aux.shells[q];
-                let nq = sq.components.len();
-                let dbl = if p == q { 1.0 } else { 2.0 };
-                let mut gamma = vec![0.0; np * nq];
-                for ip in 0..np {
-                    for iq in 0..nq {
-                        gamma[ip * nq + iq] = dbl
-                            * 0.5
-                            * (w.gamma2[(sp.ao_offset + ip, sq.ao_offset + iq)]
-                                + w.gamma2[(sq.ao_offset + iq, sp.ao_offset + ip)]);
+        let parts2 = par_fold(
+            aux.shells.len(),
+            || vec![0.0_f64; natoms],
+            |loc_dq, p, ws| {
+                let sp = &aux.shells[p];
+                let np = sp.components.len();
+                let at_p = aux.atom_of_shell[p];
+                let unit = unit_shell_at(sp.center);
+                let bra_p0 = bra_prims(sp, &unit, [0.0; 3]);
+                for q in 0..=p {
+                    if tan_aux[p].is_empty() && tan_aux[q].is_empty() {
+                        continue;
+                    }
+                    let sq = &aux.shells[q];
+                    let nq = sq.components.len();
+                    let at_q = aux.atom_of_shell[q];
+                    let dbl = if p == q { 1.0 } else { 2.0 };
+                    let mut gamma = vec![0.0; np * nq];
+                    for ip in 0..np {
+                        for iq in 0..nq {
+                            gamma[ip * nq + iq] = dbl
+                                * 0.5
+                                * (w.gamma2[(sp.ao_offset + ip, sq.ao_offset + iq)]
+                                    + w.gamma2[(sq.ao_offset + iq, sp.ao_offset + ip)]);
+                        }
+                    }
+                    let mut buf = vec![0.0; np * nq];
+                    for tp in &tan_aux[p] {
+                        buf.fill(0.0);
+                        let bra = bra_prims(tp, &unit, [0.0; 3]);
+                        triple_kernel(tp, &unit, &bra, sq, op, TripleMode::Values(&mut buf), ws);
+                        loc_dq[at_p] += gamma.iter().zip(&buf).map(|(g, b)| g * b).sum::<f64>();
+                    }
+                    for tq in &tan_aux[q] {
+                        buf.fill(0.0);
+                        triple_kernel(sp, &unit, &bra_p0, tq, op, TripleMode::Values(&mut buf), ws);
+                        loc_dq[at_q] += gamma.iter().zip(&buf).map(|(g, b)| g * b).sum::<f64>();
                     }
                 }
-                let mut buf = vec![0.0; np * nq];
-                for tp in &tan_aux[p] {
-                    buf.fill(0.0);
-                    let bra = bra_prims(tp, &unit, [0.0; 3]);
-                    triple_kernel(tp, &unit, &bra, sq, op, TripleMode::Values(&mut buf), &mut ws);
-                    total_dq += gamma.iter().zip(&buf).map(|(g, b)| g * b).sum::<f64>();
-                }
-                for tq in &tan_aux[q] {
-                    buf.fill(0.0);
-                    triple_kernel(sp, &unit, &bra_p0, tq, op, TripleMode::Values(&mut buf), &mut ws);
-                    total_dq += gamma.iter().zip(&buf).map(|(g, b)| g * b).sum::<f64>();
-                }
+            },
+        );
+        for part in parts2 {
+            for a in 0..natoms {
+                de_dq[a] += part[a];
             }
         }
     }
-
-    total_dq
 }
 
 /// Pure q-vSZP basis-parameter chain-rule nuclear gradient (`dE/dq_eff * dq_eff/dR`)
@@ -2845,33 +3011,69 @@ pub(crate) fn qvszp_basis_param_gradient(
     w_h: &Array2<f64>,
     ri_inp: Option<&RiFixedInput<'_>>,
 ) -> Result<Array2<f64>> {
+    let ri_inter = ri_inp.map(|inp| {
+        let (_, aux, works, pl) = ri_fixed_intermediates(inp, true);
+        (aux, works, pl)
+    });
+    qvszp_basis_param_gradient_with_inter(
+        structure,
+        shells,
+        ao2atom,
+        w_s,
+        w_h,
+        ri_inp,
+        ri_inter.as_ref(),
+    )
+}
+
+fn qvszp_basis_param_gradient_with_inter(
+    structure: &Structure,
+    shells: &[ShellSpec],
+    ao2atom: &[usize],
+    w_s: &Array2<f64>,
+    w_h: &Array2<f64>,
+    ri_inp: Option<&RiFixedInput<'_>>,
+    ri_inter: Option<&(RiAuxLayout, Vec<Option<ChanWork>>, PairList)>,
+) -> Result<Array2<f64>> {
     let natoms = structure.natoms;
     let n_ao = w_s.nrows();
     let (q_eff, dq_eff) = qvszp_q_eff_and_nuclear_grad(structure)?;
-    let ri_inter = ri_inp.map(|inp| ri_fixed_intermediates(inp, true));
+    let (shell_dots, eri_dots, aux_dots) =
+        build_all_dual_shells_for_q_eff(structure, shells, ao2atom, &q_eff)?;
+    let mut de_dq = vec![0.0_f64; natoms];
+    one_electron_param_derivative_all_atoms(
+        structure,
+        shells,
+        ao2atom,
+        &shell_dots,
+        w_s,
+        w_h,
+        &mut de_dq,
+    );
+    if let (Some(inp), Some((aux, works, pl))) = (ri_inp, ri_inter) {
+        ri_param_derivative_all_atoms(
+            inp.structure,
+            inp.eri_shells,
+            ao2atom,
+            &eri_dots,
+            aux,
+            &aux_dots,
+            works,
+            pl,
+            n_ao,
+            inp.omega,
+            &mut de_dq,
+        );
+    }
     let mut grad = Array2::<f64>::zeros((natoms, 3));
-
     for diff_atom in 0..natoms {
-        let (shell_dots, eri_dots, aux_dots) =
-            build_dual_shells_for_atom_q_eff(structure, shells, ao2atom, &q_eff, diff_atom)?;
-        let mut de_dq =
-            one_electron_param_derivative_for_atom(structure, shells, ao2atom, &shell_dots, w_s, w_h);
-        if let (Some(inp), Some((_, ref aux, ref works, ref pl))) = (ri_inp, &ri_inter) {
-            de_dq += ri_param_derivative_for_atom(
-                inp.structure,
-                inp.eri_shells,
-                &eri_dots,
-                aux,
-                &aux_dots,
-                works,
-                pl,
-                n_ao,
-                inp.omega,
-            );
+        let d_val = de_dq[diff_atom];
+        if d_val == 0.0 {
+            continue;
         }
         for moved in 0..natoms {
             for dir in 0..3 {
-                grad[[moved, dir]] += de_dq * dq_eff[diff_atom][moved][dir];
+                grad[[moved, dir]] += d_val * dq_eff[diff_atom][moved][dir];
             }
         }
     }
@@ -3048,13 +3250,16 @@ pub(crate) fn ext_pen_gradient_and_pullback(
     let wh_mat = DMatrix::from_fn(n, n, |i, j| 0.5 * (w_h[[i, j]] + w_h[[j, i]]));
 
     let s0_mat = embed_mat.transpose() * &s_mat * &embed_mat;
+    let s0_lu = s0_mat.clone().lu();
     let cross_rhs = embed_mat.transpose() * &s_mat * &trial_mat;
-    let proj_coeffs = s0_mat
-        .clone()
-        .lu()
+    let proj_coeffs = s0_lu
         .solve(&cross_rhs)
         .ok_or_else(|| crate::error::Error::InvalidInput("singular S_0 in ext_pen".into()))?;
-    let q0 = &trial_mat - &embed_mat * proj_coeffs;
+    let mut q0 = &trial_mat - &embed_mat * proj_coeffs;
+    let resid_rhs = embed_mat.transpose() * &s_mat * &q0;
+    if let Some(resid_coeffs) = s0_lu.solve(&resid_rhs) {
+        q0 -= &embed_mat * resid_coeffs;
+    }
     let mut metric_q = q0.transpose() * &s_mat * &q0;
     for i in 0..n_ext {
         for j in 0..i {
@@ -3070,7 +3275,15 @@ pub(crate) fn ext_pen_gradient_and_pullback(
         let mut c = inv_sqrt_vecs.column_mut(col);
         c *= scale;
     }
-    let q_mat = &q0 * (&inv_sqrt_vecs * eig.eigenvectors.transpose());
+    let mut q_mat = &q0 * (&inv_sqrt_vecs * eig.eigenvectors.transpose());
+    if let Some(resid_q) = s0_lu.solve(&(embed_mat.transpose() * &s_mat * &q_mat)) {
+        q_mat -= &embed_mat * resid_q;
+    }
+    let mq_ref = q_mat.transpose() * &s_mat * &q_mat;
+    let corr_q = DMatrix::from_fn(n_ext, n_ext, |i, j| {
+        (if i == j { 1.5 } else { 0.0 }) - 0.5 * 0.5 * (mq_ref[(i, j)] + mq_ref[(j, i)])
+    });
+    q_mat = &q_mat * corr_q;
     let v_loc = &s_mat * &q_mat;
 
     let (atom_frag, n_frags) = covalent_fragments(structure);
@@ -3145,32 +3358,103 @@ pub(crate) fn ext_pen_gradient_and_pullback(
     let mut cn_atom = vec![0.0_f64; natoms];
     let mut mu_val_vec = vec![[0.0_f64; 3]; natoms];
     let mut mu_val_norm = vec![0.0_f64; natoms];
-    for a in 0..natoms {
-        let za = structure.elements[a].atomic_number();
-        let ra = qvszp_coordination_covalent_radius(usize::from(za))
-            .ok_or_else(|| crate::error::Error::InvalidInput("missing cov radius".into()))?;
-        let pa = [structure.positions[a].x, structure.positions[a].y, structure.positions[a].z];
-        for b in (a + 1)..natoms {
-            let zb = structure.elements[b].atomic_number();
-            let rb = qvszp_coordination_covalent_radius(usize::from(zb))
+    let periodic_range = if let Some((lat, _)) = &images.lattice {
+        let mut max_r = 0.0_f64;
+        for a in 0..natoms {
+            let za = structure.elements[a].atomic_number();
+            if let Some(ra) = qvszp_coordination_covalent_radius(usize::from(za)) {
+                max_r = max_r.max(ra);
+            }
+        }
+        let r_cut = 10.0 * max_r;
+        let a_len = lat.column(0).norm().max(1e-6);
+        let b_len = lat.column(1).norm().max(1e-6);
+        let c_len = lat.column(2).norm().max(1e-6);
+        let nx = ((r_cut / a_len).ceil() as i32).clamp(1, 3);
+        let ny = ((r_cut / b_len).ceil() as i32).clamp(1, 3);
+        let nz = ((r_cut / c_len).ceil() as i32).clamp(1, 3);
+        Some((lat, nx, ny, nz))
+    } else {
+        None
+    };
+
+    if let Some((lat, nx, ny, nz)) = periodic_range {
+        for a in 0..natoms {
+            let za = structure.elements[a].atomic_number();
+            let ra = qvszp_coordination_covalent_radius(usize::from(za))
                 .ok_or_else(|| crate::error::Error::InvalidInput("missing cov radius".into()))?;
-            let pb = [structure.positions[b].x, structure.positions[b].y, structure.positions[b].z];
-            let dr = images.displacement(pa, pb);
-            let r = (dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2]).sqrt();
-            let rcov = 1.25 * (ra + rb);
-            if r > 1e-12 && r < 4.0 * rcov {
-                let w = 0.5 * (1.0 + libm::erf(-7.5 * (r - rcov) / rcov));
-                cn_atom[a] += w;
-                cn_atom[b] += w;
-                let wa = w * valence_charges[b];
-                let wb = w * valence_charges[a];
-                mu_val_norm[a] += wa;
-                mu_val_norm[b] += wb;
-                let inv_r = 1.0 / r;
-                for d in 0..3 {
-                    let u_d = dr[d] * inv_r;
-                    mu_val_vec[a][d] += wa * u_d;
-                    mu_val_vec[b][d] -= wb * u_d;
+            let pa = structure.positions[a];
+            for b in 0..natoms {
+                let zb = structure.elements[b].atomic_number();
+                let rb = qvszp_coordination_covalent_radius(usize::from(zb))
+                    .ok_or_else(|| crate::error::Error::InvalidInput("missing cov radius".into()))?;
+                let pb = structure.positions[b];
+                let rcov = 1.25 * (ra + rb);
+                for ix in -nx..=nx {
+                    for iy in -ny..=ny {
+                        for iz in -nz..=nz {
+                            if a == b && ix == 0 && iy == 0 && iz == 0 {
+                                continue;
+                            }
+                            let shift = lat
+                                * nalgebra::Vector3::new(
+                                    f64::from(ix),
+                                    f64::from(iy),
+                                    f64::from(iz),
+                                );
+                            let d = pa.coords - (pb.coords + shift);
+                            let r = d.norm();
+                            if r > 1e-12 && r < 4.0 * rcov {
+                                let w = 0.5 * (1.0 + libm::erf(-7.5 * (r - rcov) / rcov));
+                                cn_atom[a] += w;
+                                let wa = w * valence_charges[b];
+                                mu_val_norm[a] += wa;
+                                let inv_r = 1.0 / r;
+                                mu_val_vec[a][0] += wa * d.x * inv_r;
+                                mu_val_vec[a][1] += wa * d.y * inv_r;
+                                mu_val_vec[a][2] += wa * d.z * inv_r;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        for a in 0..natoms {
+            let za = structure.elements[a].atomic_number();
+            let ra = qvszp_coordination_covalent_radius(usize::from(za))
+                .ok_or_else(|| crate::error::Error::InvalidInput("missing cov radius".into()))?;
+            let pa = [
+                structure.positions[a].x,
+                structure.positions[a].y,
+                structure.positions[a].z,
+            ];
+            for b in (a + 1)..natoms {
+                let zb = structure.elements[b].atomic_number();
+                let rb = qvszp_coordination_covalent_radius(usize::from(zb))
+                    .ok_or_else(|| crate::error::Error::InvalidInput("missing cov radius".into()))?;
+                let pb = [
+                    structure.positions[b].x,
+                    structure.positions[b].y,
+                    structure.positions[b].z,
+                ];
+                let dr = images.displacement(pa, pb);
+                let r = (dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2]).sqrt();
+                let rcov = 1.25 * (ra + rb);
+                if r > 1e-12 && r < 4.0 * rcov {
+                    let w = 0.5 * (1.0 + libm::erf(-7.5 * (r - rcov) / rcov));
+                    cn_atom[a] += w;
+                    cn_atom[b] += w;
+                    let wa = w * valence_charges[b];
+                    let wb = w * valence_charges[a];
+                    mu_val_norm[a] += wa;
+                    mu_val_norm[b] += wb;
+                    let inv_r = 1.0 / r;
+                    for d in 0..3 {
+                        let u_d = dr[d] * inv_r;
+                        mu_val_vec[a][d] += wa * u_d;
+                        mu_val_vec[b][d] -= wb * u_d;
+                    }
                 }
             }
         }
@@ -3454,34 +3738,83 @@ pub(crate) fn ext_pen_gradient_and_pullback(
         };
         let zc = structure.elements[c_atom].atomic_number();
         let rc = qvszp_coordination_covalent_radius(usize::from(zc)).unwrap();
-        let pc = [
-            structure.positions[c_atom].x,
-            structure.positions[c_atom].y,
-            structure.positions[c_atom].z,
-        ];
-        for b in 0..natoms {
-            if b == c_atom {
-                continue;
+        if let Some((lat, nx, ny, nz)) = periodic_range {
+            let pc = structure.positions[c_atom];
+            for b in 0..natoms {
+                if b == c_atom {
+                    continue;
+                }
+                let zb = structure.elements[b].atomic_number();
+                let rb = qvszp_coordination_covalent_radius(usize::from(zb)).unwrap();
+                let pb = structure.positions[b];
+                let rcov = 1.25 * (rc + rb);
+                for ix in -nx..=nx {
+                    for iy in -ny..=ny {
+                        for iz in -nz..=nz {
+                            let shift = lat
+                                * nalgebra::Vector3::new(
+                                    f64::from(ix),
+                                    f64::from(iy),
+                                    f64::from(iz),
+                                );
+                            let d_vec = pc.coords - (pb.coords + shift);
+                            let dr = [d_vec.x, d_vec.y, d_vec.z];
+                            let r = d_vec.norm();
+                            if r > 1e-12 && r < 4.0 * rcov {
+                                let x_erf = -7.5 * (r - rcov) / rcov;
+                                let w = 0.5 * (1.0 + libm::erf(x_erf));
+                                let dw_dr =
+                                    (1.0 / PI.sqrt()) * (-7.5 / rcov) * (-x_erf * x_erf).exp();
+                                let u = [dr[0] / r, dr[1] / r, dr[2] / r];
+                                let z_val_b = valence_charges[b];
+                                let mu_dot_u =
+                                    mu_bar[0] * u[0] + mu_bar[1] * u[1] + mu_bar[2] * u[2];
+                                let w_bar = d_cn_max + z_val_b * (n_c_bar + mu_dot_u);
+                                for d in 0..3 {
+                                    let f_d = w_bar * dw_dr * u[d]
+                                        + (z_val_b * w / r) * (mu_bar[d] - mu_dot_u * u[d]);
+                                    grad_r_pen[[c_atom, d]] += f_d;
+                                    grad_r_pen[[b, d]] -= f_d;
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            let zb = structure.elements[b].atomic_number();
-            let rb = qvszp_coordination_covalent_radius(usize::from(zb)).unwrap();
-            let pb = [structure.positions[b].x, structure.positions[b].y, structure.positions[b].z];
-            let dr = images.displacement(pc, pb);
-            let r = (dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2]).sqrt();
-            let rcov = 1.25 * (rc + rb);
-            if r > 1e-12 && r < 4.0 * rcov {
-                let x_erf = -7.5 * (r - rcov) / rcov;
-                let w = 0.5 * (1.0 + libm::erf(x_erf));
-                let dw_dr = (1.0 / PI.sqrt()) * (-7.5 / rcov) * (-x_erf * x_erf).exp();
-                let u = [dr[0] / r, dr[1] / r, dr[2] / r];
-                let z_val_b = valence_charges[b];
-                let mu_dot_u = mu_bar[0] * u[0] + mu_bar[1] * u[1] + mu_bar[2] * u[2];
-                let w_bar = d_cn_max + z_val_b * (n_c_bar + mu_dot_u);
-                for d in 0..3 {
-                    let f_d = w_bar * dw_dr * u[d]
-                        + (z_val_b * w / r) * (mu_bar[d] - mu_dot_u * u[d]);
-                    grad_r_pen[[c_atom, d]] += f_d;
-                    grad_r_pen[[b, d]] -= f_d;
+        } else {
+            let pc = [
+                structure.positions[c_atom].x,
+                structure.positions[c_atom].y,
+                structure.positions[c_atom].z,
+            ];
+            for b in 0..natoms {
+                if b == c_atom {
+                    continue;
+                }
+                let zb = structure.elements[b].atomic_number();
+                let rb = qvszp_coordination_covalent_radius(usize::from(zb)).unwrap();
+                let pb = [
+                    structure.positions[b].x,
+                    structure.positions[b].y,
+                    structure.positions[b].z,
+                ];
+                let dr = images.displacement(pc, pb);
+                let r = (dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2]).sqrt();
+                let rcov = 1.25 * (rc + rb);
+                if r > 1e-12 && r < 4.0 * rcov {
+                    let x_erf = -7.5 * (r - rcov) / rcov;
+                    let w = 0.5 * (1.0 + libm::erf(x_erf));
+                    let dw_dr = (1.0 / PI.sqrt()) * (-7.5 / rcov) * (-x_erf * x_erf).exp();
+                    let u = [dr[0] / r, dr[1] / r, dr[2] / r];
+                    let z_val_b = valence_charges[b];
+                    let mu_dot_u = mu_bar[0] * u[0] + mu_bar[1] * u[1] + mu_bar[2] * u[2];
+                    let w_bar = d_cn_max + z_val_b * (n_c_bar + mu_dot_u);
+                    for d in 0..3 {
+                        let f_d = w_bar * dw_dr * u[d]
+                            + (z_val_b * w / r) * (mu_bar[d] - mu_dot_u * u[d]);
+                        grad_r_pen[[c_atom, d]] += f_d;
+                        grad_r_pen[[b, d]] -= f_d;
+                    }
                 }
             }
         }
@@ -3498,18 +3831,297 @@ pub(crate) fn total_fixed_mo_1e_ri_gradient(
     structure: &Structure,
     shells: &[ShellSpec],
     ao2atom: &[usize],
-    n_ref: usize,
+    _n_ref: usize,
     w_s: &Array2<f64>,
     w_h: &Array2<f64>,
     ri_inp: &RiFixedInput<'_>,
 ) -> Result<Array2<f64>> {
     let g_1e_centers = one_electron_fixed_gradient(structure, shells, ao2atom, w_h, w_s);
-    let g_ri_centers = ri_fixed_energy_gradient(ri_inp, true)
-        .gradient
-        .expect("RI center gradient");
-    let g_param =
-        qvszp_basis_param_gradient(structure, shells, ao2atom, n_ref, w_s, w_h, Some(ri_inp))?;
+    let inter = ri_fixed_intermediates(ri_inp, true);
+    let (res_ri, ri_inter_rest) = ri_fixed_energy_gradient_from_inter(ri_inp, true, inter);
+    let g_ri_centers = res_ri.gradient.expect("RI center gradient");
+    let g_param = qvszp_basis_param_gradient_with_inter(
+        structure,
+        shells,
+        ao2atom,
+        w_s,
+        w_h,
+        Some(ri_inp),
+        Some(&ri_inter_rest),
+    )?;
     Ok(&g_1e_centers + &g_ri_centers + &g_param)
+}
+
+/// Evaluate the analytical nuclear gradients of the three enlarged-basis dipole integral
+/// contractions `Tr[w_d[beta] * D_beta(R)]` (`beta in 0..3`), combining:
+/// 1. Fixed-exponent Gaussian center derivatives `Tr[w_d[beta] * dD_beta/dR|_{exponents}]`, and
+/// 2. The q-vSZP basis-parameter chain rule `d(Tr[w_d[beta] * D_beta])/dq_eff * dq_eff/dR`.
+pub(crate) fn dipole_integral_nuclear_gradients(
+    structure: &Structure,
+    shells: &[ShellSpec],
+    ao2atom: &[usize],
+    w_d: &[Array2<f64>; 3],
+) -> Result<[Array2<f64>; 3]> {
+    let natoms = structure.natoms;
+    let images = MinimumImage::new(structure);
+    let mut grads = [
+        Array2::<f64>::zeros((natoms, 3)),
+        Array2::<f64>::zeros((natoms, 3)),
+        Array2::<f64>::zeros((natoms, 3)),
+    ];
+
+    for ish in 0..shells.len() {
+        for jsh in 0..=ish {
+            let (sa, sb) = (&shells[ish], &shells[jsh]);
+            let (la, lb) = (sa.l, sb.l);
+            let (at_a, at_b) = (ao2atom[sa.ao_offset], ao2atom[sb.ao_offset]);
+            let dbl = if ish == jsh { 1.0 } else { 2.0 };
+            let ab = images.displacement(sa.center, sb.center);
+            let b_center = [
+                sa.center[0] - ab[0],
+                sa.center[1] - ab[1],
+                sa.center[2] - ab[2],
+            ];
+            let ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+
+            for (&aa, &ca) in sa.exponents.iter().zip(sa.coefficients.iter()) {
+                for (&bb, &cb) in sb.exponents.iter().zip(sb.coefficients.iter()) {
+                    let cc = ca * cb;
+                    let p = aa + bb;
+                    let mu_red = aa * bb / p;
+                    if mu_red * ab2 > 60.0 {
+                        continue;
+                    }
+                    let kab = (-mu_red * ab2).exp();
+                    if (cc * kab).abs() < 1e-18 {
+                        continue;
+                    }
+                    let rp = [
+                        (aa * sa.center[0] + bb * b_center[0]) / p,
+                        (aa * sa.center[1] + bb * b_center[1]) / p,
+                        (aa * sa.center[2] + bb * b_center[2]) / p,
+                    ];
+                    let pa = [
+                        rp[0] - sa.center[0],
+                        rp[1] - sa.center[1],
+                        rp[2] - sa.center[2],
+                    ];
+                    let pb = [
+                        rp[0] - b_center[0],
+                        rp[1] - b_center[1],
+                        rp[2] - b_center[2],
+                    ];
+                    let ex = hermite_e(la + 1, lb + 1, p, pa[0], pb[0]);
+                    let ey = hermite_e(la + 1, lb + 1, p, pa[1], pb[1]);
+                    let ez = hermite_e(la + 1, lb + 1, p, pa[2], pb[2]);
+                    let sp = (PI / p).sqrt();
+                    let s1d = |e: &ETab, i: usize, j: usize| sp * e.get(i, j, 0);
+                    let d1d = |e: &ETab, dim: usize, i: usize, j: usize| {
+                        sp * (e.get(i, j, 1) + rp[dim] * e.get(i, j, 0))
+                    };
+                    let ds_a = |e: &ETab, i: usize, j: usize| {
+                        2.0 * aa * s1d(e, i + 1, j)
+                            - if i > 0 { (i as f64) * s1d(e, i - 1, j) } else { 0.0 }
+                    };
+                    let ds_b = |e: &ETab, i: usize, j: usize| {
+                        2.0 * bb * s1d(e, i, j + 1)
+                            - if j > 0 { (j as f64) * s1d(e, i, j - 1) } else { 0.0 }
+                    };
+                    let dd_a = |e: &ETab, dim: usize, i: usize, j: usize| {
+                        2.0 * aa * d1d(e, dim, i + 1, j)
+                            - if i > 0 {
+                                (i as f64) * d1d(e, dim, i - 1, j)
+                            } else {
+                                0.0
+                            }
+                    };
+                    let dd_b = |e: &ETab, dim: usize, i: usize, j: usize| {
+                        2.0 * bb * d1d(e, dim, i, j + 1)
+                            - if j > 0 {
+                                (j as f64) * d1d(e, dim, i, j - 1)
+                            } else {
+                                0.0
+                            }
+                    };
+
+                    for (ia, &[ax, ay, az]) in sa.components.iter().enumerate() {
+                        for (ib, &[bx, by, bz]) in sb.components.iter().enumerate() {
+                            let (mu, nu) = (sa.ao_offset + ia, sb.ao_offset + ib);
+                            let w_mn = [
+                                dbl * 0.5 * (w_d[0][[mu, nu]] + w_d[0][[nu, mu]]) * cc * kab,
+                                dbl * 0.5 * (w_d[1][[mu, nu]] + w_d[1][[nu, mu]]) * cc * kab,
+                                dbl * 0.5 * (w_d[2][[mu, nu]] + w_d[2][[nu, mu]]) * cc * kab,
+                            ];
+                            if w_mn[0] == 0.0 && w_mn[1] == 0.0 && w_mn[2] == 0.0 {
+                                continue;
+                            }
+                            let s = [s1d(&ex, ax, bx), s1d(&ey, ay, by), s1d(&ez, az, bz)];
+                            let d_val = [
+                                d1d(&ex, 0, ax, bx),
+                                d1d(&ey, 1, ay, by),
+                                d1d(&ez, 2, az, bz),
+                            ];
+                            let dsa = [ds_a(&ex, ax, bx), ds_a(&ey, ay, by), ds_a(&ez, az, bz)];
+                            let dsb = [ds_b(&ex, ax, bx), ds_b(&ey, ay, by), ds_b(&ez, az, bz)];
+                            let dda = [
+                                dd_a(&ex, 0, ax, bx),
+                                dd_a(&ey, 1, ay, by),
+                                dd_a(&ez, 2, az, bz),
+                            ];
+                            let ddb = [
+                                dd_b(&ex, 0, ax, bx),
+                                dd_b(&ey, 1, ay, by),
+                                dd_b(&ez, 2, az, bz),
+                            ];
+
+                            for beta in 0..3 {
+                                let w = w_mn[beta];
+                                if w == 0.0 {
+                                    continue;
+                                }
+                                for dir in 0..3 {
+                                    let mut prod_a = 1.0;
+                                    let mut prod_b = 1.0;
+                                    for axis in 0..3 {
+                                        if axis == dir {
+                                            if axis == beta {
+                                                prod_a *= dda[axis];
+                                                prod_b *= ddb[axis];
+                                            } else {
+                                                prod_a *= dsa[axis];
+                                                prod_b *= dsb[axis];
+                                            }
+                                        } else if axis == beta {
+                                            prod_a *= d_val[axis];
+                                            prod_b *= d_val[axis];
+                                        } else {
+                                            prod_a *= s[axis];
+                                            prod_b *= s[axis];
+                                        }
+                                    }
+                                    grads[beta][[at_a, dir]] += w * prod_a;
+                                    grads[beta][[at_b, dir]] += w * prod_b;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let (_, dq_eff, all_shell_dots) = build_all_shell_dots_for_q_eff(structure, shells, ao2atom)?;
+    let mut de_dq = [vec![0.0; natoms], vec![0.0; natoms], vec![0.0; natoms]];
+    for ish in 0..shells.len() {
+        let tan_i =
+            tangent_shells_for_param_deriv(&shells[ish], &all_shell_dots[ish].0, &all_shell_dots[ish].1);
+        let at_i = ao2atom[shells[ish].ao_offset];
+        for jsh in 0..=ish {
+            let tan_j = tangent_shells_for_param_deriv(
+                &shells[jsh],
+                &all_shell_dots[jsh].0,
+                &all_shell_dots[jsh].1,
+            );
+            if tan_i.is_empty() && tan_j.is_empty() {
+                continue;
+            }
+            let at_j = ao2atom[shells[jsh].ao_offset];
+            let dbl = if ish == jsh { 1.0 } else { 2.0 };
+            let eval_pair = |sa: &ShellSpec, sb: &ShellSpec| -> [f64; 3] {
+                let (la, lb) = (sa.l, sb.l);
+                let ab = images.displacement(sa.center, sb.center);
+                let b_center = [
+                    sa.center[0] - ab[0],
+                    sa.center[1] - ab[1],
+                    sa.center[2] - ab[2],
+                ];
+                let ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+                let mut pair_sum = [0.0; 3];
+                for (&aa, &ca) in sa.exponents.iter().zip(sa.coefficients.iter()) {
+                    for (&bb, &cb) in sb.exponents.iter().zip(sb.coefficients.iter()) {
+                        let cc = ca * cb;
+                        if cc == 0.0 {
+                            continue;
+                        }
+                        let p = aa + bb;
+                        let mu_red = aa * bb / p;
+                        if mu_red * ab2 > 60.0 {
+                            continue;
+                        }
+                        let kab = (-mu_red * ab2).exp();
+                        let rp = [
+                            (aa * sa.center[0] + bb * b_center[0]) / p,
+                            (aa * sa.center[1] + bb * b_center[1]) / p,
+                            (aa * sa.center[2] + bb * b_center[2]) / p,
+                        ];
+                        let pa = [
+                            rp[0] - sa.center[0],
+                            rp[1] - sa.center[1],
+                            rp[2] - sa.center[2],
+                        ];
+                        let pb = [
+                            rp[0] - b_center[0],
+                            rp[1] - b_center[1],
+                            rp[2] - b_center[2],
+                        ];
+                        let ex = hermite_e(la, lb, p, pa[0], pb[0]);
+                        let ey = hermite_e(la, lb, p, pa[1], pb[1]);
+                        let ez = hermite_e(la, lb, p, pa[2], pb[2]);
+                        let sp = (PI / p).sqrt();
+                        let s1d = |e: &ETab, i: usize, j: usize| sp * e.get(i, j, 0);
+                        let d1d = |e: &ETab, dim: usize, i: usize, j: usize| {
+                            sp * (e.get(i, j, 1) + rp[dim] * e.get(i, j, 0))
+                        };
+                        for (ia, &[ax, ay, az]) in sa.components.iter().enumerate() {
+                            for (ib, &[bx, by, bz]) in sb.components.iter().enumerate() {
+                                let (mu, nu) = (sa.ao_offset + ia, sb.ao_offset + ib);
+                                let sx = s1d(&ex, ax, bx);
+                                let sy = s1d(&ey, ay, by);
+                                let sz = s1d(&ez, az, bz);
+                                let dx = d1d(&ex, 0, ax, bx);
+                                let dy = d1d(&ey, 1, ay, by);
+                                let dz = d1d(&ez, 2, az, bz);
+                                let w0 = 0.5 * (w_d[0][[mu, nu]] + w_d[0][[nu, mu]]);
+                                let w1 = 0.5 * (w_d[1][[mu, nu]] + w_d[1][[nu, mu]]);
+                                let w2 = 0.5 * (w_d[2][[mu, nu]] + w_d[2][[nu, mu]]);
+                                pair_sum[0] += w0 * cc * kab * dx * sy * sz;
+                                pair_sum[1] += w1 * cc * kab * sx * dy * sz;
+                                pair_sum[2] += w2 * cc * kab * sx * sy * dz;
+                            }
+                        }
+                    }
+                }
+                pair_sum
+            };
+            for ti in &tan_i {
+                let ps = eval_pair(ti, &shells[jsh]);
+                for beta in 0..3 {
+                    de_dq[beta][at_i] += dbl * ps[beta];
+                }
+            }
+            for tj in &tan_j {
+                let ps = eval_pair(&shells[ish], tj);
+                for beta in 0..3 {
+                    de_dq[beta][at_j] += dbl * ps[beta];
+                }
+            }
+        }
+    }
+    for beta in 0..3 {
+        for diff_atom in 0..natoms {
+            let dq_val = de_dq[beta][diff_atom];
+            if dq_val == 0.0 {
+                continue;
+            }
+            for moved in 0..natoms {
+                for dir in 0..3 {
+                    grads[beta][[moved, dir]] += dq_val * dq_eff[diff_atom][moved][dir];
+                }
+            }
+        }
+    }
+
+    Ok(grads)
 }
 
 #[cfg(test)]

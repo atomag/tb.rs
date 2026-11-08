@@ -76,6 +76,19 @@ pub(crate) fn xtb_gxtb_nuclear_derivatives_at_state(
     state: &ElectronicState,
     accuracy: &ScfOptions,
 ) -> Result<(Array2<Real>, Array2<Real>)> {
+    let mut runtime = SinglepointExecutionRuntime::default();
+    xtb_gxtb_nuclear_derivatives_at_state_with_runtime(mol, calc, state, accuracy, &mut runtime)
+}
+
+/// Evaluate analytical nuclear gradient `(natoms, 3)` and virial `(3, 3)` at a converged
+/// native `g-xTB` electronic state using a caller-supplied runtime.
+pub(crate) fn xtb_gxtb_nuclear_derivatives_at_state_with_runtime(
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    state: &ElectronicState,
+    accuracy: &ScfOptions,
+    runtime: &mut SinglepointExecutionRuntime,
+) -> Result<(Array2<Real>, Array2<Real>)> {
     if !calc.h0.is_gxtb()
         || !wavefunction_matches_system(state, &calc.basis, mol)
         || state.kt != 0.0
@@ -85,9 +98,8 @@ pub(crate) fn xtb_gxtb_nuclear_derivatives_at_state(
             "nuclear derivatives require the zero-temperature native g-xTB state".into(),
         ));
     }
-    let mut runtime = SinglepointExecutionRuntime::default();
     prepare_singlepoint_runtime(
-        &mut runtime,
+        runtime,
         mol,
         calc,
         true,
@@ -95,7 +107,7 @@ pub(crate) fn xtb_gxtb_nuclear_derivatives_at_state(
         &accuracy.gxtb_execution,
         &accuracy.gxtb_adapter,
     )?;
-    let ledger = fixed_density_ledger_in_runtime(mol, calc, state, accuracy, true, &mut runtime)?;
+    let ledger = fixed_density_ledger_in_runtime(mol, calc, state, accuracy, true, runtime)?;
     let focks = ledger
         .matrices
         .hamiltonian
@@ -116,7 +128,7 @@ pub(crate) fn xtb_gxtb_nuclear_derivatives_at_state(
         &working,
         H0FinalPotentialRef::Scratch(&ledger.scc_potential),
         accuracy,
-        &mut runtime,
+        runtime,
         false,
         None,
     )?;

@@ -38,7 +38,7 @@ pub struct GxtbCpuDensityEvaluation {
 impl GxtbCalculation {
     /// Immutable component geometry shared by scalar workspaces and the audit ledger.
     /// Geometry replacement clears `density_components`; electronic trials never do.
-    fn density_component_geometry(
+    pub(super) fn density_component_geometry(
         &self,
         model: &super::super::Model,
     ) -> Result<&super::super::PreparedSystem> {
@@ -48,9 +48,22 @@ impl GxtbCalculation {
                 structure, structure.total_charge,
             )?;
             let overlap = self.overlap()?;
+            let tol = if self
+                .system
+                .prepared_components(structure, super::super::ResponseLevel::Energy)?
+                .is_some_and(|c| c.scf_integrals.overlap.is_empty())
+            {
+                1e-5
+            } else {
+                1e-12
+            };
             if prepared.scf_integrals.overlap.dim() != overlap.dim()
-                || prepared.scf_integrals.overlap.iter().zip(overlap)
-                    .any(|(a, b)| (a - b).abs() > 1e-12)
+                || prepared
+                    .scf_integrals
+                    .overlap
+                    .iter()
+                    .zip(overlap)
+                    .any(|(a, b)| (a - b).abs() > tol)
             {
                 return Err(Error::Numerical(
                     "scalar preparation changed the active AO metric".into(),

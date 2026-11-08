@@ -582,7 +582,14 @@ impl GxtbCalculation {
         &self,
         options: &ScfOptions,
     ) -> Result<(Array2<Real>, Array2<Real>)> {
-        let options = self.options(options);
+        let mut options = self.options(options);
+        options.gxtb_execution = crate::xtb::gxtb::scf::ExecutionPolicy::cpu_reference();
+        #[allow(unused_mut)]
+        let mut runtime = SinglepointExecutionRuntime::for_session();
+        #[cfg(feature = "webgpu")]
+        if let Some(context) = self.work.gxtb_preparation_context() {
+            runtime.webgpu = Some(context.fork_session());
+        }
         let state = self
             .state()?
             .ok_or_else(|| Error::InvalidInput("missing stationary state".into()))?;
@@ -599,25 +606,42 @@ impl GxtbCalculation {
                 .first()
                 .is_some_and(|q| q.iter().any(|&v| v != 0.0));
         if has_multipoles {
-            return crate::xtb::singlepoint::xtb_gxtb_nuclear_derivatives_at_state(
+            return crate::xtb::singlepoint::xtb_gxtb_nuclear_derivatives_at_state_with_runtime(
                 self.system.prepared_structure(),
                 &self.system,
                 &state,
                 &options,
+                &mut runtime,
             );
         }
-        let evaluated =
-            self.evaluate_cpu_density(&state.density, &options, CpuDensityRequest::Energy)?;
+        let structure = self.system.prepared_structure();
+        let model = self.method.model_for_structure(structure)?;
+        let prepared = self
+            .system
+            .prepared_components(structure, super::ResponseLevel::Energy)?
+            .ok_or_else(|| Error::InvalidInput("missing prepared g-xTB geometry".into()))?;
+        let scf_integrals = if !prepared.scf_integrals.overlap.is_empty() {
+            &prepared.scf_integrals
+        } else {
+            &self.density_component_geometry(&model)?.scf_integrals
+        };
+        let refreshed = model.fixed_density_wavefunction_from_density_channels(
+            structure,
+            &prepared.acp_basis,
+            scf_integrals,
+            &state.density,
+        )?;
         let mut working = state.clone();
-        working.qat = evaluated.state.qat;
-        working.qsh = evaluated.state.qsh;
-        working.dpat = evaluated.state.dpat;
-        working.qpat = evaluated.state.qpat;
-        crate::xtb::singlepoint::xtb_gxtb_nuclear_derivatives_at_state(
-            self.system.prepared_structure(),
+        working.qat = refreshed.qat;
+        working.qsh = refreshed.qsh;
+        working.dpat = refreshed.dpat;
+        working.qpat = refreshed.qpat;
+        crate::xtb::singlepoint::xtb_gxtb_nuclear_derivatives_at_state_with_runtime(
+            structure,
             &self.system,
             &working,
             &options,
+            &mut runtime,
         )
     }
 
@@ -678,6 +702,77 @@ impl GxtbCalculation {
         result
     }
 
+    /// Compute the molecular electric dipole moment (in atomic units, $e \cdot a_0$) from the
+    /// solved `g-xTB` state, running SCF first if needed.
+    pub fn dipole_moment(&mut self, options: &ScfOptions) -> Result<[Real; 3]> {
+        self.require_gamma_state()?;
+        if self.system.structure.periodic != mctc::io::PeriodicBoundary::None {
+            return Err(Error::UnsupportedProperty(
+                "molecular dipole moment is unavailable for periodic systems".into(),
+            ));
+        }
+        if self.last_total_energy().is_none() || self.state()?.is_none() {
+            let res = self.energy(options)?;
+            if !res.convergence.converged {
+                return Err(Error::Numerical(
+                    "SCF did not converge for dipole_moment".into(),
+                ));
+            }
+        }
+        let state = self
+            .state()?
+            .ok_or_else(|| Error::InvalidInput("missing g-xTB state after SCF".into()))?;
+        let has_dipoles = state
+            .dpat
+            .first()
+            .is_some_and(|d| d.iter().any(|&v| v != 0.0))
+            || state
+                .qat
+                .first()
+                .is_some_and(|q| q.iter().any(|&v| v != 0.0));
+        if has_dipoles {
+            let qat = state.qat.first().ok_or_else(|| {
+                Error::InvalidInput("molecular dipole requires atomic charges".into())
+            })?;
+            let dpat = state.dpat.first().ok_or_else(|| {
+                Error::InvalidInput("molecular dipole requires atomic dipoles".into())
+            })?;
+            return Ok(crate::electronic::mulliken::get_molecular_dipole_moment(
+                &self.system.structure,
+                qat,
+                dpat,
+            ));
+        }
+        let structure = self.system.prepared_structure();
+        let model = self.method.model_for_structure(structure)?;
+        let prepared = self
+            .system
+            .prepared_components(structure, super::ResponseLevel::Energy)?
+            .ok_or_else(|| Error::InvalidInput("missing prepared g-xTB geometry".into()))?;
+        let scf_integrals = if !prepared.scf_integrals.overlap.is_empty() {
+            &prepared.scf_integrals
+        } else {
+            &self.density_component_geometry(&model)?.scf_integrals
+        };
+        let refreshed = model.fixed_density_wavefunction_from_density_channels(
+            structure,
+            &prepared.acp_basis,
+            scf_integrals,
+            &state.density,
+        )?;
+        let qat = refreshed.qat.first().ok_or_else(|| {
+            Error::InvalidInput("molecular dipole requires atomic charges".into())
+        })?;
+        let dpat = refreshed.dpat.first().ok_or_else(|| {
+            Error::InvalidInput("molecular dipole requires atomic dipoles".into())
+        })?;
+        Ok(crate::electronic::mulliken::get_molecular_dipole_moment(
+            &self.system.structure,
+            qat,
+            dpat,
+        ))
+    }
+
     /// Evaluate a supported response with independent work and the method's backend policy.
     ///
     /// The session's restart state is unchanged. Unsupported requests and failed
@@ -690,8 +785,21 @@ impl GxtbCalculation {
     ) -> Result<PropertyResult> {
         self.require_gamma_state()?;
         let options = self.options(options);
-        self.system
-            .compute_property_with_options(&self.system.structure, request, Some(&options))
+        #[allow(unused_mut)]
+        let mut work = SinglepointExecutionRuntime::for_session();
+        #[cfg(feature = "webgpu")]
+        if let Some(context) = self.work.gxtb_preparation_context() {
+            work.webgpu = Some(context.fork_session());
+        }
+        let restart = self.state.get();
+        crate::xtb::common::PreparedXtbSystem::compute_property_with_runtime(
+            &self.system,
+            &self.system.structure,
+            request,
+            Some(&options),
+            &mut work,
+            restart,
+        )
     }
 
     /// Evaluate the electronic-only fixed-density g-xTB component ledger.

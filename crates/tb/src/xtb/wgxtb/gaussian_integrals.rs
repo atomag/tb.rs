@@ -3149,7 +3149,7 @@ impl EnlargedGaussianBasis {
                             let cz = lat[(2, 0)] * ux + lat[(2, 1)] * uy + lat[(2, 2)] * uz;
                             let r2 = cx * cx + cy * cy + cz * cz;
                             if r2 < best_r2 {
-                                best_r2 = r2;
+                                best_r2 = r2 * (1.0 - 1e-12);
                                 best = [cx, cy, cz];
                             }
                         }
@@ -3292,7 +3292,10 @@ impl EnlargedGaussianBasis {
                     if min_eig < 0.25 {
                         let damp_cross = 0.25_f64;
                         let reg_perp = 0.45_f64;
-                        let proj_e = &e_tilde * embed_mat.transpose();
+                        let proj_e_raw = &embed_mat * e_tilde.transpose();
+                        let proj_e = DMatrix::from_fn(n, n, |i, j| {
+                            0.5 * (proj_e_raw[(i, j)] + proj_e_raw[(j, i)])
+                        });
                         let proj_perp = DMatrix::<f64>::identity(n, n) - &proj_e;
                         let s_ne = &proj_e * &s_test * &proj_perp;
                         let s_pp_diff =
@@ -3301,7 +3304,7 @@ impl EnlargedGaussianBasis {
                             + reg_perp * s_pp_diff;
                         for i in 0..n {
                             for j in 0..n {
-                                overlap[[i, j]] += delta[(i, j)];
+                                overlap[[i, j]] += 0.5 * (delta[(i, j)] + delta[(j, i)]);
                             }
                         }
                         let s_post = DMatrix::from_fn(n, n, |i, j| overlap[[i, j]]);
@@ -3323,9 +3326,19 @@ impl EnlargedGaussianBasis {
                                     -(&s_ne_post + s_ne_post.transpose()) + s_pp_post;
                                 for i in 0..n {
                                     for j in 0..n {
-                                        overlap[[i, j]] += delta_post[(i, j)];
+                                        overlap[[i, j]] +=
+                                            0.5 * (delta_post[(i, j)] + delta_post[(j, i)]);
                                     }
                                 }
+                            }
+                        }
+                        // Re-enforce exact native overlap block after regularization to eliminate roundoff drift.
+                        let s_after = DMatrix::from_fn(n, n, |i, j| overlap[[i, j]]);
+                        let s0_after = embed_mat.transpose() * &s_after * &embed_mat;
+                        let corr_after = &e_tilde * (&s_nat_dm - s0_after) * e_tilde.transpose();
+                        for i in 0..n {
+                            for j in 0..n {
+                                overlap[[i, j]] += 0.5 * (corr_after[(i, j)] + corr_after[(j, i)]);
                             }
                         }
                     }
@@ -3345,13 +3358,16 @@ impl EnlargedGaussianBasis {
             }
         }
 
+        let s0_lu = s0_mat.clone().lu();
         let cross_rhs = embed_mat.transpose() * &s_mat * &trial_mat;
-        let proj_coeffs = s0_mat
-            .clone()
-            .lu()
+        let proj_coeffs = s0_lu
             .solve(&cross_rhs)
             .ok_or_else(|| invalid("singular native overlap in external projection"))?;
-        let q0 = &trial_mat - &embed_mat * &proj_coeffs;
+        let mut q0 = &trial_mat - &embed_mat * &proj_coeffs;
+        let resid_rhs = embed_mat.transpose() * &s_mat * &q0;
+        if let Some(resid_coeffs) = s0_lu.solve(&resid_rhs) {
+            q0 -= &embed_mat * resid_coeffs;
+        }
         let mut metric_q = q0.transpose() * &s_mat * &q0;
         for i in 0..n_ext {
             for j in 0..i {
@@ -3411,22 +3427,32 @@ impl EnlargedGaussianBasis {
                 })
                 .collect()
         };
-        let eig = metric_q.clone().symmetric_eigen();
-        if eig.eigenvalues.iter().any(|&v| !v.is_finite() || v <= 1e-10) {
+        let (eig_vals, eig_vecs) = robust_symmetric_eigen(&metric_q);
+        if eig_vals.iter().any(|&v| !v.is_finite() || v <= 1e-10) {
             return Err(invalid("external metric has unresolved directions"));
         }
-        let mut inv_sqrt_vecs = eig.eigenvectors.clone();
+        let mut inv_sqrt_vecs = eig_vecs.clone();
         for col in 0..n_ext {
-            let scale = 1.0 / eig.eigenvalues[col].sqrt();
+            let scale = 1.0 / eig_vals[col].sqrt();
             let mut c = inv_sqrt_vecs.column_mut(col);
             c *= scale;
         }
-        let q_mat = &q0 * (&inv_sqrt_vecs * eig.eigenvectors.transpose());
+        let mut q_mat = &q0 * (&inv_sqrt_vecs * eig_vecs.transpose());
+        if n_ext > 0 {
+            if let Some(resid_q) = s0_lu.solve(&(embed_mat.transpose() * &s_mat * &q_mat)) {
+                q_mat -= &embed_mat * resid_q;
+            }
+            let mq_ref = q_mat.transpose() * &s_mat * &q_mat;
+            let corr_q = DMatrix::from_fn(n_ext, n_ext, |i, j| {
+                (if i == j { 1.5 } else { 0.0 }) - 0.5 * 0.5 * (mq_ref[(i, j)] + mq_ref[(j, i)])
+            });
+            q_mat = &q_mat * corr_q;
+        }
         if omega.is_some() {
             if radial_scales.len() > 1 {
                 let w_can = &s_mat * (&q0 * &inv_sqrt_vecs);
                 for col in 0..n_ext {
-                    let lam = eig.eigenvalues[col].clamp(1e-6, 1.0);
+                    let lam = eig_vals[col].clamp(1e-6, 1.0);
                     let d_orth = 2.0 * (1.0 / lam - 1.0);
                     if d_orth > 1e-12 {
                         let w = w_can.column(col);
@@ -3471,40 +3497,101 @@ impl EnlargedGaussianBasis {
             let mut cn_atom = vec![0.0_f64; structure.natoms];
             let mut mu_val_vec = vec![[0.0_f64; 3]; structure.natoms];
             let mut mu_val_norm = vec![0.0_f64; structure.natoms];
-            for a in 0..structure.natoms {
-                let za = structure.elements[a].atomic_number();
-                let ra = crate::xtb::qvszp::qvszp_coordination_covalent_radius(usize::from(za))
-                    .ok_or_else(|| invalid("missing coordination covalent radius"))?;
-                let pa = [
-                    structure.positions[a].x,
-                    structure.positions[a].y,
-                    structure.positions[a].z,
-                ];
-                for b in (a + 1)..structure.natoms {
-                    let zb = structure.elements[b].atomic_number();
-                    let rb = crate::xtb::qvszp::qvszp_coordination_covalent_radius(usize::from(zb))
+            if let Some((lat, _)) = &lat_inv {
+                let mut max_r = 0.0_f64;
+                for a in 0..structure.natoms {
+                    let za = structure.elements[a].atomic_number();
+                    if let Some(ra) =
+                        crate::xtb::qvszp::qvszp_coordination_covalent_radius(usize::from(za))
+                    {
+                        max_r = max_r.max(ra);
+                    }
+                }
+                let r_cut = 10.0 * max_r;
+                let a_len = lat.column(0).norm().max(1e-6);
+                let b_len = lat.column(1).norm().max(1e-6);
+                let c_len = lat.column(2).norm().max(1e-6);
+                let nx = ((r_cut / a_len).ceil() as i32).clamp(1, 3);
+                let ny = ((r_cut / b_len).ceil() as i32).clamp(1, 3);
+                let nz = ((r_cut / c_len).ceil() as i32).clamp(1, 3);
+                for a in 0..structure.natoms {
+                    let za = structure.elements[a].atomic_number();
+                    let ra = crate::xtb::qvszp::qvszp_coordination_covalent_radius(usize::from(za))
                         .ok_or_else(|| invalid("missing coordination covalent radius"))?;
-                    let pb = [
-                        structure.positions[b].x,
-                        structure.positions[b].y,
-                        structure.positions[b].z,
+                    let pa = structure.positions[a];
+                    for b in 0..structure.natoms {
+                        let zb = structure.elements[b].atomic_number();
+                        let rb =
+                            crate::xtb::qvszp::qvszp_coordination_covalent_radius(usize::from(zb))
+                                .ok_or_else(|| invalid("missing coordination covalent radius"))?;
+                        let pb = structure.positions[b];
+                        let rcov = 1.25 * (ra + rb);
+                        for ix in -nx..=nx {
+                            for iy in -ny..=ny {
+                                for iz in -nz..=nz {
+                                    if a == b && ix == 0 && iy == 0 && iz == 0 {
+                                        continue;
+                                    }
+                                    let shift = lat
+                                        * nalgebra::Vector3::new(
+                                            f64::from(ix),
+                                            f64::from(iy),
+                                            f64::from(iz),
+                                        );
+                                    let d = pa.coords - (pb.coords + shift);
+                                    let r = d.norm();
+                                    if r > 1e-12 && r < 4.0 * rcov {
+                                        let w = 0.5 * (1.0 + libm::erf(-7.5 * (r - rcov) / rcov));
+                                        cn_atom[a] += w;
+                                        let wa = w * valence_charges[b];
+                                        mu_val_norm[a] += wa;
+                                        let inv_r = 1.0 / r;
+                                        mu_val_vec[a][0] += wa * d.x * inv_r;
+                                        mu_val_vec[a][1] += wa * d.y * inv_r;
+                                        mu_val_vec[a][2] += wa * d.z * inv_r;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                for a in 0..structure.natoms {
+                    let za = structure.elements[a].atomic_number();
+                    let ra = crate::xtb::qvszp::qvszp_coordination_covalent_radius(usize::from(za))
+                        .ok_or_else(|| invalid("missing coordination covalent radius"))?;
+                    let pa = [
+                        structure.positions[a].x,
+                        structure.positions[a].y,
+                        structure.positions[a].z,
                     ];
-                    let dr = min_image_vec(pa, pb);
-                    let r = (dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2]).sqrt();
-                    let rcov = 1.25 * (ra + rb);
-                    if r > 1e-12 && r < 4.0 * rcov {
-                        let w = 0.5 * (1.0 + libm::erf(-7.5 * (r - rcov) / rcov));
-                        cn_atom[a] += w;
-                        cn_atom[b] += w;
-                        let wa = w * valence_charges[b];
-                        let wb = w * valence_charges[a];
-                        mu_val_norm[a] += wa;
-                        mu_val_norm[b] += wb;
-                        let inv_r = 1.0 / r;
-                        for d in 0..3 {
-                            let u_d = dr[d] * inv_r;
-                            mu_val_vec[a][d] += wa * u_d;
-                            mu_val_vec[b][d] -= wb * u_d;
+                    for b in (a + 1)..structure.natoms {
+                        let zb = structure.elements[b].atomic_number();
+                        let rb =
+                            crate::xtb::qvszp::qvszp_coordination_covalent_radius(usize::from(zb))
+                                .ok_or_else(|| invalid("missing coordination covalent radius"))?;
+                        let pb = [
+                            structure.positions[b].x,
+                            structure.positions[b].y,
+                            structure.positions[b].z,
+                        ];
+                        let dr = min_image_vec(pa, pb);
+                        let r = (dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2]).sqrt();
+                        let rcov = 1.25 * (ra + rb);
+                        if r > 1e-12 && r < 4.0 * rcov {
+                            let w = 0.5 * (1.0 + libm::erf(-7.5 * (r - rcov) / rcov));
+                            cn_atom[a] += w;
+                            cn_atom[b] += w;
+                            let wa = w * valence_charges[b];
+                            let wb = w * valence_charges[a];
+                            mu_val_norm[a] += wa;
+                            mu_val_norm[b] += wb;
+                            let inv_r = 1.0 / r;
+                            for d in 0..3 {
+                                let u_d = dr[d] * inv_r;
+                                mu_val_vec[a][d] += wa * u_d;
+                                mu_val_vec[b][d] -= wb * u_d;
+                            }
                         }
                     }
                 }
@@ -3818,7 +3905,7 @@ impl EnlargedGaussianBasis {
                             let cz = lat[(2, 0)] * ux + lat[(2, 1)] * uy + lat[(2, 2)] * uz;
                             let r2 = cx * cx + cy * cy + cz * cz;
                             if r2 < best_r2 {
-                                best_r2 = r2;
+                                best_r2 = r2 * (1.0 - 1e-12);
                                 best = [cx, cy, cz];
                             }
                         }
@@ -3969,7 +4056,7 @@ impl EnlargedGaussianBasis {
                             let cz = lat[(2, 0)] * ux + lat[(2, 1)] * uy + lat[(2, 2)] * uz;
                             let r2 = cx * cx + cy * cy + cz * cz;
                             if r2 < best_r2 {
-                                best_r2 = r2;
+                                best_r2 = r2 * (1.0 - 1e-12);
                                 best = [cx, cy, cz];
                             }
                         }
@@ -4079,6 +4166,92 @@ pub(crate) struct RiWhitenParts {
     pub(crate) kept: Vec<(usize, f64)>,
 }
 
+pub(crate) fn robust_symmetric_eigen(
+    m: &nalgebra::DMatrix<f64>,
+) -> (nalgebra::DVector<f64>, nalgebra::DMatrix<f64>) {
+    let n = m.nrows();
+    let eig = nalgebra::SymmetricEigen::new(m.clone());
+    if n <= 1 {
+        return (eig.eigenvalues, eig.eigenvectors);
+    }
+    let mut u = eig.eigenvectors;
+    for _ in 0..2 {
+        for j in 0..n {
+            for i in 0..j {
+                let dot = u.column(i).dot(&u.column(j));
+                if dot != 0.0 {
+                    let col_i = u.column(i).into_owned();
+                    let mut col_j = u.column_mut(j);
+                    col_j.axpy(-dot, &col_i, 1.0);
+                }
+            }
+            let norm = u.column(j).norm();
+            if norm > 0.0 {
+                u.column_mut(j).scale_mut(1.0 / norm);
+            }
+        }
+    }
+    let mu = m * &u;
+    let mut a = u.transpose() * mu;
+    for i in 0..n {
+        for j in 0..i {
+            let avg = 0.5 * (a[(i, j)] + a[(j, i)]);
+            a[(i, j)] = avg;
+            a[(j, i)] = avg;
+        }
+    }
+    for _sweep in 0..15 {
+        let mut max_off = 0.0_f64;
+        for p in 0..n {
+            for q in (p + 1)..n {
+                let apq = a[(p, q)];
+                let scale = a[(p, p)].abs().max(a[(q, q)].abs()).max(1e-30);
+                if apq.abs() <= 1e-15 * scale {
+                    continue;
+                }
+                max_off = max_off.max(apq.abs() / scale);
+                let app = a[(p, p)];
+                let aqq = a[(q, q)];
+                let tau = (aqq - app) / (2.0 * apq);
+                let t = if tau >= 0.0 {
+                    1.0 / (tau + (1.0 + tau * tau).sqrt())
+                } else {
+                    -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+                };
+                let c = 1.0 / (1.0 + t * t).sqrt();
+                let s = t * c;
+                a[(p, p)] = app - t * apq;
+                a[(q, q)] = aqq + t * apq;
+                a[(p, q)] = 0.0;
+                a[(q, p)] = 0.0;
+                for r in 0..n {
+                    if r != p && r != q {
+                        let arp = a[(r, p)];
+                        let arq = a[(r, q)];
+                        let new_rp = c * arp - s * arq;
+                        let new_rq = s * arp + c * arq;
+                        a[(r, p)] = new_rp;
+                        a[(p, r)] = new_rp;
+                        a[(r, q)] = new_rq;
+                        a[(q, r)] = new_rq;
+                    }
+                }
+                for r in 0..n {
+                    let urp = u[(r, p)];
+                    let urq = u[(r, q)];
+                    u[(r, p)] = c * urp - s * urq;
+                    u[(r, q)] = s * urp + c * urq;
+                }
+            }
+        }
+        if max_off <= 1e-15 {
+            break;
+        }
+    }
+    let evals = nalgebra::DVector::from_fn(n, |i, _| a[(i, i)]);
+    (evals, u)
+}
+
 pub(crate) fn whiten_ri_parts(
     v: &nalgebra::DMatrix<f64>,
     atom_ranges: &[(usize, usize)],
@@ -4117,9 +4290,8 @@ pub(crate) fn whiten_ri_parts(
                 v_atom[(j, i)] = val;
             }
         }
-        let eig = nalgebra::SymmetricEigen::new(v_atom);
-        let kept: Vec<(usize, f64)> = eig
-            .eigenvalues
+        let (eig_vals, eig_vecs) = robust_symmetric_eigen(&v_atom);
+        let kept: Vec<(usize, f64)> = eig_vals
             .iter()
             .copied()
             .enumerate()
@@ -4132,7 +4304,7 @@ pub(crate) fn whiten_ri_parts(
         for (col, &(k, ev)) in kept.iter().enumerate() {
             let inv_sqrt = 1.0 / ev.sqrt();
             for row in 0..len {
-                t_block[(row, col)] = d[start + row] * eig.eigenvectors[(row, k)] * inv_sqrt;
+                t_block[(row, col)] = d[start + row] * eig_vecs[(row, k)] * inv_sqrt;
             }
         }
         let col_off = naux_mid;
@@ -4142,8 +4314,8 @@ pub(crate) fn whiten_ri_parts(
             len,
             col_off,
             d: d[start..end].to_vec(),
-            eigenvalues: eig.eigenvalues.iter().copied().collect(),
-            eigenvectors: eig.eigenvectors,
+            eigenvalues: eig_vals.iter().copied().collect(),
+            eigenvectors: eig_vecs,
             kept,
         });
         atom_blocks.push((start, len, t_block));
@@ -4171,16 +4343,15 @@ pub(crate) fn whiten_ri_parts(
             v_mid[(j, i)] = avg;
         }
     }
-    let eig_global = nalgebra::SymmetricEigen::new(v_mid);
-    let kept_global: Vec<(usize, f64)> = eig_global
-        .eigenvalues
+    let (eig_global_vals, eig_global_vecs) = robust_symmetric_eigen(&v_mid);
+    let kept_global: Vec<(usize, f64)> = eig_global_vals
         .iter()
         .copied()
         .enumerate()
         .filter(|&(_, ev)| ev > stage2_tol)
         .collect();
-    let eigenvalues: Vec<f64> = eig_global.eigenvalues.iter().copied().collect();
-    Some(RiWhitenParts { atom_blocks: atom_info, t_atom, eigenvalues, eigenvectors: eig_global.eigenvectors.clone(), kept: kept_global })
+    let eigenvalues: Vec<f64> = eig_global_vals.iter().copied().collect();
+    Some(RiWhitenParts { atom_blocks: atom_info, t_atom, eigenvalues, eigenvectors: eig_global_vecs, kept: kept_global })
 }
 
 fn whiten_ri_metric(
@@ -4515,17 +4686,9 @@ impl RiOperator {
                     eri_shells[ish].center[2] - eri_shells[jsh].center[2],
                 ]
             };
-            let r2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
             let ab_opt = if is_periodic { Some(ab) } else { None };
             let heavy = shell_heavy[ish] || shell_heavy[jsh];
-            let base_cutoff = eri_primitive_cutoff(heavy);
-            let bound_cutoff = if r2 > 36.0 {
-                base_cutoff.max(5e-4)
-            } else if r2 > 16.0 {
-                base_cutoff.max(5e-5)
-            } else {
-                base_cutoff
-            };
+            let bound_cutoff = eri_primitive_cutoff(heavy);
             build_shell_pair(
                 &eri_shells[ish],
                 &eri_shells[jsh],
@@ -4836,6 +4999,201 @@ impl RiOperator {
                 }
             }
         }
+    }
+
+    fn accumulate_ri_k_tangent(
+        &self,
+        b_mat: &[f32],
+        naux: usize,
+        c_occ: &nalgebra::DMatrix<f64>,
+        dot_c: &nalgebra::DMatrix<f64>,
+        scale: f64,
+        fock: &mut Array2<f64>,
+    ) {
+        let n = self.n;
+        let nocc = c_occ.ncols();
+        let n_sig = self.sig_pairs.len();
+        if n == 0 || nocc == 0 || dot_c.ncols() != nocc || naux == 0 || n_sig == 0 || scale == 0.0 {
+            return;
+        }
+        let mut c_row = vec![0.0_f64; n * nocc];
+        let mut dc_row = vec![0.0_f64; n * nocc];
+        let c_slice = c_occ.as_slice();
+        let dc_slice = dot_c.as_slice();
+        for i in 0..nocc {
+            for mu in 0..n {
+                c_row[mu * nocc + i] = c_slice[i * n + mu];
+                dc_row[mu * nocc + i] = dc_slice[i * n + mu];
+            }
+        }
+        const AUX_TILE: usize = 64;
+        let max_cols = nocc * AUX_TILE.min(naux);
+        let mut x_tile = vec![0.0_f64; n * max_cols];
+        let mut dx_tile = vec![0.0_f64; n * max_cols];
+        let mut k_tile = Array2::<f64>::zeros((n, n));
+        let mut b_f64 = [0.0_f64; AUX_TILE];
+
+        for a0 in (0..naux).step_by(AUX_TILE) {
+            let alen = (a0 + AUX_TILE).min(naux) - a0;
+            let ncols = nocc * alen;
+            let x_slice = &mut x_tile[..n * ncols];
+            let dx_slice = &mut dx_tile[..n * ncols];
+            x_slice.fill(0.0);
+            dx_slice.fill(0.0);
+            for (s, pair) in self.sig_pairs.iter().enumerate() {
+                let mu = pair.mu as usize;
+                let nu = pair.nu as usize;
+                let b_row = &b_mat[s * naux + a0..s * naux + a0 + alen];
+                for q in 0..alen {
+                    b_f64[q] = f64::from(b_row[q]);
+                }
+                let b_slice = &b_f64[..alen];
+                {
+                    let c_nu = &c_row[nu * nocc..(nu + 1) * nocc];
+                    let dc_nu = &dc_row[nu * nocc..(nu + 1) * nocc];
+                    let x_mu = &mut x_slice[mu * ncols..(mu + 1) * ncols];
+                    let dx_mu = &mut dx_slice[mu * ncols..(mu + 1) * ncols];
+                    for i in 0..nocc {
+                        let ci = c_nu[i];
+                        let dci = dc_nu[i];
+                        let dst = &mut x_mu[i * alen..(i + 1) * alen];
+                        let ddst = &mut dx_mu[i * alen..(i + 1) * alen];
+                        for q in 0..alen {
+                            let bq = b_slice[q];
+                            dst[q] += ci * bq;
+                            ddst[q] += dci * bq;
+                        }
+                    }
+                }
+                if mu != nu {
+                    let c_mu = &c_row[mu * nocc..(mu + 1) * nocc];
+                    let dc_mu = &dc_row[mu * nocc..(mu + 1) * nocc];
+                    let x_nu = &mut x_slice[nu * ncols..(nu + 1) * ncols];
+                    let dx_nu = &mut dx_slice[nu * ncols..(nu + 1) * ncols];
+                    for i in 0..nocc {
+                        let ci = c_mu[i];
+                        let dci = dc_mu[i];
+                        let dst = &mut x_nu[i * alen..(i + 1) * alen];
+                        let ddst = &mut dx_nu[i * alen..(i + 1) * alen];
+                        for q in 0..alen {
+                            let bq = b_slice[q];
+                            dst[q] += ci * bq;
+                            ddst[q] += dci * bq;
+                        }
+                    }
+                }
+            }
+            let x_view =
+                ndarray::ArrayView2::from_shape((n, ncols), x_slice).expect("valid x_tile shape");
+            let dx_view =
+                ndarray::ArrayView2::from_shape((n, ncols), dx_slice).expect("valid dx_tile shape");
+            let beta = if a0 == 0 { 0.0_f64 } else { 1.0_f64 };
+            ndarray::linalg::general_mat_mul(1.0_f64, &x_view, &dx_view.t(), beta, &mut k_tile);
+        }
+
+        for mu in 0..n {
+            for nu in 0..=mu {
+                let val = scale * (k_tile[[mu, nu]] + k_tile[[nu, mu]]);
+                fock[[mu, nu]] += val;
+                if mu != nu {
+                    fock[[nu, mu]] += val;
+                }
+            }
+        }
+    }
+
+    /// Evaluate the closed-shell tangent 2e Fock matrix $\dot{F}_{1e2e} = J(\dot{P}) - \frac{1}{2} K(\dot{P})$
+    /// directly from $(C_{\text{occ}}, \dot{C}_{\text{occ}})$ and $\dot{P} = 2(C_{\text{occ}} \dot{C}_{\text{occ}}^T + \dot{C}_{\text{occ}} C_{\text{occ}}^T)$
+    /// without any $O(N_{\text{AO}}^3)$ dense eigendecomposition.
+    pub(crate) fn fock_1e2e_tangent_from_occ(
+        &self,
+        c_occ: &nalgebra::DMatrix<f64>,
+        dot_c: &nalgebra::DMatrix<f64>,
+        dot_p: &Array2<f64>,
+    ) -> Array2<f64> {
+        use super::wb97mv_xc::{WB97M_V_HF_LONG_RANGE, WB97M_V_HF_SHORT_RANGE};
+        let c_sr = WB97M_V_HF_SHORT_RANGE;
+        let c_lr_diff = WB97M_V_HF_LONG_RANGE - WB97M_V_HF_SHORT_RANGE;
+        let mut fock = Array2::<f64>::zeros((self.n, self.n));
+        self.accumulate_ri_j(dot_p, &mut fock);
+        self.accumulate_ri_k_tangent(&self.b_full, self.naux_full, c_occ, dot_c, -c_sr, &mut fock);
+        self.accumulate_ri_k_tangent(&self.b_lr, self.naux_lr, c_occ, dot_c, -c_lr_diff, &mut fock);
+        fock
+    }
+
+    /// Evaluate the spin-polarized tangent 2e Fock matrices $[\dot{F}_\alpha, \dot{F}_\beta]$
+    /// directly from $(C_{\text{occ},\sigma}, \dot{C}_{\text{occ},\sigma})$ and $\dot{P}_\sigma = C_{\text{occ},\sigma}\dot{C}_{\text{occ},\sigma}^T + \dot{C}_{\text{occ},\sigma} C_{\text{occ},\sigma}^T$.
+    pub(crate) fn fock_1e2e_polarized_tangent_from_occ(
+        &self,
+        c_occ: &[nalgebra::DMatrix<f64>; 2],
+        dot_c: &[nalgebra::DMatrix<f64>; 2],
+        dot_p: &[Array2<f64>; 2],
+    ) -> [Array2<f64>; 2] {
+        use super::wb97mv_xc::{WB97M_V_HF_LONG_RANGE, WB97M_V_HF_SHORT_RANGE};
+        let c_sr = WB97M_V_HF_SHORT_RANGE;
+        let c_lr_diff = WB97M_V_HF_LONG_RANGE - WB97M_V_HF_SHORT_RANGE;
+        let p_tot = &dot_p[0] + &dot_p[1];
+        let mut f_j = Array2::<f64>::zeros((self.n, self.n));
+        self.accumulate_ri_j(&p_tot, &mut f_j);
+        let mut f_a = f_j.clone();
+        let mut f_b = f_j;
+        self.accumulate_ri_k_tangent(&self.b_full, self.naux_full, &c_occ[0], &dot_c[0], -c_sr, &mut f_a);
+        self.accumulate_ri_k_tangent(&self.b_lr, self.naux_lr, &c_occ[0], &dot_c[0], -c_lr_diff, &mut f_a);
+        self.accumulate_ri_k_tangent(&self.b_full, self.naux_full, &c_occ[1], &dot_c[1], -c_sr, &mut f_b);
+        self.accumulate_ri_k_tangent(&self.b_lr, self.naux_lr, &c_occ[1], &dot_c[1], -c_lr_diff, &mut f_b);
+        [f_a, f_b]
+    }
+
+    /// Evaluate the closed-shell 2e Fock matrix from a pre-factored signed density
+    /// $\frac{1}{2} P = C_{\text{pos}} C_{\text{pos}}^T - C_{\text{neg}} C_{\text{neg}}^T$ without eigendecomposition.
+    pub(crate) fn fock_1e2e_from_signed_factors(
+        &self,
+        p: &Array2<f64>,
+        c_pos: &nalgebra::DMatrix<f64>,
+        c_neg: &nalgebra::DMatrix<f64>,
+    ) -> Array2<f64> {
+        use super::wb97mv_xc::{WB97M_V_HF_LONG_RANGE, WB97M_V_HF_SHORT_RANGE};
+        let c_sr = WB97M_V_HF_SHORT_RANGE;
+        let c_lr_diff = WB97M_V_HF_LONG_RANGE - WB97M_V_HF_SHORT_RANGE;
+        let mut fock = Array2::<f64>::zeros((self.n, self.n));
+        self.accumulate_ri_j(p, &mut fock);
+        if c_pos.ncols() > 0 {
+            self.accumulate_ri_k(&self.b_full, self.naux_full, c_pos, -c_sr, &mut fock);
+            self.accumulate_ri_k(&self.b_lr, self.naux_lr, c_pos, -c_lr_diff, &mut fock);
+        }
+        if c_neg.ncols() > 0 {
+            self.accumulate_ri_k(&self.b_full, self.naux_full, c_neg, c_sr, &mut fock);
+            self.accumulate_ri_k(&self.b_lr, self.naux_lr, c_neg, c_lr_diff, &mut fock);
+        }
+        fock
+    }
+
+    /// Evaluate the spin-polarized 2e Fock matrices from pre-factored signed spin densities
+    /// $P_\sigma = C_{\text{pos},\sigma} C_{\text{pos},\sigma}^T - C_{\text{neg},\sigma} C_{\text{neg},\sigma}^T$ without eigendecomposition.
+    pub(crate) fn fock_1e2e_polarized_from_signed_factors(
+        &self,
+        p: &[Array2<f64>; 2],
+        c_pos: &[nalgebra::DMatrix<f64>; 2],
+        c_neg: &[nalgebra::DMatrix<f64>; 2],
+    ) -> [Array2<f64>; 2] {
+        use super::wb97mv_xc::{WB97M_V_HF_LONG_RANGE, WB97M_V_HF_SHORT_RANGE};
+        let c_sr = WB97M_V_HF_SHORT_RANGE;
+        let c_lr_diff = WB97M_V_HF_LONG_RANGE - WB97M_V_HF_SHORT_RANGE;
+        let p_tot = &p[0] + &p[1];
+        let mut f_j = Array2::<f64>::zeros((self.n, self.n));
+        self.accumulate_ri_j(&p_tot, &mut f_j);
+        let mut out = [f_j.clone(), f_j];
+        for spin in 0..2 {
+            if c_pos[spin].ncols() > 0 {
+                self.accumulate_ri_k(&self.b_full, self.naux_full, &c_pos[spin], -c_sr, &mut out[spin]);
+                self.accumulate_ri_k(&self.b_lr, self.naux_lr, &c_pos[spin], -c_lr_diff, &mut out[spin]);
+            }
+            if c_neg[spin].ncols() > 0 {
+                self.accumulate_ri_k(&self.b_full, self.naux_full, &c_neg[spin], c_sr, &mut out[spin]);
+                self.accumulate_ri_k(&self.b_lr, self.naux_lr, &c_neg[spin], c_lr_diff, &mut out[spin]);
+            }
+        }
+        out
     }
 
     /// Evaluate the closed-shell 1e + 2e Fock matrix $F_{1e2e} = H_{\text{core}} + J - \frac{1}{2} K$
@@ -5302,7 +5660,7 @@ pub(crate) fn contract_eri_nuclear_gradient_increment(
                         let cz = lat[(2, 0)] * ux + lat[(2, 1)] * uy + lat[(2, 2)] * uz;
                         let r2 = cx * cx + cy * cy + cz * cz;
                         if r2 < best_r2 {
-                            best_r2 = r2;
+                            best_r2 = r2 * (1.0 - 1e-12);
                             best = [cx, cy, cz];
                         }
                     }
