@@ -1,0 +1,57 @@
+{
+  "retrieval_started_utc": "2026-11-09T06:11:35.823527+00:00",
+  "source_role": "Unmodified official and author data; upstream source code is never executed.",
+  "sources": [
+    {
+      "path": "sources/A24.py",
+      "url": "https://raw.githubusercontent.com/psi4/psi4/aa0f3f839a19a84f8ddb1a5ad4937191984faa28/psi4/share/psi4/databases/A24.py",
+      "upstream_commit": "aa0f3f839a19a84f8ddb1a5ad4937191984faa28",
+      "bytes": 29690,
+      "sha256": "1cac58beca09b348e5f129e80accfea2ea6dd28a14f8cebedb41ee5ce292f757",
+      "license": "LGPL-3.0; original header retained",
+      "role": "Canonical fragment grouping; combined reference values retained separately from CCSD(T)/CBS target"
+    },
+    {
+      "path": "sources/O24by5.py",
+      "url": "https://raw.githubusercontent.com/psi4/psi4/aa0f3f839a19a84f8ddb1a5ad4937191984faa28/psi4/share/psi4/databases/O24by5.py",
+      "upstream_commit": "aa0f3f839a19a84f8ddb1a5ad4937191984faa28",
+      "bytes": 51619,
+      "sha256": "d2d05b5775d49b21c0ee9c2276ce7c0d11690c0c5a34233a4155c88424de3b61",
+      "license": "LGPL-3.0; original header retained",
+      "role": "Independent transcription used to check all 120 values, geometries and fragment states"
+    },
+    {
+      "path": "sources/ct400057w_si_001.zip",
+      "url": "https://ndownloader.figshare.com/files/4055854",
+      "metadata_url": "https://api.figshare.com/v2/articles/2415238",
+      "doi": "10.1021/ct400057w.s001",
+      "bytes": 7334,
+      "sha256": "cc7fe93eae8bf291c6378a3f8d7a4c3d4676809169058a10df4eab3571cbd39f",
+      "license": "CC BY-NC 4.0 according to publisher-hosted Figshare metadata",
+      "role": "Original A24 canonical XYZ structures"
+    },
+    {
+      "path": "sources/begdb-a24.html",
+      "url": "http://www.begdb.org/index.php?action=oneDataset&id=34&state=show&order=ASC&by=name_m&method=",
+      "doi": "10.1021/ct400057w",
+      "bytes": 29648,
+      "sha256": "88a7f008fceb0e06417af9c45cedbe70fcade0c3ee364d472b86b9f328d07852",
+      "license": "No separate data-license statement identified on fetched table; original attribution retained",
+      "role": "Primary A24 CCSD(T)/CBS CP and separate higher-order/core/relativity corrections in kcal/mol"
+    },
+    {
+      "path": "sources/o24x5-original.tar.gz",
+      "url": "https://gitlab.com/piotr.zuchowski/o24x5/-/archive/4ec3cae0546b6ae4f4f2cf28482cd164c8323cc6/o24x5-4ec3cae0546b6ae4f4f2cf28482cd164c8323cc6.tar.gz",
+      "upstream_commit": "4ec3cae0546b6ae4f4f2cf28482cd164c8323cc6",
+      "doi": "10.1063/5.0043793",
+      "bytes": 254772,
+      "sha256": "9af3b5a744f9f5f730ed2eae1335883d22606f07d3fa89b9287c054ea7279a71",
+      "license": "No LICENSE file in fetched author archive; original attribution retained",
+      "role": "Original O24x5 CSV values in cm^-1 and XYZ coordinates with fragment electron and unpaired-electron counts"
+    }
+  ],
+  "unit_conversion": {
+    "wavenumber_to_kcal_mol": 0.0028591435382097755,
+    "definition": "h*c*100*NA/4184 using exact SI h,c,NA and thermochemical kcal"
+  }
+}

@@ -1,0 +1,1111 @@
+{
+  "schema_version": 1,
+  "selection_frozen_before_candidate_evaluation": true,
+  "split_rule": "parent system indices 1-12 development, 13-24 held_out; all separations grouped",
+  "split_scope": "prospective; prior historical model exposure is not excluded",
+  "coordinate_unit": "angstrom",
+  "reference_energy_unit": "kcal/mol",
+  "wavenumber_to_kcal_mol": 0.0028591435382097755,
+  "sources_manifest": "source-manifest.json",
+  "cases": [
+    {
+      "id": "A24-2",
+      "dataset": "A24",
+      "system_index": 2,
+      "split": "development",
+      "name": "water dimer",
+      "dimer": {
+        "elements": [
+          "O",
+          "H",
+          "H",
+          "O",
+          "H",
+          "H"
+        ],
+        "positions_angstrom": [
+          [
+            -0.06699914,
+            0.0,
+            1.49435474
+          ],
+          [
+            0.81573427,
+            0.0,
+            1.86586639
+          ],
+          [
+            0.0688551,
+            0.0,
+            0.53914277
+          ],
+          [
+            0.06254775,
+            0.0,
+            -1.42263208
+          ],
+          [
+            -0.4069654,
+            -0.76017841,
+            -1.7717445
+          ],
+          [
+            -0.4069654,
+            0.76017841,
+            -1.7717445
+          ]
+        ],
+        "total_charge": 0,
+        "num_unpaired": 0,
+        "multiplicity": 1
+      },
+      "monomers": [
+        {
+          "elements": [
+            "O",
+            "H",
+            "H"
+          ],
+          "positions_angstrom": [
+            [
+              -0.06699914,
+              0.0,
+              1.49435474
+            ],
+            [
+              0.81573427,
+              0.0,
+              1.86586639
+            ],
+            [
+              0.0688551,
+              0.0,
+              0.53914277
+            ]
+          ],
+          "total_charge": 0,
+          "num_unpaired": 0,
+          "multiplicity": 1
+        },
+        {
+          "elements": [
+            "O",
+            "H",
+            "H"
+          ],
+          "positions_angstrom": [
+            [
+              0.06254775,
+              0.0,
+              -1.42263208
+            ],
+            [
+              -0.4069654,
+              -0.76017841,
+              -1.7717445
+            ],
+            [
+              -0.4069654,
+              0.76017841,
+              -1.7717445
+            ]
+          ],
+          "total_charge": 0,
+          "num_unpaired": 0,
+          "multiplicity": 1
+        }
+      ],
+      "interaction_definition": "E(dimer) - E(monomer_A) - E(monomer_B)",
+      "monomer_geometry": "frozen fragments of the canonical dimer",
+      "periodic": false,
+      "reference_kcal_mol": -5.006,
+      "reference_original": {
+        "value": -5.006,
+        "unit": "kcal/mol",
+        "method": "CCSD(T)/CBS",
+        "counterpoise": true,
+        "source": "sources/begdb-a24.html",
+        "column": "CCSD(T)/CBS CP",
+        "doi": "10.1021/ct400057w"
+      },
+      "additional_corrections_kcal_mol": {
+        "CCSDT(Q)_minus_CCSD(T)": 0.012,
+        "core_correlation": -0.032,
+        "scalar_relativity": 0.013
+      },
+      "psi4_combined_reference_kcal_mol": -5.014,
+      "geometry_source": "sources/ct400057w_si_001.zip::02-water_water_Cs.xyz",
+      "atom_index_to_original_xyz": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "id": "A24-4",
+      "dataset": "A24",
+      "system_index": 4,
+      "split": "development",
+      "name": "HF dimer",
+      "dimer": {
+        "elements": [
+          "H",
+          "F",
+          "H",
+          "F"
+        ],
+        "positions_angstrom": [
+          [
+            0.0,
+            0.80267982,
+            1.69529329
+          ],
+          [
+            0.0,
+            -0.04596666,
+            1.34034818
+          ],
+          [
+            0.0,
+            -0.12040787,
+            -0.4908284
+          ],
+          [
+            0.0,
+            0.00976945,
+            -1.40424978
+          ]
+        ],
+        "total_charge": 0,
+        "num_unpaired": 0,
+        "multiplicity": 1
+      },
+      "monomers": [
+        {
+          "elements": [
+            "H",
+            "F"
+          ],
+          "positions_angstrom": [
+            [
+              0.0,
+              0.80267982,
+              1.69529329
+            ],
+            [
+              0.0,
+              -0.04596666,
+              1.34034818
+            ]
+          ],
+          "total_charge": 0,
+          "num_unpaired": 0,
+          "multiplicity": 1
+        },
+        {
+          "elements": [
+            "H",
+            "F"
+          ],
+          "positions_angstrom": [
+            [
+              0.0,
+              -0.12040787,
+              -0.4908284
+            ],
+            [
+              0.0,
+              0.00976945,
+              -1.40424978
+            ]
+          ],
+          "total_charge": 0,
+          "num_unpaired": 0,
+          "multiplicity": 1
+        }
+      ],
+      "interaction_definition": "E(dimer) - E(monomer_A) - E(monomer_B)",
+      "monomer_geometry": "frozen fragments of the canonical dimer",
+      "periodic": false,
+      "reference_kcal_mol": -4.581,
+      "reference_original": {
+        "value": -4.581,
+        "unit": "kcal/mol",
+        "method": "CCSD(T)/CBS",
+        "counterpoise": true,
+        "source": "sources/begdb-a24.html",
+        "column": "CCSD(T)/CBS CP",
+        "doi": "10.1021/ct400057w"
+      },
+      "additional_corrections_kcal_mol": {
+        "CCSDT(Q)_minus_CCSD(T)": 0.017,
+        "core_correlation": -0.025,
+        "scalar_relativity": 0.017
+      },
+      "psi4_combined_reference_kcal_mol": -4.572,
+      "geometry_source": "sources/ct400057w_si_001.zip::04-HF_HF_Cs.xyz",
+      "atom_index_to_original_xyz": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "A24-15",
+      "dataset": "A24",
+      "system_index": 15,
+      "split": "held_out",
+      "name": "methane ... ethene",
+      "dimer": {
+        "elements": [
+          "C",
+          "C",
+          "H",
+          "H",
+          "H",
+          "H",
+          "H",
+          "C",
+          "H",
+          "H",
+          "H"
+        ],
+        "positions_angstrom": [
+          [
+            0.0,
+            0.64634385,
+            -1.60849815
+          ],
+          [
+            0.0,
+            -0.67914355,
+            -1.45381675
+          ],
+          [
+            -0.92399961,
+            -1.24016223,
+            -1.38784883
+          ],
+          [
+            0.92399961,
+            -1.24016223,
+            -1.38784883
+          ],
+          [
+            0.92403607,
+            1.20737602,
+            -1.67357285
+          ],
+          [
+            -0.92403607,
+            1.20737602,
+            -1.67357285
+          ],
+          [
+            0.0,
+            0.08295411,
+            1.59016711
+          ],
+          [
+            0.0,
+            0.02871509,
+            2.67711785
+          ],
+          [
+            0.88825459,
+            0.5226199,
+            3.06664029
+          ],
+          [
+            -0.88825459,
+            0.5226199,
+            3.06664029
+          ],
+          [
+            0.0,
+            -1.013948,
+            2.98955227
+          ]
+        ],
+        "total_charge": 0,
+        "num_unpaired": 0,
+        "multiplicity": 1
+      },
+      "monomers": [
+        {
+          "elements": [
+            "C",
+            "C",
+            "H",
+            "H",
+            "H",
+            "H"
+          ],
+          "positions_angstrom": [
+            [
+              0.0,
+              0.64634385,
+              -1.60849815
+            ],
+            [
+              0.0,
+              -0.67914355,
+              -1.45381675
+            ],
+            [
+              -0.92399961,
+              -1.24016223,
+              -1.38784883
+            ],
+            [
+              0.92399961,
+              -1.24016223,
+              -1.38784883
+            ],
+            [
+              0.92403607,
+              1.20737602,
+              -1.67357285
+            ],
+            [
+              -0.92403607,
+              1.20737602,
+              -1.67357285
+            ]
+          ],
+          "total_charge": 0,
+          "num_unpaired": 0,
+          "multiplicity": 1
+        },
+        {
+          "elements": [
+            "H",
+            "C",
+            "H",
+            "H",
+            "H"
+          ],
+          "positions_angstrom": [
+            [
+              0.0,
+              0.08295411,
+              1.59016711
+            ],
+            [
+              0.0,
+              0.02871509,
+              2.67711785
+            ],
+            [
+              0.88825459,
+              0.5226199,
+              3.06664029
+            ],
+            [
+              -0.88825459,
+              0.5226199,
+              3.06664029
+            ],
+            [
+              0.0,
+              -1.013948,
+              2.98955227
+            ]
+          ],
+          "total_charge": 0,
+          "num_unpaired": 0,
+          "multiplicity": 1
+        }
+      ],
+      "interaction_definition": "E(dimer) - E(monomer_A) - E(monomer_B)",
+      "monomer_geometry": "frozen fragments of the canonical dimer",
+      "periodic": false,
+      "reference_kcal_mol": -0.502,
+      "reference_original": {
+        "value": -0.502,
+        "unit": "kcal/mol",
+        "method": "CCSD(T)/CBS",
+        "counterpoise": true,
+        "source": "sources/begdb-a24.html",
+        "column": "CCSD(T)/CBS CP",
+        "doi": "10.1021/ct400057w"
+      },
+      "additional_corrections_kcal_mol": {
+        "CCSDT(Q)_minus_CCSD(T)": -0.007,
+        "core_correlation": -0.003,
+        "scalar_relativity": 0.0
+      },
+      "psi4_combined_reference_kcal_mol": -0.514,
+      "geometry_source": "sources/ct400057w_si_001.zip::15-methane_ethene_Cs.xyz",
+      "atom_index_to_original_xyz": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ]
+    },
+    {
+      "id": "A24-22",
+      "dataset": "A24",
+      "system_index": 22,
+      "split": "held_out",
+      "name": "ethene ... ethyne",
+      "dimer": {
+        "elements": [
+          "H",
+          "H",
+          "H",
+          "H",
+          "C",
+          "C",
+          "H",
+          "H",
+          "C",
+          "C"
+        ],
+        "positions_angstrom": [
+          [
+            -0.923961,
+            1.231956,
+            -1.68478123
+          ],
+          [
+            0.923961,
+            1.231956,
+            -1.68478123
+          ],
+          [
+            0.923961,
+            -1.231956,
+            -1.68478123
+          ],
+          [
+            -0.923961,
+            -1.231956,
+            -1.68478123
+          ],
+          [
+            0.0,
+            0.667176,
+            -1.68478123
+          ],
+          [
+            0.0,
+            -0.667176,
+            -1.68478123
+          ],
+          [
+            -0.0,
+            -1.667865,
+            1.81521877
+          ],
+          [
+            -0.0,
+            1.667865,
+            1.81521877
+          ],
+          [
+            -0.0,
+            -0.603397,
+            1.81521877
+          ],
+          [
+            -0.0,
+            0.603397,
+            1.81521877
+          ]
+        ],
+        "total_charge": 0,
+        "num_unpaired": 0,
+        "multiplicity": 1
+      },
+      "monomers": [
+        {
+          "elements": [
+            "H",
+            "H",
+            "H",
+            "H",
+            "C",
+            "C"
+          ],
+          "positions_angstrom": [
+            [
+              -0.923961,
+              1.231956,
+              -1.68478123
+            ],
+            [
+              0.923961,
+              1.231956,
+              -1.68478123
+            ],
+            [
+              0.923961,
+              -1.231956,
+              -1.68478123
+            ],
+            [
+              -0.923961,
+              -1.231956,
+              -1.68478123
+            ],
+            [
+              0.0,
+              0.667176,
+              -1.68478123
+            ],
+            [
+              0.0,
+              -0.667176,
+              -1.68478123
+            ]
+          ],
+          "total_charge": 0,
+          "num_unpaired": 0,
+          "multiplicity": 1
+        },
+        {
+          "elements": [
+            "H",
+            "H",
+            "C",
+            "C"
+          ],
+          "positions_angstrom": [
+            [
+              -0.0,
+              -1.667865,
+              1.81521877
+            ],
+            [
+              -0.0,
+              1.667865,
+              1.81521877
+            ],
+            [
+              -0.0,
+              -0.603397,
+              1.81521877
+            ],
+            [
+              -0.0,
+              0.603397,
+              1.81521877
+            ]
+          ],
+          "total_charge": 0,
+          "num_unpaired": 0,
+          "multiplicity": 1
+        }
+      ],
+      "interaction_definition": "E(dimer) - E(monomer_A) - E(monomer_B)",
+      "monomer_geometry": "frozen fragments of the canonical dimer",
+      "periodic": false,
+      "reference_kcal_mol": 0.821,
+      "reference_original": {
+        "value": 0.821,
+        "unit": "kcal/mol",
+        "method": "CCSD(T)/CBS",
+        "counterpoise": true,
+        "source": "sources/begdb-a24.html",
+        "column": "CCSD(T)/CBS CP",
+        "doi": "10.1021/ct400057w"
+      },
+      "additional_corrections_kcal_mol": {
+        "CCSDT(Q)_minus_CCSD(T)": -0.027,
+        "core_correlation": -0.011,
+        "scalar_relativity": 0.001
+      },
+      "psi4_combined_reference_kcal_mol": 0.784,
+      "geometry_source": "sources/ct400057w_si_001.zip::22-ethene_ethyne_C2v.xyz",
+      "atom_index_to_original_xyz": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ]
+    },
+    {
+      "id": "O24x5-1-1.0",
+      "dataset": "O24x5",
+      "system_index": 1,
+      "split": "development",
+      "name": "cn_he",
+      "dimer": {
+        "elements": [
+          "C",
+          "N",
+          "He"
+        ],
+        "positions_angstrom": [
+          [
+            -0.680641237,
+            0.0,
+            1.439889616
+          ],
+          [
+            0.275995824,
+            0.0,
+            2.108620783
+          ],
+          [
+            0.165627119,
+            0.0,
+            -1.799907021
+          ]
+        ],
+        "total_charge": 0,
+        "num_unpaired": 1,
+        "multiplicity": 2
+      },
+      "monomers": [
+        {
+          "elements": [
+            "C",
+            "N"
+          ],
+          "positions_angstrom": [
+            [
+              -0.680641237,
+              0.0,
+              1.439889616
+            ],
+            [
+              0.275995824,
+              0.0,
+              2.108620783
+            ]
+          ],
+          "total_charge": 0,
+          "num_unpaired": 1,
+          "multiplicity": 2
+        },
+        {
+          "elements": [
+            "He"
+          ],
+          "positions_angstrom": [
+            [
+              0.165627119,
+              0.0,
+              -1.799907021
+            ]
+          ],
+          "total_charge": 0,
+          "num_unpaired": 0,
+          "multiplicity": 1
+        }
+      ],
+      "interaction_definition": "E(dimer) - E(monomer_A) - E(monomer_B)",
+      "monomer_geometry": "frozen fragments of the canonical dimer",
+      "periodic": false,
+      "distance_scale": 1.0,
+      "reference_kcal_mol": -0.0559820304781474,
+      "reference_original": {
+        "value": -19.58,
+        "unit": "cm^-1",
+        "method": "restricted-open-shell CCSD(T)/CBS",
+        "basis_extrapolation": "aug-cc-pVQZ to aug-cc-pV5Z",
+        "counterpoise": true,
+        "source": "sources/o24x5-original.tar.gz::data/o24_1.0.csv",
+        "column": "RCCSD(T)/CBS",
+        "source_system_name": "cn_he",
+        "source_csv_system_number": 16,
+        "doi": "10.1063/5.0043793"
+      },
+      "geometry_source": "sources/o24x5-original.tar.gz::geometries_nomidbond/cn-he_1.0.xyz",
+      "original_fragment_state": {
+        "na": 13,
+        "nb": 2,
+        "sa": 1,
+        "sb": 0,
+        "A": 2
+      },
+      "atom_index_to_original_xyz": [
+        0,
+        1,
+        2
+      ],
+      "requires_excited_atomic_state": false
+    },
+    {
+      "id": "O24x5-4-1.0",
+      "dataset": "O24x5",
+      "system_index": 4,
+      "split": "development",
+      "name": "o2_h2",
+      "dimer": {
+        "elements": [
+          "O",
+          "O",
+          "H",
+          "H"
+        ],
+        "positions_angstrom": [
+          [
+            -0.300425,
+            0.0,
+            -1.63955
+          ],
+          [
+            0.901275,
+            0.0,
+            -1.63955
+          ],
+          [
+            -0.300425,
+            -0.3714,
+            1.63955
+          ],
+          [
+            -0.300425,
+            0.3714,
+            1.63955
+          ]
+        ],
+        "total_charge": 0,
+        "num_unpaired": 2,
+        "multiplicity": 3
+      },
+      "monomers": [
+        {
+          "elements": [
+            "O",
+            "O"
+          ],
+          "positions_angstrom": [
+            [
+              -0.300425,
+              0.0,
+              -1.63955
+            ],
+            [
+              0.901275,
+              0.0,
+              -1.63955
+            ]
+          ],
+          "total_charge": 0,
+          "num_unpaired": 2,
+          "multiplicity": 3
+        },
+        {
+          "elements": [
+            "H",
+            "H"
+          ],
+          "positions_angstrom": [
+            [
+              -0.300425,
+              -0.3714,
+              1.63955
+            ],
+            [
+              -0.300425,
+              0.3714,
+              1.63955
+            ]
+          ],
+          "total_charge": 0,
+          "num_unpaired": 0,
+          "multiplicity": 1
+        }
+      ],
+      "interaction_definition": "E(dimer) - E(monomer_A) - E(monomer_B)",
+      "monomer_geometry": "frozen fragments of the canonical dimer",
+      "periodic": false,
+      "distance_scale": 1.0,
+      "reference_kcal_mol": -0.15610923718625375,
+      "reference_original": {
+        "value": -54.6,
+        "unit": "cm^-1",
+        "method": "restricted-open-shell CCSD(T)/CBS",
+        "basis_extrapolation": "aug-cc-pVQZ to aug-cc-pV5Z",
+        "counterpoise": true,
+        "source": "sources/o24x5-original.tar.gz::data/o24_1.0.csv",
+        "column": "RCCSD(T)/CBS",
+        "source_system_name": "o2_h2",
+        "source_csv_system_number": 19,
+        "doi": "10.1063/5.0043793"
+      },
+      "geometry_source": "sources/o24x5-original.tar.gz::geometries_nomidbond/o2-h2_1.0.xyz",
+      "original_fragment_state": {
+        "na": 16,
+        "nb": 2,
+        "sa": 2,
+        "sb": 0,
+        "A": 2
+      },
+      "atom_index_to_original_xyz": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "requires_excited_atomic_state": false
+    },
+    {
+      "id": "O24x5-13-1.0",
+      "dataset": "O24x5",
+      "system_index": 13,
+      "split": "held_out",
+      "name": "h2o_oh",
+      "dimer": {
+        "elements": [
+          "O",
+          "H",
+          "H",
+          "O",
+          "H"
+        ],
+        "positions_angstrom": [
+          [
+            0.0,
+            0.041400034,
+            1.39511278
+          ],
+          [
+            0.758711083,
+            -0.280877264,
+            1.890258613
+          ],
+          [
+            -0.758711083,
+            -0.280877264,
+            1.890258613
+          ],
+          [
+            0.0,
+            -0.006285012,
+            -1.508193624
+          ],
+          [
+            0.0,
+            0.009698694,
+            -0.535024877
+          ]
+        ],
+        "total_charge": 0,
+        "num_unpaired": 1,
+        "multiplicity": 2
+      },
+      "monomers": [
+        {
+          "elements": [
+            "O",
+            "H",
+            "H"
+          ],
+          "positions_angstrom": [
+            [
+              0.0,
+              0.041400034,
+              1.39511278
+            ],
+            [
+              0.758711083,
+              -0.280877264,
+              1.890258613
+            ],
+            [
+              -0.758711083,
+              -0.280877264,
+              1.890258613
+            ]
+          ],
+          "total_charge": 0,
+          "num_unpaired": 0,
+          "multiplicity": 1
+        },
+        {
+          "elements": [
+            "O",
+            "H"
+          ],
+          "positions_angstrom": [
+            [
+              0.0,
+              -0.006285012,
+              -1.508193624
+            ],
+            [
+              0.0,
+              0.009698694,
+              -0.535024877
+            ]
+          ],
+          "total_charge": 0,
+          "num_unpaired": 1,
+          "multiplicity": 2
+        }
+      ],
+      "interaction_definition": "E(dimer) - E(monomer_A) - E(monomer_B)",
+      "monomer_geometry": "frozen fragments of the canonical dimer",
+      "periodic": false,
+      "distance_scale": 1.0,
+      "reference_kcal_mol": -5.671911768229789,
+      "reference_original": {
+        "value": -1983.78,
+        "unit": "cm^-1",
+        "method": "restricted-open-shell CCSD(T)/CBS",
+        "basis_extrapolation": "aug-cc-pVQZ to aug-cc-pV5Z",
+        "counterpoise": true,
+        "source": "sources/o24x5-original.tar.gz::data/o24_1.0.csv",
+        "column": "RCCSD(T)/CBS",
+        "source_system_name": "h2o_oh",
+        "source_csv_system_number": 4,
+        "doi": "10.1063/5.0043793"
+      },
+      "geometry_source": "sources/o24x5-original.tar.gz::geometries_nomidbond/h2o-oh_1.0.xyz",
+      "original_fragment_state": {
+        "na": 10,
+        "nb": 9,
+        "sa": 0,
+        "sb": 1,
+        "A": 3
+      },
+      "atom_index_to_original_xyz": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "requires_excited_atomic_state": false
+    },
+    {
+      "id": "O24x5-17-1.0",
+      "dataset": "O24x5",
+      "system_index": 17,
+      "split": "held_out",
+      "name": "cn_h2",
+      "dimer": {
+        "elements": [
+          "C",
+          "N",
+          "H",
+          "H"
+        ],
+        "positions_angstrom": [
+          [
+            -1.7725,
+            -0.60775149,
+            0.0
+          ],
+          [
+            -1.7725,
+            0.56284851,
+            0.0
+          ],
+          [
+            1.7725,
+            -0.02245149,
+            0.3714
+          ],
+          [
+            1.7725,
+            -0.02245149,
+            -0.3714
+          ]
+        ],
+        "total_charge": 0,
+        "num_unpaired": 1,
+        "multiplicity": 2
+      },
+      "monomers": [
+        {
+          "elements": [
+            "C",
+            "N"
+          ],
+          "positions_angstrom": [
+            [
+              -1.7725,
+              -0.60775149,
+              0.0
+            ],
+            [
+              -1.7725,
+              0.56284851,
+              0.0
+            ]
+          ],
+          "total_charge": 0,
+          "num_unpaired": 1,
+          "multiplicity": 2
+        },
+        {
+          "elements": [
+            "H",
+            "H"
+          ],
+          "positions_angstrom": [
+            [
+              1.7725,
+              -0.02245149,
+              0.3714
+            ],
+            [
+              1.7725,
+              -0.02245149,
+              -0.3714
+            ]
+          ],
+          "total_charge": 0,
+          "num_unpaired": 0,
+          "multiplicity": 1
+        }
+      ],
+      "interaction_definition": "E(dimer) - E(monomer_A) - E(monomer_B)",
+      "monomer_geometry": "frozen fragments of the canonical dimer",
+      "periodic": false,
+      "distance_scale": 1.0,
+      "reference_kcal_mol": -0.14412942576115478,
+      "reference_original": {
+        "value": -50.41,
+        "unit": "cm^-1",
+        "method": "restricted-open-shell CCSD(T)/CBS",
+        "basis_extrapolation": "aug-cc-pVQZ to aug-cc-pV5Z",
+        "counterpoise": true,
+        "source": "sources/o24x5-original.tar.gz::data/o24_1.0.csv",
+        "column": "RCCSD(T)/CBS",
+        "source_system_name": "cn_h2",
+        "source_csv_system_number": 8,
+        "doi": "10.1063/5.0043793"
+      },
+      "geometry_source": "sources/o24x5-original.tar.gz::geometries_nomidbond/cn-h2_1.0.xyz",
+      "original_fragment_state": {
+        "na": 13,
+        "nb": 2,
+        "sa": 1,
+        "sb": 0,
+        "A": 2
+      },
+      "atom_index_to_original_xyz": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "requires_excited_atomic_state": false
+    }
+  ]
+}

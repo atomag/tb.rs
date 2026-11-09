@@ -38,6 +38,8 @@ mod response;
 pub use response::{WgxtbClosedShellActiveSpace, WgxtbClosedShellResponsePoint};
 /// Geometry-preserving, variational molecular electrical response.
 pub mod geometry_matching;
+/// Experimental frozen-reference external pair-correlation completion.
+pub mod pair_completion;
 
 /// Matched scalar, orbital-coordinate gradient and physical density.
 ///
@@ -66,6 +68,84 @@ pub struct MatchedExternalEvaluation {
     pub density: Array2<f64>,
     /// Retained native determinant density, with the same electron count.
     pub native_density: Array2<f64>,
+}
+
+/// Convergence evidence for the constrained, variational core orbital solve.
+///
+/// The stateful calculation holds retained coordinates P fixed at its native
+/// anchor and optimizes external coordinates Q. Its convergence report requires
+/// both native SCF convergence and the measured Q residual below tolerance.
+/// Full/P residuals are exposed separately. These residuals exclude the
+/// postprocessing CC energy and density correction, and certify no minimum,
+/// nuclear-force accuracy, or unconstrained physical SCF solution.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WgxtbConvergenceDiagnostics {
+    /// Native SCF status returned for the anchor used in this solve.
+    pub native_converged: bool,
+    /// Native SCF iterations reported for that anchor.
+    pub native_iterations: usize,
+    /// Iterations returned by the external orbital-chart solver.
+    pub external_iterations: usize,
+    /// Requested L2 orbital-gradient tolerance.
+    pub orbital_tolerance: f64,
+    /// L2 norm of the complete core orbital gradient at the returned point.
+    pub full_core_gradient_norm: f64,
+    /// L2 norm of the fixed retained-P part of that gradient.
+    pub retained_core_gradient_norm: f64,
+    /// L2 norm of the optimized external-Q part of that gradient.
+    pub external_core_gradient_norm: f64,
+    /// Always false: the postprocessing CC correction has no gradient here.
+    pub post_cc_gradient_included: bool,
+}
+
+impl WgxtbConvergenceDiagnostics {
+    fn gradient_norm(gradient: &[f64]) -> f64 {
+        gradient.iter().fold(0.0_f64, |norm, &g| norm.hypot(g))
+    }
+
+    fn meets_tolerance(norm: f64, tolerance: f64) -> bool {
+        norm.is_finite() && tolerance.is_finite() && tolerance > 0.0 && norm < tolerance
+    }
+
+    fn from_core_gradient(
+        native: crate::xtb::ConvergenceReport,
+        external_iterations: usize,
+        orbital_tolerance: f64,
+        retained_dimension: usize,
+        gradient: &[f64],
+    ) -> Self {
+        let (retained, external) = gradient.split_at(retained_dimension);
+        Self {
+            native_converged: native.converged,
+            native_iterations: native.iterations,
+            external_iterations,
+            orbital_tolerance,
+            full_core_gradient_norm: Self::gradient_norm(gradient),
+            retained_core_gradient_norm: Self::gradient_norm(retained),
+            external_core_gradient_norm: Self::gradient_norm(external),
+            post_cc_gradient_included: false,
+        }
+    }
+
+    /// Whether the external-Q core residual alone meets the requested tolerance.
+    pub fn external_converged(&self) -> bool {
+        Self::meets_tolerance(self.external_core_gradient_norm, self.orbital_tolerance)
+    }
+
+    /// Whether the complete P/Q core residual meets the requested tolerance.
+    /// This excludes the postprocessing CC gradient and any minimum test.
+    pub fn full_core_stationary(&self) -> bool {
+        Self::meets_tolerance(self.full_core_gradient_norm, self.orbital_tolerance)
+    }
+
+    fn convergence_report(&self) -> crate::xtb::ConvergenceReport {
+        crate::xtb::ConvergenceReport {
+            converged: self.native_converged && self.external_converged(),
+            iterations: self.external_iterations,
+            trah_steps: 0,
+            trah_accepted_steps: 0,
+        }
+    }
 }
 
 pub(crate) fn minimize_orbital_chart<F>(
@@ -452,6 +532,10 @@ pub struct PhysicalWb97mV {
 mod cache;
 #[cfg(test)]
 mod cpu_tests;
+#[cfg(test)]
+mod metric_regression;
+#[cfg(test)]
+mod convergence_regression;
 #[cfg(all(test, feature = "diagnostic-tests"))]
 mod failure_diagnostics;
 
@@ -4062,6 +4146,7 @@ struct PreparedRetainedSpinWb97mV {
 /// $$E(p, q) = E_{\text{g-xTB}}(p) + E_{\omega\text{B97M-V}}(p, q) - E_{\omega\text{B97M-V}}(p, 0) + \Delta E_{\text{CCSD(T)}}(p, q) + \text{Tr}[P(p, q) V]$$
 pub struct MatchedExternalWb97mV<'a> {
     progress: Option<WgxtbProgressCallback>,
+    physical_cc_metric: bool,
     native: &'a GxtbCalculation,
     options: &'a ScfOptions,
     physical: &'a PhysicalWb97mV,
@@ -4483,6 +4568,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
             return Ok(Self {
                 native,
                 progress: None,
+                physical_cc_metric: false,
                 options,
                 physical: &space.physical,
                 radial_scales: &space.radial_scales,
@@ -4643,6 +4729,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
         Ok(Self {
             native,
             progress: None,
+            physical_cc_metric: false,
             options,
             physical: &space.physical,
             radial_scales: &space.radial_scales,
@@ -4705,6 +4792,28 @@ impl<'a> MatchedExternalWb97mV<'a> {
     /// Observe solver progress without changing numerical controls or device readbacks.
     pub fn with_progress_callback(mut self, progress: WgxtbProgressCallback) -> Self {
         self.progress = Some(progress);
+        self
+    }
+
+    /// Opt in to physical AO-overlap normalization for host CC integrals.
+    ///
+    /// ERI and RDM transforms retain $C^T S_{AO} C = I$ (Lowdin 1950,
+    /// Eq. 9, DOI 10.1063/1.1747632). Periodic accuracy and response acceptance
+    /// remain experimental; the default retains legacy periodic ERI normalization.
+    /// This preserves the supplied AO-overlap convention only; it does not
+    /// validate the existing minimum-image periodic overlap or Coulomb operator
+    /// as genuine Bloch/Ewald RI support.
+    pub fn with_physical_cc_metric(self) -> Self {
+        self.with_cc_metric_mode(true)
+    }
+
+    fn with_cc_metric_mode(mut self, physical: bool) -> Self {
+        if self.physical_cc_metric != physical {
+            self.physical_cc_metric = physical;
+            // Coordinate-only CC cache keys cannot distinguish the two metrics.
+            *self.ccsd_cache.get_mut() = None;
+            *self.uccsd_cache.get_mut() = None;
+        }
         self
     }
 
@@ -5707,8 +5816,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
         } else {
             grad_tol
         };
-        let last_full_grad = std::cell::RefCell::new(Vec::new());
-        let (xq_opt, mut eval_q, iter_q) = minimize_orbital_chart(
+        let (xq_opt, _, iter_q) = minimize_orbital_chart(
             q,
             &initial[p..],
             &diag[p..],
@@ -5719,7 +5827,6 @@ impl<'a> MatchedExternalWb97mV<'a> {
                 x_full.extend_from_slice(xp_fixed);
                 x_full.extend_from_slice(xq);
                 let mut ev = self.evaluate(&x_full, potential)?;
-                *last_full_grad.borrow_mut() = ev.gradient.clone();
                 ev.gradient = ev.gradient.split_off(p);
                 Ok(ev)
             },
@@ -5729,15 +5836,17 @@ impl<'a> MatchedExternalWb97mV<'a> {
         let mut x_stage1 = Vec::with_capacity(p + q);
         x_stage1.extend_from_slice(xp_fixed);
         x_stage1.extend_from_slice(&xq_opt);
-        eval_q.gradient = last_full_grad.into_inner();
-        let full_gnorm: f64 = eval_q
+        // A rejected trial can be the last Q evaluation. Reevaluate the returned
+        // coordinates so the full gradient and coupled-polish gate share x_stage1.
+        let full_eval = self.evaluate(&x_stage1, potential)?;
+        let full_gnorm: f64 = full_eval
             .gradient
             .iter()
             .map(|g| g * g)
             .sum::<f64>()
             .sqrt();
         if !coupled || full_gnorm <= grad_tol {
-            return Ok((x_stage1, eval_q, iter_q));
+            return Ok((x_stage1, full_eval, iter_q));
         }
 
         // Stage 2: Coupled (p, q) polish from the external-relaxed state to reach stationarity.
@@ -6070,8 +6179,14 @@ impl<'a> MatchedExternalWb97mV<'a> {
             self.native_coeff.nrows(),
             &mut mo_act.slice_mut(ndarray::s![.., nocc_act + nvir_p_act..]),
         );
+        // AO coefficients obey C^T S_AO C = I (Lowdin 1950, Eq. 9,
+        // DOI 10.1063/1.1747632). The opt-in path retains this frame for
+        // both RI and density transforms. Keep the saved legacy periodic
+        // ERI normalization below until physical-metric acceptance is complete.
         let mo_act_rdm = mo_act.clone();
-        if !matches!(self.physical.structure.periodic, PeriodicBoundary::None) {
+        if !self.physical_cc_metric
+            && !matches!(self.physical.structure.periodic, PeriodicBoundary::None)
+        {
             for col in 0..n_mo_act {
                 let norm_sq: f64 = (0..n).map(|r| mo_act[[r, col]] * mo_act[[r, col]]).sum();
                 if norm_sq > 1e-12 {
@@ -6232,7 +6347,8 @@ impl<'a> MatchedExternalWb97mV<'a> {
     )> {
         let n = spin_frame[0].nrows();
         let n0 = self.native_coeff.nrows();
-        let periodic = !matches!(self.physical.structure.periodic, PeriodicBoundary::None);
+        let legacy_periodic_metric = !self.physical_cc_metric
+            && !matches!(self.physical.structure.periodic, PeriodicBoundary::None);
 
         let mut occ_act: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
         let mut vir_p_act: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
@@ -6312,8 +6428,10 @@ impl<'a> MatchedExternalWb97mV<'a> {
                     &mut q_view,
                 );
             }
+            // The opt-in path retains the Lowdin metric in both spin ERIs
+            // and RDMs. The default branch reproduces legacy periodic scaling.
             mo_spin_rdm[s] = c_s.clone();
-            if periodic {
+            if legacy_periodic_metric {
                 for col in 0..n_orb_s {
                     let norm_sq: f64 = (0..n).map(|r| c_s[[r, col]] * c_s[[r, col]]).sum();
                     if norm_sq > 1e-12 {
@@ -7629,7 +7747,8 @@ impl<'a> MatchedExternalWb97mV<'a> {
             self.options,
             &anchor_pm,
             &space_pm,
-        )?;
+        )?
+        .with_cc_metric_mode(self.physical_cc_metric);
         let p = m_pm.retained_dimension();
         let coupled = match x_warm {
             Some(x) if x.len() == m_pm.dimension() => x[..p].iter().any(|&v| v != 0.0),
@@ -7999,6 +8118,11 @@ impl<'a> MatchedExternalWb97mV<'a> {
 
     /// Evaluate the complete [`crate::xtb::GradientResult`] with explicit orbital convergence
     /// controls in a single pass.
+    ///
+    /// The returned convergence flag measures the full core orbital residual at
+    /// the supplied point. This call performs zero central orbital iterations;
+    /// the controls also govern displaced solves used by the derivative path.
+    /// It infers no native-SCF certificate and excludes the post-CC gradient.
     pub fn nuclear_gradient_and_stress_with_convergence(
         &self,
         x_opt: &[f64],
@@ -8006,6 +8130,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
         max_iterations: usize,
     ) -> Result<crate::xtb::GradientResult> {
         let ev = self.evaluate_corrected(x_opt)?;
+        let core_norm = WgxtbConvergenceDiagnostics::gradient_norm(&ev.gradient);
         let (gradient, sigma_opt) = self.nuclear_derivatives_with_controls(
             x_opt,
             true,
@@ -8032,8 +8157,11 @@ impl<'a> MatchedExternalWb97mV<'a> {
                 pre_scf: ev.native_energy_hartree,
                 electronic: ev.energy_hartree - ev.native_energy_hartree,
                 convergence: crate::xtb::ConvergenceReport {
-                    converged: true,
-                    iterations: 1,
+                    converged: WgxtbConvergenceDiagnostics::meets_tolerance(
+                        core_norm,
+                        orbital_tolerance,
+                    ),
+                    iterations: 0,
                     trah_steps: 0,
                     trah_accepted_steps: 0,
                 },
@@ -8605,6 +8733,7 @@ pub struct QuasiparticleBandgap {
 #[derive(Clone, Debug)]
 pub struct WgxtbModel {
     gxtb: crate::xtb::Gxtb,
+    physical_cc_metric: bool,
     radial_scales: Vec<f64>,
     grid_level: usize,
     grad_tol: f64,
@@ -8617,6 +8746,7 @@ impl Default for WgxtbModel {
     fn default() -> Self {
         Self {
             gxtb: crate::xtb::Gxtb::default(),
+            physical_cc_metric: false,
             radial_scales: vec![1.0],
             grid_level: 0,
             grad_tol: 1e-5,
@@ -8631,6 +8761,16 @@ impl WgxtbModel {
     /// Construct a default `wgxtb` method configuration.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Opt in to the experimental physical AO metric for host CC transforms.
+    ///
+    /// See [`MatchedExternalWb97mV::with_physical_cc_metric`]. The default
+    /// preserves legacy periodic ERI normalization. Prepared sessions retain
+    /// this setting when rebuilding their matched models and nuclear response.
+    pub fn with_physical_cc_metric(mut self) -> Self {
+        self.physical_cc_metric = true;
+        self
     }
 
     /// Set the numerical integration grid level (`0` for fast standard grid, `1` for fine grid).
@@ -8689,6 +8829,7 @@ impl WgxtbModel {
             last_options: None,
             x_opt: None,
             last_eval: None,
+            last_convergence: None,
             det_density: None,
             enlarged_state: std::cell::OnceCell::new(),
             last_grad: None,
@@ -8710,6 +8851,7 @@ pub struct WgxtbCalculation {
     last_options: Option<ScfOptions>,
     x_opt: Option<Vec<f64>>,
     last_eval: Option<MatchedExternalEvaluation>,
+    last_convergence: Option<WgxtbConvergenceDiagnostics>,
     det_density: Option<Array2<f64>>,
     enlarged_state: std::cell::OnceCell<ElectronicState>,
     last_grad: Option<Array2<f64>>,
@@ -8960,7 +9102,8 @@ impl WgxtbCalculation {
             options,
             &anchor,
             space_ref,
-        )?;
+        )?
+        .with_cc_metric_mode(self.model.physical_cc_metric);
         let x_opt = self.x_opt.as_ref().unwrap().clone();
         let (pol, dmu_opt) =
             matched.analytical_polarizability_and_dipole_derivatives(&x_opt, true)?;
@@ -8991,7 +9134,8 @@ impl WgxtbCalculation {
             options,
             &anchor,
             space_ref,
-        )?;
+        )?
+        .with_cc_metric_mode(self.model.physical_cc_metric);
         let x_opt = self.x_opt.as_ref().unwrap().clone();
         let (pol, _) =
             matched.analytical_polarizability_and_dipole_derivatives(&x_opt, false)?;
@@ -9033,6 +9177,7 @@ impl WgxtbCalculation {
         let _ = self.ensure_solved(&base_opts)?;
         let x_base = self.x_opt.clone();
         let eval_base = self.last_eval.clone();
+        let convergence_base = self.last_convergence;
         let det_base = self.det_density.clone();
         let enlarged_base = self.enlarged_state.clone();
 
@@ -9064,6 +9209,7 @@ impl WgxtbCalculation {
         }
         self.x_opt = x_base;
         self.last_eval = eval_base;
+        self.last_convergence = convergence_base;
         self.det_density = det_base;
         self.enlarged_state = enlarged_base;
         self.last_field = None;
@@ -9332,6 +9478,15 @@ impl WgxtbCalculation {
         self.x_opt.as_deref()
     }
 
+    /// Borrow the convergence evidence for the cached orbital solution.
+    /// CPU Stage 1 reevaluates the full gradient after its Q-only solve; other
+    /// CPU chart branches return their paired gradient. Diagnostics reuse that
+    /// evidence. Geometry, reset, and field invalidation
+    /// clear it. The postprocessing CC gradient is excluded.
+    pub fn convergence_diagnostics(&self) -> Option<&WgxtbConvergenceDiagnostics> {
+        self.last_convergence.as_ref()
+    }
+
     /// Clear cached electronic state and orbital-response coordinates.
     pub fn reset_state(&mut self) {
         self.native.reset_state();
@@ -9341,6 +9496,7 @@ impl WgxtbCalculation {
         self.last_options = None;
         self.x_opt = None;
         self.last_eval = None;
+        self.last_convergence = None;
         self.det_density = None;
         self.enlarged_state = std::cell::OnceCell::new();
         self.last_grad = None;
@@ -9362,6 +9518,7 @@ impl WgxtbCalculation {
         self.last_field = None;
         self.last_options = None;
         self.last_eval = None;
+        self.last_convergence = None;
         self.det_density = None;
         self.enlarged_state = std::cell::OnceCell::new();
         self.last_grad = None;
@@ -9378,6 +9535,7 @@ impl WgxtbCalculation {
             }
         } else {
             self.last_eval = None;
+            self.last_convergence = None;
             self.det_density = None;
             self.enlarged_state = std::cell::OnceCell::new();
             self.last_grad = None;
@@ -9432,25 +9590,29 @@ impl WgxtbCalculation {
             options,
             &anchor,
             space_ref,
-        )?;
+        )?
+        .with_cc_metric_mode(self.model.physical_cc_metric);
         let dim = matched.dimension();
         let x_init = match self.x_opt.as_ref() {
             Some(prev) if prev.len() == dim && prev.iter().all(|v| v.is_finite()) => prev.clone(),
             _ => vec![0.0; dim],
         };
         #[cfg(feature = "webgpu")]
-        let (x_opt, ev, _) = if matched.physical.gpu.is_some()
+        let (x_opt, ev, external_iterations) = if matched.physical.gpu.is_some()
             && matched.nspin == 1
             && options
                 .external_electric_field
                 .is_none_or(|f| f.iter().all(|&v| v == 0.0))
             && self.model.grad_tol >= 1e-5
         {
-            let (coordinates, evaluation, iterations, _) = matched.minimize_resident_webgpu(
+            let (coordinates, mut evaluation, iterations, _) = matched.minimize_resident_webgpu(
                 &x_init,
                 self.model.grad_tol,
                 self.model.max_iter,
             )?;
+            // The resident result materializes a last-trial gradient separately
+            // from accepted coordinates. Measure its host core residual here.
+            evaluation.gradient = matched.evaluate(&coordinates, None)?.gradient;
             (coordinates, evaluation, iterations)
         } else {
             let (x, mut evaluation, iterations) = matched.minimize_core(
@@ -9464,7 +9626,7 @@ impl WgxtbCalculation {
             (x, evaluation, iterations)
         };
         #[cfg(not(feature = "webgpu"))]
-        let (x_opt, ev, _) = {
+        let (x_opt, ev, external_iterations) = {
             let (x, mut evaluation, iterations) = matched.minimize_core(
                 &x_init,
                 None,
@@ -9475,9 +9637,20 @@ impl WgxtbCalculation {
             matched.apply_ccsd_t_correction(&x, &mut evaluation, None)?;
             (x, evaluation, iterations)
         };
+        // CPU chart returns carry the gradient of their returned coordinates;
+        // Stage 1 refreshes it before its coupled-polish gate. The CC energy and
+        // density postprocessing leave that core gradient unchanged.
+        let convergence = WgxtbConvergenceDiagnostics::from_core_gradient(
+            nat_res.convergence,
+            external_iterations,
+            self.model.grad_tol,
+            matched.retained_dimension(),
+            &ev.gradient,
+        );
         let det_density = matched.determinant_density(&x_opt)?;
         self.x_opt = Some(x_opt);
         self.last_eval = Some(ev.clone());
+        self.last_convergence = Some(convergence);
         self.det_density = Some(det_density);
         self.enlarged_state = std::cell::OnceCell::new();
         self.last_field = options.external_electric_field;
@@ -9509,7 +9682,8 @@ impl WgxtbCalculation {
             opts,
             &anchor,
             space_ref,
-        )?;
+        )?
+        .with_cc_metric_mode(self.model.physical_cc_metric);
         let st = matched.build_enlarged_electronic_state(x_opt, ev, space_ref)?;
         let _ = self.enlarged_state.set(st);
         Ok(self.enlarged_state.get().unwrap())
@@ -9517,18 +9691,20 @@ impl WgxtbCalculation {
 
     /// Evaluate the `wgxtb` energy (in Hartree), warm-starting from cached orbital-response
     /// coordinates when available.
+    ///
+    /// Convergence requires native SCF and the final external-Q core residual.
+    /// Retained-P and post-CC stationarity are outside that constrained certificate;
+    /// see [`Self::convergence_diagnostics`] for the full/P/Q residuals.
     pub fn energy(&mut self, options: &ScfOptions) -> Result<crate::xtb::EnergyResult> {
         let ev = self.ensure_solved(options)?;
+        let convergence = self.last_convergence.as_ref()
+            .ok_or_else(|| invalid("missing solved wgxtb convergence diagnostics"))?
+            .convergence_report();
         Ok(crate::xtb::EnergyResult {
             total: ev.energy_hartree,
             pre_scf: ev.native_energy_hartree,
             electronic: ev.energy_hartree - ev.native_energy_hartree,
-            convergence: crate::xtb::ConvergenceReport {
-                converged: true,
-                iterations: 1,
-                trah_steps: 0,
-                trah_accepted_steps: 0,
-            },
+            convergence,
             solvation: None,
         })
     }
@@ -9536,6 +9712,8 @@ impl WgxtbCalculation {
     /// Evaluate the `wgxtb` energy and mixed analytical/numerical nuclear gradient
     /// (in Hartree/Bohr), `(3, 3)` periodic stress tensor (in Hartree/Bohr$^3$), and `(3, 3)`
     /// extensive deformation derivative (in Hartree).
+    /// The energy report has the constrained-core scope documented by
+    /// [`Self::energy`]; it is no certificate of post-CC force stationarity.
     pub fn gradient(&mut self, options: &ScfOptions) -> Result<crate::xtb::GradientResult> {
         let ev = self.ensure_solved(options)?;
         let anchor = self
@@ -9549,7 +9727,8 @@ impl WgxtbCalculation {
             options,
             &anchor,
             space_ref,
-        )?;
+        )?
+        .with_cc_metric_mode(self.model.physical_cc_metric);
         let x_opt = self.x_opt.as_ref().unwrap();
         let (gradient, deformation_derivative) =
             matched.nuclear_derivatives_with_controls(x_opt, true, true, 1e-5, 50)?;
@@ -9566,17 +9745,15 @@ impl WgxtbCalculation {
             deformation_derivative.clone()
         };
         self.last_grad = Some(gradient.clone());
+        let convergence = self.last_convergence.as_ref()
+            .ok_or_else(|| invalid("missing solved wgxtb convergence diagnostics"))?
+            .convergence_report();
         Ok(crate::xtb::GradientResult {
             energy: crate::xtb::EnergyResult {
                 total: ev.energy_hartree,
                 pre_scf: ev.native_energy_hartree,
                 electronic: ev.energy_hartree - ev.native_energy_hartree,
-                convergence: crate::xtb::ConvergenceReport {
-                    converged: true,
-                    iterations: 1,
-                    trah_steps: 0,
-                    trah_accepted_steps: 0,
-                },
+                convergence,
                 solvation: None,
             },
             gradient,

@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "reference_doi": "10.1021/acs.jctc.6c00854",
+  "primary_paper_url": "https://arxiv.org/pdf/2507.06929",
+  "published_article_url": "https://pubs.acs.org/doi/10.1021/acs.jctc.6c00854",
+  "retrieved_date_utc": "2026-11-09",
+  "sources": [
+    {
+      "path": "sources/200221forcc_ccsdt.xyz",
+      "url": "https://raw.githubusercontent.com/waup-1/MLphononsdata/a2855d3f7111b728ef602a06f2d8ab6ebb236b27/c/200221forcc_ccsdt.xyz",
+      "repository_commit": "a2855d3f7111b728ef602a06f2d8ab6ebb236b27",
+      "sha256": "f07c22aedaf761f40a865add8b25bb1e712a1d9de44141df5134ad959a37296b",
+      "bytes": 811378,
+      "source_frames": 200
+    },
+    {
+      "path": "sources/author-README.md",
+      "url": "https://raw.githubusercontent.com/waup-1/MLphononsdata/72acb00e23b7879a7a50942e83dbe907299bd407/README.md",
+      "repository_commit": "72acb00e23b7879a7a50942e83dbe907299bd407",
+      "sha256": "ce576ff13701e48b36936c2094ca8269e6e958ef650fac94a812d9d4f0497084",
+      "bytes": 1239,
+      "note": "Updated author documentation. The five carbon energy-file Git blob hashes were verified unchanged from the paper-cited commit."
+    }
+  ],
+  "units_provenance": {
+    "coordinate_unit": "angstrom",
+    "energy_unit": "eV/cell",
+    "source_has_explicit_units_key": false,
+    "assignment": "inferred from the paper's MACE/ASE workflow and documented framework conventions",
+    "mace_units_url": "https://mace-docs.readthedocs.io/en/latest/guide/troubleshooting.html",
+    "ase_units_url": "https://docs.ase-lib.org/ase/units.html"
+  },
+  "state_metadata": {
+    "total_charge": 0,
+    "num_unpaired": 0,
+    "status": "physical-state inference for neutral restricted diamond; absent from source XYZ metadata"
+  },
+  "computational_details": {
+    "atoms_per_cell": 32,
+    "supercell_of_conventional_diamond": [
+      2,
+      2,
+      1
+    ],
+    "hf_k_mesh": [
+      3,
+      3,
+      3
+    ],
+    "plane_wave_cutoff_ev": 400,
+    "post_hf_k_mesh": [
+      1,
+      1,
+      1
+    ],
+    "post_hf_sampling": "Gamma",
+    "unoccupied_natural_orbitals_per_occupied_state": 10,
+    "finite_size_and_basis_corrections": "approximate corrections described in the primary paper",
+    "exact_potcar_identity": null,
+    "exact_cbs_or_tdl_reference": false
+  },
+  "selected_frames_1based": [
+    1,
+    100,
+    200
+  ],
+  "source_geometry_hash_definition": "SHA256 of source species and the three original coordinate tokens, separated by single ASCII spaces, with one newline after every atom including the last; lattice is recorded separately.",
+  "validation": {
+    "all_200_carbon_geometries_and_atom_columns_match_across_published_methods": true,
+    "selected_xyz_bytes_verbatim": true,
+    "candidate_evaluations": 0
+  },
+  "metadata_notes": [
+    "The total_charge=0 and num_unpaired=0 entries encode the intended neutral restricted diamond state. Charge and spin are physical-state inferences; the source XYZ and inspected paper do not explicitly provide those metadata.",
+    "The author README identifies ccsdt as coupled-cluster singles, doubles and perturbative triples, CCSD(T). It does not mean iterative CCSDT.",
+    "Energy headers are method total energies for the full 32-atom cell. The author README clarifies that all method files preserve the original unused DFT force columns.",
+    "The source XYZ has no explicit units key. Energy=eV, length=angstrom and force=eV/angstrom follow the paper's MACE/ASE workflow and their documented unit convention.",
+    "The reference includes the paper's approximate basis-set-incompleteness and finite-size corrections. It is not labeled exact CCSD(T)/CBS or exact thermodynamic-limit data.",
+    "Score same-cell relative energies against frame 1. Constant per-element energy-reference offsets cancel. Avoid direct absolute-energy comparisons across different effective Hamiltonians.",
+    "This three-geometry restricted periodic micro-panel supplies two nonzero relative-energy targets. It does not establish open-shell, force, stress, or broad chemical accuracy.",
+    "The MD distortions require the full C32 supercell; replacing each frame by an ideal primitive C2 cell changes the reference problem.",
+    "Preserved XYZ force columns are DFT forces and must not be interpreted as CCSD(T) forces."
+  ],
+  "files": [
+    {
+      "path": "sources/200221forcc_ccsdt.xyz",
+      "sha256": "f07c22aedaf761f40a865add8b25bb1e712a1d9de44141df5134ad959a37296b",
+      "bytes": 811378
+    },
+    {
+      "path": "sources/author-README.md",
+      "sha256": "ce576ff13701e48b36936c2094ca8269e6e958ef650fac94a812d9d4f0497084",
+      "bytes": 1239
+    },
+    {
+      "path": "frame1.xyz",
+      "sha256": "1925332ce682dee894c0501e9cb4c8ec33eb743cab222fe0d03671d273f37593",
+      "bytes": 4057
+    },
+    {
+      "path": "frame100.xyz",
+      "sha256": "77ad21b166007765badf1e6d5cb10c9840e0a69297ce9f121eb00f3fad6d3deb",
+      "bytes": 4057
+    },
+    {
+      "path": "frame200.xyz",
+      "sha256": "da7efe844d0e64886e71a5fff430d6bf7a7ee009e3c3d7198e52df7fefcaee97",
+      "bytes": 4057
+    },
+    {
+      "path": "panel.json",
+      "sha256": "0df27b97c3a30123dd5d7e4b66d2e848e9a2da0dfcacdce26910e6faddeb21ed",
+      "bytes": 13984
+    },
+    {
+      "path": "README.md",
+      "sha256": "9e9103f9057a69e0d791d6da93631672c7dac62155b06ed0d50d65ea0e95f9a0",
+      "bytes": 8528
+    }
+  ]
+}

@@ -21,6 +21,8 @@ use nalgebra::DMatrix;
 use ndarray::Array2;
 use std::f64::consts::PI;
 
+mod ri_exchange;
+
 const MAX_HERMITE_ORDER: usize = 12;
 
 #[cfg(test)]
@@ -4047,6 +4049,32 @@ impl EnlargedGaussianBasis {
         omega: Option<f64>,
         apply_external_shift: bool,
     ) -> Result<Self> {
+        Self::from_native_ri_storage(
+            native, radial_scales, max_z, omega, apply_external_shift, true,
+        )
+    }
+
+    /// Build the pair experiment's full-Coulomb RI operator on exactly the
+    /// Gaussian shells used by its overlap and one-electron integrals.
+    /// Existing wgxtb callers retain their condensed-ERI approximation.
+    pub(crate) fn from_native_ri_consistent(
+        native: &GxtbCalculation,
+        radial_scales: &[f64],
+        max_z: u8,
+    ) -> Result<Self> {
+        Self::from_native_ri_storage(
+            native, radial_scales, max_z, Some(0.0), false, false,
+        )
+    }
+
+    fn from_native_ri_storage(
+        native: &GxtbCalculation,
+        radial_scales: &[f64],
+        max_z: u8,
+        omega: Option<f64>,
+        apply_external_shift: bool,
+        condense_eri: bool,
+    ) -> Result<Self> {
         let raw_structure = native.structure();
         let structure = canonicalize_periodic_with_margin(raw_structure)?;
         let native_overlap = native.overlap()?;
@@ -4124,7 +4152,7 @@ impl EnlargedGaussianBasis {
             .iter()
             .map(|sh| heavy_atoms[ao2atom[sh.ao_offset]])
             .collect();
-        let eri_shells: Vec<ShellSpec> = if omega.is_some() {
+        let eri_shells: Vec<ShellSpec> = if condense_eri && omega.is_some() {
             shells
                 .iter()
                 .zip(&shell_heavy)
@@ -4984,6 +5012,14 @@ impl RiOperator {
         if n == 0 || nocc == 0 || naux == 0 || n_sig == 0 || scale == 0.0 {
             return;
         }
+        // The packed route wins in the measured dense, many-occupied regime.
+        // Retain the sparse loop when packing would multiply too many zeros.
+        if nocc >= 64 && 4 * n_sig >= n * n {
+            ri_exchange::accumulate_ri_k_packed(
+                n, &self.sig_pairs, b_mat, naux, c_occ, scale, fock,
+            );
+            return;
+        }
         let mut c_row = vec![0.0_f64; n * nocc];
         let c_slice = c_occ.as_slice();
         for i in 0..nocc {
@@ -5247,6 +5283,25 @@ impl RiOperator {
         out
     }
 
+    /// Full-exchange Fock matrices for the frozen pair-completion reference.
+    /// Uses one common Coulomb RI representation: F_s = h + J[P_a+P_b] - K[P_s].
+    pub(crate) fn full_exchange_fock_from_spin_occ(
+        &self,
+        hcore: &Array2<f64>,
+        occupied: &[nalgebra::DMatrix<f64>; 2],
+    ) -> [Array2<f64>; 2] {
+        let total = &occupied[0] * occupied[0].transpose()
+            + &occupied[1] * occupied[1].transpose();
+        let density = Array2::from_shape_fn((self.n, self.n), |(i, j)| total[(i, j)]);
+        let mut common = hcore.clone();
+        self.accumulate_ri_j(&density, &mut common);
+        let mut alpha = common.clone();
+        let mut beta = common;
+        self.accumulate_ri_k(&self.b_full, self.naux_full, &occupied[0], -1.0, &mut alpha);
+        self.accumulate_ri_k(&self.b_full, self.naux_full, &occupied[1], -1.0, &mut beta);
+        [alpha, beta]
+    }
+
     /// Evaluate the closed-shell 1e + 2e Fock matrix $F_{1e2e} = H_{\text{core}} + J - \frac{1}{2} K$
     /// directly from occupied MOs $C_{\text{occ}}$ and density matrix $P = 2 C_{\text{occ}} C_{\text{occ}}^T$.
     pub(crate) fn fock_1e2e_from_occ(
@@ -5428,6 +5483,60 @@ impl RiOperator {
             }
         }
         out
+    }
+
+    /// Transform only occupied--virtual RI factors, with row i*nvir+a.
+    /// This avoids OO/VV factors and the four-index virtual tensor for MP2.
+    pub(crate) fn project_occupied_virtual_pairs(
+        &self,
+        occupied: &DMatrix<f64>,
+        virtuals: &DMatrix<f64>,
+    ) -> Result<Array2<f64>> {
+        if occupied.nrows() != self.n || virtuals.nrows() != self.n {
+            return Err(invalid("occupied/virtual RI coefficient dimensions"));
+        }
+        let no = occupied.ncols();
+        let nv = virtuals.ncols();
+        let nov = no * nv;
+        let na = self.naux_full;
+        let mut output = Array2::zeros((nov, na));
+        if nov == 0 || na == 0 || self.sig_pairs.is_empty() {
+            return Ok(output);
+        }
+        const TILE: usize = 256;
+        let capacity = TILE.min(self.sig_pairs.len());
+        let mut coefficients = vec![0.0; capacity * nov];
+        let mut factors = vec![0.0; capacity * na];
+        for first in (0..self.sig_pairs.len()).step_by(TILE) {
+            let count = (self.sig_pairs.len() - first).min(TILE);
+            for (local, pair) in self.sig_pairs[first..first + count].iter().enumerate() {
+                let mu = pair.mu as usize;
+                let nu = pair.nu as usize;
+                let row = &mut coefficients[local * nov..(local + 1) * nov];
+                for (i, block) in row.chunks_exact_mut(nv).enumerate() {
+                    let left = occupied[(mu, i)];
+                    let right = occupied[(nu, i)];
+                    if mu == nu {
+                        for (a, value) in block.iter_mut().enumerate() {
+                            *value = left * virtuals[(mu, a)];
+                        }
+                    } else {
+                        for (a, value) in block.iter_mut().enumerate() {
+                            *value = left * virtuals[(nu, a)] + right * virtuals[(mu, a)];
+                        }
+                    }
+                }
+                let source = &self.b_full[(first + local) * na..(first + local + 1) * na];
+                for (target, value) in factors[local * na..(local + 1) * na].iter_mut().zip(source) {
+                    *target = f64::from(*value);
+                }
+            }
+            let c = ndarray::ArrayView2::from_shape((count, nov), &coefficients[..count * nov]).unwrap();
+            let b = ndarray::ArrayView2::from_shape((count, na), &factors[..count * na]).unwrap();
+            let beta = if first == 0 { 0.0 } else { 1.0 };
+            ndarray::linalg::general_mat_mul(1.0, &c.t(), &b, beta, &mut output);
+        }
+        Ok(output)
     }
 
     /// Project the RI factor `b_full` directly into active-space MO pairs `L_{pq, Q}` (`p >= q`)
