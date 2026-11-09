@@ -4543,28 +4543,26 @@ fn dominant_transitions(
     vectors: &Array2<Real>,
     state_idx: usize,
 ) -> Vec<OrbitalTransition> {
-    const KEEP: usize = 4;
-    let mut values = Vec::with_capacity(KEEP.min(transitions.len()));
-    for (idx, transition) in transitions.iter().enumerate() {
-        let candidate = OrbitalTransition {
-            spin: transition.spin.map(OrbitalSpin::from),
-            occupied: transition.occ,
-            virtual_orbital: transition.virt,
-            weight: vectors[[idx, state_idx]],
-        };
-        let insert_at = values
-            .iter()
-            .position(|existing: &OrbitalTransition| candidate.weight.abs() > existing.weight.abs())
-            .unwrap_or(values.len());
-        if insert_at < KEEP {
-            values.insert(insert_at, candidate);
-            if values.len() > KEEP {
-                values.pop();
-            }
-        } else if values.len() < KEEP {
-            values.push(candidate);
-        }
-    }
+    let mut values: Vec<OrbitalTransition> = transitions
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, transition)| {
+            let weight = vectors[[idx, state_idx]];
+            (weight.abs() > 1.0e-12).then(|| OrbitalTransition {
+                spin: transition.spin.map(OrbitalSpin::from),
+                occupied: transition.occ,
+                virtual_orbital: transition.virt,
+                weight,
+            })
+        })
+        .collect();
+    values.sort_by(|left, right| {
+        right
+            .weight
+            .abs()
+            .partial_cmp(&left.weight.abs())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     values
 }
 
