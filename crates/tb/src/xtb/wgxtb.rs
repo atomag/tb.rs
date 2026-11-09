@@ -25,6 +25,7 @@ pub use wb97mv_xc::{
 mod wb97mv;
 mod progress;
 pub use progress::{WgxtbProgress, WgxtbProgressCallback};
+pub use wb97mv::geometry_matching;
 pub use wb97mv::{
     MatchedExternalEvaluation, MatchedExternalWb97mV, PhysicalWb97mV, QuasiparticleBandgap,
     WgxtbCalculation, WgxtbModel, Wb97mVExternalSpace,

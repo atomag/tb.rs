@@ -36,6 +36,8 @@ use super::{WgxtbProgress, WgxtbProgressCallback};
 
 mod response;
 pub use response::{WgxtbClosedShellActiveSpace, WgxtbClosedShellResponsePoint};
+/// Geometry-preserving, variational molecular electrical response.
+pub mod geometry_matching;
 
 /// Matched scalar, orbital-coordinate gradient and physical density.
 ///
@@ -72,8 +74,35 @@ pub(crate) fn minimize_orbital_chart<F>(
     diag_precond: &[f64],
     grad_tol: f64,
     max_iter: usize,
+    eval_fn: F,
+    progress: Option<&WgxtbProgressCallback>,
+) -> Result<(Vec<f64>, MatchedExternalEvaluation, usize)>
+where
+    F: FnMut(&[f64]) -> Result<MatchedExternalEvaluation>,
+{
+    minimize_orbital_chart_with_policy(
+        dim,
+        initial,
+        diag_precond,
+        grad_tol,
+        max_iter,
+        eval_fn,
+        progress,
+        false,
+    )
+}
+
+/// Select scaled positive-curvature L-BFGS for an auxiliary energy minimum.
+/// The legacy policy retains its existing stationary-point recovery behavior.
+pub(crate) fn minimize_orbital_chart_with_policy<F>(
+    dim: usize,
+    initial: &[f64],
+    diag_precond: &[f64],
+    grad_tol: f64,
+    max_iter: usize,
     mut eval_fn: F,
     progress: Option<&WgxtbProgressCallback>,
+    scaled_minimum: bool,
 ) -> Result<(Vec<f64>, MatchedExternalEvaluation, usize)>
 where
     F: FnMut(&[f64]) -> Result<MatchedExternalEvaluation>,
@@ -119,8 +148,31 @@ where
                 *q -= alpha_k * y;
             }
         }
-        for (q, &diag) in dir_vec.iter_mut().zip(diag_precond) {
-            *q /= diag.max(0.25);
+        if scaled_minimum {
+            // Liu & Nocedal (1989), Sec. 4, Eq. (4.1):
+            // https://users.iems.northwestern.edu/~nocedal/PDFfiles/limited-memory.pdf
+            // In z = D^(1/2) x coordinates, gamma = (s.y)/(y.D^-1.y),
+            // so the initial inverse Hessian in this chart is gamma D^-1.
+            let mut inverse_scale = 1.0;
+            if let (Some(s), Some(y)) = (s_hist.last(), y_hist.last()) {
+                let sy: f64 = s.iter().zip(y).map(|(&si, &yi)| si * yi).sum();
+                let ydy: f64 = y
+                    .iter()
+                    .zip(diag_precond)
+                    .map(|(&yi, &diag)| yi * yi / diag.max(0.25))
+                    .sum();
+                let candidate = sy / ydy;
+                if candidate.is_finite() && candidate > 0.0 {
+                    inverse_scale = candidate;
+                }
+            }
+            for (q, &diag) in dir_vec.iter_mut().zip(diag_precond) {
+                *q *= inverse_scale / diag.max(0.25);
+            }
+        } else {
+            for (q, &diag) in dir_vec.iter_mut().zip(diag_precond) {
+                *q /= diag.max(0.25);
+            }
         }
         for k in 0..s_hist.len() {
             let dot_yr: f64 = y_hist[k].iter().zip(&dir_vec).map(|(&y, &r)| y * r).sum();
@@ -241,7 +293,7 @@ where
             .map(|(&ng, &og)| ng - og)
             .collect();
         let sy: f64 = s.iter().zip(&y).map(|(&si, &yi)| si * yi).sum();
-        if sy < 0.0 && norm(&next_eval.gradient) > g_norm {
+        if !scaled_minimum && sy < 0.0 && norm(&next_eval.gradient) > g_norm {
             let mut u = s.clone();
             for prev in &neg_dirs {
                 let dot: f64 = prev.iter().zip(&u).map(|(&pi, &ui)| pi * ui).sum();
@@ -3719,7 +3771,7 @@ impl Wb97mVExternalSpace {
         native: &GxtbCalculation, radial_scales: &[f64], grid_level: usize,
         progress: Option<&super::WgxtbProgressCallback>,
     ) -> Result<Self> {
-        Self::from_native_storage(native, radial_scales, grid_level, true, progress)
+        Self::from_native_storage(native, radial_scales, grid_level, true, true, progress)
     }
 
     /// Prepare streamed CC integrals for subsequent WebGPU activation.
@@ -3731,12 +3783,12 @@ impl Wb97mVExternalSpace {
         native: &GxtbCalculation, radial_scales: &[f64], grid_level: usize,
         progress: Option<&super::WgxtbProgressCallback>,
     ) -> Result<Self> {
-        Self::from_native_storage(native, radial_scales, grid_level, false, progress)
+        Self::from_native_storage(native, radial_scales, grid_level, false, true, progress)
     }
 
     fn from_native_storage(
         native: &GxtbCalculation, radial_scales: &[f64], grid_level: usize, keep_eri: bool,
-        progress: Option<&super::WgxtbProgressCallback>,
+        apply_external_shift: bool, progress: Option<&super::WgxtbProgressCallback>,
     ) -> Result<Self> {
         let structure = native.structure().clone();
         if !matches!(
@@ -3752,8 +3804,8 @@ impl Wb97mVExternalSpace {
         let canon_structure =
             super::gaussian_integrals::canonicalize_periodic_with_margin(&structure)?;
         if let Some(p) = progress { p.stage("integrals", 0, 1); }
-        let enlarged = EnlargedGaussianBasis::from_native_ri(
-            native, radial_scales, 86, Some(WB97M_V_OMEGA))?;
+        let enlarged = EnlargedGaussianBasis::from_native_ri_with_external_shift(
+            native, radial_scales, 86, Some(WB97M_V_OMEGA), apply_external_shift)?;
         if let Some(p) = progress { p.stage("integrals", 1, 1); }
         let n = enlarged.overlap.nrows();
 

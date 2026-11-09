@@ -2768,6 +2768,44 @@ impl EnlargedGaussianBasis {
         Vec<usize>,
         Vec<f64>,
     )> {
+        Self::one_electron_from_basis_with_external_shift(
+            raw_structure,
+            basis,
+            native_overlap,
+            radial_scales,
+            max_z,
+            omega,
+            true,
+        )
+    }
+
+    /// Construct the same Gaussian spaces with an explicit external-projector
+    /// shift policy. The experimental unshifted model retains the physical core
+    /// and all overlap orthogonalization; it omits only the added Q-space shift.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn one_electron_from_basis_with_external_shift(
+        raw_structure: &mctc::Structure,
+        basis: &crate::basis::BasisSet,
+        native_overlap: Option<&Array2<f64>>,
+        radial_scales: &[f64],
+        max_z: u8,
+        omega: Option<f64>,
+        apply_external_shift: bool,
+    ) -> Result<(
+        Vec<ShellSpec>,
+        crate::basis::BasisSet,
+        Array2<f64>,
+        Array2<f64>,
+        Array2<f64>,
+        Array2<f64>,
+        Array2<f64>,
+        Array2<f64>,
+        [Array2<f64>; 3],
+        Array2<f64>,
+        Array2<f64>,
+        Vec<usize>,
+        Vec<f64>,
+    )> {
         use crate::xtb::gxtb_xtb_param_data::{H0_REFERENCE_OCC, NSHELL};
         let structure = canonicalize_periodic_with_margin(raw_structure)?;
         if radial_scales.is_empty()
@@ -3448,7 +3486,7 @@ impl EnlargedGaussianBasis {
             });
             q_mat = &q_mat * corr_q;
         }
-        if omega.is_some() {
+        if omega.is_some() && apply_external_shift {
             if radial_scales.len() > 1 {
                 let w_can = &s_mat * (&q0 * &inv_sqrt_vecs);
                 for col in 0..n_ext {
@@ -3997,6 +4035,18 @@ impl EnlargedGaussianBasis {
         max_z: u8,
         omega: Option<f64>,
     ) -> Result<Self> {
+        Self::from_native_ri_with_external_shift(native, radial_scales, max_z, omega, true)
+    }
+
+    /// Construct the RI operators with the selected external-projector shift.
+    /// The shift changes only one-electron integrals; the RI spaces are identical.
+    pub(crate) fn from_native_ri_with_external_shift(
+        native: &GxtbCalculation,
+        radial_scales: &[f64],
+        max_z: u8,
+        omega: Option<f64>,
+        apply_external_shift: bool,
+    ) -> Result<Self> {
         let raw_structure = native.structure();
         let structure = canonicalize_periodic_with_margin(raw_structure)?;
         let native_overlap = native.overlap()?;
@@ -4014,13 +4064,14 @@ impl EnlargedGaussianBasis {
             external,
             ao2atom,
             valence_charges,
-        ) = Self::one_electron_from_basis(
+        ) = Self::one_electron_from_basis_with_external_shift(
             raw_structure,
             native.basis(),
             Some(native_overlap),
             radial_scales,
             max_z,
             omega,
+            apply_external_shift,
         )?;
         let n = overlap.nrows();
         let nsh = shells.len();
