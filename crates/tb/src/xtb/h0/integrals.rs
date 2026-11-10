@@ -278,6 +278,68 @@ impl HamiltonianIntegrals {
         }
     }
 
+    pub(crate) fn from_shell_multipole_blocks(
+        basis: &BasisSet,
+        overlap: Array2<Real>,
+        mut shell_multipoles: Vec<Option<Vec<Real>>>,
+    ) -> Self {
+        debug_assert_eq!(shell_multipoles.len(), basis.nsh * basis.nsh);
+        let mut overlap_shells = vec![Vec::new(); basis.nsh];
+        let mut multipole_blocks = Vec::new();
+        let total_values: usize = shell_multipoles
+            .iter()
+            .filter_map(|opt| opt.as_ref())
+            .filter(|buf| buf.iter().any(|&v| v != 0.0))
+            .map(Vec::len)
+            .sum();
+        let mut multipole_values = Vec::with_capacity(total_values);
+
+        for col_shell in 0..basis.nsh {
+            let col_start = basis.iao_sh[col_shell];
+            let ncols = basis.nao_sh[col_shell];
+            for row_shell in 0..basis.nsh {
+                let row_start = basis.iao_sh[row_shell];
+                let nrows = basis.nao_sh[row_shell];
+                let span = AoShellBlockSpan {
+                    row_shell,
+                    col_shell,
+                    row_start,
+                    col_start,
+                    nrows,
+                    ncols,
+                };
+                if dense_overlap_block_nonzero(&overlap, span) {
+                    overlap_shells[col_shell].push(span);
+                }
+                if let Some(buf) = shell_multipoles[col_shell * basis.nsh + row_shell].take() {
+                    if span.nrows > 0 && span.ncols > 0 && buf.iter().any(|&v| v != 0.0) {
+                        let value_start = multipole_values.len();
+                        debug_assert_eq!(buf.len(), SparseMultipoleBlock::value_len_for_span(span));
+                        multipole_values.extend_from_slice(&buf);
+                        multipole_blocks.push(SparseMultipoleBlock {
+                            span,
+                            reverse_block: None,
+                            value_start,
+                        });
+                    }
+                }
+            }
+        }
+
+        sort_and_dedup_overlap_columns(&mut overlap_shells);
+        finalize_multipole_blocks(basis.nsh, &mut multipole_blocks);
+        let multipole_shells = build_multipole_shell_index(basis.nsh, &multipole_blocks);
+        let multipole_fock_shells = build_multipole_fock_index(basis.nsh, &multipole_blocks);
+        Self {
+            overlap,
+            overlap_shells: ShellColumnIndex::from_columns(overlap_shells),
+            multipole_blocks,
+            multipole_values,
+            multipole_shells,
+            multipole_fock_shells,
+        }
+    }
+
     #[inline]
     pub(crate) fn dipole_value(
         &self,

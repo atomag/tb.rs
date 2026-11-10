@@ -344,7 +344,11 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     let mut trah_active: bool;
 
     #[cfg(test)]
-    if std::env::var_os("TB_TEST_FAIL_SCF_AFTER_RESTART_MOVE").is_some() {
+    if std::env::var_os("TB_TEST_FAIL_SCF_AFTER_RESTART_MOVE").is_some()
+        && std::thread::current()
+            .name()
+            .is_none_or(|n| n.contains("restart_move"))
+    {
         return Err(Error::InvalidInput(
             "forced SCF failure after restart move".to_string(),
         ));

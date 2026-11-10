@@ -10,11 +10,14 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "algebra"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "matrixmultiply",
  "nalgebra",
  "ndarray",
  "num-complex",
+ "pkg-config",
+ "rayon",
 ]
 
 [[package]]
@@ -79,6 +82,14 @@ dependencies = [
  "atomio-hdf5-lite",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "atomio-device"
+version = "0.1.0"
+dependencies = [
+ "atomio",
+ "wgpu",
 ]
 
 [[package]]
@@ -566,6 +577,14 @@ checksum = "7714e70437a7dc3ac8eb7e6f8df75fd8eb422675fc7678aff7364301092b1017"
 dependencies = [
  "equivalent",
  "hashbrown 0.16.1",
+]
+
+[[package]]
+name = "integral"
+version = "0.3.0"
+dependencies = [
+ "ndarray",
+ "rayon",
 ]
 
 [[package]]
@@ -1326,10 +1345,12 @@ dependencies = [
  "algebra",
  "anyhow",
  "atomio",
+ "atomio-device",
  "bytemuck",
  "dftd3",
  "dftd4",
  "hdf5-lite",
+ "integral",
  "libm",
  "mctc",
  "naga",

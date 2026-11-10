@@ -254,6 +254,30 @@ impl Gfn2Calculation {
         Ok(std::borrow::Cow::Owned(overlap))
     }
 
+    /// Compute spin-expectation and broken-symmetry diagnostics ($\langle S^2 \rangle$, ideal $S(S+1)$,
+    /// and $\Delta\langle S^2 \rangle$) for the retained electronic state, if present.
+    pub fn spin_contamination(&self) -> Result<Option<crate::electronic::SpinContamination>> {
+        let Some(state) = self.state.as_ref() else {
+            return Ok(None);
+        };
+        let overlap = self.overlap()?;
+        state.spin_contamination(overlap.as_ref()).map(Some)
+    }
+
+    /// Flip the local spin polarization on `atoms` in-place in the retained electronic state
+    /// to seed a broken-symmetry (BS) SCF calculation.
+    pub fn flip_atom_spins(&mut self, atoms: &[usize]) -> Result<()> {
+        let new_unpaired = {
+            let state = self.state.as_mut().ok_or_else(|| {
+                Error::InvalidInput("GFN2 calculation has no accepted electronic state to flip".into())
+            })?;
+            state.flip_atom_spins(atoms)?;
+            state.nuhf.abs().round().max(0.0) as usize
+        };
+        self.system.structure.num_unpaired = new_unpaired;
+        Ok(())
+    }
+
     /// Copy reference occupations and total atomic charges from the retained electronic state.
     pub fn atomic_field_data(&self) -> Result<Option<(Vec<Real>, Vec<Real>)>> {
         let Some(state) = self.state.as_ref() else {

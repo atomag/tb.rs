@@ -241,7 +241,7 @@ impl ResidentFockDiisGraph {
         })
     }
 
-    pub(super) fn matches(&self, vector_len: usize, settings: &FockDiisSettings) -> bool {
+    fn matches_common(&self, vector_len: usize, settings: &FockDiisSettings) -> bool {
         self.vector_len == vector_len
             && self.max_vectors == settings.max_vectors.max(1)
             && self.settings.first_history_cycle.max(1) == settings.first_history_cycle.max(1)
@@ -250,10 +250,14 @@ impl ResidentFockDiisGraph {
                 == (settings.simple_damping.clamp(0.0, 1.0) as f32).to_bits()
     }
 
+    pub(super) fn matches(&self, vector_len: usize, settings: &FockDiisSettings) -> bool {
+        self.matrix_n == 0 && self.matches_common(vector_len, settings)
+    }
+
     pub(super) fn matches_symmetric(&self, n: usize, settings: &FockDiisSettings) -> bool {
         self.matrix_n == n
             && n.checked_mul(n)
-                .is_some_and(|square| self.matches(square, settings))
+                .is_some_and(|square| self.matches_common(square, settings))
     }
 
     pub(super) fn clear_history(&self, context: &WebGpuContext) {

@@ -1,7 +1,7 @@
 use crate::error::Result;
 use mctc::env::Real;
 use nalgebra::Point3;
-use ndarray::Array4;
+use ndarray::{Array2, Array4};
 
 /// Coulomb interaction between atomic charges
 #[derive(Debug, Clone)]
@@ -26,6 +26,10 @@ pub struct ChargeCoulomb {
     pub hubbard_screening: Option<Real>,
     /// 4D Hubbard parameter array [mshell, mshell, nid, nid]
     pub hubbard: Option<Array4<Real>>,
+    /// Optional atom-resolved shell hardness table `[mshell, nat]` whose pair
+    /// Hubbard average is `2.0 / (1.0 / U_i + 1.0 / U_j)`. Avoids allocating an
+    /// `O(nat^2)` `(mshell, mshell, nat, nat)` tensor when `U` varies per atom.
+    pub shell_hardness: Option<Array2<Real>>,
     /// Atom type mapping for Hubbard lookup `[nat]`.
     pub atom_types: Option<Vec<usize>>,
 }
@@ -42,8 +46,13 @@ impl ChargeCoulomb {
             gexp: 2.0,
             hubbard_screening: None,
             hubbard: None,
+            shell_hardness: None,
             atom_types: None,
         }
+    }
+
+    pub(crate) fn has_hubbard_source(&self) -> bool {
+        self.hubbard.is_some() || self.shell_hardness.is_some()
     }
 
     /// Set Hubbard parameters from nested Vec [mshell, mshell, nid, nid]
@@ -128,6 +137,14 @@ impl ChargeCoulomb {
 
     /// Get Hubbard parameter for atom pair (i, j)
     fn get_hubbard(&self, i: usize, j: usize) -> Option<f64> {
+        if let Some(shell_hardness) = self.shell_hardness.as_ref() {
+            if shell_hardness.nrows() == 0 || i >= shell_hardness.ncols() || j >= shell_hardness.ncols() {
+                return None;
+            }
+            let ui = shell_hardness[[0, i]];
+            let uj = shell_hardness[[0, j]];
+            return Some(2.0 / (1.0 / ui + 1.0 / uj));
+        }
         let hubbard = self.hubbard.as_ref()?;
         let atom_types = self.atom_types.as_ref()?;
 
@@ -167,7 +184,8 @@ impl ChargeCoulomb {
         let mut energy = 0.0;
 
         // Check if we have Hubbard parameters and atom types
-        let has_hubbard = self.hubbard.is_some() && self.atom_types.is_some();
+        let has_hubbard =
+            self.shell_hardness.is_some() || (self.hubbard.is_some() && self.atom_types.is_some());
 
         for i in 0..charges.len() {
             // On-site contribution (i=j): 0.5 * q_i * gamma_ii * q_i
@@ -226,7 +244,8 @@ impl ChargeCoulomb {
         let nat = coords.len();
         let mut amat = ndarray::Array2::zeros((nat, nat));
 
-        let has_hubbard = self.hubbard.is_some() && self.atom_types.is_some();
+        let has_hubbard =
+            self.shell_hardness.is_some() || (self.hubbard.is_some() && self.atom_types.is_some());
 
         // Off-diagonal elements
         for i in 0..nat {

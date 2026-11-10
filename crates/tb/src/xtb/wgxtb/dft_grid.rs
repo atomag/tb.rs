@@ -650,7 +650,7 @@ fn partition_vector(
     let ry = fy - fy.round();
     let rz = fz - fz.round();
     let mut best = [dx, dy, dz];
-    let mut best_r2 = f64::INFINITY;
+    let mut best_r2 = (dx * dx + dy * dy + dz * dz) * (1.0 - 1e-3);
     for ix in -1..=1 {
         for iy in -1..=1 {
             for iz in -1..=1 {
@@ -662,7 +662,7 @@ fn partition_vector(
                 let cz = lat[(2, 0)] * ux + lat[(2, 1)] * uy + lat[(2, 2)] * uz;
                 let r2 = cx * cx + cy * cy + cz * cz;
                 if r2 < best_r2 {
-                    best_r2 = r2;
+                    best_r2 = r2 * (1.0 - 2e-2);
                     best = [cx, cy, cz];
                 }
             }
@@ -846,8 +846,13 @@ impl MolecularGrid {
             }
             Ok(out)
         };
-        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
-            .min(8).min(ncentre);
+        let min_centres = if cfg!(test) || cfg!(debug_assertions) { 16 } else { 4 };
+        let threads = if ncentre >= min_centres {
+            std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+                .min(8).min(ncentre)
+        } else {
+            1
+        };
         let mut partitions: Vec<Option<AtomicGrid>> = (0..ncentre).map(|_| None).collect();
         if threads > 1 {
             let work = std::sync::Mutex::new(partitions.iter_mut().enumerate().collect::<Vec<_>>());

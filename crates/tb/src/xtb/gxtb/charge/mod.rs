@@ -2231,12 +2231,11 @@ impl SecondOrder {
         }
 
         let atom_types = (0..nat).collect::<Vec<_>>();
-        let hubbard = build_harmonic_hubbard_tensor(structure, basis, &shell_hardness);
 
         let mut charge = ChargeCoulomb::from_gfn2();
         charge.gexp = GXTB_TB2_GEXP;
         charge.hubbard_screening = Some(GXTB_TB2_SCREENING_KX);
-        charge.hubbard = Some(hubbard);
+        charge.shell_hardness = Some(shell_hardness.clone());
         charge.atom_types = Some(atom_types.clone());
 
         let effective_coulomb = EffectiveCoulomb {
@@ -2266,6 +2265,45 @@ impl SecondOrder {
     /// Central-cell same-atom shell kernel to remove the onsite part from the
     /// periodic first-order offsite reference contraction.
     pub fn central_same_atom_kernel(&self, basis: &BasisSet) -> Result<Array2<Real>> {
+        if !self.effective_coulomb.charge.has_hubbard_source() {
+            return Err(Error::InvalidInput(
+                "g-xTB TB2 effective Coulomb model has no Hubbard tensor".to_string(),
+            ));
+        }
+        if self.atom_types.len() != basis.nsh_at.len() || basis.ish_at.len() != basis.nsh_at.len() {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB TB2 same-atom kernel needs {} atom types and shell offsets, got {} and {}",
+                basis.nsh_at.len(),
+                self.atom_types.len(),
+                basis.ish_at.len()
+            )));
+        }
+        let mut kernel = Array2::zeros((basis.nsh, basis.nsh));
+        if let Some(shell_hardness) = self.effective_coulomb.charge.shell_hardness.as_ref() {
+            for iat in 0..basis.nsh_at.len() {
+                let start = basis.ish_at[iat];
+                let nsh = basis.nsh_at[iat];
+                let atom_type = self.atom_types[iat];
+                if start + nsh > basis.nsh
+                    || nsh > shell_hardness.nrows()
+                    || atom_type >= shell_hardness.ncols()
+                {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB TB2 same-atom kernel dimensions do not cover atom {iat}"
+                    )));
+                }
+                for local_ish in 0..nsh {
+                    let ish = start + local_ish;
+                    let ui = shell_hardness[[local_ish, atom_type]];
+                    for local_jsh in 0..nsh {
+                        let jsh = start + local_jsh;
+                        let uj = shell_hardness[[local_jsh, atom_type]];
+                        kernel[[jsh, ish]] = harmonic_average(ui, uj);
+                    }
+                }
+            }
+            return Ok(kernel);
+        }
         let hubbard = self
             .effective_coulomb
             .charge
@@ -2276,15 +2314,6 @@ impl SecondOrder {
                     "g-xTB TB2 effective Coulomb model has no Hubbard tensor".to_string(),
                 )
             })?;
-        if self.atom_types.len() != basis.nsh_at.len() || basis.ish_at.len() != basis.nsh_at.len() {
-            return Err(Error::InvalidInput(format!(
-                "g-xTB TB2 same-atom kernel needs {} atom types and shell offsets, got {} and {}",
-                basis.nsh_at.len(),
-                self.atom_types.len(),
-                basis.ish_at.len()
-            )));
-        }
-        let mut kernel = Array2::zeros((basis.nsh, basis.nsh));
         for iat in 0..basis.nsh_at.len() {
             let start = basis.ish_at[iat];
             let nsh = basis.nsh_at[iat];
@@ -3174,30 +3203,6 @@ fn gxtb_tb3_offsite_tau(lhs_hardness: Real, rhs_hardness: Real, distance: Real) 
 fn gxtb_tb3_onsite_tau(lhs_hardness: Real, rhs_hardness: Real) -> Real {
     let inverse_average = 0.5 * (lhs_hardness.recip() + rhs_hardness.recip());
     -GXTB_TB3_SCREENING_EXPONENT / (inverse_average * inverse_average)
-}
-
-fn build_harmonic_hubbard_tensor(
-    structure: &Structure,
-    basis: &BasisSet,
-    shell_hardness: &Array2<Real>,
-) -> Array4<Real> {
-    let nat = structure.natoms;
-    let mshell = gxtb_xtb_param_data::MAX_SHELL;
-    let mut hubbard = Array4::zeros((mshell, mshell, nat, nat));
-
-    for iat in 0..nat {
-        for jat in 0..nat {
-            for ish in 0..basis.nsh_at[iat] {
-                let ui = shell_hardness[[ish, iat]];
-                for jsh in 0..basis.nsh_at[jat] {
-                    let uj = shell_hardness[[jsh, jat]];
-                    hubbard[[jsh, ish, jat, iat]] = harmonic_average(ui, uj);
-                }
-            }
-        }
-    }
-
-    hubbard
 }
 
 fn validate_gxtb_shell_tb_inputs(

@@ -147,7 +147,7 @@ pub struct CcModelWeights {
 
 impl Default for CcModelWeights {
     fn default() -> Self {
-        Self { w_pp: 0.40, w_ext: 2.2, w_t: 1.4, w_stretch: 4.5, stretch_threshold: 0.095 }
+        Self { w_pp: 0.25, w_ext: 0.50, w_t: 0.50, w_stretch: 0.0, stretch_threshold: 10.0 }
     }
 }
 

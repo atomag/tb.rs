@@ -56,6 +56,7 @@ pub(super) struct GxtbResidentDensityFockGraph {
     shell_count: usize,
     atom_count: usize,
     density: wgpu::Buffer,
+    density_beta: Option<wgpu::Buffer>,
     mulliken: GxtbMullikenGraph,
     _shell_params: wgpu::Buffer,
     cpu_shell: wgpu::Buffer,
@@ -85,7 +86,7 @@ impl GxtbResidentDensityFockGraph {
             && self.n == fock.n
             && self.shell_count == potential.shell_count
             && self.atom_count == potential.atom_count
-            && fock.nspin == 1
+            && self.density_beta.is_some() == (fock.nspin == 2)
     }
 
     fn new(
@@ -121,6 +122,7 @@ impl GxtbResidentDensityFockGraph {
             potential,
             fock,
             density,
+            None,
             mulliken_input.reference(),
             None,
             None,
@@ -142,6 +144,7 @@ impl GxtbResidentDensityFockGraph {
             potential,
             fock,
             density,
+            None,
             mulliken_input.reference(),
             Some((repulsion_input, extra_energy, energy_slot)),
             None,
@@ -154,6 +157,7 @@ impl GxtbResidentDensityFockGraph {
         potential: &GxtbPotentialResident,
         fock: &GxtbScfFockResident,
         density: &wgpu::Buffer,
+        density_beta: Option<&wgpu::Buffer>,
         mulliken_input: GxtbMullikenReferenceF32<'_>,
         repulsion_input: Option<GxtbResidentRepulsionInputF32<'_>>,
         d4_input: Option<GxtbResidentD4InputF32<'_>>,
@@ -167,6 +171,7 @@ impl GxtbResidentDensityFockGraph {
             potential,
             fock,
             density,
+            density_beta,
             mulliken_input,
             repulsion_input.map(|input| (input, extra_energy, repulsion_energy_slot)),
             d4_input.map(|input| (input, extra_energy, d4_energy_slot)),
@@ -220,16 +225,19 @@ impl GxtbResidentDensityFockGraph {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new_with_density_impl(
         context: &WebGpuContext,
         potential: &GxtbPotentialResident,
         fock: &GxtbScfFockResident,
         density: &wgpu::Buffer,
+        density_beta: Option<&wgpu::Buffer>,
         mulliken_input: GxtbMullikenReferenceF32<'_>,
         repulsion_input: Option<(GxtbResidentRepulsionInputF32<'_>, &wgpu::Buffer, usize)>,
         d4_input: Option<(GxtbResidentD4InputF32<'_>, &wgpu::Buffer, usize)>,
     ) -> Result<Self> {
-        if fock.nspin != 1
+        if !matches!(fock.nspin, 1 | 2)
+            || (fock.nspin == 2) != density_beta.is_some()
             || fock.n == 0
             || potential.shell_count != fock.shell_count
             || potential.atom_count != fock.atom_count
@@ -237,14 +245,15 @@ impl GxtbResidentDensityFockGraph {
             || mulliken_input.reference_atom.len() != potential.atom_count
         {
             return Err(Error::InvalidInput(
-                "resident density-to-Fock graph requires matching restricted potential, Fock, and Mulliken extents"
+                "resident density-to-Fock graph requires matching potential, Fock, and Mulliken extents"
                     .to_string(),
             ));
         }
         let density_buffer = density.clone();
+        let density_beta_buffer = density_beta.cloned();
         let mulliken = context.prepare_gxtb_mulliken_graph_from_buffer(
             mulliken_input,
-            1,
+            fock.nspin,
             fock.n,
             fock._integral_buffer.clone(),
             fock.integral_record_count,
@@ -281,7 +290,7 @@ impl GxtbResidentDensityFockGraph {
             &[
                 (0, &mulliken.params),
                 (1, &density_buffer),
-                (2, &density_buffer),
+                (2, density_beta_buffer.as_ref().unwrap_or(&density_buffer)),
                 (3, &mulliken.integrals),
                 (4, &mulliken.owners),
                 (5, &mulliken.reference_shell),
@@ -428,6 +437,7 @@ impl GxtbResidentDensityFockGraph {
             shell_count: potential.shell_count,
             atom_count: potential.atom_count,
             density: density_buffer,
+            density_beta: density_beta_buffer,
             mulliken,
             _shell_params: shell_params,
             cpu_shell,
@@ -469,6 +479,10 @@ impl GxtbResidentDensityFockGraph {
 
     pub(super) fn density(&self) -> &wgpu::Buffer {
         &self.density
+    }
+
+    pub(super) fn density_beta(&self) -> Option<&wgpu::Buffer> {
+        self.density_beta.as_ref()
     }
 
     pub(super) fn mulliken(&self) -> &GxtbMullikenGraph {

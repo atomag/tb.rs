@@ -287,6 +287,7 @@ fn build_ceh_coulomb(
         gexp: 1.0,
         hubbard_screening: None,
         hubbard: None, // Will be populated from hardness
+        shell_hardness: None,
         atom_types: None,
     };
 

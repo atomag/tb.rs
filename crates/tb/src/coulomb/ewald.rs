@@ -533,8 +533,22 @@ impl EwaldSummation {
         Ok(pot)
     }
 
-    /// Calculate the electrostatic force on each atom
+    /// Analytic Ewald forces are not implemented; periodic effective-Coulomb derivatives
+    /// fail instead of falling back to finite differences.
     pub fn compute_forces<T: EwaldTerm>(
+        &self,
+        _charges: &[Real],
+        _positions: &[Point3<Real>],
+    ) -> Result<Vec<Vector3<Real>>> {
+        Err(Error::InvalidInput(
+            "periodic effective-Coulomb Ewald forces are not implemented analytically".into(),
+        ))
+    }
+
+    /// Finite-difference test oracle: electrostatic force (-dE/dR) on each atom.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(crate) fn compute_forces_fd_oracle<T: EwaldTerm>(
         &self,
         charges: &[Real],
         positions: &[Point3<Real>],
@@ -819,6 +833,24 @@ mod tests {
         assert!(ewald.cutoff_real > 0.0);
         assert!(ewald.cutoff_recip > 0.0);
         assert!((ewald.volume - 125.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn compute_forces_is_gated_and_fd_oracle_is_available() {
+        let lattice =
+            Array2::from_shape_vec((3, 3), vec![8.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.0])
+                .unwrap();
+        let ewald = EwaldSummation::new(&lattice, 1e-6).unwrap();
+        let charges = [0.3, -0.3];
+        let positions = [Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 0.0, 2.0)];
+        let err = ewald
+            .compute_forces::<CoulombTerm>(&charges, &positions)
+            .unwrap_err();
+        assert!(err.to_string().contains("not implemented analytically"));
+        let forces = ewald
+            .compute_forces_fd_oracle::<CoulombTerm>(&charges, &positions)
+            .unwrap();
+        assert!(forces.iter().all(|f| f.norm().is_finite()));
     }
 
     #[test]

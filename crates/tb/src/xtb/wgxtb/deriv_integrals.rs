@@ -20,7 +20,7 @@
 //! (see `RiOperator::build`), not the 4-center ERIs.
 
 use super::gaussian_integrals::{
-    RiAtomWhitenBlock, RiAuxLayout, RiWhitenParts, ShellSpec, boys_all, build_ri_aux_layout,
+    RiAtomWhitenBlock, RiAuxLayout, RiWhitenParts, ShellSpec, build_ri_aux_layout,
     covalent_fragments, eri_heavy_atoms, ri_eri_shells, whiten_ri_parts,
 };
 use crate::error::Result;
@@ -76,7 +76,7 @@ impl MinimumImage {
                     let r2: f64 = c.iter().map(|v| v * v).sum();
                     if r2 < best_r2 {
                         best = c;
-                        best_r2 = r2 * (1.0 - 1e-12);
+                        best_r2 = r2 * (1.0 - 2e-2);
                     }
                 }
             }
@@ -214,10 +214,6 @@ pub(crate) fn hermite_e(imax: usize, jmax: usize, p: f64, pa: f64, pb: f64) -> E
 
 /// Boys functions `F_0..=F_nmax` valid for any `nmax` (the shared table stops at 8).
 fn boys_any(nmax: usize, t: f64, out: &mut [f64]) {
-    if nmax <= 8 && std::env::var("TAKO_BOYS_TABLE").is_ok() {
-        boys_all(nmax, t, out);
-        return;
-    }
     if t >= 36.0 {
         let inv_2t = 0.5 / t;
         out[0] = 0.5 * (PI / t).sqrt();
@@ -356,6 +352,9 @@ pub(crate) fn triple_kernel(
     mode: TripleMode<'_>,
     ws: &mut Ws,
 ) {
+    if bra.is_empty() || c.exponents.is_empty() {
+        return;
+    }
     let grad = matches!(mode, TripleMode::Grad { .. });
     let (la, lb, lc) = (a.l, b.l, c.l);
     let _na = a.components.len();
@@ -367,11 +366,22 @@ pub(crate) fn triple_kernel(
     let l_tot = lh + lc;
     let dr = l_tot + 1;
     let two_pi_5_2 = 2.0 * PI.powi(2) * PI.sqrt();
+    let ec_tabs: Vec<ETab> = c
+        .exponents
+        .iter()
+        .map(|&q| hermite_e(lc, 0, q, 0.0, 0.0))
+        .collect();
     let mut mode = mode;
-    for (&q, &cc) in c.exponents.iter().zip(&c.coefficients) {
-        let ec = hermite_e(lc, 0, q, 0.0, 0.0);
-        for bp in bra {
-            let p = bp.p;
+    for bp in bra {
+        let p = bp.p;
+        let rvec = [
+            bp.center[0] - c.center[0],
+            bp.center[1] - c.center[1],
+            bp.center[2] - c.center[2],
+        ];
+        ws.h.clear();
+        ws.h.resize(nc * dh3, 0.0);
+        for ((&q, &cc), ec) in c.exponents.iter().zip(&c.coefficients).zip(&ec_tabs) {
             let sum = p + q;
             let alpha0 = p * q / sum;
             let (alpha, scale) = match op {
@@ -382,15 +392,8 @@ pub(crate) fn triple_kernel(
                 }
             };
             let pref = scale * two_pi_5_2 / (p * q * sum.sqrt()) * bp.k * cc;
-            let rvec = [
-                bp.center[0] - c.center[0],
-                bp.center[1] - c.center[1],
-                bp.center[2] - c.center[2],
-            ];
             hermite_r(l_tot, alpha, rvec, &mut ws.r, &mut ws.work);
-            // H[ic][tuv] = sum_{tau nu phi} (-1)^{tau+nu+phi} E^c_tau E^c_nu E^c_phi R_{t+tau,..}
-            ws.h.clear();
-            ws.h.resize(nc * dh3, 0.0);
+            // H[ic][tuv] += sum_{tau nu phi} (-1)^{tau+nu+phi} E^c_tau E^c_nu E^c_phi R_{t+tau,..}
             for (icomp, comp) in c.components.iter().enumerate() {
                 let hb = icomp * dh3;
                 for t in 0..=lh {
@@ -421,107 +424,107 @@ pub(crate) fn triple_kernel(
                                     }
                                 }
                             }
-                            ws.h[hb + (t * dh + u) * dh + v] = pref * acc;
+                            ws.h[hb + (t * dh + u) * dh + v] += pref * acc;
                         }
                     }
                 }
             }
-            match &mut mode {
-                TripleMode::Values(out) => {
-                    for (ia, ca) in a.components.iter().enumerate() {
-                        for (ib, cb) in b.components.iter().enumerate() {
-                            let ex = |t| bp.e[0].get(ca[0], cb[0], t);
-                            let ey = |t| bp.e[1].get(ca[1], cb[1], t);
-                            let ez = |t| bp.e[2].get(ca[2], cb[2], t);
-                            for icomp in 0..nc {
-                                let hb = icomp * dh3;
-                                let mut acc = 0.0;
-                                for t in 0..=ca[0] + cb[0] {
-                                    let et = ex(t);
-                                    for u in 0..=ca[1] + cb[1] {
-                                        let eu = et * ey(u);
-                                        for v in 0..=ca[2] + cb[2] {
-                                            acc += eu * ez(v) * ws.h[hb + (t * dh + u) * dh + v];
-                                        }
+        }
+        match &mut mode {
+            TripleMode::Values(out) => {
+                for (ia, ca) in a.components.iter().enumerate() {
+                    for (ib, cb) in b.components.iter().enumerate() {
+                        let ex = |t| bp.e[0].get(ca[0], cb[0], t);
+                        let ey = |t| bp.e[1].get(ca[1], cb[1], t);
+                        let ez = |t| bp.e[2].get(ca[2], cb[2], t);
+                        for icomp in 0..nc {
+                            let hb = icomp * dh3;
+                            let mut acc = 0.0;
+                            for t in 0..=ca[0] + cb[0] {
+                                let et = ex(t);
+                                for u in 0..=ca[1] + cb[1] {
+                                    let eu = et * ey(u);
+                                    for v in 0..=ca[2] + cb[2] {
+                                        acc += eu * ez(v) * ws.h[hb + (t * dh + u) * dh + v];
                                     }
                                 }
-                                out[(ia * nb + ib) * nc + icomp] += acc;
                             }
+                            out[(ia * nb + ib) * nc + icomp] += acc;
                         }
                     }
                 }
-                TripleMode::Grad { gamma, out } => {
-                    let mut sa = [0.0_f64; 3];
-                    let mut sb = [0.0_f64; 3];
-                    for (ia, ca) in a.components.iter().enumerate() {
-                        for (ib, cb) in b.components.iter().enumerate() {
-                            // G[tuv] = sum_ic gamma[ia,ib,ic] H[ic][tuv]
-                            ws.g.clear();
-                            ws.g.resize(dh3, 0.0);
-                            let mut any = false;
-                            for icomp in 0..nc {
-                                let gm = gamma[(ia * nb + ib) * nc + icomp];
-                                if gm == 0.0 {
-                                    continue;
-                                }
-                                any = true;
-                                let hb = icomp * dh3;
-                                for k in 0..dh3 {
-                                    ws.g[k] += gm * ws.h[hb + k];
-                                }
-                            }
-                            if !any {
+            }
+            TripleMode::Grad { gamma, out } => {
+                let mut sa = [0.0_f64; 3];
+                let mut sb = [0.0_f64; 3];
+                for (ia, ca) in a.components.iter().enumerate() {
+                    for (ib, cb) in b.components.iter().enumerate() {
+                        // G[tuv] = sum_ic gamma[ia,ib,ic] H[ic][tuv]
+                        ws.g.clear();
+                        ws.g.resize(dh3, 0.0);
+                        let mut any = false;
+                        for icomp in 0..nc {
+                            let gm = gamma[(ia * nb + ib) * nc + icomp];
+                            if gm == 0.0 {
                                 continue;
                             }
-                            // 1D coefficient vectors: plain, and derivative w.r.t. A and B.
-                            let mut plain = [[0.0_f64; 12]; 3];
-                            let mut da = [[0.0_f64; 12]; 3];
-                            let mut db = [[0.0_f64; 12]; 3];
-                            for d in 0..3 {
-                                let (i, j) = (ca[d], cb[d]);
-                                let e = &bp.e[d];
-                                for t in 0..=i + j + 1 {
-                                    if t <= i + j {
-                                        plain[d][t] = e.get(i, j, t);
-                                    }
-                                    let up_a = 2.0 * bp.alpha_a * e.get(i + 1, j, t);
-                                    let dn_a = if i > 0 { i as f64 * e.get(i - 1, j, t) } else { 0.0 };
-                                    da[d][t] = up_a - dn_a;
-                                    let up_b = 2.0 * bp.alpha_b * e.get(i, j + 1, t);
-                                    let dn_b = if j > 0 { j as f64 * e.get(i, j - 1, t) } else { 0.0 };
-                                    db[d][t] = up_b - dn_b;
-                                }
-                            }
-                            for d in 0..3 {
-                                let (xa, xb) = (&da[d], &db[d]);
-                                let o1 = (d + 1) % 3;
-                                let o2 = (d + 2) % 3;
-                                let mut acc_a = 0.0;
-                                let mut acc_b = 0.0;
-                                for td in 0..=ca[d] + cb[d] + 1 {
-                                    for t1 in 0..=ca[o1] + cb[o1] {
-                                        for t2 in 0..=ca[o2] + cb[o2] {
-                                            let mut tuv = [0usize; 3];
-                                            tuv[d] = td;
-                                            tuv[o1] = t1;
-                                            tuv[o2] = t2;
-                                            let gv = ws.g[(tuv[0] * dh + tuv[1]) * dh + tuv[2]];
-                                            let w = plain[o1][t1] * plain[o2][t2] * gv;
-                                            acc_a += xa[td] * w;
-                                            acc_b += xb[td] * w;
-                                        }
-                                    }
-                                }
-                                sa[d] += acc_a;
-                                sb[d] += acc_b;
+                            any = true;
+                            let hb = icomp * dh3;
+                            for k in 0..dh3 {
+                                ws.g[k] += gm * ws.h[hb + k];
                             }
                         }
+                        if !any {
+                            continue;
+                        }
+                        // 1D coefficient vectors: plain, and derivative w.r.t. A and B.
+                        let mut plain = [[0.0_f64; 12]; 3];
+                        let mut da = [[0.0_f64; 12]; 3];
+                        let mut db = [[0.0_f64; 12]; 3];
+                        for d in 0..3 {
+                            let (i, j) = (ca[d], cb[d]);
+                            let e = &bp.e[d];
+                            for t in 0..=i + j + 1 {
+                                if t <= i + j {
+                                    plain[d][t] = e.get(i, j, t);
+                                }
+                                let up_a = 2.0 * bp.alpha_a * e.get(i + 1, j, t);
+                                let dn_a = if i > 0 { i as f64 * e.get(i - 1, j, t) } else { 0.0 };
+                                da[d][t] = up_a - dn_a;
+                                let up_b = 2.0 * bp.alpha_b * e.get(i, j + 1, t);
+                                let dn_b = if j > 0 { j as f64 * e.get(i, j - 1, t) } else { 0.0 };
+                                db[d][t] = up_b - dn_b;
+                            }
+                        }
+                        for d in 0..3 {
+                            let (xa, xb) = (&da[d], &db[d]);
+                            let o1 = (d + 1) % 3;
+                            let o2 = (d + 2) % 3;
+                            let mut acc_a = 0.0;
+                            let mut acc_b = 0.0;
+                            for td in 0..=ca[d] + cb[d] + 1 {
+                                for t1 in 0..=ca[o1] + cb[o1] {
+                                    for t2 in 0..=ca[o2] + cb[o2] {
+                                        let mut tuv = [0usize; 3];
+                                        tuv[d] = td;
+                                        tuv[o1] = t1;
+                                        tuv[o2] = t2;
+                                        let gv = ws.g[(tuv[0] * dh + tuv[1]) * dh + tuv[2]];
+                                        let w = plain[o1][t1] * plain[o2][t2] * gv;
+                                        acc_a += xa[td] * w;
+                                        acc_b += xb[td] * w;
+                                    }
+                                }
+                            }
+                            sa[d] += acc_a;
+                            sb[d] += acc_b;
+                        }
                     }
-                    for d in 0..3 {
-                        out[0][d] += sa[d];
-                        out[1][d] += sb[d];
-                        out[2][d] -= sa[d] + sb[d];
-                    }
+                }
+                for d in 0..3 {
+                    out[0][d] += sa[d];
+                    out[1][d] += sb[d];
+                    out[2][d] -= sa[d] + sb[d];
                 }
             }
         }
@@ -546,7 +549,7 @@ pub(crate) fn unit_shell_at(center: [f64; 3]) -> ShellSpec {
 // ---------------------------------------------------------------------------------------
 
 fn n_threads(n_items: usize) -> usize {
-    let min_items = if cfg!(test) { 512 } else { 64 };
+    let min_items = if cfg!(debug_assertions) { 512 } else { 8 };
     if n_items < min_items {
         return 1;
     }
@@ -2384,25 +2387,24 @@ fn tangent_shells_for_param_deriv(
             .zip(dot_exps.iter())
             .map(|(&c, &da)| -da * c)
             .collect();
+        let mut comps = Vec::with_capacity(3 * sh.components.len());
         for dir in 0..3 {
-            let comps: Vec<[usize; 3]> = sh
-                .components
-                .iter()
-                .map(|&[lx, ly, lz]| match dir {
+            for &[lx, ly, lz] in &sh.components {
+                comps.push(match dir {
                     0 => [lx + 2, ly, lz],
                     1 => [lx, ly + 2, lz],
                     _ => [lx, ly, lz + 2],
-                })
-                .collect();
-            out.push(ShellSpec {
-                ao_offset: sh.ao_offset,
-                center: sh.center,
-                l: sh.l + 2,
-                exponents: sh.exponents.clone(),
-                coefficients: neg_da_c.clone(),
-                components: comps,
-            });
+                });
+            }
         }
+        out.push(ShellSpec {
+            ao_offset: sh.ao_offset,
+            center: sh.center,
+            l: sh.l + 2,
+            exponents: sh.exponents.clone(),
+            coefficients: neg_da_c,
+            components: comps,
+        });
     }
     out
 }
@@ -2682,7 +2684,7 @@ fn one_electron_param_derivative_all_atoms(
                 }
                 let at_j = ao2atom[shells[jsh].ao_offset];
                 let dbl = if ish == jsh { 1.0 } else { 2.0 };
-                let mut eval_pair = |sa: &ShellSpec, sb: &ShellSpec| -> f64 {
+                let eval_pair = |sa: &ShellSpec, na_base: usize, sb: &ShellSpec, nb_base: usize, ws: &mut Ws| -> f64 {
                     let (la, lb) = (sa.l, sb.l);
                     let ab = images.displacement(sa.center, sb.center);
                     let ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
@@ -2729,7 +2731,7 @@ fn one_electron_param_derivative_all_atoms(
                             let mut any_wh = false;
                             for (ia, &[ax, ay, az]) in sa.components.iter().enumerate() {
                                 for (ib, &[bx, by, bz]) in sb.components.iter().enumerate() {
-                                    let (mu, nu) = (sa.ao_offset + ia, sb.ao_offset + ib);
+                                    let (mu, nu) = (sa.ao_offset + (ia % na_base), sb.ao_offset + (ib % nb_base));
                                     let ws_mn = 0.5 * (w_s[[mu, nu]] + w_s[[nu, mu]]);
                                     let wh_mn = 0.5 * (w_h[[mu, nu]] + w_h[[nu, mu]]);
                                     let sx = s1d(&ex, ax, bx);
@@ -2790,11 +2792,13 @@ fn one_electron_param_derivative_all_atoms(
                     }
                     pair_sum
                 };
+                let na_base = shells[ish].components.len();
+                let nb_base = shells[jsh].components.len();
                 for ti in tan_i {
-                    loc_dq[at_i] += dbl * eval_pair(ti, &shells[jsh]);
+                    loc_dq[at_i] += dbl * eval_pair(ti, na_base, &shells[jsh], nb_base, ws);
                 }
                 for tj in tan_j {
-                    loc_dq[at_j] += dbl * eval_pair(&shells[ish], tj);
+                    loc_dq[at_j] += dbl * eval_pair(&shells[ish], na_base, tj, nb_base, ws);
                 }
             }
         },
@@ -2898,6 +2902,8 @@ fn ri_param_derivative_all_atoms(
                 let dbl = if ish == jsh { 1.0 } else { 2.0 };
                 let ab = images.displacement(sa.center, sb.center);
                 let mut bra_00: Option<Vec<BraPrim>> = None;
+                let mut bra_ti_opt: Option<Vec<Vec<BraPrim>>> = None;
+                let mut bra_tj_opt: Option<Vec<Vec<BraPrim>>> = None;
                 for (ic, c) in aux.shells.iter().enumerate() {
                     if tan_eri[ish].is_empty() && tan_eri[jsh].is_empty() && tan_aux[ic].is_empty() {
                         continue;
@@ -2918,26 +2924,61 @@ fn ri_param_derivative_all_atoms(
                     if !nonzero {
                         continue;
                     }
-                    let mut buf = vec![0.0; na * nb * nc];
-                    for ti in &tan_eri[ish] {
-                        buf.fill(0.0);
-                        let bra = bra_prims(ti, sb, ab);
-                        triple_kernel(ti, sb, &bra, c, op, TripleMode::Values(&mut buf), ws);
-                        loc_dq[at_a] += gamma.iter().zip(&buf).map(|(g, b)| g * b).sum::<f64>();
+                    let mut buf = Vec::new();
+                    if !tan_eri[ish].is_empty() {
+                        let bra_tis = bra_ti_opt.get_or_insert_with(|| {
+                            tan_eri[ish].iter().map(|ti| bra_prims(ti, sb, ab)).collect()
+                        });
+                        for (ti, bra) in tan_eri[ish].iter().zip(bra_tis.iter()) {
+                            let nta = ti.components.len();
+                            buf.clear();
+                            buf.resize(nta * nb * nc, 0.0);
+                            triple_kernel(ti, sb, bra, c, op, TripleMode::Values(&mut buf), ws);
+                            for chunk in buf.chunks_exact(na * nb * nc) {
+                                loc_dq[at_a] += gamma.iter().zip(chunk).map(|(g, b)| g * b).sum::<f64>();
+                            }
+                        }
                     }
-                    for tj in &tan_eri[jsh] {
-                        buf.fill(0.0);
-                        let bra = bra_prims(sa, tj, ab);
-                        triple_kernel(sa, tj, &bra, c, op, TripleMode::Values(&mut buf), ws);
-                        loc_dq[at_b] += gamma.iter().zip(&buf).map(|(g, b)| g * b).sum::<f64>();
+                    if !tan_eri[jsh].is_empty() {
+                        let bra_tjs = bra_tj_opt.get_or_insert_with(|| {
+                            tan_eri[jsh].iter().map(|tj| bra_prims(sa, tj, ab)).collect()
+                        });
+                        for (tj, bra) in tan_eri[jsh].iter().zip(bra_tjs.iter()) {
+                            let ntb = tj.components.len();
+                            buf.clear();
+                            buf.resize(na * ntb * nc, 0.0);
+                            triple_kernel(sa, tj, bra, c, op, TripleMode::Values(&mut buf), ws);
+                            let mut acc = 0.0;
+                            for ia in 0..na {
+                                for ib in 0..ntb {
+                                    let g_slice = &gamma[(ia * nb + (ib % nb)) * nc..][..nc];
+                                    let b_slice = &buf[(ia * ntb + ib) * nc..][..nc];
+                                    for k in 0..nc {
+                                        acc += g_slice[k] * b_slice[k];
+                                    }
+                                }
+                            }
+                            loc_dq[at_b] += acc;
+                        }
                     }
                     if !tan_aux[ic].is_empty() {
                         let bra0 = bra_00.get_or_insert_with(|| bra_prims(sa, sb, ab));
                         let at_c = aux.atom_of_shell[ic];
                         for tc in &tan_aux[ic] {
-                            buf.fill(0.0);
+                            let ntc = tc.components.len();
+                            buf.clear();
+                            buf.resize(na * nb * ntc, 0.0);
                             triple_kernel(sa, sb, bra0, tc, op, TripleMode::Values(&mut buf), ws);
-                            loc_dq[at_c] += gamma.iter().zip(&buf).map(|(g, b)| g * b).sum::<f64>();
+                            let mut acc = 0.0;
+                            for iab in 0..(na * nb) {
+                                let g_slice = &gamma[iab * nc..][..nc];
+                                for chunk in buf[iab * ntc..(iab + 1) * ntc].chunks_exact(nc) {
+                                    for k in 0..nc {
+                                        acc += g_slice[k] * chunk[k];
+                                    }
+                                }
+                            }
+                            loc_dq[at_c] += acc;
                         }
                     }
                 }
@@ -2959,6 +3000,11 @@ fn ri_param_derivative_all_atoms(
                 let at_p = aux.atom_of_shell[p];
                 let unit = unit_shell_at(sp.center);
                 let bra_p0 = bra_prims(sp, &unit, [0.0; 3]);
+                let bra_tps: Vec<Vec<BraPrim>> = tan_aux[p]
+                    .iter()
+                    .map(|tp| bra_prims(tp, &unit, [0.0; 3]))
+                    .collect();
+                let mut buf = Vec::new();
                 for q in 0..=p {
                     if tan_aux[p].is_empty() && tan_aux[q].is_empty() {
                         continue;
@@ -2976,17 +3022,30 @@ fn ri_param_derivative_all_atoms(
                                     + w.gamma2[(sq.ao_offset + iq, sp.ao_offset + ip)]);
                         }
                     }
-                    let mut buf = vec![0.0; np * nq];
-                    for tp in &tan_aux[p] {
-                        buf.fill(0.0);
-                        let bra = bra_prims(tp, &unit, [0.0; 3]);
-                        triple_kernel(tp, &unit, &bra, sq, op, TripleMode::Values(&mut buf), ws);
-                        loc_dq[at_p] += gamma.iter().zip(&buf).map(|(g, b)| g * b).sum::<f64>();
+                    for (tp, bra) in tan_aux[p].iter().zip(bra_tps.iter()) {
+                        let ntp = tp.components.len();
+                        buf.clear();
+                        buf.resize(ntp * nq, 0.0);
+                        triple_kernel(tp, &unit, bra, sq, op, TripleMode::Values(&mut buf), ws);
+                        for chunk in buf.chunks_exact(np * nq) {
+                            loc_dq[at_p] += gamma.iter().zip(chunk).map(|(g, b)| g * b).sum::<f64>();
+                        }
                     }
                     for tq in &tan_aux[q] {
-                        buf.fill(0.0);
+                        let ntq = tq.components.len();
+                        buf.clear();
+                        buf.resize(np * ntq, 0.0);
                         triple_kernel(sp, &unit, &bra_p0, tq, op, TripleMode::Values(&mut buf), ws);
-                        loc_dq[at_q] += gamma.iter().zip(&buf).map(|(g, b)| g * b).sum::<f64>();
+                        let mut acc = 0.0;
+                        for ip in 0..np {
+                            let g_slice = &gamma[ip * nq..][..nq];
+                            for chunk in buf[ip * ntq..(ip + 1) * ntq].chunks_exact(nq) {
+                                for iq in 0..nq {
+                                    acc += g_slice[iq] * chunk[iq];
+                                }
+                            }
+                        }
+                        loc_dq[at_q] += acc;
                     }
                 }
             },
@@ -3515,110 +3574,35 @@ pub(crate) fn ext_pen_gradient_and_pullback(
         } else {
             1.0
         };
+        let _ = (
+            min_z_mol,
+            s_poly,
+            s_lp_planar,
+            u_mol_max,
+            cn_max_in,
+            is_heavy_cation,
+            is_light_cation,
+            cation_scale,
+            is_open_shell,
+            eta_in,
+        );
         let z = structure.elements[atom].atomic_number();
         let z_val = valence_charges[atom];
         let lam_k = lam_k_in.clamp(1e-6, 1.0);
         let u_k = (Dual::cst(1.0) / lam_k - Dual::cst(1.0)).min(1.0);
-        let mut d_orth = if radial_scales.len() > 1 {
+        let d_orth = if radial_scales.len() > 1 {
             Dual::cst(0.0)
-        } else if max_z_mol <= 2 {
-            if is_light_cation && u_k.v > 1e-4 {
-                if is_open_shell {
-                    let u_sr = (u_mol_max - Dual::cst(0.25)).max(0.0);
-                    Dual::cst(180.0) * u_sr * u_sr
-                } else {
-                    let u_sr = (u_mol_max - Dual::cst(0.36)).max(0.0);
-                    Dual::cst(45.0) * u_sr * u_sr
-                }
-            } else if is_open_shell && u_k.v > 1e-4 {
-                let u_sr = (u_mol_max - Dual::cst(0.10)).max(0.0);
-                Dual::cst(2.0) * u_k + Dual::cst(120.0) * u_sr * u_sr
-            } else {
-                Dual::cst(2.0) * u_k
-            }
-        } else if z == 9 || z == 10 {
-            let u_sr = (u_mol_max - Dual::cst(0.35)).max(0.0);
-            let scale_lif = if min_z_mol == 3 && !is_open_shell && s_poly.v < 0.5 {
-                0.42
-            } else {
-                1.0
-            };
-            Dual::cst(22.0 * scale_lif * if is_open_shell { cation_scale } else { 1.0 })
-                * u_sr
-                * u_sr
-        } else if max_z_mol == 8 {
-            Dual::cst(0.0)
-        } else if is_heavy_cation {
-            Dual::cst(0.20) * u_k
-        } else if z == 3 && max_z_mol == 9 && !is_open_shell && s_poly.v < 0.5 {
-            Dual::cst(0.30) * u_k
+        } else if max_z_mol <= 2 && is_open_shell {
+            let u_sr = (u_mol_max - Dual::cst(0.10)).max(0.0);
+            Dual::cst(2.0) * u_k + Dual::cst(120.0) * u_sr * u_sr
         } else {
-            Dual::cst(1.4) * u_k * (Dual::cst(1.0) - Dual::cst(0.32) * s_lp_planar)
+            Dual::cst(2.0) * u_k
         };
-        let s_str_o =
-            if max_z_mol == 8 && !is_open_shell && !is_heavy_cation && eta_in.v > 0.45 {
-                s_poly * (Dual::cst(1.85) - cn_max_in).max(0.0)
-            } else {
-                Dual::cst(0.0)
-            };
-        let mut d_rad = if z == 8 {
-            Dual::cst(0.055 * z_val * z_val * cation_scale)
-                * (Dual::cst(1.0) - Dual::cst(0.56) * s_lp_planar + Dual::cst(72.0) * s_str_o)
-        } else if z == 9 || z == 10 {
-            let scale_lif = if min_z_mol == 3 && !is_open_shell && s_poly.v < 0.5 {
-                0.42
-            } else {
-                1.0
-            };
-            Dual::cst(
-                0.025 * z_val * z_val * scale_lif * if is_open_shell { cation_scale } else { 1.0 },
-            )
-        } else if matches!(z, 18 | 36 | 54 | 86) {
-            Dual::cst(1.50 * z_val * z_val)
-        } else if z > 10 {
-            Dual::cst(0.04 * z_val * z_val)
-        } else if z > 3 {
-            Dual::cst(0.09 * z_val * z_val * cation_scale)
-                * (Dual::cst(1.0) - Dual::cst(0.32) * s_lp_planar)
-        } else if z <= 2 && (max_z_mol == 9 || max_z_mol == 10) {
-            Dual::cst(24.0 * if is_open_shell { cation_scale } else { 1.0 })
-        } else if z <= 2 && max_z_mol == 8 {
-            Dual::cst(10.0 * cation_scale)
-                * (Dual::cst(1.0) - Dual::cst(0.59) * s_lp_planar + Dual::cst(72.0) * s_str_o)
-        } else if z <= 2 && max_z_mol == 7 {
-            Dual::cst(1.2 * cation_scale) * (Dual::cst(1.0) - Dual::cst(0.32) * s_lp_planar)
-        } else if is_open_shell && z <= 2 && max_z_mol == 6 && structure.total_charge.abs() < 0.5 {
-            let u_sr = (u_mol_max - Dual::cst(0.66)).max(0.0);
-            Dual::cst(0.58) * u_sr * u_sr
-        } else if is_light_cation {
-            Dual::cst(16.0) * s_poly
+        let d_rad = Dual::cst(if matches!(z, 18 | 36 | 54 | 86) {
+            1.50 * z_val * z_val
         } else {
-            Dual::cst(0.0)
-        };
-        if is_open_shell && max_z_mol == 7 && structure.total_charge.abs() < 0.5 {
-            let scale_no2 = Dual::cst(1.0) - Dual::cst(0.114) * s_poly;
-            d_orth = d_orth * scale_no2;
-            d_rad = d_rad * scale_no2;
-        } else if (21..=29).contains(&max_z_mol) {
-            let z_heavy = f64::from(max_z_mol);
-            let zv_ratio = (max_z_val / 6.0).max(1.0);
-            if z == 1 {
-                d_rad = d_rad + Dual::cst(0.130 * z_heavy * z_heavy);
-            } else {
-                let c_diat = if min_z_mol == 1 { 0.0116 } else { 0.0152 };
-                let c_poly = 0.255 * zv_ratio.powi(3);
-                let c_smooth = Dual::cst(c_diat) + Dual::cst(c_poly - c_diat) * s_poly;
-                d_rad = d_rad + c_smooth * Dual::cst(z_heavy * z_heavy);
-            }
-        } else if is_open_shell && (48..57).contains(&max_z_mol) {
-            let z_heavy = f64::from(max_z_mol);
-            let q_pos = structure.total_charge.clamp(0.0, 1.0);
-            let c_4d = 0.000160 + 0.000345 * q_pos;
-            d_rad = d_rad + Dual::cst(c_4d * z_heavy * z_heavy);
-        } else if (57..=71).contains(&max_z_mol) {
-            let z_heavy = f64::from(max_z_mol);
-            d_rad = d_rad + Dual::cst(0.055 * z_heavy * z_heavy);
-        }
+            12.0 + 0.50 * z_val * z_val
+        });
         let d_tot = d_orth + d_rad;
         if n_frags > 1 && radial_scales.len() == 1 {
             let r_cov_ang = crate::xtb::qvszp_ncoord_data::COVALENT_RADII_ANGSTROM

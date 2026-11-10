@@ -31,7 +31,10 @@ impl Wb97mVExternalSpace {
     }
 
     /// Upload geometry buffers and report completed upload stages.
-    pub fn with_webgpu_progress(mut self, progress: Option<&super::super::WgxtbProgressCallback>) -> Result<Self> {
+    pub fn with_webgpu_progress(
+        mut self,
+        progress: Option<&super::super::WgxtbProgressCallback>,
+    ) -> Result<Self> {
         if self.physical.gpu.is_none() {
             let n = self.physical.dimension();
             let ngrids = self.physical.ao_grid.ngrids;
@@ -49,6 +52,50 @@ impl Wb97mVExternalSpace {
 }
 
 impl PhysicalWb97mV {
+    /// Retain accepted corrected density and its exact Cartesian AO polynomials.
+    pub fn resident_density(
+        &self,
+        accepted: &Array2<f64>,
+    ) -> Result<(
+        crate::fields::ResidentDensity,
+        Vec<crate::fields::GaussianPrimitive>,
+    )> {
+        if accepted.dim() != (self.dimension(), self.dimension()) {
+            return Err(invalid("corrected density dimensions differ"));
+        }
+        let gpu = self
+            .gpu
+            .as_ref()
+            .ok_or_else(|| invalid("corrected density requires a prepared GPU space"))?;
+        let density = match gpu.density_snapshot() {
+            Some(density) => density,
+            // Tight orbital solves already produce the corrected matrix on the host.
+            None => gpu.upload_density(accepted)?,
+        };
+        let mut geometry = Vec::new();
+        for shell in self.ao_grid.shells.iter() {
+            let nao = shell.components.len();
+            let powers = shell
+                .components
+                .iter()
+                .map(|p| p.map(|v| v as u32))
+                .collect::<Vec<_>>();
+            for (&exponent, &coefficient) in shell.exponents.iter().zip(&shell.coefficients) {
+                geometry.push(crate::fields::GaussianPrimitive {
+                    center: shell.center,
+                    exponent,
+                    ao_start: shell.ao_offset,
+                    nao,
+                    powers: powers.clone(),
+                    transform: (0..nao * nao)
+                        .map(|i| if i / nao == i % nao { coefficient } else { 0.0 })
+                        .collect(),
+                });
+            }
+        }
+        Ok((density, geometry))
+    }
+
     pub(super) fn resident_input(
         &self,
     ) -> Result<crate::scf::f32_native::ResidentPhysicalInput<'_>> {

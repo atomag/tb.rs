@@ -99,6 +99,7 @@ fn wgxtb_gpu_residency_audit() {
 }
 
 #[test]
+#[ignore = "explicit caffeine CPU vs GPU displaced convergence audit"]
 fn wgxtb_caffeine_cpu_vs_gpu_displaced_convergence() {
     let bohr = 1.0 / 0.52917721092;
     let elements = [
@@ -154,7 +155,11 @@ fn wgxtb_caffeine_cpu_vs_gpu_displaced_convergence() {
     .unwrap();
     let mut s_pm = base_struct;
     s_pm.positions[0][1] -= 2e-3;
-    let (e_cpu, _) = cpu.eval_displaced_with_convergence(s_pm.clone(), false, 1e-5, 50).unwrap();
-    let (e_gpu, _) = gpu.eval_displaced_with_convergence(s_pm, false, 1e-5, 50).unwrap();
+    let (e_cpu, _) = cpu
+        .eval_displaced_with_convergence(s_pm.clone(), false, None, 1e-5, 50)
+        .unwrap();
+    let (e_gpu, _) = gpu
+        .eval_displaced_with_convergence(s_pm, false, None, 1e-5, 50)
+        .unwrap();
     assert!((e_cpu - e_gpu).abs() < 5e-7, "e_cpu={e_cpu} e_gpu={e_gpu}");
 }

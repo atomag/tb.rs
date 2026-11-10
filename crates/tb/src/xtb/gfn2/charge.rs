@@ -23,6 +23,7 @@ impl ChargeCoulomb {
             gexp: 2.0,  // Coulomb kernel exponent
             hubbard_screening: None,
             hubbard: None, // 4D Hubbard array, populated later
+            shell_hardness: None,
             atom_types: None,
         }
     }

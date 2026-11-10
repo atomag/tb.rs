@@ -390,7 +390,7 @@ mod tests {
                                 .unwrap();
                             expected += occupied[(mu, i)]
                                 * virtuals[(nu, a)]
-                                * f64::from(ri.b_full[index * 2 + aux]);
+                                * ri.b_full[index * 2 + aux];
                         }
                     }
                     assert!((result[[i * 2 + a, aux]] - expected).abs() < 1e-14);

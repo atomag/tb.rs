@@ -294,8 +294,8 @@ fn pullback_localize_mo_subspace(
             w_op[(j, i)] = avg;
         }
     }
-    let eig = w_op.symmetric_eigen();
-    let c1 = c_sub * &eig.eigenvectors;
+    let (lam, v_1) = super::jacobi_symmetric_eigen(&w_op);
+    let c1 = c_sub * &v_1;
     let sc1 = sn * &c1;
     let mut col_frag = vec![0usize; m];
     for k in 0..m {
@@ -333,14 +333,14 @@ fn pullback_localize_mo_subspace(
                 f_sub[(j, i)] = avg;
             }
         }
-        let feig = f_sub.symmetric_eigen();
+        let (f_vals, f_vecs) = super::jacobi_symmetric_eigen(&f_sub);
         let mut order: Vec<usize> = (0..mf).collect();
-        order.sort_by(|&a, &b| feig.eigenvalues[a].total_cmp(&feig.eigenvalues[b]));
+        order.sort_by(|&a, &b| f_vals[a].total_cmp(&f_vals[b]));
         let mut v_f = DMatrix::<f64>::zeros(mf, mf);
         let mut eps_f = vec![0.0_f64; mf];
         for (j, &idx) in order.iter().enumerate() {
-            v_f.column_mut(j).copy_from(&feig.eigenvectors.column(idx));
-            eps_f[j] = feig.eigenvalues[idx];
+            v_f.column_mut(j).copy_from(&f_vecs.column(idx));
+            eps_f[j] = f_vals[idx];
         }
         let c_out_f = c_out.columns(out_col, mf);
         let c_out_f_bar = c_out_bar.columns(out_col, mf).into_owned();
@@ -361,8 +361,6 @@ fn pullback_localize_mo_subspace(
         }
         out_col += mf;
     }
-    let v_1 = &eig.eigenvectors;
-    let lam = &eig.eigenvalues;
     let m_1 = c1.transpose() * &c1_bar;
     let g_1 = DMatrix::from_fn(m, m, |k, l| {
         let dl = lam[l] - lam[k];
@@ -372,7 +370,7 @@ fn pullback_localize_mo_subspace(
             0.0
         }
     });
-    let w_op_bar = v_1 * g_1 * v_1.transpose();
+    let w_op_bar = &v_1 * g_1 * v_1.transpose();
     let c_sub_bar = &c1_bar * v_1.transpose() + 2.0 * &s_frag * c_sub * &w_op_bar;
     let s_frag_bar = c_sub * &w_op_bar * c_sub.transpose();
     for mu in 0..n0 {
@@ -744,19 +742,18 @@ impl MatchedExternalWb97mV<'_> {
             let eps_homo_nat = retained_state.f_nat_diag[homo_idx];
             let eps_homo_phys = retained_state.eps_occ_phys[homo_idx];
             for (i, &src_i) in occ_act.iter().enumerate() {
-                fock_mo[[i, i]] = retained_state.f_nat_diag[src_i] - 0.5 * oooo[[i, i, i, i]];
+                fock_mo[[i, i]] = retained_state.f_nat_diag[src_i];
             }
             for (a, &vp_a) in vir_p_act.iter().enumerate() {
                 let p_idx = nocc_act + a;
                 let nat_idx = nocc + vp_a;
-                fock_mo[[p_idx, p_idx]] =
-                    retained_state.f_nat_diag[nat_idx] + 0.5 * vvvv[[a, a, a, a]];
+                fock_mo[[p_idx, p_idx]] = retained_state.f_nat_diag[nat_idx];
             }
             for (col, &a_rel) in q_indices.iter().enumerate() {
                 let a = nvir_p_act + col;
                 let p_idx = nocc_act + a;
                 let phys_gap = (retained_state.eps_ext_phys[a_rel] - eps_homo_phys).max(0.5);
-                fock_mo[[p_idx, p_idx]] = eps_homo_nat + phys_gap + 0.5 * vvvv[[a, a, a, a]];
+                fock_mo[[p_idx, p_idx]] = eps_homo_nat + phys_gap;
             }
             let mo_energy = ndarray::Array1::from_iter((0..n_mo_act).map(|k| fock_mo[[k, k]]));
 
@@ -795,24 +792,21 @@ impl MatchedExternalWb97mV<'_> {
                 tb_wgxtb::cc_gradient::CcModelWeights::default(),
             )?;
 
-            let mut d_g_total = cc_adj.d_g;
+            let d_g_total = cc_adj.d_g;
             for (i, &src_i) in occ_act.iter().enumerate() {
                 let df = cc_adj.d_fock_diag[i];
                 eps_nat_bar[src_i] += df;
-                d_g_total[[i, i, i, i]] -= 0.5 * df;
             }
             for (a, &vp_a) in vir_p_act.iter().enumerate() {
                 let p_idx = nocc_act + a;
                 let df = cc_adj.d_fock_diag[p_idx];
                 eps_nat_bar[nocc + vp_a] += df;
-                d_g_total[[p_idx, p_idx, p_idx, p_idx]] += 0.5 * df;
             }
             for (col, &a_rel) in q_indices.iter().enumerate() {
                 let a = nvir_p_act + col;
                 let p_idx = nocc_act + a;
                 let df = cc_adj.d_fock_diag[p_idx];
                 eps_nat_bar[homo_idx] += df;
-                d_g_total[[p_idx, p_idx, p_idx, p_idx]] += 0.5 * df;
                 if retained_state.eps_ext_phys[a_rel] - eps_homo_phys > 0.5 {
                     eps_ext_phys_bar[a_rel] += df;
                     eps_occ_phys_bar[homo_idx] -= df;
@@ -1255,6 +1249,20 @@ impl MatchedExternalWb97mV<'_> {
         let (phi_c_nat, phi_eps_nat, phi_fock_opt, mut phi_overlap_opt) = if self.n_frags <= 1 {
             let mut c_deg_bar = c_loc_bar;
             pullback_canonicalize_degenerate_spin_mos(&c_deg, &anchor.emo[0], &mut c_deg_bar);
+            if n > 120 {
+                let sn = matrix(self.native.overlap()?);
+                let gamma = c_deg.transpose() * &c_deg_bar;
+                let mut gamma_sym = gamma.clone();
+                for p_idx in 0..n0 {
+                    for q_idx in 0..n0 {
+                        if (p_idx < nocc) == (q_idx < nocc) {
+                            gamma_sym[(p_idx, q_idx)] =
+                                0.5 * (gamma[(p_idx, q_idx)] + gamma[(q_idx, p_idx)]);
+                        }
+                    }
+                }
+                c_deg_bar = &sn * &c_deg * gamma_sym;
+            }
             (
                 Array2::from_shape_fn((n0, n0), |(i, j)| c_deg_bar[(i, j)]),
                 eps_nat_bar,
@@ -1592,7 +1600,7 @@ impl MatchedExternalWb97mV<'_> {
         Ok(out)
     }
 
-    pub(crate) fn open_shell_cc_adjoints_and_pullback(
+    fn open_shell_cc_adjoints_and_pullback(
         &self,
         retained_state: &PreparedRetainedSpinWb97mV,
         cayley_q: &[BipartiteCayleyOcc; 2],
@@ -1772,30 +1780,23 @@ impl MatchedExternalWb97mV<'_> {
                 let n_orb_s = no_s + nv_s;
                 let mut fock_mo = Array2::<f64>::zeros((n_orb_s, n_orb_s));
                 if no_s > 0 {
-                    let eri_ss = eri_diag_spin[s];
-                    let diag_coulomb = |p_idx: usize| -> f64 {
-                        let pp = p_idx * (p_idx + 1) / 2 + p_idx;
-                        eri_ss[[pp, pp]]
-                    };
+                    let _ = eri_diag_spin[s];
                     let eps_homo_nat = retained_state.f_nat_diag[s][homo_idx[s]];
                     let eps_homo_phys = retained_state.eps_occ_phys[s][homo_idx[s]];
                     for (i, &src_i) in occ_act[s].iter().enumerate() {
-                        fock_mo[[i, i]] =
-                            retained_state.f_nat_diag[s][src_i] - 0.5 * diag_coulomb(i);
+                        fock_mo[[i, i]] = retained_state.f_nat_diag[s][src_i];
                     }
                     for (a, &vp_a) in vir_p_act[s].iter().enumerate() {
                         let orb_idx = no_s + a;
                         let nat_idx = self.spin_occ[s] + vp_a;
-                        fock_mo[[orb_idx, orb_idx]] =
-                            retained_state.f_nat_diag[s][nat_idx] + 0.5 * diag_coulomb(orb_idx);
+                        fock_mo[[orb_idx, orb_idx]] = retained_state.f_nat_diag[s][nat_idx];
                     }
                     for (col, &a_rel) in q_indices[s].iter().enumerate() {
                         let a = nv_p_s + col;
                         let orb_idx = no_s + a;
                         let phys_gap =
                             (retained_state.eps_ext_phys[s][a_rel] - eps_homo_phys).max(0.5);
-                        fock_mo[[orb_idx, orb_idx]] =
-                            eps_homo_nat + phys_gap + 0.5 * diag_coulomb(orb_idx);
+                        fock_mo[[orb_idx, orb_idx]] = eps_homo_nat + phys_gap;
                     }
                 }
                 fock_spin[s] = fock_mo;
@@ -1834,9 +1835,9 @@ impl MatchedExternalWb97mV<'_> {
                 tb_wgxtb::cc_gradient::CcModelWeights::default(),
             )?;
 
-            let mut eri_aa_bar = ucc_adj.d_eri_aa;
+            let eri_aa_bar = ucc_adj.d_eri_aa;
             let eri_ab_bar = ucc_adj.d_eri_ab;
-            let mut eri_bb_bar = ucc_adj.d_eri_bb;
+            let eri_bb_bar = ucc_adj.d_eri_bb;
 
             for s in 0..2 {
                 if occ_act[s].is_empty() {
@@ -1847,34 +1848,23 @@ impl MatchedExternalWb97mV<'_> {
                 } else {
                     &ucc_adj.d_fock_b
                 };
-                let eri_ss_bar = if s == 0 {
-                    &mut eri_aa_bar
-                } else {
-                    &mut eri_bb_bar
-                };
                 let no_s = occ_act[s].len();
                 let nv_p_s = vir_p_act[s].len();
                 let eps_homo_phys = retained_state.eps_occ_phys[s][homo_idx[s]];
                 for (i, &src_i) in occ_act[s].iter().enumerate() {
                     let df = d_fock_s[[i, i]];
                     eps_nat_bar[s][src_i] += df;
-                    let pp = i * (i + 1) / 2 + i;
-                    eri_ss_bar[[pp, pp]] -= 0.5 * df;
                 }
                 for (a, &vp_a) in vir_p_act[s].iter().enumerate() {
                     let orb_idx = no_s + a;
                     let df = d_fock_s[[orb_idx, orb_idx]];
                     eps_nat_bar[s][self.spin_occ[s] + vp_a] += df;
-                    let pp = orb_idx * (orb_idx + 1) / 2 + orb_idx;
-                    eri_ss_bar[[pp, pp]] += 0.5 * df;
                 }
                 for (col, &a_rel) in q_indices[s].iter().enumerate() {
                     let a = nv_p_s + col;
                     let orb_idx = no_s + a;
                     let df = d_fock_s[[orb_idx, orb_idx]];
                     eps_nat_bar[s][homo_idx[s]] += df;
-                    let pp = orb_idx * (orb_idx + 1) / 2 + orb_idx;
-                    eri_ss_bar[[pp, pp]] += 0.5 * df;
                     if retained_state.eps_ext_phys[s][a_rel] - eps_homo_phys > 0.5 {
                         eps_ext_phys_bar[s][a_rel] += df;
                         eps_occ_phys_bar[s][homo_idx[s]] -= df;
@@ -2155,11 +2145,17 @@ impl MatchedExternalWb97mV<'_> {
         ) = self.open_shell_cc_adjoints_and_pullback(retained_state, &cayley_q, &full_occ)?;
 
         // 3. Solve H^core_{qq} z_q = -(g^core_q + grad_xq_cc) by preconditioned CG
-        let rhs_zq: Vec<f64> = g_core_q
-            .iter()
-            .zip(grad_xq_cc.iter())
-            .map(|(&gc, &gcc)| -(gc + gcc))
-            .collect();
+        // only when `x[p..]` is stationary for E_core (i.e. `||g_core_q|| < 1e-3`).
+        let g_core_norm = g_core_q.iter().fold(0.0_f64, |acc, &v| acc.hypot(v));
+        let rhs_zq: Vec<f64> = if g_core_norm < 1e-3 {
+            g_core_q
+                .iter()
+                .zip(grad_xq_cc.iter())
+                .map(|(&gc, &gcc)| -(gc + gcc))
+                .collect()
+        } else {
+            vec![0.0_f64; q]
+        };
         let rhs_norm = rhs_zq.iter().fold(0.0_f64, |acc, &v| acc.hypot(v));
         let mut z_q = vec![0.0_f64; q];
         if rhs_norm > 1e-14 && q > 0 {
@@ -2754,12 +2750,15 @@ impl MatchedExternalWb97mV<'_> {
             .native
             .state()?
             .ok_or_else(|| invalid("missing native g-xTB state for analytical polarizability"))?;
+        let mut c_deg = matrix(&anchor.coeff[0]);
+        canonicalize_degenerate_spin_mos(&mut c_deg, &anchor.emo[0]);
+        let c_deg_arr = Array2::from_shape_fn((n0, n0), |(i, j)| c_deg[(i, j)]);
         let mut fock_resp = self.native.fock_response(&anchor.density[0], self.options)?;
         let f_nat_fields = fock_resp.unit_field_focks()?;
         let mut orb_resp =
             crate::xtb::gxtb::orbital_response::ClosedShellOrbitalResponse::from_orbitals(
                 fock_resp,
-                anchor.coeff[0].clone(),
+                c_deg_arr,
                 anchor.emo[0].clone(),
                 nocc,
             )?;
@@ -2916,7 +2915,7 @@ impl MatchedExternalWb97mV<'_> {
                 )
             };
 
-            let c_ref_bar = if n > 120 && need_dipole_derivatives {
+            let c_ref_bar = if n > 120 {
                 4.0 * (&f_fields_occ[beta] * cayley_q.u11.transpose())
             } else {
                 4.0 * (&f_fields_occ[beta] * cayley_q.u11.transpose()
@@ -2924,7 +2923,7 @@ impl MatchedExternalWb97mV<'_> {
                     + &dot_fc_full_z * cayley_q.u11.transpose())
             };
             let q_bar = if nvir_q > 0 {
-                if n > 120 && need_dipole_derivatives {
+                if n > 120 {
                     4.0 * (&f_fields_occ[beta] * cayley_q.u21.transpose())
                 } else {
                     4.0 * (&f_fields_occ[beta] * cayley_q.u21.transpose()
@@ -2946,16 +2945,31 @@ impl MatchedExternalWb97mV<'_> {
             let c_loc_bar = e_dm.transpose() * frame0_bar;
 
             let (phi_c_nat, phi_eps_nat, phi_fock_opt, phi_overlap_opt) = if self.n_frags <= 1 {
+                let mut c_deg_bar = c_loc_bar;
+                pullback_canonicalize_degenerate_spin_mos(&c_deg, &anchor.emo[0], &mut c_deg_bar);
+                if n > 120 {
+                    let sn = matrix(self.native.overlap()?);
+                    let gamma = c_deg.transpose() * &c_deg_bar;
+                    let mut gamma_sym = gamma.clone();
+                    for p_idx in 0..n0 {
+                        for q_idx in 0..n0 {
+                            if (p_idx < nocc) == (q_idx < nocc) {
+                                gamma_sym[(p_idx, q_idx)] =
+                                    0.5 * (gamma[(p_idx, q_idx)] + gamma[(q_idx, p_idx)]);
+                            }
+                        }
+                    }
+                    c_deg_bar = &sn * &c_deg * gamma_sym;
+                }
                 (
-                    Array2::from_shape_fn((n0, n0), |(i, j)| c_loc_bar[(i, j)]),
+                    Array2::from_shape_fn((n0, n0), |(i, j)| c_deg_bar[(i, j)]),
                     ndarray::Array1::zeros(n0),
                     None,
                     None,
                 )
             } else {
                 let sn = matrix(self.native.overlap()?);
-                let c_canon = matrix(&anchor.coeff[0]);
-                let sc = &sn * &c_canon;
+                let sc = &sn * &c_deg;
                 let mut sc_eps = sc.clone();
                 for (col, &eps) in anchor.emo[0].iter().enumerate() {
                     sc_eps.column_mut(col).scale_mut(eps);
@@ -2978,7 +2992,7 @@ impl MatchedExternalWb97mV<'_> {
                     .collect();
                 let zero_eps_slice = vec![0.0_f64; n0];
                 let (c_occ_bar, fnat_occ, sn_occ) = pullback_localize_mo_subspace(
-                    &c_canon.columns(0, nocc).into_owned(),
+                    &c_deg.columns(0, nocc).into_owned(),
                     &sn,
                     &fnat,
                     &nat_ao_frag,
@@ -2989,7 +3003,7 @@ impl MatchedExternalWb97mV<'_> {
                 );
                 let (c_vir_bar, fnat_vir, sn_vir) = if nvir_p > 0 {
                     pullback_localize_mo_subspace(
-                        &c_canon.columns(nocc, nvir_p).into_owned(),
+                        &c_deg.columns(nocc, nvir_p).into_owned(),
                         &sn,
                         &fnat,
                         &nat_ao_frag,
@@ -3005,15 +3019,16 @@ impl MatchedExternalWb97mV<'_> {
                         DMatrix::zeros(n0, n0),
                     )
                 };
-                let mut c_canon_bar = DMatrix::<f64>::zeros(n0, n0);
-                c_canon_bar.columns_mut(0, nocc).copy_from(&c_occ_bar);
+                let mut c_deg_bar = DMatrix::<f64>::zeros(n0, n0);
+                c_deg_bar.columns_mut(0, nocc).copy_from(&c_occ_bar);
                 if nvir_p > 0 {
-                    c_canon_bar.columns_mut(nocc, nvir_p).copy_from(&c_vir_bar);
+                    c_deg_bar.columns_mut(nocc, nvir_p).copy_from(&c_vir_bar);
                 }
+                pullback_canonicalize_degenerate_spin_mos(&c_deg, &anchor.emo[0], &mut c_deg_bar);
                 let fnat_tot = fnat_occ + fnat_vir;
                 let sn_tot = sn_occ + sn_vir;
                 (
-                    Array2::from_shape_fn((n0, n0), |(i, j)| c_canon_bar[(i, j)]),
+                    Array2::from_shape_fn((n0, n0), |(i, j)| c_deg_bar[(i, j)]),
                     ndarray::Array1::zeros(n0),
                     Some(Array2::from_shape_fn((n0, n0), |(i, j)| fnat_tot[(i, j)])),
                     Some(Array2::from_shape_fn((n0, n0), |(i, j)| sn_tot[(i, j)])),
@@ -4179,9 +4194,9 @@ mod analytical_gradient_tests {
                 vec![c_el, h, h, h],
                 vec![
                     [0.0, 0.0, 0.05],
-                    [2.04, 0.0, -0.02],
-                    [-1.02, 1.76, -0.01],
-                    [-1.02, -1.76, -0.02],
+                    [2.04, 0.05, -0.02],
+                    [-1.05, 1.74, 0.03],
+                    [-0.98, -1.79, -0.04],
                 ],
                 0.0,
                 1usize,
@@ -4208,12 +4223,11 @@ mod analytical_gradient_tests {
             } else {
                 Gxtb::default()
             };
-            let grid_lvl = usize::from(name == "CH3");
             let mut calc = method.clone().prepare(structure.clone()).unwrap();
             let nat_e = calc.energy(&opts).unwrap();
             assert!(nat_e.convergence.converged);
             let anchor = calc.state().unwrap().unwrap().clone();
-            let space = Wb97mVExternalSpace::from_native(&calc, &[1.0], grid_lvl).unwrap();
+            let space = Wb97mVExternalSpace::from_native(&calc, &[1.0], 0).unwrap();
             let matched =
                 MatchedExternalWb97mV::prepare_from_space(&calc, &opts, &anchor, &space).unwrap();
             let zero = vec![0.0; matched.dimension()];
@@ -4240,7 +4254,7 @@ mod analytical_gradient_tests {
                         let e_nat_pm = c_pm.energy(&opts).unwrap();
                         assert!(e_nat_pm.convergence.converged);
                         let anc_pm = c_pm.state().unwrap().unwrap().clone();
-                        let sp_pm = Wb97mVExternalSpace::from_native(&c_pm, &[1.0], grid_lvl).unwrap();
+                        let sp_pm = Wb97mVExternalSpace::from_native(&c_pm, &[1.0], 0).unwrap();
                         let m_pm =
                             MatchedExternalWb97mV::prepare_from_space(&c_pm, &opts, &anc_pm, &sp_pm)
                                 .unwrap();

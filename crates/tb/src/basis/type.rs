@@ -5,58 +5,8 @@
 use mctc::env::{Error, Real, Result};
 use mctc::io::Structure;
 
-/// Contracted Gaussian Type Orbital (CGTO)
-///
-/// Reference: tblite/src/tblite/basis/cgto.f90 (cgto_type)
-#[derive(Debug, Clone, PartialEq)]
-pub struct Cgto {
-    /// Angular momentum (0=s, 1=p, 2=d, etc.)
-    pub angular: usize,
-    /// Number of primitive Gaussians
-    pub nprim: usize,
-    /// Exponents (alpha)
-    pub exponents: Vec<Real>,
-    /// Contraction coefficients
-    pub coefficients: Vec<Real>,
-    /// Shell polynomial coefficient (gamma) for CEH Hamiltonian
-    pub gamma: Real,
-}
 
-impl Default for Cgto {
-    fn default() -> Self {
-        Self {
-            angular: 0,
-            nprim: 0,
-            exponents: Vec::new(),
-            coefficients: Vec::new(),
-            gamma: 0.0,
-        }
-    }
-}
-
-impl Cgto {
-    /// Normalizes CGTO coefficients
-    pub fn normalize(&mut self) {
-        // Overlap-based normalization of contracted primitives.
-        let mut norm: Real = 0.0;
-        let l = self.angular as Real;
-        for i in 0..self.nprim {
-            for j in 0..self.nprim {
-                let ai = self.exponents[i];
-                let aj = self.exponents[j];
-                let cij = self.coefficients[i] * self.coefficients[j];
-                let sij = (2.0 * (ai * aj).sqrt() / (ai + aj)).powf(l + 1.5);
-                norm += cij * sij;
-            }
-        }
-        if norm > 0.0 {
-            let factor = 1.0 / norm.sqrt();
-            for c in &mut self.coefficients {
-                *c *= factor;
-            }
-        }
-    }
-}
+pub use ::integral::tblite::Cgto;
 
 /// Shell containing Gaussian basis functions
 #[derive(Debug, Clone)]
@@ -519,82 +469,6 @@ impl crate::integral::overlap::Basis for BasisSet {
 
     fn cgto(&self, ish: usize, ishell: usize) -> &Cgto {
         self.cgto_by_type(ish, ishell)
-    }
-
-    fn intcut(&self) -> Real {
-        self.intcut
-    }
-
-    fn cutoff(&self) -> Real {
-        self.realspace_cutoff(None)
-    }
-}
-
-impl crate::integral::kinetic::Basis for BasisSet {
-    fn nao(&self) -> usize {
-        self.nao()
-    }
-
-    fn nsh_id(&self, izp: usize) -> usize {
-        self.nsh_id.get(izp).copied().unwrap_or(0)
-    }
-
-    fn nsh_at(&self, iat: usize) -> usize {
-        self.nsh_at.get(iat).copied().unwrap_or(0)
-    }
-
-    fn ish_at(&self, iat: usize) -> usize {
-        self.ish_at.get(iat).copied().unwrap_or(0)
-    }
-
-    fn sh2type(&self, ish: usize) -> usize {
-        self.sh2type.get(ish).copied().unwrap_or(0)
-    }
-
-    fn iao_sh(&self, ish: usize) -> usize {
-        self.iao_sh.get(ish).copied().unwrap_or(0)
-    }
-
-    fn cgto(&self, ish: usize, izp: usize) -> &Cgto {
-        self.cgto_by_type(ish, izp)
-    }
-
-    fn intcut(&self) -> Real {
-        self.intcut
-    }
-
-    fn cutoff(&self) -> Real {
-        self.realspace_cutoff(None)
-    }
-}
-
-impl crate::integral::dipole::Basis for BasisSet {
-    fn nao(&self) -> usize {
-        self.nao()
-    }
-
-    fn nsh_id(&self, izp: usize) -> usize {
-        self.nsh_id.get(izp).copied().unwrap_or(0)
-    }
-
-    fn nsh_at(&self, iat: usize) -> usize {
-        self.nsh_at.get(iat).copied().unwrap_or(0)
-    }
-
-    fn ish_at(&self, iat: usize) -> usize {
-        self.ish_at.get(iat).copied().unwrap_or(0)
-    }
-
-    fn sh2type(&self, ish: usize) -> usize {
-        self.sh2type.get(ish).copied().unwrap_or(0)
-    }
-
-    fn iao_sh(&self, ish: usize) -> usize {
-        self.iao_sh.get(ish).copied().unwrap_or(0)
-    }
-
-    fn cgto(&self, ish: usize, izp: usize) -> &Cgto {
-        self.cgto_by_type(ish, izp)
     }
 
     fn intcut(&self) -> Real {

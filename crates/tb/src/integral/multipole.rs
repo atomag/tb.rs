@@ -11,282 +11,20 @@ use std::sync::OnceLock;
 use crate::adjlist::AdjacencyList;
 use crate::basis::r#type::BasisSet;
 use crate::basis::r#type::Cgto;
-use crate::integral::dipole::{Basis as DipoleBasis, DipoleIntegrals};
+use crate::integral::dipole::DipoleIntegrals;
 use crate::integral::overlap::Basis as OverlapBasis;
+#[cfg(test)]
 use crate::integral::overlap::{
-    form_product, horizontal_shift, overlap_1d, transform0, LMAP, LX, MAXL, MAXL2, MLAO, MSAO,
-    SQRT_PI3,
+    form_product, horizontal_shift, overlap_1d, transform0, LMAP, LX, MAXL, MAXL2, SQRT_PI3,
 };
+use crate::integral::overlap::{MLAO, MSAO};
 use crate::integral::quadrupole::QuadrupoleIntegrals;
-
-/// Multipole integrals container
-pub struct MultipoleIntegrals {
-    /// Monopole (overlap) integrals
-    pub overlap: Array2<Real>,
-    /// Dipole integrals [x, y, z]
-    pub dipole: DipoleIntegrals,
-    /// Quadrupole integrals [xx, xy, xz, yy, yz, zz]
-    pub quadrupole: QuadrupoleIntegrals,
-}
-
-/// Workspace-backed multipole kernel output and scratch buffers.
-///
-/// The kernel evaluates overlap, dipole and quadrupole together for one shell pair,
-/// reusing the primitive recurrences across all operator components.
-#[derive(Debug, Clone)]
-pub struct MultipoleCgtoWorkspace {
-    nao_i: usize,
-    nao_j: usize,
-    cart_rows: usize,
-    cart_cols: usize,
-    /// Overlap block in spherical AO basis [nao_j, nao_i]
-    pub overlap: Array2<Real>,
-    /// Dipole blocks in spherical AO basis [3][nao_j, nao_i]
-    pub dipole: DipoleIntegrals,
-    /// Quadrupole blocks in spherical AO basis [6][nao_j, nao_i]
-    pub quadrupole: QuadrupoleIntegrals,
-    overlap_cart: Array2<Real>,
-    dipole_cart: [Array2<Real>; 3],
-    quadrupole_cart: [Array2<Real>; 6],
-}
-
-impl Default for MultipoleCgtoWorkspace {
-    fn default() -> Self {
-        Self {
-            nao_i: 0,
-            nao_j: 0,
-            cart_rows: 0,
-            cart_cols: 0,
-            overlap: Array2::zeros((0, 0)),
-            dipole: zeros_array2::<3>(0, 0),
-            quadrupole: zeros_array2::<6>(0, 0),
-            overlap_cart: Array2::zeros((0, 0)),
-            dipole_cart: zeros_array2::<3>(0, 0),
-            quadrupole_cart: zeros_array2::<6>(0, 0),
-        }
-    }
-}
-
-impl MultipoleCgtoWorkspace {
-    fn ensure_dims(&mut self, nao_i: usize, nao_j: usize, cart_rows: usize, cart_cols: usize) {
-        let same_dims = self.nao_i == nao_i
-            && self.nao_j == nao_j
-            && self.cart_rows == cart_rows
-            && self.cart_cols == cart_cols;
-        if same_dims {
-            return;
-        }
-
-        self.nao_i = nao_i;
-        self.nao_j = nao_j;
-        self.cart_rows = cart_rows;
-        self.cart_cols = cart_cols;
-
-        self.overlap = Array2::zeros((nao_j, nao_i));
-        self.dipole = zeros_array2::<3>(nao_j, nao_i);
-        self.quadrupole = zeros_array2::<6>(nao_j, nao_i);
-
-        self.overlap_cart = Array2::zeros((cart_rows, cart_cols));
-        self.dipole_cart = zeros_array2::<3>(cart_rows, cart_cols);
-        self.quadrupole_cart = zeros_array2::<6>(cart_rows, cart_cols);
-    }
-
-    fn reset(&mut self) {
-        self.overlap.fill(0.0);
-        fill_array2(&mut self.dipole, 0.0);
-        fill_array2(&mut self.quadrupole, 0.0);
-        self.overlap_cart.fill(0.0);
-        fill_array2(&mut self.dipole_cart, 0.0);
-        fill_array2(&mut self.quadrupole_cart, 0.0);
-    }
-}
+pub use ::integral::tblite::multipole::{
+    multipole_cgto_into, shift_operator_values, MultipoleCgtoWorkspace, MultipoleIntegrals,
+};
 
 fn zeros_array2<const N: usize>(rows: usize, cols: usize) -> [Array2<Real>; N] {
     from_fn(|_| Array2::zeros((rows, cols)))
-}
-
-fn fill_array2<const N: usize>(items: &mut [Array2<Real>; N], value: Real) {
-    for item in items.iter_mut() {
-        item.fill(value);
-    }
-}
-
-/// Compute overlap, dipole and quadrupole blocks together for a CGTO pair.
-///
-/// The operator center matches tblite: moments are built around the `i` center.
-pub(crate) fn multipole_cgto_into(
-    cgto_j: &Cgto,
-    cgto_i: &Cgto,
-    r2: Real,
-    vec: &[Real; 3],
-    intcut: Real,
-    workspace: &mut MultipoleCgtoWorkspace,
-) {
-    let nao_i = MSAO[cgto_i.angular];
-    let nao_j = MSAO[cgto_j.angular];
-    let cart_rows = MLAO[cgto_j.angular];
-    let cart_cols = MLAO[cgto_i.angular];
-    workspace.ensure_dims(nao_i, nao_j, cart_rows, cart_cols);
-    workspace.reset();
-
-    let max_lsum = cgto_i.angular + cgto_j.angular;
-
-    // Hoist the Cartesian exponent tables out of the primitive loops: they depend
-    // only on the shell angular momenta, so recomputing them per primitive pair
-    // repeated the same `LX`/`LMAP` lookups. Values and traversal order are
-    // unchanged.
-    let mut li_cart = [[0usize; 3]; MLAO[MAXL]];
-    let mut lj_cart = [[0usize; 3]; MLAO[MAXL]];
-    for (cart, entry) in li_cart.iter_mut().enumerate().take(cart_cols) {
-        let idx = cart + LMAP[cgto_i.angular];
-        *entry = [LX[0][idx], LX[1][idx], LX[2][idx]];
-    }
-    for (cart, entry) in lj_cart.iter_mut().enumerate().take(cart_rows) {
-        let idx = cart + LMAP[cgto_j.angular];
-        *entry = [LX[0][idx], LX[1][idx], LX[2][idx]];
-    }
-
-    // Slice the primitive tables to `nprim` once so the primitive loops walk
-    // slices instead of indexing `Vec`s whose length the optimizer cannot relate
-    // to `nprim`. Traversal order is unchanged.
-    let exponents_i = &cgto_i.exponents[..cgto_i.nprim];
-    let coefficients_i = &cgto_i.coefficients[..cgto_i.nprim];
-    let exponents_j = &cgto_j.exponents[..cgto_j.nprim];
-    let coefficients_j = &cgto_j.coefficients[..cgto_j.nprim];
-
-    for (&ai, &ci) in exponents_i.iter().zip(coefficients_i) {
-        for (&aj, &cj) in exponents_j.iter().zip(coefficients_j) {
-            let eab = ai + aj;
-            let oab: Real = 1.0 / eab;
-            let est = ai * aj * r2 * oab;
-            if est > intcut {
-                continue;
-            }
-
-            let pre = (-est).exp() * SQRT_PI3 * oab.sqrt().powi(3);
-            let rpi = [-vec[0] * aj * oab, -vec[1] * aj * oab, -vec[2] * aj * oab];
-            let rpj = [vec[0] * ai * oab, vec[1] * ai * oab, vec[2] * ai * oab];
-
-            let mut s1d = [0.0; MAXL2 + 3];
-            for (l, value) in s1d.iter_mut().enumerate().take(max_lsum + 3) {
-                *value = overlap_1d(l, eab);
-            }
-            let cc = ci * cj * pre;
-
-            for (mli, li) in li_cart.iter().enumerate().take(cart_cols) {
-                for (mlj, lj) in lj_cart.iter().enumerate().take(cart_rows) {
-                    let mut m0 = [0.0; 3];
-                    let mut m1 = [0.0; 3];
-                    let mut m2 = [0.0; 3];
-
-                    for k in 0..3 {
-                        let mut vv = [0.0; MAXL2 + 1];
-                        let mut vi = [0.0; MAXL + 1];
-                        let mut vj = [0.0; MAXL + 1];
-                        vi[li[k]] = 1.0;
-                        vj[lj[k]] = 1.0;
-
-                        horizontal_shift(rpi[k], li[k], &mut vi);
-                        horizontal_shift(rpj[k], lj[k], &mut vj);
-                        form_product(&vi, &vj, li[k], lj[k], &mut vv);
-
-                        // `windows(3)` hands the (l, l+1, l+2) triple of `s1d` to
-                        // the body as one fixed-length slice, so the three shifted
-                        // reads need no separate bounds check.
-                        for (&coeff, s) in vv[..=li[k] + lj[k]].iter().zip(s1d.windows(3)) {
-                            m0[k] += s[0] * coeff;
-                            m1[k] += s[1] * coeff;
-                            m2[k] += s[2] * coeff;
-                        }
-                    }
-
-                    let overlap = m0[0] * m0[1] * m0[2];
-                    let mx1 = m1[0] * m0[1] * m0[2];
-                    let my1 = m0[0] * m1[1] * m0[2];
-                    let mz1 = m0[0] * m0[1] * m1[2];
-                    let mxx = m2[0] * m0[1] * m0[2];
-                    let myy = m0[0] * m2[1] * m0[2];
-                    let mzz = m0[0] * m0[1] * m2[2];
-                    let mxy = m1[0] * m1[1] * m0[2];
-                    let mxz = m1[0] * m0[1] * m1[2];
-                    let myz = m0[0] * m1[1] * m1[2];
-
-                    let px = rpi[0];
-                    let py = rpi[1];
-                    let pz = rpi[2];
-
-                    let dipole_x = (m1[0] + px * m0[0]) * m0[1] * m0[2];
-                    let dipole_y = m0[0] * (m1[1] + py * m0[1]) * m0[2];
-                    let dipole_z = m0[0] * m0[1] * (m1[2] + pz * m0[2]);
-
-                    let xx = px * px * overlap + 2.0 * px * mx1 + mxx;
-                    let yy = py * py * overlap + 2.0 * py * my1 + myy;
-                    let zz = pz * pz * overlap + 2.0 * pz * mz1 + mzz;
-                    let xy = px * py * overlap + px * my1 + py * mx1 + mxy;
-                    let xz = px * pz * overlap + px * mz1 + pz * mx1 + mxz;
-                    let yz = py * pz * overlap + py * mz1 + pz * my1 + myz;
-
-                    workspace.overlap_cart[[mlj, mli]] += cc * overlap;
-                    workspace.dipole_cart[0][[mlj, mli]] += cc * dipole_x;
-                    workspace.dipole_cart[1][[mlj, mli]] += cc * dipole_y;
-                    workspace.dipole_cart[2][[mlj, mli]] += cc * dipole_z;
-                    workspace.quadrupole_cart[0][[mlj, mli]] += cc * xx;
-                    workspace.quadrupole_cart[1][[mlj, mli]] += cc * xy;
-                    workspace.quadrupole_cart[2][[mlj, mli]] += cc * xz;
-                    workspace.quadrupole_cart[3][[mlj, mli]] += cc * yy;
-                    workspace.quadrupole_cart[4][[mlj, mli]] += cc * yz;
-                    workspace.quadrupole_cart[5][[mlj, mli]] += cc * zz;
-                }
-            }
-        }
-    }
-
-    transform0(
-        cgto_j.angular,
-        cgto_i.angular,
-        &workspace.overlap_cart,
-        &mut workspace.overlap,
-    );
-    for k in 0..3 {
-        transform0(
-            cgto_j.angular,
-            cgto_i.angular,
-            &workspace.dipole_cart[k],
-            &mut workspace.dipole[k],
-        );
-    }
-    for k in 0..6 {
-        transform0(
-            cgto_j.angular,
-            cgto_i.angular,
-            &workspace.quadrupole_cart[k],
-            &mut workspace.quadrupole[k],
-        );
-    }
-
-    apply_traceless_cartesian_projection(&mut workspace.quadrupole);
-}
-
-fn apply_traceless_cartesian_projection(quadrupole: &mut QuadrupoleIntegrals) {
-    let (nao_j, nao_i) = quadrupole[0].dim();
-    for j in 0..nao_j {
-        for i in 0..nao_i {
-            let qxx = quadrupole[0][[j, i]];
-            let qxy = quadrupole[1][[j, i]];
-            let qxz = quadrupole[2][[j, i]];
-            let qyy = quadrupole[3][[j, i]];
-            let qyz = quadrupole[4][[j, i]];
-            let qzz = quadrupole[5][[j, i]];
-            let tr = 0.5 * (qxx + qyy + qzz);
-
-            quadrupole[0][[j, i]] = 1.5 * qxx - tr;
-            quadrupole[1][[j, i]] = 1.5 * qxy;
-            quadrupole[2][[j, i]] = 1.5 * qxz;
-            quadrupole[3][[j, i]] = 1.5 * qyy - tr;
-            quadrupole[4][[j, i]] = 1.5 * qyz;
-            quadrupole[5][[j, i]] = 1.5 * qzz - tr;
-        }
-    }
 }
 
 struct BasisAdapter<'a> {
@@ -388,64 +126,6 @@ impl<'a> BasisAdapter<'a> {
 }
 
 impl<'a> OverlapBasis for BasisAdapter<'a> {
-    fn nao(&self) -> usize {
-        self.basis.nao()
-    }
-
-    fn nsh_id(&self, izp: usize) -> usize {
-        *self
-            .basis
-            .nsh_id
-            .get(izp)
-            .expect("validated basis: missing nsh_id mapping")
-    }
-
-    fn nsh_at(&self, iat: usize) -> usize {
-        *self
-            .basis
-            .nsh_at
-            .get(iat)
-            .expect("validated basis: missing nsh_at mapping")
-    }
-
-    fn ish_at(&self, iat: usize) -> usize {
-        *self
-            .basis
-            .ish_at
-            .get(iat)
-            .expect("validated basis: missing ish_at mapping")
-    }
-
-    fn sh2type(&self, ish: usize) -> usize {
-        *self
-            .basis
-            .sh2type
-            .get(ish)
-            .expect("validated basis: missing sh2type mapping")
-    }
-
-    fn iao_sh(&self, ish: usize) -> usize {
-        *self
-            .basis
-            .iao_sh
-            .get(ish)
-            .expect("validated basis: missing iao_sh mapping")
-    }
-
-    fn cgto(&self, ish: usize, izp: usize) -> &Cgto {
-        self.cgto_for_shell(ish, izp)
-    }
-
-    fn intcut(&self) -> Real {
-        self.basis.intcut
-    }
-
-    fn cutoff(&self) -> Real {
-        self.basis.realspace_cutoff(None)
-    }
-}
-
-impl<'a> DipoleBasis for BasisAdapter<'a> {
     fn nao(&self) -> usize {
         self.basis.nao()
     }
@@ -742,33 +422,142 @@ fn compute_offsite_multipole_owner(
     block
 }
 
+enum MultipoleTarget<'a> {
+    Dense {
+        dipole: &'a mut DipoleIntegrals,
+        quadrupole: &'a mut QuadrupoleIntegrals,
+    },
+    ShellBlocks {
+        nsh: usize,
+        blocks: &'a mut [Option<Vec<Real>>],
+    },
+    None,
+}
+
+impl MultipoleTarget<'_> {
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn add_element(
+        &mut self,
+        row_shell: usize,
+        col_shell: usize,
+        row_start: usize,
+        nrows: usize,
+        col_start: usize,
+        ncols: usize,
+        local_row: usize,
+        local_col: usize,
+        d: &[Real; 3],
+        q: &[Real; 6],
+    ) {
+        match self {
+            Self::Dense { dipole, quadrupole } => {
+                let row = row_start + local_row;
+                let col = col_start + local_col;
+                for dim in 0..3 {
+                    dipole[dim][[row, col]] += d[dim];
+                }
+                for dim in 0..6 {
+                    quadrupole[dim][[row, col]] += q[dim];
+                }
+            }
+            Self::ShellBlocks { nsh, blocks } => {
+                let block_len = nrows * ncols;
+                if block_len == 0 {
+                    return;
+                }
+                let buf = blocks[col_shell * *nsh + row_shell]
+                    .get_or_insert_with(|| vec![0.0; 9 * block_len]);
+                let offset = local_row * ncols + local_col;
+                for dim in 0..3 {
+                    buf[dim * block_len + offset] += d[dim];
+                }
+                for dim in 0..6 {
+                    buf[(3 + dim) * block_len + offset] += q[dim];
+                }
+            }
+            Self::None => {}
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn assign_owner_direction(
     values: &[[Real; MULTIPOLE_OWNER_COMPONENTS]],
+    row_shell: usize,
+    col_shell: usize,
     row_start: usize,
     nrows: usize,
     col_start: usize,
     ncols: usize,
     overlap: &mut Array2<Real>,
-    dipole: &mut DipoleIntegrals,
-    quadrupole: &mut QuadrupoleIntegrals,
+    target: &mut MultipoleTarget<'_>,
     local_centered_vector_matrix: &mut Option<Array2<Real>>,
 ) {
     debug_assert_eq!(values.len(), nrows * ncols);
-    for local_row in 0..nrows {
-        for local_col in 0..ncols {
-            let row = row_start + local_row;
-            let col = col_start + local_col;
-            let value = values[local_row * ncols + local_col];
-            overlap[[row, col]] = value[0];
-            for component in 0..3 {
-                dipole[component][[row, col]] = value[1 + component];
+    match target {
+        MultipoleTarget::Dense { dipole, quadrupole } => {
+            for local_row in 0..nrows {
+                for local_col in 0..ncols {
+                    let row = row_start + local_row;
+                    let col = col_start + local_col;
+                    let value = values[local_row * ncols + local_col];
+                    overlap[[row, col]] = value[0];
+                    for component in 0..3 {
+                        dipole[component][[row, col]] = value[1 + component];
+                    }
+                    for component in 0..6 {
+                        quadrupole[component][[row, col]] = value[4 + component];
+                    }
+                    if let Some(matrix) = local_centered_vector_matrix.as_mut() {
+                        matrix[[row, col]] = value[MULTIPOLE_OWNER_H1_COMPONENT];
+                    }
+                }
             }
-            for component in 0..6 {
-                quadrupole[component][[row, col]] = value[4 + component];
+        }
+        MultipoleTarget::ShellBlocks { nsh, blocks } => {
+            let block_len = nrows * ncols;
+            let mut any_multipole_nonzero = false;
+            for local_row in 0..nrows {
+                for local_col in 0..ncols {
+                    let row = row_start + local_row;
+                    let col = col_start + local_col;
+                    let value = values[local_row * ncols + local_col];
+                    overlap[[row, col]] = value[0];
+                    any_multipole_nonzero |= value[1..10].iter().any(|&v| v != 0.0);
+                    if let Some(matrix) = local_centered_vector_matrix.as_mut() {
+                        matrix[[row, col]] = value[MULTIPOLE_OWNER_H1_COMPONENT];
+                    }
+                }
             }
-            if let Some(matrix) = local_centered_vector_matrix.as_mut() {
-                matrix[[row, col]] = value[MULTIPOLE_OWNER_H1_COMPONENT];
+            if block_len > 0 && any_multipole_nonzero {
+                let buf = blocks[col_shell * *nsh + row_shell]
+                    .get_or_insert_with(|| vec![0.0; 9 * block_len]);
+                for local_row in 0..nrows {
+                    for local_col in 0..ncols {
+                        let offset = local_row * ncols + local_col;
+                        let value = values[offset];
+                        for component in 0..3 {
+                            buf[component * block_len + offset] = value[1 + component];
+                        }
+                        for component in 0..6 {
+                            buf[(3 + component) * block_len + offset] = value[4 + component];
+                        }
+                    }
+                }
+            }
+        }
+        MultipoleTarget::None => {
+            for local_row in 0..nrows {
+                for local_col in 0..ncols {
+                    let row = row_start + local_row;
+                    let col = col_start + local_col;
+                    let value = values[local_row * ncols + local_col];
+                    overlap[[row, col]] = value[0];
+                    if let Some(matrix) = local_centered_vector_matrix.as_mut() {
+                        matrix[[row, col]] = value[MULTIPOLE_OWNER_H1_COMPONENT];
+                    }
+                }
             }
         }
     }
@@ -779,32 +568,33 @@ fn materialize_multipole_owner(
     owner: &MultipoleShellPairOwner<'_>,
     block: &MultipoleOwnerBlock,
     overlap: &mut Array2<Real>,
-    dipole: &mut DipoleIntegrals,
-    quadrupole: &mut QuadrupoleIntegrals,
+    target: &mut MultipoleTarget<'_>,
     local_centered_vector_matrix: &mut Option<Array2<Real>>,
 ) {
     let directed_values = owner.directed_value_count();
     assign_owner_direction(
         &block.values[..directed_values],
+        owner.lo_shell,
+        owner.hi_shell,
         owner.lo_start,
         owner.lo_nao,
         owner.hi_start,
         owner.hi_nao,
         overlap,
-        dipole,
-        quadrupole,
+        target,
         local_centered_vector_matrix,
     );
     if owner.lo_shell != owner.hi_shell {
         assign_owner_direction(
             &block.values[directed_values..],
+            owner.hi_shell,
+            owner.lo_shell,
             owner.hi_start,
             owner.hi_nao,
             owner.lo_start,
             owner.lo_nao,
             overlap,
-            dipole,
-            quadrupole,
+            target,
             local_centered_vector_matrix,
         );
     }
@@ -816,16 +606,18 @@ fn materialize_multipole_owner(
 ///
 /// This function computes overlap, dipole, and quadrupole integrals in a single
 /// pass over shell pairs, using the fused multipole_cgto_into kernel.
-fn compute_multipole_fused_impl<F>(
+#[allow(clippy::too_many_arguments)]
+fn compute_multipole_fused_into_target<F>(
     basis: &BasisSet,
     structure: &Structure,
     lattice: Option<&Lattice>,
+    mut target: MultipoleTarget<'_>,
     local_centered_vector_field: Option<ArrayView2<'_, Real>>,
     local_centered_vector_density: Option<ArrayView2<'_, Real>>,
     parallel_workers: usize,
     mut image_sink: F,
 ) -> mctc::env::Result<(
-    MultipoleIntegrals,
+    Array2<Real>,
     Option<Array2<Real>>,
     Option<Array2<Real>>,
 )>
@@ -839,8 +631,6 @@ where
 
     let nao = basis.nao();
     let mut overlap = Array2::zeros((nao, nao));
-    let mut dipole = zeros_array2::<3>(nao, nao);
-    let mut quadrupole = zeros_array2::<6>(nao, nao);
     if let Some(field) = local_centered_vector_field {
         if field.dim() != (structure.natoms, 3) {
             return Err(MctcError::InvalidInput(format!(
@@ -1000,30 +790,27 @@ where
                                 let col = ii + iao;
                                 let s = s_block[[jao, iao]];
                                 overlap[[row, col]] += s;
-                                for dim in 0..3 {
-                                    dipole[dim][[row, col]] += d_block[dim][[jao, iao]];
-                                }
-                                for dim in 0..6 {
-                                    quadrupole[dim][[row, col]] += q_block[dim][[jao, iao]];
-                                }
+                                let di = [
+                                    d_block[0][[jao, iao]],
+                                    d_block[1][[jao, iao]],
+                                    d_block[2][[jao, iao]],
+                                ];
+                                let qi = [
+                                    q_block[0][[jao, iao]],
+                                    q_block[1][[jao, iao]],
+                                    q_block[2][[jao, iao]],
+                                    q_block[3][[jao, iao]],
+                                    q_block[4][[jao, iao]],
+                                    q_block[5][[jao, iao]],
+                                ];
+                                target.add_element(
+                                    j_shell, i_shell, jj, nao_j, ii, nao_i, jao, iao, &di, &qi,
+                                );
 
                                 if let (Some(field), Some(matrix)) = (
                                     local_centered_vector_field,
                                     local_centered_vector_matrix.as_mut(),
                                 ) {
-                                    let di = [
-                                        d_block[0][[jao, iao]],
-                                        d_block[1][[jao, iao]],
-                                        d_block[2][[jao, iao]],
-                                    ];
-                                    let qi = [
-                                        q_block[0][[jao, iao]],
-                                        q_block[1][[jao, iao]],
-                                        q_block[2][[jao, iao]],
-                                        q_block[3][[jao, iao]],
-                                        q_block[4][[jao, iao]],
-                                        q_block[5][[jao, iao]],
-                                    ];
                                     let (dj, _) = shift_operator_values(&vec, s, &di, &qi);
                                     let mut value = 0.0;
                                     for component in 0..3 {
@@ -1041,19 +828,6 @@ where
                                     local_centered_vector_density,
                                     local_centered_vector_adjoint.as_mut(),
                                 ) {
-                                    let di = [
-                                        d_block[0][[jao, iao]],
-                                        d_block[1][[jao, iao]],
-                                        d_block[2][[jao, iao]],
-                                    ];
-                                    let qi = [
-                                        q_block[0][[jao, iao]],
-                                        q_block[1][[jao, iao]],
-                                        q_block[2][[jao, iao]],
-                                        q_block[3][[jao, iao]],
-                                        q_block[4][[jao, iao]],
-                                        q_block[5][[jao, iao]],
-                                    ];
                                     let (dj, _) = shift_operator_values(&vec, s, &di, &qi);
                                     // Match the H1 matrix writer above: translated self
                                     // images contribute once; distinct atoms also write
@@ -1072,27 +846,11 @@ where
                                 }
 
                                 if iat != jat {
-                                    let di = [
-                                        d_block[0][[jao, iao]],
-                                        d_block[1][[jao, iao]],
-                                        d_block[2][[jao, iao]],
-                                    ];
-                                    let qi = [
-                                        q_block[0][[jao, iao]],
-                                        q_block[1][[jao, iao]],
-                                        q_block[2][[jao, iao]],
-                                        q_block[3][[jao, iao]],
-                                        q_block[4][[jao, iao]],
-                                        q_block[5][[jao, iao]],
-                                    ];
                                     let (dj, qj) = shift_operator_values(&vec, s, &di, &qi);
                                     overlap[[col, row]] += s;
-                                    for dim in 0..3 {
-                                        dipole[dim][[col, row]] += dj[dim];
-                                    }
-                                    for dim in 0..6 {
-                                        quadrupole[dim][[col, row]] += qj[dim];
-                                    }
+                                    target.add_element(
+                                        i_shell, j_shell, ii, nao_i, jj, nao_j, iao, jao, &dj, &qj,
+                                    );
                                 }
                             }
                         }
@@ -1290,8 +1048,7 @@ where
                     owner,
                     &block,
                     &mut overlap,
-                    &mut dipole,
-                    &mut quadrupole,
+                    &mut target,
                     &mut local_centered_vector_matrix,
                 );
             }
@@ -1336,12 +1093,22 @@ where
                         let col = ii + iao;
                         let s = s_block[[jao, iao]];
                         overlap[[row, col]] += s;
-                        for dim in 0..3 {
-                            dipole[dim][[row, col]] += d_block[dim][[jao, iao]];
-                        }
-                        for dim in 0..6 {
-                            quadrupole[dim][[row, col]] += q_block[dim][[jao, iao]];
-                        }
+                        let di = [
+                            d_block[0][[jao, iao]],
+                            d_block[1][[jao, iao]],
+                            d_block[2][[jao, iao]],
+                        ];
+                        let qi = [
+                            q_block[0][[jao, iao]],
+                            q_block[1][[jao, iao]],
+                            q_block[2][[jao, iao]],
+                            q_block[3][[jao, iao]],
+                            q_block[4][[jao, iao]],
+                            q_block[5][[jao, iao]],
+                        ];
+                        target.add_element(
+                            jsh, ish, jj, nao_j, ii, nao_i, jao, iao, &di, &qi,
+                        );
 
                         if let (Some(field), Some(matrix)) = (
                             local_centered_vector_field,
@@ -1349,7 +1116,7 @@ where
                         ) {
                             let mut value = 0.0;
                             for component in 0..3 {
-                                value -= field[[iat, component]] * d_block[component][[jao, iao]];
+                                value -= field[[iat, component]] * di[component];
                             }
                             matrix[[row, col]] += value;
                             if local_ish != local_jsh {
@@ -1367,18 +1134,15 @@ where
                             }
                             for component in 0..3 {
                                 adjoint[[iat, component]] -=
-                                    weight * d_block[component][[jao, iao]];
+                                    weight * di[component];
                             }
                         }
 
                         if local_ish != local_jsh {
                             overlap[[col, row]] += s;
-                            for dim in 0..3 {
-                                dipole[dim][[col, row]] += d_block[dim][[jao, iao]];
-                            }
-                            for dim in 0..6 {
-                                quadrupole[dim][[col, row]] += q_block[dim][[jao, iao]];
-                            }
+                            target.add_element(
+                                ish, jsh, ii, nao_i, jj, nao_j, iao, jao, &di, &qi,
+                            );
                         }
                     }
                 }
@@ -1386,6 +1150,58 @@ where
         }
     }
 
+    Ok((
+        overlap,
+        local_centered_vector_matrix,
+        local_centered_vector_adjoint,
+    ))
+}
+
+fn compute_multipole_fused_impl<F>(
+    basis: &BasisSet,
+    structure: &Structure,
+    lattice: Option<&Lattice>,
+    local_centered_vector_field: Option<ArrayView2<'_, Real>>,
+    local_centered_vector_density: Option<ArrayView2<'_, Real>>,
+    parallel_workers: usize,
+    image_sink: F,
+) -> mctc::env::Result<(
+    MultipoleIntegrals,
+    Option<Array2<Real>>,
+    Option<Array2<Real>>,
+)>
+where
+    F: FnMut([Real; 3], usize, usize, usize, usize, &[Real; 3], &MultipoleCgtoWorkspace, bool),
+{
+    BasisAdapter::validate_for_structure(basis, structure)?;
+    let nao = basis.nao();
+    let mut dipole = [
+        Array2::zeros((nao, nao)),
+        Array2::zeros((nao, nao)),
+        Array2::zeros((nao, nao)),
+    ];
+    let mut quadrupole = [
+        Array2::zeros((nao, nao)),
+        Array2::zeros((nao, nao)),
+        Array2::zeros((nao, nao)),
+        Array2::zeros((nao, nao)),
+        Array2::zeros((nao, nao)),
+        Array2::zeros((nao, nao)),
+    ];
+    let (overlap, local_centered_vector_matrix, local_centered_vector_adjoint) =
+        compute_multipole_fused_into_target(
+            basis,
+            structure,
+            lattice,
+            MultipoleTarget::Dense {
+                dipole: &mut dipole,
+                quadrupole: &mut quadrupole,
+            },
+            local_centered_vector_field,
+            local_centered_vector_density,
+            parallel_workers,
+            image_sink,
+        )?;
     Ok((
         MultipoleIntegrals {
             overlap,
@@ -1395,6 +1211,34 @@ where
         local_centered_vector_matrix,
         local_centered_vector_adjoint,
     ))
+}
+
+/// Compute overlap, per-shell-pair sparse multipole blocks (`col_shell * nsh + row_shell`),
+/// and optional local-centered vector matrix without allocating 9 dense `(nao, nao)` matrices.
+pub(crate) fn compute_multipole_shell_blocks_fused_with_local_centered_vector_field_and_workers(
+    basis: &BasisSet,
+    structure: &Structure,
+    lattice: Option<&Lattice>,
+    field: Option<ArrayView2<'_, Real>>,
+    workers: usize,
+) -> mctc::env::Result<(Array2<Real>, Vec<Option<Vec<Real>>>, Option<Array2<Real>>)> {
+    BasisAdapter::validate_for_structure(basis, structure)?;
+    let nsh = basis.nsh;
+    let mut blocks = vec![None; nsh * nsh];
+    let (overlap, matrix, _) = compute_multipole_fused_into_target(
+        basis,
+        structure,
+        lattice,
+        MultipoleTarget::ShellBlocks {
+            nsh,
+            blocks: &mut blocks,
+        },
+        field,
+        None,
+        workers,
+        |_, _, _, _, _, _, _, _| {},
+    )?;
+    Ok((overlap, blocks, matrix))
 }
 
 pub fn compute_multipole_fused(
@@ -1603,38 +1447,10 @@ pub(crate) fn compute_multipole_fused_local_centered_vector_field_adjoint(
     density: ArrayView2<'_, Real>,
 ) -> mctc::env::Result<Array2<Real>> {
     let (_, _, adjoint) =
-        compute_multipole_fused_impl(basis, structure, lattice, None, Some(density), 1, |_, _, _, _, _, _, _, _| {})?;
+        compute_multipole_fused_into_target(basis, structure, lattice, MultipoleTarget::None, None, Some(density), 1, |_, _, _, _, _, _, _, _| {})?;
     Ok(adjoint.expect("local-centered vector adjoint requested from fused traversal"))
 }
 
-pub(crate) fn shift_operator_values(
-    vec: &[Real; 3],
-    s: Real,
-    di: &[Real; 3],
-    qi: &[Real; 6],
-) -> ([Real; 3], [Real; 6]) {
-    let dj = [di[0] + vec[0] * s, di[1] + vec[1] * s, di[2] + vec[2] * s];
-
-    let qxx = 2.0 * vec[0] * di[0] + vec[0] * vec[0] * s;
-    let qyy = 2.0 * vec[1] * di[1] + vec[1] * vec[1] * s;
-    let qzz = 2.0 * vec[2] * di[2] + vec[2] * vec[2] * s;
-    let qxy = vec[0] * di[1] + vec[1] * di[0] + vec[0] * vec[1] * s;
-    let qxz = vec[0] * di[2] + vec[2] * di[0] + vec[0] * vec[2] * s;
-    let qyz = vec[1] * di[2] + vec[2] * di[1] + vec[1] * vec[2] * s;
-    let tr = 0.5 * (qxx + qyy + qzz);
-
-    // Internal order: [xx, xy, xz, yy, yz, zz].
-    let qj = [
-        qi[0] + 1.5 * qxx - tr,
-        qi[1] + 1.5 * qxy,
-        qi[2] + 1.5 * qxz,
-        qi[3] + 1.5 * qyy - tr,
-        qi[4] + 1.5 * qyz,
-        qi[5] + 1.5 * qzz - tr,
-    ];
-
-    (dj, qj)
-}
 
 /// Compute all multipole integrals
 pub fn compute_multipole(

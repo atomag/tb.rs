@@ -467,6 +467,12 @@ impl Eeqbc2025Model {
         Ok(())
     }
 
+    /// Default atom-count threshold above which [`Self::solve_charges`] routes
+    /// to the matrix-free sparse Jacobi-preconditioned BiCGSTAB solver instead
+    /// of allocating dense `(N+1) x (N+1)` `cmat`/`amat` matrices and running
+    /// $O(N^3)$ LU factorization.
+    const EEQBC_PCG_MIN_NATOMS: usize = 256;
+
     /// Solve the finite EEQBC2025 constrained charge system.
     pub fn solve_charges(
         &self,
@@ -474,6 +480,9 @@ impl Eeqbc2025Model {
         parameters: &Eeqbc2025Parameters,
         cache: &mut Eeqbc2025Cache,
     ) -> Result<()> {
+        if self.natoms() >= Self::EEQBC_PCG_MIN_NATOMS {
+            return self.solve_charges_pcg_into_cache(input, parameters, 1.0e-12, 200, cache);
+        }
         self.validate_solve_input(&input, parameters)?;
         let state = self.coordination_state(
             Eeqbc2025StateInput {
@@ -498,9 +507,211 @@ impl Eeqbc2025Model {
             cache,
         )?;
 
-        let solution = lapack::solve_linear(&cache.amat, &cache.xvec)?;
+        let solution = solve_eeqbc_lu(&cache.amat, &cache.xvec)?;
         for iat in 0..self.natoms() {
             cache.charges[iat] = solution[iat];
+        }
+        Ok(())
+    }
+
+    /// Solve the finite EEQBC2025 constrained charge system using a matrix-free
+    /// Jacobi-preconditioned BiCGSTAB solver with spatial cutoff screening on `C`.
+    ///
+    /// Because `C_ij = 0.5 * sqrt(c_i c_j) * erfc(kbc * (r / rvdw - 1))` decays
+    /// Gaussianly below `1.2e-29` beyond `r > rvdw * (1 + 8 / kbc)`, both `C`
+    /// and `A_ij = C_ij * erf(gamma * r) / r` are strictly sparse in 3D space.
+    /// This method evaluates `C` and `A` on the sparse neighbor graph without
+    /// allocating dense `(N+1) x (N+1)` `cmat`/`amat` matrices.
+    pub fn solve_charges_pcg(
+        &self,
+        input: Eeqbc2025SolveInput<'_>,
+        parameters: &Eeqbc2025Parameters,
+        tolerance: Real,
+        max_iter: usize,
+    ) -> Result<Array1<Real>> {
+        let mut cache = Eeqbc2025Cache {
+            xvec: Array1::zeros(0),
+            amat: Array2::zeros((0, 0)),
+            cmat: Array2::zeros((0, 0)),
+            charges: Array1::zeros(0),
+            potential: Array1::zeros(0),
+            coordination_numbers: Array1::zeros(0),
+            local_charges: Array1::zeros(0),
+            total_charge: 0.0,
+        };
+        self.solve_charges_pcg_into_cache(input, parameters, tolerance, max_iter, &mut cache)?;
+        Ok(cache.charges)
+    }
+
+    fn solve_charges_pcg_into_cache(
+        &self,
+        input: Eeqbc2025SolveInput<'_>,
+        parameters: &Eeqbc2025Parameters,
+        tolerance: Real,
+        max_iter: usize,
+        cache: &mut Eeqbc2025Cache,
+    ) -> Result<()> {
+        self.validate_solve_input(&input, parameters)?;
+        let natoms = self.natoms();
+        resize_or_zero(&mut cache.xvec, natoms + 1);
+        resize_or_zero(&mut cache.charges, natoms);
+        resize_or_zero(&mut cache.potential, natoms);
+        resize_or_zero(&mut cache.coordination_numbers, natoms);
+        resize_or_zero(&mut cache.local_charges, natoms);
+        cache.total_charge = input.total_charge;
+        if natoms == 0 {
+            cache.xvec[0] = input.total_charge;
+            return Ok(());
+        }
+        let state = self.coordination_state(
+            Eeqbc2025StateInput {
+                positions: input.positions,
+                translations: input.translations,
+                total_charge: input.total_charge,
+            },
+            parameters,
+        )?;
+        let coordination_numbers = state.coordination_numbers.as_slice().ok_or_else(|| {
+            Error::InvalidInput("EEQBC2025 coordination state is not contiguous".to_string())
+        })?;
+        let local_charges = state.local_charges.as_slice().ok_or_else(|| {
+            Error::InvalidInput("EEQBC2025 local charge state is not contiguous".to_string())
+        })?;
+        copy_slice_to_array(&mut cache.coordination_numbers, coordination_numbers);
+        copy_slice_to_array(&mut cache.local_charges, local_charges);
+
+        let mut atom_parameters = Vec::with_capacity(natoms);
+        let mut radii = Vec::with_capacity(natoms);
+        let mut hardness = Vec::with_capacity(natoms);
+        let mut chi = Vec::with_capacity(natoms);
+        for iat in 0..natoms {
+            let params = parameters.element(self.atomic_numbers[iat])?;
+            let cn = coordination_numbers[iat];
+            let qloc = local_charges[iat];
+            let radius = eeqbc_effective_radius(params, parameters.global, cn, iat)?;
+            let eta = params.hardness + params.hardness_charge * qloc;
+            let psi = input
+                .external_potential
+                .map(|potential| potential[iat])
+                .unwrap_or(0.0);
+            let chi_i = -params.electronegativity
+                + params.electronegativity_cn * cn
+                + params.electronegativity_charge * qloc
+                + psi;
+            atom_parameters.push(params);
+            radii.push(radius);
+            hardness.push(eta);
+            chi.push(chi_i);
+            cache.potential[iat] = chi_i;
+        }
+
+        // Determine maximum support radius for C_ij.
+        let mut max_rvdw = 0.0_f64;
+        let mut present = self.atomic_numbers.clone();
+        present.sort_unstable();
+        present.dedup();
+        for (i, &zi) in present.iter().enumerate() {
+            for &zj in &present[..=i] {
+                max_rvdw = max_rvdw.max(eeqbc_pair_vdw_radius(
+                    zi,
+                    zj,
+                    parameters.element(zi)?,
+                    parameters.element(zj)?,
+                )?);
+            }
+        }
+        let cap_cutoff =
+            max_rvdw * (1.0 + CAPACITY_TAIL_ARGUMENT / parameters.global.bond_capacity_decay);
+        let adj = crate::adjlist::AdjacencyList::from_coordinates(&input.positions, cap_cutoff);
+
+        // Build sparse CSR-like off-diagonal entries for C and A, plus diagonals.
+        let mut c_diag = vec![0.0; natoms];
+        let mut a_diag = vec![0.0; natoms];
+        let mut row_offsets = Vec::with_capacity(natoms + 1);
+        let mut col_indices = Vec::new();
+        let mut a_offdiag = Vec::new();
+
+        row_offsets.push(0);
+        for iat in 0..natoms {
+            let mut x_i = 0.0;
+            for &jat in adj.neighbors(iat).unwrap_or(&[]) {
+                if jat == iat {
+                    continue;
+                }
+                let distance = finite_pair_distance(input.positions, iat, jat)?;
+                let rvdw = eeqbc_pair_vdw_radius(
+                    self.atomic_numbers[iat],
+                    self.atomic_numbers[jat],
+                    atom_parameters[iat],
+                    atom_parameters[jat],
+                )?;
+                let capacity = eeqbc_bond_capacity(
+                    atom_parameters[iat],
+                    atom_parameters[jat],
+                    parameters.global,
+                    distance,
+                    rvdw,
+                );
+                if capacity == 0.0 {
+                    continue;
+                }
+                c_diag[iat] += capacity;
+                x_i -= capacity * chi[jat];
+                let gam2 = 1.0 / (radii[iat] * radii[iat] + radii[jat] * radii[jat]);
+                let coulomb = libm::erf((distance * distance * gam2).sqrt()) / distance;
+                let aij = -capacity * coulomb;
+                col_indices.push(jat);
+                a_offdiag.push(aij);
+            }
+            x_i += c_diag[iat] * chi[iat];
+            cache.xvec[iat] = x_i;
+            let diag = hardness[iat] + (2.0 / std::f64::consts::PI).sqrt() / radii[iat];
+            a_diag[iat] = 1.0 + c_diag[iat] * diag;
+            row_offsets.push(col_indices.len());
+        }
+        cache.xvec[natoms] = input.total_charge;
+        let xvec_slice = cache.xvec.as_slice().ok_or_else(|| {
+            Error::InvalidInput("EEQBC2025 xvec is not contiguous".to_string())
+        })?;
+
+        // Solve the saddle-point system:
+        //   M q + 1 * lambda = b
+        //   1^T q            = Q_tot
+        // via two Jacobi-preconditioned BiCGSTAB solves with M:
+        //   M u = b,   M v = 1,   lambda = (1^T u - Q_tot) / (1^T v),   q = u - lambda * v.
+        let apply_m = |x: &[Real], out: &mut [Real]| {
+            for i in 0..natoms {
+                let mut acc = a_diag[i] * x[i];
+                for idx in row_offsets[i]..row_offsets[i + 1] {
+                    acc += a_offdiag[idx] * x[col_indices[idx]];
+                }
+                out[i] = acc;
+            }
+        };
+        let inv_diag: Vec<Real> = a_diag
+            .iter()
+            .map(|&d| if d.abs() > 1.0e-14 { 1.0 / d } else { 1.0 })
+            .collect();
+        let u = bicgstab_solve(
+            natoms,
+            &apply_m,
+            &inv_diag,
+            &xvec_slice[..natoms],
+            tolerance,
+            max_iter,
+        )?;
+        let ones = vec![1.0; natoms];
+        let v = bicgstab_solve(natoms, &apply_m, &inv_diag, &ones, tolerance, max_iter)?;
+        let sum_u: Real = u.iter().sum();
+        let sum_v: Real = v.iter().sum();
+        if sum_v.abs() <= 1.0e-15 {
+            return Err(Error::Numerical(
+                "EEQBC2025 PCG solve encountered zero constraint denominator".to_string(),
+            ));
+        }
+        let lambda = (sum_u - input.total_charge) / sum_v;
+        for i in 0..natoms {
+            cache.charges[i] = u[i] - lambda * v[i];
         }
         Ok(())
     }
@@ -548,7 +759,15 @@ impl Eeqbc2025Model {
             cache,
         )?;
 
-        let solution = lapack::solve_linear(&cache.amat, &cache.xvec)?;
+        // Every Cartesian and strain response has the same EEQBC matrix A.
+        // Factor A once with checked-in LAPACK DGETRF/DGETRS and reuse it for
+        // the primal charge solve and all 3N+9 derivative directions.
+        let (response_factors, response_pivots) = lapack::getrf(&cache.amat)?;
+        let response_pivots = Array1::from_vec(response_pivots);
+        let solve_rhs = Array2::from_shape_fn((self.natoms() + 1, 1), |(row, _)| cache.xvec[row]);
+        let solution = lapack::getrs(&response_factors, &solve_rhs, &response_pivots)?
+            .column(0)
+            .to_owned();
         for iat in 0..self.natoms() {
             cache.charges[iat] = solution[iat];
         }
@@ -563,12 +782,6 @@ impl Eeqbc2025Model {
         let solution_slice = solution.as_slice().ok_or_else(|| {
             Error::InvalidInput("EEQBC2025 charge-response solution is not contiguous".to_string())
         })?;
-        // Every Cartesian and strain response has the same EEQBC matrix A.
-        // The differentiated equation changes only its right-hand side, so
-        // factor A once and reuse the checked-in LAPACK DGETRF/DGETRS
-        // translations for all 3N+9 directions.
-        let (response_factors, response_pivots) = lapack::getrf(&cache.amat)?;
-        let response_pivots = Array1::from_vec(response_pivots);
 
         for moved_atom in 0..natoms {
             for cart in 0..3 {
@@ -956,7 +1169,7 @@ impl Eeqbc2025Model {
             cache,
         )?;
 
-        let solution = lapack::solve_linear(&cache.amat, &cache.xvec)?;
+        let solution = solve_eeqbc_lu(&cache.amat, &cache.xvec)?;
         for iat in 0..self.natoms() {
             cache.charges[iat] = solution[iat];
         }
@@ -999,14 +1212,17 @@ impl Eeqbc2025Model {
             &wigner_seitz,
             cache,
         )?;
-        let solution = lapack::solve_linear(&cache.amat, &cache.xvec)?;
+        let (response_factors, response_pivots) = lapack::getrf(&cache.amat)?;
+        let response_pivots = Array1::from_vec(response_pivots);
+        let solve_rhs = Array2::from_shape_fn((self.natoms() + 1, 1), |(row, _)| cache.xvec[row]);
+        let solution = lapack::getrs(&response_factors, &solve_rhs, &response_pivots)?
+            .column(0)
+            .to_owned();
         let solution_slice = solution.as_slice().ok_or_else(|| {
             Error::InvalidInput(
                 "EEQBC2025 periodic charge-response solution is not contiguous".to_string(),
             )
         })?;
-        let (response_factors, response_pivots) = lapack::getrf(&cache.amat)?;
-        let response_pivots = Array1::from_vec(response_pivots);
 
         let natoms = self.natoms();
         let mut dqdr = Array3::<Real>::zeros((3, natoms, natoms));
@@ -1077,14 +1293,17 @@ impl Eeqbc2025Model {
             )));
         }
         self.solve_charges_periodic(input, parameters, cache)?;
-        let solution = lapack::solve_linear(&cache.amat, &cache.xvec)?;
+        let (factors, pivots) = lapack::getrf(&cache.amat)?;
+        let pivots = Array1::from_vec(pivots);
+        let solve_rhs = Array2::from_shape_fn((self.natoms() + 1, 1), |(row, _)| cache.xvec[row]);
+        let solution = lapack::getrs(&factors, &solve_rhs, &pivots)?
+            .column(0)
+            .to_owned();
         let solution_slice = solution.as_slice().ok_or_else(|| {
             Error::InvalidInput(
                 "periodic EEQBC2025 charge-response solution is not contiguous".to_string(),
             )
         })?;
-        let (factors, pivots) = lapack::getrf(&cache.amat)?;
-        let pivots = Array1::from_vec(pivots);
         let mut adjoint_rhs = Array2::<Real>::zeros((self.natoms() + 1, 1));
         for atom in 0..self.natoms() {
             adjoint_rhs[[atom, 0]] = charge_adjoint[atom];
@@ -2952,3 +3171,95 @@ fn copy_slice_to_array(array: &mut Array1<Real>, slice: &[Real]) {
         *dst = src;
     }
 }
+
+fn solve_eeqbc_lu(amat: &Array2<Real>, xvec: &Array1<Real>) -> Result<Array1<Real>> {
+    let (factors, pivots) = lapack::getrf(amat)?;
+    let pivots = Array1::from_vec(pivots);
+    let rhs = Array2::from_shape_fn((xvec.len(), 1), |(row, _)| xvec[row]);
+    Ok(lapack::getrs(&factors, &rhs, &pivots)?.column(0).to_owned())
+}
+
+fn bicgstab_solve<F>(
+    n: usize,
+    apply_a: &F,
+    inv_diag: &[Real],
+    b: &[Real],
+    tolerance: Real,
+    max_iter: usize,
+) -> Result<Vec<Real>>
+where
+    F: Fn(&[Real], &mut [Real]),
+{
+    let mut x = vec![0.0; n];
+    let mut r = b.to_vec();
+    let r_hat = r.clone();
+    let b_norm = b.iter().map(|&v| v * v).sum::<Real>().sqrt().max(1.0);
+    let tol = tolerance.max(1.0e-14) * b_norm;
+    if r.iter().map(|&v| v * v).sum::<Real>().sqrt() <= tol {
+        return Ok(x);
+    }
+
+    let mut rho_prev = 1.0;
+    let mut alpha = 1.0;
+    let mut omega = 1.0;
+    let mut v = vec![0.0; n];
+    let mut p = vec![0.0; n];
+    let mut p_hat = vec![0.0; n];
+    let mut s = vec![0.0; n];
+    let mut s_hat = vec![0.0; n];
+    let mut t = vec![0.0; n];
+
+    for _iter in 0..max_iter.max(1) {
+        let rho: Real = r_hat.iter().zip(r.iter()).map(|(&rh, &ri)| rh * ri).sum();
+        if rho.abs() <= 1.0e-30 {
+            break;
+        }
+        let beta = (rho / rho_prev) * (alpha / omega);
+        for i in 0..n {
+            p[i] = r[i] + beta * (p[i] - omega * v[i]);
+            p_hat[i] = inv_diag[i] * p[i];
+        }
+        apply_a(&p_hat, &mut v);
+        let rhat_v: Real = r_hat.iter().zip(v.iter()).map(|(&rh, &vi)| rh * vi).sum();
+        if rhat_v.abs() <= 1.0e-30 {
+            break;
+        }
+        alpha = rho / rhat_v;
+        let mut s_norm2 = 0.0;
+        for i in 0..n {
+            s[i] = r[i] - alpha * v[i];
+            s_norm2 += s[i] * s[i];
+        }
+        if s_norm2.sqrt() <= tol {
+            for i in 0..n {
+                x[i] += alpha * p_hat[i];
+            }
+            return Ok(x);
+        }
+        for i in 0..n {
+            s_hat[i] = inv_diag[i] * s[i];
+        }
+        apply_a(&s_hat, &mut t);
+        let tt: Real = t.iter().map(|&ti| ti * ti).sum();
+        if tt <= 1.0e-30 {
+            break;
+        }
+        let ts: Real = t.iter().zip(s.iter()).map(|(&ti, &si)| ti * si).sum();
+        omega = ts / tt;
+        let mut r_norm2 = 0.0;
+        for i in 0..n {
+            x[i] += alpha * p_hat[i] + omega * s_hat[i];
+            r[i] = s[i] - omega * t[i];
+            r_norm2 += r[i] * r[i];
+        }
+        if r_norm2.sqrt() <= tol || omega.abs() <= 1.0e-30 {
+            return Ok(x);
+        }
+        rho_prev = rho;
+    }
+
+    Err(Error::Numerical(
+        "EEQBC2025 BiCGSTAB solver did not converge within max_iter".to_string(),
+    ))
+}
+

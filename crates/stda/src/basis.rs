@@ -5,7 +5,7 @@ use mctc::lattice::lattice_translations_for_periodic_lattice;
 use tb::basis::r#type::{BasisSet, Cgto};
 use tb::basis::slater::slater_to_gaussian;
 use tb::error::{Error, Result};
-use tb::integral::{dipole, kinetic, overlap};
+use tb::integral::overlap;
 
 use super::parameters::{element, ElementParams, ShellKind, ShellParam, ShellType, StdaParams};
 
@@ -529,8 +529,6 @@ macro_rules! impl_integral_basis {
 }
 
 impl_integral_basis!(overlap::Basis);
-impl_integral_basis!(kinetic::Basis);
-impl_integral_basis!(dipole::Basis);
 
 #[cfg(test)]
 mod tests {

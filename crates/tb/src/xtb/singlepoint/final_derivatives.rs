@@ -5,6 +5,9 @@ fn resident_periodic_response_requested(
 ) -> bool {
     cfg!(feature = "webgpu")
         && calc.h0.is_gxtb() && mol.periodic == PeriodicBoundary::Bulk
+        && !calc.is_spin_polarized()
+        && mol.num_unpaired == 0
+        && accuracy.initial_magnetic_moments.is_none()
         && accuracy.gxtb_execution.scf.resolve_for_geometry(calc.basis.nao(), mol.periodic)
             .uses_resident_scf()
 }

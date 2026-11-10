@@ -504,9 +504,7 @@ impl ShellCoulombCache {
         structure: &Structure,
         basis: &BasisSet,
     ) -> crate::error::Result<Array2<f64>> {
-        let hubbard = model.charge.hubbard.as_ref().ok_or_else(|| {
-            Error::InvalidInput("effective Coulomb model has no Hubbard tensor".to_string())
-        })?;
+        let hubbard = ShellHubbardSource::from_charge(&model.charge)?;
         let atom_types = model.charge.atom_types.as_deref();
         if structure.periodic == mctc::io::PeriodicBoundary::None {
             Ok(build_damat_dgamma_0d(
@@ -542,9 +540,10 @@ impl ShellCoulombCache {
         basis: &BasisSet,
         mut emit: impl FnMut(usize, usize, [f64; 3]) -> crate::error::Result<()>,
     ) -> crate::error::Result<()> {
-        let hubbard = model.charge.hubbard.as_ref().ok_or_else(|| {
-            Error::InvalidInput("effective Coulomb response has no Hubbard tensor".into())
-        })?;
+        let hubbard = ShellHubbardSource::from_charge_with_message(
+            &model.charge,
+            "effective Coulomb response has no Hubbard tensor",
+        )?;
         let atom_types = model.charge.atom_types.as_deref();
         let geometry = self.periodic_geometry(structure)?.ok_or_else(|| {
             Error::InvalidInput("resident shell response requires a periodic lattice".into())
@@ -801,9 +800,7 @@ fn shell_coulomb_gradient_sigma_into_core(
     gradient: &mut Array2<f64>,
     sigma: &mut Array2<f64>,
 ) -> crate::error::Result<()> {
-    let hubbard = model.charge.hubbard.as_ref().ok_or_else(|| {
-        Error::InvalidInput("effective Coulomb model has no Hubbard tensor".to_string())
-    })?;
+    let hubbard = ShellHubbardSource::from_charge(&model.charge)?;
     let atom_types = model.charge.atom_types.as_deref();
     if qsh.len() != basis.nsh {
         return Err(Error::InvalidInput(format!(
@@ -903,9 +900,7 @@ fn build_shell_coulomb_matrix(
     basis: &BasisSet,
     periodic_geometry: Option<&ShellPeriodicGeometry>,
 ) -> crate::error::Result<Array2<f64>> {
-    let hubbard = model.charge.hubbard.as_ref().ok_or_else(|| {
-        Error::InvalidInput("effective Coulomb model has no Hubbard tensor".to_string())
-    })?;
+    let hubbard = ShellHubbardSource::from_charge(&model.charge)?;
     let atom_types = model.charge.atom_types.as_deref();
 
     let amat = if structure.periodic != mctc::io::PeriodicBoundary::None {
@@ -954,10 +949,10 @@ fn build_shell_coulomb_matrix(
     Ok(amat)
 }
 
-fn accumulate_shell_coulomb_derivs_0d(
+fn accumulate_shell_coulomb_derivs_0d<'a>(
     structure: &Structure,
     basis: &BasisSet,
-    hubbard: &ndarray::Array4<f64>,
+    hubbard: impl Into<ShellHubbardSource<'a>>,
     atom_types: Option<&[usize]>,
     gexp: f64,
     hubbard_screening: Option<f64>,
@@ -965,6 +960,7 @@ fn accumulate_shell_coulomb_derivs_0d(
     dadr: &mut Array3<f64>,
     dad_l: &mut Array3<f64>,
 ) {
+    let hubbard = hubbard.into();
     if try_accumulate_shell_coulomb_derivs_0d_parallel(
         structure,
         basis,
@@ -997,7 +993,7 @@ fn accumulate_shell_coulomb_derivs_0d(
 fn try_accumulate_shell_coulomb_derivs_0d_parallel(
     structure: &Structure,
     basis: &BasisSet,
-    hubbard: &ndarray::Array4<f64>,
+    hubbard: ShellHubbardSource<'_>,
     atom_types: Option<&[usize]>,
     gexp: f64,
     hubbard_screening: Option<f64>,
@@ -1078,12 +1074,12 @@ fn add_array3_in_place(dst: &mut Array3<f64>, src: &Array3<f64>) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn accumulate_shell_coulomb_derivs_0d_range(
+fn accumulate_shell_coulomb_derivs_0d_range<'a>(
     atom_range: Range<usize>,
     structure: &Structure,
     basis: &BasisSet,
-    hubbard: &ndarray::Array4<f64>,
-    atom_types: Option<&[usize]>,
+    hubbard: impl Into<ShellHubbardSource<'a>>,
+    atom_types: Option<&'a [usize]>,
     gexp: f64,
     hubbard_screening: Option<f64>,
     qsh: &Array1<f64>,
@@ -1153,9 +1149,7 @@ fn quadratic_shell_coulomb_gradient_sigma_0d_into(
     gradient: &mut Array2<f64>,
     sigma: &mut Array2<f64>,
 ) -> crate::error::Result<()> {
-    let hubbard = model.charge.hubbard.as_ref().ok_or_else(|| {
-        Error::InvalidInput("effective Coulomb model has no Hubbard tensor".to_string())
-    })?;
+    let hubbard = ShellHubbardSource::from_charge(&model.charge)?;
     if qsh.len() != basis.nsh || gradient.dim() != (structure.natoms, 3) || sigma.dim() != (3, 3) {
         return Err(Error::InvalidInput(
             "invalid shell Coulomb derivative input/output shape".into(),
@@ -1213,7 +1207,7 @@ fn quadratic_shell_coulomb_gradient_sigma_0d_into(
 /// `dadr[c, A, j] += dG_c q_i`, `dadr[c, B, i] -= dG_c q_j`,
 /// `dadL[c, d, j] += dS_cd q_i` and `dadL[c, d, i] += dS_cd q_j`, which the
 /// contraction turns into `dG_c q_i q_j` on the gradient and `dS_cd q_i q_j`
-/// on the stress (the `1/2` of `E = 1/2 q^T A q` is cancelled by the two
+/// on the stress (the `1/2` of `E = 0.5 q^T A q` is cancelled by the two
 /// symmetric shell terms).  Replacing the quadratic weight `q_i q_j` by the
 /// polarization weight `w_ij = l_i r_j + l_j r_i` therefore yields exactly the
 /// same quantity that three quadratic sweeps produce, in one sweep and without
@@ -1229,9 +1223,7 @@ fn bilinear_shell_coulomb_gradient_sigma_0d(
     left: &Array1<f64>,
     right: &Array1<f64>,
 ) -> crate::error::Result<(Array2<f64>, Array2<f64>)> {
-    let hubbard = model.charge.hubbard.as_ref().ok_or_else(|| {
-        Error::InvalidInput("effective Coulomb model has no Hubbard tensor".to_string())
-    })?;
+    let hubbard = ShellHubbardSource::from_charge(&model.charge)?;
     let atom_types = model.charge.atom_types.as_deref();
     let left = left
         .as_slice()
@@ -1283,7 +1275,7 @@ fn try_bilinear_shell_coulomb_gradient_sigma_0d_parallel<const QUADRATIC: bool>(
     model: &EffectiveCoulomb,
     structure: &Structure,
     basis: &BasisSet,
-    hubbard: &ndarray::Array4<f64>,
+    hubbard: ShellHubbardSource<'_>,
     atom_types: Option<&[usize]>,
     left: &[f64],
     right: &[f64],
@@ -1353,12 +1345,12 @@ fn try_bilinear_shell_coulomb_gradient_sigma_0d_parallel<const QUADRATIC: bool>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn accumulate_bilinear_shell_coulomb_0d_range<const QUADRATIC: bool>(
+fn accumulate_bilinear_shell_coulomb_0d_range<'a, const QUADRATIC: bool>(
     atom_range: Range<usize>,
     structure: &Structure,
     basis: &BasisSet,
-    hubbard: &ndarray::Array4<f64>,
-    atom_types: Option<&[usize]>,
+    hubbard: impl Into<ShellHubbardSource<'a>>,
+    atom_types: Option<&'a [usize]>,
     gexp: f64,
     hubbard_screening: Option<f64>,
     left: &[f64],
@@ -1420,11 +1412,11 @@ fn accumulate_bilinear_shell_coulomb_0d_range<const QUADRATIC: bool>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn accumulate_shell_coulomb_derivs_3d(
+fn accumulate_shell_coulomb_derivs_3d<'a>(
     model: &EffectiveCoulomb,
     structure: &Structure,
     basis: &BasisSet,
-    hubbard: &ndarray::Array4<f64>,
+    hubbard: impl Into<ShellHubbardSource<'a>>,
     atom_types: Option<&[usize]>,
     qsh: &Array1<f64>,
     periodic_geometry: Option<&ShellPeriodicGeometry>,
@@ -1432,6 +1424,7 @@ fn accumulate_shell_coulomb_derivs_3d(
     dadr: &mut Array3<f64>,
     dad_l: &mut Array3<f64>,
 ) -> crate::error::Result<()> {
+    let hubbard = hubbard.into();
     let geometry_storage;
     let geometry = if let Some(periodic_geometry) = periodic_geometry {
         periodic_geometry
@@ -1840,14 +1833,15 @@ fn accumulate_self_diag_coulomb_strain(
     }
 }
 
-fn build_amat_0d(
+fn build_amat_0d<'a>(
     structure: &Structure,
     basis: &BasisSet,
-    hubbard: &ndarray::Array4<f64>,
+    hubbard: impl Into<ShellHubbardSource<'a>>,
     atom_types: Option<&[usize]>,
     gexp: f64,
     hubbard_screening: Option<f64>,
 ) -> Array2<f64> {
+    let hubbard = hubbard.into();
     let mut amat = Array2::zeros((basis.nsh, basis.nsh));
 
     for iat in 0..structure.natoms {
@@ -1898,14 +1892,15 @@ fn build_amat_0d(
     amat
 }
 
-fn build_amat_3d(
+fn build_amat_3d<'a>(
     model: &EffectiveCoulomb,
     structure: &Structure,
     basis: &BasisSet,
-    hubbard: &ndarray::Array4<f64>,
+    hubbard: impl Into<ShellHubbardSource<'a>>,
     atom_types: Option<&[usize]>,
     periodic_geometry: Option<&ShellPeriodicGeometry>,
 ) -> crate::error::Result<Array2<f64>> {
+    let hubbard = hubbard.into();
     let geometry_storage;
     let geometry = if let Some(periodic_geometry) = periodic_geometry {
         periodic_geometry
@@ -2038,14 +2033,15 @@ fn build_amat_3d(
     Ok(amat)
 }
 
-fn build_damat_dgamma_0d(
+fn build_damat_dgamma_0d<'a>(
     structure: &Structure,
     basis: &BasisSet,
-    hubbard: &ndarray::Array4<f64>,
+    hubbard: impl Into<ShellHubbardSource<'a>>,
     atom_types: Option<&[usize]>,
     gexp: f64,
     hubbard_screening: Option<f64>,
 ) -> Array2<f64> {
+    let hubbard = hubbard.into();
     let mut derivative = Array2::zeros((basis.nsh, basis.nsh));
 
     for iat in 0..structure.natoms {
@@ -2089,14 +2085,15 @@ fn build_damat_dgamma_0d(
     derivative
 }
 
-fn build_damat_dgamma_3d(
+fn build_damat_dgamma_3d<'a>(
     model: &EffectiveCoulomb,
     structure: &Structure,
     basis: &BasisSet,
-    hubbard: &ndarray::Array4<f64>,
+    hubbard: impl Into<ShellHubbardSource<'a>>,
     atom_types: Option<&[usize]>,
     geometry: &ShellPeriodicGeometry,
 ) -> crate::error::Result<Array2<f64>> {
+    let hubbard = hubbard.into();
     let lattice = structure
         .lattice
         .as_ref()
@@ -2186,8 +2183,39 @@ fn build_damat_dgamma_3d(
     Ok(derivative)
 }
 
-fn shell_pair_hubbard(
-    hubbard: &ndarray::Array4<f64>,
+#[derive(Clone, Copy)]
+enum ShellHubbardSource<'a> {
+    Tensor(&'a ndarray::Array4<f64>),
+    HarmonicShellHardness(&'a Array2<f64>),
+}
+
+impl<'a> ShellHubbardSource<'a> {
+    fn from_charge(charge: &'a crate::coulomb::charge::ChargeCoulomb) -> crate::error::Result<Self> {
+        Self::from_charge_with_message(charge, "effective Coulomb model has no Hubbard tensor")
+    }
+
+    fn from_charge_with_message(
+        charge: &'a crate::coulomb::charge::ChargeCoulomb,
+        message: &str,
+    ) -> crate::error::Result<Self> {
+        if let Some(shell_hardness) = charge.shell_hardness.as_ref() {
+            Ok(Self::HarmonicShellHardness(shell_hardness))
+        } else if let Some(hubbard) = charge.hubbard.as_ref() {
+            Ok(Self::Tensor(hubbard))
+        } else {
+            Err(Error::InvalidInput(message.to_string()))
+        }
+    }
+}
+
+impl<'a> From<&'a ndarray::Array4<f64>> for ShellHubbardSource<'a> {
+    fn from(hubbard: &'a ndarray::Array4<f64>) -> Self {
+        Self::Tensor(hubbard)
+    }
+}
+
+fn shell_pair_hubbard<'a>(
+    hubbard: impl Into<ShellHubbardSource<'a>>,
     atom_types: Option<&[usize]>,
     _basis: &BasisSet,
     structure: &Structure,
@@ -2196,6 +2224,7 @@ fn shell_pair_hubbard(
     local_ish: usize,
     local_jsh: usize,
 ) -> f64 {
+    let hubbard = hubbard.into();
     let zi = match atom_types {
         Some(types) => *types
             .get(iat)
@@ -2208,14 +2237,30 @@ fn shell_pair_hubbard(
             .expect("shell Coulomb atom-type table is shorter than the structure"),
         None => structure.elements[jat].atomic_number() as usize,
     };
-    assert!(
-        local_jsh < hubbard.shape()[0]
-            && local_ish < hubbard.shape()[1]
-            && zj < hubbard.shape()[2]
-            && zi < hubbard.shape()[3],
-        "shell Coulomb Hubbard tensor does not cover the requested shell/species pair"
-    );
-    let gam = hubbard[[local_jsh, local_ish, zj, zi]];
+    let gam = match hubbard {
+        ShellHubbardSource::Tensor(hubbard) => {
+            assert!(
+                local_jsh < hubbard.shape()[0]
+                    && local_ish < hubbard.shape()[1]
+                    && zj < hubbard.shape()[2]
+                    && zi < hubbard.shape()[3],
+                "shell Coulomb Hubbard tensor does not cover the requested shell/species pair"
+            );
+            hubbard[[local_jsh, local_ish, zj, zi]]
+        }
+        ShellHubbardSource::HarmonicShellHardness(shell_hardness) => {
+            assert!(
+                local_jsh < shell_hardness.nrows()
+                    && local_ish < shell_hardness.nrows()
+                    && zj < shell_hardness.ncols()
+                    && zi < shell_hardness.ncols(),
+                "shell Coulomb Hubbard tensor does not cover the requested shell/species pair"
+            );
+            let ui = shell_hardness[[local_ish, zi]];
+            let uj = shell_hardness[[local_jsh, zj]];
+            2.0 / (1.0 / ui + 1.0 / uj)
+        }
+    };
     gam.max(1.0e-12)
 }
 
@@ -2228,7 +2273,7 @@ fn shell_pair_hubbard(
 /// block into a contiguous scratch buffer.  Every returned value is identical
 /// to what [`shell_pair_hubbard`] returns for the same arguments.
 struct ShellHubbardBlocks<'a> {
-    hubbard: &'a ndarray::Array4<f64>,
+    source: ShellHubbardSource<'a>,
     atom_types: Option<&'a [usize]>,
     max_jsh: usize,
     max_ish: usize,
@@ -2237,15 +2282,31 @@ struct ShellHubbardBlocks<'a> {
 }
 
 impl<'a> ShellHubbardBlocks<'a> {
-    fn new(hubbard: &'a ndarray::Array4<f64>, atom_types: Option<&'a [usize]>) -> Self {
-        let shape = hubbard.shape();
+    fn new(source: impl Into<ShellHubbardSource<'a>>, atom_types: Option<&'a [usize]>) -> Self {
+        let source = source.into();
+        let (max_jsh, max_ish, max_zj, max_zi) = match source {
+            ShellHubbardSource::Tensor(hubbard) => {
+                let shape = hubbard.shape();
+                (
+                    shape[0].saturating_sub(1),
+                    shape[1].saturating_sub(1),
+                    shape[2].saturating_sub(1),
+                    shape[3].saturating_sub(1),
+                )
+            }
+            ShellHubbardSource::HarmonicShellHardness(shell_hardness) => {
+                let mshell = shell_hardness.nrows().saturating_sub(1);
+                let nat = shell_hardness.ncols().saturating_sub(1);
+                (mshell, mshell, nat, nat)
+            }
+        };
         Self {
-            hubbard,
+            source,
             atom_types,
-            max_jsh: shape[0].saturating_sub(1),
-            max_ish: shape[1].saturating_sub(1),
-            max_zj: shape[2].saturating_sub(1),
-            max_zi: shape[3].saturating_sub(1),
+            max_jsh,
+            max_ish,
+            max_zj,
+            max_zi,
         }
     }
 
@@ -2294,10 +2355,24 @@ impl<'a> ShellHubbardBlocks<'a> {
             out.len() >= nsh_i * nsh_j,
             "shell Coulomb Hubbard scratch block is too small"
         );
-        for local_ish in 0..nsh_i {
-            for local_jsh in 0..nsh_j {
-                out[local_ish * nsh_j + local_jsh] =
-                    self.hubbard[[local_jsh, local_ish, zj, zi]].max(1.0e-12);
+        match self.source {
+            ShellHubbardSource::Tensor(hubbard) => {
+                for local_ish in 0..nsh_i {
+                    for local_jsh in 0..nsh_j {
+                        out[local_ish * nsh_j + local_jsh] =
+                            hubbard[[local_jsh, local_ish, zj, zi]].max(1.0e-12);
+                    }
+                }
+            }
+            ShellHubbardSource::HarmonicShellHardness(shell_hardness) => {
+                for local_ish in 0..nsh_i {
+                    let inv_ui = 1.0 / shell_hardness[[local_ish, zi]];
+                    for local_jsh in 0..nsh_j {
+                        let inv_uj = 1.0 / shell_hardness[[local_jsh, zj]];
+                        let gam = 2.0 / (inv_ui + inv_uj);
+                        out[local_ish * nsh_j + local_jsh] = gam.max(1.0e-12);
+                    }
+                }
             }
         }
     }

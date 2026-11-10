@@ -468,7 +468,7 @@ impl Vv10Plan {
             lane_offsets.push(lane_offsets.last().copied().unwrap() + tile.lanes.len());
         }
         let n_tiles = tiles.len();
-        let min_tiles = if cfg!(test) { 64 } else { 16 };
+        let min_tiles = if cfg!(debug_assertions) { 64 } else { 16 };
         let n_threads = if n_tiles >= min_tiles {
             std::thread::available_parallelism().map(|k| k.get()).unwrap_or(1).min(8)
         } else {
@@ -661,7 +661,7 @@ impl Vv10Plan {
         }
         let n_tiles = tiles.len();
         let n_lanes = lane_offsets[n_tiles];
-        let min_tiles = if cfg!(test) { 64 } else { 16 };
+        let min_tiles = if cfg!(debug_assertions) { 64 } else { 16 };
         let n_threads = if n_tiles >= min_tiles {
             std::thread::available_parallelism()
                 .map(|k| k.get())
@@ -933,7 +933,7 @@ impl Vv10Plan {
 
         let n_pts = tan_points.len();
         let n_tiles = tiles.len();
-        let min_tiles = if cfg!(test) { 64 } else { 16 };
+        let min_tiles = if cfg!(debug_assertions) { 64 } else { 16 };
         let n_threads = if n_tiles >= min_tiles {
             std::thread::available_parallelism()
                 .map(|k| k.get())

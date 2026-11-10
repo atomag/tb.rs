@@ -18,6 +18,7 @@ workspace = true
 
 [dependencies]
 atomio = { path = "../../../.tb-deps/packages/atomio", default-features = false }
+atomio-device = { path = "../../../.tb-deps/packages/atomio/device", optional = true }
 tb-core.workspace = true
 tb-scf.workspace = true
 tb-shaders = { workspace = true, optional = true }
@@ -28,6 +29,7 @@ tb-wgxtb.workspace = true
 anyhow.workspace = true
 mctc.workspace = true
 algebra.workspace = true
+integral.workspace = true
 dftd3.workspace = true
 dftd4.workspace = true
 hdf5-lite = { workspace = true, features = ["writer", "read", "checksum"] }
@@ -51,7 +53,7 @@ wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "webgpu"]
 default = ["runtime-diagnostics"]
 runtime-diagnostics = ["algebra/runtime-diagnostics", "tb-core/runtime-diagnostics", "tb-gfn2/runtime-diagnostics", "tb-scf/runtime-diagnostics"]
 # Native-f32 WGSL kernels, WebGPU dispatch, and CPU validation oracle.
-webgpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu", "dep:tb-shaders", "dep:naga"]
+webgpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu", "dep:tb-shaders", "dep:naga", "dep:atomio-device"]
 # Native product builds compile checked-in WGSL to SPIR-V in build.rs and do
 # not retain the shader text in the linked binary.
 precompiled-shaders = ["webgpu", "tb-shaders/precompiled-shaders"]

@@ -251,6 +251,131 @@ pub(crate) fn gxtb_kfock_support_discovery_call_count() -> usize {
     GXTB_KFOCK_SUPPORT_DISCOVERY_CALLS.with(std::cell::Cell::get)
 }
 
+const SPARSE_OVERLAP_MIN_NAO: usize = 512;
+const SPARSE_OVERLAP_MAX_DENSITY: f64 = 0.20;
+
+#[derive(Debug, Clone)]
+pub(crate) struct SparseAoMatrix {
+    pub(crate) nao: usize,
+    pub(crate) row_offsets: Vec<usize>,
+    pub(crate) col_indices: Vec<usize>,
+    pub(crate) values: Vec<Real>,
+}
+
+impl SparseAoMatrix {
+    /// Build a CSR representation of `matrix` when `nao >= SPARSE_OVERLAP_MIN_NAO`
+    /// and its exact nonzero density is at most `SPARSE_OVERLAP_MAX_DENSITY`.
+    pub(crate) fn try_from_sparse_dense(matrix: ArrayView2<'_, Real>) -> Option<Self> {
+        let nao = matrix.nrows();
+        if nao < SPARSE_OVERLAP_MIN_NAO || matrix.ncols() != nao {
+            return None;
+        }
+        let max_nnz = ((nao * nao) as f64 * SPARSE_OVERLAP_MAX_DENSITY) as usize;
+        let mut nnz = 0usize;
+        for &val in matrix.iter() {
+            if val != 0.0 {
+                nnz += 1;
+                if nnz > max_nnz {
+                    return None;
+                }
+            }
+        }
+        let mut row_offsets = Vec::with_capacity(nao + 1);
+        let mut col_indices = Vec::with_capacity(nnz);
+        let mut values = Vec::with_capacity(nnz);
+        row_offsets.push(0);
+        for row in 0..nao {
+            for col in 0..nao {
+                let val = matrix[[row, col]];
+                if val != 0.0 {
+                    col_indices.push(col);
+                    values.push(val);
+                }
+            }
+            row_offsets.push(col_indices.len());
+        }
+        Some(Self {
+            nao,
+            row_offsets,
+            col_indices,
+            values,
+        })
+    }
+
+    /// Evaluate `target += alpha * self * rhs` (left sparse, right dense).
+    pub(crate) fn add_scaled_left_mul_into(
+        &self,
+        rhs: ArrayView2<'_, Real>,
+        mut target: ArrayViewMut2<'_, Real>,
+        alpha: Real,
+    ) {
+        let n = self.nao;
+        for row in 0..n {
+            let start = self.row_offsets[row];
+            let end = self.row_offsets[row + 1];
+            for idx in start..end {
+                let k = self.col_indices[idx];
+                let scale = alpha * self.values[idx];
+                for col in 0..n {
+                    target[[row, col]] += scale * rhs[[k, col]];
+                }
+            }
+        }
+    }
+
+    /// Evaluate `target += alpha * lhs * self` (left dense, right sparse, assuming `self` is symmetric or using CSR of `self`).
+    /// Since `self` stores CSR rows `(k, col)` of the right factor `R`, `(L * R)[row, col] = sum_k L[row, k] * R[k, col]`.
+    pub(crate) fn add_scaled_right_mul_into(
+        &self,
+        lhs: ArrayView2<'_, Real>,
+        mut target: ArrayViewMut2<'_, Real>,
+        alpha: Real,
+    ) {
+        let n = self.nao;
+        for row in 0..n {
+            for k in 0..n {
+                let l_val = lhs[[row, k]];
+                if l_val == 0.0 {
+                    continue;
+                }
+                let scaled_l = alpha * l_val;
+                let start = self.row_offsets[k];
+                let end = self.row_offsets[k + 1];
+                for idx in start..end {
+                    let col = self.col_indices[idx];
+                    target[[row, col]] += scaled_l * self.values[idx];
+                }
+            }
+        }
+    }
+
+    /// Evaluate symmetric product `product = lhs * self` where the result is symmetric,
+    /// computing lower triangle (`col <= row`) and reflecting to upper triangle.
+    pub(crate) fn symmetric_right_mul_into(
+        &self,
+        lhs: ArrayView2<'_, Real>,
+        mut product: ArrayViewMut2<'_, Real>,
+    ) {
+        let n = self.nao;
+        // Since product is symmetric and self is symmetric (S^T = S),
+        // product[row, col] = sum_k lhs[row, k] * S[k, col] = sum_k S[col, k] * lhs[row, k].
+        // Using the sparse row of S at `col` gives a tight inner dot product for each `(row, col)` with `col <= row`!
+        for col in 0..n {
+            let start = self.row_offsets[col];
+            let end = self.row_offsets[col + 1];
+            for row in col..n {
+                let mut sum = 0.0;
+                for idx in start..end {
+                    let k = self.col_indices[idx];
+                    sum += lhs[[row, k]] * self.values[idx];
+                }
+                product[[row, col]] = sum;
+                product[[col, row]] = sum;
+            }
+        }
+    }
+}
+
 impl GxtbExactAoBlocks {
     pub(crate) fn from_joint_support(
         lhs: ArrayView2<'_, Real>,
@@ -308,9 +433,6 @@ impl GxtbExactAoBlocks {
         Ok(Self { nao: n, blocks })
     }
 
-    /// Merge newly observed exact support into an already discovered
-    /// partition. The partition can only become coarser, so reuse across SCF
-    /// cycles never suppresses a coupling that appears in a later density.
     /// Merge newly observed exact support into an already discovered
     /// partition. The partition can only become coarser, so reuse across SCF
     /// cycles never suppresses a coupling that appears in a later density.
@@ -401,6 +523,14 @@ impl GxtbExactAoBlocks {
         self.validate_matrix_pair("product", lhs, rhs)?;
         let mut product = Array2::<Real>::zeros((self.nao, self.nao));
         if self.blocks.len() <= 1 {
+            if let Some(sparse_rhs) = SparseAoMatrix::try_from_sparse_dense(rhs) {
+                sparse_rhs.add_scaled_right_mul_into(lhs, product.view_mut(), 1.0);
+                return Ok(product);
+            }
+            if let Some(sparse_lhs) = SparseAoMatrix::try_from_sparse_dense(lhs) {
+                sparse_lhs.add_scaled_left_mul_into(rhs, product.view_mut(), 1.0);
+                return Ok(product);
+            }
             Self::product_into(lhs, rhs, product.view_mut())?;
             return Ok(product);
         }
@@ -450,6 +580,10 @@ impl GxtbExactAoBlocks {
         });
         let mut product = Array2::<Real>::zeros((self.nao, self.nao));
         if self.blocks.len() <= 1 {
+            if let Some(sparse_rhs) = SparseAoMatrix::try_from_sparse_dense(rhs) {
+                sparse_rhs.symmetric_right_mul_into(lhs, product.view_mut());
+                return Ok(product);
+            }
             Self::symmetric_product_into(lhs, rhs, product.view_mut())?;
             return Ok(product);
         }
@@ -502,6 +636,14 @@ impl GxtbExactAoBlocks {
             )));
         }
         if self.blocks.len() <= 1 {
+            if let Some(sparse_rhs) = SparseAoMatrix::try_from_sparse_dense(rhs) {
+                sparse_rhs.add_scaled_right_mul_into(lhs, target.view_mut(), alpha);
+                return Ok(());
+            }
+            if let Some(sparse_lhs) = SparseAoMatrix::try_from_sparse_dense(lhs) {
+                sparse_lhs.add_scaled_left_mul_into(rhs, target.view_mut(), alpha);
+                return Ok(());
+            }
             crate::blas::gemm_update_into(lhs, rhs, target.view_mut(), alpha, 1.0).map_err(
                 |error| {
                     Error::Linalg(format!(
@@ -1655,8 +1797,8 @@ pub struct GxtbOfxEq156Eq155SymvOnecenterTensor {
 
 #[cfg(feature = "gxtb-audit")]
 fn gxtb_solve_dense_linear_system(
-    mut matrix: Array2<Real>,
-    mut rhs: Array1<Real>,
+    matrix: Array2<Real>,
+    rhs: Array1<Real>,
     context: &str,
 ) -> Result<Array1<Real>> {
     let n = rhs.len();
@@ -1682,55 +1824,27 @@ fn gxtb_solve_dense_linear_system(
     }
 
     let pivot_floor = 1.0e-18;
+    let (factors, pivots) = crate::lapack::getrf(&matrix).map_err(|err| {
+        Error::Numerical(format!("{context} linear solve is rank deficient: {err}"))
+    })?;
     for pivot in 0..n {
-        let mut pivot_row = pivot;
-        let mut pivot_abs = matrix[[pivot, pivot]].abs();
-        for row in (pivot + 1)..n {
-            let candidate = matrix[[row, pivot]].abs();
-            if candidate > pivot_abs {
-                pivot_abs = candidate;
-                pivot_row = row;
-            }
-        }
+        let pivot_abs = factors[[pivot, pivot]].abs();
         if pivot_abs <= pivot_floor {
             return Err(Error::Numerical(format!(
                 "{context} linear solve is rank deficient at pivot {pivot}; max pivot {pivot_abs}"
             )));
         }
-        if pivot_row != pivot {
-            for col in 0..n {
-                let tmp = matrix[[pivot, col]];
-                matrix[[pivot, col]] = matrix[[pivot_row, col]];
-                matrix[[pivot_row, col]] = tmp;
-            }
-            let tmp = rhs[pivot];
-            rhs[pivot] = rhs[pivot_row];
-            rhs[pivot_row] = tmp;
-        }
-
-        let pivot_value = matrix[[pivot, pivot]];
-        for row in (pivot + 1)..n {
-            let factor = matrix[[row, pivot]] / pivot_value;
-            matrix[[row, pivot]] = 0.0;
-            for col in (pivot + 1)..n {
-                matrix[[row, col]] -= factor * matrix[[pivot, col]];
-            }
-            rhs[row] -= factor * rhs[pivot];
-        }
     }
-
-    let mut solution = Array1::<Real>::zeros(n);
-    for offset in 0..n {
-        let row = n - 1 - offset;
-        let mut value = rhs[row];
-        for col in (row + 1)..n {
-            value -= matrix[[row, col]] * solution[col];
-        }
-        solution[row] = value / matrix[[row, row]];
-        if !solution[row].is_finite() {
+    let pivots = Array1::from_vec(pivots);
+    let rhs_col = Array2::from_shape_fn((n, 1), |(row, _)| rhs[row]);
+    let solution = crate::lapack::getrs(&factors, &rhs_col, &pivots)
+        .map_err(|err| Error::Numerical(format!("{context} linear solve failed: {err}")))?
+        .column(0)
+        .to_owned();
+    for (row, &value) in solution.iter().enumerate() {
+        if !value.is_finite() {
             return Err(Error::Numerical(format!(
-                "{context} linear solve solution({row}) is invalid: {}",
-                solution[row]
+                "{context} linear solve solution({row}) is invalid: {value}"
             )));
         }
     }

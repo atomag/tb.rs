@@ -702,6 +702,12 @@ impl<'a> ResidentMatched<'a> {
             1,
         )?;
         let spectra_len = n0 + o + nq;
+        let matrix = c.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wgxtb accepted density analysis"), size: (n * n * 8) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_buffer_to_buffer(&corrected_density, 0, &matrix, 0, (n * n * 8) as u64);
         let mut sources = vec![
             (&accepted_x, dimension * 8),
             (&self.gradient, dimension * 8),
@@ -754,6 +760,10 @@ impl<'a> ResidentMatched<'a> {
         if let Some(buf) = &uploaded_ao_eri {
             buf.destroy();
         }
+        *gpu.density_snapshot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = if out.is_ok() {
+            Some(crate::fields::ResidentDensity { device: c.device.clone(), queue: c.queue.clone(),
+                adapter: c.adapter_info.clone(), device_local_bytes: c.device_local_bytes(), matrices: vec![matrix], nao: n, interleaved: true })
+        } else { None };
         corrected_density.destroy();
         accepted_x.destroy();
         retained_status.destroy();

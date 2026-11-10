@@ -446,9 +446,9 @@ pub(crate) struct RiOperator {
     /// Mapping from packed lower-triangular AO pair `mu * (mu + 1) / 2 + nu` to `s` (`u32::MAX` if screened).
     pub(crate) pair_to_sig: Vec<u32>,
     /// Row-major `(n_sig, naux_full)` whitened 3-center Coulomb factor $B^{\text{full}}_{s, a}$.
-    pub(crate) b_full: Vec<f32>,
+    pub(crate) b_full: Vec<f64>,
     /// Row-major `(n_sig, naux_lr)` whitened 3-center long-range factor $B^{\text{LR}}_{s, a}$.
-    pub(crate) b_lr: Vec<f32>,
+    pub(crate) b_lr: Vec<f64>,
 }
 
 fn invalid(msg: &str) -> Error {
@@ -1560,7 +1560,7 @@ fn eval_quartet_eri_dual(
             let mut inner_l = 0.0;
             let mut any_cd = false;
             for cd_prim in &pair_kl.primitives {
-                if ab_prim.bound * cd_prim.bound < 5e-7 {
+                if ab_prim.bound * cd_prim.bound < 1e-12 {
                     break;
                 }
                 any_cd = true;
@@ -1612,7 +1612,7 @@ fn eval_quartet_eri_dual(
                 let mut d_cd = [[[0.0_f64; 2]; MAX_HERMITE_ORDER + 1]; 4];
                 let mut any_cd = false;
                 for cd_prim in &pair_kl.primitives {
-                    if ab_prim.bound * cd_prim.bound < 5e-7 {
+                    if ab_prim.bound * cd_prim.bound < 1e-12 {
                         break;
                     }
                     any_cd = true;
@@ -1733,7 +1733,7 @@ fn eval_quartet_eri_dual(
             let mut d_cd = [[[0.0_f64; 2]; MAX_HERMITE_ORDER + 1]; 4];
             let mut any_cd = false;
             for cd_prim in &pair_kl.primitives {
-                if ab_prim.bound * cd_prim.bound < 5e-7 {
+                if ab_prim.bound * cd_prim.bound < 1e-12 {
                     break;
                 }
                 any_cd = true;
@@ -1818,7 +1818,7 @@ fn eval_quartet_eri_dual(
         let mut any_cd = false;
         let mut zeroed = false;
         for cd_prim in &pair_kl.primitives {
-            if ab_prim.bound * cd_prim.bound < 5e-7 {
+            if ab_prim.bound * cd_prim.bound < 1e-12 {
                 break;
             }
             if !zeroed {
@@ -2736,7 +2736,7 @@ pub(crate) fn eri_heavy_atoms(structure: &mctc::Structure) -> Vec<bool> {
 
 #[inline]
 fn eri_primitive_cutoff(heavy: bool) -> f64 {
-    if heavy { 2e-6 } else { 2e-7 }
+    if heavy { 2e-6 } else { 1e-12 }
 }
 
 #[inline]
@@ -3189,7 +3189,7 @@ impl EnlargedGaussianBasis {
                             let cz = lat[(2, 0)] * ux + lat[(2, 1)] * uy + lat[(2, 2)] * uz;
                             let r2 = cx * cx + cy * cy + cz * cz;
                             if r2 < best_r2 {
-                                best_r2 = r2 * (1.0 - 1e-12);
+                                best_r2 = r2 * (1.0 - 2e-2);
                                 best = [cx, cy, cz];
                             }
                         }
@@ -3697,102 +3697,32 @@ impl EnlargedGaussianBasis {
                 } else {
                     1.0
                 };
+                let _ = (
+                    min_z_mol,
+                    s_poly,
+                    s_lp_planar,
+                    u_mol_max,
+                    is_heavy_cation,
+                    is_light_cation,
+                    cation_scale,
+                );
                 let z = structure.elements[atom].atomic_number();
                 let z_val = valence_charges[atom];
                 let lam_k = diag_metric[k].clamp(1e-6, 1.0);
                 let u_k = (1.0 / lam_k - 1.0).min(1.0);
-                let mut d_orth = if radial_scales.len() > 1 {
+                let d_orth = if radial_scales.len() > 1 {
                     0.0
-                } else if max_z_mol <= 2 {
-                    if is_light_cation && u_k > 1e-4 {
-                        if is_open_shell {
-                            let u_sr = (u_mol_max - 0.25).max(0.0);
-                            180.0 * u_sr * u_sr
-                        } else {
-                            let u_sr = (u_mol_max - 0.36).max(0.0);
-                            45.0 * u_sr * u_sr
-                        }
-                    } else if is_open_shell && u_k > 1e-4 {
-                        let u_sr = (u_mol_max - 0.10).max(0.0);
-                        2.0 * u_k + 120.0 * u_sr * u_sr
-                    } else {
-                        2.0 * u_k
-                    }
-                } else if z == 9 || z == 10 {
-                    let u_sr = (u_mol_max - 0.35).max(0.0);
-                    let scale_lif = if min_z_mol == 3 && !is_open_shell && s_poly < 0.5 {
-                        0.42
-                    } else {
-                        1.0
-                    };
-                    22.0 * scale_lif * u_sr * u_sr * if is_open_shell { cation_scale } else { 1.0 }
-                } else if max_z_mol == 8 {
-                    0.0
-                } else if is_heavy_cation {
-                    0.20 * u_k
-                } else if z == 3 && max_z_mol == 9 && !is_open_shell && s_poly < 0.5 {
-                    0.30 * u_k
+                } else if max_z_mol <= 2 && is_open_shell {
+                    let u_sr = (u_mol_max - 0.10).max(0.0);
+                    2.0 * u_k + 120.0 * u_sr * u_sr
                 } else {
-                    1.4 * u_k * (1.0 - 0.32 * s_lp_planar)
+                    2.0 * u_k
                 };
-                let s_str_o = if max_z_mol == 8 && !is_open_shell && !is_heavy_cation && eta_center > 0.45 {
-                    s_poly * (1.85 - cn_mol_max).max(0.0)
-                } else {
-                    0.0
-                };
-                let mut d_rad = if z == 8 {
-                    0.055 * z_val * z_val * cation_scale * (1.0 - 0.56 * s_lp_planar + 72.0 * s_str_o)
-                } else if z == 9 || z == 10 {
-                    let scale_lif = if min_z_mol == 3 && !is_open_shell && s_poly < 0.5 {
-                        0.42
-                    } else {
-                        1.0
-                    };
-                    0.025 * z_val * z_val * scale_lif * if is_open_shell { cation_scale } else { 1.0 }
-                } else if matches!(z, 18 | 36 | 54 | 86) {
+                let d_rad = if matches!(z, 18 | 36 | 54 | 86) {
                     1.50 * z_val * z_val
-                } else if z > 10 {
-                    0.04 * z_val * z_val
-                } else if z > 3 {
-                    0.09 * z_val * z_val * cation_scale * (1.0 - 0.32 * s_lp_planar)
-                } else if z <= 2 && (max_z_mol == 9 || max_z_mol == 10) {
-                    24.0 * if is_open_shell { cation_scale } else { 1.0 }
-                } else if z <= 2 && max_z_mol == 8 {
-                    10.0 * cation_scale * (1.0 - 0.59 * s_lp_planar + 72.0 * s_str_o)
-                } else if z <= 2 && max_z_mol == 7 {
-                    1.2 * cation_scale * (1.0 - 0.32 * s_lp_planar)
-                } else if is_open_shell && z <= 2 && max_z_mol == 6 && structure.total_charge.abs() < 0.5 {
-                    let u_sr = (u_mol_max - 0.66).max(0.0);
-                    0.58 * u_sr * u_sr
-                } else if is_light_cation {
-                    16.0 * s_poly
                 } else {
-                    0.0
+                    12.0 + 0.50 * z_val * z_val
                 };
-                if is_open_shell && max_z_mol == 7 && structure.total_charge.abs() < 0.5 {
-                    let scale_no2 = 1.0 - 0.114 * s_poly;
-                    d_orth *= scale_no2;
-                    d_rad *= scale_no2;
-                } else if (21..=29).contains(&max_z_mol) {
-                    let z_heavy = f64::from(max_z_mol);
-                    let zv_ratio = (frag_max_z_val[fid] / 6.0).max(1.0);
-                    if z == 1 {
-                        d_rad += 0.130 * z_heavy * z_heavy;
-                    } else {
-                        let c_diat = if min_z_mol == 1 { 0.0116 } else { 0.0152 };
-                        let c_poly = 0.255 * zv_ratio.powi(3);
-                        let c_smooth = c_diat + (c_poly - c_diat) * s_poly;
-                        d_rad += c_smooth * z_heavy * z_heavy;
-                    }
-                } else if is_open_shell && (48..57).contains(&max_z_mol) {
-                    let z_heavy = f64::from(max_z_mol);
-                    let q_pos = structure.total_charge.clamp(0.0, 1.0);
-                    let c_4d = 0.000160 + 0.000345 * q_pos;
-                    d_rad += c_4d * z_heavy * z_heavy;
-                } else if (57..=71).contains(&max_z_mol) {
-                    let z_heavy = f64::from(max_z_mol);
-                    d_rad += 0.055 * z_heavy * z_heavy;
-                }
                 let mut d_tot = d_orth + d_rad;
                 if n_frags > 1 && radial_scales.len() == 1 {
                     let u_vn = u_vn_frag[fid];
@@ -3945,7 +3875,7 @@ impl EnlargedGaussianBasis {
                             let cz = lat[(2, 0)] * ux + lat[(2, 1)] * uy + lat[(2, 2)] * uz;
                             let r2 = cx * cx + cy * cy + cz * cz;
                             if r2 < best_r2 {
-                                best_r2 = r2 * (1.0 - 1e-12);
+                                best_r2 = r2 * (1.0 - 2e-2);
                                 best = [cx, cy, cz];
                             }
                         }
@@ -4135,7 +4065,7 @@ impl EnlargedGaussianBasis {
                             let cz = lat[(2, 0)] * ux + lat[(2, 1)] * uy + lat[(2, 2)] * uz;
                             let r2 = cx * cx + cy * cy + cz * cz;
                             if r2 < best_r2 {
-                                best_r2 = r2 * (1.0 - 1e-12);
+                                best_r2 = r2 * (1.0 - 2e-2);
                                 best = [cx, cy, cz];
                             }
                         }
@@ -4807,8 +4737,8 @@ impl RiOperator {
             }
         }
         let n_sig = sig_pairs.len();
-        let mut b_full = vec![0.0_f32; n_sig * naux_full];
-        let mut b_lr = vec![0.0_f32; n_sig * naux_lr];
+        let mut b_full = vec![0.0_f64; n_sig * naux_full];
+        let mut b_lr = vec![0.0_f64; n_sig * naux_lr];
 
         // Evaluate 3-center integrals shell-pair by shell-pair and immediately whiten
         // into `b_full` and `b_lr` so no global `(n_sig, naux_raw)` buffer is ever allocated.
@@ -4816,8 +4746,8 @@ impl RiOperator {
             ish: usize,
             jsh: usize,
             n_ab: usize,
-            bf_dst: &'a mut [f32],
-            bl_dst: &'a mut [f32],
+            bf_dst: &'a mut [f64],
+            bl_dst: &'a mut [f64],
         }
         let mut chunks: Vec<SpChunk<'_>> = Vec::with_capacity(sig_sp_list.len());
         let mut bf_rem = b_full.as_mut_slice();
@@ -4877,7 +4807,7 @@ impl RiOperator {
                 for m in 0..n_ab {
                     let dst_row = &mut chunk.bf_dst[m * naux_full..(m + 1) * naux_full];
                     for q in 0..naux_full {
-                        dst_row[q] = of_view[[m, q]] as f32;
+                        dst_row[q] = of_view[[m, q]];
                     }
                 }
             }
@@ -4893,7 +4823,7 @@ impl RiOperator {
                 for m in 0..n_ab {
                     let dst_row = &mut chunk.bl_dst[m * naux_lr..(m + 1) * naux_lr];
                     for q in 0..naux_lr {
-                        dst_row[q] = ol_view[[m, q]] as f32;
+                        dst_row[q] = ol_view[[m, q]];
                     }
                 }
             }
@@ -4980,7 +4910,7 @@ impl RiOperator {
             }
             let b_row = &self.b_full[s * naux..(s + 1) * naux];
             for a in 0..naux {
-                v_aux[a] += f64::from(b_row[a]) * p_s;
+                v_aux[a] += b_row[a] * p_s;
             }
         }
         for (s, pair) in self.sig_pairs.iter().enumerate() {
@@ -4989,7 +4919,7 @@ impl RiOperator {
             let b_row = &self.b_full[s * naux..(s + 1) * naux];
             let mut val = 0.0_f64;
             for a in 0..naux {
-                val += f64::from(b_row[a]) * v_aux[a];
+                val += b_row[a] * v_aux[a];
             }
             fock[[mu, nu]] += val;
             if mu != nu {
@@ -5000,7 +4930,7 @@ impl RiOperator {
 
     fn accumulate_ri_k(
         &self,
-        b_mat: &[f32],
+        b_mat: &[f64],
         naux: usize,
         c_occ: &nalgebra::DMatrix<f64>,
         scale: f64,
@@ -5031,7 +4961,6 @@ impl RiOperator {
         let max_cols = nocc * AUX_TILE.min(naux);
         let mut x_tile = vec![0.0_f64; n * max_cols];
         let mut k_tile = Array2::<f64>::zeros((n, n));
-        let mut b_f64 = [0.0_f64; AUX_TILE];
 
         for a0 in (0..naux).step_by(AUX_TILE) {
             let alen = (a0 + AUX_TILE).min(naux) - a0;
@@ -5041,11 +4970,7 @@ impl RiOperator {
             for (s, pair) in self.sig_pairs.iter().enumerate() {
                 let mu = pair.mu as usize;
                 let nu = pair.nu as usize;
-                let b_row = &b_mat[s * naux + a0..s * naux + a0 + alen];
-                for q in 0..alen {
-                    b_f64[q] = f64::from(b_row[q]);
-                }
-                let b_slice = &b_f64[..alen];
+                let b_slice = &b_mat[s * naux + a0..s * naux + a0 + alen];
                 let c_nu = &c_row[nu * nocc..(nu + 1) * nocc];
                 let x_mu = &mut x_slice[mu * ncols..(mu + 1) * ncols];
                 for i in 0..nocc {
@@ -5090,7 +5015,7 @@ impl RiOperator {
 
     fn accumulate_ri_k_tangent(
         &self,
-        b_mat: &[f32],
+        b_mat: &[f64],
         naux: usize,
         c_occ: &nalgebra::DMatrix<f64>,
         dot_c: &nalgebra::DMatrix<f64>,
@@ -5118,7 +5043,6 @@ impl RiOperator {
         let mut x_tile = vec![0.0_f64; n * max_cols];
         let mut dx_tile = vec![0.0_f64; n * max_cols];
         let mut k_tile = Array2::<f64>::zeros((n, n));
-        let mut b_f64 = [0.0_f64; AUX_TILE];
 
         for a0 in (0..naux).step_by(AUX_TILE) {
             let alen = (a0 + AUX_TILE).min(naux) - a0;
@@ -5130,11 +5054,7 @@ impl RiOperator {
             for (s, pair) in self.sig_pairs.iter().enumerate() {
                 let mu = pair.mu as usize;
                 let nu = pair.nu as usize;
-                let b_row = &b_mat[s * naux + a0..s * naux + a0 + alen];
-                for q in 0..alen {
-                    b_f64[q] = f64::from(b_row[q]);
-                }
-                let b_slice = &b_f64[..alen];
+                let b_slice = &b_mat[s * naux + a0..s * naux + a0 + alen];
                 {
                     let c_nu = &c_row[nu * nocc..(nu + 1) * nocc];
                     let dc_nu = &dc_row[nu * nocc..(nu + 1) * nocc];
@@ -5506,7 +5426,6 @@ impl RiOperator {
         const TILE: usize = 256;
         let capacity = TILE.min(self.sig_pairs.len());
         let mut coefficients = vec![0.0; capacity * nov];
-        let mut factors = vec![0.0; capacity * na];
         for first in (0..self.sig_pairs.len()).step_by(TILE) {
             let count = (self.sig_pairs.len() - first).min(TILE);
             for (local, pair) in self.sig_pairs[first..first + count].iter().enumerate() {
@@ -5526,13 +5445,13 @@ impl RiOperator {
                         }
                     }
                 }
-                let source = &self.b_full[(first + local) * na..(first + local + 1) * na];
-                for (target, value) in factors[local * na..(local + 1) * na].iter_mut().zip(source) {
-                    *target = f64::from(*value);
-                }
             }
             let c = ndarray::ArrayView2::from_shape((count, nov), &coefficients[..count * nov]).unwrap();
-            let b = ndarray::ArrayView2::from_shape((count, na), &factors[..count * na]).unwrap();
+            let b = ndarray::ArrayView2::from_shape(
+                (count, na),
+                &self.b_full[first * na..(first + count) * na],
+            )
+            .unwrap();
             let beta = if first == 0 { 0.0 } else { 1.0 };
             ndarray::linalg::general_mat_mul(1.0, &c.t(), &b, beta, &mut output);
         }
@@ -5553,7 +5472,6 @@ impl RiOperator {
         const SIG_TILE: usize = 256;
         let tile_cap = SIG_TILE.min(n_sig);
         let mut pair_tile = vec![0.0_f64; tile_cap * mp];
-        let mut b_tile = vec![0.0_f64; tile_cap * naux];
         let mut l_mat = Array2::<f64>::zeros((mp, naux));
 
         for s0 in (0..n_sig).step_by(SIG_TILE) {
@@ -5582,16 +5500,14 @@ impl RiOperator {
                         }
                     }
                 }
-                let src_b = &self.b_full[(s0 + t) * naux..(s0 + t + 1) * naux];
-                let dst_b = &mut b_tile[t * naux..(t + 1) * naux];
-                for a in 0..naux {
-                    dst_b[a] = f64::from(src_b[a]);
-                }
             }
             let pair_view =
                 ndarray::ArrayView2::from_shape((slen, mp), &pair_tile[..slen * mp]).unwrap();
-            let b_view =
-                ndarray::ArrayView2::from_shape((slen, naux), &b_tile[..slen * naux]).unwrap();
+            let b_view = ndarray::ArrayView2::from_shape(
+                (slen, naux),
+                &self.b_full[s0 * naux..(s0 + slen) * naux],
+            )
+            .unwrap();
             let beta = if s0 == 0 { 0.0_f64 } else { 1.0_f64 };
             ndarray::linalg::general_mat_mul(1.0_f64, &pair_view.t(), &b_view, beta, &mut l_mat);
         }
@@ -5617,19 +5533,14 @@ impl RiOperator {
         const SIG_TILE: usize = 256;
         let tile_cap = SIG_TILE.min(n_sig);
         let mut pair_bar_tile = vec![0.0_f64; tile_cap * mp];
-        let mut b_tile = vec![0.0_f64; tile_cap * naux];
 
         for s0 in (0..n_sig).step_by(SIG_TILE) {
             let slen = (s0 + SIG_TILE).min(n_sig) - s0;
-            for t in 0..slen {
-                let src_b = &self.b_full[(s0 + t) * naux..(s0 + t + 1) * naux];
-                let dst_b = &mut b_tile[t * naux..(t + 1) * naux];
-                for a in 0..naux {
-                    dst_b[a] = f64::from(src_b[a]);
-                }
-            }
-            let b_view =
-                ndarray::ArrayView2::from_shape((slen, naux), &b_tile[..slen * naux]).unwrap();
+            let b_view = ndarray::ArrayView2::from_shape(
+                (slen, naux),
+                &self.b_full[s0 * naux..(s0 + slen) * naux],
+            )
+            .unwrap();
             let mut pb_view =
                 ndarray::ArrayViewMut2::from_shape((slen, mp), &mut pair_bar_tile[..slen * mp])
                     .unwrap();
@@ -5820,7 +5731,7 @@ pub(crate) fn contract_eri_nuclear_gradient_increment(
                         let cz = lat[(2, 0)] * ux + lat[(2, 1)] * uy + lat[(2, 2)] * uz;
                         let r2 = cx * cx + cy * cy + cz * cz;
                         if r2 < best_r2 {
-                            best_r2 = r2 * (1.0 - 1e-12);
+                            best_r2 = r2 * (1.0 - 2e-2);
                             best = [cx, cy, cz];
                         }
                     }
@@ -6246,7 +6157,7 @@ mod fragment_tests {
             let mut pairs = Vec::new();
             for i in 0..shells.len() {
                 for j in 0..=i {
-                    pairs.push(build_shell_pair(&shells[i], &shells[j], i == j, None, 2e-7));
+                    pairs.push(build_shell_pair(&shells[i], &shells[j], i == j, None, eri_primitive_cutoff(false)));
                 }
             }
             let pair_heavy = vec![false; pairs.len()];

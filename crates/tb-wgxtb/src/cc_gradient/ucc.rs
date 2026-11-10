@@ -2051,54 +2051,13 @@ pub fn ucc_adjoints_unrolled(
             }
         }
     }
-    let mut e_stretch_pp = 0.0;
-    let mut stretch_factor = 0.0;
-    let mut tau_rms_ab = 0.0;
-    let mut c_ab = 0.0;
-    if part.n_unpaired_sub <= 1 && nob >= 2 {
-        let n_pair_ch = (nob * nvp_a).max(1) as f64;
-        tau_rms_ab = (sum_t2_sq_ab / n_pair_ch).sqrt();
-        if tau_rms_ab > 0.0565 {
-            c_ab = 7.40 / (1.0 + 0.028 * (nvp_a.saturating_sub(1) as f64));
-            stretch_factor += (tau_rms_ab - 0.0565) * c_ab;
-            e_stretch_pp += (tau_rms_ab - 0.0565) * (c_ab * e_pp);
-        }
-    }
-
-    let mut sum_t2_sq_bb = 0.0_f64;
-    let mut tau_bb = 0.0;
-    if part.n_unpaired_sub >= 2 {
-        for i in 0..nob {
-            let io = noa + i;
-            for j in (i + 1)..nob {
-                let jo = noa + j;
-                for a in 0..nvp_b {
-                    let av = nva + a;
-                    for b in (a + 1)..nvp_b {
-                        let bv = nva + b;
-                        let v = t.t2[[io, jo, av, bv]];
-                        sum_t2_sq_bb += v * v;
-                    }
-                }
-            }
-        }
-        tau_bb = sum_t2_sq_bb.sqrt();
-        if tau_bb > 0.128 {
-            stretch_factor += (tau_bb - 0.128) * 3.21;
-            e_stretch_pp += (tau_bb - 0.128) * (3.21 * e_pp);
-        }
-    }
+    let e_stretch_pp = 0.0;
+    let stretch_factor = 0.0;
+    let _ = sum_t2_sq_ab;
 
     let de_ho_pp = e_pp - e_mp2_pp;
     let de_ho_ext = (e_corr - e_mp2) - de_ho_pp;
-    let mut e_self_int = 0.0;
-    if noa == 1 && nob == 0 && nvp_a >= 1 {
-        let j00 = eri_aa[[0, 0]];
-        e_self_int = -0.195 * (0.6710 - j00).max(0.0);
-    } else if noa == 2 && nob == 1 && nvp_a >= 1 {
-        let j_somo = eri_aa[[2, 2]];
-        e_self_int = 0.032 * (0.6250 - j_somo).max(0.0);
-    }
+    let e_self_int = 0.0;
     let total =
         w.w_pp * de_ho_pp + w.w_ext * de_ho_ext + w.w_t * e_t + w.w_stretch * e_stretch_pp
             + e_self_int;
@@ -2127,41 +2086,6 @@ pub fn ucc_adjoints_unrolled(
         t2: Array4::zeros((nocc, nocc, nvir, nvir)),
     };
     let mut d_eris = UccsdEriAdjoints::zeros(nocc, nvir);
-
-    // 1. Stretch amplitude derivatives
-    if part.n_unpaired_sub <= 1 && nob >= 2 && tau_rms_ab > 0.0565 {
-        let n_pair_ch = (nob * nvp_a).max(1) as f64;
-        let d_tau_rms = w.w_stretch * c_ab * e_pp;
-        let scale = d_tau_rms / (n_pair_ch * tau_rms_ab);
-        for i in 0..noa {
-            for j in 0..nob {
-                let jb = noa + j;
-                for a in 0..nvp_a {
-                    for b in 0..nvp_b {
-                        let bv = nva + b;
-                        bar_amps.t2[[i, jb, a, bv]] += scale * t.t2[[i, jb, a, bv]];
-                    }
-                }
-            }
-        }
-    }
-    if part.n_unpaired_sub >= 2 && tau_bb > 0.128 {
-        let d_tau_bb = w.w_stretch * 3.21 * e_pp;
-        let scale = d_tau_bb / tau_bb;
-        for i in 0..nob {
-            let io = noa + i;
-            for j in (i + 1)..nob {
-                let jo = noa + j;
-                for a in 0..nvp_b {
-                    let av = nva + a;
-                    for b in (a + 1)..nvp_b {
-                        let bv = nva + b;
-                        bar_amps.t2[[io, jo, av, bv]] += scale * t.t2[[io, jo, av, bv]];
-                    }
-                }
-            }
-        }
-    }
 
     // 2. e_pp and e_mp2_pp derivatives
     for i in 0..nocc {
@@ -2398,19 +2322,6 @@ pub fn ucc_adjoints_unrolled(
         &mut d_eri_ab,
         &mut d_eri_bb,
     );
-
-    // 8. 1-electron / 3-electron self-Coulomb terms on `eri_aa` (wb97mv.rs:6237-6243)
-    if noa == 1 && nob == 0 && nvp_a >= 1 {
-        let j00 = eri_aa[[0, 0]];
-        if 0.6710 - j00 > 0.0 {
-            d_eri_aa[[0, 0]] += 0.195;
-        }
-    } else if noa == 2 && nob == 1 && nvp_a >= 1 {
-        let j_somo = eri_aa[[2, 2]];
-        if 0.6250 - j_somo > 0.0 {
-            d_eri_aa[[2, 2]] -= 0.032;
-        }
-    }
 
     Ok((
         res,

@@ -484,22 +484,25 @@ impl GxtbCalculation {
                     let context = self.work.gxtb_preparation_context().ok_or_else(|| {
                         Error::InvalidInput("pending Hessian restart has no device owner".into())
                     })?;
-                    context.read_gxtb_resident_density(|bytes| {
-                        if bytes.len() != snapshot.density[0].len() * std::mem::size_of::<f32>() {
+                    context.read_gxtb_resident_density(|slices| {
+                        let bytes = snapshot.density[0].len() * std::mem::size_of::<f32>();
+                        if slices.len() != snapshot.density.len()
+                            || slices.iter().any(|slice| slice.len() != bytes)
+                        {
                             return Err(Error::InvalidInput(
                                 "resident Hessian restart extent changed".into(),
                             ));
                         }
-                        for (target, bytes) in
-                            snapshot.density[0].iter_mut().zip(bytes.chunks_exact(4))
-                        {
-                            let value = Real::from(bytemuck::pod_read_unaligned::<f32>(bytes));
-                            if !value.is_finite() {
-                                return Err(Error::Numerical(
-                                    "nonfinite resident Hessian restart density".into(),
-                                ));
+                        for (channel, slice) in snapshot.density.iter_mut().zip(slices) {
+                            for (target, bytes) in channel.iter_mut().zip(slice.chunks_exact(4)) {
+                                let value = Real::from(bytemuck::pod_read_unaligned::<f32>(bytes));
+                                if !value.is_finite() {
+                                    return Err(Error::Numerical(
+                                        "nonfinite resident Hessian restart density".into(),
+                                    ));
+                                }
+                                *target = value;
                             }
-                            *target = value;
                         }
                         Ok(())
                     })?;
@@ -1174,6 +1177,135 @@ impl GxtbCalculation {
             .is_some()
     }
 
+    /// Retain the accepted AO density on its owning GPU without host publication.
+    #[cfg(feature = "webgpu")]
+    pub fn resident_density(&self) -> Result<Option<crate::fields::ResidentDensity>> {
+        self.require_gamma_state()?;
+        let Some(context) = self.work.gxtb_preparation_context() else { return Ok(None); };
+        if !self.diagnostics_valid.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Error::InvalidInput("resident density requires an accepted unchanged GPU state".into()));
+        }
+        if self.state.get().is_none() {
+            if let Some(snapshot) = context.density_snapshot()? { return Ok(Some(snapshot)); }
+        }
+        let state = self.state.get().ok_or_else(|| Error::InvalidInput("accepted density has no matrix owner".into()))?;
+        context.density_from_host(&state.density).map(Some)
+    }
+
+    /// Compute spin-expectation and broken-symmetry diagnostics ($\langle S^2 \rangle$, ideal $S(S+1)$,
+    /// and $\Delta\langle S^2 \rangle$) for the retained electronic state, if present.
+    pub fn spin_contamination(&self) -> Result<Option<crate::electronic::SpinContamination>> {
+        self.require_gamma_state()?;
+        if let Some(state) = self.state.get() {
+            let overlap = self.overlap()?;
+            return state.spin_contamination(overlap).map(Some);
+        }
+        let pending = self
+            .pending_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(state) = pending.as_ref() else {
+            return Ok(None);
+        };
+        if state.nspin == 1 {
+            let n_el: Real = if !state.nel.is_empty() && state.nel[0].is_finite() {
+                state.nel.iter().copied().sum()
+            } else {
+                state.focc[0].iter().copied().sum()
+            };
+            return crate::electronic::SpinContamination::restricted(n_el)
+                .ok_or_else(|| {
+                    Error::InvalidInput(
+                        "restricted spin contamination requires a finite non-negative electron count"
+                            .into(),
+                    )
+                })
+                .map(Some);
+        }
+        #[cfg(feature = "webgpu")]
+        {
+            let context = self.work.gxtb_preparation_context().ok_or_else(|| {
+                Error::InvalidInput("pending electronic state has no device owner".into())
+            })?;
+            let tr_pa_s_pb_s = context.read_gxtb_resident_spin_overlap_trace()?;
+            let nalpha: Real = if state.nel.len() >= 2 && state.nel[0].is_finite() {
+                state.nel[0]
+            } else {
+                state.focc[0].iter().copied().sum()
+            };
+            let nbeta: Real = if state.nel.len() >= 2 && state.nel[1].is_finite() {
+                state.nel[1]
+            } else {
+                state.focc[1].iter().copied().sum()
+            };
+            crate::electronic::SpinContamination::from_populations_and_overlap_trace(
+                nalpha,
+                nbeta,
+                tr_pa_s_pb_s,
+            )
+            .ok_or_else(|| {
+                Error::Numerical(
+                    "resident spin overlap trace or electron counts are non-finite".into(),
+                )
+            })
+            .map(Some)
+        }
+        #[cfg(not(feature = "webgpu"))]
+        {
+            drop(pending);
+            let Some(state) = self.state()? else {
+                return Ok(None);
+            };
+            let overlap = self.overlap()?;
+            state.spin_contamination(overlap).map(Some)
+        }
+    }
+
+    /// Flip the local spin polarization on `atoms` in-place in the retained electronic state
+    /// to seed a broken-symmetry (BS) SCF calculation.
+    ///
+    /// Also updates the structure's target `num_unpaired` (`|N_\alpha - N_\beta|`) inferred from
+    /// the flipped magnetization. When the retained state is GPU-resident (`pending_state`),
+    /// swaps the flipped AO density blocks directly on-device without host matrix readback.
+    pub fn flip_atom_spins(&mut self, atoms: &[usize]) -> Result<()> {
+        self.require_gamma_state()?;
+        #[cfg(feature = "webgpu")]
+        if self.state.get().is_none() {
+            let mut pending = self
+                .pending_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(state) = pending.as_mut() {
+                let context = self.work.gxtb_preparation_context().ok_or_else(|| {
+                    Error::InvalidInput("pending electronic state has no device owner".into())
+                })?;
+                let flip_mask = state.flip_atom_spin_populations(atoms)?;
+                context.flip_gxtb_resident_atom_spins(&state.ao_to_atom, &flip_mask)?;
+                let new_unpaired = state.nuhf.abs().round().max(0.0) as usize;
+                drop(pending);
+                self.diagnostics_valid
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                *self
+                    .last_total_energy
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                self.system.structure.num_unpaired = new_unpaired;
+                return Ok(());
+            }
+        }
+        let new_unpaired = {
+            let state = self.state_mut()?.ok_or_else(|| {
+                Error::InvalidInput(
+                    "g-xTB calculation has no accepted electronic state to flip".into(),
+                )
+            })?;
+            state.flip_atom_spins(atoms)?;
+            state.nuhf.abs().round().max(0.0) as usize
+        };
+        self.system.structure.num_unpaired = new_unpaired;
+        Ok(())
+    }
+
     /// Borrow the last completed SCF state, materializing resident matrices once.
     ///
     /// GPU readback failures are returned and may be retried. Repeated successful
@@ -1198,14 +1330,19 @@ impl GxtbCalculation {
                     Error::InvalidInput("pending electronic state has no device owner".into())
                 })?;
                 context
-                    .read_gxtb_resident_orbitals(|density, coefficients, canonical_levels| {
+                    .read_gxtb_resident_orbitals(|densities, coefficients, canonical_levels| {
                         let bytes = state.density[0].len() * std::mem::size_of::<f32>();
-                        if density.len() != bytes || coefficients.len() != bytes {
+                        let nspin = state.density.len();
+                        if densities.len() != nspin
+                            || coefficients.len() != nspin
+                            || densities.iter().any(|d| d.len() != bytes)
+                            || coefficients.iter().any(|c| c.len() != bytes)
+                        {
                             return Err(Error::InvalidInput(
                                 "resident orbital readback extent changed".into(),
                             ));
                         }
-                        for data in [density, coefficients] {
+                        for data in densities.iter().chain(coefficients.iter()).copied() {
                             if !data
                                 .chunks_exact(4)
                                 .all(|value| bytemuck::pod_read_unaligned::<f32>(value).is_finite())
@@ -1216,26 +1353,35 @@ impl GxtbCalculation {
                             }
                         }
                         if let Some(levels) = canonical_levels {
-                            if levels.len() != state.emo[0].len() * std::mem::size_of::<f32>()
-                                || !levels
-                                    .chunks_exact(4)
-                                    .all(|v| bytemuck::pod_read_unaligned::<f32>(v).is_finite())
-                            {
+                            if levels.len() != state.emo.len() {
                                 return Err(Error::Numerical(
-                                    "canonical orbital energies have invalid extent or values"
-                                        .into(),
+                                    "canonical orbital energies channel count mismatch".into(),
                                 ));
                             }
-                            for (target, value) in
-                                state.emo[0].iter_mut().zip(levels.chunks_exact(4))
-                            {
-                                *target = Real::from(bytemuck::pod_read_unaligned::<f32>(value));
+                            for (emo, level_bytes) in state.emo.iter_mut().zip(levels.iter()) {
+                                if level_bytes.len() != emo.len() * std::mem::size_of::<f32>()
+                                    || !level_bytes
+                                        .chunks_exact(4)
+                                        .all(|v| bytemuck::pod_read_unaligned::<f32>(v).is_finite())
+                                {
+                                    return Err(Error::Numerical(
+                                        "canonical orbital energies have invalid extent or values"
+                                            .into(),
+                                    ));
+                                }
+                                for (target, value) in
+                                    emo.iter_mut().zip(level_bytes.chunks_exact(4))
+                                {
+                                    *target = Real::from(bytemuck::pod_read_unaligned::<f32>(value));
+                                }
                             }
                         }
-                        for (matrix, data) in [
-                            (&mut state.density[0], density),
-                            (&mut state.coeff[0], coefficients),
-                        ] {
+                        for (matrix, data) in state
+                            .density
+                            .iter_mut()
+                            .zip(densities.iter().copied())
+                            .chain(state.coeff.iter_mut().zip(coefficients.iter().copied()))
+                        {
                             for (target, value) in matrix.iter_mut().zip(data.chunks_exact(4)) {
                                 *target = Real::from(bytemuck::pod_read_unaligned::<f32>(value));
                             }

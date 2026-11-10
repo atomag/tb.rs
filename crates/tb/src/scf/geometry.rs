@@ -5,9 +5,7 @@ use crate::electronic::integrals::{
 };
 use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
-use crate::integral::multipole::{
-    compute_multipole_fused, compute_multipole_fused_with_local_centered_vector_field_and_workers,
-};
+use crate::integral::multipole::compute_multipole_shell_blocks_fused_with_local_centered_vector_field_and_workers;
 use crate::scf::runtime::{ScfGeometryCache, ScfGeometryStorage};
 use crate::xtb::h0::{CoreHamiltonian, H0PreparedMetadata};
 use mctc::env::Real;
@@ -165,8 +163,6 @@ macro_rules! impl_integral_basis {
 }
 
 impl_integral_basis!(crate::integral::overlap::Basis);
-impl_integral_basis!(crate::integral::kinetic::Basis);
-impl_integral_basis!(crate::integral::dipole::Basis);
 
 pub(crate) fn compute_wavefunction_dipole(
     wfn: &ElectronicState,
@@ -195,12 +191,18 @@ pub fn build_integral_bundle_for_structure(
     basis: &BasisSet,
     structure: &Structure,
 ) -> Result<HamiltonianIntegrals> {
-    let multipole = compute_multipole_fused(basis, structure, structure.lattice.as_ref())?;
-    Ok(HamiltonianIntegrals::from_dense(
+    let (overlap, shell_blocks, _) =
+        compute_multipole_shell_blocks_fused_with_local_centered_vector_field_and_workers(
+            basis,
+            structure,
+            structure.lattice.as_ref(),
+            None,
+            1,
+        )?;
+    Ok(HamiltonianIntegrals::from_shell_multipole_blocks(
         basis,
-        multipole.overlap,
-        multipole.dipole,
-        multipole.quadrupole,
+        overlap,
+        shell_blocks,
     ))
 }
 
@@ -220,21 +222,17 @@ pub(crate) fn build_integral_bundle_and_local_centered_vector_matrix_for_structu
     field: ArrayView2<'_, Real>,
     workers: usize,
 ) -> Result<(HamiltonianIntegrals, Array2<Real>)> {
-    let (multipole, matrix) = compute_multipole_fused_with_local_centered_vector_field_and_workers(
-        basis,
-        structure,
-        structure.lattice.as_ref(),
-        field,
-        workers,
-    )?;
-    Ok((
-        HamiltonianIntegrals::from_dense(
+    let (overlap, shell_blocks, matrix) =
+        compute_multipole_shell_blocks_fused_with_local_centered_vector_field_and_workers(
             basis,
-            multipole.overlap,
-            multipole.dipole,
-            multipole.quadrupole,
-        ),
-        matrix,
+            structure,
+            structure.lattice.as_ref(),
+            Some(field),
+            workers,
+        )?;
+    Ok((
+        HamiltonianIntegrals::from_shell_multipole_blocks(basis, overlap, shell_blocks),
+        matrix.expect("local-centered vector matrix requested from fused traversal"),
     ))
 }
 

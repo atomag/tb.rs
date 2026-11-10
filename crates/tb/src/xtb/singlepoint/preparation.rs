@@ -190,7 +190,10 @@ pub(super) fn prepare_singlepoint_runtime(
             Arc::new(gxtb_runtime_pre_scf_components(mol, requested)?)
         };
         #[cfg(feature = "webgpu")]
-        let components = if ((compute_derivatives && mol.periodic != PeriodicBoundary::Bulk)
+        let components = if ((compute_derivatives
+            && (mol.periodic != PeriodicBoundary::Bulk
+                || calc.is_spin_polarized()
+                || mol.num_unpaired != 0))
             || !gxtb_scf_policy.uses_resident_scf())
             && components.device_one_electron.is_some()
             && components.one_electron.hamiltonian.is_empty()

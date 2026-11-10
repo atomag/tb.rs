@@ -872,9 +872,12 @@ pub(super) struct GxtbKfockResident {
     atom_count: usize,
     max_local_shells: usize,
     _params: wgpu::Buffer,
+    _params_accumulate: Option<wgpu::Buffer>,
     _scalar_params: wgpu::Buffer,
+    _scalar_params_accumulate: Option<wgpu::Buffer>,
     _matrix_params: wgpu::Buffer,
     density: wgpu::Buffer,
+    _density_beta: Option<wgpu::Buffer>,
     _overlap: wgpu::Buffer,
     invariant_scale: wgpu::Buffer,
     // Response kernels borrow the accepted coefficient generation directly.
@@ -896,11 +899,14 @@ pub(super) struct GxtbKfockResident {
     _source_accumulator: wgpu::Buffer,
     _source_overlap: wgpu::Buffer,
     _raw_fock: wgpu::Buffer,
+    _raw_fock_beta: Option<wgpu::Buffer>,
     pub(super) scalar_response: wgpu::Buffer,
     pub(super) energy: wgpu::Buffer,
     pub(super) combined_fock: wgpu::Buffer,
+    pub(super) combined_fock_beta: Option<wgpu::Buffer>,
     passes: Vec<KfockResidentPass>,
     energy_pass: usize,
+    beta_energy_pass: Option<usize>,
 }
 
 fn resident_bind_group(
@@ -1155,6 +1161,35 @@ impl GxtbKfockResident {
         max_local_shells: usize,
         n: usize,
     ) -> Result<Self> {
+        Self::new_with_spin_buffers(
+            context,
+            base_fock,
+            None,
+            density,
+            None,
+            overlap,
+            shell_meta_values,
+            ao_to_shell_values,
+            atom_count,
+            max_local_shells,
+            n,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new_with_spin_buffers(
+        context: &WebGpuContext,
+        base_fock: &wgpu::Buffer,
+        beta_base_fock: Option<&wgpu::Buffer>,
+        density: &wgpu::Buffer,
+        density_beta: Option<&wgpu::Buffer>,
+        overlap: &wgpu::Buffer,
+        shell_meta_values: &[GxtbKfockShellMetaF32],
+        ao_to_shell_values: &[u32],
+        atom_count: usize,
+        max_local_shells: usize,
+        n: usize,
+    ) -> Result<Self> {
         let square = n.checked_mul(n).ok_or_else(|| {
             Error::InvalidInput("resident KFOCK AO-square extent overflows usize".to_string())
         })?;
@@ -1170,6 +1205,7 @@ impl GxtbKfockResident {
                 "resident KFOCK rotational derivative extent overflows usize".to_string(),
             )
         })?;
+        let nspin = if density_beta.is_some() { 2 } else { 1 };
         if n == 0
             || atom_count == 0
             || shell_count == 0
@@ -1177,6 +1213,11 @@ impl GxtbKfockResident {
             || overlap.size() != (square * size_of::<f32>()) as u64
             || density.size() != (square * size_of::<f32>()) as u64
             || base_fock.size() != (square * size_of::<f32>()) as u64
+            || beta_base_fock.is_some() != density_beta.is_some()
+            || beta_base_fock
+                .is_some_and(|buf| buf.size() != (square * size_of::<f32>()) as u64)
+            || density_beta
+                .is_some_and(|buf| buf.size() != (square * size_of::<f32>()) as u64)
             || ao_to_shell_values.len() != n
             || ao_to_shell_values
                 .iter()
@@ -1201,12 +1242,12 @@ impl GxtbKfockResident {
                 )));
             }
         }
-        let spin_scale = 0.5_f32;
+        let spin_scale = if nspin == 1 { 0.5_f32 } else { 1.0_f32 };
         let params = KfockParamsGpu {
             n: to_u32(n, "resident KFOCK AO dimension")?,
             shell_count: to_u32(shell_count, "resident KFOCK shell count")?,
             atom_count: to_u32(atom_count, "resident KFOCK atom count")?,
-            nspin: 1,
+            nspin: nspin as u32,
             spin_scale,
             reserved0: 0.0,
             reserved1: 0.0,
@@ -1216,7 +1257,7 @@ impl GxtbKfockResident {
             n: params.n,
             shell_count: params.shell_count,
             max_local_shells: to_u32(max_local_shells, "resident KFOCK local-shell extent")?,
-            nspin: 1,
+            nspin: nspin as u32,
             spin_scale,
             reserved0: 0.0,
             reserved1: 0.0,
@@ -1224,11 +1265,30 @@ impl GxtbKfockResident {
         };
         let matrix_params = square_params(n)?;
         let params_buffer = context.create_uniform("resident KFOCK params", &params);
+        let params_accumulate = (nspin == 2).then(|| {
+            context.create_uniform(
+                "resident KFOCK accumulate params",
+                &KfockParamsGpu {
+                    reserved1: 1.0,
+                    ..params
+                },
+            )
+        });
         let scalar_params_buffer =
             context.create_uniform("resident KFOCK scalar params", &scalar_params);
+        let scalar_params_accumulate = (nspin == 2).then(|| {
+            context.create_uniform(
+                "resident KFOCK scalar accumulate params",
+                &KfockScalarParamsGpu {
+                    reserved0: 1.0,
+                    ..scalar_params
+                },
+            )
+        });
         let matrix_params_buffer =
             context.create_uniform("resident KFOCK matrix params", &matrix_params);
         let density = density.clone();
+        let density_beta = density_beta.cloned();
         let overlap = overlap.clone();
         // The resident coefficient kernel covers every AO-square entry before
         // the first KFOCK consumer, so these outputs need no host zero fill.
@@ -1293,10 +1353,20 @@ impl GxtbKfockResident {
         let source_accumulator = overlap_density_overlap.clone();
         let source_overlap = product_source.clone();
         let raw_fock = overlap_density_terms.clone();
+        let raw_fock_beta = if nspin == 2 {
+            Some(context.create_output::<f32>("resident KFOCK beta raw Fock", square)?)
+        } else {
+            None
+        };
         let scalar_response =
             context.create_output::<f32>("resident KFOCK scalar response", shell_count)?;
         let energy = context.create_output::<f32>("resident KFOCK energy", 2)?;
         let combined_fock = overlap_density_overlap.clone();
+        let combined_fock_beta = if nspin == 2 {
+            Some(context.create_output::<f32>("resident KFOCK beta complete Fock", square)?)
+        } else {
+            None
+        };
 
         let matrix_groups = [div_ceil(params.n, 16), div_ceil(params.n, 16), 1];
         let square_matmul_entry = square_matmul_entry_for_dimension(params.n as usize);
@@ -1318,164 +1388,198 @@ impl GxtbKfockResident {
         ];
         let ao_groups = [div_ceil(params.n, 64), 1, 1];
         let shell_groups = [div_ceil(params.shell_count, 64), 1, 1];
-        let mut passes = Vec::with_capacity(12);
-        passes.push(resident_kfock_pass(
-            context,
-            square_matmul_entry,
-            &[
-                (0, &matrix_params_buffer),
-                (1, &density),
-                (2, &overlap),
-                (7, &density_overlap),
-            ],
-            matrix_groups,
-        )?);
-        passes.push(resident_kfock_pass(
-            context,
-            transpose_entry,
-            &[
-                (0, &matrix_params_buffer),
-                (1, &density_overlap),
-                (2, &overlap),
-                (7, &overlap_density_overlap),
-            ],
-            transpose_groups,
-        )?);
-        passes.push(resident_kfock_pass(
-            context,
-            "gxtb_kfock_hadamard_direct_main",
-            &[
-                (0, &params_buffer),
-                (1, &density),
-                (2, &density_overlap),
-                (3, &overlap_density_overlap),
-                (4, &invariant_scale),
-                (5, &local_correction_scale_fields),
-                (6, &product_source),
-                (7, &overlap_density_terms),
-                (8, &sandwiched_density_terms),
-            ],
-            square_groups,
-        )?);
-        passes.push(resident_kfock_pass(
-            context,
-            "gxtb_kfock_source_vectors_direct_main",
-            &[
-                (0, &params_buffer),
-                (1, &density),
-                (2, &overlap),
-                (3, &density_overlap),
-                (4, &source_vectors),
-            ],
-            ao_groups,
-        )?);
-        // The scalar derivative depends only on the early products, not on
-        // finalized exchange. Evaluating it here releases both product planes.
-        passes.push(resident_kfock_pass(
-            context,
-            "gxtb_kfock_scalar_response_local_main",
-            &[
-                (0, &scalar_params_buffer),
-                (1, &density),
-                (2, &density_overlap),
-                (3, &overlap_density_overlap),
-                (4, &charge_derivative),
-                (5, &rotational_derivative),
-                (6, &shell_meta),
-                (7, &scalar_response),
-                (8, &atom_shells),
-            ],
-            shell_groups,
-        )?);
-        passes.push(resident_kfock_pass(
-            context,
-            "gxtb_kfock_onsite_vectors_direct_main",
-            &[
-                (0, &params_buffer),
-                (1, &onsite_lambda),
-                (2, &source_vectors),
-                (3, &onsite_vectors),
-            ],
-            ao_groups,
-        )?);
-        if n > 256 {
-            // Keep the same 16x16 FMA tile; consume its result in registers.
-            // This eliminates one full-square store/load and one dispatch.
-            passes.push(resident_kfock_pass(
-                context,
-                "gxtb_kfock_source_matmul_main",
-                &[
-                    (0, &matrix_params_buffer),
-                    (1, &overlap),
-                    (2, &product_source),
-                    (3, &overlap_density_terms),
-                    (4, &onsite_vectors),
-                    (7, &source_accumulator),
-                ],
-                matrix_groups,
-            )?);
-        } else {
+        let mut passes = Vec::with_capacity(if nspin == 2 { 24 } else { 12 });
+        let mut push_spin_channel_passes = |channel_density: &wgpu::Buffer,
+                                            channel_cluster1_and_raw: &wgpu::Buffer,
+                                            channel_scalar_params: &wgpu::Buffer,
+                                            channel_energy_params: &wgpu::Buffer|
+         -> Result<usize> {
             passes.push(resident_kfock_pass(
                 context,
                 square_matmul_entry,
                 &[
                     (0, &matrix_params_buffer),
-                    (1, &overlap),
-                    (2, &product_source),
-                    (7, &overlap_product_source),
+                    (1, channel_density),
+                    (2, &overlap),
+                    (7, &density_overlap),
                 ],
                 matrix_groups,
             )?);
             passes.push(resident_kfock_pass(
                 context,
-                "gxtb_kfock_source_combine_main",
+                transpose_entry,
+                &[
+                    (0, &matrix_params_buffer),
+                    (1, &density_overlap),
+                    (2, &overlap),
+                    (7, &overlap_density_overlap),
+                ],
+                transpose_groups,
+            )?);
+            passes.push(resident_kfock_pass(
+                context,
+                "gxtb_kfock_hadamard_direct_main",
                 &[
                     (0, &params_buffer),
-                    (1, &overlap_density_terms),
-                    (2, &overlap_product_source),
-                    (3, &overlap),
-                    (4, &onsite_vectors),
-                    (5, &source_accumulator),
+                    (1, channel_density),
+                    (2, &density_overlap),
+                    (3, &overlap_density_overlap),
+                    (4, &invariant_scale),
+                    (5, &local_correction_scale_fields),
+                    (6, &product_source),
+                    (7, channel_cluster1_and_raw),
+                    (8, &sandwiched_density_terms),
                 ],
                 square_groups,
             )?);
-        }
-        passes.push(resident_kfock_pass(
-            context,
-            square_matmul_entry,
-            &[
-                (0, &matrix_params_buffer),
-                (1, &source_accumulator),
-                (2, &overlap),
-                (7, &source_overlap),
-            ],
-            matrix_groups,
-        )?);
-        passes.push(resident_kfock_pass(
-            context,
-            "gxtb_kfock_finalize_main",
-            &[
-                (0, &params_buffer),
-                (1, &sandwiched_density_terms),
-                (2, &source_overlap),
-                (3, &overlap),
-                (4, &onsite_vectors),
-                (5, &raw_fock),
-            ],
-            square_groups,
-        )?);
-        let energy_pass = passes.len();
-        passes.push(resident_kfock_pass(
-            context,
-            "gxtb_kfock_energy_pair_main",
-            &[
-                (0, &params_buffer),
-                (1, &raw_fock),
-                (2, &density),
-                (3, &energy),
-            ],
-            [1, 1, 1],
-        )?);
+            passes.push(resident_kfock_pass(
+                context,
+                "gxtb_kfock_source_vectors_direct_main",
+                &[
+                    (0, &params_buffer),
+                    (1, channel_density),
+                    (2, &overlap),
+                    (3, &density_overlap),
+                    (4, &source_vectors),
+                ],
+                ao_groups,
+            )?);
+            // The scalar derivative depends only on the early products, not on
+            // finalized exchange. Evaluating it here releases both product planes.
+            passes.push(resident_kfock_pass(
+                context,
+                "gxtb_kfock_scalar_response_local_main",
+                &[
+                    (0, channel_scalar_params),
+                    (1, channel_density),
+                    (2, &density_overlap),
+                    (3, &overlap_density_overlap),
+                    (4, &charge_derivative),
+                    (5, &rotational_derivative),
+                    (6, &shell_meta),
+                    (7, &scalar_response),
+                    (8, &atom_shells),
+                ],
+                shell_groups,
+            )?);
+            passes.push(resident_kfock_pass(
+                context,
+                "gxtb_kfock_onsite_vectors_direct_main",
+                &[
+                    (0, &params_buffer),
+                    (1, &onsite_lambda),
+                    (2, &source_vectors),
+                    (3, &onsite_vectors),
+                ],
+                ao_groups,
+            )?);
+            if n > 256 {
+                // Keep the same 16x16 FMA tile; consume its result in registers.
+                // This eliminates one full-square store/load and one dispatch.
+                passes.push(resident_kfock_pass(
+                    context,
+                    "gxtb_kfock_source_matmul_main",
+                    &[
+                        (0, &matrix_params_buffer),
+                        (1, &overlap),
+                        (2, &product_source),
+                        (3, channel_cluster1_and_raw),
+                        (4, &onsite_vectors),
+                        (7, &source_accumulator),
+                    ],
+                    matrix_groups,
+                )?);
+            } else {
+                passes.push(resident_kfock_pass(
+                    context,
+                    square_matmul_entry,
+                    &[
+                        (0, &matrix_params_buffer),
+                        (1, &overlap),
+                        (2, &product_source),
+                        (7, &overlap_product_source),
+                    ],
+                    matrix_groups,
+                )?);
+                passes.push(resident_kfock_pass(
+                    context,
+                    "gxtb_kfock_source_combine_main",
+                    &[
+                        (0, &params_buffer),
+                        (1, channel_cluster1_and_raw),
+                        (2, &overlap_product_source),
+                        (3, &overlap),
+                        (4, &onsite_vectors),
+                        (5, &source_accumulator),
+                    ],
+                    square_groups,
+                )?);
+            }
+            passes.push(resident_kfock_pass(
+                context,
+                square_matmul_entry,
+                &[
+                    (0, &matrix_params_buffer),
+                    (1, &source_accumulator),
+                    (2, &overlap),
+                    (7, &source_overlap),
+                ],
+                matrix_groups,
+            )?);
+            passes.push(resident_kfock_pass(
+                context,
+                "gxtb_kfock_finalize_main",
+                &[
+                    (0, &params_buffer),
+                    (1, &sandwiched_density_terms),
+                    (2, &source_overlap),
+                    (3, &overlap),
+                    (4, &onsite_vectors),
+                    (5, channel_cluster1_and_raw),
+                ],
+                square_groups,
+            )?);
+            let channel_energy_pass = passes.len();
+            passes.push(resident_kfock_pass(
+                context,
+                "gxtb_kfock_energy_pair_main",
+                &[
+                    (0, channel_energy_params),
+                    (1, channel_cluster1_and_raw),
+                    (2, channel_density),
+                    (3, &energy),
+                ],
+                [1, 1, 1],
+            )?);
+            Ok(channel_energy_pass)
+        };
+
+        let energy_pass = push_spin_channel_passes(
+            &density,
+            &raw_fock,
+            &scalar_params_buffer,
+            &params_buffer,
+        )?;
+        let beta_energy_pass = if let (
+            Some(density_beta),
+            Some(raw_fock_beta),
+            Some(scalar_params_accumulate),
+            Some(params_accumulate),
+        ) = (
+            density_beta.as_ref(),
+            raw_fock_beta.as_ref(),
+            scalar_params_accumulate.as_ref(),
+            params_accumulate.as_ref(),
+        ) {
+            Some(push_spin_channel_passes(
+                density_beta,
+                raw_fock_beta,
+                scalar_params_accumulate,
+                params_accumulate,
+            )?)
+        } else {
+            None
+        };
         passes.push(resident_kfock_pass(
             context,
             "gxtb_scf_kfock_combine_main",
@@ -1490,6 +1594,26 @@ impl GxtbKfockResident {
             ],
             square_groups,
         )?);
+        if let (Some(beta_base_fock), Some(raw_fock_beta), Some(combined_fock_beta)) = (
+            beta_base_fock,
+            raw_fock_beta.as_ref(),
+            combined_fock_beta.as_ref(),
+        ) {
+            passes.push(resident_kfock_pass(
+                context,
+                "gxtb_scf_kfock_combine_main",
+                &[
+                    (0, &params_buffer),
+                    (1, beta_base_fock),
+                    (2, raw_fock_beta),
+                    (3, &overlap),
+                    (4, &ao_to_shell),
+                    (5, &scalar_response),
+                    (6, combined_fock_beta),
+                ],
+                square_groups,
+            )?);
+        }
 
         Ok(Self {
             n,
@@ -1497,9 +1621,12 @@ impl GxtbKfockResident {
             atom_count,
             max_local_shells,
             _params: params_buffer,
+            _params_accumulate: params_accumulate,
             _scalar_params: scalar_params_buffer,
+            _scalar_params_accumulate: scalar_params_accumulate,
             _matrix_params: matrix_params_buffer,
             density,
+            _density_beta: density_beta,
             _overlap: overlap,
             invariant_scale,
             local_correction_scale_fields,
@@ -1520,11 +1647,14 @@ impl GxtbKfockResident {
             _source_accumulator: source_accumulator,
             _source_overlap: source_overlap,
             _raw_fock: raw_fock,
+            _raw_fock_beta: raw_fock_beta,
             scalar_response,
             energy,
             combined_fock,
+            combined_fock_beta,
             passes,
             energy_pass,
+            beta_energy_pass,
         })
     }
 
@@ -1534,6 +1664,10 @@ impl GxtbKfockResident {
 
     pub(super) fn complete_fock(&self) -> &wgpu::Buffer {
         &self.combined_fock
+    }
+
+    pub(super) fn complete_fock_beta(&self) -> Option<&wgpu::Buffer> {
+        self.combined_fock_beta.as_ref()
     }
 
     pub(super) fn scalar_response(&self) -> &wgpu::Buffer {
@@ -1669,7 +1803,7 @@ impl GxtbKfockResident {
         pass: &mut wgpu::ComputePass<'_>,
     ) {
         for (index, resident_pass) in self.passes.iter().enumerate() {
-            if index == self.energy_pass {
+            if index == self.energy_pass || Some(index) == self.beta_energy_pass {
                 continue;
             }
             pass.set_pipeline(&resident_pass.pipeline);
@@ -1686,6 +1820,69 @@ impl GxtbKfockResident {
     pub(super) fn encode_passes(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>) {
         let mut cursor = ResidentDispatchCursor::direct();
         self.encode_passes_with_cursor(context, pass, &mut cursor);
+    }
+
+    pub(super) fn encode_spin_overlap_trace(
+        &self,
+        context: &WebGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<&wgpu::Buffer> {
+        let density_beta = self._density_beta.as_ref().ok_or_else(|| {
+            Error::InvalidInput(
+                "resident spin overlap trace requires an unrestricted beta density buffer".into(),
+            )
+        })?;
+        let n = to_u32(self.n, "resident KFOCK spin overlap trace AO dimension")?;
+        let matrix_groups = [div_ceil(n, 16), div_ceil(n, 16), 1];
+        let square_matmul_entry = square_matmul_entry_for_dimension(self.n);
+        let pass_pa_s = resident_kfock_pass(
+            context,
+            square_matmul_entry,
+            &[
+                (0, &self._matrix_params),
+                (1, &self.density),
+                (2, &self._overlap),
+                (7, &self._density_overlap),
+            ],
+            matrix_groups,
+        )?;
+        let pass_s_pb = resident_kfock_pass(
+            context,
+            square_matmul_entry,
+            &[
+                (0, &self._matrix_params),
+                (1, &self._overlap),
+                (2, density_beta),
+                (7, &self._overlap_density_overlap),
+            ],
+            matrix_groups,
+        )?;
+        let pass_trace = resident_kfock_pass(
+            context,
+            "gxtb_kfock_energy_pair_main",
+            &[
+                (0, &self._params),
+                (1, &self._density_overlap),
+                (2, &self._overlap_density_overlap),
+                (3, &self.energy),
+            ],
+            [1, 1, 1],
+        )?;
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("resident g-xTB spin overlap trace"),
+            ..Default::default()
+        });
+        for resident_pass in [&pass_pa_s, &pass_s_pb, &pass_trace] {
+            pass.set_pipeline(&resident_pass.pipeline);
+            pass.set_bind_group(0, &resident_pass.bind_group, &[]);
+            pass.dispatch_workgroups(
+                resident_pass.workgroups[0],
+                resident_pass.workgroups[1],
+                resident_pass.workgroups[2],
+            );
+            context.telemetry.record_dispatch();
+        }
+        Ok(&self.energy)
     }
 }
 

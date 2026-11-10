@@ -228,7 +228,13 @@ fn weighted_partitioned_adjoints_without_stretch() {
 fn full_model_adjoints_with_active_stretch_branch() {
     let p = part();
     let m = Model::new(p, 10, 0.12, &[(0, 0, 3.4), (1, 1, 2.9)], 19);
-    let w = CcModelWeights::default();
+    let w = CcModelWeights {
+        w_pp: 0.25,
+        w_ext: 0.50,
+        w_t: 0.50,
+        w_stretch: 4.5,
+        stretch_threshold: 0.095,
+    };
     let (_, res, terms) = solve_converged(m.eris(p), p, w, &CcGradientSettings::converged()).unwrap();
     let tmax = (0..p.nocc.min(p.nvir_p)).map(|i| res.amplitudes.t2[[i, i, i, i]].abs()).fold(0.0, f64::max);
     eprintln!("stretch term {:.3e}, max |t_iiaa| {tmax:.3}", terms.e_stretch);

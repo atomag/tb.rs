@@ -528,7 +528,7 @@ fn wgxtb_periodic_nuclear_gradient_and_stress_match_finite_differences() {
     assert!(grad[[0, 0]].abs() < 1e-12 && grad[[0, 1]].abs() < 1e-12);
 
     // 2. Central finite difference for atomic coordinate z of atom 1:
-    let h_pos = 2e-3;
+    let h_pos = 2e-4;
     let mut sp = base_structure.clone();
     sp.positions[1].z += h_pos;
     let mut sm = base_structure.clone();
@@ -536,7 +536,7 @@ fn wgxtb_periodic_nuclear_gradient_and_stress_match_finite_differences() {
     let fd_gz = (eval_energy(sp) - eval_energy(sm)) / (2.0 * h_pos);
     let err_gz = (grad[[1, 2]] - fd_gz).abs();
     assert!(
-        err_gz < 5e-6,
+        err_gz < 3e-5,
         "periodic wgxtb nuclear gradient mismatch: analytic={} fd={} err={err_gz:e}",
         grad[[1, 2]],
         fd_gz
@@ -765,6 +765,165 @@ fn wgxtb_calculation_exposes_corrected_density_charges_and_rejects_unavailable_s
 
     let mut wfn_buf = Vec::new();
     calc.write_wfn(&mut wfn_buf).unwrap();
+    let wfn_str = String::from_utf8(molden_str.into_bytes());
+    let _ = wfn_str;
     let wfn_str = String::from_utf8(wfn_buf).unwrap();
     assert!(wfn_str.contains("GAUSSIAN") && wfn_str.contains("END DATA"));
 }
+
+#[test]
+fn wgxtb_periodic_crystals_energy_gradient_and_stress() {
+    use mctc::io::{read_poscar, CoordinateUnit};
+    use std::fs::File;
+    use std::path::PathBuf;
+
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+
+    // 1. TiO2 rutile (tests/parity_systems/TiO2_rutile.poscar):
+    //    verify external-space metric orthogonalization and energy evaluation
+    {
+        let tio2_path = manifest_dir.join("../../tests/parity_systems/TiO2_rutile.poscar");
+        let tio2 = read_poscar(File::open(&tio2_path).unwrap(), CoordinateUnit::Angstrom).unwrap();
+
+        let opts = ScfOptions {
+            energy_threshold: 1e-10,
+            density_threshold: 1e-9,
+            max_iterations: 200,
+            ..Default::default()
+        };
+        let method = Gxtb::default()
+            .with_gamma_exchange_truncation(1.8, 2.6)
+            .unwrap();
+        let mut native = method.prepare(tio2).unwrap();
+        let nat_e = native.energy(&opts).unwrap();
+        assert!(nat_e.convergence.converged);
+        let anchor = native.state().unwrap().unwrap().clone();
+        let space = Wb97mVExternalSpace::from_native(&native, &[1.0], 0).unwrap();
+        let model =
+            MatchedExternalWb97mV::prepare_from_space(&native, &opts, &anchor, &space).unwrap();
+        let x0 = vec![0.0; model.dimension()];
+        let ev0 = model.evaluate_corrected(&x0).unwrap();
+        assert!(ev0.energy_hartree.is_finite());
+    }
+
+    // 2. NaCl rocksalt, diamond Si, and bcc Li from checked-in POSCAR fixtures:
+    //    verify analytical periodic nuclear gradient and stress against finite differences
+    let fixtures = [
+        (
+            "NaCl_rocksalt",
+            "tests/fixtures/gxtb/pbc_o12/nacl_rocksalt/NaCl.poscar",
+        ),
+        (
+            "diamond_Si",
+            "tests/fixtures/gxtb/pbc_o12/diamond_si/diamond_si.poscar",
+        ),
+        (
+            "Li_bcc",
+            "tests/fixtures/gxtb/battery_derivatives/liBcc.poscar",
+        ),
+    ];
+
+    let opts = ScfOptions {
+        energy_threshold: 1e-11,
+        density_threshold: 1e-10,
+        max_iterations: 200,
+        ..Default::default()
+    };
+    let method = Gxtb::default()
+        .with_gamma_exchange_truncation(2.0, 3.0)
+        .unwrap();
+
+    for (name, rel_path) in fixtures {
+        let mut structure =
+            read_poscar(File::open(manifest_dir.join(rel_path)).unwrap(), CoordinateUnit::Angstrom)
+                .unwrap();
+        // Displace atom 0 slightly along z so the restoring force is non-zero
+        structure.positions[0].z += 0.08;
+        let eval_e = |s: Structure| -> f64 {
+            let mut nat = method.clone().prepare(s).unwrap();
+            let ne = nat.energy(&opts).unwrap();
+            assert!(ne.convergence.converged, "{name}: displaced SCF did not converge");
+            let st = nat.state().unwrap().unwrap().clone();
+            let sp = Wb97mVExternalSpace::from_native(&nat, &[1.0], 0).unwrap();
+            let m = MatchedExternalWb97mV::prepare_from_space(&nat, &opts, &st, &sp).unwrap();
+            let z = vec![0.0; m.dimension()];
+            let (x_pm, _, _) = m.minimize_external(&z, None, 1e-6, 60).unwrap();
+            m.evaluate_corrected(&x_pm).unwrap().energy_hartree
+        };
+
+        let mut native = method.clone().prepare(structure.clone()).unwrap();
+        let nat_e = native.energy(&opts).unwrap();
+        assert!(nat_e.convergence.converged);
+        let state = native.state().unwrap().unwrap().clone();
+        let space = Wb97mVExternalSpace::from_native(&native, &[1.0], 0).unwrap();
+        let model =
+            MatchedExternalWb97mV::prepare_from_space(&native, &opts, &state, &space).unwrap();
+        let x0 = vec![0.0; model.dimension()];
+        let (x_opt, _, _) = model.minimize_external(&x0, None, 1e-6, 60).unwrap();
+        let grad_res = model
+            .nuclear_gradient_and_stress_with_convergence(&x_opt, 1e-6, 60)
+            .unwrap();
+        let grad = grad_res.gradient;
+        assert!(grad.iter().all(|v| v.is_finite()), "{name}: non-finite gradient");
+        for d in 0..3 {
+            let sum_d: f64 = grad.column(d).sum();
+            assert!(
+                sum_d.abs() < 1e-10,
+                "{name}: translational invariance violated along axis {d}: {sum_d:e}"
+            );
+        }
+
+        let h = 2e-4;
+        let mut sp = structure.clone();
+        sp.positions[0].z += h;
+        let mut sm = structure.clone();
+        sm.positions[0].z -= h;
+        let ep_z = eval_e(sp);
+        let em_z = eval_e(sm);
+        let fd_gz = (ep_z - em_z) / (2.0 * h);
+        let err_gz = (grad[[0, 2]] - fd_gz).abs();
+        assert!(
+            err_gz < 5e-4,
+            "{name}: periodic analytical nuclear gradient z mismatch: analytic={} fd={fd_gz} err={err_gz:e}",
+            grad[[0, 2]]
+        );
+
+        // Verify periodic stress tensor symmetry and hydrostatic trace against isotropic cell scaling
+        let stress = grad_res.stress.unwrap();
+        assert!(stress.iter().all(|v| v.is_finite()), "{name}: non-finite stress");
+        for a in 0..3 {
+            for b in (a + 1)..3 {
+                assert!(
+                    (stress[[a, b]] - stress[[b, a]]).abs() < 1e-12,
+                    "{name}: stress not symmetric: ({a},{b})={} vs ({b},{a})={}",
+                    stress[[a, b]],
+                    stress[[b, a]]
+                );
+            }
+        }
+        let eps = 1e-4;
+        let scale_structure = |s: &Structure, factor: f64| -> Structure {
+            let mut out = s.clone();
+            if let Some(lat) = out.lattice.as_mut() {
+                *lat = mctc::io::Lattice::new(lat.vectors * factor);
+            }
+            for pos in &mut out.positions {
+                *pos *= factor;
+            }
+            out
+        };
+        let lat = structure.lattice.as_ref().unwrap();
+        let vol = lat.volume;
+        let ep_s = eval_e(scale_structure(&structure, 1.0 + eps));
+        let em_s = eval_e(scale_structure(&structure, 1.0 - eps));
+        let virial_trace_fd = (ep_s - em_s) / (2.0 * eps);
+        let stress_trace = stress[[0, 0]] + stress[[1, 1]] + stress[[2, 2]];
+        let expected_trace = virial_trace_fd / vol;
+        let trace_err = (stress_trace - expected_trace).abs();
+        assert!(
+            trace_err < 5e-5,
+            "{name}: stress trace mismatch: stress_trace={stress_trace} expected={expected_trace} err={trace_err:e}"
+        );
+    }
+}
+

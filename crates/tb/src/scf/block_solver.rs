@@ -777,6 +777,326 @@ fn union_nonzero_dense_symmetric(matrix: &Array2<f64>, uf: &mut UnionFind) {
     }
 }
 
+/// Core + halo partition for one local subproblem in [`ScfSubmatrixSolver`].
+pub(crate) struct ScfCoreHaloSubproblem {
+    /// Global AO indices belonging to the core of this partition (disjoint across partitions).
+    pub(crate) core_indices: Vec<usize>,
+    /// Combined core + halo global AO indices (sorted), with `core_local_positions`
+    /// mapping each core AO to its position inside `sub_indices`.
+    pub(crate) sub_indices: Vec<usize>,
+    pub(crate) core_local_positions: Vec<usize>,
+    solver: GeneralizedEigenSolver,
+    overlap: Array2<f64>,
+    fock: Array2<f64>,
+    eigenvalues: Array1<f64>,
+}
+
+/// Opt-in linear-scaling Core–Halo Submatrix Method (SMM) solver for large sparse systems.
+///
+/// Partitions the atoms into spatial core blocks and augments each core with a
+/// `halo_hops`-hop AO neighborhood on the exact `overlap_shells` graph. Each
+/// core+halo subproblem `(F_sub, S_sub)` is solved with the prepared dense
+/// generalized eigensolver (`Sygvd`/`Sygvr`), and the core rows of each
+/// submatrix density are assembled into the global density.
+///
+/// When `halo_hops` covers the connected component of a core block (e.g.
+/// separated fragments or full halo), `ScfSubmatrixSolver` reproduces the exact
+/// dense projector and density matrix to machine precision.
+pub struct ScfSubmatrixSolver {
+    nao: usize,
+    subproblems: Vec<ScfCoreHaloSubproblem>,
+}
+
+impl ScfSubmatrixSolver {
+    pub fn from_core_atom_partitions(
+        basis: &BasisSet,
+        integrals: &HamiltonianIntegrals,
+        core_atom_blocks: &[Vec<usize>],
+        halo_hops: usize,
+        algorithm: ScfEigensolver,
+    ) -> Result<Self> {
+        let nao = basis.nao();
+        let natoms = basis.nsh_at.len();
+        if integrals.overlap.dim() != (nao, nao) {
+            return Err(Error::InvalidInput(
+                "submatrix SCF solver: overlap dimension mismatch".to_string(),
+            ));
+        }
+
+        // Build atom adjacency from overlap_shells.
+        let mut atom_adj = vec![Vec::<usize>::new(); natoms];
+        for col_shell in 0..integrals.overlap_shells.len() {
+            let col_atom = basis.sh2at[col_shell];
+            for span in integrals.overlap_blocks(col_shell) {
+                let row_atom = basis.ao2at[span.row_start];
+                if row_atom != col_atom {
+                    atom_adj[col_atom].push(row_atom);
+                    atom_adj[row_atom].push(col_atom);
+                }
+            }
+        }
+        for neighbors in &mut atom_adj {
+            neighbors.sort_unstable();
+            neighbors.dedup();
+        }
+
+        let mut seen_core_ao = vec![false; nao];
+        let mut subproblems = Vec::with_capacity(core_atom_blocks.len());
+
+        for core_atoms in core_atom_blocks {
+            if core_atoms.is_empty() {
+                continue;
+            }
+            let mut core_indices = Vec::new();
+            let mut visited_atoms = vec![false; natoms];
+            let mut frontier = Vec::new();
+            for &atom in core_atoms {
+                if atom >= natoms {
+                    return Err(Error::InvalidInput(
+                        "submatrix SCF solver: core atom index out of range".to_string(),
+                    ));
+                }
+                if !visited_atoms[atom] {
+                    visited_atoms[atom] = true;
+                    frontier.push(atom);
+                }
+                let start_sh = basis.ish_at[atom];
+                let end_sh = start_sh + basis.nsh_at[atom];
+                for sh in start_sh..end_sh {
+                    let ao0 = basis.iao_sh[sh];
+                    let nao_sh = basis.nao_sh[sh];
+                    for ao in ao0..ao0 + nao_sh {
+                        if seen_core_ao[ao] {
+                            return Err(Error::InvalidInput(
+                                "submatrix SCF solver: overlapping core AO partitions".to_string(),
+                            ));
+                        }
+                        seen_core_ao[ao] = true;
+                        core_indices.push(ao);
+                    }
+                }
+            }
+            core_indices.sort_unstable();
+
+            // Expand by `halo_hops` hops on the atom overlap graph.
+            let mut sub_atoms = frontier.clone();
+            for _ in 0..halo_hops {
+                let mut next_frontier = Vec::new();
+                for &u in &frontier {
+                    for &v in &atom_adj[u] {
+                        if !visited_atoms[v] {
+                            visited_atoms[v] = true;
+                            sub_atoms.push(v);
+                            next_frontier.push(v);
+                        }
+                    }
+                }
+                if next_frontier.is_empty() {
+                    break;
+                }
+                frontier = next_frontier;
+            }
+            sub_atoms.sort_unstable();
+
+            let mut sub_indices = Vec::new();
+            for &atom in &sub_atoms {
+                let start_sh = basis.ish_at[atom];
+                let end_sh = start_sh + basis.nsh_at[atom];
+                for sh in start_sh..end_sh {
+                    let ao0 = basis.iao_sh[sh];
+                    let nao_sh = basis.nao_sh[sh];
+                    sub_indices.extend(ao0..ao0 + nao_sh);
+                }
+            }
+            sub_indices.sort_unstable();
+
+            let mut core_local_positions = Vec::with_capacity(core_indices.len());
+            for &core_ao in &core_indices {
+                let local_pos = sub_indices.binary_search(&core_ao).map_err(|_| {
+                    Error::InvalidInput(
+                        "submatrix SCF solver: core AO missing from submatrix".to_string(),
+                    )
+                })?;
+                core_local_positions.push(local_pos);
+            }
+
+            let n_sub = sub_indices.len();
+            let overlap = gather_square_block(&integrals.overlap, &sub_indices);
+            let mut solver = GeneralizedEigenSolver::with_algorithm(n_sub, algorithm)?;
+            solver.prepare_overlap(&overlap)?;
+            subproblems.push(ScfCoreHaloSubproblem {
+                core_indices,
+                sub_indices,
+                core_local_positions,
+                solver,
+                overlap,
+                fock: Array2::zeros((n_sub, n_sub)),
+                eigenvalues: Array1::zeros(n_sub),
+            });
+        }
+
+        if seen_core_ao.iter().any(|&seen| !seen) {
+            return Err(Error::InvalidInput(
+                "submatrix SCF solver: core partitions do not cover all AOs".to_string(),
+            ));
+        }
+
+        Ok(Self { nao, subproblems })
+    }
+
+    pub fn subproblem_count(&self) -> usize {
+        self.subproblems.len()
+    }
+
+    pub fn max_submatrix_size(&self) -> usize {
+        self.subproblems
+            .iter()
+            .map(|sub| sub.sub_indices.len())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Solve all core+halo subproblems for `fock`, determine global chemical
+    /// potential / occupations for `nel` electrons at `kt`, and assemble the
+    /// symmetrized core-projected density matrix into `density_out`.
+    pub fn solve_density_into(
+        &mut self,
+        fock: &Array2<f64>,
+        nel: f64,
+        kt: f64,
+        max_occ: f64,
+        density_out: &mut Array2<f64>,
+    ) -> Result<f64> {
+        if fock.dim() != (self.nao, self.nao) || density_out.dim() != (self.nao, self.nao) {
+            return Err(Error::InvalidInput(
+                "submatrix SCF solver: Fock/density dimension mismatch".to_string(),
+            ));
+        }
+
+        // 1. Diagonalize each core+halo submatrix and compute core Mulliken weights
+        //    w_p = sum_{mu in core, nu in sub} C_{mu, p} S_{mu, nu} C_{nu, p}.
+        let mut weighted_levels = Vec::<(f64, f64)>::new();
+        let mut sub_core_weights = Vec::<Vec<f64>>::with_capacity(self.subproblems.len());
+
+        for sub in &mut self.subproblems {
+            let n_sub = sub.sub_indices.len();
+            gather_square_block_into(fock, &sub.sub_indices, &mut sub.fock);
+            sub.solver.solve_values_into_prepared_in_place(
+                &mut sub.fock,
+                &sub.overlap,
+                &mut sub.eigenvalues,
+            )?;
+
+            let mut weights = vec![0.0_f64; n_sub];
+            for p in 0..n_sub {
+                let mut w_p = 0.0;
+                for &local_mu in &sub.core_local_positions {
+                    let c_mu = sub.fock[[local_mu, p]];
+                    if c_mu == 0.0 {
+                        continue;
+                    }
+                    let mut s_c = 0.0;
+                    for local_nu in 0..n_sub {
+                        s_c += sub.overlap[[local_mu, local_nu]] * sub.fock[[local_nu, p]];
+                    }
+                    w_p += c_mu * s_c;
+                }
+                weights[p] = w_p;
+                weighted_levels.push((sub.eigenvalues[p], w_p));
+            }
+            sub_core_weights.push(weights);
+        }
+
+        // 2. Find Fermi level mu such that sum_k max_occ * w_k * f((eps_k - mu)/kt) = nel.
+        let fermi = solve_weighted_fermi_level(&weighted_levels, nel, kt, max_occ);
+
+        // 3. Assemble core rows of each subproblem's density matrix into `density_out`,
+        //    then symmetrize `0.5 * (P + P^T)`.
+        density_out.fill(0.0);
+        for (sub, _weights) in self.subproblems.iter().zip(sub_core_weights.iter()) {
+            let n_sub = sub.sub_indices.len();
+            let mut occ = vec![0.0_f64; n_sub];
+            for p in 0..n_sub {
+                occ[p] = max_occ * fermi_occupation(sub.eigenvalues[p], fermi, kt);
+            }
+            for (&global_mu, &local_mu) in sub
+                .core_indices
+                .iter()
+                .zip(sub.core_local_positions.iter())
+            {
+                for (local_nu, &global_nu) in sub.sub_indices.iter().enumerate() {
+                    let mut p_munu = 0.0;
+                    for p in 0..n_sub {
+                        let f_p = occ[p];
+                        if f_p != 0.0 {
+                            p_munu += f_p * sub.fock[[local_mu, p]] * sub.fock[[local_nu, p]];
+                        }
+                    }
+                    density_out[[global_mu, global_nu]] = p_munu;
+                }
+            }
+        }
+
+        for row in 0..self.nao {
+            for col in 0..row {
+                let sym = 0.5 * (density_out[[row, col]] + density_out[[col, row]]);
+                density_out[[row, col]] = sym;
+                density_out[[col, row]] = sym;
+            }
+        }
+
+        Ok(fermi)
+    }
+}
+
+fn fermi_occupation(eps: f64, mu: f64, kt: f64) -> f64 {
+    let kt_eff = kt.max(1.0e-12);
+    let x = (eps - mu) / kt_eff;
+    if x > 50.0 {
+        0.0
+    } else if x < -50.0 {
+        1.0
+    } else {
+        1.0 / (1.0 + x.exp())
+    }
+}
+
+fn solve_weighted_fermi_level(
+    levels: &[(f64, f64)],
+    target_electrons: f64,
+    kt: f64,
+    max_occ: f64,
+) -> f64 {
+    if levels.is_empty() || target_electrons <= 0.0 {
+        return 0.0;
+    }
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for &(eps, _) in levels {
+        lo = lo.min(eps);
+        hi = hi.max(eps);
+    }
+    lo -= 2.0 + 50.0 * kt.max(1.0e-6);
+    hi += 2.0 + 50.0 * kt.max(1.0e-6);
+
+    for _ in 0..100 {
+        let mid = 0.5 * (lo + hi);
+        let mut n_mid = 0.0;
+        for &(eps, w) in levels {
+            n_mid += max_occ * w * fermi_occupation(eps, mid, kt);
+        }
+        if n_mid < target_electrons {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+        if (hi - lo).abs() <= 1.0e-14 {
+            break;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1107,6 +1427,65 @@ mod tests {
             .expect("symmetrize"));
     }
 
+    #[test]
+    fn submatrix_solver_matches_dense_density_for_separated_waters() {
+        let structure = two_water_structure(120.0);
+        let basis = BasisSet::new_gfn2(&structure).expect("basis");
+        let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).expect("h0");
+        let geometry =
+            build_scf_geometry_cache(&h0, &basis, &structure, None, None, None).expect("geometry");
+        let geometry = geometry.as_problem();
+
+        // Partition each atom into its own 1-atom core and use 2 halo hops on
+        // the overlap graph (which spans each 3-atom water molecule without
+        // coupling the two separated waters).
+        let core_partitions: Vec<Vec<usize>> = (0..structure.natoms).map(|a| vec![a]).collect();
+        let mut sub_solver = ScfSubmatrixSolver::from_core_atom_partitions(
+            &basis,
+            &geometry.integrals,
+            &core_partitions,
+            2,
+            ScfEigensolver::Sygvd,
+        )
+        .expect("submatrix solver");
+        assert_eq!(sub_solver.subproblem_count(), 6);
+        assert_eq!(sub_solver.max_submatrix_size(), 6);
+
+        let mut sub_density = Array2::zeros((basis.nao(), basis.nao()));
+        let kt = 1.0e-3;
+        let nel = 16.0;
+        sub_solver
+            .solve_density_into(&geometry.h0_matrix, nel, kt, 2.0, &mut sub_density)
+            .expect("submatrix density");
+
+        // Compare against exact block solver density at the same Fermi occupation.
+        let mut dense_solver =
+            GeneralizedEigenSolver::with_algorithm(basis.nao(), ScfEigensolver::Sygvd)
+                .expect("dense solver");
+        dense_solver
+            .prepare_overlap(&geometry.integrals.overlap)
+            .expect("prepare overlap");
+        let mut dense_coeff = (*geometry.h0_matrix).clone();
+        let mut dense_eval = Array1::zeros(basis.nao());
+        dense_solver
+            .solve_values_into_prepared_in_place(
+                &mut dense_coeff,
+                &geometry.integrals.overlap,
+                &mut dense_eval,
+            )
+            .expect("dense solve");
+        let levels: Vec<(f64, f64)> = dense_eval.iter().map(|&e| (e, 1.0)).collect();
+        let fermi = solve_weighted_fermi_level(&levels, nel, kt, 2.0);
+        let mut dense_wfn = ElectronicState::new(&basis, &structure).expect("dense wfn");
+        dense_wfn.coeff[0].assign(&dense_coeff);
+        for (col, &eps) in dense_eval.iter().enumerate() {
+            dense_wfn.focc[0][col] = 2.0 * fermi_occupation(eps, fermi, kt);
+        }
+        dense_wfn.update_density();
+
+        assert_matrix_close(&sub_density, &dense_wfn.density[0], 1.0e-10);
+    }
+
     fn assert_matrix_close(actual: &Array2<f64>, expected: &Array2<f64>, tolerance: f64) {
         assert_eq!(actual.dim(), expected.dim());
         let max_abs = (actual - expected)
@@ -1119,3 +1498,4 @@ mod tests {
         );
     }
 }
+

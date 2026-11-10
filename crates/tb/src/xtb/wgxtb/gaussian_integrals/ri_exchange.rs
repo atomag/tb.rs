@@ -21,7 +21,7 @@ const AUX_TILE: usize = 32;
 pub(super) fn accumulate_ri_k_packed(
     n: usize,
     sig_pairs: &[RiAoPair],
-    b_mat: &[f32],
+    b_mat: &[f64],
     naux: usize,
     c_occ: &DMatrix<f64>,
     scale: f64,
@@ -56,11 +56,10 @@ pub(super) fn accumulate_ri_k_packed(
             let nu_start = nu * alen * n;
             if mu == nu {
                 for (q, &value) in b_row.iter().enumerate() {
-                    b_slice[mu_start + q * n + nu] += f64::from(value);
+                    b_slice[mu_start + q * n + nu] += value;
                 }
             } else {
                 for (q, &value) in b_row.iter().enumerate() {
-                    let value = f64::from(value);
                     b_slice[mu_start + q * n + nu] += value;
                     b_slice[nu_start + q * n + mu] += value;
                 }
@@ -105,7 +104,7 @@ mod tests {
         nocc: usize,
         naux: usize,
         keep_percent: usize,
-    ) -> (Vec<RiAoPair>, Vec<f32>, DMatrix<f64>) {
+    ) -> (Vec<RiAoPair>, Vec<f64>, DMatrix<f64>) {
         let mut pairs = Vec::new();
         for mu in 0..n {
             for nu in 0..=mu {
@@ -123,7 +122,7 @@ mod tests {
         for pair in &pairs {
             for q in 0..naux {
                 let code = (usize::from(pair.mu) * 17 + usize::from(pair.nu) * 11 + q * 7) % 43;
-                factors.push((code as f32 - 21.0) * 0.003);
+                factors.push(f64::from((code as f32 - 21.0) * 0.003));
             }
         }
         let coefficients = DMatrix::from_fn(n, nocc, |mu, i| {
@@ -132,13 +131,13 @@ mod tests {
         (pairs, factors, coefficients)
     }
 
-    fn dense_factors(n: usize, pairs: &[RiAoPair], factors: &[f32], naux: usize) -> Vec<f64> {
+    fn dense_factors(n: usize, pairs: &[RiAoPair], factors: &[f64], naux: usize) -> Vec<f64> {
         let mut dense = vec![0.0; n * n * naux];
         for (s, pair) in pairs.iter().enumerate() {
             let mu = usize::from(pair.mu);
             let nu = usize::from(pair.nu);
             for q in 0..naux {
-                let value = f64::from(factors[s * naux + q]);
+                let value = factors[s * naux + q];
                 dense[(mu * n + nu) * naux + q] += value;
                 if mu != nu {
                     dense[(nu * n + mu) * naux + q] += value;
@@ -153,7 +152,7 @@ mod tests {
     fn four_index_reference(
         n: usize,
         pairs: &[RiAoPair],
-        factors: &[f32],
+        factors: &[f64],
         naux: usize,
         coefficients: &DMatrix<f64>,
         scale: f64,
@@ -289,10 +288,9 @@ mod tests {
             let mu = usize::from(pair.mu);
             let nu = usize::from(pair.nu);
             for q in 0..naux {
-                permuted_factors[s * naux + q] = (signs[mu]
+                permuted_factors[s * naux + q] = signs[mu]
                     * signs[nu]
-                    * dense[(permutation[mu] * n + permutation[nu]) * naux + q])
-                    as f32;
+                    * dense[(permutation[mu] * n + permutation[nu]) * naux + q];
             }
         }
         let permuted_coefficients = DMatrix::from_fn(n, nocc, |mu, i| {
@@ -377,7 +375,7 @@ mod tests {
     fn legacy_pair_loop(
         n: usize,
         pairs: &[RiAoPair],
-        b_mat: &[f32],
+        b_mat: &[f64],
         naux: usize,
         c_occ: &DMatrix<f64>,
         scale: f64,
@@ -398,7 +396,6 @@ mod tests {
         let max_cols = nocc * LEGACY_AUX_TILE.min(naux);
         let mut x_tile = vec![0.0_f64; n * max_cols];
         let mut k_tile = Array2::<f64>::zeros((n, n));
-        let mut b_f64 = [0.0_f64; LEGACY_AUX_TILE];
         for a0 in (0..naux).step_by(LEGACY_AUX_TILE) {
             let alen = (a0 + LEGACY_AUX_TILE).min(naux) - a0;
             let ncols = nocc * alen;
@@ -407,11 +404,7 @@ mod tests {
             for (s, pair) in pairs.iter().enumerate() {
                 let mu = usize::from(pair.mu);
                 let nu = usize::from(pair.nu);
-                let b_row = &b_mat[s * naux + a0..s * naux + a0 + alen];
-                for q in 0..alen {
-                    b_f64[q] = f64::from(b_row[q]);
-                }
-                let b_slice = &b_f64[..alen];
+                let b_slice = &b_mat[s * naux + a0..s * naux + a0 + alen];
                 let c_nu = &c_row[nu * nocc..(nu + 1) * nocc];
                 let x_mu = &mut x_slice[mu * ncols..(mu + 1) * ncols];
                 for i in 0..nocc {

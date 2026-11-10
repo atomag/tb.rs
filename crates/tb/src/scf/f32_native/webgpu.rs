@@ -178,6 +178,20 @@ pub(crate) struct WebGpuShared {
 }
 
 impl WebGpuShared {
+    fn device_local_bytes(&self) -> Option<u64> {
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))]
+        if self.adapter_info.backend == wgpu::Backend::Vulkan {
+            // The adapter retains its physical device during this read-only capacity query.
+            return unsafe { self.adapter.as_hal::<wgpu::hal::api::Vulkan>().and_then(|hal| {
+                let properties = hal.shared_instance().raw_instance()
+                    .get_physical_device_memory_properties(hal.raw_physical_device());
+                properties.memory_heaps[..properties.memory_heap_count as usize].iter()
+                    .filter(|heap| heap.flags.as_raw() & 1 != 0).map(|heap| heap.size).max()
+            }) };
+        }
+        None
+    }
+
     fn check_health(&self) -> Result<()> {
         if let Some(reason) = self.lost_reason.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
@@ -2849,9 +2863,9 @@ mod shared_lifetime_tests {
             context.lifetime_telemetry().unwrap().delta_since(before),
             delta
         );
-        for index in 0..256_u32 {
+        for index in 0..4096_u32 {
             context.create_uniform("bounded variants", &[index, 7, 11, 13]);
-            assert!(context.uniforms.lock().unwrap().len() <= 256);
+            assert!(context.uniforms.lock().unwrap().len() <= 4096);
         }
         assert_ne!(
             first,

@@ -22,6 +22,6 @@ pub use dipole::{compute_dipole, DipoleIntegrals};
 pub use kinetic::compute_kinetic;
 pub use multipole::{compute_multipole, MultipoleIntegrals};
 pub use nuclear::compute_nuclear;
-pub use overlap::{compute_overlap, OverlapIntegrals};
+pub use overlap::{compute_overlap, Basis, OverlapIntegrals};
 pub use quadrupole::{compute_quadrupole, QuadrupoleIntegrals};
 pub use r#type::IntegralStorage;

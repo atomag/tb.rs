@@ -50,7 +50,7 @@ impl CcPost {
             // Identical coefficients to MatchedExternalWb97mV::evaluate_subspace_ccsd_t.
             coefficients: gpu.context.create_storage(
                 "wgxtb CC correction coefficients",
-                &pack(&[0.40, 2.2, 1.4, 4.5, 0.095])?,
+                &pack(&[0.25, 0.50, 0.50, 0.0, 10.0])?,
             )?,
             rdm: output("wgxtb resident active density correction", m * m)?,
             density_temp: output("wgxtb resident density transform", gpu.n * m)?,

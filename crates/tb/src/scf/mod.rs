@@ -38,6 +38,7 @@ pub(crate) mod subspace_solver;
 pub(crate) mod trah;
 pub mod types;
 
+pub use block_solver::ScfSubmatrixSolver;
 pub use convergence::{check_convergence, ConvergenceCriteria, ConvergenceStatus};
 pub use driver::scf_iterate;
 pub use energy::{

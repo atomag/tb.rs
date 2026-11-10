@@ -210,6 +210,24 @@ impl XtbCalculation {
         }
     }
 
+    /// Compute spin-expectation and broken-symmetry diagnostics ($\langle S^2 \rangle$, ideal $S(S+1)$,
+    /// and $\Delta\langle S^2 \rangle$) for the retained electronic state, if present.
+    pub fn spin_contamination(&self) -> Result<Option<crate::electronic::SpinContamination>> {
+        match self {
+            Self::Gfn2(calculation) => calculation.spin_contamination(),
+            Self::Gxtb(calculation) => calculation.spin_contamination(),
+        }
+    }
+
+    /// Flip the local spin polarization on `atoms` in-place in the retained electronic state
+    /// to seed a broken-symmetry (BS) SCF calculation.
+    pub fn flip_atom_spins(&mut self, atoms: &[usize]) -> Result<()> {
+        match self {
+            Self::Gfn2(calculation) => calculation.flip_atom_spins(atoms),
+            Self::Gxtb(calculation) => calculation.flip_atom_spins(atoms),
+        }
+    }
+
     /// Mutably borrow the accepted state, materializing device matrices first.
     pub fn state_mut(&mut self) -> Result<Option<&mut ElectronicState>> {
         match self {

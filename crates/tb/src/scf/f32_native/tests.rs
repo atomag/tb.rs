@@ -361,7 +361,7 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
     let kernels = wgsl_kernels().collect::<Vec<_>>();
     let mut identities = BTreeSet::new();
     let mut parsed_sources = BTreeSet::new();
-    assert_eq!(kernels.len(), 274); // Two CC layout-copy entries replace one pair-product entry.
+    assert_eq!(kernels.len(), 276); // Two CC layout-copy entries and two open-shell RDM entries.
     for entry in [
         "gxtb_bloch_algebra_main",
         "gxtb_bloch_transform_main",
@@ -497,7 +497,7 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
             }
         }
     }
-    assert_eq!(parsed_sources.len(), 172); // Includes the staged CC layout-copy module.
+    assert_eq!(parsed_sources.len(), 173); // Includes the staged CC layout-copy and open-shell RDM modules.
 }
 
 #[test]

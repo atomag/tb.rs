@@ -130,35 +130,41 @@ impl EffectiveCoulomb {
     }
 
     /// Compute Coulomb-only gradient dE/dR for the current model.
-    pub fn gradient(&self, charges: &[Real], positions: &[Point3<Real>]) -> Vec<Vector3<Real>> {
+    ///
+    /// Periodic Ewald gradients are not implemented analytically and return an error.
+    pub fn gradient(
+        &self,
+        charges: &[Real],
+        positions: &[Point3<Real>],
+    ) -> crate::error::Result<Vec<Vector3<Real>>> {
         if let Some(ref ewald) = self.ewald {
-            let forces = ewald
-                .compute_forces::<CoulombTerm>(charges, positions)
-                .expect("periodic effective Coulomb Ewald force evaluation failed");
+            let forces = ewald.compute_forces::<CoulombTerm>(charges, positions)?;
             // compute_forces returns -dE/dR; convert to gradient.
-            return forces.into_iter().map(|f| -f).collect();
+            return Ok(forces.into_iter().map(|f| -f).collect());
         }
 
-        self.charge
+        Ok(self
+            .charge
             .gradient(charges, positions)
             .into_iter()
             .map(|g| Vector3::new(g.x, g.y, g.z))
-            .collect()
+            .collect())
     }
 
     /// Compute Coulomb-only virial/stress-like tensor.
     ///
     /// For periodic Ewald this currently uses the standard virial from
     /// coordinates and Coulomb gradients.
-    pub fn calculate_sigma(&self, charges: &[Real], positions: &[Point3<Real>]) -> Array2_nd<Real> {
+    pub fn calculate_sigma(
+        &self,
+        charges: &[Real],
+        positions: &[Point3<Real>],
+    ) -> crate::error::Result<Array2_nd<Real>> {
         if self.ewald.is_none() {
-            return self
-                .charge
-                .calculate_sigma(charges, positions)
-                .expect("effective Coulomb direct-space stress evaluation failed");
+            return self.charge.calculate_sigma(charges, positions);
         }
 
-        let grad = self.gradient(charges, positions);
+        let grad = self.gradient(charges, positions)?;
         let mut sigma = Array2_nd::zeros((3, 3));
 
         for (r, g) in positions.iter().zip(grad.iter()) {
@@ -173,7 +179,7 @@ impl EffectiveCoulomb {
             sigma[[2, 2]] += r.z * g.z;
         }
 
-        sigma
+        Ok(sigma)
     }
 
     /// Set Wigner-Seitz cell from a structure
@@ -343,11 +349,12 @@ impl EffectiveCoulomb {
 
         // Build shell-resolved Coulomb matrix and compute V_sh = A_sh * q_sh
         // This follows get_amat_0d in effective.f90 but computes potential directly
-        let hubbard = self
-            .charge
-            .hubbard
-            .as_ref()
-            .expect("shell-resolved effective Coulomb needs a Hubbard tensor");
+        let shell_hardness = self.charge.shell_hardness.as_ref();
+        let hubbard = self.charge.hubbard.as_ref();
+        assert!(
+            shell_hardness.is_some() || hubbard.is_some(),
+            "shell-resolved effective Coulomb needs a Hubbard tensor"
+        );
         let atom_types = self
             .charge
             .atom_types
@@ -358,6 +365,15 @@ impl EffectiveCoulomb {
             structure.natoms,
             "effective Coulomb needs one atom type per atom"
         );
+        let pair_hubbard = |izp: usize, jzp: usize, local_ish: usize, local_jsh: usize| -> f64 {
+            if let Some(sh) = shell_hardness {
+                let ui = sh[[local_ish, izp]];
+                let uj = sh[[local_jsh, jzp]];
+                2.0 / (1.0 / ui + 1.0 / uj)
+            } else {
+                get_shell_pair_hubbard(hubbard.unwrap(), izp, jzp, local_ish, local_jsh)
+            }
+        };
 
         for iat in 0..structure.natoms {
             let ii = basis.ish_at[iat];
@@ -392,8 +408,7 @@ impl EffectiveCoulomb {
                             let qj = shell_charges[jsh];
 
                             // Get averaged Hubbard parameter for this shell pair
-                            let gam =
-                                get_shell_pair_hubbard(hubbard, izp, jzp, local_ish, local_jsh);
+                            let gam = pair_hubbard(izp, jzp, local_ish, local_jsh);
 
                             // Compute gamma using Mataga-Nishimoto formula
                             let gamma = if (gexp - 1.0).abs() < 1e-10 {
@@ -420,15 +435,14 @@ impl EffectiveCoulomb {
                             let jsh = ii + local_jsh;
                             let qj = shell_charges[jsh];
 
-                            let gam =
-                                get_shell_pair_hubbard(hubbard, izp, izp, local_ish, local_jsh);
+                            let gam = pair_hubbard(izp, izp, local_ish, local_jsh);
 
                             let contrib = gam * qj;
                             vsh[ish] += contrib;
                             vsh[jsh] += contrib;
                         }
                         // Diagonal on-site: gam * q_ish
-                        let gam = get_shell_pair_hubbard(hubbard, izp, izp, local_ish, local_ish);
+                        let gam = pair_hubbard(izp, izp, local_ish, local_ish);
                         vsh[ish] += gam * qi;
                     }
                 }
