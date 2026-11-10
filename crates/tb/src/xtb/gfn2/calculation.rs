@@ -318,6 +318,21 @@ impl Gfn2Calculation {
         )
     }
 
+    /// Seed the restart wavefunction from one restricted or two unrestricted AO density blocks.
+    pub fn set_initial_density(
+        &mut self,
+        density: &[Array2<Real>],
+        moments: Option<&[Real]>,
+    ) -> Result<()> {
+        let state = crate::xtb::singlepoint::seed_restart_density(
+            &self.system.structure,
+            &self.system,
+            density,
+            moments,
+        )?;
+        self.replace_state(state)
+    }
+
     /// Edit restart data in place without copying matrix storage.
     ///
     /// All channel dimensions and mapping arrays must remain consistent. The next

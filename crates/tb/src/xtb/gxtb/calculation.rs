@@ -285,9 +285,34 @@ impl GxtbCalculation {
         )
     }
 
+    /// Seed the restart wavefunction from one restricted or two unrestricted AO density blocks.
+    pub fn set_initial_density(
+        &mut self,
+        density: &[Array2<Real>],
+        moments: Option<&[Real]>,
+    ) -> Result<()> {
+        self.require_gamma_state()?;
+        let state = crate::xtb::singlepoint::seed_restart_density(
+            &self.system.structure,
+            &self.system,
+            density,
+            moments,
+        )?;
+        self.replace_state(state)
+    }
+
     /// Report optional properties supported by the prepared physical method.
     pub fn capabilities(&self) -> PropertyCapabilities {
-        self.system.capabilities()
+        let mut caps = self.system.capabilities();
+        if self.periodic.is_none()
+            && self.system.structure.periodic == mctc::io::PeriodicBoundary::None
+            && !self.has_interactions()
+            && self.system.dispersion.scf_d4().is_some()
+        {
+            caps.analytical_molecular_polarizability = true;
+            caps.analytical_dipole_derivatives = true;
+        }
+        caps
     }
 
     fn options(&self, options: &ScfOptions) -> ScfOptions {
@@ -784,6 +809,23 @@ impl GxtbCalculation {
         options: &ScfOptions,
     ) -> Result<PropertyResult> {
         self.require_gamma_state()?;
+        match request {
+            PropertyRequest::MolecularPolarizability(
+                crate::properties::PolarizabilityRequest {
+                    method: crate::properties::PolarizabilityMethod::Analytical,
+                },
+            ) => {
+                return Ok(PropertyResult::MolecularPolarizability(
+                    self.analytical_polarizability(options)?,
+                ));
+            }
+            PropertyRequest::DipoleDerivatives => {
+                return Ok(PropertyResult::DipoleDerivatives(
+                    self.analytical_dipole_derivatives(options)?,
+                ));
+            }
+            _ => {}
+        }
         let options = self.options(options);
         #[allow(unused_mut)]
         let mut work = SinglepointExecutionRuntime::for_session();

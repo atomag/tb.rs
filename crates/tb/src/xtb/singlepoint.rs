@@ -354,6 +354,96 @@ pub(crate) fn validate_restart_reference(
     Ok(())
 }
 
+pub(crate) fn seed_restart_density(
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    density: &[Array2<Real>],
+    moments: Option<&[Real]>,
+) -> Result<ElectronicState> {
+    if !matches!(density.len(), 1 | 2) {
+        return Err(Error::InvalidInput(
+            "seed density requires one restricted or two unrestricted spin channels".into(),
+        ));
+    }
+    let nao = calc.basis.nao();
+    for (channel_idx, block) in density.iter().enumerate() {
+        if block.dim() != (nao, nao) {
+            return Err(Error::InvalidInput(format!(
+                "seed density channel {channel_idx} has shape {:?}, expected ({nao}, {nao})",
+                block.dim()
+            )));
+        }
+        if !block.iter().all(|value| value.is_finite()) {
+            return Err(Error::InvalidInput(format!(
+                "seed density channel {channel_idx} contains non-finite values"
+            )));
+        }
+    }
+    let canonical_mol = (calc.h0.is_gxtb() && mol.periodic != PeriodicBoundary::None)
+        .then(|| mol.central_cell_canonicalized())
+        .transpose()?;
+    let mol = canonical_mol.as_ref().unwrap_or(mol);
+    let target_occupation = reference_electron_occupation(&calc.h0, &calc.basis, mol);
+    let target_electrons = target_occupation.round().max(0.0) as usize;
+    let spin = resolve_runtime_spin(mol, calc, target_electrons, moments)?;
+    let mut wfn = ElectronicState::new(&calc.basis, mol)?;
+    configure_wavefunction_spin_occupation(&mut wfn, target_occupation, spin);
+    crate::scf::guess::initialize_reference_occupations(&mut wfn, &calc.h0, &calc.basis, mol);
+    match (wfn.nspin, density.len()) {
+        (1, 1) => {
+            wfn.density[0].assign(&density[0]);
+        }
+        (1, 2) => {
+            wfn.density[0].assign(&(&density[0] + &density[1]));
+        }
+        (2, 2) => {
+            wfn.density[0].assign(&density[0]);
+            wfn.density[1].assign(&density[1]);
+        }
+        (2, 1) => {
+            let total_occ = (spin.nalpha + spin.nbeta) as Real;
+            let (alpha_scale, beta_scale) = if total_occ > 0.0 {
+                (
+                    spin.nalpha as Real / total_occ,
+                    spin.nbeta as Real / total_occ,
+                )
+            } else {
+                (0.5, 0.5)
+            };
+            wfn.density[0].assign(&density[0]);
+            wfn.density[0].mapv_inplace(|v| v * alpha_scale);
+            wfn.density[1].assign(&density[0]);
+            wfn.density[1].mapv_inplace(|v| v * beta_scale);
+        }
+        _ => unreachable!(),
+    }
+    let prepared_gxtb = if calc.family() == XtbFamily::Gxtb {
+        calc.prepared_gxtb_components(mol, ResponseLevel::Energy)?
+            .filter(|components| !components.scf_integrals.overlap.is_empty())
+    } else {
+        None
+    };
+    let owned_integrals;
+    let integrals = if let Some(components) = prepared_gxtb.as_ref() {
+        &components.scf_integrals
+    } else {
+        owned_integrals = build_integral_bundle_for_structure(&calc.basis, mol)?;
+        &owned_integrals
+    };
+    let sparse_cache = SparseIntegralKernelCache::from_integrals(integrals);
+    let projection_cache = crate::electronic::integrals::MullikenProjectionCache::from_basis(
+        &calc.basis,
+        calc.basis.nsh(),
+        mol.natoms,
+    );
+    wfn.refresh_mulliken_channels_from_integrals_precomputed(
+        integrals,
+        &sparse_cache,
+        &projection_cache,
+    );
+    Ok(wfn)
+}
+
 include!("singlepoint/runtime.rs");
 
 mod preparation;
