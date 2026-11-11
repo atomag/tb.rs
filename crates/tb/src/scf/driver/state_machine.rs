@@ -2395,52 +2395,57 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
             delta_p = physical_rms;
             let physical_density_converged = physical_rms < convergence_density;
             convergence_accepted &= physical_density_converged;
-            if build_xmat && structure.periodic == mctc::io::PeriodicBoundary::None {
-                // A mixed-Fock iteration RMS is not the variational condition
-                // required by the analytical gradient. Use the occupied factor
-                // residual for integer restricted states, otherwise FPS-SPF.
-                // g-xTB stores the physical operator in its upper triangle.
-                for fock in &mut physical_focks {
-                    for row in 0..fock.nrows() {
-                        for col in 0..row {
-                            fock[[row, col]] = fock[[col, row]];
+            if convergence_accepted
+                && build_xmat
+                && structure.periodic == mctc::io::PeriodicBoundary::None
+            {
+                if !energy_converged {
+                    convergence_accepted = false;
+                } else {
+                    // A mixed-Fock iteration RMS is not the variational condition
+                    // required by the analytical gradient. Use the occupied factor
+                    // residual for integer-occupied states, otherwise FPS-SPF.
+                    // g-xTB stores the physical operator in its upper triangle.
+                    for fock in &mut physical_focks {
+                        for row in 0..fock.nrows() {
+                            for col in 0..row {
+                                fock[[row, col]] = fock[[col, row]];
+                            }
                         }
                     }
+                    let integer_occupied = wfn.nspin == 1
+                        && wfn.focc.len() == 2
+                        && wfn.focc[0] == wfn.focc[1]
+                        && wfn.focc[0].iter().any(|&a| a == 1.0)
+                        && wfn.focc[0].iter().all(|&a| a == 0.0 || a == 1.0)
+                        && wfn.focc[0]
+                            .iter()
+                            .zip(wfn.focc[0].iter().skip(1))
+                            .all(|(a, b)| a >= b);
+                    let physical_gradient = if integer_occupied {
+                        let occupied = wfn.focc[0].iter().filter(|&&v| v == 1.0).count();
+                        crate::scf::orbital_gradient::occupied_stationarity_max(
+                            physical_focks[0].view(),
+                            wfn.coeff[0].view(),
+                            overlap.view(),
+                            occupied,
+                        )?
+                    } else {
+                        crate::scf::orbital_gradient::spin_orbital_gradient_stats(
+                            &physical_focks,
+                            &wfn.density,
+                            overlap.view(),
+                            wfn.nspin,
+                        )?
+                        .max_abs
+                    };
+                    let stationarity_limit = if method_hooks.uses_f32_fock_channels() {
+                        1e-6_f64.max(3e-7 * (overlap.nrows() as f64).sqrt())
+                    } else {
+                        1e-6
+                    };
+                    convergence_accepted &= physical_gradient <= stationarity_limit;
                 }
-                let integer_restricted = wfn.nspin == 1
-                    && wfn.focc.len() == 2
-                    && wfn.focc[0]
-                        .iter()
-                        .zip(wfn.focc[1].iter())
-                        .all(|(&a, &b)| a == b && (a == 0.0 || a == 1.0))
-                    && wfn.focc[0].iter().any(|&a| a == 1.0)
-                    && wfn.focc[0]
-                        .iter()
-                        .zip(wfn.focc[0].iter().skip(1))
-                        .all(|(a, b)| a >= b);
-                let physical_gradient = if integer_restricted {
-                    let occupied = wfn.focc[0].iter().filter(|&&v| v == 1.0).count();
-                    crate::scf::orbital_gradient::occupied_stationarity_max(
-                        physical_focks[0].view(),
-                        wfn.coeff[0].view(),
-                        overlap.view(),
-                        occupied,
-                    )?
-                } else {
-                    crate::scf::orbital_gradient::spin_orbital_gradient_stats(
-                        &physical_focks,
-                        &wfn.density,
-                        overlap.view(),
-                        wfn.nspin,
-                    )?
-                    .max_abs
-                };
-                let stationarity_limit = if method_hooks.uses_f32_fock_channels() {
-                    1e-6_f64.max(3e-7 * (overlap.nrows() as f64).sqrt())
-                } else {
-                    1e-6
-                };
-                convergence_accepted &= energy_converged && physical_gradient <= stationarity_limit;
             }
             status =
                 scf_convergence_status(energy_converged, physical_density_converged, false, false);

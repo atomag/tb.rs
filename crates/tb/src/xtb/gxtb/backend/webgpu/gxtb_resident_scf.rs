@@ -232,6 +232,7 @@ fn resident_diagnostics_distinguish_latched_and_unevaluated_checks() {
 struct GxtbResidentScfControl {
     _energy_params: wgpu::Buffer,
     _potential_energy_params: wgpu::Buffer,
+    control_params: GxtbResidentControlParamsGpu,
     _control_params: wgpu::Buffer,
     extra_energy: wgpu::Buffer,
     external_status: wgpu::Buffer,
@@ -472,6 +473,7 @@ impl GxtbResidentScfControl {
         Ok(Self {
             _energy_params: energy_params,
             _potential_energy_params: potential_energy_params_buffer,
+            control_params,
             _control_params: control_params_buffer,
             extra_energy: extra_energy.clone(),
             external_status,
@@ -485,6 +487,18 @@ impl GxtbResidentScfControl {
             control_pipeline,
             control_bind_group,
         })
+    }
+
+    fn set_occupied_force(&mut self, context: &WebGpuContext, occupied_force: bool) {
+        let target = if occupied_force { 1e-6 } else { 0.0 };
+        if self.control_params.thresholds[2] != target {
+            self.control_params.thresholds[2] = target;
+            context.write_buffer(
+                &self._control_params,
+                0,
+                bytemuck::bytes_of(&self.control_params),
+            );
+        }
     }
 
     fn append_reduction_dispatches(target: &mut Vec<ResidentDispatchIndirectArgs>) {
@@ -1118,9 +1132,10 @@ impl GxtbResidentCanonicalMacrocycle {
         } else {
             vec![diis.current_fock()]
         };
-        // Molecular forces require the same physical metric and terminal
-        // stationarity contract as periodic and large-system execution.
+        // Molecular forces and production resident SCF runs require the
+        // same physical metric repair as periodic and large-system execution.
         let metric_repair_required = input.force_stationarity
+            || n > 32
             || ScfSpectralResident::precision_aware_dimension(n)
             || potential.periodic_aes.is_some();
         let mut cached_spectral = context
@@ -1343,7 +1358,11 @@ impl GxtbResidentCanonicalMacrocycle {
                 ],
             });
 
-        let terminal = if nspin == 1 && spectral.precision_reconditioned() && occupied.is_none() {
+        let terminal = if nspin == 1
+            && (ScfSpectralResident::precision_aware_dimension(n)
+                || potential.periodic_aes.is_some())
+            && occupied.is_none()
+        {
             let matrix = [div_ceil(n as u32, 16), div_ceil(n as u32, 16), 1];
             let occupied = input.electron_counts[0].ceil() as u32;
             let virtuals = n as u32 - occupied;
@@ -1512,7 +1531,10 @@ impl GxtbResidentCanonicalMacrocycle {
     fn matches_request(&self, input: &GxtbResidentScfExecutionInputF32<'_>) -> bool {
         self.n == input.mulliken.ao_to_shell.len()
             && self.nspin == input.nspin
-            && (self.nspin > 1 || !input.build_xmat || self.force_stationarity)
+            && (self.nspin > 1
+                || !input.build_xmat
+                || self.occupied.is_some()
+                || self.force_stationarity)
             && self.convergence.max_cycles == input.max_cycles
             && self.convergence.energy_threshold == input.energy_threshold
             && self.convergence.density_threshold == input.density_threshold
@@ -3042,8 +3064,11 @@ impl WebGpuContext {
                 }
                 // Host starts reuse their borrowed initial density. Device starts
                 // restore the copy encoded before any failed spectral writes.
-                // The failed spectral basis is never reused by the robust tier.
-                drop(failed);
+                // The failed spectral basis is never reused by the robust tier,
+                // but the DIIS and spectral buffer allocations are recycled.
+                if let Some(failed) = failed {
+                    failed.retain_algebra(self);
+                }
                 input.restart_spectral_basis = false;
                 input.max_jacobi_sweeps = LARGE_JACOBI_FALLBACK_SWEEPS;
                 self.run_gxtb_resident_scf_once_f32(input)
@@ -3130,8 +3155,12 @@ impl WebGpuContext {
         } else {
             None
         };
+        let n = input.mulliken.ao_to_shell.len();
         if !reuse {
-            let (orthogonalizer, orthogonalizer_status) = {
+            if let Some(previous) = retained.take() {
+                previous.retain_algebra(self);
+            }
+            let (cached_orthogonalizer, overlap_buffer) = {
                 let guard = self
                     .gxtb_scf_fock
                     .lock()
@@ -3139,17 +3168,35 @@ impl WebGpuContext {
                 let fock = guard.as_ref().ok_or_else(|| {
                     Error::InvalidInput("resident SCF requires device one-electron buffers".into())
                 })?;
-                self.lowdin_from_overlap_f32(
-                    &fock.overlap_buffer,
-                    input.mulliken.ao_to_shell.len(),
-                )?
+                (fock.orthogonalizer.clone(), fock.overlap_buffer.clone())
             };
+            let (orthogonalizer, orthogonalizer_status) = match cached_orthogonalizer {
+                Some(pair) => pair,
+                None => {
+                    let pair = self.lowdin_from_overlap_f32(&overlap_buffer, n)?;
+                    if let Some(fock) = self
+                        .gxtb_scf_fock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .as_mut()
+                    {
+                        fock.orthogonalizer = Some(pair.clone());
+                    }
+                    pair
+                }
+            };
+            let occupied_count = input.electron_counts[0] as usize;
+            let attach_occupied = input.build_xmat
+                || (input.nspin == 1
+                    && !ScfSpectralResident::precision_aware_dimension(n)
+                    && occupied_count > 0
+                    && occupied_count < n);
             let repulsion_kernel =
                 self.gxtb_prepared_repulsion_kernel_f32(input.repulsion_model, input.pre_scf)?;
             *retained = Some(GxtbResidentCanonicalMacrocycle::new_with_physics(
                 self,
                 GxtbResidentCanonicalMacrocycleInput {
-                    force_stationarity: input.build_xmat,
+                    force_stationarity: attach_occupied,
                     orthogonalizer: &orthogonalizer,
                     orthogonalizer_status: &orthogonalizer_status,
                     electron_counts: input.electron_counts,
@@ -3185,6 +3232,10 @@ impl WebGpuContext {
         let graph = retained
             .as_mut()
             .expect("resident SCF graph prepared above");
+        graph.force_stationarity = input.build_xmat;
+        graph
+            .control
+            .set_occupied_force(self, input.build_xmat && graph.occupied.is_some());
         graph.density_fock.update_external_field(self, input.external_field);
         graph.canonical_orbitals_valid = false;
         if !reuse {
@@ -3204,7 +3255,6 @@ impl WebGpuContext {
             )?);
         }
 
-        let n = input.mulliken.ao_to_shell.len();
         let square = n.checked_mul(n).ok_or_else(|| {
             Error::InvalidInput("resident SCF terminal AO-square overflows usize".to_string())
         })?;

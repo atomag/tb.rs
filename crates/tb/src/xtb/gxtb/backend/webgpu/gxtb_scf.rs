@@ -82,6 +82,7 @@ pub(super) struct GxtbScfFockResident {
     pub(super) atom_buffer: wgpu::Buffer,
     pub(super) alpha_output: wgpu::Buffer,
     pub(super) beta_output: wgpu::Buffer,
+    pub(super) orthogonalizer: Option<(wgpu::Buffer, wgpu::Buffer)>,
     pub(super) pipeline: wgpu::ComputePipeline,
     pub(super) bind_group: wgpu::BindGroup,
 }
@@ -790,10 +791,14 @@ impl WebGpuContext {
                 "resident SCF device buffers have inconsistent extents".into(),
             ));
         }
-        *self
+        if let Some(previous) = self
             .gxtb_resident_scf
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            previous.retain_algebra(self);
+        }
         self.clear_gxtb_resident_density_fock();
         self.clear_gxtb_fused_potential_fock_resident();
         let owners = ao_to_atom
@@ -884,6 +889,7 @@ impl WebGpuContext {
             atom_buffer,
             alpha_output,
             beta_output,
+            orthogonalizer: None,
             pipeline,
             bind_group,
         });

@@ -2725,7 +2725,9 @@ pub(crate) fn gxtb_h0_anisotropy_fixed_density_field_adjoint_from_charge_density
     components: &PreparedSystem,
     charge_density: ArrayView2<'_, Real>,
 ) -> Result<Array2<Real>> {
-    if mol.periodic == PeriodicBoundary::None {
+    if mol.periodic == PeriodicBoundary::None
+        && !components.scf_integrals.multipole_blocks.is_empty()
+    {
         // With only the central molecular image, the prepared dense normal-
         // basis multipoles retain the complete local-centered operator.  The
         // explicit image traversal is required only for PBC, where summed

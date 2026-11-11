@@ -212,11 +212,7 @@ pub(super) fn prepare_singlepoint_runtime(
             gxtb_webgpu_signature = Some(gxtb_prepared_identity(&components));
         }
         #[cfg(feature = "webgpu")]
-        let components = if ((compute_derivatives
-            && (mol.periodic != PeriodicBoundary::Bulk
-                || calc.is_spin_polarized()
-                || mol.num_unpaired != 0))
-            || !gxtb_scf_policy.uses_resident_scf())
+        let components = if !gxtb_scf_policy.uses_resident_scf()
             && components.device_one_electron.is_some()
             && components.one_electron.hamiltonian.is_empty()
         {
@@ -238,6 +234,30 @@ pub(super) fn prepare_singlepoint_runtime(
             let mut host_components = (*components).clone();
             host_components.one_electron = one_electron;
             host_components.scf_integrals = scf_integrals;
+            Arc::new(host_components)
+        } else if compute_derivatives
+            && (mol.periodic != PeriodicBoundary::Bulk
+                || calc.is_spin_polarized()
+                || mol.num_unpaired != 0)
+            && components.device_one_electron.is_some()
+            && components.scf_integrals.overlap.is_empty()
+        {
+            if runtime.webgpu.is_none() {
+                runtime.webgpu = runtime.scf.take_gxtb_webgpu_context();
+                if runtime.webgpu.is_none() {
+                    runtime.webgpu = Some(
+                        crate::scf::f32_native::WebGpuContext::request_blocking_with_selector(
+                            gxtb_adapter,
+                        )?,
+                    );
+                }
+            }
+            let context = runtime.webgpu.as_ref().expect("requested host-view context");
+            let overlap = context.materialize_gxtb_overlap(
+                components.device_one_electron.as_ref().expect("validated device geometry"),
+            )?;
+            let mut host_components = (*components).clone();
+            host_components.scf_integrals.overlap = overlap;
             Arc::new(host_components)
         } else {
             components

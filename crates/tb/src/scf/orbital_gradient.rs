@@ -34,8 +34,7 @@ pub(crate) fn commutator_orbital_gradient(
     validate_square("orbital-gradient overlap", overlap)?;
 
     let f_p_s = fock.dot(&density).dot(&overlap);
-    let s_p_f = overlap.dot(&density).dot(&fock);
-    Ok(f_p_s - s_p_f)
+    Ok(&f_p_s - &f_p_s.t())
 }
 
 /// Restricted integer-occupation stationarity in occupied-factor form.
@@ -83,6 +82,26 @@ pub(crate) fn spin_orbital_gradient_stats(
             focks.len(),
             densities.len()
         )));
+    }
+
+    if nspin == 2 {
+        let (ch0, ch1) = crate::parallel::join_pair(
+            || {
+                let g = commutator_orbital_gradient(focks[0].view(), densities[0].view(), overlap)?;
+                Ok::<_, Error>(matrix_stats(g.view()))
+            },
+            || {
+                let g = commutator_orbital_gradient(focks[1].view(), densities[1].view(), overlap)?;
+                Ok::<_, Error>(matrix_stats(g.view()))
+            },
+        );
+        let (s0, m0, c0) = ch0?;
+        let (s1, m1, c1) = ch1?;
+        return Ok(OrbitalGradientStats::from_parts(
+            s0 + s1,
+            m0.max(m1),
+            c0 + c1,
+        ));
     }
 
     let mut sum_squares = 0.0;

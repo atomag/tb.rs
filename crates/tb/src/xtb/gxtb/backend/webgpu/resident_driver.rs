@@ -521,8 +521,10 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         build_xmat,
         electron_counts,
         // The finite 2/6-sweep micro-budgets do not cover periodic band
-        // degeneracies after host-state publication and lattice replacement.
-        max_jacobi_sweeps: if structure.periodic == PeriodicBoundary::Bulk && n <= 528 {
+        // degeneracies or cold multi-block Löwdin cycle-0 eigensolves; unused
+        // sweeps are dynamically zeroed on device once the off-diagonal norm
+        // reaches tolerance.
+        max_jacobi_sweeps: if (structure.periodic == PeriodicBoundary::Bulk || n > 32) && n <= 528 {
             16
         } else {
             crate::scf::f32_native::resident_block_jacobi_sweep_budget(n)
