@@ -409,12 +409,11 @@ struct GeometryStaticBufferEntry {
 struct PreparedGeometryBufferEntry {
     size: u64,
     usage: u32,
-    buffers: [wgpu::Buffer; 2],
+    buffer: wgpu::Buffer,
 }
 
 #[derive(Default)]
 struct PreparedGeometryBufferPool {
-    active: usize,
     pending: bool,
     previous_signature: Option<u64>,
     entries: HashMap<String, PreparedGeometryBufferEntry>,
@@ -609,13 +608,15 @@ pub(crate) struct WebGpuContext {
     projector_resident: Mutex<Option<ProjectorResident>>,
     spectral_resident: Mutex<Option<eigensolver::ScfSpectralResident>>,
     resident_fock_diis: Mutex<Option<diis::ResidentFockDiisGraph>>,
+    gxtb_prepared_one_electron: Mutex<Option<gxtb_prepared::GxtbOneElectronResident>>,
     gxtb_scf_fock: Mutex<Option<gxtb_scf::GxtbScfFockResident>>,
     gxtb_potential: Mutex<Option<gxtb_potential::GxtbPotentialResident>>,
     gxtb_fused_potential_fock: Mutex<Option<gxtb_fused::GxtbFusedPotentialFockResident>>,
     gxtb_resident_density_fock: Mutex<Option<gxtb_resident_fock::GxtbResidentDensityFockGraph>>,
     gxtb_geometry_signature: Mutex<Option<u64>>,
     gxtb_resident_scf: Mutex<Option<gxtb_resident_scf::GxtbResidentCanonicalMacrocycle>>,
-    gxtb_restart_density: Mutex<Option<wgpu::Buffer>>,
+    gxtb_restart_density: Mutex<Option<(wgpu::Buffer, Option<wgpu::Buffer>)>>,
+    gxtb_independent_density: Mutex<Option<crate::fields::ResidentDensity>>,
     gxtb_last_resident_cycles: Mutex<Option<usize>>,
     telemetry: Arc<WebGpuTelemetry>,
     readback_pool: Arc<Mutex<ReadbackPool>>,
@@ -669,9 +670,7 @@ impl Drop for WebGpuContext {
             .entries
             .drain()
         {
-            for buffer in entry.buffers {
-                buffer.destroy();
-            }
+            entry.buffer.destroy();
         }
         *self
             .projector_resident
@@ -683,6 +682,10 @@ impl Drop for WebGpuContext {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         *self
             .resident_fock_diis
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .gxtb_prepared_one_electron
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         *self
@@ -705,13 +708,16 @@ impl Drop for WebGpuContext {
             .gxtb_resident_scf
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        if let Some(buffer) = self
+        if let Some((buffer, buffer_beta)) = self
             .gxtb_restart_density
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
         {
             buffer.destroy();
+            if let Some(beta) = buffer_beta {
+                beta.destroy();
+            }
         }
         {
             let mut pool = self
@@ -919,6 +925,7 @@ impl WebGpuContext {
             projector_resident: Mutex::new(None),
             spectral_resident: Mutex::new(None),
             resident_fock_diis: Mutex::new(None),
+            gxtb_prepared_one_electron: Mutex::new(None),
             gxtb_scf_fock: Mutex::new(None),
             gxtb_potential: Mutex::new(None),
             gxtb_fused_potential_fock: Mutex::new(None),
@@ -926,6 +933,7 @@ impl WebGpuContext {
             gxtb_geometry_signature: Mutex::new(None),
             gxtb_resident_scf: Mutex::new(None),
             gxtb_restart_density: Mutex::new(None),
+            gxtb_independent_density: Mutex::new(None),
             gxtb_last_resident_cycles: Mutex::new(None),
             telemetry: Arc::new(WebGpuTelemetry::new(
                 cfg!(test) || crate::diagnostics::flag("TB_DEBUG_WEBGPU_TELEMETRY"),
@@ -1388,11 +1396,6 @@ impl WebGpuContext {
                 .prepared_geometry_buffers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let selected = if pool.pending {
-                1 - pool.active
-            } else {
-                pool.active
-            };
             let usage_bits = usage.bits();
             let needs_rebuild = pool
                 .entries
@@ -1405,14 +1408,13 @@ impl WebGpuContext {
                     usage,
                     mapped_at_creation: false,
                 };
-                let first = self.allocate_buffer(&descriptor);
-                let second = self.allocate_buffer(&descriptor);
+                let buffer = self.allocate_buffer(&descriptor);
                 pool.entries.insert(
                     label.to_string(),
                     PreparedGeometryBufferEntry {
                         size: bytes as u64,
                         usage: usage_bits,
-                        buffers: [first, second],
+                        buffer,
                     },
                 );
             }
@@ -1420,7 +1422,7 @@ impl WebGpuContext {
                 .entries
                 .get(label)
                 .expect("prepared geometry buffer inserted above")
-                .buffers[selected]
+                .buffer
                 .clone());
         }
         Ok(self.create_buffer(&wgpu::BufferDescriptor {
@@ -1882,7 +1884,16 @@ impl WebGpuContext {
             .gxtb_geometry_signature
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = previous;
+        let retained_one_electron = self
+            .gxtb_prepared_one_electron
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         self.reset_gxtb_scf_resident();
+        *self
+            .gxtb_prepared_one_electron
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = retained_one_electron;
     }
 
     /// Commit the prepared-output slot only after every fallible replacement
@@ -1894,7 +1905,6 @@ impl WebGpuContext {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let committed = pool.pending;
         if committed {
-            pool.active = 1 - pool.active;
             pool.pending = false;
             pool.previous_signature = None;
         }
@@ -1942,9 +1952,16 @@ impl WebGpuContext {
             *self
                 .gxtb_restart_density
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(graph.density().clone());
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((
+                graph.density().clone(),
+                graph.final_density_beta().cloned(),
+            ));
             graph.retain_algebra(self);
         }
+        *self
+            .gxtb_prepared_one_electron
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         *self
             .gxtb_scf_fock
             .lock()

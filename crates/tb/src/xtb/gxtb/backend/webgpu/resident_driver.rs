@@ -521,11 +521,8 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         build_xmat,
         electron_counts,
         // The finite 2/6-sweep micro-budgets do not cover periodic band
-        // degeneracies after host-state publication and lattice replacement,
-        // nor unrestricted spin-polarized level crossings.
-        max_jacobi_sweeps: if spin.nspin == 2
-            || (structure.periodic == PeriodicBoundary::Bulk && n <= 528)
-        {
+        // degeneracies after host-state publication and lattice replacement.
+        max_jacobi_sweeps: if structure.periodic == PeriodicBoundary::Bulk && n <= 528 {
             16
         } else {
             crate::scf::f32_native::resident_block_jacobi_sweep_budget(n)

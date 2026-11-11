@@ -319,6 +319,13 @@ impl AcpProjectorSource {
 
     /// Build `H_ACP = S_ACP diag(c_ACP) S_ACP^T` from nonzero shell blocks.
     pub fn hamiltonian(&self) -> Result<Array2<Real>> {
+        let mut hamiltonian = Array2::zeros((self.nao, self.nao));
+        self.accumulate_hamiltonian_into(&mut hamiltonian)?;
+        Ok(hamiltonian)
+    }
+
+    /// Accumulate `H_ACP = S_ACP diag(c_ACP) S_ACP^T` in-place into `hamiltonian`.
+    pub fn accumulate_hamiltonian_into(&self, hamiltonian: &mut Array2<Real>) -> Result<()> {
         if self.weights.len() != self.naux || !self.weights.iter().all(|weight| weight.is_finite())
         {
             return Err(Error::InvalidInput(format!(
@@ -327,7 +334,13 @@ impl AcpProjectorSource {
                 self.naux
             )));
         }
-        let mut hamiltonian = Array2::zeros((self.nao, self.nao));
+        if hamiltonian.dim() != (self.nao, self.nao) {
+            return Err(Error::InvalidInput(format!(
+                "g-xTB one-electron H0 dimensions {:?} and ACP dimensions {:?} do not match",
+                hamiltonian.dim(),
+                (self.nao, self.nao)
+            )));
+        }
         let mut group_start = 0usize;
         while group_start < self.overlap_blocks.len() {
             let aux_offset = self.overlap_blocks[group_start].aux_offset;
@@ -357,7 +370,7 @@ impl AcpProjectorSource {
             }
             group_start = group_end;
         }
-        Ok(hamiltonian)
+        Ok(())
     }
 
     fn energy_cn_derivative_from_projected(

@@ -56,6 +56,13 @@ pub(crate) trait PendingScfFockChannels {
     /// Fock object for the following macrocycle.
     fn settle_for_energy(self: Box<Self>) -> Result<SettledScfFockChannels>;
 
+    /// Copy or add the settled Fock channels into caller storage without consuming
+    /// the ticket, allowing returned-state certification to retain the prefetched
+    /// generation when another macrocycle is required.
+    fn peek_into(&mut self, _channels: &mut [Array2<Real>]) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Recycle a completed speculative ticket whose Fock matrix is no longer needed.
     fn finish_discard(self: Box<Self>) -> Result<()> {
         Ok(())
@@ -80,6 +87,11 @@ pub(crate) trait ScfExecutionHooks {
 
     /// Whether the backend-owned Fock already includes the dense exchange contribution.
     fn owns_dense_fock_channels(&self) -> bool {
+        false
+    }
+
+    /// Whether backend-built Fock channels are quantized to single precision.
+    fn uses_f32_fock_channels(&self) -> bool {
         false
     }
 

@@ -15,12 +15,6 @@ use crate::scf::execution::{PendingScfFockChannels, ScfExecutionFockInput, ScfEx
 use crate::scf::model::{ScfMethodEnergy, ScfMethodHooks, ScfMethodInput, ScfMethodResponseInput};
 use crate::scf::runtime::prepare_disp_vat_buffer;
 
-/// Cross-cycle Fock prefetch amortizes a blocking readback once the AO matrix
-/// reaches one 64-thread scheduling quantum.
-const GENERATION_FOCK_PIPELINE_MIN_NAO: usize = 64;
-/// The retained direct KFOCK graph is specialized for the compact resident Fock path.
-const GENERATION_DENSE_KFOCK_MAX_NAO: usize = 1024;
-
 /// Borrowed g-xTB method state used by the production SCF loop.
 pub(crate) struct GxtbScfHooks<'a> {
     aes: &'a Electrostatics,
@@ -30,6 +24,8 @@ pub(crate) struct GxtbScfHooks<'a> {
     model: &'a Model,
     model_cache: &'a mut RuntimeCache,
     include_repulsion: bool,
+    #[cfg_attr(any(not(feature = "webgpu"), target_arch = "wasm32"), allow(dead_code))]
+    force_host_potential: bool,
     #[cfg_attr(any(not(feature = "webgpu"), target_arch = "wasm32"), allow(dead_code))]
     webgpu_policy: gxtb::scf::IterationPolicy,
     #[cfg(feature = "webgpu")]
@@ -69,6 +65,7 @@ impl<'a> GxtbScfHooks<'a> {
             model,
             model_cache,
             include_repulsion: true,
+            force_host_potential: false,
             webgpu_policy,
             #[cfg(feature = "webgpu")]
             webgpu,
@@ -459,20 +456,20 @@ impl ScfMethodHooks for StandaloneGxtbScfHooks {
 }
 
 impl ScfExecutionHooks for GxtbScfHooks<'_> {
-    fn uses_generation_fock_pipeline(&self, basis: &crate::basis::BasisSet) -> bool {
+    fn uses_generation_fock_pipeline(&self, _basis: &crate::basis::BasisSet) -> bool {
         self.webgpu_policy.uses_generation_pipeline()
-            && basis.nao() >= GENERATION_FOCK_PIPELINE_MIN_NAO
     }
 
     fn settles_generation_fock_for_energy(
         &self,
-        basis: &crate::basis::BasisSet,
+        _basis: &crate::basis::BasisSet,
         nspin: usize,
     ) -> bool {
-        self.webgpu_policy.uses_generation_pipeline()
-            && nspin == 1
-            && (GENERATION_FOCK_PIPELINE_MIN_NAO..=GENERATION_DENSE_KFOCK_MAX_NAO)
-                .contains(&basis.nao())
+        self.webgpu_policy.uses_generation_pipeline() && nspin == 1
+    }
+
+    fn uses_f32_fock_channels(&self) -> bool {
+        self.webgpu_policy.uses_webgpu()
     }
 
     fn begin_fock_channels(
@@ -483,9 +480,7 @@ impl ScfExecutionHooks for GxtbScfHooks<'_> {
     ) -> Result<Option<Box<dyn PendingScfFockChannels>>> {
         #[cfg(feature = "webgpu")]
         {
-            if self.webgpu_policy.uses_async_fock_overlap()
-                && input.basis.nao() >= GENERATION_FOCK_PIPELINE_MIN_NAO
-            {
+            if self.webgpu_policy.uses_async_fock_overlap() {
                 let context = self.webgpu.as_deref().ok_or_else(|| {
                     Error::InvalidInput(
                         "required fused-overlap g-xTB WebGPU Fock context is absent".to_string(),
@@ -497,9 +492,7 @@ impl ScfExecutionHooks for GxtbScfHooks<'_> {
                             .to_string(),
                     ));
                 }
-                let pending = if input.nspin == 1
-                    && input.basis.nao() <= GENERATION_DENSE_KFOCK_MAX_NAO
-                {
+                let pending = if input.nspin == 1 {
                     let dense_fock = dense_fock.ok_or_else(|| {
                         Error::InvalidInput(
                             "restricted resident generation pipeline requires the dense-exchange owner"
@@ -679,7 +672,7 @@ impl ScfMethodHooks for GxtbScfHooks<'_> {
         atom_buffer: &mut ndarray::Array1<Real>,
     ) -> Result<()> {
         #[cfg(feature = "webgpu")]
-        {
+        if !self.force_host_potential {
             self.fused_dynamic_ready = false;
             if self.webgpu_policy.uses_fused_hybrid() {
                 let context = self.webgpu.as_deref().ok_or_else(|| {
@@ -763,6 +756,14 @@ impl ScfMethodHooks for GxtbScfHooks<'_> {
             multipole_input,
             atom_buffer,
         )
+    }
+
+    fn requires_final_host_potential_rebuild(&self) -> bool {
+        self.webgpu_policy.uses_fused_hybrid()
+    }
+
+    fn enable_host_potential_rebuild(&mut self) {
+        self.force_host_potential = true;
     }
 
     fn energy(

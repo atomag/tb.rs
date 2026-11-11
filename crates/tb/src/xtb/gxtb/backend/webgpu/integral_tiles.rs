@@ -82,6 +82,56 @@ impl IntegralTiles {
         Self::from_mask(n, active)
     }
 
+    pub(crate) fn from_hamiltonian_integrals(
+        n: usize,
+        integrals: &crate::electronic::integrals::HamiltonianIntegrals,
+    ) -> Result<Option<Self>> {
+        if n < 256 {
+            return Ok(None);
+        }
+        let side = n.div_ceil(TILE);
+        let directory_len = side
+            .checked_mul(side)
+            .ok_or_else(|| Error::InvalidInput("integral tile directory overflows usize".into()))?;
+        let mut active = vec![false; directory_len];
+        for col_shell in 0..integrals.overlap_shells.len() {
+            for span in integrals.overlap_shells.column(col_shell) {
+                if span.nrows == 0
+                    || span.ncols == 0
+                    || span.row_start.checked_add(span.nrows).is_none_or(|end| end > n)
+                    || span.col_start.checked_add(span.ncols).is_none_or(|end| end > n)
+                {
+                    return Err(Error::InvalidInput(
+                        "invalid HamiltonianIntegrals overlap block range".into(),
+                    ));
+                }
+                for r in span.row_start / TILE..=(span.row_start + span.nrows - 1) / TILE {
+                    for c in span.col_start / TILE..=(span.col_start + span.ncols - 1) / TILE {
+                        active[r * side + c] = true;
+                    }
+                }
+            }
+        }
+        for block in &integrals.multipole_blocks {
+            let span = block.span;
+            if span.nrows == 0
+                || span.ncols == 0
+                || span.row_start.checked_add(span.nrows).is_none_or(|end| end > n)
+                || span.col_start.checked_add(span.ncols).is_none_or(|end| end > n)
+            {
+                return Err(Error::InvalidInput(
+                    "invalid HamiltonianIntegrals multipole block range".into(),
+                ));
+            }
+            for r in span.row_start / TILE..=(span.row_start + span.nrows - 1) / TILE {
+                for c in span.col_start / TILE..=(span.col_start + span.ncols - 1) / TILE {
+                    active[r * side + c] = true;
+                }
+            }
+        }
+        Self::from_mask(n, active)
+    }
+
     fn from_mask(n: usize, active: Vec<bool>) -> Result<Option<Self>> {
         let side = n.div_ceil(TILE);
         let header_records = 1 + active.len().div_ceil(10);

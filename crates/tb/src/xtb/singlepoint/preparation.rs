@@ -32,6 +32,7 @@ fn prepare_h0(
     mol: &Structure,
     components: &Arc<PreparedSystem>,
     policy: gxtb::scf::OneElectronPolicy,
+    gxtb_adapter: &gxtb::scf::AdapterSelector,
 ) -> Result<()> {
     if policy.requires_dimension_resolution() {
         return Err(Error::InvalidInput(
@@ -71,7 +72,9 @@ fn prepare_h0(
             }
         }
         if runtime.webgpu.is_none() {
-            match crate::scf::f32_native::WebGpuContext::request_blocking() {
+            match crate::scf::f32_native::WebGpuContext::request_blocking_with_selector(
+                gxtb_adapter,
+            ) {
                 Ok(context) => runtime.webgpu = Some(context),
                 Err(_error) if fallback => return Ok(()),
                 Err(error) => return Err(error),
@@ -119,7 +122,7 @@ fn prepare_h0(
 
     #[cfg(not(feature = "webgpu"))]
     {
-        let _ = (runtime, components);
+        let _ = (runtime, components, gxtb_adapter);
         if fallback {
             Ok(())
         } else {
@@ -178,17 +181,36 @@ pub(super) fn prepare_singlepoint_runtime(
     #[cfg(feature = "webgpu")]
     let mut gxtb_webgpu_signature = None;
     #[cfg(feature = "webgpu")]
-    if calc.family() == XtbFamily::Gxtb && gxtb_scf_policy.uses_webgpu() && runtime.webgpu.is_none()
+    if calc.family() == XtbFamily::Gxtb
+        && (gxtb_scf_policy.uses_webgpu()
+            || gxtb_one_electron_policy != gxtb::scf::OneElectronPolicy::CpuF64)
+        && runtime.webgpu.is_none()
     {
         runtime.webgpu = runtime.scf.take_gxtb_webgpu_context();
     }
     if calc.family() == XtbFamily::Gxtb {
         let requested = ResponseLevel::for_nuclear_derivatives(compute_derivatives);
         let components = if let Some(prepared) = calc.prepared_gxtb_components(mol, requested)? {
-            prepared
+            #[cfg(feature = "webgpu")]
+            let has_device_one_electron = prepared.device_one_electron.is_some();
+            #[cfg(not(feature = "webgpu"))]
+            let has_device_one_electron = false;
+            if gxtb_one_electron_policy == gxtb::scf::OneElectronPolicy::CpuF64
+                && !gxtb_scf_policy.uses_resident_scf()
+                && !has_device_one_electron
+                && prepared.one_electron.hamiltonian.is_empty()
+            {
+                Arc::new(gxtb_runtime_pre_scf_components(mol, requested)?)
+            } else {
+                prepared
+            }
         } else {
             Arc::new(gxtb_runtime_pre_scf_components(mol, requested)?)
         };
+        #[cfg(feature = "webgpu")]
+        {
+            gxtb_webgpu_signature = Some(gxtb_prepared_identity(&components));
+        }
         #[cfg(feature = "webgpu")]
         let components = if ((compute_derivatives
             && (mol.periodic != PeriodicBoundary::Bulk
@@ -220,12 +242,14 @@ pub(super) fn prepare_singlepoint_runtime(
         } else {
             components
         };
-        #[cfg(feature = "webgpu")]
-        {
-            gxtb_webgpu_signature = Some(gxtb_prepared_identity(&components));
-        }
         if !gxtb_scf_policy.uses_resident_scf() {
-            prepare_h0(runtime, mol, &components, gxtb_one_electron_policy)?;
+            prepare_h0(
+                runtime,
+                mol,
+                &components,
+                gxtb_one_electron_policy,
+                gxtb_adapter,
+            )?;
         }
         if let Some(started) = stage_started.replace(Instant::now()) {
             eprintln!(

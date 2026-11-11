@@ -82,6 +82,17 @@ impl WebGpuContext {
         n: usize,
         onsite: &[super::super::GxtbH0OnsiteF32],
     ) -> Result<wgpu::Buffer> {
+        let matrix = self.create_output::<f32>("resident H0 onsite matrix", n * n)?;
+        self.gxtb_h0_onsite_into_f32(n, onsite, &matrix)?;
+        Ok(matrix)
+    }
+
+    pub(super) fn gxtb_h0_onsite_into_f32(
+        &self,
+        n: usize,
+        onsite: &[super::super::GxtbH0OnsiteF32],
+        matrix: &wgpu::Buffer,
+    ) -> Result<()> {
         let mut next_ao = 0_usize;
         for shell in onsite {
             if shell.ao_range[0] as usize != next_ao
@@ -111,7 +122,6 @@ impl WebGpuContext {
             ],
         );
         let source = self.create_storage("resident H0 onsite shell data", onsite)?;
-        let matrix = self.create_output::<f32>("resident H0 onsite matrix", n * n)?;
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -119,11 +129,11 @@ impl WebGpuContext {
             });
         // This buffer is recycled on geometry updates. The onsite kernel only
         // writes the diagonal; pair accumulation requires fresh offdiagonals.
-        encoder.clear_buffer(&matrix, 0, None);
+        encoder.clear_buffer(matrix, 0, None);
         self.encode_dispatch(
             &mut encoder,
             find_kernel("gxtb_h0_onsite_main")?,
-            &[(0, &params), (1, &source), (2, &matrix)],
+            &[(0, &params), (1, &source), (2, matrix)],
             [
                 div_ceil(to_u32(onsite.len(), "onsite shell count")?, 64),
                 1,
@@ -131,7 +141,7 @@ impl WebGpuContext {
             ],
         );
         self.submit(encoder.finish());
-        Ok(matrix)
+        Ok(())
     }
 
     pub(crate) fn materialize_gxtb_overlap(
@@ -214,12 +224,12 @@ impl WebGpuContext {
         )
     }
 
-    fn gxtb_prepared_h1_buffer_f32(
+    fn gxtb_prepared_h1_accumulate_f32(
         &self,
         plan: &super::super::GxtbPreparedOneElectronPlanF32,
         acp: &GxtbAcpResidentBufferF32,
+        target_hamiltonian: &wgpu::Buffer,
     ) -> Result<(
-        wgpu::Buffer,
         wgpu::Buffer,
         wgpu::Buffer,
         Option<Arc<IntegralTiles>>,
@@ -367,12 +377,10 @@ impl WebGpuContext {
         let h1_params = PreparedH1ParamsGpu {
             nao,
             atom_count: to_u32(plan.positions.len(), "resident prepared H1 atom count")?,
-            reserved0: 0,
+            reserved0: 1,
             reserved1: 0,
         };
         let h1_params_buffer = self.create_uniform("resident prepared H1 params", &h1_params);
-        let directed = self.create_output::<f32>("resident prepared directed H1", matrix_len)?;
-        let symmetric = self.create_output::<f32>("resident prepared symmetric H1", matrix_len)?;
         self.dispatch(
             find_kernel("gxtb_h1_local_centered_from_field_output_main")?,
             &[
@@ -382,16 +390,11 @@ impl WebGpuContext {
                 (3, &field),
                 (4, &overlap),
                 (5, &integrals),
-                (6, &directed),
+                (6, target_hamiltonian),
             ],
             [div_ceil(nao, 8), div_ceil(nao, 8), 1],
         );
-        self.dispatch(
-            find_kernel("gxtb_h1_local_centered_symmetrize_main")?,
-            &[(0, &h1_params_buffer), (1, &directed), (2, &symmetric)],
-            [div_ceil(nao, 8), div_ceil(nao, 8), 1],
-        );
-        Ok((symmetric, overlap, integrals, integral_tiles))
+        Ok((overlap, integrals, integral_tiles))
     }
 
     /// Execute a maintained finite g-xTB pre-SCF one-electron graph on WebGPU.
@@ -472,8 +475,14 @@ impl WebGpuContext {
                 "resident prepared one-electron Hamiltonian contains a non-finite value".into(),
             ));
         }
+        let nao = to_u32(resident.nao, "resident prepared AO count")?;
+        self.clear_gxtb_scf_fock_resident();
+        *self
+            .gxtb_prepared_one_electron
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(resident);
         Ok(GxtbPreparedOneElectronHamiltonianF32 {
-            nao: to_u32(resident.nao, "resident prepared AO count")?,
+            nao,
             hamiltonian,
         })
     }
@@ -503,21 +512,9 @@ impl WebGpuContext {
             &plan.eht_shells,
             &plan.h0_pairs,
         )?;
-        let acp = self.gxtb_acp_from_qvszp_buffer_f32(
-            &plan.acp_atoms,
-            &plan.positions,
-            &plan.acp_shells,
-            &plan.projectors,
-            plan.acp_intcut,
-        )?;
-        if acp.nao != nao {
-            return Err(Error::InvalidInput(format!(
-                "resident prepared ACP returned {} AOs for a plan with {nao} AOs",
-                acp.nao
-            )));
-        }
-
-        let dense_h_eht = self.gxtb_h0_onsite_f32(plan.nao, &plan.h0_onsite)?;
+        let output =
+            self.create_output::<f32>("resident prepared one-electron Hamiltonian", matrix_len)?;
+        self.gxtb_h0_onsite_into_f32(plan.nao, &plan.h0_onsite, &output)?;
         if let Some(packed_h0) = packed_h0 {
             if h0_plan.block_layouts.len() != plan.h0_pair_ao_offsets.len() {
                 return Err(Error::InvalidInput(format!(
@@ -592,35 +589,30 @@ impl WebGpuContext {
                     (0, &scatter_params_buffer),
                     (1, &scatter_blocks_buffer),
                     (2, &packed_h0),
-                    (3, &dense_h_eht),
+                    (3, &output),
                 ],
                 linear_workgroups_2d(scatter_params.block_count),
             );
         }
 
-        let (h1, overlap, integrals, integral_tiles) =
-            self.gxtb_prepared_h1_buffer_f32(&plan, &acp)?;
-        let final_params = PreparedOneElectronParamsGpu {
-            value_count: to_u32(matrix_len, "resident prepared matrix value count")?,
-            reserved0: 0,
-            reserved1: 0,
-            reserved2: 0,
-        };
-        let final_params_buffer =
-            self.create_uniform("resident prepared one-electron params", &final_params);
-        let output =
-            self.create_output::<f32>("resident prepared one-electron Hamiltonian", matrix_len)?;
-        self.dispatch(
-            find_kernel("gxtb_one_electron_sum_main")?,
-            &[
-                (0, &final_params_buffer),
-                (1, &dense_h_eht),
-                (2, &h1),
-                (3, &acp.hamiltonian),
-                (4, &output),
-            ],
-            [div_ceil(final_params.value_count, 64), 1, 1],
-        );
+        let acp = self.gxtb_acp_from_qvszp_prepare_f32(
+            &plan.acp_atoms,
+            &plan.positions,
+            &plan.acp_shells,
+            &plan.projectors,
+            plan.acp_intcut,
+            &output,
+        )?;
+        if acp.nao != nao {
+            return Err(Error::InvalidInput(format!(
+                "resident prepared ACP returned {} AOs for a plan with {nao} AOs",
+                acp.nao
+            )));
+        }
+
+        let (overlap, integrals, integral_tiles) =
+            self.gxtb_prepared_h1_accumulate_f32(&plan, &acp, &output)?;
+        self.dispatch_acp_hamiltonian_accumulate_f32(&acp)?;
         Ok(GxtbOneElectronResident {
             nao: plan.nao,
             hamiltonian: output,

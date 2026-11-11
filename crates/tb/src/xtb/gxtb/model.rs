@@ -1264,11 +1264,26 @@ pub enum ResponseLevel {
 pub(crate) enum PreparationScope {
     FullLedger,
     RuntimeCompact,
+    RuntimeDeviceOneElectronRequired,
+    RuntimeDeviceOneElectronCrossover,
 }
 
 impl PreparationScope {
     const fn retains_diagnostic_planes(self) -> bool {
         matches!(self, Self::FullLedger)
+    }
+
+    const fn skips_host_one_electron(self, nao: usize, periodic: PeriodicBoundary) -> bool {
+        if !matches!(periodic, PeriodicBoundary::None) {
+            return false;
+        }
+        match self {
+            Self::RuntimeDeviceOneElectronRequired => true,
+            Self::RuntimeDeviceOneElectronCrossover => {
+                nao >= super::scf::WEBGPU_CROSSOVER_NAO
+            }
+            Self::FullLedger | Self::RuntimeCompact => false,
+        }
     }
 }
 
@@ -2064,6 +2079,55 @@ impl Model {
         )
     }
 
+    /// Prepare runtime pre-SCF components according to the active execution policy.
+    ///
+    /// When finite WebGPU one-electron preparation (`WebGpuF32Required`) is paired with
+    /// a WebGPU SCF policy, the host-side `H_EHT`, `H_H1`, and `H_ACP` matrices are
+    /// skipped during `prepare()`, avoiding redundant $O(N_{\text{AO}}^3)$ CPU work and
+    /// $24 N_{\text{AO}}^2$ bytes of temporary host RAM.
+    pub(crate) fn prepare_runtime_pre_scf_components_for_execution(
+        &self,
+        structure: &Structure,
+        total_charge: Real,
+        derivative_capability: ResponseLevel,
+        execution: &super::scf::ExecutionPolicy,
+    ) -> Result<PreparedSystem> {
+        let retention = if cfg!(feature = "webgpu")
+            && structure.periodic == PeriodicBoundary::None
+            && execution.one_electron == super::scf::OneElectronPolicy::WebGpuF32Required
+            && execution.scf != super::scf::IterationPolicy::CpuF64
+            && execution.scf != super::scf::IterationPolicy::WebGpuF32WithCpuFallback
+        {
+            if execution.scf == super::scf::IterationPolicy::MeasuredCrossover {
+                PreparationScope::RuntimeDeviceOneElectronCrossover
+            } else {
+                PreparationScope::RuntimeDeviceOneElectronRequired
+            }
+        } else if cfg!(feature = "webgpu")
+            && structure.periodic == PeriodicBoundary::None
+            && execution.one_electron == super::scf::OneElectronPolicy::MeasuredCrossover
+            && matches!(
+                execution.scf,
+                super::scf::IterationPolicy::WebGpuF32Required
+                    | super::scf::IterationPolicy::WebGpuF32FusedHybridRequired
+                    | super::scf::IterationPolicy::WebGpuF32FusedHybridOverlapRequired
+                    | super::scf::IterationPolicy::WebGpuF32GenerationPipelineRequired
+                    | super::scf::IterationPolicy::WebGpuF32ResidentScfRequired
+                    | super::scf::IterationPolicy::MeasuredCrossover
+            )
+        {
+            PreparationScope::RuntimeDeviceOneElectronCrossover
+        } else {
+            PreparationScope::RuntimeCompact
+        };
+        self.prepare_pre_scf_components_with_gxtb_defaults_for_capability_and_retention(
+            structure,
+            total_charge,
+            derivative_capability,
+            retention,
+        )
+    }
+
     fn prepare_pre_scf_components_with_gxtb_defaults_for_capability_and_retention(
         &self,
         structure: &Structure,
@@ -2519,6 +2583,26 @@ impl Model {
         mark_stage!("dual_bases");
         #[cfg(feature = "webgpu")]
         let mut device_one_electron = None;
+        #[cfg(feature = "webgpu")]
+        let device_acp_source = if webgpu.is_some() {
+            // Only derivative consumers require the host ACP source. The
+            // forward H0 and all SCF integrals remain GPU-produced.
+            if derivative_capability != ResponseLevel::Energy {
+                Some(
+                    AcpModel::new(AcpParameters::from_gxtb_tables())?.projector_source(
+                        structure,
+                        &acp_basis,
+                        state.coordination_numbers().internal(),
+                    )?,
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        #[cfg(not(feature = "webgpu"))]
+        let device_acp_source = None;
         let device_geometry: Option<()> = {
             #[cfg(feature = "webgpu")]
             {
@@ -2538,24 +2622,34 @@ impl Model {
             }
         };
         let (integrals, scf_integrals, acp_source, one_electron) = if device_geometry.is_some() {
-            // Only derivative consumers require the host ACP source. The
-            // forward H0 and all SCF integrals remain GPU-produced.
-            let acp_source = if derivative_capability != ResponseLevel::Energy {
-                Some(
-                    AcpModel::new(AcpParameters::from_gxtb_tables())?.projector_source(
-                        structure,
-                        &acp_basis,
-                        state.coordination_numbers().internal(),
-                    )?,
-                )
-            } else {
-                None
-            };
+            let acp_source = device_acp_source;
             mark_stage!("device_one_electron");
             // Host matrix storage is materialized only for explicit CPU consumers.
             (
                 HamiltonianIntegrals::empty(),
                 HamiltonianIntegrals::empty(),
+                acp_source,
+                Hamiltonian {
+                    h_eht: Array2::zeros((0, 0)),
+                    h_h1_anisotropy: Array2::zeros((0, 0)),
+                    h_acp: Array2::zeros((0, 0)),
+                    hamiltonian: Array2::zeros((0, 0)),
+                },
+            )
+        } else if retention.skips_host_one_electron(acp_basis.nao(), structure.periodic) {
+            let scf_integrals = build_integral_bundle_for_structure(&acp_basis, structure)?;
+            mark_stage!("scf_integrals");
+            let acp_source = Some(
+                AcpModel::new(AcpParameters::from_gxtb_tables())?.projector_source(
+                    structure,
+                    &acp_basis,
+                    state.coordination_numbers().internal(),
+                )?,
+            );
+            mark_stage!("acp_source");
+            (
+                HamiltonianIntegrals::empty(),
+                scf_integrals,
                 acp_source,
                 Hamiltonian {
                     h_eht: Array2::zeros((0, 0)),
@@ -2585,7 +2679,9 @@ impl Model {
                                 &h0_basis,
                                 &shell_selfenergy,
                             )?,
-                        PreparationScope::RuntimeCompact => (
+                        PreparationScope::RuntimeCompact
+                        | PreparationScope::RuntimeDeviceOneElectronRequired
+                        | PreparationScope::RuntimeDeviceOneElectronCrossover => (
                             HamiltonianIntegrals::empty(),
                             h0.build_gxtb_hamiltonian_only_at_cutoff(
                                 structure,
@@ -2633,7 +2729,9 @@ impl Model {
                             mark_stage!("scf_integrals_and_h1");
                             (h0_result, scf_result)
                         }
-                        PreparationScope::RuntimeCompact => {
+                        PreparationScope::RuntimeCompact
+                        | PreparationScope::RuntimeDeviceOneElectronRequired
+                        | PreparationScope::RuntimeDeviceOneElectronCrossover => {
                             let thread_budget =
                                 crate::parallel::requested_thread_budget().unwrap_or(1);
                             if thread_budget < 2 {
@@ -5184,28 +5282,6 @@ impl Model {
             matrix
         };
         // The physical periodic ACP has its own Gaussian-complete image support.
-        // Compact preparation consumes its matrix once into the combined H0.
-        let h_acp = if let Some(source) = prepared_finite_acp_source {
-            if acp_contraction != GxtbPbcAcpContraction::SumOverlapThenContract {
-                return Err(Error::InvalidInput(
-                    "prepared ACP source requires the projector-product contraction".into()));
-            }
-            Some(source.hamiltonian()?)
-        } else if acp_contraction == GxtbPbcAcpContraction::SumOverlapThenContract {
-            Some(AcpModel::new(AcpParameters::from_gxtb_tables())?
-                .projector_source(structure, acp_basis, state.coordination_numbers().internal())?
-                .hamiltonian()?)
-        } else {
-            Some(
-                self.acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
-                    structure,
-                    acp_basis,
-                    state,
-                    translations.view(),
-                    acp_contraction,
-                )?,
-            )
-        };
         if h_eht.dim() != h_h1_anisotropy.dim() {
             return Err(Error::InvalidInput(format!(
                 "g-xTB one-electron H0 dimensions {:?} and H1-anisotropy dimensions {:?} do not match",
@@ -5213,7 +5289,32 @@ impl Model {
                 h_h1_anisotropy.dim()
             )));
         }
-        if let Some(h_acp) = h_acp.as_ref() {
+
+        if retain_component_planes {
+            let h_acp = if let Some(source) = prepared_finite_acp_source {
+                if acp_contraction != GxtbPbcAcpContraction::SumOverlapThenContract {
+                    return Err(Error::InvalidInput(
+                        "prepared ACP source requires the projector-product contraction".into(),
+                    ));
+                }
+                source.hamiltonian()?
+            } else if acp_contraction == GxtbPbcAcpContraction::SumOverlapThenContract {
+                AcpModel::new(AcpParameters::from_gxtb_tables())?
+                    .projector_source(
+                        structure,
+                        acp_basis,
+                        state.coordination_numbers().internal(),
+                    )?
+                    .hamiltonian()?
+            } else {
+                self.acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
+                    structure,
+                    acp_basis,
+                    state,
+                    translations.view(),
+                    acp_contraction,
+                )?
+            };
             if h_eht.dim() != h_acp.dim() {
                 return Err(Error::InvalidInput(format!(
                     "g-xTB one-electron H0 dimensions {:?} and ACP dimensions {:?} do not match",
@@ -5221,10 +5322,6 @@ impl Model {
                     h_acp.dim()
                 )));
             }
-        }
-
-        if retain_component_planes {
-            let h_acp = h_acp.expect("full one-electron ledger requires an ACP component plane");
             let mut hamiltonian = h_eht.clone();
             hamiltonian += &h_h1_anisotropy;
             hamiltonian += &h_acp;
@@ -5237,8 +5334,39 @@ impl Model {
         } else {
             let mut hamiltonian = h_eht;
             hamiltonian += &h_h1_anisotropy;
-            if let Some(h_acp) = h_acp.as_ref() {
-                hamiltonian += h_acp;
+            drop(h_h1_anisotropy);
+            if let Some(source) = prepared_finite_acp_source {
+                if acp_contraction != GxtbPbcAcpContraction::SumOverlapThenContract {
+                    return Err(Error::InvalidInput(
+                        "prepared ACP source requires the projector-product contraction".into(),
+                    ));
+                }
+                source.accumulate_hamiltonian_into(&mut hamiltonian)?;
+            } else if acp_contraction == GxtbPbcAcpContraction::SumOverlapThenContract {
+                AcpModel::new(AcpParameters::from_gxtb_tables())?
+                    .projector_source(
+                        structure,
+                        acp_basis,
+                        state.coordination_numbers().internal(),
+                    )?
+                    .accumulate_hamiltonian_into(&mut hamiltonian)?;
+            } else {
+                let h_acp = self
+                    .acp_hamiltonian_from_pre_scf_state_with_translations_and_contraction(
+                        structure,
+                        acp_basis,
+                        state,
+                        translations.view(),
+                        acp_contraction,
+                    )?;
+                if hamiltonian.dim() != h_acp.dim() {
+                    return Err(Error::InvalidInput(format!(
+                        "g-xTB one-electron H0 dimensions {:?} and ACP dimensions {:?} do not match",
+                        hamiltonian.dim(),
+                        h_acp.dim()
+                    )));
+                }
+                hamiltonian += &h_acp;
             }
             Ok(Hamiltonian {
                 h_eht: Array2::zeros((0, 0)),

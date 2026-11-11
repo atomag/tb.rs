@@ -655,7 +655,7 @@ impl WebGpuContext {
         self.dispatch(
             find_kernel("gxtb_periodic_h0_h1_sum_main")?,
             &[(0, &params), (9, &h1), (10, &dense_eht)],
-            [div_ceil(to_u32(square, "Hamiltonian extent")?, 64), 1, 1],
+            linear_workgroups_2d(div_ceil(to_u32(square, "Hamiltonian extent")?, 64)),
         );
         let (atoms,shells,projectors)=super::super::gxtb_acp_prepared_inputs_f32(structure,state,basis)?;
         let positions=structure.positions.iter().map(|p|[p.x as f32,p.y as f32,p.z as f32]).collect::<Vec<_>>();
@@ -664,7 +664,7 @@ impl WebGpuContext {
         let acp=self.gxtb_acp_from_qvszp_images_buffer_f32(&atoms,&positions,&shells,&projectors,basis.intcut as f32,&images)?;
         self.dispatch(find_kernel("gxtb_periodic_h0_h1_sum_main")?,
             &[(0,&params),(9,&h1),(10,&acp.hamiltonian)],
-            [div_ceil(to_u32(square,"Hamiltonian extent")?,64),1,1]);
+            linear_workgroups_2d(div_ceil(to_u32(square,"Hamiltonian extent")?,64)));
         Ok(GxtbOneElectronResident {
             nao: n,
             hamiltonian: h1,

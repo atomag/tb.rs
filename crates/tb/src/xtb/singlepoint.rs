@@ -1636,12 +1636,15 @@ fn gxtb_qvszp_effective_charge_lagrangian_adjoint(
             .magnet_density
             .map(materialize_hamiltonian_matrix_input)
     };
-    let dim = one_electron.hamiltonian.dim();
-    if overlap.dim() != dim || charge_density.dim() != dim || spin_inputs.charge_xmat.dim() != dim {
+    let dim = overlap.dim();
+    if (!runtime_fused_owner && one_electron.hamiltonian.dim() != dim)
+        || charge_density.dim() != dim
+        || spin_inputs.charge_xmat.dim() != dim
+    {
         return Err(Error::InvalidInput(format!(
             "q-vSZP analytical adjoint dimensions mismatch: H={:?}, S={:?}, P={:?}, W={:?}",
+            one_electron.hamiltonian.dim(),
             dim,
-            overlap.dim(),
             charge_density.dim(),
             spin_inputs.charge_xmat.dim()
         )));

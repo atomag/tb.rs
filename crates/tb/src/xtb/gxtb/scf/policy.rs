@@ -184,8 +184,17 @@ impl ExecutionPolicy {
         }
     }
 
-    /// Require WebGPU for both one-electron preparation and iterative SCF work.
+    /// Require WebGPU for both one-electron preparation and iterative SCF work via the
+    /// fused generation pipeline.
     pub const fn webgpu_required() -> Self {
+        Self {
+            one_electron: OneElectronPolicy::WebGpuF32Required,
+            scf: IterationPolicy::WebGpuF32GenerationPipelineRequired,
+        }
+    }
+
+    /// Require the legacy WebGPU potential/Fock/density bridge for explicit parity tests.
+    pub const fn legacy_webgpu_bridge_required() -> Self {
         Self {
             one_electron: OneElectronPolicy::WebGpuF32Required,
             scf: IterationPolicy::WebGpuF32Required,
@@ -246,6 +255,13 @@ mod tests {
             scf.resolve_for_nao(WEBGPU_CROSSOVER_NAO),
             IterationPolicy::WebGpuF32GenerationPipelineRequired
         );
+    }
+
+    #[test]
+    fn webgpu_required_constructor_selects_generation_pipeline() {
+        let gpu = ExecutionPolicy::webgpu_required();
+        assert_eq!(gpu.one_electron, OneElectronPolicy::WebGpuF32Required);
+        assert_eq!(gpu.scf, IterationPolicy::WebGpuF32GenerationPipelineRequired);
     }
 
     #[test]

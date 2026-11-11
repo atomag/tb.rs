@@ -370,8 +370,8 @@ impl Gxtb {
         } else {
             let canonical = structure.central_cell_canonicalized()?;
             let model = self.model_for_structure(&canonical)?;
-            let prepared = model.prepare_runtime_pre_scf_components_with_gxtb_defaults_for_capability(
-                &canonical, canonical.total_charge, self.response_level,
+            let prepared = model.prepare_runtime_pre_scf_components_for_execution(
+                &canonical, canonical.total_charge, self.response_level, &self.execution,
             )?;
             GxtbSystem::from_prepared(&structure, canonical, prepared)?
         };

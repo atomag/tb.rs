@@ -960,9 +960,9 @@ pub(super) struct GxtbResidentCanonicalMacrocycle {
     diis: ResidentFockDiisGraph,
     spectral: ScfSpectralResident,
     density_fock: GxtbResidentDensityFockGraph,
-    // A copied device snapshot survives a failed 12-sweep continuation.
+    // A copied device snapshot survives a failed fast-sweep continuation.
     // Private allocation prevents geometry-pool aliasing with the live density.
-    retry_density: Option<wgpu::Buffer>,
+    retry_density: Option<(wgpu::Buffer, Option<wgpu::Buffer>)>,
     kfock_coefficients: GxtbKfockCoefficientResident,
     kfock: GxtbKfockResident,
     handoff_pipeline: wgpu::ComputePipeline,
@@ -1456,9 +1456,21 @@ impl GxtbResidentCanonicalMacrocycle {
             diis,
             spectral,
             density_fock,
-            retry_density: (nspin == 1 && input.max_jacobi_sweeps < LARGE_JACOBI_FALLBACK_SWEEPS)
-                .then(|| context.create_output::<f32>("SCF preserved retry density", square))
-                .transpose()?,
+            retry_density: if input.max_jacobi_sweeps < LARGE_JACOBI_FALLBACK_SWEEPS {
+                Some((
+                    context.create_output::<f32>("SCF preserved retry density", square)?,
+                    (nspin > 1)
+                        .then(|| {
+                            context.create_output::<f32>(
+                                "SCF preserved beta retry density",
+                                square,
+                            )
+                        })
+                        .transpose()?,
+                ))
+            } else {
+                None
+            },
             kfock_coefficients,
             kfock,
             handoff_pipeline,
@@ -1500,7 +1512,7 @@ impl GxtbResidentCanonicalMacrocycle {
     fn matches_request(&self, input: &GxtbResidentScfExecutionInputF32<'_>) -> bool {
         self.n == input.mulliken.ao_to_shell.len()
             && self.nspin == input.nspin
-            && (!input.build_xmat || self.force_stationarity)
+            && (self.nspin > 1 || !input.build_xmat || self.force_stationarity)
             && self.convergence.max_cycles == input.max_cycles
             && self.convergence.energy_threshold == input.energy_threshold
             && self.convergence.density_threshold == input.density_threshold
@@ -2701,6 +2713,27 @@ impl WebGpuContext {
             adapter: self.adapter_info.clone(), device_local_bytes: self.device_local_bytes(), matrices, nao: graph.n, interleaved: false }))
     }
 
+    pub(crate) fn install_independent_density(&self, density: &crate::fields::ResidentDensity) -> Result<()> {
+        self.check_health()?;
+        let bytes = density.nao.checked_mul(density.nao)
+            .and_then(|n| n.checked_mul(size_of::<f32>()));
+        if density.device != self.device || density.interleaved || density.nao == 0
+            || !matches!(density.matrices.len(), 1 | 2)
+            || bytes.is_none()
+            || density.matrices.iter().any(|b| b.size() != bytes.unwrap() as u64)
+        {
+            return Err(Error::InvalidInput("independent density differs from its owning device or AO layout".into()));
+        }
+        *self.gxtb_independent_density.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(density.clone());
+        Ok(())
+    }
+
+    pub(crate) fn clear_independent_density(&self) {
+        *self.gxtb_independent_density.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
     pub(crate) fn density_from_host(&self, channels: &[ndarray::Array2<f64>]) -> Result<crate::fields::ResidentDensity> {
         self.check_health()?;
         let nao = channels.first().map_or(0, |d| d.nrows());
@@ -3055,7 +3088,17 @@ impl WebGpuContext {
         let reuse = retained
             .as_ref()
             .is_some_and(|graph| graph.matches_request(&input));
-        let restart_density = if input.restart_device_state {
+        let independent_density = self.gxtb_independent_density.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let independent_restart = independent_density.is_some();
+        let restart_density = if let Some(reference) = independent_density {
+            if !input.restart_device_state || reference.nao != input.mulliken.ao_to_shell.len()
+                || reference.matrices.len() != input.nspin
+            {
+                return Err(Error::InvalidInput("independent restart changed the AO or spin dimension".into()));
+            }
+            Some((reference.matrices[0].clone(), reference.matrices.get(1).cloned()))
+        } else if input.restart_device_state {
             if let Some(previous) = retained.as_ref() {
                 if previous.n != input.mulliken.ao_to_shell.len() || previous.nspin != input.nspin {
                     return Err(Error::InvalidInput(
@@ -3067,23 +3110,22 @@ impl WebGpuContext {
                     previous.final_density_beta().cloned(),
                 ))
             } else {
-                if input.nspin > 1 {
+                let (density, density_beta) = self
+                    .gxtb_restart_density
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+                    .ok_or_else(|| {
+                        Error::InvalidInput(
+                            "resident restart has no retained device density".into(),
+                        )
+                    })?;
+                if (input.nspin > 1) != density_beta.is_some() {
                     return Err(Error::InvalidInput(
-                        "resident unrestricted restart has no retained device graph".into(),
+                        "resident restart changed the spin dimension".into(),
                     ));
                 }
-                Some((
-                    self.gxtb_restart_density
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clone()
-                        .ok_or_else(|| {
-                            Error::InvalidInput(
-                                "resident restart has no retained device density".into(),
-                            )
-                        })?,
-                    None,
-                ))
+                Some((density, density_beta))
             }
         } else {
             None
@@ -3218,7 +3260,7 @@ impl WebGpuContext {
                     label: Some("resident g-xTB SCF command batch"),
                 });
             if first == 0 {
-                if let (Some((source, _)), Some(snapshot)) =
+                if let (Some((source, source_beta)), Some((snapshot, snapshot_beta))) =
                     (restart_density.as_ref(), graph.retry_density.as_ref())
                 {
                     if source == snapshot {
@@ -3233,10 +3275,26 @@ impl WebGpuContext {
                         0,
                         (square * size_of::<f32>()) as u64,
                     );
+                    if let (Some(src_beta), Some(dst_beta)) =
+                        (source_beta.as_ref(), snapshot_beta.as_ref())
+                    {
+                        if src_beta == dst_beta {
+                            return Err(Error::InvalidInput(
+                                "resident beta retry snapshot aliases the live density".into(),
+                            ));
+                        }
+                        batch.copy_buffer_to_buffer(
+                            src_beta,
+                            0,
+                            dst_beta,
+                            0,
+                            (square * size_of::<f32>()) as u64,
+                        );
+                    }
                 }
                 graph.reset(self, &mut batch)?;
                 if let Some((density, density_beta)) = restart_density.as_ref() {
-                    if !reuse && density != graph.density_fock.density() {
+                    if (independent_restart || !reuse) && density != graph.density_fock.density() {
                         batch.copy_buffer_to_buffer(
                             density,
                             0,
@@ -3246,7 +3304,7 @@ impl WebGpuContext {
                         );
                     }
                     if let (false, Some(source_beta), Some(target_beta)) =
-                        (reuse, density_beta.as_ref(), graph.final_density_beta())
+                        (reuse && !independent_restart, density_beta.as_ref(), graph.final_density_beta())
                     {
                         if source_beta != target_beta {
                             batch.copy_buffer_to_buffer(
@@ -3276,7 +3334,7 @@ impl WebGpuContext {
                 input.restart_device_state,
                 // Geometry invalidation takes the complete graph out of this
                 // cache. Compatible buffer sizes alone never authorize reuse.
-                input.restart_spectral_basis && reuse && graph.warm_basis_valid,
+                input.restart_spectral_basis && !independent_restart && reuse && graph.warm_basis_valid,
             )?;
             graph.warm_basis_valid = true;
             if !trace_cycles {
@@ -4134,7 +4192,7 @@ mod tests {
                 budget,
             );
             assert_eq!(graph.retry_density.is_some(), preserves_density, "sweep budget {budget}");
-            if let Some(snapshot) = graph.retry_density.as_ref() {
+            if let Some((snapshot, _)) = graph.retry_density.as_ref() {
                 assert_eq!(snapshot.size(), (graph.square * size_of::<f32>()) as u64);
             }
         }

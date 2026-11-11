@@ -214,6 +214,41 @@ impl GxtbScfFockTicket {
         })
     }
 
+    pub(crate) fn settle_with<R>(
+        &mut self,
+        inspect: impl FnOnce(&[f32], Option<&[f32]>) -> Result<R>,
+    ) -> Result<R> {
+        match self.layout {
+            GxtbScfFockTicketLayout::Base { square, nspin } => self.readback.settle_decode(|slices| {
+                let alpha = pod_slice_from_bytes::<f32>(
+                    slices[0],
+                    square,
+                    "g-xTB resident SCF alpha Fock",
+                )?;
+                let beta = if nspin == 2 {
+                    Some(pod_slice_from_bytes::<f32>(
+                        slices[1],
+                        square,
+                        "g-xTB resident SCF beta Fock",
+                    )?)
+                } else {
+                    None
+                };
+                inspect(alpha, beta)
+            }),
+            GxtbScfFockTicketLayout::RestrictedGeneration { square, .. } => {
+                self.readback.settle_decode(|slices| {
+                    let complete = pod_slice_from_bytes::<f32>(
+                        slices[0],
+                        square,
+                        "g-xTB resident complete generation Fock",
+                    )?;
+                    inspect(complete, None)
+                })
+            }
+        }
+    }
+
     pub(crate) fn finish_with<R>(
         self,
         consume: impl FnOnce(&[f32], Option<&[f32]>) -> Result<R>,
@@ -529,6 +564,192 @@ impl WebGpuContext {
         )
     }
 
+    pub(crate) fn take_gxtb_prepared_one_electron(
+        &self,
+        n: usize,
+    ) -> Option<super::gxtb_prepared::GxtbOneElectronResident> {
+        let mut guard = self
+            .gxtb_prepared_one_electron
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.as_ref().is_some_and(|resident| resident.nao == n) {
+            guard.take()
+        } else {
+            None
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_gxtb_scf_fock_from_hamiltonian_integrals_f32(
+        &self,
+        h0: &ndarray::Array2<f64>,
+        integrals: &crate::electronic::integrals::HamiltonianIntegrals,
+        ao_to_atom: &[u32],
+        ao_to_shell: &[u32],
+        signature: u64,
+        nspin: usize,
+        n: usize,
+        shell_count: usize,
+        atom_count: usize,
+    ) -> Result<()> {
+        if let Some(one_electron) = self.take_gxtb_prepared_one_electron(n) {
+            return self.prepare_gxtb_scf_fock_from_buffers_f32(
+                one_electron,
+                ao_to_atom,
+                ao_to_shell,
+                signature,
+                nspin,
+                shell_count,
+                atom_count,
+            );
+        }
+        let square = n.checked_mul(n).ok_or_else(|| {
+            Error::InvalidInput("WebGPU resident SCF Fock extent overflows usize".to_string())
+        })?;
+        if n == 0
+            || !(1..=2).contains(&nspin)
+            || shell_count == 0
+            || atom_count == 0
+            || h0.dim() != (n, n)
+            || integrals.overlap.dim() != (n, n)
+            || ao_to_atom.len() != n
+            || ao_to_shell.len() != n
+            || !h0.iter().chain(integrals.overlap.iter()).all(|v| v.is_finite())
+        {
+            return Err(Error::InvalidInput(
+                "WebGPU resident SCF Fock static inputs are inconsistent".to_string(),
+            ));
+        }
+        for ao in 0..n {
+            if ao_to_atom[ao] as usize >= atom_count || ao_to_shell[ao] as usize >= shell_count {
+                return Err(Error::InvalidInput(format!(
+                    "WebGPU resident SCF Fock AO {ao} owner is out of bounds"
+                )));
+            }
+        }
+        let h0_f32 = h0.iter().map(|&v| v as f32).collect::<Vec<_>>();
+        let overlap_f32 = integrals.overlap.iter().map(|&v| v as f32).collect::<Vec<_>>();
+        let integral_tiles = super::gxtb_prepared::integral_tiles::IntegralTiles::from_hamiltonian_integrals(
+            n, integrals,
+        )?
+        .map(std::sync::Arc::new);
+        let record_count = integral_tiles
+            .as_ref()
+            .map_or(square, |tiles| tiles.record_count);
+        let mut packed_integrals = vec![DirectedIntegralGpu::zeroed(); record_count];
+        let values = &integrals.multipole_values;
+        if let Some(tiles) = integral_tiles.as_deref() {
+            for (dst, word) in packed_integrals.iter_mut().zip(tiles.prefix()) {
+                *dst = bytemuck::cast(word);
+            }
+            for row in 0..n {
+                for col in 0..n {
+                    if let Some(idx) = tiles.index(row, col) {
+                        packed_integrals[idx].overlap = overlap_f32[row * n + col];
+                    }
+                }
+            }
+            for block in &integrals.multipole_blocks {
+                let span = block.span;
+                for local_r in 0..span.nrows {
+                    let row = span.row_start + local_r;
+                    for local_c in 0..span.ncols {
+                        let col = span.col_start + local_c;
+                        if let Some(idx) = tiles.index(row, col) {
+                            let d0 = block.dipole_value(values, 0, local_r, local_c) as f32;
+                            let d1 = block.dipole_value(values, 1, local_r, local_c) as f32;
+                            let d2 = block.dipole_value(values, 2, local_r, local_c) as f32;
+                            let q0 = block.quadrupole_value(values, 0, local_r, local_c) as f32;
+                            let q1 = block.quadrupole_value(values, 1, local_r, local_c) as f32;
+                            let q2 = block.quadrupole_value(values, 2, local_r, local_c) as f32;
+                            let q3 = block.quadrupole_value(values, 3, local_r, local_c) as f32;
+                            let q4 = block.quadrupole_value(values, 4, local_r, local_c) as f32;
+                            let q5 = block.quadrupole_value(values, 5, local_r, local_c) as f32;
+                            if ![d0, d1, d2, q0, q1, q2, q3, q4, q5]
+                                .into_iter()
+                                .all(f32::is_finite)
+                            {
+                                return Err(Error::InvalidInput(
+                                    "WebGPU resident SCF Fock static inputs are inconsistent"
+                                        .to_string(),
+                                ));
+                            }
+                            let record = &mut packed_integrals[idx];
+                            record.dipole[0] += d0;
+                            record.dipole[1] += d1;
+                            record.dipole[2] += d2;
+                            record.quadrupole0[0] += q0;
+                            record.quadrupole0[1] += q1;
+                            record.quadrupole0[2] += q2;
+                            record.quadrupole0[3] += q3;
+                            record.quadrupole1[0] += q4;
+                            record.quadrupole1[1] += q5;
+                        }
+                    }
+                }
+            }
+        } else {
+            for (idx, &ov) in overlap_f32.iter().enumerate() {
+                packed_integrals[idx].overlap = ov;
+            }
+            for block in &integrals.multipole_blocks {
+                let span = block.span;
+                for local_r in 0..span.nrows {
+                    let row = span.row_start + local_r;
+                    for local_c in 0..span.ncols {
+                        let col = span.col_start + local_c;
+                        let idx = row * n + col;
+                        let d0 = block.dipole_value(values, 0, local_r, local_c) as f32;
+                        let d1 = block.dipole_value(values, 1, local_r, local_c) as f32;
+                        let d2 = block.dipole_value(values, 2, local_r, local_c) as f32;
+                        let q0 = block.quadrupole_value(values, 0, local_r, local_c) as f32;
+                        let q1 = block.quadrupole_value(values, 1, local_r, local_c) as f32;
+                        let q2 = block.quadrupole_value(values, 2, local_r, local_c) as f32;
+                        let q3 = block.quadrupole_value(values, 3, local_r, local_c) as f32;
+                        let q4 = block.quadrupole_value(values, 4, local_r, local_c) as f32;
+                        let q5 = block.quadrupole_value(values, 5, local_r, local_c) as f32;
+                        if ![d0, d1, d2, q0, q1, q2, q3, q4, q5]
+                            .into_iter()
+                            .all(f32::is_finite)
+                        {
+                            return Err(Error::InvalidInput(
+                                "WebGPU resident SCF Fock static inputs are inconsistent"
+                                    .to_string(),
+                            ));
+                        }
+                        let record = &mut packed_integrals[idx];
+                        record.dipole[0] += d0;
+                        record.dipole[1] += d1;
+                        record.dipole[2] += d2;
+                        record.quadrupole0[0] += q0;
+                        record.quadrupole0[1] += q1;
+                        record.quadrupole0[2] += q2;
+                        record.quadrupole0[3] += q3;
+                        record.quadrupole1[0] += q4;
+                        record.quadrupole1[1] += q5;
+                    }
+                }
+            }
+        }
+        let one_electron = super::gxtb_prepared::GxtbOneElectronResident {
+            nao: n,
+            hamiltonian: self.create_storage("g-xTB resident SCF Fock H0", &h0_f32)?,
+            overlap: self.create_storage("g-xTB resident SCF overlap", &overlap_f32)?,
+            integrals: self
+                .create_storage("g-xTB resident SCF Fock integrals", &packed_integrals)?,
+            integral_tiles,
+        };
+        self.prepare_gxtb_scf_fock_from_buffers_f32(
+            one_electron,
+            ao_to_atom,
+            ao_to_shell,
+            signature,
+            nspin,
+            shell_count,
+            atom_count,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_gxtb_scf_fock_from_buffers_f32(
         &self,
@@ -602,7 +823,8 @@ impl WebGpuContext {
             &vec![AtomPotentialGpu::zeroed(); atom_count],
         )?;
         let alpha_output = self.create_output::<f32>("g-xTB resident SCF alpha Fock", square)?;
-        let beta_output = self.create_output::<f32>("g-xTB resident SCF beta Fock", square)?;
+        let beta_len = if nspin == 2 { square } else { 1 };
+        let beta_output = self.create_output::<f32>("g-xTB resident SCF beta Fock", beta_len)?;
         let pipeline = self.pipeline(find_kernel("gxtb_scf_fock_main")?);
         let layout = pipeline.get_bind_group_layout(0);
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {

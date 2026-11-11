@@ -40,7 +40,7 @@ impl WebGpuContext {
                 (3, &acp_buffer),
                 (4, &output_buffer),
             ],
-            [div_ceil(params.value_count, 64), 1, 1],
+            linear_workgroups_2d(div_ceil(params.value_count, 64)),
         );
         self.readback::<f32>(&output_buffer, len, "g-xTB one-electron output")
     }

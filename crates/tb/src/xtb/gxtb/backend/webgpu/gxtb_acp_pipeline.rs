@@ -85,14 +85,10 @@ struct OverlapParamsGpu {
     pair_count: u32,
     primitive_count: u32,
     value_count: u32,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct OverlapPairGpu {
-    shell_indices_reserved: [u32; 4],
-    overlap_target: [u32; 4],
-    displacement_intcut: [f32; 4],
+    ao_shell_count: u32,
+    naux: u32,
+    image_count: u32,
+    intcut: f32,
 }
 
 #[repr(C)]
@@ -153,11 +149,82 @@ impl WebGpuContext {
         self.gxtb_acp_from_qvszp_images_buffer_f32(atoms,positions,qvszp_shells,projectors,intcut,&[[0.0;3]])
     }
 
+    pub(super) fn gxtb_acp_from_qvszp_prepare_f32(
+        &self,
+        atoms: &[GxtbQvszpAtomF32],
+        positions: &[[f32; 3]],
+        qvszp_shells: &[GxtbQvszpShellInputF32],
+        projectors: &[GxtbAcpProjectorF32],
+        intcut: f32,
+        target_hamiltonian: &wgpu::Buffer,
+    ) -> Result<GxtbAcpResidentBufferF32> {
+        self.gxtb_acp_from_qvszp_images_impl_f32(
+            atoms,
+            positions,
+            qvszp_shells,
+            projectors,
+            intcut,
+            &[[0.0; 3]],
+            Some(target_hamiltonian),
+        )
+    }
+
+    pub(super) fn dispatch_acp_hamiltonian_accumulate_f32(
+        &self,
+        acp: &GxtbAcpResidentBufferF32,
+    ) -> Result<()> {
+        let hamiltonian_params = AcpHamiltonianParamsGpu {
+            nao: acp.nao,
+            naux: acp.naux,
+            reserved0: 1,
+            reserved1: 0,
+        };
+        let hamiltonian_params_buffer =
+            self.create_uniform("resident ACP Hamiltonian params", &hamiltonian_params);
+        self.dispatch(
+            find_kernel("gxtb_acp_hamiltonian_from_weight_output_main")?,
+            &[
+                (0, &hamiltonian_params_buffer),
+                (1, &acp.overlap),
+                (2, &acp.weights),
+                (3, &acp.hamiltonian),
+            ],
+            [
+                div_ceil(hamiltonian_params.nao, 8),
+                div_ceil(hamiltonian_params.nao, 8),
+                1,
+            ],
+        );
+        Ok(())
+    }
+
     pub(super) fn gxtb_acp_from_qvszp_images_buffer_f32(
         &self, atoms:&[GxtbQvszpAtomF32],positions:&[[f32;3]],
         qvszp_shells:&[GxtbQvszpShellInputF32],projectors:&[GxtbAcpProjectorF32],
         intcut:f32,images:&[[f32;3]],
     )->Result<GxtbAcpResidentBufferF32> {
+        self.gxtb_acp_from_qvszp_images_impl_f32(
+            atoms,
+            positions,
+            qvszp_shells,
+            projectors,
+            intcut,
+            images,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn gxtb_acp_from_qvszp_images_impl_f32(
+        &self,
+        atoms: &[GxtbQvszpAtomF32],
+        positions: &[[f32; 3]],
+        qvszp_shells: &[GxtbQvszpShellInputF32],
+        projectors: &[GxtbAcpProjectorF32],
+        intcut: f32,
+        images: &[[f32; 3]],
+        accumulate_target: Option<&wgpu::Buffer>,
+    ) -> Result<GxtbAcpResidentBufferF32> {
         if images.is_empty() || images.iter().flatten().any(|x|!x.is_finite()) {
             return Err(Error::InvalidInput("ACP requires finite nonempty image support".into()));
         }
@@ -245,7 +312,7 @@ impl WebGpuContext {
             to_u32(qvszp_shells.len(), "resident ACP AO shell count")?,
             to_u32(projectors.len(), "resident ACP projector count")?,
             naux,
-            intcut.to_bits(),
+            0,
         ]);
         for (shell_index, shell) in qvszp_shells.iter().enumerate() {
             pair_key.push([
@@ -266,41 +333,19 @@ impl WebGpuContext {
                 )?,
             ]);
         }
-        pair_key.push([to_u32(images.len(),"ACP image count")?,0,0,0]);
-        let auxiliary_shell_base = qvszp_shells.len();
         let overlap_pairs_buffer = self.create_geometry_static_storage_with(
-            "resident ACP overlap pairs",
+            "resident ACP shell offsets",
             bytemuck::cast_slice(&pair_key),
-            pair_count,
+            total_shell_count,
             || {
-                let mut overlap_pairs = Vec::with_capacity(pair_count);
-                for (projector_index, _) in projectors.iter().enumerate() {
-                    let aux_offset = plan.aux_offsets[projector_index];
-                    for (ao_shell_index, _) in qvszp_shells.iter().enumerate() {
-                        overlap_pairs.push(OverlapPairGpu {
-                            shell_indices_reserved: [
-                                to_u32(ao_shell_index, "resident ACP AO shell index")?,
-                                to_u32(
-                                    auxiliary_shell_base + projector_index,
-                                    "resident ACP auxiliary shell index",
-                                )?,
-                                0,
-                                to_u32(images.len(),"ACP image count")?,
-                            ],
-                            overlap_target: [
-                                0,
-                                naux,
-                                to_u32(
-                                    plan.ao_offsets[ao_shell_index],
-                                    "resident ACP AO shell offset",
-                                )?,
-                                to_u32(aux_offset, "resident ACP auxiliary shell offset")?,
-                            ],
-                            displacement_intcut: [0.0, 0.0, 0.0, intcut],
-                        });
-                    }
+                let mut offsets = Vec::with_capacity(total_shell_count);
+                for &ao_offset in &plan.ao_offsets {
+                    offsets.push(to_u32(ao_offset, "resident ACP AO shell offset")?);
                 }
-                Ok(overlap_pairs)
+                for &aux_offset in &plan.aux_offsets {
+                    offsets.push(to_u32(aux_offset, "resident ACP auxiliary shell offset")?);
+                }
+                Ok(offsets)
             },
         )?;
         let position_records = positions
@@ -338,6 +383,10 @@ impl WebGpuContext {
             pair_count: to_u32(pair_count, "resident ACP overlap pair count")?,
             primitive_count: to_u32(total_primitive_count, "resident ACP total primitive count")?,
             value_count: to_u32(plan.nao * plan.naux, "resident ACP overlap value count")?,
+            ao_shell_count: to_u32(qvszp_shells.len(), "resident ACP AO shell count")?,
+            naux,
+            image_count: to_u32(images.len(), "ACP image count")?,
+            intcut,
         };
         let weight_params = AcpWeightParamsGpu {
             count: to_u32(plan.naux, "resident ACP weight count")?,
@@ -348,7 +397,7 @@ impl WebGpuContext {
         let hamiltonian_params = AcpHamiltonianParamsGpu {
             nao: to_u32(plan.nao, "resident ACP AO count")?,
             naux: to_u32(plan.naux, "resident ACP auxiliary count")?,
-            reserved0: 0,
+            reserved0: u32::from(accumulate_target.is_some()),
             reserved1: 0,
         };
 
@@ -378,10 +427,11 @@ impl WebGpuContext {
         let weight_output =
             self.create_output::<AcpWeightOutputGpu>("resident ACP weight output", plan.naux)?;
 
-        let hamiltonian_params_buffer =
-            self.create_uniform("resident ACP Hamiltonian params", &hamiltonian_params);
-        let hamiltonian_output =
-            self.create_output::<f32>("resident ACP Hamiltonian", plan.nao * plan.nao)?;
+        let hamiltonian_output = if let Some(target) = accumulate_target {
+            target.clone()
+        } else {
+            self.create_output::<f32>("resident ACP Hamiltonian", plan.nao * plan.nao)?
+        };
 
         self.dispatch(
             find_kernel("gxtb_qvszp_shell_prepare_main")?,
@@ -417,20 +467,24 @@ impl WebGpuContext {
             ],
             [div_ceil(weight_params.count, 64), 1, 1],
         );
-        self.dispatch(
-            find_kernel("gxtb_acp_hamiltonian_from_weight_output_main")?,
-            &[
-                (0, &hamiltonian_params_buffer),
-                (1, &overlap_output),
-                (2, &weight_output),
-                (3, &hamiltonian_output),
-            ],
-            [
-                div_ceil(hamiltonian_params.nao, 8),
-                div_ceil(hamiltonian_params.nao, 8),
-                1,
-            ],
-        );
+        if accumulate_target.is_none() {
+            let hamiltonian_params_buffer =
+                self.create_uniform("resident ACP Hamiltonian params", &hamiltonian_params);
+            self.dispatch(
+                find_kernel("gxtb_acp_hamiltonian_from_weight_output_main")?,
+                &[
+                    (0, &hamiltonian_params_buffer),
+                    (1, &overlap_output),
+                    (2, &weight_output),
+                    (3, &hamiltonian_output),
+                ],
+                [
+                    div_ceil(hamiltonian_params.nao, 8),
+                    div_ceil(hamiltonian_params.nao, 8),
+                    1,
+                ],
+            );
+        }
 
         Ok(GxtbAcpResidentBufferF32 {
             nao: hamiltonian_params.nao,

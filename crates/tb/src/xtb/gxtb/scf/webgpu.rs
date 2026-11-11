@@ -60,7 +60,6 @@ pub(crate) struct GxtbFockDynamicScratch {
 pub(crate) struct GxtbKfockDynamicScratch {
     prepared: GxtbKfockDirectPreparedF32,
     density: Vec<f32>,
-    overlap: Vec<f32>,
     shell_meta: Vec<GxtbKfockShellMetaF32>,
     ao_to_shell: Vec<u32>,
     static_prepared: bool,
@@ -74,6 +73,34 @@ fn ensure_finite_structure(input: ScfMethodInput<'_>) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+fn hash_structure_and_slice(
+    structure: &mctc::io::Structure,
+    extra_f64: &[f64],
+    extra_u64: &[u64],
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    structure.natoms.hash(&mut hasher);
+    structure.elements.hash(&mut hasher);
+    for position in &structure.positions {
+        position.x.to_bits().hash(&mut hasher);
+        position.y.to_bits().hash(&mut hasher);
+        position.z.to_bits().hash(&mut hasher);
+    }
+    if let Some(lattice) = structure.lattice.as_ref() {
+        for value in lattice.vectors.iter() {
+            value.to_bits().hash(&mut hasher);
+        }
+    }
+    for &value in extra_f64 {
+        value.to_bits().hash(&mut hasher);
+    }
+    for &value in extra_u64 {
+        value.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 pub(crate) fn ensure_potential_resident(
@@ -90,7 +117,19 @@ pub(crate) fn ensure_potential_resident(
     let third_active = true;
     let spin_active = input.wavefunction.nspin > 1 && input.wavefunction.qsh.len() > 1;
     let nat = input.structure.natoms;
-    let signature = 0_u64;
+    let signature = hash_structure_and_slice(
+        input.structure,
+        shell_tb
+            .first_order()
+            .onsite_chemical_potential()
+            .as_slice()
+            .unwrap_or(&[]),
+        &[
+            input.basis.nsh as u64,
+            u64::from(third_active),
+            u64::from(spin_active),
+        ],
+    );
     if context.gxtb_potential_resident_matches(
         signature,
         input.basis.nsh,
@@ -438,6 +477,55 @@ pub(crate) struct GxtbPendingFockBuild {
 }
 
 impl GxtbPendingFockBuild {
+    fn peek_into_channels(&mut self, channels: &mut [Array2<f64>], overwrite: bool) -> Result<()> {
+        if channels.len() < self.nspin {
+            return Err(Error::InvalidInput(format!(
+                "pending WebGPU Fock needs {} channels, got {}",
+                self.nspin,
+                channels.len()
+            )));
+        }
+        let square = self.n * self.n;
+        if self.nspin == 1 {
+            let alpha_output = channels[0].as_slice_mut().ok_or_else(|| {
+                Error::InvalidInput(
+                    "pending WebGPU alpha Fock channel is not contiguous".to_string(),
+                )
+            })?;
+            if alpha_output.len() != square {
+                return Err(Error::InvalidInput(
+                    "pending WebGPU alpha Fock extent changed".to_string(),
+                ));
+            }
+            return self.ticket.settle_with(|alpha, beta| {
+                debug_assert!(beta.is_none());
+                complete_fock_channel(alpha_output, alpha, overwrite);
+                Ok(())
+            });
+        }
+
+        let (alpha_channels, beta_channels) = channels.split_at_mut(1);
+        let alpha_output = alpha_channels[0].as_slice_mut().ok_or_else(|| {
+            Error::InvalidInput("pending WebGPU alpha Fock channel is not contiguous".to_string())
+        })?;
+        let beta_output = beta_channels[0].as_slice_mut().ok_or_else(|| {
+            Error::InvalidInput("pending WebGPU beta Fock channel is not contiguous".to_string())
+        })?;
+        if alpha_output.len() != square || beta_output.len() != square {
+            return Err(Error::InvalidInput(
+                "pending WebGPU unrestricted Fock extent changed".to_string(),
+            ));
+        }
+        self.ticket.settle_with(|alpha, beta| {
+            let beta = beta.ok_or_else(|| {
+                Error::InvalidInput("pending WebGPU beta Fock is absent".to_string())
+            })?;
+            complete_fock_channel(alpha_output, alpha, overwrite);
+            complete_fock_channel(beta_output, beta, overwrite);
+            Ok(())
+        })
+    }
+
     fn finish_into_channels(self, channels: &mut [Array2<f64>], overwrite: bool) -> Result<()> {
         if channels.len() < self.nspin {
             return Err(Error::InvalidInput(format!(
@@ -515,6 +603,12 @@ impl PendingScfFockChannels for GxtbPendingFockBuild {
         })
     }
 
+    fn peek_into(&mut self, channels: &mut [Array2<f64>]) -> Result<bool> {
+        let overwrite = self.ticket.owns_dense_exchange();
+        self.peek_into_channels(channels, overwrite)?;
+        Ok(true)
+    }
+
     fn finish_discard(self: Box<Self>) -> Result<()> {
         let this = *self;
         this.ticket.finish_discard()?;
@@ -571,25 +665,24 @@ fn ensure_fock_resident(context: &WebGpuContext, input: ScfExecutionFockInput<'_
     debug_assert!(layout.is_consistent());
     let n = layout.nao;
     let nat = input.structure.natoms;
-    let signature = 0_u64;
+    let diag_sample: Vec<f64> = (0..n.min(32)).map(|i| input.h0[[i, i]]).collect();
+    let signature = hash_structure_and_slice(
+        input.structure,
+        &diag_sample,
+        &[
+            n as u64,
+            layout.nshell as u64,
+            input.nspin as u64,
+            input.h0.as_ptr() as u64,
+            input.integrals.overlap.as_ptr() as u64,
+        ],
+    );
     if context.gxtb_scf_fock_resident_matches(signature, n, input.nspin, layout.nshell, nat) {
         return Ok(());
     }
-    let dipole = input.integrals.materialize_dipole_dense(n);
-    let quadrupole = input.integrals.materialize_quadrupole_dense(n);
-    let dipole_flat = dipole
-        .iter()
-        .flat_map(|matrix| matrix.iter().map(|&value| value as f32))
-        .collect::<Vec<_>>();
-    let quadrupole_flat = quadrupole
-        .iter()
-        .flat_map(|matrix| matrix.iter().map(|&value| value as f32))
-        .collect::<Vec<_>>();
-    context.prepare_gxtb_scf_fock_resident_f32(
-        &f32_vec(input.h0.iter().copied()),
-        &f32_vec(input.integrals.overlap.iter().copied()),
-        &dipole_flat,
-        &quadrupole_flat,
+    context.prepare_gxtb_scf_fock_from_hamiltonian_integrals_f32(
+        input.h0,
+        input.integrals,
         &u32_vec(layout.ao_to_atom.iter().copied(), "AO-to-atom")?,
         &u32_vec(layout.ao_to_shell.iter().copied(), "AO-to-shell")?,
         signature,
@@ -645,15 +738,7 @@ fn prepare_generation_kfock_scratch(
                         .to_string(),
                 )
             })?;
-        let dense_input = DenseFockInput {
-            structure: input.structure,
-            basis: input.basis,
-            overlap: &input.integrals.overlap,
-            density: input.density,
-            nspin: input.nspin,
-            charge_shell_charges: input.charge_shell_charges,
-        };
-        owner.prepare_direct_webgpu_coefficients_f32_into(dense_input, &mut scratch.prepared)?;
+        scratch.prepared = owner.prepare_resident_webgpu_metadata_f32(input.structure, input.basis)?;
         if scratch.prepared.n != n
             || scratch.prepared.atom_count != input.structure.natoms
             || scratch.prepared.shell_owner_local.len() != layout.nshell
@@ -665,14 +750,6 @@ fn prepare_generation_kfock_scratch(
             ));
         }
 
-        scratch.overlap.resize(square, 0.0);
-        for (target, &value) in scratch
-            .overlap
-            .iter_mut()
-            .zip(input.integrals.overlap.iter())
-        {
-            *target = value as f32;
-        }
         scratch.shell_meta.resize(
             layout.nshell,
             GxtbKfockShellMetaF32 {
@@ -698,24 +775,24 @@ fn prepare_generation_kfock_scratch(
                 )
             })?;
         }
-        context.prepare_gxtb_fused_generation_kfock_resident_f32(
-            &scratch.overlap,
-            &scratch.shell_meta,
-            &scratch.ao_to_shell,
-            GxtbKfockResidentCoefficientInputF32 {
-                pair_base_sp: &scratch.prepared.resident_pair_base_sp,
-                pair_prefactor: &scratch.prepared.resident_pair_prefactor,
-                ao_shell: &scratch.prepared.resident_ao_shell,
-                ao_coefficients: &scratch.prepared.resident_ao_coefficients,
-                charge_derivative: &scratch.prepared.charge_derivative,
-                rotational_derivative: &scratch.prepared.rotational_derivative,
-            },
-            scratch.prepared.atom_count,
-            scratch.prepared.max_local_shells,
-            n,
-        )?;
         scratch.static_prepared = true;
     }
+    context.prepare_gxtb_fused_generation_kfock_resident_f32(
+        &[],
+        &scratch.shell_meta,
+        &scratch.ao_to_shell,
+        GxtbKfockResidentCoefficientInputF32 {
+            pair_base_sp: &scratch.prepared.resident_pair_base_sp,
+            pair_prefactor: &scratch.prepared.resident_pair_prefactor,
+            ao_shell: &scratch.prepared.resident_ao_shell,
+            ao_coefficients: &scratch.prepared.resident_ao_coefficients,
+            charge_derivative: &scratch.prepared.charge_derivative,
+            rotational_derivative: &scratch.prepared.rotational_derivative,
+        },
+        scratch.prepared.atom_count,
+        scratch.prepared.max_local_shells,
+        n,
+    )?;
 
     scratch.density.resize(square, 0.0);
     for (target, &value) in scratch.density.iter_mut().zip(input.density[0].iter()) {

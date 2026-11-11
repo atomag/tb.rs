@@ -8,6 +8,11 @@
 
 mod density;
 mod fock_response;
+mod hessian;
+mod restart;
+#[cfg(test)]
+mod restart_tests;
+use restart::IndependentState;
 pub use fock_response::{
     GxtbExchangeMixedDerivative, GxtbFockResponse, GxtbPotentialAndExchangeMixedDerivative,
     GxtbPotentialSectorMixedDerivative, GxtbTbAesMixedDerivative, GxtbUnrestrictedFockResponse,
@@ -84,6 +89,8 @@ pub struct GxtbCalculation {
     work: SinglepointExecutionRuntime,
     diagnostics_valid: std::sync::atomic::AtomicBool,
     solve_generation: u64,
+    independent_reference: Option<IndependentState>,
+    independent_restore: bool,
     periodic: Option<super::GxtbPeriodicCalculation>,
 }
 
@@ -142,6 +149,8 @@ impl GxtbCalculation {
             work,
             diagnostics_valid: std::sync::atomic::AtomicBool::new(false),
             solve_generation: 0,
+            independent_reference: None,
+            independent_restore: false,
             periodic: None,
         }
     }
@@ -341,13 +350,7 @@ impl GxtbCalculation {
             .store(false, std::sync::atomic::Ordering::Relaxed);
         self.solve_generation = self.solve_generation.saturating_add(1);
         let options = self.options(options);
-        let pending = self
-            .pending_state
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        let resident_restart = pending.is_some();
-        let mut state = self.state.take().or(pending);
+        let (mut state, resident_restart) = self.take_evaluation_state()?;
         self.work.defer_resident_state = true;
         self.work.resident_restart = resident_restart;
         let result = run_energy(
@@ -357,6 +360,7 @@ impl GxtbCalculation {
             &mut self.work,
             &options,
         );
+        self.clear_independent_density();
         self.diagnostics_valid
             .store(result.is_ok(), std::sync::atomic::Ordering::Relaxed);
         self.work.defer_resident_state = false;
@@ -402,13 +406,7 @@ impl GxtbCalculation {
             .store(false, std::sync::atomic::Ordering::Relaxed);
         self.solve_generation = self.solve_generation.saturating_add(1);
         let options = self.options(options);
-        let pending = self
-            .pending_state
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        let resident_restart = pending.is_some();
-        let mut state = self.state.take().or(pending);
+        let (mut state, resident_restart) = self.take_evaluation_state()?;
         self.work.defer_resident_state = true;
         self.work.resident_restart = resident_restart;
         let result = run_gradient(
@@ -418,6 +416,7 @@ impl GxtbCalculation {
             &mut self.work,
             &options,
         );
+        self.clear_independent_density();
         self.diagnostics_valid
             .store(result.is_ok(), std::sync::atomic::Ordering::Relaxed);
         self.work.defer_resident_state = false;
@@ -451,8 +450,9 @@ impl GxtbCalculation {
     /// backend policy. Periodic derivatives hold the lattice fixed; Gamma and
     /// experimental sampled calculations retain their electronic sampling.
     /// Independent GPU work shares the device/pipelines, while resident graphs
-    /// and geometry buffers remain private. A pending resident state supplies a
-    /// read-only density snapshot; the caller is not materialized or re-solved.
+    /// and geometry buffers remain private. The shared independent-seed API
+    /// copies resident density only on its device; the caller is not materialized
+    /// or re-solved, and each displacement restores that common device seed.
     /// Geometry, electronic state, diagnostics and reusable work remain unchanged
     /// on success or error. GPU gradients use f32 arithmetic: choose the step
     /// with a convergence study rather than assuming CPU-sized displacements
@@ -465,79 +465,7 @@ impl GxtbCalculation {
             return periodic.nuclear_hessian_at_temperature(&controls, kt, step);
         }
         let options = self.options(options);
-        let structure = self.system.structure.clone();
-        #[allow(unused_mut)]
-        let mut work = SinglepointExecutionRuntime::for_session();
-        #[cfg(feature = "webgpu")]
-        if let Some(context) = self.work.gxtb_preparation_context() {
-            work.webgpu = Some(context.fork_session());
-        }
-        let resident_snapshot = {
-            #[cfg(feature = "webgpu")]
-            {
-                let pending = self
-                    .pending_state
-                    .get_mut()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(state) = pending.as_ref() {
-                    let mut snapshot = state.clone();
-                    let context = self.work.gxtb_preparation_context().ok_or_else(|| {
-                        Error::InvalidInput("pending Hessian restart has no device owner".into())
-                    })?;
-                    context.read_gxtb_resident_density(|slices| {
-                        let bytes = snapshot.density[0].len() * std::mem::size_of::<f32>();
-                        if slices.len() != snapshot.density.len()
-                            || slices.iter().any(|slice| slice.len() != bytes)
-                        {
-                            return Err(Error::InvalidInput(
-                                "resident Hessian restart extent changed".into(),
-                            ));
-                        }
-                        for (channel, slice) in snapshot.density.iter_mut().zip(slices) {
-                            for (target, bytes) in channel.iter_mut().zip(slice.chunks_exact(4)) {
-                                let value = Real::from(bytemuck::pod_read_unaligned::<f32>(bytes));
-                                if !value.is_finite() {
-                                    return Err(Error::Numerical(
-                                        "nonfinite resident Hessian restart density".into(),
-                                    ));
-                                }
-                                *target = value;
-                            }
-                        }
-                        Ok(())
-                    })?;
-                    Some(snapshot)
-                } else {
-                    None
-                }
-            }
-            #[cfg(not(feature = "webgpu"))]
-            {
-                None::<ElectronicState>
-            }
-        };
-        // Trial derivatives must be prepared by this configured method. Generic
-        // energy-only response rebuilding cannot retain custom exchange radii,
-        // fragment descriptors, or local response tables.
-        let method = self
-            .method
-            .clone()
-            .with_response_level(super::ResponseLevel::Gradient);
-        crate::xtb::hessian::nuclear_hessian(
-            &mut self.system,
-            &structure,
-            resident_snapshot.as_ref().or(self.state.get()),
-            &options,
-            step,
-            work,
-            |structure, _work| {
-                method.prepare_system(
-                    structure,
-                    #[cfg(feature = "webgpu")]
-                    _work.gxtb_preparation_context(),
-                )
-            },
-        )
+        self.gamma_nuclear_hessian(&options, step)
     }
 
     /// Evaluate the sealed stationary root without changing its SCF state.
@@ -1028,6 +956,20 @@ impl GxtbCalculation {
             context.begin_gxtb_geometry_update();
         }
         let replacement = (|| -> Result<_> {
+            let pending = self
+                .pending_state
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            validate_replacement_state(
+                self.state.get().or(pending.as_ref()),
+                &self.system,
+                &structure,
+                reuse,
+            )?;
+            let mut interaction_cache = crate::container::ContainerCache::new();
+            self.system
+                .interactions
+                .update(&structure, &mut interaction_cache)?;
             let next_system = if let Some(periodic) = &periodic_replacement {
                 periodic.shared_system(&structure)?
             } else {
@@ -1037,20 +979,6 @@ impl GxtbCalculation {
                     self.work.gxtb_preparation_context(),
                 )?
             };
-            let pending = self
-                .pending_state
-                .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            validate_replacement_state(
-                self.state.get().or(pending.as_ref()),
-                &next_system,
-                &next_system.structure,
-                reuse,
-            )?;
-            let mut interaction_cache = crate::container::ContainerCache::new();
-            self.system
-                .interactions
-                .update(&next_system.structure, &mut interaction_cache)?;
             Ok((next_system, interaction_cache))
         })();
         let (mut next_system, interaction_cache) = match replacement {
@@ -1419,6 +1347,7 @@ impl GxtbCalculation {
     /// Structural compatibility is checked before the next SCF operation. For
     /// transactional import, edit an exported state and use [`Self::replace_state`].
     pub fn state_mut(&mut self) -> Result<Option<&mut ElectronicState>> {
+        self.end_independent_evaluations();
         self.diagnostics_valid
             .store(false, std::sync::atomic::Ordering::Relaxed);
         *self
@@ -1438,6 +1367,7 @@ impl GxtbCalculation {
         self.diagnostics_valid
             .store(false, std::sync::atomic::Ordering::Relaxed);
         validate_state(&state, self.system.basis(), &self.system.structure)?;
+        self.end_independent_evaluations();
         self.state = OnceLock::from(state);
         *self
             .pending_state
@@ -1455,6 +1385,7 @@ impl GxtbCalculation {
     /// The next operation starts from a fresh guess unless a state is imported.
     /// Materializes pending device matrices first and returns any readback error.
     pub fn take_state(&mut self) -> Result<ElectronicState> {
+        self.end_independent_evaluations();
         self.diagnostics_valid
             .store(false, std::sync::atomic::Ordering::Relaxed);
         *self
@@ -1469,6 +1400,7 @@ impl GxtbCalculation {
 
     /// Drop the restart state and retain prepared geometry and reusable work.
     pub fn reset_state(&mut self) {
+        self.end_independent_evaluations();
         if let Some(periodic) = &mut self.periodic {
             periodic.reset_state();
         }
@@ -1490,6 +1422,7 @@ impl GxtbCalculation {
     /// The interaction moves into the session. Its cache is prepared on the next
     /// operation, while the electronic state remains available as a restart guess.
     pub fn add_interaction(&mut self, interaction: Box<dyn InteractionType>) {
+        self.end_independent_evaluations();
         self.diagnostics_valid
             .store(false, std::sync::atomic::Ordering::Relaxed);
         *self

@@ -9,7 +9,7 @@ use super::*;
 use crate::error::{Error, Result};
 use bytemuck::{Pod, Zeroable};
 
-const COMPACT_FUSED_MAX_NAO: usize = 1024;
+const COMPACT_FUSED_MAX_NAO: usize = 32_768;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CompactDynamicLayout {
@@ -510,16 +510,37 @@ impl WebGpuContext {
             resident.matches(n, shell_meta.len(), atom_count, max_local_shells)
         });
         if !kfock_matches {
-            fused.generation_kfock = Some(GxtbKfockResident::new(
-                self,
-                &fock.alpha_output,
-                overlap,
-                shell_meta,
-                ao_to_shell,
-                atom_count,
-                max_local_shells,
-                n,
-            )?);
+            let kfock = if overlap.is_empty() {
+                let square = n.checked_mul(n).ok_or_else(|| {
+                    Error::InvalidInput(
+                        "resident KFOCK AO-square extent overflows usize".to_string(),
+                    )
+                })?;
+                let density = self.create_output::<f32>("resident KFOCK density", square)?;
+                GxtbKfockResident::new_with_buffers(
+                    self,
+                    &fock.alpha_output,
+                    &density,
+                    &fock.overlap_buffer,
+                    shell_meta,
+                    ao_to_shell,
+                    atom_count,
+                    max_local_shells,
+                    n,
+                )?
+            } else {
+                GxtbKfockResident::new(
+                    self,
+                    &fock.alpha_output,
+                    overlap,
+                    shell_meta,
+                    ao_to_shell,
+                    atom_count,
+                    max_local_shells,
+                    n,
+                )?
+            };
+            fused.generation_kfock = Some(kfock);
             fused.generation_kfock_coefficients = None;
         }
         if fused.generation_kfock_coefficients.is_none() {

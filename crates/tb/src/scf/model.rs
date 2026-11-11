@@ -81,6 +81,15 @@ pub(crate) trait ScfMethodHooks: ScfExecutionHooks {
         Ok(())
     }
 
+    /// Whether `add_potential` deferred host SCC potential storage during SCF
+    /// and requires a full host potential rebuild on the final wavefunction.
+    fn requires_final_host_potential_rebuild(&self) -> bool {
+        false
+    }
+
+    /// Switch the hook to materialize full host SCC potential terms.
+    fn enable_host_potential_rebuild(&mut self) {}
+
     /// Evaluate method-specific post-trace energy terms.
     fn energy(
         &mut self,

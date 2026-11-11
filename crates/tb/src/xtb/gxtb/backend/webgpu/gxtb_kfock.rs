@@ -85,8 +85,9 @@ mod tests {
                 let invariant: Vec<f32> =
                     (0..square).map(|i| ((i + 3) % 19) as f32 / 256.0).collect();
                 let scales: Vec<[f32; 2]> = (0..square)
-                    .map(|i| [(i % 7) as f32 / 128.0, (i % 11) as f32 / 256.0])
+                    .map(|i| [(i % 7) as f32 / 128.0, (i % 13) as f32 / 1024.0])
                     .collect();
+                let sp_scales: Vec<f32> = scales.iter().map(|s| s[0]).collect();
                 let onsite: Vec<f32> = (0..square).map(|i| (i % 13) as f32 / 512.0).collect();
                 let derivative: Vec<f32> = (0..9 * n)
                     .map(|i| ((i * 7 + phase) % 23) as f32 / 256.0 - 0.03125)
@@ -120,7 +121,7 @@ mod tests {
                 context.write_buffer(
                     &graph.local_correction_scale_fields,
                     0,
-                    bytemuck::cast_slice(&scales),
+                    bytemuck::cast_slice(&sp_scales),
                 );
                 let ref_raw = context
                     .create_storage("unaliased raw", &reference.fock)
@@ -146,7 +147,7 @@ mod tests {
                         (5, &ref_scalar),
                         (6, &ref_complete),
                     ],
-                    [div_ceil(square as u32, 64), 1, 1],
+                    linear_workgroups_2d(div_ceil(square as u32, 64)),
                 );
                 {
                     let mut pass =
@@ -1038,11 +1039,10 @@ impl GxtbKfockCoefficientResident {
             _ao_static: ao_static,
             pipeline,
             bind_group,
-            workgroups: [
-                div_ceil(to_u32(square, "resident KFOCK coefficient AO-square")?, 64),
-                1,
-                1,
-            ],
+            workgroups: linear_workgroups_2d(div_ceil(
+                to_u32(square, "resident KFOCK coefficient AO-square")?,
+                64,
+            )),
         })
     }
 
@@ -1295,7 +1295,7 @@ impl GxtbKfockResident {
         let invariant_scale =
             context.create_output::<f32>("resident KFOCK invariant scale", square)?;
         let local_correction_scale_fields =
-            context.create_output::<[f32; 2]>("resident KFOCK cluster-1 scales", square)?;
+            context.create_output::<f32>("resident KFOCK cluster-1 scales", square)?;
         let onsite_lambda = context.create_output::<f32>("resident KFOCK onsite Lambda", square)?;
         let shell_meta =
             context.create_storage("resident KFOCK shell metadata", shell_meta_values)?;
@@ -1381,11 +1381,10 @@ impl GxtbKfockResident {
             div_ceil(params.n, transpose_tile),
             1,
         ];
-        let square_groups = [
-            div_ceil(to_u32(square, "resident KFOCK AO-square")?, 64),
-            1,
-            1,
-        ];
+        let square_groups = linear_workgroups_2d(div_ceil(
+            to_u32(square, "resident KFOCK AO-square")?,
+            64,
+        ));
         let ao_groups = [div_ceil(params.n, 64), 1, 1];
         let shell_groups = [div_ceil(params.shell_count, 64), 1, 1];
         let mut passes = Vec::with_capacity(if nspin == 2 { 24 } else { 12 });
@@ -1429,6 +1428,7 @@ impl GxtbKfockResident {
                     (6, &product_source),
                     (7, channel_cluster1_and_raw),
                     (8, &sandwiched_density_terms),
+                    (9, &onsite_lambda),
                 ],
                 square_groups,
             )?);
@@ -1923,12 +1923,22 @@ impl WebGpuContext {
         let overlap = self.create_storage("direct KFOCK overlap", input.overlap)?;
         let invariant_scale =
             self.create_storage("direct KFOCK invariant scale", input.invariant_scale)?;
-        let local_correction_scale_fields = self.create_storage(
-            "direct KFOCK cluster-1 scales",
-            input.local_correction_scale_fields,
-        )?;
-        let onsite_lambda =
-            self.create_storage("direct KFOCK onsite Lambda", input.onsite_lambda)?;
+    let sp_scales: Vec<f32> = input
+        .local_correction_scale_fields
+        .iter()
+        .map(|s| s[0])
+        .collect();
+    let local_correction_scale_fields =
+        self.create_storage("direct KFOCK cluster-1 scales", &sp_scales)?;
+    let ps_scales: Vec<f32> = input
+        .local_correction_scale_fields
+        .iter()
+        .map(|s| 2.0 * s[1])
+        .collect();
+    let hadamard_lambda =
+        self.create_storage("direct KFOCK cluster-1 PS scales", &ps_scales)?;
+    let onsite_lambda =
+        self.create_storage("direct KFOCK onsite Lambda", input.onsite_lambda)?;
         let shell_meta = self.create_storage("direct KFOCK shell metadata", input.shell_meta)?;
         let charge_derivative =
             self.create_storage("direct KFOCK charge derivative", input.charge_derivative)?;
@@ -1961,11 +1971,10 @@ impl WebGpuContext {
         let matrix_groups = [div_ceil(params.n, 16), div_ceil(params.n, 16), 1];
         let square_matmul_entry = square_matmul_entry_for_dimension(params.n as usize);
         let transpose_groups = [div_ceil(params.n, 8), div_ceil(params.n, 8), 1];
-        let square_groups = [
-            div_ceil(to_u32(square, "direct KFOCK AO-square")?, 64),
-            1,
-            1,
-        ];
+        let square_groups = linear_workgroups_2d(div_ceil(
+            to_u32(square, "direct KFOCK AO-square")?,
+            64,
+        ));
         let ao_groups = [div_ceil(params.n, 64), 1, 1];
         let shell_groups = [div_ceil(params.shell_count, 64), 1, 1];
         let mut encoder = self
@@ -2008,6 +2017,7 @@ impl WebGpuContext {
                 (6, &product_source),
                 (7, &overlap_density_terms),
                 (8, &sandwiched_density_terms),
+                (9, &hadamard_lambda),
             ],
             square_groups,
         );
@@ -2422,7 +2432,7 @@ impl WebGpuContext {
         let invariant =
             self.create_output::<f32>("resident KFOCK coefficient test invariant", square)?;
         let overlap_density_terms =
-            self.create_output::<[f32; 2]>("resident KFOCK coefficient test cluster-1", square)?;
+            self.create_output::<f32>("resident KFOCK coefficient test cluster-1", square)?;
         let onsite = self.create_output::<f32>("resident KFOCK coefficient test onsite", square)?;
         let graph = GxtbKfockCoefficientResident::new(
             self,
@@ -2450,28 +2460,35 @@ impl WebGpuContext {
             encoder,
             &[
                 (&invariant, square * size_of::<f32>()),
-                (&overlap_density_terms, square * size_of::<[f32; 2]>()),
+                (&overlap_density_terms, square * size_of::<f32>()),
                 (&onsite, square * size_of::<f32>()),
             ],
             "resident KFOCK coefficient test",
         )?
         .wait_decode(|slices| {
+            let sp_scales = pod_vec_from_bytes::<f32>(
+                slices[1],
+                square,
+                "resident KFOCK cluster-1 scales",
+            )?;
+            let onsite_lambda = pod_vec_from_bytes::<f32>(
+                slices[2],
+                square,
+                "resident KFOCK onsite Lambda",
+            )?;
+            let local_correction_scale_fields = sp_scales
+                .iter()
+                .zip(&onsite_lambda)
+                .map(|(&sp, &lambda)| [sp, 0.5 * lambda])
+                .collect();
             Ok(GxtbKfockResidentCoefficientOutputF32 {
                 invariant_scale: pod_vec_from_bytes::<f32>(
                     slices[0],
                     square,
                     "resident KFOCK invariant scale",
                 )?,
-                local_correction_scale_fields: pod_vec_from_bytes::<[f32; 2]>(
-                    slices[1],
-                    square,
-                    "resident KFOCK cluster-1 scales",
-                )?,
-                onsite_lambda: pod_vec_from_bytes::<f32>(
-                    slices[2],
-                    square,
-                    "resident KFOCK onsite Lambda",
-                )?,
+                local_correction_scale_fields,
+                onsite_lambda,
             })
         })
     }

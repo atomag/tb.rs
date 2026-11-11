@@ -701,7 +701,13 @@ impl PreparedSinglepointScfState {
             Error::InvalidInput("g-xTB prepared geometry needs pre-SCF components".to_string())
         })?;
         let components = &*prepared_owner;
-        validate_gxtb_pre_scf_components_for_geometry(components, structure, basis, cn)?;
+        validate_gxtb_pre_scf_components_for_geometry(
+            components,
+            structure,
+            basis,
+            cn,
+            self.h0_override.is_some(),
+        )?;
         if components.scf_integrals.overlap.dim() != (basis.nao(), basis.nao()) {
             return Err(Error::InvalidInput(format!(
                 "g-xTB prepared SCF overlap dimensions {:?} do not match basis AO dimensions {}x{}",
@@ -774,6 +780,7 @@ fn validate_gxtb_pre_scf_components_for_geometry(
     structure: &Structure,
     basis: &BasisSet,
     cn: &[Real],
+    has_h0_override: bool,
 ) -> Result<()> {
     if !components
         .state
@@ -831,7 +838,9 @@ fn validate_gxtb_pre_scf_components_for_geometry(
         ));
     }
     let prepared_dim = components.one_electron.hamiltonian.dim();
-    if prepared_dim != (basis.nao(), basis.nao()) {
+    let expected_dim = (basis.nao(), basis.nao());
+    let deferred_to_override = has_h0_override && prepared_dim == (0, 0);
+    if !deferred_to_override && prepared_dim != expected_dim {
         return Err(Error::InvalidInput(format!(
             "g-xTB prepared one-electron matrix dimensions {:?} do not match basis AO dimensions {}x{}",
             prepared_dim,

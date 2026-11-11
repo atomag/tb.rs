@@ -147,17 +147,33 @@ fn build_raw_focks_for_wavefunction_with_method_hooks(
     )?;
 
     let mut focks = vec![Array2::<f64>::zeros((overlap.nrows(), overlap.ncols())); nspin];
-    build_ao_fock_channels_from_scratch(
-        &mut focks,
-        nspin,
-        gxtb_fock_storage,
-        h0_matrix,
-        overlap,
-        &scratch.scc_potential,
-        basis,
-        integrals,
-        sparse_cache,
+    let charge_shell_charges = wfn.qsh.first().map(|charges| charges.view());
+    let method_built_fock = method_hooks.build_fock_channels(
+        ScfExecutionFockInput {
+            structure,
+            basis,
+            h0: h0_matrix,
+            integrals,
+            potential: &scratch.scc_potential,
+            density: &wfn.density,
+            charge_shell_charges,
+            nspin,
+        },
+        &mut focks[..nspin],
     )?;
+    if !method_built_fock {
+        build_ao_fock_channels_from_scratch(
+            &mut focks,
+            nspin,
+            gxtb_fock_storage,
+            h0_matrix,
+            overlap,
+            &scratch.scc_potential,
+            basis,
+            integrals,
+            sparse_cache,
+        )?;
+    }
     for fock in &mut focks {
         symmetrize_fock_storage(fock);
     }

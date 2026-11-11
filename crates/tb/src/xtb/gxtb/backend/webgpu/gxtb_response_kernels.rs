@@ -313,7 +313,7 @@ impl ResidentExchangeResponse {
         }
         require_buffer::<f32>(context, density, square)?;
         require_buffer::<f32>(context, overlap, square)?;
-        require_buffer::<[f32; 2]>(context, local_scales, square)?;
+        require_buffer::<f32>(context, local_scales, square)?;
         require_buffer::<f32>(context, onsite_lambda, square)?;
         let params = context.create_uniform(
             "periodic exchange response parameters",

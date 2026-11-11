@@ -321,51 +321,59 @@ fn finite_h1_field_input(
     let mut pairs = Vec::new();
     let mut pair_displacements = Vec::new();
     let cutoff2 = GXTB_H0_ANISOTROPY_CUTOFF * GXTB_H0_ANISOTROPY_CUTOFF;
-    for iat in 0..structure.natoms {
-        for jat in 0..iat {
-            let displacement = [
-                structure.positions[iat].x - structure.positions[jat].x,
-                structure.positions[iat].y - structure.positions[jat].y,
-                structure.positions[iat].z - structure.positions[jat].z,
-            ];
-            let r2 = displacement.iter().map(|value| value * value).sum::<f64>();
-            if r2 <= f64::EPSILON || r2 > cutoff2 {
-                continue;
-            }
-            let atomic_number_i = structure.elements[iat].atomic_number() as usize;
-            let atomic_number_j = structure.elements[jat].atomic_number() as usize;
-            let pair_scale =
-                gxtb_h0_anisotropy_pair_scale(atomic_number_i, atomic_number_j)? as f32;
-            let reference_distance =
-                gxtb_h0_anisotropy_reference_distance(atomic_number_i, atomic_number_j)? as f32;
-            let displacement = [
-                displacement[0] as f32,
-                displacement[1] as f32,
-                displacement[2] as f32,
-            ];
-            let pair_index = u32::try_from(pair_displacements.len()).map_err(|_| {
-                Error::InvalidInput("prepared native-f32 H1 pair count exceeds u32".to_string())
-            })?;
-            pairs.push(GxtbH1FieldPairF32 {
-                atoms: [iat as u32, jat as u32],
-                scale_reference: [pair_scale, reference_distance],
-            });
-            pair_displacements.push([displacement[0], displacement[1], displacement[2], 0.0]);
-            per_atom[iat].push(GxtbH1FieldTermF32 {
-                displacement,
-                pair_scale,
-                reference_distance,
-                sign: -1.0,
-            });
-            per_atom_pair_indices[iat].push(pair_index);
-            per_atom[jat].push(GxtbH1FieldTermF32 {
-                displacement,
-                pair_scale,
-                reference_distance,
-                sign: 1.0,
-            });
-            per_atom_pair_indices[jat].push(pair_index);
+    let pair_list = PeriodicPairList::new(structure, GXTB_H0_ANISOTROPY_CUTOFF)?;
+    let mut canonical_pairs = Vec::new();
+    for pair in pair_list.pairs() {
+        if pair.is_central_self() || pair.iat <= pair.jat {
+            continue;
         }
+        canonical_pairs.push((pair.iat, pair.jat));
+    }
+    canonical_pairs.sort_unstable();
+    canonical_pairs.dedup();
+    for (iat, jat) in canonical_pairs {
+        let displacement = [
+            structure.positions[iat].x - structure.positions[jat].x,
+            structure.positions[iat].y - structure.positions[jat].y,
+            structure.positions[iat].z - structure.positions[jat].z,
+        ];
+        let r2 = displacement.iter().map(|value| value * value).sum::<f64>();
+        if r2 <= f64::EPSILON || r2 > cutoff2 {
+            continue;
+        }
+        let atomic_number_i = structure.elements[iat].atomic_number() as usize;
+        let atomic_number_j = structure.elements[jat].atomic_number() as usize;
+        let pair_scale =
+            gxtb_h0_anisotropy_pair_scale(atomic_number_i, atomic_number_j)? as f32;
+        let reference_distance =
+            gxtb_h0_anisotropy_reference_distance(atomic_number_i, atomic_number_j)? as f32;
+        let displacement = [
+            displacement[0] as f32,
+            displacement[1] as f32,
+            displacement[2] as f32,
+        ];
+        let pair_index = u32::try_from(pair_displacements.len()).map_err(|_| {
+            Error::InvalidInput("prepared native-f32 H1 pair count exceeds u32".to_string())
+        })?;
+        pairs.push(GxtbH1FieldPairF32 {
+            atoms: [iat as u32, jat as u32],
+            scale_reference: [pair_scale, reference_distance],
+        });
+        pair_displacements.push([displacement[0], displacement[1], displacement[2], 0.0]);
+        per_atom[iat].push(GxtbH1FieldTermF32 {
+            displacement,
+            pair_scale,
+            reference_distance,
+            sign: -1.0,
+        });
+        per_atom_pair_indices[iat].push(pair_index);
+        per_atom[jat].push(GxtbH1FieldTermF32 {
+            displacement,
+            pair_scale,
+            reference_distance,
+            sign: 1.0,
+        });
+        per_atom_pair_indices[jat].push(pair_index);
     }
 
     let mut offsets = Vec::with_capacity(structure.natoms + 1);
@@ -612,7 +620,7 @@ pub(crate) fn gxtb_prepared_one_electron_plan_f32(
         .map(|position| [position.x as f32, position.y as f32, position.z as f32])
         .collect::<Vec<_>>();
     let h_h1_anisotropy = h1_reference.map_or_else(
-        || vec![0.0; nao * nao],
+        Vec::new,
         |matrix| matrix.iter().map(|value| *value as f32).collect(),
     );
     let acp_shell_ao_offsets = acp_basis.iao_sh.clone();
