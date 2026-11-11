@@ -28,6 +28,7 @@ use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, ArrayView3, Axis};
 
 mod periodic;
+mod projection;
 pub(crate) use periodic::AcpPeriodicResponse;
 
 const ACP_PROJECT_MIN_TOTAL_TERMS: usize = 1_000_000;
@@ -163,8 +164,8 @@ impl AcpProjectorSource {
 
     /// Materialize `S_ACP` for diagnostics and public replay only.
     ///
-    /// Normal runtime uses [`Self::project_density`] and [`Self::hamiltonian`]
-    /// directly on the sparse shell blocks.
+    /// Normal runtime uses sparse shell blocks for Hamiltonian and derivative
+    /// contractions.
     pub fn materialize_overlap(&self) -> Array2<Real> {
         let mut overlap = Array2::zeros((self.nao, self.naux));
         for block in &self.overlap_blocks {
@@ -726,9 +727,23 @@ impl AcpModel {
                 }
             }
         }
-        let projected = source.project_density(density)?;
+        let auxiliary_atom_counts = structure
+            .elements
+            .iter()
+            .map(|element| {
+                Ok(self
+                    .element_parameters(element.atomic_number() as usize)?
+                    .channels
+                    .iter()
+                    .map(|channel| MSAO[channel.angular])
+                    .sum())
+            })
+            .collect::<Result<Vec<usize>>>()?;
+        let projected = source.project_density_on_support(density, &auxiliary_atom_counts)?;
         let mut auxiliary_overlap = Array2::zeros((structure.natoms, 3));
         let mut projected_overlap_basis_derivative = Array1::zeros(structure.natoms);
+        let mut projected_offset = 0;
+        let mut block_index = 0;
 
         {
             let ntypes = basis.nsh_id.len().max(1);
@@ -778,6 +793,26 @@ impl AcpModel {
                             }
                             let ao_offset = basis.iao_sh[global_shell];
                             let nao_shell = basis.nao_sh[global_shell];
+                            let block =
+                                source.overlap_blocks.get(block_index).ok_or_else(|| {
+                                    Error::InvalidInput(
+                                        "ACP derivative support differs from its prepared source"
+                                            .to_string(),
+                                    )
+                                })?;
+                            if block.ao_offset != ao_offset
+                                || block.aux_offset != aux_offset
+                                || block.values.dim() != (naux_channel, nao_shell)
+                            {
+                                return Err(Error::InvalidInput(
+                                    "ACP derivative support differs from its prepared source"
+                                        .to_string(),
+                                ));
+                            }
+                            let projected_block =
+                                &projected[projected_offset..projected_offset + block.values.len()];
+                            projected_offset += block.values.len();
+                            block_index += 1;
 
                             if let Some(derivative_cgtos) = derivative_cgtos {
                                 const MAX_SPHERICAL_PAIR: usize = MSAO[4] * MSAO[4];
@@ -788,9 +823,9 @@ impl AcpModel {
                                     let aux_col = aux_offset + aux_func;
                                     let weight = source.weights[aux_col];
                                     for ao_func in 0..nao_shell {
-                                        let ao_row = ao_offset + ao_func;
-                                        shell_weights[aux_func * nao_shell + ao_func] =
-                                            2.0 * weight * projected[[ao_row, aux_col]];
+                                        shell_weights[aux_func * nao_shell + ao_func] = 2.0
+                                            * weight
+                                            * projected_block[aux_func * nao_shell + ao_func];
                                     }
                                 }
                                 let (gradient_adjoint, basis_derivative_adjoint) =
@@ -816,8 +851,9 @@ impl AcpModel {
                                     let aux_col = aux_offset + aux_func;
                                     let weight = source.weights[aux_col];
                                     for ao_func in 0..nao_shell {
-                                        let ao_row = ao_offset + ao_func;
-                                        let prefactor = 2.0 * weight * projected[[ao_row, aux_col]];
+                                        let prefactor = 2.0
+                                            * weight
+                                            * projected_block[aux_func * nao_shell + ao_func];
                                         for dir in 0..3 {
                                             let d_overlap = dstmp[dir][[aux_func, ao_func]];
                                             auxiliary_overlap[[ao_atom, dir]] +=
@@ -835,10 +871,17 @@ impl AcpModel {
                 }
             }
         }
+        if block_index != source.overlap_blocks.len() || projected_offset != projected.len() {
+            return Err(Error::InvalidInput(
+                "ACP derivative support differs from its prepared source".to_string(),
+            ));
+        }
 
         let weight_derivatives = self.auxiliary_weight_cn_derivatives(structure)?;
-        let d_edcn = source
-            .energy_cn_derivative_from_projected(projected.view(), weight_derivatives.view())?;
+        let d_edcn = source.energy_cn_derivative_from_supported_projection(
+            &projected,
+            weight_derivatives.view(),
+        )?;
         let mut cn_coefficient = Array2::zeros((structure.natoms, 3));
         for moved_atom in 0..structure.natoms {
             for cn_atom in 0..structure.natoms {
