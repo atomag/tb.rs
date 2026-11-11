@@ -2,12 +2,15 @@
 //!
 //! Reference: tblite/src/tblite/integral/dipole.f90
 
+#[cfg(test)]
 use crate::basis::r#type::Cgto;
 use crate::integral::overlap::MSAO;
 pub use ::integral::tblite::dipole::{
     dipole_3d, dipole_cgto, dipole_cgto_ceh_layout, DipoleIntegrals,
 };
-use mctc::env::{Real, Result};
+#[cfg(test)]
+use mctc::env::Real;
+use mctc::env::Result;
 use mctc::io::{Lattice, Structure};
 use mctc::lattice::lattice_translations_for_cutoff as get_lattice_translations;
 use ndarray::Array2;

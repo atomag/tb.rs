@@ -258,17 +258,21 @@ fn exchange_reference(
     n: usize,
     p: &[f32],
     s: &[f32],
-    scales: &[[f32; 2]],
+    scales: &[f32],
     lambda: &[f32],
 ) -> Vec<f64> {
     let p = Array2::from_shape_vec((n, n), p.iter().map(|&v| v as f64).collect()).unwrap();
     let s = Array2::from_shape_vec((n, n), s.iter().map(|&v| v as f64).collect()).unwrap();
     let ps = p.dot(&s);
     let d = Array2::from_shape_fn((n, n), |(r, c)| {
-        p[[r, c]] * (scales[r * n + c][0] as f64 + scales[r * n + c][1] as f64)
+        let sp_scale = scales[r * n + c] as f64;
+        let ps_scale = 0.5 * lambda[r * n + c] as f64;
+        p[[r, c]] * (sp_scale + ps_scale)
     });
     let c = Array2::from_shape_fn((n, n), |(r, c)| {
-        scales[r * n + c][0] as f64 * ps[[c, r]] + scales[r * n + c][1] as f64 * ps[[r, c]]
+        let sp_scale = scales[r * n + c] as f64;
+        let ps_scale = 0.5 * lambda[r * n + c] as f64;
+        sp_scale * ps[[c, r]] + ps_scale * ps[[r, c]]
     });
     let a = c + s.dot(&d);
     let mut b = p.dot(&a);
@@ -314,14 +318,11 @@ fn resident_response_exchange_matches_f64_with_tails_and_reused_planes() {
             .collect::<Vec<_>>();
         let scales = (0..square)
             .map(|i| {
-                [
-                    if (i / n) / 3 == (i % n) / 3 {
-                        -0.053
-                    } else {
-                        0.0
-                    },
-                    0.5 * lambda[i],
-                ]
+                if (i / n) / 3 == (i % n) / 3 {
+                    -0.053
+                } else {
+                    0.0
+                }
             })
             .collect::<Vec<_>>();
         let pb = mutable_input(&context, "exchange test P", &p);

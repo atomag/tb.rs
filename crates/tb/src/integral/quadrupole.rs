@@ -3,15 +3,15 @@
 //! Reference: tblite/src/tblite/integral/multipole.f90 (quadrupole part)
 
 use crate::basis::r#type::BasisSet;
-#[cfg(test)]
-use crate::basis::r#type::Cgto;
 use crate::integral::overlap::MSAO;
 #[cfg(test)]
-use crate::integral::overlap::{overlap_1d, LMAP, LX, MAXL2, MLAO};
+use crate::integral::overlap::overlap_1d;
 pub use ::integral::tblite::quadrupole::{
     moment_1d, moment_3d, quadrupole_cgto, QuadrupoleIntegrals,
 };
-use mctc::env::{Real, Result};
+#[cfg(test)]
+use mctc::env::Real;
+use mctc::env::Result;
 use mctc::io::{Lattice, Structure};
 use mctc::lattice::lattice_translations_for_cutoff;
 use ndarray::Array2;

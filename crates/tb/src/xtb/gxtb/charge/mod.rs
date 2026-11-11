@@ -29,7 +29,7 @@ use crate::scf::potential::ScfPotentialScratch;
 use crate::xtb::gxtb_xtb_param_data;
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::{Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, ArrayView3, ArrayViewMut1};
+use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, ArrayView3, ArrayViewMut1};
 
 /// Environment gate for per-component shell-TB potential tracing.
 #[cfg(feature = "runtime-diagnostics")]

@@ -9,9 +9,10 @@ use crate::error::{Error, Result};
 pub use tblite_impl::Multipole;
 #[cfg(feature = "webgpu")]
 pub(crate) use tblite_impl::{
-    periodic_multipole_geometry_f32, periodic_multipole_geometry_f32_with_convention,
-    periodic_multipole_response_coefficients,
+    periodic_multipole_geometry_f32, periodic_multipole_response_coefficients,
 };
+#[cfg(all(feature = "webgpu", test))]
+pub(crate) use tblite_impl::periodic_multipole_geometry_f32_with_convention;
 pub(crate) use tblite_impl::{
     build_periodic_multipole_matrices_with_damping,
     periodic_multipole_gradient_sigma_with_pair_damping,

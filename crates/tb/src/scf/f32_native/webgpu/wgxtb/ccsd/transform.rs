@@ -105,7 +105,12 @@ impl CcTransform {
             }
             let params = gpu.context.create_uniform(
                 "CC RI pair_mo params",
-                &[m as u32, ri.n_sig as u32, plen as u32, p0 as u32],
+                &[
+                    m as u32,
+                    ri.n_sig as u32,
+                    (plen as u32) | ((p0 as u32) << 16),
+                    0,
+                ],
             );
             encoder.dispatch(
                 &gpu.context,

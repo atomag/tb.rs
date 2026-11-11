@@ -13,11 +13,7 @@ use crate::basis::r#type::BasisSet;
 use crate::basis::r#type::Cgto;
 use crate::integral::dipole::DipoleIntegrals;
 use crate::integral::overlap::Basis as OverlapBasis;
-#[cfg(test)]
-use crate::integral::overlap::{
-    form_product, horizontal_shift, overlap_1d, transform0, LMAP, LX, MAXL, MAXL2, SQRT_PI3,
-};
-use crate::integral::overlap::{MLAO, MSAO};
+use crate::integral::overlap::MLAO;
 use crate::integral::quadrupole::QuadrupoleIntegrals;
 pub use ::integral::tblite::multipole::{
     multipole_cgto_into, shift_operator_values, MultipoleCgtoWorkspace, MultipoleIntegrals,
@@ -630,7 +626,13 @@ where
     let parallel_workers = parallel_workers.max(1);
 
     let nao = basis.nao();
-    let mut overlap = Array2::zeros((nao, nao));
+    let store_overlap =
+        !matches!(target, MultipoleTarget::None) || local_centered_vector_field.is_some();
+    let mut overlap = if store_overlap {
+        Array2::zeros((nao, nao))
+    } else {
+        Array2::zeros((0, 0))
+    };
     if let Some(field) = local_centered_vector_field {
         if field.dim() != (structure.natoms, 3) {
             return Err(MctcError::InvalidInput(format!(
@@ -789,7 +791,9 @@ where
                                 let row = jj + jao;
                                 let col = ii + iao;
                                 let s = s_block[[jao, iao]];
-                                overlap[[row, col]] += s;
+                                if store_overlap {
+                                    overlap[[row, col]] += s;
+                                }
                                 let di = [
                                     d_block[0][[jao, iao]],
                                     d_block[1][[jao, iao]],
@@ -847,7 +851,9 @@ where
 
                                 if iat != jat {
                                     let (dj, qj) = shift_operator_values(&vec, s, &di, &qi);
-                                    overlap[[col, row]] += s;
+                                    if store_overlap {
+                                        overlap[[col, row]] += s;
+                                    }
                                     target.add_element(
                                         i_shell, j_shell, ii, nao_i, jj, nao_j, iao, jao, &dj, &qj,
                                     );
@@ -1092,7 +1098,9 @@ where
                         let row = jj + jao;
                         let col = ii + iao;
                         let s = s_block[[jao, iao]];
-                        overlap[[row, col]] += s;
+                        if store_overlap {
+                            overlap[[row, col]] += s;
+                        }
                         let di = [
                             d_block[0][[jao, iao]],
                             d_block[1][[jao, iao]],
@@ -1139,7 +1147,9 @@ where
                         }
 
                         if local_ish != local_jsh {
-                            overlap[[col, row]] += s;
+                            if store_overlap {
+                                overlap[[col, row]] += s;
+                            }
                             target.add_element(
                                 ish, jsh, ii, nao_i, jj, nao_j, iao, jao, &di, &qi,
                             );
@@ -1416,6 +1426,7 @@ pub fn compute_multipole_fused_images(
 /// SI Eq. 64 EHT matrix.
 /// Evaluate independent offsite shell/image recurrences concurrently and
 /// accumulate their blocks in the original canonical order.
+#[cfg(test)]
 pub(crate) fn compute_multipole_fused_with_local_centered_vector_field_and_workers(
     basis: &BasisSet,
     structure: &Structure,

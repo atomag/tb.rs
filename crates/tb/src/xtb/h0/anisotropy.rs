@@ -649,33 +649,85 @@ pub fn apply_gxtb_h0_local_centered_anisotropy_field(
     }
 
     let ao_atom = h0_ao_atom_map(basis, structure.natoms)?;
-    let dipole = integrals.materialize_dipole_dense(nao);
-    for row in 0..nao {
-        let row_atom = ao_atom[row];
-        let row_position = structure.positions[row_atom];
-        for col in 0..nao {
-            let col_atom = ao_atom[col];
-            let col_position = structure.positions[col_atom];
-            let shift = [
-                col_position.x - row_position.x,
-                col_position.y - row_position.y,
-                col_position.z - row_position.z,
-            ];
-            let overlap = integrals.overlap[[row, col]];
-            let mut correction = 0.0;
-            for component in 0..3 {
-                let dipole_col = dipole[component][[row, col]];
-                let dipole_row = dipole_col + shift[component] * overlap;
-                correction -= 0.5
-                    * (field[[col_atom, component]] * dipole_col
-                        + field[[row_atom, component]] * dipole_row);
+    for col_shell in 0..basis.nsh {
+        let col_start = basis.iao_sh[col_shell];
+        let ncols = basis.nao_sh[col_shell];
+        let overlap_spans = integrals.overlap_blocks(col_shell);
+        let multipole_ids = integrals.multipole_block_ids(col_shell);
+        let mut s_idx = 0usize;
+        let mut m_idx = 0usize;
+        while s_idx < overlap_spans.len() || m_idx < multipole_ids.len() {
+            let s_row_start = overlap_spans
+                .get(s_idx)
+                .map(|span| span.row_start)
+                .unwrap_or(usize::MAX);
+            let m_block = multipole_ids
+                .get(m_idx)
+                .map(|&id| &integrals.multipole_blocks[id]);
+            let m_row_start = m_block
+                .map(|block| block.span.row_start)
+                .unwrap_or(usize::MAX);
+
+            let (row_start, nrows, block_opt) = if m_row_start <= s_row_start {
+                let block = m_block.expect("multipole block present");
+                if s_row_start == m_row_start {
+                    s_idx += 1;
+                }
+                m_idx += 1;
+                (block.span.row_start, block.span.nrows, Some(block))
+            } else {
+                let span = &overlap_spans[s_idx];
+                s_idx += 1;
+                (span.row_start, span.nrows, None)
+            };
+
+            for row_offset in 0..nrows {
+                let row = row_start + row_offset;
+                let row_atom = ao_atom[row];
+                let row_position = structure.positions[row_atom];
+                let f_row = [
+                    field[[row_atom, 0]],
+                    field[[row_atom, 1]],
+                    field[[row_atom, 2]],
+                ];
+                for col_offset in 0..ncols {
+                    let col = col_start + col_offset;
+                    let col_atom = ao_atom[col];
+                    let col_position = structure.positions[col_atom];
+                    let shift = [
+                        col_position.x - row_position.x,
+                        col_position.y - row_position.y,
+                        col_position.z - row_position.z,
+                    ];
+                    let overlap = integrals.overlap[[row, col]];
+                    let dipole_col = match block_opt {
+                        Some(block) => [
+                            integrals.dipole_value(block, 0, row_offset, col_offset),
+                            integrals.dipole_value(block, 1, row_offset, col_offset),
+                            integrals.dipole_value(block, 2, row_offset, col_offset),
+                        ],
+                        None => [0.0; 3],
+                    };
+                    let mut correction = 0.0;
+                    for component in 0..3 {
+                        let d_col = dipole_col[component];
+                        let d_row = d_col + shift[component] * overlap;
+                        correction -= 0.5
+                            * (field[[col_atom, component]] * d_col + f_row[component] * d_row);
+                    }
+                    hamiltonian[[row, col]] += correction;
+                }
             }
-            hamiltonian[[row, col]] += correction;
         }
     }
 
-    let symmetrized = (&*hamiltonian + &hamiltonian.t()) * 0.5;
-    *hamiltonian = symmetrized;
+    for row in 0..nao {
+        for col in (row + 1)..nao {
+            let avg = 0.5 * (hamiltonian[[row, col]] + hamiltonian[[col, row]]);
+            hamiltonian[[row, col]] = avg;
+            hamiltonian[[col, row]] = avg;
+        }
+    }
     Ok(())
 }
 
@@ -700,26 +752,69 @@ pub fn gxtb_h0_local_centered_anisotropy_field_adjoint(
         )));
     }
     let ao_atom = h0_ao_atom_map(basis, structure.natoms)?;
-    let dipole = integrals.materialize_dipole_dense(nao);
     let mut adjoint = Array2::<Real>::zeros((structure.natoms, 3));
-    for row in 0..nao {
-        let row_atom = ao_atom[row];
-        let row_position = structure.positions[row_atom];
-        for col in 0..nao {
-            let col_atom = ao_atom[col];
-            let col_position = structure.positions[col_atom];
-            let shift = [
-                col_position.x - row_position.x,
-                col_position.y - row_position.y,
-                col_position.z - row_position.z,
-            ];
-            let weight = 0.5 * density[[row, col]];
-            let overlap = integrals.overlap[[row, col]];
-            for component in 0..3 {
-                let dipole_col = dipole[component][[row, col]];
-                let dipole_row = dipole_col + shift[component] * overlap;
-                adjoint[[col_atom, component]] -= weight * dipole_col;
-                adjoint[[row_atom, component]] -= weight * dipole_row;
+    for col_shell in 0..basis.nsh {
+        let col_start = basis.iao_sh[col_shell];
+        let ncols = basis.nao_sh[col_shell];
+        let overlap_spans = integrals.overlap_blocks(col_shell);
+        let multipole_ids = integrals.multipole_block_ids(col_shell);
+        let mut s_idx = 0usize;
+        let mut m_idx = 0usize;
+        while s_idx < overlap_spans.len() || m_idx < multipole_ids.len() {
+            let s_row_start = overlap_spans
+                .get(s_idx)
+                .map(|span| span.row_start)
+                .unwrap_or(usize::MAX);
+            let m_block = multipole_ids
+                .get(m_idx)
+                .map(|&id| &integrals.multipole_blocks[id]);
+            let m_row_start = m_block
+                .map(|block| block.span.row_start)
+                .unwrap_or(usize::MAX);
+
+            let (row_start, nrows, block_opt) = if m_row_start <= s_row_start {
+                let block = m_block.expect("multipole block present");
+                if s_row_start == m_row_start {
+                    s_idx += 1;
+                }
+                m_idx += 1;
+                (block.span.row_start, block.span.nrows, Some(block))
+            } else {
+                let span = &overlap_spans[s_idx];
+                s_idx += 1;
+                (span.row_start, span.nrows, None)
+            };
+
+            for row_offset in 0..nrows {
+                let row = row_start + row_offset;
+                let row_atom = ao_atom[row];
+                let row_position = structure.positions[row_atom];
+                for col_offset in 0..ncols {
+                    let col = col_start + col_offset;
+                    let col_atom = ao_atom[col];
+                    let col_position = structure.positions[col_atom];
+                    let shift = [
+                        col_position.x - row_position.x,
+                        col_position.y - row_position.y,
+                        col_position.z - row_position.z,
+                    ];
+                    let weight = 0.5 * density[[row, col]];
+                    let overlap = integrals.overlap[[row, col]];
+                    let dipole_col = match block_opt {
+                        Some(block) => [
+                            integrals.dipole_value(block, 0, row_offset, col_offset),
+                            integrals.dipole_value(block, 1, row_offset, col_offset),
+                            integrals.dipole_value(block, 2, row_offset, col_offset),
+                        ],
+                        None => [0.0; 3],
+                    };
+                    for component in 0..3 {
+                        let d_col = dipole_col[component];
+                        let d_row = d_col + shift[component] * overlap;
+                        adjoint[[col_atom, component]] -= weight * d_col;
+                        adjoint[[row_atom, component]] -= weight * d_row;
+                    }
+                }
             }
         }
     }

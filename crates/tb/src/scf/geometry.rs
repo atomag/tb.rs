@@ -191,13 +191,21 @@ pub fn build_integral_bundle_for_structure(
     basis: &BasisSet,
     structure: &Structure,
 ) -> Result<HamiltonianIntegrals> {
+    build_integral_bundle_for_structure_with_workers(basis, structure, 1)
+}
+
+pub(crate) fn build_integral_bundle_for_structure_with_workers(
+    basis: &BasisSet,
+    structure: &Structure,
+    workers: usize,
+) -> Result<HamiltonianIntegrals> {
     let (overlap, shell_blocks, _) =
         compute_multipole_shell_blocks_fused_with_local_centered_vector_field_and_workers(
             basis,
             structure,
             structure.lattice.as_ref(),
             None,
-            1,
+            workers,
         )?;
     Ok(HamiltonianIntegrals::from_shell_multipole_blocks(
         basis,

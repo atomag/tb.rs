@@ -2,14 +2,15 @@
 //!
 //! Reference: tblite/src/tblite/integral/overlap.f90 (kinetic part)
 
-use crate::basis::r#type::Cgto;
 #[cfg(test)]
 use crate::integral::recurrence::{form_product, horizontal_shift, overlap_1d};
 pub use ::integral::tblite::kinetic::{
     kinetic_3d, kinetic_cgto, overlap_3d, transform0, KineticIntegrals, LMAP, LX, MAXL, MAXL2,
     MLAO, MSAO, SMAP, SQRT_PI, SQRT_PI3,
 };
-use mctc::env::{Real, Result};
+#[cfg(test)]
+use mctc::env::Real;
+use mctc::env::Result;
 use mctc::io::{Lattice, Structure};
 use mctc::lattice::lattice_translations_for_periodic_lattice;
 use ndarray::Array2;

@@ -693,23 +693,37 @@ impl WebGpuContext {
         }
         let h0 = narrow(h0.iter().copied(), "Hamiltonian")?;
         let overlap = narrow(integrals.overlap.iter().copied(), "overlap")?;
-        let dipole = integrals.materialize_dipole_dense(n);
-        let quadrupole = integrals.materialize_quadrupole_dense(n);
         let mut packed = vec![[0.0_f32; 10]; square];
         for row in 0..n {
             for col in 0..n {
-                let out = &mut packed[row * n + col];
-                out[0] = integrals.overlap[[row, col]] as f32;
-                for axis in 0..3 {
-                    out[1 + axis] = dipole[axis][[row, col]] as f32;
-                }
-                for axis in 0..6 {
-                    out[4 + axis] = quadrupole[axis][[row, col]] as f32;
-                }
-                if out.iter().any(|value| !value.is_finite()) {
+                let s = integrals.overlap[[row, col]] as f32;
+                if !s.is_finite() {
                     return Err(Error::InvalidInput(
                         "periodic multipole integral exceeds finite f32 range".into(),
                     ));
+                }
+                packed[row * n + col][0] = s;
+            }
+        }
+        for block in &integrals.multipole_blocks {
+            for row_offset in 0..block.span.nrows {
+                let row = block.span.row_start + row_offset;
+                for col_offset in 0..block.span.ncols {
+                    let col = block.span.col_start + col_offset;
+                    let out = &mut packed[row * n + col];
+                    for axis in 0..3 {
+                        out[1 + axis] +=
+                            integrals.dipole_value(block, axis, row_offset, col_offset) as f32;
+                    }
+                    for axis in 0..6 {
+                        out[4 + axis] +=
+                            integrals.quadrupole_value(block, axis, row_offset, col_offset) as f32;
+                    }
+                    if out[1..].iter().any(|value| !value.is_finite()) {
+                        return Err(Error::InvalidInput(
+                            "periodic multipole integral exceeds finite f32 range".into(),
+                        ));
+                    }
                 }
             }
         }

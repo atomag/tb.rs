@@ -5,7 +5,7 @@ use super::super::spin::Polarization;
 use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
-use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
+use crate::scf::dense_fock::DenseFockContribution;
 use crate::scf::execution::{
     PendingScfFockChannels, ScfExecutionFockInput, SettledScfFockChannels,
 };

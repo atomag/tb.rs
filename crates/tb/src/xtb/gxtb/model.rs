@@ -49,7 +49,7 @@ use crate::scf::fock::{
 use crate::scf::geometry::{
     build_integral_bundle_and_local_centered_vector_matrix_for_structure,
     build_integral_bundle_and_local_centered_vector_matrix_for_structure_with_workers,
-    build_integral_bundle_for_structure,
+    build_integral_bundle_for_structure, build_integral_bundle_for_structure_with_workers,
 };
 #[cfg(feature = "gxtb-audit")]
 use crate::scf::guess::initial_guess_gxtb_eeqbc_seed;
@@ -2670,119 +2670,141 @@ impl Model {
             // The normal-basis traversal owns the SCF overlap/multipoles and the
             // image-local H1 contraction. After the descriptor state and both bases
             // exist, it has no dependency on the H0 overlap/EHT traversal.
-            let ((integrals, prepared_h_eht), (scf_integrals, prepared_h1_anisotropy)) =
-                if structure.periodic == PeriodicBoundary::None {
-                    let h0_result = match retention {
-                        PreparationScope::FullLedger => h0
-                            .build_gxtb_overlap_and_hamiltonian_fused(
-                                structure,
-                                &h0_basis,
-                                &shell_selfenergy,
-                            )?,
-                        PreparationScope::RuntimeCompact
-                        | PreparationScope::RuntimeDeviceOneElectronRequired
-                        | PreparationScope::RuntimeDeviceOneElectronCrossover => (
-                            HamiltonianIntegrals::empty(),
-                            h0.build_gxtb_hamiltonian_only_at_cutoff(
-                                structure,
-                                &h0_basis,
-                                &shell_selfenergy,
-                                h0_basis.realspace_cutoff(None),
-                            )?,
-                        ),
-                    };
-                    mark_stage!("h0_integrals_and_eht");
-                    let scf_integrals = build_integral_bundle_for_structure(&acp_basis, structure)?;
-                    mark_stage!("scf_integrals");
-                    let field = gxtb_h0_anisotropy_field(structure)?;
-                    let mut matrix = Array2::zeros((acp_basis.nao(), acp_basis.nao()));
-                    apply_gxtb_h0_local_centered_anisotropy_field(
-                        &mut matrix,
-                        &acp_basis,
-                        structure,
-                        field.view(),
-                        &scf_integrals,
-                    )?;
-                    mark_stage!("h1_from_scf_integrals");
-                    (h0_result, (scf_integrals, matrix))
+            let ((integrals, prepared_h_eht), (scf_integrals, prepared_h1_anisotropy)) = {
+                let field = gxtb_h0_anisotropy_field(structure)?;
+                // Checked-in tblite constructs the periodic adjacency boundary
+                // from the normal calculator basis and passes it into H0.
+                let integral_cutoff = if structure.periodic == PeriodicBoundary::None {
+                    h0_basis.realspace_cutoff(None)
                 } else {
-                    // Checked-in tblite constructs the periodic adjacency boundary
-                    // from the normal calculator basis and passes it into H0.
-                    let integral_cutoff = acp_basis.realspace_cutoff(None);
-                    let field = gxtb_h0_anisotropy_field(structure)?;
-                    match retention {
-                        PreparationScope::FullLedger => {
-                            let h0_result = h0.build_integrals_and_hamiltonian_fused_at_cutoff(
+                    acp_basis.realspace_cutoff(None)
+                };
+                match retention {
+                    PreparationScope::FullLedger => {
+                        let h0_result = if structure.periodic == PeriodicBoundary::None {
+                            h0.build_gxtb_overlap_and_hamiltonian_fused(
+                                structure,
+                                &h0_basis,
+                                &shell_selfenergy,
+                            )?
+                        } else {
+                            h0.build_integrals_and_hamiltonian_fused_at_cutoff(
                                 structure,
                                 &h0_basis,
                                 Some(&shell_selfenergy),
                                 integral_cutoff,
                                 None,
+                            )?
+                        };
+                        mark_stage!("h0_integrals_and_eht");
+                        let scf_result = if structure.periodic == PeriodicBoundary::None {
+                            let scf_integrals =
+                                build_integral_bundle_for_structure(&acp_basis, structure)?;
+                            let mut h1 = Array2::zeros((acp_basis.nao, acp_basis.nao));
+                            apply_gxtb_h0_local_centered_anisotropy_field(
+                                &mut h1,
+                                &acp_basis,
+                                structure,
+                                field.view(),
+                                &scf_integrals,
                             )?;
+                            (scf_integrals, h1)
+                        } else {
+                            build_integral_bundle_and_local_centered_vector_matrix_for_structure(
+                                &acp_basis,
+                                structure,
+                                field.view(),
+                            )?
+                        };
+                        mark_stage!("scf_integrals_and_h1");
+                        (h0_result, scf_result)
+                    }
+                    PreparationScope::RuntimeCompact
+                    | PreparationScope::RuntimeDeviceOneElectronRequired
+                    | PreparationScope::RuntimeDeviceOneElectronCrossover => {
+                        let thread_budget =
+                            crate::parallel::requested_thread_budget().unwrap_or(1);
+                        if thread_budget < 2 {
+                            let h0_result = (
+                                HamiltonianIntegrals::empty(),
+                                h0.build_gxtb_hamiltonian_only_at_cutoff(
+                                    structure,
+                                    &h0_basis,
+                                    &shell_selfenergy,
+                                    integral_cutoff,
+                                )?,
+                            );
                             mark_stage!("h0_integrals_and_eht");
-                            let scf_result =
-                        build_integral_bundle_and_local_centered_vector_matrix_for_structure(
-                            &acp_basis,
-                            structure,
-                            field.view(),
-                        )?;
+                            let scf_result = if structure.periodic == PeriodicBoundary::None {
+                                let scf_integrals =
+                                    build_integral_bundle_for_structure(&acp_basis, structure)?;
+                                let mut h1 = Array2::zeros((acp_basis.nao, acp_basis.nao));
+                                apply_gxtb_h0_local_centered_anisotropy_field(
+                                    &mut h1,
+                                    &acp_basis,
+                                    structure,
+                                    field.view(),
+                                    &scf_integrals,
+                                )?;
+                                (scf_integrals, h1)
+                            } else {
+                                build_integral_bundle_and_local_centered_vector_matrix_for_structure(
+                                    &acp_basis,
+                                    structure,
+                                    field.view(),
+                                )?
+                            };
                             mark_stage!("scf_integrals_and_h1");
                             (h0_result, scf_result)
-                        }
-                        PreparationScope::RuntimeCompact
-                        | PreparationScope::RuntimeDeviceOneElectronRequired
-                        | PreparationScope::RuntimeDeviceOneElectronCrossover => {
-                            let thread_budget =
-                                crate::parallel::requested_thread_budget().unwrap_or(1);
-                            if thread_budget < 2 {
-                                let h0_result = (
-                                    HamiltonianIntegrals::empty(),
+                        } else {
+                            let normal_workers = thread_budget.saturating_sub(1).max(1);
+                            let joined = std::thread::scope(|scope| -> Result<_> {
+                                let h0_task = scope.spawn(|| {
                                     h0.build_gxtb_hamiltonian_only_at_cutoff(
                                         structure,
                                         &h0_basis,
                                         &shell_selfenergy,
                                         integral_cutoff,
-                                    )?,
-                                );
-                                mark_stage!("h0_integrals_and_eht");
-                                let scf_result =
-                            build_integral_bundle_and_local_centered_vector_matrix_for_structure(
-                                &acp_basis,
-                                structure,
-                                field.view(),
-                            )?;
-                                mark_stage!("scf_integrals_and_h1");
-                                (h0_result, scf_result)
-                            } else {
-                                let normal_workers = thread_budget.saturating_sub(1).max(1);
-                                let joined = std::thread::scope(|scope| -> Result<_> {
-                                    let h0_task = scope.spawn(|| {
-                                        h0.build_gxtb_hamiltonian_only_at_cutoff(
+                                    )
+                                });
+                                let scf_result = if structure.periodic == PeriodicBoundary::None {
+                                    build_integral_bundle_for_structure_with_workers(
+                                        &acp_basis,
+                                        structure,
+                                        normal_workers,
+                                    )
+                                    .and_then(|scf_integrals| {
+                                        let mut h1 = Array2::zeros((acp_basis.nao, acp_basis.nao));
+                                        apply_gxtb_h0_local_centered_anisotropy_field(
+                                            &mut h1,
+                                            &acp_basis,
                                             structure,
-                                            &h0_basis,
-                                            &shell_selfenergy,
-                                            integral_cutoff,
-                                        )
-                                    });
-                                    let scf_result = build_integral_bundle_and_local_centered_vector_matrix_for_structure_with_workers(
-                                &acp_basis,
-                                structure,
-                                field.view(),
-                                normal_workers,
-                            );
-                                    let h_eht = h0_task.join().map_err(|_| {
-                                        Error::InvalidInput(
-                                            "periodic g-xTB H0 preparation task panicked".into(),
-                                        )
-                                    })??;
-                                    Ok(((HamiltonianIntegrals::empty(), h_eht), scf_result?))
-                                })?;
-                                mark_stage!("h0_and_scf_integrals");
-                                joined
-                            }
+                                            field.view(),
+                                            &scf_integrals,
+                                        )?;
+                                        Ok((scf_integrals, h1))
+                                    })
+                                } else {
+                                    build_integral_bundle_and_local_centered_vector_matrix_for_structure_with_workers(
+                                        &acp_basis,
+                                        structure,
+                                        field.view(),
+                                        normal_workers,
+                                    )
+                                };
+                                let h_eht = h0_task.join().map_err(|_| {
+                                    Error::InvalidInput(
+                                        "g-xTB H0 preparation task panicked".into(),
+                                    )
+                                })??;
+                                Ok(((HamiltonianIntegrals::empty(), h_eht), scf_result?))
+                            })?;
+                            mark_stage!("h0_and_scf_integrals");
+                            joined
                         }
                     }
-                };
+                }
+            };
             let acp_contraction = GxtbPbcAcpContraction::for_structure(structure);
             // Both finite and periodic responses consume this exact forward
             // projector. Its signed levels and basis remain unchanged across SCF.

@@ -1,6 +1,7 @@
 // AO Fock assembly and analytic/finite-difference TRAH response providers.
 // Included into scf::driver to retain private zero-cost boundaries.
 
+#[cfg(test)]
 use crate::xtb::gxtb;
 #[derive(Debug, Clone)]
 struct OrbitalUpdateReference {

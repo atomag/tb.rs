@@ -818,7 +818,7 @@ mod tests {
             .prepared_components(structure, super::super::super::ResponseLevel::Energy)
             .unwrap()
             .unwrap();
-        let mut eval = |density: &Array2<Real>| {
+        let eval = |density: &Array2<Real>| {
             let wfn = model
                 .fixed_density_wavefunction_from_density_channels(
                     structure,
@@ -831,7 +831,7 @@ mod tests {
             let total = ledger.matrices.hamiltonian.unwrap().remove(0);
             (ledger.fock_before_dense_exchange[0].clone(), total)
         };
-        let mut central = |step: f64| {
+        let central = |step: f64| {
             let (pre_p, tot_p) = eval(&(p + &(d * step)));
             let (pre_m, tot_m) = eval(&(p - &(d * step)));
             ((pre_p - pre_m) / (2.0 * step), (tot_p - tot_m) / (2.0 * step))
@@ -881,7 +881,7 @@ mod tests {
     fn field_orbital_response_matches_converged_scf_differences() {
         use crate::xtb::gxtb::orbital_response::*;
         for name in ["H2", "LiH", "H2O", "NH3", "OH-"] {
-            let (calc, p0, options) = converged(name);
+            let (calc, _p0, options) = converged(name);
             // Tighten the reference to the oracle's accuracy.
             let tight = ScfOptions {
                 energy_threshold: 1e-13,

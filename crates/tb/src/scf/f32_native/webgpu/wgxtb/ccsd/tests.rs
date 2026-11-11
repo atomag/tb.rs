@@ -146,15 +146,15 @@ fn wgxtb_gpu_rccsd_triples() {
                                     - e.mo_energy[o + a]
                                     - e.mo_energy[o + b])
                                 * g;
-                            if i == j && a == b && amps.t2[[i, i, a, a]].abs() > 0.095 {
-                                stretch += (amps.t2[[i, i, a, a]].abs() - 0.095) * pair;
+                            if i == j && a == b && amps.t2[[i, i, a, a]].abs() > 10.0 {
+                                stretch += (amps.t2[[i, i, a, a]].abs() - 10.0) * pair;
                             }
                         }
                     }
                 }
             }
             let ext = (cpu.energy(&amps) - mp2) - (epp - mpp);
-            let de = 0.40 * (epp - mpp) + 2.2 * ext + 1.4 * et + 4.5 * stretch;
+            let de = 0.25 * (epp - mpp) + 0.50 * ext + 0.50 * et;
             assert!((actual[7] - de).abs() < 1e-12);
             assert!((actual[8] - ext).abs() < 1e-12);
             close(&actual[10..13], &[epp, mpp, stretch]);

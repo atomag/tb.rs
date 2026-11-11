@@ -518,14 +518,14 @@ fn compute_final_derivatives(
                 // finite static-field response therefore remains a finite-only
                 // owner; the periodic fixed-field integral is already fused
                 // into `get_gxtb_hamiltonian_gradient_into_dual_basis` above.
+                let charge_density =
+                    grad_stage("acp.borrow_or_materialize_charge_density", || {
+                        borrow_or_materialize_hamiltonian_matrix_input(
+                            h0_spin_inputs.charge_density,
+                        )
+                    });
                 {
                     let acp_started = timing.as_ref().map(|_| Instant::now());
-                    let charge_density =
-                        grad_stage("acp.borrow_or_materialize_charge_density", || {
-                            borrow_or_materialize_hamiltonian_matrix_input(
-                                h0_spin_inputs.charge_density,
-                            )
-                        });
                     let internal_coordination = components
                         .internal_coordination_derivatives
                         .as_ref()
@@ -573,16 +573,14 @@ fn compute_final_derivatives(
                 }
                 debug_print_gradient_snapshot("after_acp", &gradient);
                 debug_print_sigma_snapshot("after_acp", &sigma);
-            }
-            let shell_selfenergy = runtime.scf.shell_selfenergy().ok_or_else(|| {
-                Error::InvalidInput("missing cached shell selfenergy runtime".to_string())
-            })?;
-            let dsedcn = runtime.scf.dsedcn().ok_or_else(|| {
-                Error::InvalidInput(
-                    "missing cached shell selfenergy derivative runtime".to_string(),
-                )
-            })?;
-            if xtb_calc.h0.is_gxtb() {
+                let shell_selfenergy = runtime.scf.shell_selfenergy().ok_or_else(|| {
+                    Error::InvalidInput("missing cached shell selfenergy runtime".to_string())
+                })?;
+                let dsedcn = runtime.scf.dsedcn().ok_or_else(|| {
+                    Error::InvalidInput(
+                        "missing cached shell selfenergy derivative runtime".to_string(),
+                    )
+                })?;
                 let h0_basis = gxtb_h0_derivative_basis.as_ref().expect("g-xTB H0 basis");
                 if h0_basis.nao != xtb_calc.basis.nao || h0_basis.nsh != xtb_calc.basis.nsh {
                     return Err(Error::InvalidInput(format!(
@@ -645,50 +643,26 @@ fn compute_final_derivatives(
                 if let (Some(stats), Some(started)) = (timing.as_mut(), fused_h0_started) {
                     stats.fused_h0_time += started.elapsed();
                 }
-            } else {
-                xtb_calc.h0.get_hamiltonian_gradient_into(
-                    mol,
-                    deriv_context,
-                    &xtb_calc.basis,
-                    &h0_spin_inputs,
-                    &h0_potential,
-                    shell_selfenergy,
-                    dsedcn,
-                    &mut d_edcn,
-                    &mut gradient,
-                    &mut sigma,
-                    &mut runtime.hamiltonian_workspace,
-                )?;
-            }
-            // The fixed-field AO-integral owner is already present in the
-            // fused `vdp` above.  The separate public replay remains the
-            // diagnostic oracle for its released call boundary.
-            debug_print_gradient_snapshot("after_h0_final_potential", &gradient);
-            debug_print_sigma_snapshot("after_h0_final_potential", &sigma);
-            if xtb_calc.h0.is_gxtb() {
-                let components = runtime
-                    .scf
-                    .gxtb_runtime()
-                    .and_then(|gxtb| gxtb.pre_scf_components.as_deref())
-                    .ok_or_else(|| {
-                        Error::InvalidInput(
-                        "g-xTB anisotropy derivative owner is missing its prepared pre-SCF state"
-                            .to_string(),
-                    )
-                    })?;
+                // The fixed-field AO-integral owner is already present in the
+                // fused `vdp` above.  The separate public replay remains the
+                // diagnostic oracle for its released call boundary.
+                debug_print_gradient_snapshot("after_h0_final_potential", &gradient);
+                debug_print_sigma_snapshot("after_h0_final_potential", &sigma);
                 if mol.periodic == PeriodicBoundary::None {
                     let anisotropy_started = timing.as_ref().map(|_| Instant::now());
-                    let anisotropy = gxtb_h0_anisotropy_fixed_density_field_response(
-                        mol,
-                        components,
-                        &wfn.density,
-                    )?;
+                    let anisotropy =
+                        gxtb_h0_anisotropy_fixed_density_field_response_from_charge_density(
+                            mol,
+                            components,
+                            charge_density.view(),
+                        )?;
                     gradient += &anisotropy.gradient;
                     sigma += &anisotropy.sigma;
                     if let (Some(stats), Some(started)) = (timing.as_mut(), anisotropy_started) {
                         stats.anisotropy_time += started.elapsed();
                     }
                 }
+                drop(charge_density);
                 debug_print_gradient_snapshot("after_gxtb_anisotropy", &gradient);
                 debug_print_sigma_snapshot("after_gxtb_anisotropy", &sigma);
                 if mol.periodic == PeriodicBoundary::None {
@@ -711,6 +685,30 @@ fn compute_final_derivatives(
                 debug_print_sigma_snapshot("after_gxtb_tb1_tb4", &sigma);
                 debug_print_gradient_snapshot("after_h0_anisotropy", &gradient);
                 debug_print_sigma_snapshot("after_h0_anisotropy", &sigma);
+            } else {
+                let shell_selfenergy = runtime.scf.shell_selfenergy().ok_or_else(|| {
+                    Error::InvalidInput("missing cached shell selfenergy runtime".to_string())
+                })?;
+                let dsedcn = runtime.scf.dsedcn().ok_or_else(|| {
+                    Error::InvalidInput(
+                        "missing cached shell selfenergy derivative runtime".to_string(),
+                    )
+                })?;
+                xtb_calc.h0.get_hamiltonian_gradient_into(
+                    mol,
+                    deriv_context,
+                    &xtb_calc.basis,
+                    &h0_spin_inputs,
+                    &h0_potential,
+                    shell_selfenergy,
+                    dsedcn,
+                    &mut d_edcn,
+                    &mut gradient,
+                    &mut sigma,
+                    &mut runtime.hamiltonian_workspace,
+                )?;
+                debug_print_gradient_snapshot("after_h0_final_potential", &gradient);
+                debug_print_sigma_snapshot("after_h0_final_potential", &sigma);
             }
             debug_print_gradient_snapshot("after_hamiltonian", &gradient);
             debug_print_sigma_snapshot("after_hamiltonian", &sigma);
