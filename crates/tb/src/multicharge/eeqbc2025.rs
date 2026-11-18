@@ -264,6 +264,22 @@ impl Eeqbc2025Model {
         parameters: &Eeqbc2025Parameters,
         wigner: &WignerSeitzCell,
     ) -> Result<[usize; 3]> {
+        let mut shift = 0.0_f64;
+        for i in 0..self.natoms() {
+            for j in 0..=i {
+                for &image in wigner.indices(j, i)? {
+                    let d = if i == j { wigner.translation(image)? } else {
+                        sub_vec(position_difference(positions, i, j), wigner.translation(image)?)
+                    };
+                    shift = shift.max(norm(d));
+                }
+            }
+        }
+        self.capacity_repetitions_for_shift(lattice, parameters, shift)
+    }
+
+    fn capacity_repetitions_for_shift(&self, lattice: ArrayView2<'_, Real>,
+        parameters: &Eeqbc2025Parameters, shift: f64) -> Result<[usize; 3]> {
         let decay = parameters.global.bond_capacity_decay;
         if !decay.is_finite() || decay <= 0.0 {
             return Err(Error::InvalidInput("periodic EEQBC capacity decay must be finite and positive".into()));
@@ -282,17 +298,6 @@ impl Eeqbc2025Model {
         // The source kernel evaluates displacement + translation. Include a
         // bound on every WS representative so a shifted origin cannot truncate
         // an appreciable pair. Lattice heights also cover skew cells.
-        let mut shift = 0.0_f64;
-        for i in 0..self.natoms() {
-            for j in 0..=i {
-                for &image in wigner.indices(j, i)? {
-                    let d = if i == j { wigner.translation(image)? } else {
-                        sub_vec(position_difference(positions, i, j), wigner.translation(image)?)
-                    };
-                    shift = shift.max(norm(d));
-                }
-            }
-        }
         let repetitions = lattice_repetitions(lattice, radius + shift)?;
         let count = repetitions.iter().try_fold(1usize, |n, &r| {
             r.checked_mul(2).and_then(|v| v.checked_add(1)).and_then(|v| n.checked_mul(v))
@@ -2708,9 +2713,7 @@ fn pair_slot(natoms: usize, jat: usize, iat: usize) -> usize {
 pub(crate) struct Eeqbc2025PeriodicImagesF32 {
     pub(crate) cn_images: Vec<[i32; 4]>,
     pub(crate) direct_images: Vec<[i32; 4]>,
-    /// Directed pair slots are `iat * natoms + jat`.
-    pub(crate) pair_offsets: Vec<u32>,
-    pub(crate) pair_images: Vec<[i32; 4]>,
+    pub(crate) ws_images: Vec<[i32; 4]>,
 }
 
 #[cfg(feature = "webgpu")]
@@ -2752,45 +2755,30 @@ impl Eeqbc2025Model {
             return Err(Error::InvalidInput("resident EEQBC image topology requires nonempty bulk PBC".into()));
         }
         let lattice = crate::xtb::gxtb::model::gxtb_lattice_matrix(structure)?;
-        let positions = Array2::from_shape_fn((nat, 3), |(atom, cart)| {
-            let p = structure.positions[atom];
-            [p.x, p.y, p.z][cart]
-        });
-        let periodic = [true; 3];
-        let wigner = WignerSeitzCell::new(positions.view(), lattice.view(), periodic)?;
         let ws_repetitions = lattice_repetitions(lattice.view(), EEQBC_EPS)?;
         let ws_images = integer_images_from_repetitions(ws_repetitions, true)?;
-        if ws_images.len() != wigner.trans.len() {
-            return Err(Error::InvalidInput("resident EEQBC WS image ordering disagrees".into()));
-        }
         let cn_repetitions = lattice_repetitions(
             lattice.view(),
             parameters.global.coordination_cutoff,
         )?;
         let cn_images = integer_images_from_repetitions(cn_repetitions, true)?;
-        let repetitions = self.periodic_capacity_repetitions(
-            positions.view(), lattice.view(), parameters, &wigner)?;
-        let direct_images = integer_images_from_repetitions(repetitions, true)?;
-        let mut pair_offsets = Vec::with_capacity(nat * nat + 1);
-        let mut pair_images = Vec::new();
-        pair_offsets.push(0);
-        for iat in 0..nat {
-            for jat in 0..nat {
-                for &index in wigner.indices(jat, iat)? {
-                    pair_images.push(*ws_images.get(index).ok_or_else(|| {
-                        Error::InvalidInput("resident EEQBC WS index exceeds image table".into())
-                    })?);
-                }
-                pair_offsets.push(u32::try_from(pair_images.len()).map_err(|_| {
-                    Error::InvalidInput("resident EEQBC pair image list exceeds u32".into())
-                })?);
+        let axes = [0, 1, 2].map(|axis| lattice_column(lattice.view(), axis));
+        let mut corner = 0.0_f64;
+        for sign_b in [-1.0, 1.0] {
+            for sign_c in [-1.0, 1.0] {
+                corner = corner.max(norm(std::array::from_fn(|k|
+                    0.5 * (axes[0][k] + sign_b * axes[1][k] + sign_c * axes[2][k]))));
             }
         }
+        let shortest_edge = axes.into_iter().map(norm).fold(f64::INFINITY, f64::min);
+        let bound = corner.max(shortest_edge + EEQBC_EPS.sqrt());
+        let shift = (bound * bound + WIGNER_SEITZ_TOL).sqrt();
+        let repetitions = self.capacity_repetitions_for_shift(lattice.view(), parameters, shift)?;
+        let direct_images = integer_images_from_repetitions(repetitions, true)?;
         Ok(Eeqbc2025PeriodicImagesF32 {
             cn_images,
             direct_images,
-            pair_offsets,
-            pair_images,
+            ws_images,
         })
     }
 }

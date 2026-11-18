@@ -6,14 +6,18 @@ mod anisotropy_response;
 mod cn_response;
 #[path = "gxtb_direct_d4_response.rs"]
 mod d4_response;
+pub(crate) use d4_response::PeriodicD4;
 #[path = "gxtb_direct_descriptor_response.rs"]
 mod descriptor_response;
 #[path = "gxtb_direct_h0_response.rs"]
 mod h0_response;
+#[path = "gxtb_direct_image_directory.rs"]
+mod image_directory;
 #[path = "gxtb_direct_acp_response.rs"]
 mod acp_response;
 #[path = "gxtb_direct_gamma_response.rs"]
 mod gamma_response;
+pub(crate) use gamma_response::PeriodicGamma;
 #[cfg(test)]
 #[path = "gxtb_direct_wiring_tests.rs"]
 mod tests;
@@ -93,36 +97,50 @@ pub(super) struct PhysicalResponse {
     steps: Vec<Step>,
     #[cfg(test)]
     stress_stages: Vec<(&'static str, usize)>,
-    // A(R,L), its pivoted factorization, x and both q-vSZP descriptor atoms
-    // are invariant for this geometry-bound graph. Reverse stages only update
-    // the electronic RHS, z and scratch adjoints; they preserve these owners.
-    descriptor_primal_steps: std::ops::Range<usize>,
-    descriptor_primal_ready: bool,
+    primal_status: Option<wgpu::Buffer>,
     _buffers: Vec<wgpu::Buffer>,
 }
-impl PhysicalResponse {
-    // Certify reuse only after the caller has checked every terminal status.
-    // Recording or submitting commands alone cannot establish cache validity.
-    pub(super) fn mark_accepted(&mut self) {
-        self.descriptor_primal_ready = true;
+#[derive(Debug)]
+pub(crate) struct PeriodicDescriptors {
+    primal: descriptor_response::Descriptors,
+    pub(crate) status: wgpu::Buffer,
+    steps: Vec<Step>,
+}
+
+impl PeriodicDescriptors {
+    pub(crate) fn new(context: &WebGpuContext, model: &Model, structure: &Structure,
+        cn: &wgpu::Buffer, geometry: &wgpu::Buffer) -> Result<Self> {
+        let lattice = &structure.lattice.as_ref().ok_or_else(|| Error::InvalidInput("missing descriptor cell".into()))?.vectors;
+        let cell = std::array::from_fn(|col| [lattice[(0,col)] as f32,lattice[(1,col)] as f32,lattice[(2,col)] as f32,0.0]);
+        let mut build = Recorder::new(context)?;
+        let primal = descriptor_response::Descriptors::prepare(&mut build, model, structure, cell, cn, geometry)?;
+        Ok(Self { primal, status: build.status, steps: build.steps })
     }
 
+    pub(crate) fn encode(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
+        for step in &self.steps { step.encode(context, encoder); }
+    }
+
+    pub(crate) fn h0_atoms(&self) -> &wgpu::Buffer { &self.primal.basis_atoms[1] }
+    pub(crate) fn normal_atoms(&self) -> &wgpu::Buffer { &self.primal.basis_atoms[0] }
+    pub(crate) fn positions(&self) -> &wgpu::Buffer { &self.primal.positions }
+}
+
+impl PhysicalResponse {
     pub(super) fn encode(
         &self,
         context: &WebGpuContext,
         mut encoder: wgpu::CommandEncoder,
     ) -> wgpu::CommandEncoder {
-        encoder.clear_buffer(&self.status, 0, None);
+        if let Some(status) = &self.primal_status {
+            encoder.copy_buffer_to_buffer(status, 0, &self.status, 0, 4);
+        } else {
+            encoder.clear_buffer(&self.status, 0, None);
+        }
         // Native backends retain per-pass resources until a command buffer completes.
         // Bound that lifetime independently of the number of atom/image shell pairs.
         // Queue ordering carries all scratch dependencies; no intermediate map or wait occurs.
-        let mut encoded = 0usize;
-        for (index, step) in self.steps.iter().enumerate() {
-            if self.descriptor_primal_ready && self.descriptor_primal_steps.contains(&index) {
-                continue;
-            }
-            // Cached stages may cross a submission boundary. Count executed
-            // stages so a skipped interval cannot enlarge a native batch.
+        for (encoded, step) in self.steps.iter().enumerate() {
             if encoded != 0 && encoded % 128 == 0 {
                 context.submit(encoder.finish());
                 encoder = context
@@ -132,7 +150,6 @@ impl PhysicalResponse {
                     });
             }
             step.encode(context, &mut encoder);
-            encoded += 1;
         }
         encoder
     }
@@ -142,7 +159,7 @@ impl PhysicalResponse {
         model: &Model,
         prepared: &PreparedSystem,
         structure: &Structure,
-        d4: &crate::disp::d4::GxtbD4SRevResidentF32,
+        d4: &PeriodicD4,
         sources: Sources,
         input: &wgpu::Buffer,
         rows: Rows,
@@ -153,6 +170,9 @@ impl PhysicalResponse {
     ) -> Result<Self> {
         let nat = structure.natoms;
         let basis = &prepared.acp_basis;
+        let geometry_sources = prepared.device_one_electron.as_ref()
+            .and_then(|owner| owner.periodic_geometry.as_deref())
+            .ok_or_else(|| Error::InvalidInput("resident force response requires the forward periodic geometry".into()))?;
         if nat == 0
             || nat != rows.nat
             || nat != sources.nat
@@ -161,8 +181,6 @@ impl PhysicalResponse {
             || model.atomic_numbers().len() != nat
             || structure.positions.len() != nat
             || d4.charge_parameters.len() != nat
-            || d4.atm_atoms.len() != nat
-            || d4.direct_coordination_numbers.len() != nat
             || prepared.state.coordination_numbers().internal().len() != nat
         {
             return Err(Error::InvalidInput(
@@ -190,34 +208,10 @@ impl PhysicalResponse {
         #[cfg(test)]
         let mut stress_stages = Vec::new();
         let status = build.status.clone();
-        let element = &model.repulsion().element;
         let cn = prepared.state.coordination_numbers().internal();
-        let mut atoms = Vec::with_capacity(nat);
         let mut shells = Vec::with_capacity(basis.nsh);
         use crate::xtb::gxtb::charge::*;
         use crate::xtb::gxtb_xtb_param_data as table;
-        for atom in 0..nat {
-            let z = model.atomic_numbers()[atom]
-                .checked_sub(1)
-                .ok_or_else(|| Error::InvalidInput("invalid response element".into()))?;
-            let pos = structure.positions[atom];
-            atoms.push(StaticAtom {
-                position_internal: [pos.x as f32, pos.y as f32, pos.z as f32, cn[atom] as f32],
-                rep0: [
-                    element.rep_alpha[z] as f32,
-                    element.rep_cn[z] as f32,
-                    element.rep_zeff[z] as f32,
-                    element.rep_q[z] as f32,
-                ],
-                rep1: [
-                    0.0,
-                    d4.direct_coordination_numbers[atom],
-                    d4.atm_atoms[atom][3],
-                    table::AES_DIPOLE_SCALE[z] as f32,
-                ],
-                d4_charge: d4.charge_parameters[atom],
-            });
-        }
         for shell in 0..basis.nsh {
             let atom = basis.sh2at[shell];
             let local = shell - basis.ish_at[atom];
@@ -253,7 +247,7 @@ impl PhysicalResponse {
                 ],
             ],
         );
-        let static_atoms = build.storage("direct static atoms", &atoms)?;
+        let static_atoms = &d4.static_atoms;
         let static_shells = build.storage("direct static shells", &shells)?;
         let rep_atoms = build.output::<GeometryAtom>("direct repulsion atoms", nat)?;
         let d4_atoms = build.output::<GeometryAtom>("direct D4 atoms", nat)?;
@@ -266,7 +260,7 @@ impl PhysicalResponse {
             &[
                 (0, &params),
                 (1, input),
-                (2, &static_atoms),
+                (2, static_atoms),
                 (4, &rep_atoms),
                 (5, &d4_atoms),
                 (6, &tb_atoms),
@@ -288,85 +282,12 @@ impl PhysicalResponse {
             basis.nsh,
         )?;
 
-        // Preserve the exact prepared image set, including translated self pairs.
-        let translations = prepared.state.translations();
-        let images = translations
-            .rows()
-            .into_iter()
-            .map(|v| integer_image(&inverse, [v[0], v[1], v[2]]))
-            .collect::<Result<Vec<_>>>()?;
-        let rep = &model.repulsion().parameters;
-        let mut tasks = Vec::new();
-        for i in 0..nat {
-            for j in 0..=i {
-                let p = rep.pairs[[model.element_ids()[j], model.element_ids()[i]]];
-                for &image in &images {
-                    if !within(structure, i, j, image, rep.cutoff) {
-                        continue;
-                    }
-                    tasks.push(GeometryTask {
-                        atoms: [u32n(i)?, u32n(j)?, 0, 2],
-                        image_j: image,
-                        image_k: [0; 4],
-                        p: [
-                            [
-                                p.r_offset as f32,
-                                p.inverse.first_order as f32,
-                                p.inverse.scale as f32,
-                                p.inverse.second_order as f32,
-                            ],
-                            [
-                                p.inverse.third_order as f32,
-                                p.inverse.fourth_order as f32,
-                                p.damping.primary_exponent as f32,
-                                p.damping.secondary_exponent as f32,
-                            ],
-                            [
-                                p.damping.secondary_alpha_scale as f32,
-                                p.damping.secondary_weight as f32,
-                                0.0,
-                                0.0,
-                            ],
-                            [rep.cutoff as f32, 0.0, 0.0, 0.0],
-                        ],
-                    });
-                }
-            }
-        }
-        const REPULSION_RECORD_BATCH: usize = 4096;
-        let task_buffer = build.storage("direct repulsion image tasks", &tasks)?;
-        let records = build.output::<[f32; 32]>(
-            "direct repulsion bounded records",
-            REPULSION_RECORD_BATCH,
-        )?;
-        for first in (0..tasks.len()).step_by(REPULSION_RECORD_BATCH) {
-            let count = (tasks.len() - first).min(REPULSION_RECORD_BATCH);
-            let params = build.uniform(
-                "direct repulsion window parameters",
-                &GeometryParams {
-                    // PeriodicPairs: half weight for i == j, full otherwise.
-                    counts: [u32n(count)?, u32n(nat)?, u32n(first)?, 1],
-                    cell,
-                },
-            );
-            build.invocations(
-                "gxtb_response_repulsion_main",
-                &[
-                    (0, &params),
-                    (1, &rep_atoms),
-                    (2, &task_buffer),
-                    (3, &records),
-                    (4, &status),
-                ],
-                count,
-            )?;
-            let mut routes = vec![Vec::new(); rows.len];
-            for (record, t) in tasks[first..first + count].iter().enumerate() {
-                route_pair(&mut routes, rows, t.atoms, record * 32, false, true);
-            }
-            build.gather(&routes, product(count, 32)?, &records, output, true)?;
-        }
-
+        let images = &geometry_sources.descriptor_images;
+        let records = build.output::<[f32;16]>("periodic repulsion atom response",nat)?;
+        let [params,shifts,species,pairs]=&geometry_sources.repulsion_tables;
+        build.workgroups("gxtb_periodic_repulsion_gradient_main",&[(0,params),(1,&geometry_sources.data),
+            (2,shifts),(3,species),(4,pairs),(6,&status),(7,&rep_atoms),(8,&records)],nat)?;
+        gather_atom_response(&mut build,rows,&records,output)?;
         #[cfg(test)]
         stress_stages.push(("repulsion", build.steps.len()));
         let geometry = crate::coulomb::shell::periodic_shell_coulomb_geometry_f32(structure)?;
@@ -374,13 +295,13 @@ impl PhysicalResponse {
             &lattice,
             &geometry.direct_translations,
             &geometry.reciprocal_translations,
-            &geometry.ws_translations,
-            &geometry.pair_offsets,
-            &geometry.image_indices,
         )?;
         let tb3_start = topology.images.len();
-        topology.images.extend_from_slice(&images);
-        let image_buffer = build.storage("direct TB integer images", &topology.images)?;
+        topology.images.resize(tb3_start + images.count, [0;4]);
+        let ws=&geometry_sources.ws;
+        let ws_base=topology.images.len();
+        let (image_buffer,image_count)=topology.buffer(&mut build,ws,nat)?;
+        build.steps.push(images.pack(context,&image_buffer,tb3_start,true)?);
         let second = gxtb::charge::SecondOrder::from_gxtb_tables(structure, basis, cn)?;
         let charge = &second.effective_coulomb().charge;
         const TB_RECORD_BATCH: usize = 4096;
@@ -399,11 +320,12 @@ impl PhysicalResponse {
                 };
                 for j in partners {
                     let pair = basis.sh2at[i] * nat + basis.sh2at[j];
-                    let [first, count] = topology.pairs[pair];
+                    let [first,count]=if kind==0 {[u32n(ws_base+pair*ws.count)?,0]} else {[0,0]};
                     tasks.push([u32n(i)?, u32n(j)?, first, count]);
                 }
             }
             let task_buffer = build.storage("direct TB shell tasks", &tasks)?;
+            if kind==0 {topology.counts(&mut build,ws,&task_buffer,tasks.len(),4)?;}
             for first in (0..tasks.len()).step_by(TB_RECORD_BATCH) {
                 let count = (tasks.len() - first).min(TB_RECORD_BATCH);
                 let params = build.uniform(
@@ -413,12 +335,12 @@ impl PhysicalResponse {
                             u32n(count)?,
                             u32n(nat)?,
                             u32n(basis.nsh)?,
-                            u32n(topology.images.len())?,
+                            u32n(image_count)?,
                         ],
                         ewald: topology.ewald,
                         tb3: [
                             u32n(tb3_start)?,
-                            u32n(images.len())?,
+                            u32n(images.count)?,
                             u32n(first)?,
                             0,
                         ],
@@ -478,14 +400,14 @@ impl PhysicalResponse {
             &lattice,
             &geometry.direct_translations,
             &geometry.reciprocal_translations,
-            &geometry.ws_translations,
-            &geometry.pair_offsets,
-            &geometry.image_indices,
         )?;
+        let ws_base=topology.images.len();
+        let (image_buffer,image_count)=topology.buffer(&mut build,ws,nat)?;
         let mut tasks = Vec::new();
         for i in 0..nat {
             for j in 0..=i {
-                let [first, count] = topology.pairs[i * nat + j];
+                let first=u32n(ws_base+(i*nat+j)*ws.count)?;
+                let count=0;
                 tasks.push(AesTask {
                     atoms: [u32n(i)?, u32n(j)?, first, count],
                     parameters: [aes.reference_distances()[[i, j]] as f32, 0.0, 0.0, 0.0],
@@ -500,7 +422,7 @@ impl PhysicalResponse {
                 counts: [
                     u32n(tasks.len())?,
                     u32n(nat)?,
-                    u32n(topology.images.len())?,
+                    u32n(image_count)?,
                     1,
                 ],
                 ewald: topology.ewald,
@@ -515,7 +437,7 @@ impl PhysicalResponse {
             },
         );
         let task_buffer = build.storage("direct AES atom tasks", &tasks)?;
-        let image_buffer = build.storage("direct AES integer images", &topology.images)?;
+        topology.counts(&mut build,ws,&task_buffer,tasks.len(),8)?;
         let records = build.output::<[f32; 32]>("direct AES records", tasks.len())?;
         build.invocations(
             "gxtb_response_aes_main",
@@ -544,7 +466,7 @@ impl PhysicalResponse {
         build.gather(&routes, product(tasks.len(), 32)?, &records, output, true)?;
         // DQ/QQ are absolutely convergent real-space sums with their own
         // numerical support, independent of the lower-rank Ewald mesh.
-        let higher_images = aes.higher_rank_images(structure)?.into_iter()
+        let higher_images = aes.moving_higher_rank_images(structure)?.into_iter()
             .map(|r| integer_image(&inverse, r)).collect::<Result<Vec<_>>>()?;
         let higher_image_count = u32n(higher_images.len())?;
         let cutoff = aes.periodic_higher_rank_cutoff();
@@ -568,45 +490,41 @@ impl PhysicalResponse {
         build.gather(&routes,product(higher_tasks.len(),32)?,&records,output,true)?;
         #[cfg(test)]
         stress_stages.push(("aes", build.steps.len()));
-        d4_response::append(&mut build, structure, d4, &d4_atoms, cell, rows, output)?;
+        d4.append(&mut build,&d4_atoms,rows,output)?;
         #[cfg(test)]
         stress_stages.push(("d4", build.steps.len()));
-        let descriptor_primal_start = build.steps.len();
-        let descriptors = descriptor_response::Descriptors::prepare(
-            &mut build, model, prepared, structure, cell,
-        )?;
-        let descriptor_primal_steps = descriptor_primal_start..build.steps.len();
+        let descriptors = &geometry_sources.descriptors.primal;
         h0_response::append(
             &mut build,
             structure,
             prepared,
+            geometry_sources,
             accuracy,
             sources,
             input,
             rows,
             output,
             cell,
-            &descriptors.basis_atoms,
         )?;
         #[cfg(test)]
         stress_stages.push(("h0", build.steps.len()));
-        acp_response::append(&mut build, structure, prepared, sources, input, rows, output, cell)?;
+        acp_response::append(&mut build, structure, prepared, &geometry_sources.acp, sources, input, rows, output, cell)?;
         #[cfg(test)]
         stress_stages.push(("acp", build.steps.len()));
         cn_response::append(
-            &mut build, structure, prepared, &rep_atoms, cell, rows, output,
+            &mut build, structure, &images.indices, &rep_atoms, &d4.domain, d4.cn_cutoff, cell, rows, output,
         )?;
         #[cfg(test)]
         stress_stages.push(("h0_cn", build.steps.len()));
-        anisotropy_response::append(&mut build, structure, &rep_atoms, cell, rows, output)?;
+        anisotropy_response::append(&mut build, geometry_sources, rows, output)?;
         #[cfg(test)]
         stress_stages.push(("anisotropy", build.steps.len()));
         descriptors.reverse(
-            &mut build, structure, prepared, &rep_atoms, cell, rows, output,
+            &mut build, structure, &images.indices, &rep_atoms, cell, rows, output,
         )?;
-        if let Some(radii)=prepared.gamma_exchange_truncation {
+        if let Some(gamma)=geometry_sources.gamma.as_ref() {
             let adjoint=gamma_adjoint.ok_or_else(||Error::InvalidInput("fixed-radius response is missing its Gamma adjoint".into()))?;
-            gamma_response::append(&mut build,structure,basis,radii,adjoint,rows,output)?;
+            gamma.append(&mut build,adjoint,rows,output)?;
         }
         #[cfg(test)]
         stress_stages.push(("gamma_radial",build.steps.len()));
@@ -618,7 +536,7 @@ impl PhysicalResponse {
             false,
         )?;
         let mut graph = build.finish();
-        graph.descriptor_primal_steps = descriptor_primal_steps;
+        graph.primal_status = Some(geometry_sources.descriptors.status.clone());
         #[cfg(test)]
         { graph.stress_stages = stress_stages; }
         Ok(graph)
@@ -772,8 +690,7 @@ impl<'a> Recorder<'a> {
             steps: self.steps,
             #[cfg(test)]
             stress_stages: Vec::new(),
-            descriptor_primal_steps: 0..0,
-            descriptor_primal_ready: false,
+            primal_status: None,
             _buffers: self.buffers,
         }
     }
@@ -833,31 +750,43 @@ fn integer_image(inverse: &Matrix3<f64>, translation: [f64; 3]) -> Result<[i32; 
     }
     Ok(image)
 }
-fn within(structure: &Structure, i: usize, j: usize, image: [i32; 4], cutoff: f64) -> bool {
-    let lattice = &structure
-        .lattice
-        .as_ref()
-        .expect("validated lattice")
-        .vectors;
-    let r = structure.positions[i]
-        - structure.positions[j]
-        - lattice * Vector3::new(image[0] as f64, image[1] as f64, image[2] as f64);
-    let r2 = r.norm_squared();
-    r2 >= 1.0e-12 && r2 <= cutoff * cutoff
+fn gather_atom_response(build:&mut Recorder<'_>, rows:Rows, records:&wgpu::Buffer, output:&wgpu::Buffer)->Result<()> {
+        let mut routes=vec![Vec::new();rows.len];
+        for atom in 0..rows.nat {
+            routes[rows.post_cn+atom].push(u32n(16*atom+3)?);
+            for axis in 0..3 {
+                routes[rows.post_gradient+3*atom+axis].push(u32n(16*atom+axis)?);
+                for col in 0..3 {
+                    routes[rows.post_sigma+3*axis+col].push(u32n(16*atom+4+4*axis+col)?);
+                }
+            }
+        }
+        build.gather(&routes,product(16,rows.nat)?,records,output,true)
 }
 struct EwaldImages {
     images: Vec<[i32; 4]>,
-    pairs: Vec<[u32; 2]>,
     ewald: [u32; 4],
 }
 impl EwaldImages {
+    fn buffer(&self,build:&mut Recorder<'_>,ws:&super::super::gxtb_periodic::CoulombImages,nat:usize)->Result<(wgpu::Buffer,usize)> {
+        let base=self.images.len();
+        let pairs=product(nat,nat)?;
+        let extent=base.checked_add(product(pairs,ws.count)?).ok_or_else(||Error::InvalidInput("WS image extent overflow".into()))?;
+        if extent as u64*16>u64::from(build.context.device.limits().max_storage_buffer_binding_size) {return Err(Error::InvalidInput("WS response images exceed device capacity".into()));}
+        let images=build.output::<[i32;4]>("Coulomb response image windows",extent)?;
+        build.context.write_buffer(&images,0,bytemuck::cast_slice(&self.images));
+        let shape=build.uniform("Coulomb response window extent",&[u32n(pairs)?,u32n(ws.count)?,u32n(base)?,0]);
+        build.invocations("gxtb_ws_images_main",&[(0,&shape),(3,&ws.membership),(5,&ws.indices),(6,&images)],pairs)?;
+        Ok((images,extent))
+    }
+    fn counts(&self,build:&mut Recorder<'_>,ws:&super::super::gxtb_periodic::CoulombImages,tasks:&wgpu::Buffer,count:usize,stride:u32)->Result<()> {
+        let shape=build.uniform("Coulomb task extent",&[u32n(self.images.len())?,u32n(ws.count)?,stride,0]);
+        build.invocations("gxtb_ws_counts_main",&[(0,&shape),(3,&ws.membership),(7,tasks)],count)
+    }
     fn new(
         cell: &Matrix3<f64>,
         direct: &[[f32; 4]],
         reciprocal: &[[f32; 4]],
-        ws: &[[f32; 4]],
-        offsets: &[u32],
-        indices: &[u32],
     ) -> Result<Self> {
         let inverse = cell
             .try_inverse()
@@ -877,27 +806,8 @@ impl EwaldImages {
                 .map(|&v| pack(v, &reciprocal_inverse))
                 .collect::<Result<Vec<_>>>()?,
         );
-        let ws = ws
-            .iter()
-            .map(|&v| pack(v, &inverse))
-            .collect::<Result<Vec<_>>>()?;
-        let mut pairs = Vec::with_capacity(offsets.len().saturating_sub(1));
-        for range in offsets.windows(2) {
-            let begin = images.len();
-            for &index in indices
-                .get(range[0] as usize..range[1] as usize)
-                .ok_or_else(|| Error::InvalidInput("invalid Ewald pair range".into()))?
-            {
-                images.push(
-                    *ws.get(index as usize)
-                        .ok_or_else(|| Error::InvalidInput("invalid Ewald WS image".into()))?,
-                );
-            }
-            pairs.push([u32n(begin)?, u32n(images.len() - begin)?]);
-        }
         Ok(Self {
             images,
-            pairs,
             ewald: [
                 0,
                 u32n(direct.len())?,

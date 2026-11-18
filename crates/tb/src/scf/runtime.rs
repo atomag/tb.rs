@@ -83,7 +83,7 @@ pub(crate) struct GxtbSinglepointScfRuntime {
     pub(crate) dispersion_cache: Option<ContainerCache>,
     /// Static factors belong to this geometry; `prepare` rebuilds this owner.
     #[cfg(feature = "webgpu")]
-    pub(crate) resident_d4: Option<crate::disp::d4::GxtbD4SRevResidentF32>,
+    pub(crate) resident_d4: Option<crate::scf::f32_native::ScfDispersion>,
     pub(crate) pre_scf_components: Option<Arc<PreparedSystem>>,
     pub(crate) model: Model,
     pub(crate) model_cache: RuntimeCache,

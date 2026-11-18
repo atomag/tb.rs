@@ -76,6 +76,7 @@ fn sparse_gpu_integrals_match_dense_producer_fock_mulliken_and_decode() {
             overlap,
             integrals,
             integral_tiles: layout,
+            periodic_geometry: None,
         });
     }
     let dense = context

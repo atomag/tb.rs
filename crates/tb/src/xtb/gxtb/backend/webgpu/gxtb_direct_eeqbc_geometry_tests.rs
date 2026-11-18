@@ -153,6 +153,8 @@ impl Fixture {
         fixture.params.ranges[1] = 125;
         fixture.images.extend(image_cube([2; 3]));
         let candidates = image_cube([1; 3]);
+        let first = fixture.images.len() as u32;
+        fixture.images.extend_from_slice(&candidates);
         for i in 0..4 {
             for j in 0..4 {
                 let displacement = Vector3::new(
@@ -177,10 +179,11 @@ impl Fixture {
                     .copied()
                     .filter(|&v| v >= 1.4901161193847656e-8)
                     .fold(f64::INFINITY, f64::min);
-                let first = fixture.images.len();
-                for (v, &d) in candidates.iter().zip(&distances) {
+                let nearest = distances.iter().position(|&d| d == minimum).unwrap();
+                let mut mask = 0u32;
+                for (index, &d) in distances.iter().enumerate() {
                     if d >= 1.4901161193847656e-8 && (d - minimum).abs() <= 0.01 {
-                        fixture.images.push(*v);
+                        mask |= 1 << index;
                     }
                 }
                 let pi = fixture.parameters.element(numbers[i]).unwrap();
@@ -189,7 +192,7 @@ impl Fixture {
                     * 0.5
                     * (pi.vdw_radius_scale + pj.vdw_radius_scale);
                 fixture.pairs.push(EeqPair {
-                    topology: [first as u32, (fixture.images.len() - first) as u32, 0, 0],
+                    topology: [first, mask.count_ones(), nearest as u32, mask & !(1 << nearest)],
                     values: [radius as f32, 0.0, 0.0, 0.0],
                 });
             }

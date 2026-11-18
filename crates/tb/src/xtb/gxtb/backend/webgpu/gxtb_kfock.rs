@@ -818,8 +818,13 @@ pub(crate) struct GxtbKfockDynamicInputF32<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub(crate) enum KfockPairBase<'a> {
+    Host(&'a [[f32;2]]),
+    Device(&'a wgpu::Buffer),
+}
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct GxtbKfockResidentCoefficientInputF32<'a> {
-    pub(crate) pair_base_sp: &'a [[f32; 2]],
+    pub(crate) pair_base_sp: KfockPairBase<'a>,
     pub(crate) pair_prefactor: &'a [f32],
     pub(crate) ao_shell: &'a [u32],
     pub(crate) ao_coefficients: &'a [[f32; 2]],
@@ -968,7 +973,10 @@ impl GxtbKfockCoefficientResident {
         })?;
         if n == 0
             || shell_count == 0
-            || input.pair_base_sp.len() != shell_square
+            || match input.pair_base_sp {
+                KfockPairBase::Host(values)=>values.len()!=shell_square||values.iter().flatten().any(|v|!v.is_finite()),
+                KfockPairBase::Device(buffer)=>buffer.size()!=8*shell_square as u64||!buffer.usage().contains(wgpu::BufferUsages::STORAGE),
+            }
             || input.pair_prefactor.len() != shell_square
             || input.ao_shell.len() != n
             || input.ao_coefficients.len() != n
@@ -976,11 +984,7 @@ impl GxtbKfockCoefficientResident {
                 .ao_shell
                 .iter()
                 .any(|&shell| shell as usize >= shell_count)
-            || !input
-                .pair_base_sp
-                .iter()
-                .flatten()
-                .chain(input.pair_prefactor)
+            || !input.pair_prefactor.iter()
                 .chain(input.ao_coefficients.iter().flatten())
                 .all(|value| value.is_finite())
         {
@@ -1004,10 +1008,10 @@ impl GxtbKfockCoefficientResident {
             })
             .collect::<Vec<_>>();
         let params_buffer = context.create_uniform("resident KFOCK coefficient params", &params);
-        let pair_base_sp = context.create_storage(
-            "resident KFOCK coefficient pair base/SP",
-            input.pair_base_sp,
-        )?;
+        let pair_base_sp=match input.pair_base_sp {
+            KfockPairBase::Host(values)=>context.create_storage("resident KFOCK coefficient pair base/SP",values)?,
+            KfockPairBase::Device(buffer)=>buffer.clone(),
+        };
         let pair_prefactor = context.create_geometry_static_storage_with(
             "resident KFOCK coefficient pair prefactor",
             bytemuck::cast_slice(input.pair_prefactor),

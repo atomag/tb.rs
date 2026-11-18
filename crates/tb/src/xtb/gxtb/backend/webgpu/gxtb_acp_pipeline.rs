@@ -135,6 +135,10 @@ pub(super) struct GxtbAcpResidentBufferF32 {
     pub(super) weights: wgpu::Buffer,
 }
 
+#[path = "gxtb_periodic_acp.rs"]
+mod periodic;
+pub(super) use periodic::PeriodicAcp;
+
 impl WebGpuContext {
     /// Execute finite q-vSZP basis preparation through HACP while retaining
     /// the completed Hamiltonian buffer on the device.
@@ -243,7 +247,8 @@ impl WebGpuContext {
                 Error::InvalidInput("resident ACP primitive extent overflows usize".to_string())
             })?;
 
-        let qvszp_atoms = atoms
+        let (qvszp_atoms_buffer, positions_buffer) = {
+            let qvszp_atoms = atoms
             .iter()
             .map(|atom| QvszpAtomGpu {
                 charge_cn: [
@@ -255,6 +260,10 @@ impl WebGpuContext {
                 parameters: atom.parameters,
             })
             .collect::<Vec<_>>();
+            let records = positions.iter().map(|p| [p[0],p[1],p[2],0.0]).collect::<Vec<_>>();
+            (self.create_storage("resident ACP q-vSZP atoms", &qvszp_atoms)?,
+                self.create_storage("resident ACP positions", &records)?)
+        };
         let mut shell_records = Vec::with_capacity(total_shell_count);
         let mut source_primitives = Vec::with_capacity(plan.ao_primitive_count);
         for shell in qvszp_shells {
@@ -348,11 +357,6 @@ impl WebGpuContext {
                 Ok(offsets)
             },
         )?;
-        let position_records = positions
-            .iter()
-            .map(|position| [position[0], position[1], position[2], 0.0])
-            .collect::<Vec<_>>();
-        let positions_buffer = self.create_storage("resident ACP positions", &position_records)?;
         let image_records:Vec<_>=images.iter().map(|r|[r[0],r[1],r[2],0.0]).collect();
         let images_buffer=self.create_storage("resident ACP lattice images",&image_records)?;
 
@@ -402,7 +406,6 @@ impl WebGpuContext {
         };
 
         let qvszp_params_buffer = self.create_uniform("resident ACP q-vSZP params", &qvszp_params);
-        let qvszp_atoms_buffer = self.create_storage("resident ACP q-vSZP atoms", &qvszp_atoms)?;
         let shells_buffer = self.create_storage("resident ACP combined shells", &shell_records)?;
         let source_primitives_buffer =
             self.create_storage("resident ACP q-vSZP source primitives", &source_primitives)?;

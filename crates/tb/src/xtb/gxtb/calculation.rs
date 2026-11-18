@@ -94,7 +94,76 @@ pub struct GxtbCalculation {
     periodic: Option<super::GxtbPeriodicCalculation>,
 }
 
+/// Independent device snapshot of a bulk Gamma-point nuclear response.
+#[cfg(feature = "webgpu")]
+pub struct ResidentNuclearGradient {
+    /// Device that owns both buffers.
+    pub device: wgpu::Device,
+    /// Queue on which the producer submitted the response.
+    pub queue: wgpu::Queue,
+    /// Interleaved high and low f32 words. Row zero is the sentinel (1, 0).
+    /// The next 3N rows contain Cartesian energy gradients in Hartree/Bohr.
+    /// The final nine rows contain the extensive strain derivative in Hartree.
+    pub rows: wgpu::Buffer,
+    /// Five u32 words: SCF convergence, SCF error, exchange, source and physical errors.
+    /// Consumers must require [1, 0, 0, 0, 0], the sentinel, and finite gradient words.
+    pub status: wgpu::Buffer,
+    /// Number of atoms in input order.
+    pub natoms: usize,
+}
+
+/// An exclusive fixed-cell force session. Each submission reads the bound device trial.
+#[cfg(feature="webgpu")]
+pub struct ResidentForceTrajectory {
+    context:Box<crate::scf::f32_native::WebGpuContext>,
+    dispersion:crate::scf::f32_native::PeriodicD4,
+    trial:crate::scf::f32_native::PeriodicTrialIntegrals,
+    gradient:ResidentNuclearGradient,
+    submission_failed: bool,
+}
+#[cfg(feature="webgpu")]
+impl ResidentForceTrajectory {
+    /// Submit SCF and analytic response. Consume the force only if all device status checks pass.
+    pub fn submit(&mut self)->Result<&ResidentNuclearGradient> {
+        if self.submission_failed {
+            return Err(Error::InvalidInput("resident force trajectory has a failed submission".into()));
+        }
+        self.submission_failed = true;
+        self.context.submit_trial_force(&self.trial,&self.dispersion,&self.gradient)?;
+        self.submission_failed = false;
+        Ok(&self.gradient)
+    }
+    /// Return the application transfer counters when the runtime records telemetry.
+    pub fn telemetry(&self)->Option<crate::diagnostics::WebGpuTelemetrySnapshot> {self.context.lifetime_telemetry()}
+
+    /// Check device and submission errors after the caller waits for completion.
+    pub fn check_device(&self) -> Result<()> { self.context.check_trajectory_device() }
+}
+
 impl GxtbCalculation {
+    /// Bind a fixed-cell Verlet trial and its sticky failure flag. Consume the host geometry session.
+    #[cfg(feature="webgpu")]
+    pub fn into_force_trajectory(mut self:Box<Self>,trial:&wgpu::Buffer,failure:&wgpu::Buffer)->Result<ResidentForceTrajectory> {
+        let gradient=self.resident_nuclear_gradient()?;
+        let trial=self.work.bind_trial(trial,failure)?;
+        let (context,dispersion)=self.work.take_force_context()?;
+        Ok(ResidentForceTrajectory{context,dispersion,trial,gradient,submission_failed:false})
+    }
+    /// Evaluate nuclear derivatives of the current accepted restricted bulk state on its device.
+    #[cfg(feature = "webgpu")]
+    pub fn resident_nuclear_gradient(&self) -> Result<ResidentNuclearGradient> {
+        self.require_gamma_state()?;
+        if !self.method.execution().scf.uses_resident_scf() {
+            return Err(Error::InvalidInput("device nuclear gradient requires resident g-xTB SCF".into()));
+        }
+        if !self.diagnostics_valid.load(std::sync::atomic::Ordering::Relaxed)
+            || self.last_total_energy.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_none()
+        {
+            return Err(Error::InvalidInput("resident gradient requires a converged unchanged g-xTB state".into()));
+        }
+        self.work.resident_nuclear_gradient(self.system.prepared_structure())
+    }
+
     pub(super) fn install_periodic(&mut self, periodic: Option<super::GxtbPeriodicCalculation>) {
         self.periodic = periodic;
     }

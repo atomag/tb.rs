@@ -14,6 +14,8 @@
 //! `gxtb-audit` feature outside unit tests.
 
 mod calculation;
+#[cfg(feature = "webgpu")]
+pub use calculation::{ResidentNuclearGradient,ResidentForceTrajectory};
 mod diagnostics;
 mod root_search;
 mod sampling;

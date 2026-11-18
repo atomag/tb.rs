@@ -2,27 +2,15 @@
 #[cfg(test)]
 #[path = "pbc_kernel_tests.rs"]
 mod tests;
+#[path = "gxtb_periodic_basis.rs"]
+mod basis_plan;
+pub(super) use basis_plan::PeriodicBasis;
+use super::gxtb_resident_response::Step;
 use super::gxtb_prepared::{integral_tiles::IntegralTiles, GxtbOneElectronResident};
 use super::*;
 use crate::error::{Error, Result};
-use crate::xtb::gxtb::{Model, PreparedSystem};
+use crate::xtb::gxtb::Model;
 use std::sync::Arc;
-
-fn narrow(values: impl IntoIterator<Item = f64>, label: &str) -> Result<Vec<f32>> {
-    values
-        .into_iter()
-        .map(|value| {
-            let packed = value as f32;
-            if packed.is_finite() {
-                Ok(packed)
-            } else {
-                Err(Error::InvalidInput(format!(
-                    "periodic {label} exceeds finite f32 range"
-                )))
-            }
-        })
-        .collect()
-}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -41,24 +29,190 @@ struct PeriodicH0GroupGpu {
 }
 
 struct PeriodicH0Inputs {
-    shells: Vec<[u32; 4]>,
-    primitives: Vec<[f32; 4]>,
     eht_shells: Vec<PeriodicH0EhtShellGpu>,
     groups: Vec<PeriodicH0GroupGpu>,
     hscale_rows: Vec<[f32; 4]>,
-    onsite: Vec<super::super::GxtbH0OnsiteF32>,
 }
 
 struct PeriodicGeometryPacked {
-    minimum_distance_squared: Vec<f64>,
     data: Vec<[f32; 4]>,
-    ranges: Vec<u32>,
+    image_count: usize,
 }
 
 struct PeriodicGeometryResident {
-    minimum_distance_squared: Vec<f64>,
+    membership: Step,
     data: wgpu::Buffer,
     ranges: wgpu::Buffer,
+}
+
+#[derive(Debug)]
+pub(super) struct PeriodicResponseGeometry {
+    pub(super) data: wgpu::Buffer,
+    pub(super) descriptors: super::gxtb_resident_response::PeriodicDescriptors,
+    pub(super) ws: CoulombImages,
+    pub(super) gamma: Option<super::gxtb_resident_response::PeriodicGamma>,
+    pub(super) repulsion: wgpu::Buffer,
+    pub(super) descriptor_images: DescriptorImages,
+    membership: Step,
+    coordination: Step,
+    repulsion_step: Step,
+    pub(super) repulsion_tables: [wgpu::Buffer;4],
+    field: Step,
+    pub(super) field_tables: [wgpu::Buffer;4],
+    matrices: [Step;3],
+    cell: [[u32;4];13],
+    metric: std::sync::Mutex<Option<Arc<super::eigensolver::OverlapMetric>>>,
+
+    pub(super) bases: [PeriodicBasis; 2],
+    pub(super) acp: super::gxtb_acp_pipeline::PeriodicAcp,
+}
+
+#[derive(Debug)]
+pub(super) struct DescriptorImages {
+    pub(super) count: usize,
+    pub(super) indices: wgpu::Buffer,
+    shifts: wgpu::Buffer,
+    select: Step,
+}
+
+impl DescriptorImages {
+    fn new(context: &WebGpuContext, structure: &mctc::io::Structure, geometry: &wgpu::Buffer) -> Result<Self> {
+        let cutoff = crate::xtb::gxtb::model::D4S_REV_CN_CUTOFF;
+        let lattice = &structure.lattice.as_ref().ok_or_else(|| Error::InvalidInput("missing descriptor cell".into()))?.vectors;
+        let images = crate::periodic_pair::lattice_images_for_structure_cutoff(structure, cutoff)?;
+        let count = images.len();
+        let atoms = to_u32(structure.natoms, "descriptor atoms")?;
+        atoms.checked_mul(atoms).ok_or_else(|| Error::InvalidInput("descriptor atom pairs overflow".into()))?;
+        let mut translations = Vec::with_capacity(2 * count);
+        let mut indices = Vec::with_capacity(count);
+        for index in images {
+            let shift = lattice * nalgebra::Vector3::from(index.map(f64::from));
+            append_twofold(&mut translations, [shift[0], shift[1], shift[2], 0.0])?;
+            indices.push([index[0], index[1], index[2], 0]);
+        }
+        let translations = context.create_storage("descriptor translation candidates", &translations)?;
+        let candidates = context.create_storage("descriptor lattice candidates", &indices)?;
+        let indices = context.create_output::<[i32;4]>("descriptor selected lattice indices", count)?;
+        let shifts = context.create_output::<[f32;4]>("descriptor selected translations", 2 * count)?;
+        let extent = to_u32(count, "descriptor image count")?;
+        let shape = context.create_uniform("descriptor image extent", &[atoms, extent, ((cutoff * cutoff) as f32).to_bits(), 0]);
+        let select = Step::new(context, "gxtb_descriptor_images_main", &[(0,&shape),(1,geometry),(2,&translations),
+            (3,&candidates),(4,&shifts),(5,&indices)], linear_workgroups_2d(extent))?;
+        Ok(Self { count, indices, shifts, select })
+    }
+
+    pub(super) fn pack(&self, context:&WebGpuContext, target:&wgpu::Buffer, offset:usize, integer:bool) -> Result<Step> {
+        let count = to_u32(self.count, "descriptor image count")?;
+        let (source,stride) = if integer { (&self.indices,1) } else { (&self.shifts,2) };
+        let shape = context.create_uniform("descriptor image slice", &[count,to_u32(offset,"descriptor image offset")?,stride,0]);
+        Step::new(context,"gxtb_descriptor_image_copy_main",&[(0,&shape),(6,source),(7,target)],linear_workgroups_2d(count.div_ceil(64)))
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct CoulombImages {
+    step:Step,
+    pub(super) count:usize,
+    pub(super) indices:wgpu::Buffer,
+    pub(super) membership:wgpu::Buffer,
+}
+impl CoulombImages {
+    fn new(context:&WebGpuContext,structure:&mctc::io::Structure,geometry:&wgpu::Buffer,status:&wgpu::Buffer)->Result<Self> {
+        let nat=structure.natoms;
+        let images=crate::periodic_pair::lattice_images_for_structure_cutoff(structure,1e-8)?;
+        let count=images.len();
+        let mut shifts=Vec::new();
+        let cell=&structure.lattice.as_ref().unwrap().vectors;
+        for image in &images {
+            let shift=cell*nalgebra::Vector3::from(image.map(f64::from));
+            append_twofold(&mut shifts,[shift[0],shift[1],shift[2],0.0])?;
+        }
+        let indices=context.create_storage("Coulomb lattice indices",&images.iter().map(|v|[v[0],v[1],v[2],0]).collect::<Vec<_>>())?;
+        let shifts=context.create_storage("Coulomb lattice translations",&shifts)?;
+        let size=nat.checked_mul(nat).and_then(|pairs|pairs.checked_mul(count+1)).ok_or_else(||Error::InvalidInput("Coulomb image rows overflow".into()))?;
+        if size as u64*4>u64::from(context.device.limits().max_storage_buffer_binding_size) {
+            return Err(Error::InvalidInput("Coulomb image rows exceed the device binding limit".into()));
+        }
+        let membership=context.create_output::<u32>("Coulomb moving image membership",size)?;
+        let shape=context.create_uniform("Coulomb image extent",&[to_u32(nat,"WS atoms")?,to_u32(count,"WS images")?,0,0]);
+        let step=Step::new(context,"gxtb_ws_membership_main",&[(0,&shape),(1,geometry),(2,&shifts),(3,&membership),(4,status)],linear_workgroups_2d(to_u32((nat*nat).div_ceil(64),"WS groups")?))?;
+        Ok(Self{step,count,indices,membership})
+    }
+}
+pub(crate) struct PotentialPlanes {
+    pub(crate) output:wgpu::Buffer,
+    pub(crate) offsets:[u64;3],
+    values:wgpu::Buffer,
+    scalar:usize,
+    steps:Vec<Step>,
+}
+#[derive(Debug)]
+pub(super) struct PeriodicPotential {
+    steps:Vec<Step>,
+    source:wgpu::Buffer,
+    target:wgpu::Buffer,
+    offset:u64,
+}
+impl PeriodicPotential {
+    pub(super) fn encode(&self,context:&WebGpuContext,encoder:&mut wgpu::CommandEncoder) {
+        for step in &self.steps {step.encode(context,encoder);}
+        encoder.copy_buffer_to_buffer(&self.source,0,&self.target,self.offset,self.source.size());
+    }
+}
+pub(crate) struct PeriodicTrialIntegrals {
+    geometry: Arc<PeriodicResponseGeometry>,
+    coordinates: Step,
+    metric: Arc<super::eigensolver::OverlapMetric>,
+}
+impl PeriodicTrialIntegrals {
+    pub(super) fn status(&self)->&wgpu::Buffer { &self.geometry.descriptors.status }
+    pub(crate) fn encode(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
+        self.coordinates.encode(context,encoder);
+        self.geometry.encode(context,encoder);
+        self.metric.encode(context,encoder);
+    }
+}
+impl GxtbOneElectronResident {
+    pub(crate) fn bind_trial_integrals(&self, context:&WebGpuContext, trial:&wgpu::Buffer,
+        failure:&wgpu::Buffer) -> Result<PeriodicTrialIntegrals> {
+        let geometry=self.periodic_geometry.as_ref().ok_or_else(||Error::InvalidInput("trial integrals require a bulk cell".into()))?;
+        if self.integral_tiles.is_some() {
+            return Err(Error::InvalidInput("moving atoms cannot reuse geometry-screened integral tiles".into()));
+        }
+        let nat=geometry.cell[0][0];
+        if trial.size()!=48*u64::from(nat) || failure.size()!=4 ||
+            ![trial,failure].iter().all(|buffer|buffer.usage().contains(wgpu::BufferUsages::STORAGE)) {
+            return Err(Error::InvalidInput("trial integrals require three Verlet components per atom and one status word".into()));
+        }
+        let cell=context.create_uniform("Verlet integral cell",&geometry.cell);
+        let coordinates=Step::new(context,"gxtb_periodic_trial_main",&[(0,&cell),(1,trial),(2,failure),
+            (3,&geometry.data),(4,&geometry.descriptors.status)],linear_workgroups_2d(div_ceil(nat,64)))?;
+        let metric=geometry.metric(context,&self.overlap,self.nao)?;
+        Ok(PeriodicTrialIntegrals {geometry:geometry.clone(),coordinates,metric})
+    }
+}
+impl PeriodicResponseGeometry {
+    pub(super) fn metric(&self,context:&WebGpuContext,overlap:&wgpu::Buffer,nao:usize)->Result<Arc<super::eigensolver::OverlapMetric>> {
+        let mut guard=self.metric.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(plan)=guard.as_ref() {return Ok(plan.clone());}
+        let plan=Arc::new(context.overlap_metric(overlap,nao)?);
+        context.submit_metric(&plan)?;
+        *guard=Some(plan.clone());
+        Ok(plan)
+    }
+    fn encode(&self, context:&WebGpuContext, encoder:&mut wgpu::CommandEncoder) {
+        self.membership.encode(context,encoder);
+        self.descriptor_images.select.encode(context,encoder);
+        self.coordination.encode(context,encoder);
+        self.ws.step.encode(context,encoder);
+        self.descriptors.encode(context,encoder);
+        self.repulsion_step.encode(context,encoder);
+        if let Some(plan)=&self.gamma {plan.encode(context,encoder); }
+        for basis in &self.bases { basis.encode(context,encoder); }
+        self.field.encode(context,encoder);
+        for step in &self.matrices { step.encode(context,encoder); }
+        self.acp.encode(context,&self.bases[0],encoder);
+    }
 }
 
 fn periodic_atom_ao_start(basis: &crate::basis::BasisSet, atom: usize) -> Result<usize> {
@@ -102,7 +256,6 @@ fn periodic_atom_ao_dimension(basis: &crate::basis::BasisSet, atom: usize) -> Re
 
 fn periodic_h0_inputs_f32(
     structure: &mctc::io::Structure,
-    state: &crate::xtb::gxtb::environment::AtomicEnvironment,
     basis: &crate::basis::BasisSet,
 ) -> Result<PeriodicH0Inputs> {
     use crate::xtb::h0::CoreHamiltonian;
@@ -121,18 +274,8 @@ fn periodic_h0_inputs_f32(
             "invalid periodic H0 basis or geometry".into(),
         ));
     }
-    let internal_cn = state.coordination_numbers().internal();
-    if internal_cn.len() != nat {
-        return Err(Error::InvalidInput(
-            "periodic H0 internal-CN extent disagrees with atom count".into(),
-        ));
-    }
     let h0 = CoreHamiltonian::new_gxtb(structure, basis)?;
-    let mut shells = Vec::with_capacity(basis.nsh);
-    let mut primitives = Vec::<[f32; 4]>::new();
     let mut eht_shells = Vec::with_capacity(basis.nsh);
-    let mut onsite = Vec::with_capacity(basis.nsh);
-    let ntyp_basis = basis.nsh_id.len().max(1);
 
     for atom in 0..nat {
         let type_index = basis.atom_types[atom];
@@ -145,86 +288,33 @@ fn periodic_h0_inputs_f32(
         }
         for local_shell in 0..shell_count {
             let global_shell = shell_start + local_shell;
-            let shell_type = basis.sh2type[global_shell];
-            let cgto = basis
-                .cgtos
-                .get(local_shell * ntyp_basis + shell_type)
-                .and_then(|values| values.first())
-                .ok_or_else(|| Error::InvalidInput("missing periodic H0 CGTO".into()))?;
-            if cgto.angular != local_shell
-                || cgto.angular > 3
-                || cgto.nprim == 0
-                || cgto.exponents.len() < cgto.nprim
-                || cgto.coefficients.len() < cgto.nprim
-                || basis.nao_sh[global_shell] != 2 * cgto.angular + 1
-            {
-                return Err(Error::InvalidInput(format!(
-                    "periodic H0 atom {atom} shell {local_shell} violates contiguous s/p/d/f layout"
-                )));
+            if basis.sh2at[global_shell] != atom || basis.nao_sh[global_shell] != 2 * local_shell + 1 {
+                return Err(Error::InvalidInput("noncontiguous periodic H0 shell layout".into()));
             }
-            let primitive_offset = primitives.len();
-            for primitive in 0..cgto.nprim {
-                let exponent = cgto.exponents[primitive];
-                let coefficient = cgto.coefficients[primitive];
-                let exponent_high = exponent as f32;
-                let coefficient_high = coefficient as f32;
-                if !exponent_high.is_finite()
-                    || exponent_high <= 0.0
-                    || !coefficient_high.is_finite()
-                {
-                    return Err(Error::InvalidInput(
-                        "periodic H0 primitive exceeds finite native precision".into(),
-                    ));
-                }
-                primitives.push([
-                    exponent_high,
-                    coefficient_high,
-                    (exponent - f64::from(exponent_high)) as f32,
-                    (coefficient - f64::from(coefficient_high)) as f32,
-                ]);
-            }
-            shells.push([
-                to_u32(primitive_offset, "periodic H0 primitive offset")?,
-                to_u32(cgto.nprim, "periodic H0 primitive count")?,
-                to_u32(cgto.angular, "periodic H0 angular momentum")?,
-                to_u32(atom, "periodic H0 atom index")?,
-            ]);
-
             let base_level = h0.selfenergy[[local_shell, type_index]];
             let cn_coefficient = h0.kcn[[local_shell, type_index]];
-            let mut coefficients = [0.0_f32; 6];
-            for (index, value) in [base_level, cn_coefficient, internal_cn[atom]]
-                .into_iter()
-                .enumerate()
-            {
-                let high = value as f32;
-                coefficients[index * 2] = high;
-                coefficients[index * 2 + 1] = (value - f64::from(high)) as f32;
+            let base_high = base_level as f32;
+            let coefficient_high = cn_coefficient as f32;
+            if !base_high.is_finite() || !coefficient_high.is_finite() {
+                return Err(Error::InvalidInput("nonfinite periodic H0 level or CN coefficient".into()));
             }
-            onsite.push(super::super::GxtbH0OnsiteF32 {
-                coefficients,
-                ao_range: [
-                    to_u32(basis.iao_sh[global_shell], "periodic H0 AO start")?,
-                    to_u32(basis.nao_sh[global_shell], "periodic H0 AO count")?,
-                ],
-            });
             eht_shells.push(PeriodicH0EhtShellGpu {
                 level_cn: [
-                    base_level as f32,
-                    cn_coefficient as f32,
-                    internal_cn[atom] as f32,
+                    base_high,
+                    coefficient_high,
+                    (base_level - f64::from(base_high)) as f32,
                     h0.rad[type_index] as f32,
                 ],
                 polynomial: [
                     h0.shpoly[[local_shell, type_index]] as f32,
                     h0.shpoly2[[local_shell, type_index]] as f32,
                     h0.shpoly4[[local_shell, type_index]] as f32,
-                    0.0,
+                    (cn_coefficient - f64::from(coefficient_high)) as f32,
                 ],
             });
         }
     }
-    if shells.len() != basis.nsh || !basis.intcut.is_finite() || basis.intcut <= 0.0 {
+    if eht_shells.len() != basis.nsh || !basis.intcut.is_finite() || basis.intcut <= 0.0 {
         return Err(Error::InvalidInput(
             "periodic H0 shell extent or integral cutoff disagrees".into(),
         ));
@@ -301,27 +391,44 @@ fn periodic_h0_inputs_f32(
         ));
     }
     Ok(PeriodicH0Inputs {
-        shells,
-        primitives,
         eht_shells,
         groups,
         hscale_rows,
-        onsite,
     })
+}
+
+fn append_twofold(data: &mut Vec<[f32; 4]>, values: [f64; 4]) -> Result<()> {
+    let high = values.map(|value| value as f32);
+    if high.iter().any(|value| !value.is_finite()) {
+        return Err(Error::InvalidInput("nonfinite periodic geometry".into()));
+    }
+    data.push(high);
+    data.push(std::array::from_fn(|axis| (values[axis] - f64::from(high[axis])) as f32));
+    Ok(())
+}
+
+pub(super) fn periodic_atom_data(structure: &mctc::io::Structure) -> Result<Vec<[f32; 4]>> {
+    let nat = structure.natoms;
+    if nat == 0 || nat != structure.positions.len() || nat != structure.elements.len() {
+        return Err(Error::InvalidInput("inconsistent periodic atom state".into()));
+    }
+    let mut data = Vec::with_capacity(1 + 3 * nat);
+    data.push([nat as f32, 0.0, 0.0, 0.0]);
+    data.resize(1 + nat, [0.0; 4]);
+    for point in &structure.positions {
+        append_twofold(&mut data, [point.x, point.y, point.z, 0.0])?;
+    }
+    Ok(data)
 }
 
 fn periodic_geometry_packed_f32(
     structure: &mctc::io::Structure,
-    field: ndarray::ArrayView2<'_, f64>,
     cutoff: f64,
 ) -> Result<PeriodicGeometryPacked> {
-    use crate::periodic_pair::PeriodicPairList;
     let nat = structure.natoms;
     if nat == 0
         || structure.periodic != mctc::io::PeriodicBoundary::Bulk
         || structure.lattice.is_none()
-        || field.dim() != (nat, 3)
-        || field.iter().any(|value| !value.is_finite())
         || !cutoff.is_finite()
         || cutoff <= 0.0
     {
@@ -329,29 +436,10 @@ fn periodic_geometry_packed_f32(
             "invalid periodic resident geometry".into(),
         ));
     }
-    let pairs = PeriodicPairList::new(structure, cutoff)?;
     let images = crate::periodic_pair::lattice_images_for_structure_cutoff(structure, cutoff)?;
-    let image_words = images.len().div_ceil(u32::BITS as usize);
-    let mut data = Vec::<[f32; 4]>::with_capacity(1 + 3 * nat + 2 * images.len());
-    data.push([nat as f32, 0.0, 0.0, 0.0]);
-    for atom in 0..nat {
-        let values = narrow(field.row(atom).iter().copied(), "H1 field")?;
-        data.push([values[0], values[1], values[2], 0.0]);
-    }
-    let mut append_twofold = |values: [f64; 3]| -> Result<()> {
-        let high = narrow(values, "periodic coordinate")?;
-        data.push([high[0], high[1], high[2], 0.0]);
-        data.push([
-            (values[0] - f64::from(high[0])) as f32,
-            (values[1] - f64::from(high[1])) as f32,
-            (values[2] - f64::from(high[2])) as f32,
-            0.0,
-        ]);
-        Ok(())
-    };
-    for position in &structure.positions {
-        append_twofold([position.x, position.y, position.z])?;
-    }
+    let image_count = images.len();
+    let mut data = periodic_atom_data(structure)?;
+    data.reserve(2 * images.len());
     for image in images {
         let pair = crate::periodic_pair::PeriodicPair {
             iat: 0,
@@ -360,17 +448,15 @@ fn periodic_geometry_packed_f32(
             image,
             multiplicity: 1.0,
         };
-        append_twofold(pair.cartesian_translation(structure))?;
+        let [x, y, z] = pair.cartesian_translation(structure);
+        append_twofold(&mut data, [x, y, z, 0.0])?;
     }
-    let range_header = nat
-        .checked_mul(nat_plus_one(nat)?)
-        .ok_or_else(|| Error::InvalidInput("periodic image range header overflows usize".into()))?;
-    // Headers contain a half-open range of membership words for each atom
-    // pair. One bit selects an image from the shared canonical image table.
-    let range_len = (range_header/2).checked_mul(image_words)
-        .and_then(|n|n.checked_add(range_header))
-        .ok_or_else(||Error::InvalidInput("periodic image bitset extent overflows usize".into()))?;
-    let mut ranges = vec![0_u32; range_len];
+    Ok(PeriodicGeometryPacked { data, image_count })
+}
+
+fn periodic_tile_distances(structure: &mctc::io::Structure, cutoff: f64) -> Result<Vec<f64>> {
+    let nat = structure.natoms;
+    let pairs = crate::periodic_pair::PeriodicPairList::new(structure, cutoff)?;
     let mut minimum_distance_squared = vec![f64::INFINITY; nat * nat];
     for pair in pairs.pairs() {
         let shift = pair.cartesian_translation(structure);
@@ -382,18 +468,8 @@ fn periodic_geometry_packed_f32(
         let i = pair.iat * nat + pair.jat;
         minimum_distance_squared[i] = minimum_distance_squared[i].min(r2);
         minimum_distance_squared[pair.jat * nat + pair.iat] = minimum_distance_squared[i];
-        let owner = pair.iat * (pair.iat + 1) + 2 * pair.jat;
-        let start = range_header + (owner/2)*image_words;
-        ranges[owner] = to_u32(start,"periodic image bitset start")?;
-        ranges[owner+1] = to_u32(start+image_words,"periodic image bitset end")?;
-        let image = pair.translation_index;
-        ranges[start+image/32] |= 1u32 << (image%32);
     }
-    Ok(PeriodicGeometryPacked {
-        data,
-        ranges,
-        minimum_distance_squared,
-    })
+    Ok(minimum_distance_squared)
 }
 
 #[inline]
@@ -402,6 +478,58 @@ fn nat_plus_one(nat: usize) -> Result<usize> {
         .ok_or_else(|| Error::InvalidInput("periodic atom count overflows usize".into()))
 }
 impl WebGpuContext {
+    fn periodic_coordination(&self, structure: &mctc::io::Structure,
+        shifts: &wgpu::Buffer, image_count: u32, geometry: &wgpu::Buffer) -> Result<(wgpu::Buffer,Step)> {
+        let radii = structure.elements.iter().map(|element| {
+            let number = usize::from(element.atomic_number());
+            let basis = crate::xtb::qvszp::qvszp_coordination_covalent_radius(number)
+                .ok_or_else(|| Error::InvalidInput("unknown q-vSZP coordination radius".into()))?;
+            let internal = crate::xtb::gxtb_xtb_param_data::CN_RCOV[number-1];
+            Ok([internal as f32, basis as f32])
+        }).collect::<Result<Vec<_>>>()?;
+        let nat = to_u32(structure.natoms, "coordination atom count")?;
+        let params = self.create_uniform("periodic coordination dimensions",
+            &[nat, image_count, 0, 0]);
+        let radii = self.create_storage("periodic coordination radii", &radii)?;
+        let output = self.create_output::<[f32; 2]>("periodic basis coordination", structure.natoms)?;
+        let step=Step::new(self,"gxtb_periodic_coordination_main",
+            &[(0,&params),(1,&radii),(2,shifts),(3,geometry),(4,&output)], linear_workgroups_2d(nat))?;
+        Ok((output,step))
+    }
+    fn periodic_geometry_buffers(
+        &self, structure: &mctc::io::Structure, cutoff: f64,
+    ) -> Result<PeriodicGeometryResident> {
+        let packed = periodic_geometry_packed_f32(structure, cutoff)?;
+        let nat = structure.natoms;
+        let groups = nat.checked_mul(nat).ok_or_else(|| Error::InvalidInput("periodic pair extent overflows".into()))?;
+        let header = groups.checked_add(nat).ok_or_else(|| Error::InvalidInput("periodic image header overflows".into()))?;
+        let words = packed.image_count.div_ceil(32);
+        let len = (header / 2).checked_mul(words).and_then(|payload| header.checked_add(payload))
+            .ok_or_else(|| Error::InvalidInput("periodic image membership overflows".into()))?;
+        let extent = to_u32(len, "periodic image membership")?;
+        if u64::from(extent) * 4 > self.device.limits().max_storage_buffer_binding_size as u64 {
+            return Err(Error::InvalidInput("periodic image membership exceeds the device limit".into()));
+        }
+        let cutoff2 = cutoff * cutoff;
+        let epsilon = crate::adjlist::AdjacencyList::epsilon_at(cutoff2);
+        let split = |value: f64| {
+            let high = value as f32;
+            [high.to_bits(), ((value - f64::from(high)) as f32).to_bits()]
+        };
+        let [cutoff_hi, cutoff_lo] = split(cutoff2);
+        let [tol_hi, tol_lo] = split(epsilon);
+        let params = self.create_uniform("periodic membership extent and cutoffs", &[
+            to_u32(nat, "periodic atoms")?, to_u32(packed.image_count, "periodic images")?,
+            to_u32(words, "periodic words per pair")?, to_u32(header, "periodic range header")?,
+            cutoff_hi, cutoff_lo, tol_hi, tol_lo,
+        ]);
+        let data = self.create_storage("periodic fields and images", &packed.data)?;
+        let ranges = self.create_output::<u32>("periodic image membership", len)?;
+        let membership=Step::new(self,"gxtb_periodic_image_membership_main",
+            &[(6, &data), (9, &params), (10, &ranges)],
+            linear_workgroups_2d(to_u32(groups, "periodic membership groups")?))?;
+        Ok(PeriodicGeometryResident { data, ranges, membership })
+    }
     /// Source: integral/multipole.rs and ref/tblite integral/multipole.f90.
     /// Only shell primitives and canonical atom/image metadata cross this boundary.
     /// The shared WGSL recurrence owns all dense overlap/multipole/H1 outputs.
@@ -410,11 +538,13 @@ impl WebGpuContext {
         structure: &mctc::io::Structure,
         basis: &crate::basis::BasisSet,
         geometry: &PeriodicGeometryResident,
+        orbitals: &PeriodicBasis,
     ) -> Result<(
         wgpu::Buffer,
         wgpu::Buffer,
         wgpu::Buffer,
         Option<Arc<IntegralTiles>>,
+        Step,
     )> {
         let nat = structure.natoms;
         let n = basis.nao();
@@ -432,10 +562,7 @@ impl WebGpuContext {
                 "invalid periodic resident integral geometry or extent".into(),
             ));
         }
-        let mut shells = Vec::<[u32; 4]>::with_capacity(basis.nsh);
-        let mut primitives = Vec::<[f32; 4]>::new();
         let mut starts = Vec::with_capacity(basis.nsh);
-        let mut minimum = Vec::with_capacity(basis.nsh);
         let mut next_ao = 0usize;
         for shell in 0..basis.nsh {
             let atom = basis.sh2at[shell];
@@ -448,56 +575,8 @@ impl WebGpuContext {
                     "periodic integral shell ownership is not contiguous".into(),
                 ));
             }
-            let local = shell - basis.ish_at[atom];
-            let cgto = basis
-                .cgtos
-                .get(local * basis.nsh_id.len() + basis.sh2type[shell])
-                .and_then(|values| values.first())
-                .ok_or_else(|| Error::InvalidInput("missing periodic CGTO".into()))?;
-            if cgto.angular > 3
-                || cgto.nprim == 0
-                || cgto.exponents.len() < cgto.nprim
-                || cgto.coefficients.len() < cgto.nprim
-                || basis.nao_sh[shell] != 2 * cgto.angular + 1
-            {
-                return Err(Error::InvalidInput(
-                    "periodic resident CGTO requires supported s/p/d/f shells".into(),
-                ));
-            }
-            shells.push([
-                to_u32(primitives.len(), "primitive offset")?,
-                to_u32(cgto.nprim, "primitive count")?,
-                cgto.angular as u32,
-                atom as u32,
-            ]);
-            minimum.push(
-                cgto.exponents[..cgto.nprim]
-                    .iter()
-                    .copied()
-                    .fold(f64::INFINITY, f64::min),
-            );
             starts.push(to_u32(next_ao, "periodic AO start")?);
             next_ao += basis.nao_sh[shell];
-            for primitive in 0..cgto.nprim {
-                let exponent = cgto.exponents[primitive];
-                let coefficient = cgto.coefficients[primitive];
-                let exponent_high = exponent as f32;
-                let coefficient_high = coefficient as f32;
-                if !exponent_high.is_finite()
-                    || exponent_high <= 0.0
-                    || !coefficient_high.is_finite()
-                {
-                    return Err(Error::InvalidInput(
-                        "periodic primitive exceeds finite native precision".into(),
-                    ));
-                }
-                primitives.push([
-                    exponent_high,
-                    coefficient_high,
-                    (exponent - f64::from(exponent_high)) as f32,
-                    (coefficient - f64::from(coefficient_high)) as f32,
-                ]);
-            }
         }
         if next_ao != n || !basis.intcut.is_finite() || basis.intcut <= 0.0 {
             return Err(Error::InvalidInput(
@@ -516,40 +595,32 @@ impl WebGpuContext {
                 to_u32(n, "periodic AO count")?,
             ],
         );
-        let integral_tiles = IntegralTiles::from_shells(
+        let integral_tiles = if IntegralTiles::consider(n) {
+            let distances = periodic_tile_distances(structure, basis.realspace_cutoff(None))?;
+            IntegralTiles::from_shells(
             n,
             &basis.iao_sh,
             &basis.nao_sh,
-            &minimum,
+            &orbitals.minimum,
             basis.intcut,
-            |r, c| geometry.minimum_distance_squared[basis.sh2at[r] * nat + basis.sh2at[c]],
-        )?
-        .map(Arc::new);
+                |r, c| distances[basis.sh2at[r] * nat + basis.sh2at[c]],
+            )?.map(Arc::new)
+        } else { None };
         let records = integral_tiles
             .as_ref()
             .map_or(n * n, |tiles| tiles.record_count);
-        let shells = self.create_storage("periodic CGTO shell metadata", &shells)?;
-        let primitives = self.create_storage("periodic CGTO primitives", &primitives)?;
         let starts = self.create_storage("periodic AO starts", &starts)?;
         let overlap = self.create_output::<f32>("device periodic overlap", n * n)?;
         let integrals = self.create_output::<[f32; 10]>("device periodic multipoles", records)?;
         let h1 = self.create_output::<f32>("device periodic H1", n * n)?;
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         if let Some(tiles) = integral_tiles.as_ref() {
             self.write_buffer(&integrals, 0, bytemuck::cast_slice(&tiles.prefix()));
-            encoder.clear_buffer(&integrals, (tiles.header_records * 40) as u64, None);
-            encoder.clear_buffer(&overlap, 0, None);
-            encoder.clear_buffer(&h1, 0, None);
         }
-        self.encode_dispatch(
-            &mut encoder,
-            find_kernel("gxtb_periodic_multipole_h1_main")?,
+        let step = Step::new(self, "gxtb_periodic_multipole_h1_main",
             &[
                 (0, &params),
-                (1, &shells),
-                (2, &primitives),
+                (1, &orbitals.shells),
+                (2, &orbitals.forward),
                 (3, &starts),
                 (5, &overlap),
                 (6, &geometry.data),
@@ -558,22 +629,21 @@ impl WebGpuContext {
                 (9, &h1),
             ],
             linear_workgroups_2d(to_u32(shell_pairs, "periodic dispatch")?),
-        );
-        self.submit(encoder.finish());
-        Ok((overlap, integrals, h1, integral_tiles))
+        )?;
+        Ok((overlap, integrals, h1, integral_tiles, step))
     }
 
     fn periodic_h0_f32(
         &self,
         basis: &crate::basis::BasisSet,
         inputs: &PeriodicH0Inputs,
+        orbitals: &PeriodicBasis,
         geometry: &PeriodicGeometryResident,
         dense_eht: &wgpu::Buffer,
-    ) -> Result<()> {
+    ) -> Result<Step> {
         let n = basis.nao();
         let owner_count = inputs.groups.len();
         if n == 0
-            || inputs.shells.len() != basis.nsh
             || inputs.eht_shells.len() != basis.nsh
             || owner_count == 0
             || inputs.hscale_rows.len() != owner_count * 4
@@ -593,17 +663,14 @@ impl WebGpuContext {
                 to_u32(n, "periodic H0 AO count")?,
             ],
         );
-        let shells = self.create_storage("periodic H0 CGTO shells", &inputs.shells)?;
-        let primitives = self.create_storage("periodic H0 CGTO primitives", &inputs.primitives)?;
         let eht_shells = self.create_storage("periodic H0 EHT shells", &inputs.eht_shells)?;
         let groups = self.create_storage("periodic H0 owner metadata", &inputs.groups)?;
         let hscale_rows = self.create_storage("periodic H0 hscale rows", &inputs.hscale_rows)?;
-        self.dispatch(
-            find_kernel("gxtb_periodic_h0_accumulate_main")?,
+        Step::new(self, "gxtb_periodic_h0_accumulate_main",
             &[
                 (0, &params),
-                (1, &shells),
-                (2, &primitives),
+                (1, &orbitals.shells),
+                (2, &orbitals.forward),
                 (3, &eht_shells),
                 (4, &groups),
                 (5, &hscale_rows),
@@ -612,150 +679,132 @@ impl WebGpuContext {
                 (8, dense_eht),
             ],
             linear_workgroups_2d(to_u32(owner_count, "periodic H0 dispatch")?),
-        );
-        Ok(())
+        )
     }
 
-    pub(super) fn prepare_periodic_one_electron_f32(
+    pub(crate) fn prepare_periodic_one_electron_f32(
         &self,
+        model: &Model,
         structure: &mctc::io::Structure,
-        state: &crate::xtb::gxtb::environment::AtomicEnvironment,
+        _state: &crate::xtb::gxtb::environment::AtomicEnvironment,
         h0_basis: &crate::basis::BasisSet,
         basis: &crate::basis::BasisSet,
     ) -> Result<GxtbOneElectronResident> {
-        use crate::xtb::h0::gxtb_h0_anisotropy_field;
         let n = basis.nao();
-        if n == 0 || h0_basis.nao() != n {
+        if n == 0 || n > super::block_jacobi::MAX_BLOCK_JACOBI_N || h0_basis.nao() != n {
             return Err(Error::InvalidInput(
-                "periodic H0 and SCF AO extents disagree".into(),
+                "invalid periodic H0 or SCF AO extent".into(),
             ));
         }
-        let field = gxtb_h0_anisotropy_field(structure)?;
-        let packed_geometry =
-            periodic_geometry_packed_f32(structure, field.view(), basis.realspace_cutoff(None))?;
-        let geometry = PeriodicGeometryResident {
-            data: self.create_storage("periodic fields and images", &packed_geometry.data)?,
-            ranges: self.create_storage("periodic atom image ranges", &packed_geometry.ranges)?,
-            minimum_distance_squared: packed_geometry.minimum_distance_squared,
-        };
+        let geometry = self.periodic_geometry_buffers(structure, basis.realspace_cutoff(None))?;
+        let descriptor_images = DescriptorImages::new(self, structure, &geometry.data)?;
+        let shifts = descriptor_images.shifts.clone();
+        let count = to_u32(descriptor_images.count, "periodic descriptor images")?;
+        let (basis_cn, coordination) = self.periodic_coordination(structure, &shifts, count, &geometry.data)?;
+        let descriptors = super::gxtb_resident_response::PeriodicDescriptors::new(
+            self, model, structure, &basis_cn, &geometry.data)?;
+        let bases = [
+            PeriodicBasis::new(self, structure, basis, false, descriptors.normal_atoms(), &descriptors.status)?,
+            PeriodicBasis::new(self, structure, h0_basis, true, descriptors.h0_atoms(), &descriptors.status)?,
+        ];
+        let (repulsion, repulsion_step, repulsion_tables) = self.periodic_repulsion(model, &geometry.data, &shifts, count, &descriptors.status)?;
+        const { assert!(crate::xtb::h0::GXTB_H0_ANISOTROPY_CUTOFF == crate::xtb::gxtb::model::D4S_REV_CN_CUTOFF) };
+        let (field, field_tables) = self.periodic_h1_anisotropy_field(
+            structure, &shifts, count, &geometry.data,
+        )?;
 
-        let h0_inputs = periodic_h0_inputs_f32(structure, state, h0_basis)?;
-        let dense_eht = self.gxtb_h0_onsite_f32(n, &h0_inputs.onsite)?;
-        self.periodic_h0_f32(h0_basis, &h0_inputs, &geometry, &dense_eht)?;
+        let h0_inputs = periodic_h0_inputs_f32(structure, h0_basis)?;
+        let square = n.checked_mul(n).ok_or_else(|| {
+            Error::InvalidInput("periodic Hamiltonian extent overflows usize".into())
+        })?;
+        let dense_eht = self.create_output::<f32>("periodic EHT Hamiltonian", square)?;
+        let eht = self.periodic_h0_f32(h0_basis, &h0_inputs, &bases[1], &geometry, &dense_eht)?;
 
-        let (overlap, integrals, h1, integral_tiles) =
-            self.periodic_integrals_f32(structure, basis, &geometry)?;
+        let (overlap, integrals, h1, integral_tiles, multipole) =
+            self.periodic_integrals_f32(structure, basis, &geometry, &bases[0])?;
         let params = self.create_uniform(
             "periodic Hamiltonian sum",
             &[0_u32, 0, 0, to_u32(n, "AO extent")?],
         );
-        let square = n.checked_mul(n).ok_or_else(|| {
-            Error::InvalidInput("periodic Hamiltonian extent overflows usize".into())
-        })?;
-        self.dispatch(
-            find_kernel("gxtb_periodic_h0_h1_sum_main")?,
+        let sum = Step::new(self, "gxtb_periodic_h0_h1_sum_main",
             &[(0, &params), (9, &h1), (10, &dense_eht)],
             linear_workgroups_2d(div_ceil(to_u32(square, "Hamiltonian extent")?, 64)),
-        );
-        let (atoms,shells,projectors)=super::super::gxtb_acp_prepared_inputs_f32(structure,state,basis)?;
-        let positions=structure.positions.iter().map(|p|[p.x as f32,p.y as f32,p.z as f32]).collect::<Vec<_>>();
-        let model=crate::xtb::acp::AcpModel::new(crate::xtb::acp::AcpParameters::from_gxtb_tables())?;
-        let images=model.periodic_projector_images(structure,basis)?.into_iter().map(|r|r.map(|x|x as f32)).collect::<Vec<_>>();
-        let acp=self.gxtb_acp_from_qvszp_images_buffer_f32(&atoms,&positions,&shells,&projectors,basis.intcut as f32,&images)?;
-        self.dispatch(find_kernel("gxtb_periodic_h0_h1_sum_main")?,
-            &[(0,&params),(9,&h1),(10,&acp.hamiltonian)],
-            linear_workgroups_2d(div_ceil(to_u32(square,"Hamiltonian extent")?,64)));
+        )?;
+        let acp = self.prepare_periodic_acp(structure, basis, &bases[0], &geometry.data, descriptors.positions(), &h1)?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let lattice=&structure.lattice.as_ref().expect("validated bulk cell").vectors;
+        let inverse=lattice.try_inverse().ok_or_else(||Error::InvalidInput("singular trial integral cell".into()))?;
+        let mut cell=[[0u32;4];13];
+        cell[0][0]=to_u32(structure.natoms,"trial atoms")?;
+        for (slot,matrix) in [&inverse,lattice].into_iter().enumerate() {
+            for row in 0..3 {for axis in 0..3 {
+                let value=matrix[(row,axis)];
+                let high=value as f32;
+                if !high.is_finite() {return Err(Error::InvalidInput("invalid trial integral cell".into()));}
+                cell[1+6*slot+2*row][axis]=high.to_bits();
+                cell[2+6*slot+2*row][axis]=((value-f64::from(high)) as f32).to_bits();
+            }}
+        }
+        let gamma=model.exchange_truncation().map(|radii|super::gxtb_resident_response::PeriodicGamma::new(
+            self,structure,basis,radii,&geometry.data,&descriptors.status)).transpose()?;
+        let ws=CoulombImages::new(self,structure,&geometry.data,&descriptors.status)?;
+        let plan=PeriodicResponseGeometry {cell,gamma,ws,descriptor_images,metric:Default::default(),
+            data:geometry.data, membership:geometry.membership, coordination, field, field_tables, matrices:[eht,multipole,sum],
+            descriptors, repulsion, repulsion_step, repulsion_tables, bases, acp,
+        };
+        plan.encode(self,&mut encoder);
+        self.submit(encoder.finish());
         Ok(GxtbOneElectronResident {
             nao: n,
             hamiltonian: h1,
+            periodic_geometry: Some(Arc::new(plan)),
             overlap,
             integrals,
             integral_tiles,
         })
     }
-    /// Upload the maintained image-complete Gamma-point geometry exactly once.
-    /// The explicit CPU geometry producer owns lattice sums; no SCF density is
-    /// passed to this boundary and no device matrix is read back here.
-    pub(crate) fn upload_gxtb_periodic_one_electron(
-        &self,
-        prepared: &PreparedSystem,
-    ) -> Result<GxtbOneElectronResident> {
-        let integrals = &prepared.scf_integrals;
-        let h0 = &prepared.one_electron.hamiltonian;
-        let n = prepared.acp_basis.nao();
-        let square = n.checked_mul(n).ok_or_else(|| {
-            Error::InvalidInput("periodic one-electron extent overflows usize".into())
-        })?;
-        if n == 0 || h0.dim() != (n, n) || integrals.overlap.dim() != (n, n) {
-            return Err(Error::InvalidInput(
-                "periodic one-electron geometry shapes disagree".into(),
-            ));
+
+    fn periodic_repulsion(&self, model: &Model, geometry: &wgpu::Buffer, shifts: &wgpu::Buffer,
+        images: u32, status: &wgpu::Buffer) -> Result<(wgpu::Buffer, Step, [wgpu::Buffer;4])> {
+        let nat = model.atomic_numbers().len();
+        let table = &model.repulsion().element;
+        let parameters = &model.repulsion().parameters;
+        let types = parameters.pairs.ncols();
+        if parameters.pairs.nrows() != types || model.element_ids().len() != nat {
+            return Err(Error::InvalidInput("invalid periodic repulsion element layout".into()));
         }
-        let h0 = narrow(h0.iter().copied(), "Hamiltonian")?;
-        let overlap = narrow(integrals.overlap.iter().copied(), "overlap")?;
-        let mut packed = vec![[0.0_f32; 10]; square];
-        for row in 0..n {
-            for col in 0..n {
-                let s = integrals.overlap[[row, col]] as f32;
-                if !s.is_finite() {
-                    return Err(Error::InvalidInput(
-                        "periodic multipole integral exceeds finite f32 range".into(),
-                    ));
-                }
-                packed[row * n + col][0] = s;
+        let mut atoms = Vec::with_capacity(nat);
+        for (&number, &index) in model.atomic_numbers().iter().zip(model.element_ids()) {
+            if index >= types || number == 0 || number > table.rep_alpha.len() || number > table.rep_cn.len() {
+                return Err(Error::InvalidInput("invalid periodic repulsion species".into()));
             }
+            atoms.push([to_u32(index,"repulsion element index")?, (table.rep_alpha[number-1] as f32).to_bits(),
+                (table.rep_cn[number-1] as f32).to_bits(), 0]);
         }
-        for block in &integrals.multipole_blocks {
-            for row_offset in 0..block.span.nrows {
-                let row = block.span.row_start + row_offset;
-                for col_offset in 0..block.span.ncols {
-                    let col = block.span.col_start + col_offset;
-                    let out = &mut packed[row * n + col];
-                    for axis in 0..3 {
-                        out[1 + axis] +=
-                            integrals.dipole_value(block, axis, row_offset, col_offset) as f32;
-                    }
-                    for axis in 0..6 {
-                        out[4 + axis] +=
-                            integrals.quadrupole_value(block, axis, row_offset, col_offset) as f32;
-                    }
-                    if out[1..].iter().any(|value| !value.is_finite()) {
-                        return Err(Error::InvalidInput(
-                            "periodic multipole integral exceeds finite f32 range".into(),
-                        ));
-                    }
-                }
-            }
+        let mut pairs = Vec::with_capacity(parameters.pairs.len());
+        for pair in parameters.pairs.iter() {
+            let values = [pair.r_offset,pair.inverse.first_order,pair.inverse.scale,pair.inverse.second_order,
+                pair.inverse.third_order,pair.inverse.fourth_order,pair.damping.primary_exponent,pair.damping.secondary_exponent,
+                pair.damping.secondary_alpha_scale,pair.damping.secondary_weight,0.0,0.0].map(|v| v as f32);
+            if values.iter().any(|v| !v.is_finite()) { return Err(Error::InvalidInput("nonfinite repulsion pair parameters".into())); }
+            pairs.push(values);
         }
-        Ok(GxtbOneElectronResident {
-            nao: n,
-            hamiltonian: self.create_mutable_readback_storage("periodic image-complete H0", &h0)?,
-            overlap: self
-                .create_mutable_readback_storage("periodic image-complete overlap", &overlap)?,
-            integrals: self
-                .create_mutable_readback_storage("periodic image-complete integrals", &packed)?,
-            integral_tiles: None,
-        })
+        let square = nat.checked_mul(nat).ok_or_else(|| Error::InvalidInput("repulsion matrix extent overflow".into()))?;
+        let cutoff = parameters.cutoff.powi(2);
+        let high = cutoff as f32;
+        if !high.is_finite() || parameters.cutoff <= 0.0 {return Err(Error::InvalidInput("invalid periodic repulsion cutoff".into()));}
+        let params = self.create_uniform("periodic repulsion dimensions",&[to_u32(nat,"repulsion atoms")?,images,
+            to_u32(types,"repulsion species")?,0,high.to_bits(),((cutoff-f64::from(high)) as f32).to_bits(),0,0]);
+        let atoms = self.create_storage("periodic repulsion species",&atoms)?;
+        let pairs = self.create_storage("periodic repulsion element pairs",&pairs)?;
+        let matrix = self.create_output::<f32>("periodic repulsion matrix",square)?;
+        let step = super::gxtb_resident_response::Step::new(self,"gxtb_periodic_repulsion_main",
+            &[(0,&params),(1,geometry),(2,shifts),(3,&atoms),(4,&pairs),(5,&matrix),(6,status)],
+            linear_workgroups_2d(to_u32(square,"repulsion matrix")?))?;
+        Ok((matrix,step,[params,shifts.clone(),atoms,pairs]))
     }
 
-    /// Use the same complete lattice-image repulsion matrix as the CPU owner.
-    pub(super) fn upload_gxtb_periodic_repulsion(
-        &self,
-        model: &Model,
-        prepared: &PreparedSystem,
-    ) -> Result<wgpu::Buffer> {
-        // Delegate counting to the physical model owner. The low-level
-        // update_repulsion_cache entry is a released double-diagonal audit.
-        let mut cache = model.new_cache();
-        model.update_repulsion(prepared.state.repulsion_input(), &mut cache)?;
-        let matrix = narrow(cache.repulsion.matrix.iter().copied(), "repulsion lattice kernel")?;
-        Ok(self.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("periodic image-complete repulsion kernel"),
-            contents: bytemuck::cast_slice(&matrix),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        }))
-    }
-
+    #[cfg(test)]
     pub(crate) fn gxtb_periodic_tb_static_f32(
         &self,
         structure: &mctc::io::Structure,
@@ -766,6 +815,46 @@ impl WebGpuContext {
         screening: f32,
         tb3_translations: ndarray::ArrayView2<'_, f64>,
     ) -> Result<(wgpu::Buffer, u64, u64, u64)> {
+        let ws=self.test_ws(structure)?;
+        let plan=self.periodic_tb_plan(structure,basis,shell_hardness,reference_shell_charge,rcut,screening,tb3_translations,&ws,None)?;
+        self.submit_planes(&plan);
+        Ok((plan.output,plan.offsets[0],plan.offsets[1],plan.offsets[2]))
+    }
+
+    #[cfg(test)]
+    fn test_ws(&self,structure:&mctc::io::Structure)->Result<CoulombImages> {
+        let data=self.create_storage("standalone Coulomb geometry",&periodic_atom_data(structure)?)?;
+        let status=self.create_output::<u32>("standalone Coulomb image status",1)?;
+        let ws=CoulombImages::new(self,structure,&data,&status)?;
+        let mut encoder=self.device.create_command_encoder(&Default::default());
+        ws.step.encode(self,&mut encoder);self.submit(encoder.finish());
+        Ok(ws)
+    }
+    #[cfg(test)]
+    fn submit_planes(&self,plan:&PotentialPlanes) {
+        let mut encoder=self.device.create_command_encoder(&Default::default());
+        for step in &plan.steps {step.encode(self,&mut encoder);}
+        self.submit(encoder.finish());
+    }
+
+    pub(crate) fn resident_tb_plan(&self,structure:&mctc::io::Structure,basis:&crate::basis::BasisSet,
+        hardness:&[f32],reference:&[f32],rcut:f32,screening:f32,translations:ndarray::ArrayView2<'_,f64>,
+        one:&GxtbOneElectronResident)->Result<PotentialPlanes> {
+        let geometry=one.periodic_geometry.as_ref().ok_or_else(||Error::InvalidInput("periodic TB needs geometry".into()))?;
+        self.periodic_tb_plan(structure,basis,hardness,reference,rcut,screening,translations,&geometry.ws,Some(&geometry.descriptor_images))
+    }
+    fn periodic_tb_plan(
+        &self,
+        structure: &mctc::io::Structure,
+        basis: &crate::basis::BasisSet,
+        shell_hardness: &[f32],
+        reference_shell_charge: &[f32],
+        rcut: f32,
+        screening: f32,
+        tb3_translations: ndarray::ArrayView2<'_, f64>,
+        ws:&CoulombImages,
+        moving:Option<&DescriptorImages>,
+    ) -> Result<PotentialPlanes> {
         let nsh = basis.nsh;
         let nat = structure.natoms;
         let shell_square = nsh.checked_mul(nsh).ok_or_else(|| {
@@ -841,7 +930,9 @@ impl WebGpuContext {
         let ws_offset = fdata.len();
         fdata.extend_from_slice(&geometry.ws_translations);
         let tb3_translations_offset = fdata.len();
-        if tb3_translations.nrows() == 0 {
+        if let Some(images) = moving {
+            fdata.resize(tb3_translations_offset + images.count, [0.0;4]);
+        } else if tb3_translations.nrows() == 0 {
             fdata.push([0.0; 4]);
         } else {
             for row in tb3_translations.rows() {
@@ -854,13 +945,9 @@ impl WebGpuContext {
                 fdata.push(packed);
             }
         }
-        let tb3_translation_count = tb3_translations.nrows().max(1);
+        let tb3_translation_count = fdata.len() - tb3_translations_offset;
 
-        let mut idata = geometry.pair_offsets;
-        let pair_offset_base = 0usize;
-        let image_index_base = idata.len();
-        idata.extend_from_slice(&geometry.image_indices);
-        let shell_atom_base = idata.len();
+        let mut idata = Vec::with_capacity(nsh);
         for &atom in &basis.sh2at {
             idata.push(to_u32(atom, "periodic TB shell atom")?);
         }
@@ -907,10 +994,7 @@ impl WebGpuContext {
                 to_u32(ws_offset, "periodic TB Wigner-Seitz offset")?,
             ],
             [
-                to_u32(pair_offset_base, "periodic TB pair-offset base")?,
-                to_u32(image_index_base, "periodic TB image-index base")?,
-                to_u32(shell_atom_base, "periodic TB shell-atom base")?,
-                0,
+                0,0,0,to_u32(ws.count+1,"Coulomb row stride")?,
             ],
             [
                 geometry.alpha.to_bits(),
@@ -929,28 +1013,18 @@ impl WebGpuContext {
         let fdata = self.create_storage("periodic TB compact geometry values", &fdata)?;
         let idata = self.create_storage("periodic TB compact topology", &idata)?;
         let output = self.create_output::<f32>("periodic TB static operators", output_count)?;
-        self.dispatch(
-            find_kernel("gxtb_periodic_tb2_static_main")?,
-            &[(0, &params), (1, &fdata), (2, &idata), (3, &output)],
-            [
-                div_ceil(to_u32(shell_square, "periodic TB2 pair count")?, 64),
-                1,
-                1,
-            ],
-        );
-        self.dispatch(
-            find_kernel("gxtb_periodic_tb1_static_main")?,
-            &[(0, &params), (1, &fdata), (2, &idata), (3, &output)],
-            [div_ceil(to_u32(nsh, "periodic TB1 shell count")?, 64), 1, 1],
-        );
-        Ok((
-            output,
-            (offsite_offset * size_of::<f32>()) as u64,
-            (second_offset * size_of::<f32>()) as u64,
-            (tau_offset * size_of::<f32>()) as u64,
-        ))
+        let mut steps=Vec::new();
+        if let Some(images) = moving { steps.push(images.pack(self,&fdata,tb3_translations_offset,false)?); }
+        steps.extend([
+            Step::new(self,"gxtb_periodic_tb2_static_main",&[(0,&params),(1,&fdata),(2,&idata),(3,&output),(4,&ws.membership)],
+                [to_u32(shell_square.div_ceil(64),"periodic TB2 groups")?,1,1])?,
+            Step::new(self,"gxtb_periodic_tb1_static_main",&[(0,&params),(1,&fdata),(2,&idata),(3,&output)],
+                [to_u32(nsh.div_ceil(64),"periodic TB1 groups")?,1,1])?,
+        ]);
+        Ok(PotentialPlanes {output,values:fdata,scalar:hardness_offset*4,steps,
+            offsets:[offsite_offset,second_offset,tau_offset].map(|offset|offset as u64*4)})
     }
-
+    #[cfg(test)]
     pub(crate) fn gxtb_periodic_aes_kernel_f32(
         &self,
         structure: &mctc::io::Structure,
@@ -959,6 +1033,20 @@ impl WebGpuContext {
         damping: super::super::GxtbAesDampingF32,
         weights: super::super::GxtbAesWeightsF32,
     ) -> Result<wgpu::Buffer> {
+        let ws=self.test_ws(structure)?;
+        let plan=self.periodic_aes_plan(structure,reference_distances,dipole_response,damping,weights,&ws)?;
+        self.submit_planes(&plan);
+        Ok(plan.output)
+    }
+    fn periodic_aes_plan(
+        &self,
+        structure: &mctc::io::Structure,
+        reference_distances: &[f32],
+        dipole_response: &[f32],
+        damping: super::super::GxtbAesDampingF32,
+        weights: super::super::GxtbAesWeightsF32,
+        ws:&CoulombImages,
+    ) -> Result<PotentialPlanes> {
         let nat = structure.natoms;
         let pair_count = nat.checked_mul(nat).ok_or_else(|| {
             Error::InvalidInput("periodic AES pair extent overflows usize".into())
@@ -1027,13 +1115,11 @@ impl WebGpuContext {
         fdata.extend_from_slice(&geometry.ws_translations);
         // Same independently bounded support as the physical CPU DQ/QQ owner.
         let higher_owner=crate::xtb::gxtb::multipole::electrostatics::Electrostatics::from_gxtb_tables(structure)?;
-        let higher_images=higher_owner.higher_rank_images(structure)?;
+        let higher_images=higher_owner.moving_higher_rank_images(structure)?;
         let higher_offset=fdata.len();
         fdata.extend(higher_images.iter().map(|r|[r[0] as f32,r[1] as f32,r[2] as f32,0.0]));
 
-        let mut idata = geometry.pair_offsets;
-        let image_base = idata.len();
-        idata.extend_from_slice(&geometry.image_indices);
+
         let params = [
             [
                 to_u32(nat, "periodic AES atom count")?,
@@ -1049,8 +1135,8 @@ impl WebGpuContext {
             ],
             [
                 to_u32(ws_offset, "periodic AES Wigner-Seitz offset")?,
-                to_u32(image_base, "periodic AES image-index base")?,
                 0,
+                to_u32(ws.count+1,"Coulomb row stride")?,
                 0,
             ],
             [
@@ -1071,35 +1157,39 @@ impl WebGpuContext {
         ];
         let params = self.create_uniform("periodic AES static producer parameters", &params);
         let fdata = self.create_storage("periodic AES compact geometry values", &fdata)?;
-        let idata = self.create_storage("periodic AES compact image topology", &idata)?;
         let output = self.create_output::<f32>("periodic Ewald AES operator", output_count)?;
-        self.dispatch(
-            find_kernel("gxtb_periodic_aes_static_main")?,
-            &[(0, &params), (1, &fdata), (2, &idata), (3, &output)],
-            [
-                div_ceil(to_u32(pair_count, "periodic AES pair count")?, 64),
-                1,
-                1,
-            ],
-        );
-        Ok(output)
+        let steps=vec![Step::new(self,"gxtb_periodic_aes_static_main",&[(0,&params),(1,&fdata),(2,&ws.membership),(3,&output)],
+            [to_u32(pair_count.div_ceil(64),"periodic AES groups")?,1,1])?];
+        Ok(PotentialPlanes {output,values:fdata,scalar:response_offset*4,steps,offsets:[0;3]})
     }
 
-    pub(crate) fn prepare_gxtb_periodic_aes_f32(
+    pub(crate) fn install_periodic_potential(
         &self,
         structure: &mctc::io::Structure,
         reference_distances: &[f32],
         dipole_response: &[f32],
         damping: super::super::GxtbAesDampingF32,
         weights: super::super::GxtbAesWeightsF32,
+        basis:&crate::basis::BasisSet,
+        one:&GxtbOneElectronResident,
+        tb:PotentialPlanes,
     ) -> Result<()> {
-        let kernel = self.gxtb_periodic_aes_kernel_f32(
-            structure,
-            reference_distances,
-            dipole_response,
-            damping,
-            weights,
-        )?;
+        let geometry=one.periodic_geometry.as_ref().ok_or_else(||Error::InvalidInput("periodic AES needs geometry".into()))?;
+        let aes=self.periodic_aes_plan(structure,reference_distances,dipole_response,damping,weights,&geometry.ws)?;
+        let mut laws=Vec::new();
+        use crate::xtb::{gxtb::charge,gxtb_xtb_param_data as table};
+        for atom in &structure.elements {laws.push([table::AES_DIPOLE_SCALE[atom.atomic_number() as usize-1] as f32,0.0,0.0,0.0]);}
+        for (shell,&atom) in basis.sh2at.iter().enumerate() {
+            let z=structure.elements[atom].atomic_number() as usize;
+            let local=shell-basis.ish_at[atom];
+            let error=||Error::InvalidInput("missing TB shell parameters".into());
+            laws.push([charge::gxtb_tb1_onsite_chemical_potential(z,local,0.0).ok_or_else(error)? as f32,table::TB1_IPEA_CN[z-1] as f32,
+                charge::gxtb_tb2_base_shell_hardness(z,local).ok_or_else(error)? as f32,table::TB2_HUBBARD_CN[z-1] as f32]);
+        }
+        for &atom in &basis.sh2at {laws.push([f32::from_bits(to_u32(atom,"TB shell owner")?),0.0,0.0,0.0]);}
+        let laws=self.create_storage("Coulomb CN response laws",&laws)?;
+        let shape=self.create_uniform("Coulomb CN field extents",&[to_u32(structure.natoms,"Coulomb atoms")?,to_u32(basis.nsh,"Coulomb shells")?,
+            to_u32(aes.scalar,"AES scale offset")?,to_u32(tb.scalar,"TB hardness offset")?]);
         let mut retained = self
             .gxtb_potential
             .lock()
@@ -1112,7 +1202,16 @@ impl WebGpuContext {
                 "periodic AES atom count disagrees with potential".into(),
             ));
         }
-        potential.periodic_aes = Some(kernel);
+        let target=&potential.fused_shell_static;
+        let offset=u64::from(potential.fused_shell_offsets0[1])*4;
+        if potential.fused_shell_offsets0[0]!=0 || offset+tb.output.size()!=target.size() {
+            return Err(Error::InvalidInput("incompatible periodic shell storage layout".into()));
+        }
+        let inputs=Step::new(self,"gxtb_periodic_potential_inputs_main",&[(0,&shape),(1,&geometry.data),(4,&geometry.descriptors.status),
+            (8,&laws),(9,&tb.values),(10,&aes.values),(11,target)],linear_workgroups_2d(to_u32(structure.natoms.max(basis.nsh).div_ceil(64),"potential groups")?))?;
+        let mut steps=vec![inputs];steps.extend(tb.steps);steps.extend(aes.steps);
+        potential.periodic_plan=Some(PeriodicPotential{steps,source:tb.output,target:target.clone(),offset});
+        potential.periodic_aes=Some(aes.output);
         Ok(())
     }
 

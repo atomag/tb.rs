@@ -166,7 +166,7 @@ fn xtb_singlepoint_with_runtime_impl_inner(
     // 6. Optionally compute gradient and stress.
     // Fortran path computes these together in post-SCF when both outputs are requested.
     let (gradient, stress) = if accuracy.compute_gradient {
-        if !resident_periodic_response_requested(mol, calc, &accuracy) {
+        if !resident_periodic_response_requested(mol, calc, &accuracy)? {
             wfn.ensure_derivative_buffers();
         }
         let derivs = compute_final_derivatives(

@@ -485,6 +485,9 @@ impl WebGpuContext {
         model: &crate::xtb::gxtb::Model,
         prepared: &crate::xtb::gxtb::PreparedSystem,
     ) -> Result<wgpu::Buffer> {
+        if let Some(geometry) = prepared.device_one_electron.as_ref().and_then(|owner| owner.periodic_geometry.as_ref()) {
+            return Ok(geometry.repulsion.clone());
+        }
         let input = prepared.state.repulsion_input();
         let nat = model.atomic_numbers().len();
         if nat == 0
@@ -503,7 +506,7 @@ impl WebGpuContext {
             ));
         }
         if input.translations.nrows() != 1 || input.translations.iter().any(|&value| value != 0.0) {
-            return self.upload_gxtb_periodic_repulsion(model, prepared);
+            return Err(Error::InvalidInput("periodic repulsion requires device geometry preparation".into()));
         }
         let matrix = self.create_output::<f32>("resident repulsion geometry kernel", nat * nat)?;
         if nat == 1 {

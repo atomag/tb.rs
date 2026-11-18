@@ -2676,12 +2676,26 @@ impl ScfSpectralResident {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct OverlapMetric {
+    jacobi: BlockJacobiGraph,
+    overlap: wgpu::Buffer,
+    matrix: wgpu::Buffer,
+    pub(super) result: wgpu::Buffer,
+    pub(super) status: wgpu::Buffer,
+    stages: [super::gxtb_resident_response::Step;4],
+    #[cfg(feature="runtime-diagnostics")]
+    spectrum: wgpu::Buffer,
+}
+impl OverlapMetric {
+    pub(super) fn encode(&self, context:&WebGpuContext, encoder:&mut wgpu::CommandEncoder) {
+        encoder.copy_buffer_to_buffer(&self.overlap,0,&self.matrix,0,self.matrix.size());
+        self.jacobi.encode_with_cursor(context,encoder,&mut ResidentDispatchCursor::direct());
+        for stage in &self.stages {stage.encode(context,encoder);}
+    }
+}
 impl WebGpuContext {
-    pub(super) fn lowdin_from_overlap_f32(
-        &self,
-        overlap: &wgpu::Buffer,
-        n: usize,
-    ) -> Result<(wgpu::Buffer, wgpu::Buffer)> {
+    pub(super) fn overlap_metric(&self,overlap:&wgpu::Buffer,n:usize)->Result<OverlapMetric> {
         let square = n
             .checked_mul(n)
             .ok_or_else(|| Error::InvalidInput("Löwdin extent overflows".into()))?;
@@ -2735,81 +2749,35 @@ impl WebGpuContext {
             32,
             1.0e-7,
         )?;
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("device Löwdin orthogonalization"),
-                ..Default::default()
-            });
-        encoder.copy_buffer_to_buffer(overlap, 0, &matrix, 0, overlap.size());
-        let mut cursor = ResidentDispatchCursor::direct();
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-            jacobi.encode_in_pass_with_cursor(self, &mut pass, &mut cursor);
-            self.encode_dispatch_in_pass_with_cursor(
-                &mut pass,
-                find_kernel("lowdin_main")?,
-                &[
-                    (0, &params),
-                    (1, &sorted),
-                    (2, &eigenvalues),
-                    (3, &jacobi.state),
-                    (4, &output),
-                    (5, &status),
-                ],
-                [div_ceil(n as u32, 8), div_ceil(n as u32, 8), 1],
-                &mut cursor,
-            );
-            self.encode_dispatch_in_pass_with_cursor(
-                &mut pass,
-                find_kernel("lowdin_metric_main")?,
-                &[(0, &params), (1, overlap), (2, &output), (7, &matrix)],
-                [div_ceil(n as u32, 8), div_ceil(n as u32, 8), 1],
-                &mut cursor,
-            );
-            self.encode_dispatch_in_pass_with_cursor(
-                &mut pass,
-                find_kernel("lowdin_metric_main")?,
-                &[
-                    (0, &transpose_params),
-                    (1, &output),
-                    (2, &matrix),
-                    (7, &vectors),
-                ],
-                [div_ceil(n as u32, 8), div_ceil(n as u32, 8), 1],
-                &mut cursor,
-            );
-            self.encode_dispatch_in_pass_with_cursor(
-                &mut pass,
-                find_kernel("lowdin_refine_main")?,
-                &[
-                    (0, &params),
-                    (1, &output),
-                    (2, &vectors),
-                    (3, &status),
-                    (7, &sorted),
-                ],
-                [div_ceil(n as u32, 8), div_ceil(n as u32, 8), 1],
-                &mut cursor,
-            );
-        }
+        use super::gxtb_resident_response::Step;
+        let groups=[div_ceil(n as u32,8),div_ceil(n as u32,8),1];
+        let stages=[
+            Step::new(self,"lowdin_main",&[(0,&params),(1,&sorted),(2,&eigenvalues),(3,&jacobi.state),(4,&output),(5,&status)],groups)?,
+            Step::new(self,"lowdin_metric_main",&[(0,&params),(1,overlap),(2,&output),(7,&matrix)],groups)?,
+            Step::new(self,"lowdin_metric_main",&[(0,&transpose_params),(1,&output),(2,&matrix),(7,&vectors)],groups)?,
+            Step::new(self,"lowdin_refine_main",&[(0,&params),(1,&output),(2,&vectors),(3,&status),(7,&sorted)],groups)?,
+        ];
+        Ok(OverlapMetric{jacobi,overlap:overlap.clone(),matrix,result:sorted,status,stages,
+            #[cfg(feature="runtime-diagnostics")] spectrum:eigenvalues})
+    }
+    pub(super) fn submit_metric(&self,metric:&OverlapMetric)->Result<()> {
+        let mut encoder=self.device.create_command_encoder(&Default::default());
+        metric.encode(self,&mut encoder);
         self.submit(encoder.finish());
-        #[cfg(feature = "runtime-diagnostics")]
+        #[cfg(feature="runtime-diagnostics")]
         if std::env::var_os("TB_DEBUG_RESIDENT_PARITY").is_some() {
-            let state = self.readback::<u32>(&jacobi.state, 8, "Löwdin spectral diagnostic")?;
-            let spectrum = self.readback::<f32>(&eigenvalues, n, "Löwdin spectrum diagnostic")?;
-            eprintln!(
-                "DEVICE_LOWDIN_SPECTRUM n={n} flags={:?} norms={:?} min={} max={}",
-                &state[..4],
-                state[4..]
-                    .iter()
-                    .map(|&bits| f32::from_bits(bits))
-                    .collect::<Vec<_>>(),
-                spectrum[0],
-                spectrum[n - 1]
-            );
+            let n=metric.spectrum.size() as usize/4;
+            let state=self.readback::<u32>(&metric.jacobi.state,8,"Löwdin spectral diagnostic")?;
+            let spectrum=self.readback::<f32>(&metric.spectrum,n,"Löwdin spectrum diagnostic")?;
+            eprintln!("DEVICE_LOWDIN_SPECTRUM n={n} flags={:?} norms={:?} min={} max={}",&state[..4],
+                state[4..].iter().copied().map(f32::from_bits).collect::<Vec<_>>(),spectrum[0],spectrum[n-1]);
         }
-        Ok((sorted, status))
+        Ok(())
+    }
+    pub(super) fn lowdin_from_overlap_f32(&self,overlap:&wgpu::Buffer,n:usize)->Result<(wgpu::Buffer,wgpu::Buffer)> {
+        let metric=self.overlap_metric(overlap,n)?;
+        self.submit_metric(&metric)?;
+        Ok((metric.result,metric.status))
     }
 
     /// Solve `F C = S C ε` with a static host-prepared `X = S⁻¹ᐟ²` and a

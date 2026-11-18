@@ -26,6 +26,7 @@ pub(super) fn append(
     build: &mut Recorder<'_>,
     structure: &Structure,
     prepared: &PreparedSystem,
+    resident: &super::super::gxtb_acp_pipeline::PeriodicAcp,
     sources: Sources,
     input: &wgpu::Buffer,
     rows: Rows,
@@ -33,52 +34,10 @@ pub(super) fn append(
     cell: [[f32; 4]; 3],
 ) -> Result<()> {
     let basis = &prepared.acp_basis;
-    let (atoms, shell_inputs, projectors) =
-        crate::scf::f32_native::gxtb_acp_prepared_inputs_f32(structure, &prepared.state, basis)?;
-    let positions = structure
-        .positions
-        .iter()
-        .map(|p| [p.x as f32, p.y as f32, p.z as f32])
-        .collect::<Vec<_>>();
-    let model = crate::xtb::acp::AcpModel::new(crate::xtb::acp::AcpParameters::from_gxtb_tables())?;
-    let images = model.periodic_projector_images(structure, basis)?;
-    let image_f32 = images
-        .iter()
-        .map(|r| r.map(|x| x as f32))
-        .collect::<Vec<_>>();
-    let resident = build.context.gxtb_acp_from_qvszp_images_buffer_f32(
-        &atoms,
-        &positions,
-        &shell_inputs,
-        &projectors,
-        basis.intcut as f32,
-        &image_f32,
-    )?;
-    let mut shells = Vec::<[u32; 4]>::new();
-    let mut owners = Vec::<[u32; 4]>::new();
-    let mut primitive = 0;
-    for (s, shell) in shell_inputs.iter().enumerate() {
-        shells.push([
-            shell.atom,
-            u32n(primitive)?,
-            u32n(shell.primitives.len())?,
-            shell.angular,
-        ]);
-        owners.push([
-            shell.atom,
-            u32n(basis.iao_sh[s])?,
-            u32n(basis.nao_sh[s])?,
-            0,
-        ]);
-        primitive += shell.primitives.len();
-    }
-    let mut aux = 0;
-    for p in &projectors {
-        shells.push([p.atom, u32n(primitive)?, 1, p.angular]);
-        primitive += 1;
-        owners.push([p.atom, u32n(aux)?, 2 * p.angular + 1, 0]);
-        aux += (2 * p.angular + 1) as usize;
-    }
+    let shells = &resident.response_shells;
+    let owners = &resident.owners;
+    let primitive = resident.prepared_primitives.size() as usize / 16;
+    let aux = resident.weights.size() as usize / 16;
     let n = basis.nao;
     let naux = aux;
     let projected = build.output::<f32>("ACP density projection", product(n, naux)?)?;
@@ -100,8 +59,8 @@ pub(super) fn append(
         ],
         product(n, naux)?,
     )?;
-    let shell_buffer = build.storage("ACP derivative shells", &shells)?;
-    let owner_buffer = build.storage("ACP derivative AO owners", &owners)?;
+    let shell_buffer = build.storage("ACP derivative shells", shells)?;
+    let owner_buffer = build.storage("ACP derivative AO owners", owners)?;
     let maximum = shells.iter().map(|s| s[3] as usize).max().unwrap_or(0);
     if maximum > 3 {
         return Err(Error::InvalidInput(
@@ -110,7 +69,7 @@ pub(super) fn append(
     }
     let cart_stride = 19 * ((maximum + 1) * (maximum + 2) / 2).pow(2);
     let sph_stride = 19 * (2 * maximum + 1).pow(2);
-    let capacity = 32;
+    let capacity = h0_response::batch_capacity((maximum+1)*(maximum+2)/2,2*maximum+1,build.context.device.limits().max_storage_buffer_binding_size as usize)?;
     let cart = build.output::<[f32; 8]>("ACP Cartesian derivative tile", capacity * cart_stride)?;
     let jets = build.output::<[f32; 8]>("ACP spherical derivative tile", capacity * sph_stride)?;
     let records = build.output::<[f32; 32]>("ACP derivative records", capacity)?;
@@ -122,17 +81,29 @@ pub(super) fn append(
         .try_inverse()
         .ok_or_else(|| Error::InvalidInput("singular ACP cell".into()))?;
     let status = build.status.clone();
-    let mut batch = Vec::with_capacity(capacity);
-    let flush = |batch: &mut Vec<Pair>, build: &mut Recorder<'_>| -> Result<()> {
-        if batch.is_empty() {
-            return Ok(());
+    let lattice=&structure.lattice.as_ref().unwrap().vectors;
+    let mut indices=Vec::with_capacity(resident.images.len());
+    for &translation in &resident.images {
+        let image=integer_image(&inverse,translation)?;
+        indices.push([-image[0],-image[1],-image[2]]);
+    }
+    let mut domain=image_directory::Domain::new(lattice,indices)?;
+    for projector in basis.nsh..shells.len() {
+        for shell in 0..basis.nsh {
+            let support=basis.intcut*(resident.minimum[shell].recip()+resident.minimum[projector].recip())*(1.0+1e-5);
+            domain.push([shell,projector],[shells[shell][0] as usize,shells[projector][0] as usize],0.0,support,0,0.0,0.0,false)?;
         }
-        let pairs = build.storage("ACP derivative pair tile", batch)?;
+    }
+    let directory=domain.record(build,&resident.geometry,structure.natoms)?;
+    let pairs=build.output::<Pair>("ACP derivative pair window",capacity)?;
+    for first in (0..domain.extent).step_by(capacity) {
+        let count=(domain.extent-first).min(capacity);
+        directory.window(build,first,count,&pairs)?;
         let ip = build.uniform(
             "ACP integral parameters",
             &IntegralParams {
                 counts: [
-                    u32n(batch.len())?,
+                    u32n(count)?,
                     u32n(shells.len())?,
                     u32n(structure.natoms)?,
                     u32n(primitive)?,
@@ -159,17 +130,17 @@ pub(super) fn append(
         build.workgroups(
             "gxtb_response_integral_cartesian_main",
             &bindings,
-            batch.len(),
+            count,
         )?;
         build.workgroups(
             "gxtb_response_integral_spherical_main",
             &bindings,
-            batch.len(),
+            count,
         )?;
         let cp = build.uniform(
             "ACP contraction parameters",
             &Params {
-                counts: [u32n(n)?, u32n(naux)?, u32n(batch.len())?, u32n(sph_stride)?],
+                counts: [u32n(n)?, u32n(naux)?, u32n(count)?, u32n(sph_stride)?],
                 layout: [0; 4],
                 cell,
             },
@@ -186,12 +157,11 @@ pub(super) fn append(
                 (8, &resident.positions),
                 (9, &records),
             ],
-            batch.len(),
+            count,
         )?;
         let mut routes = vec![Vec::new(); rows.len];
-        for (k, p) in batch.iter().enumerate() {
-            let i = owners[p.info[0] as usize][0] as usize;
-            let j = owners[p.info[1] as usize][0] as usize;
+        for k in 0..count {
+            let [i,j]=domain.owners(first+k);
             let base = u32n(k * 32)?;
             for a in 0..3 {
                 routes[rows.post_gradient + 3 * i + a].push(base + a as u32);
@@ -203,43 +173,8 @@ pub(super) fn append(
             routes[rows.post_cn + j].push(base + 25);
             routes[rows.normal_qeff + i].push(base + 28);
         }
-        build.gather(&routes, batch.len() * 32, &records, output, true)?;
-        batch.clear();
-        Ok(())
-    };
-    for (p, projector) in projectors.iter().enumerate() {
-        for (s, shell) in shell_inputs.iter().enumerate() {
-            let min_alpha = shell
-                .primitives
-                .iter()
-                .map(|p| p.exponent as f64)
-                .fold(f64::INFINITY, f64::min);
-            let beta = projector.exponent as f64;
-            let reduced = min_alpha * beta / (min_alpha + beta);
-            for &r in &images {
-                let displacement = structure.positions[projector.atom as usize]
-                    - structure.positions[shell.atom as usize]
-                    + Vector3::from(r);
-                // Conservative topology only: the device recurrence applies
-                // the exact primitive cutoff after f32 input lowering.
-                if reduced * displacement.norm_squared() > basis.intcut * (1.0 + 1e-5) {
-                    continue;
-                }
-                let mut image = integer_image(&inverse, r)?;
-                for a in 0..3 {
-                    image[a] = -image[a];
-                }
-                batch.push(Pair {
-                    info: [u32n(s)?, u32n(shell_inputs.len() + p)?, 0, 0],
-                    image_scale: image,
-                });
-                if batch.len() == capacity {
-                    flush(&mut batch, build)?;
-                }
-            }
-        }
+        build.gather(&routes, count * 32, &records, output, true)?;
     }
-    flush(&mut batch, build)?;
     Ok(())
 }
 
@@ -296,8 +231,12 @@ mod tests {
                 0.0,
             ]
         });
+        let owner = context.prepare_periodic_one_electron_f32(
+            &Model::from_gxtb_tables(&s).unwrap(), &s, &prepared.state, &prepared.h0_basis, basis,
+        ).unwrap();
+        let acp = &owner.periodic_geometry.as_ref().unwrap().acp;
         append(
-            &mut build, &s, &prepared, sources, &input, rows, &output, cell,
+            &mut build, &s, &prepared, acp, sources, &input, rows, &output, cell,
         )
         .unwrap();
         let graph = build.finish();

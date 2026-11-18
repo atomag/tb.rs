@@ -388,3 +388,112 @@ fn d4_molecular_main(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invoc
     }
     if lane==0u {store(i,expand_owned(partial_hi[0]));store(n+i,expand_owned(partial_lo[0]));}
 }
+@group(0) @binding(8) var<storage,read_write> lattice_kernel:array<f32>;
+
+@compute @workgroup_size(64)
+fn gxtb_d4_lattice_matrix_main(@builtin(workgroup_id) group:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>,@builtin(local_invocation_index) lane:u32) {
+    let index=group.x+group.y*grid.x;
+    let n=params.counts.y;
+    if index>=n*n {return;}
+    let i=index/n;
+    let j=index%n;
+    let count=arrayLength(&periodic);
+    let words=(count+31u)/32u;
+    let task=tasks[0];
+    let ai=atoms[i];
+    let aj=atoms[j];
+    let reference=sqrt(3.0*ai.descriptor.z*aj.descriptor.z);
+    var total:D4Sum4;
+    for(var word=lane;word<words;word+=64u) {
+        var mask=0u;
+        for(var bit=0u;bit<min(32u,count-32u*word);bit++) {
+            let image=bitcast<vec4<i32>>(periodic[32u*word+bit]);
+            let delta=ai.position.xyz-aj.position.xyz-shift(image);
+            let squared=dot(delta,delta);
+            if squared<2.220446049250313e-16 {continue;}
+            if squared<=tasks[1].p3.x*tasks[1].p3.x {mask|=1u<<bit;}
+            if i>=j && squared<=task.p3.x*task.p3.x {
+                total=d4_accumulate4(total,vec4<f32>(pair_kernel(sqrt(squared),reference,task).x,0.0,0.0,0.0),0u);
+            }
+        }
+        neighbor_bits[index*words+word]=mask;
+    }
+    partial_hi[lane].gi=total.hi;partial_lo[lane].gi=total.lo;
+    workgroupBarrier();
+    for(var stride=32u;stride!=0u;stride/=2u) {
+        if lane<stride {
+            var sum=D4Sum4(partial_hi[lane].gi,partial_lo[lane].gi);
+            sum=d4_accumulate4(d4_accumulate4(sum,partial_hi[lane+stride].gi,0u),partial_lo[lane+stride].gi,0u);
+            partial_hi[lane].gi=sum.hi;partial_lo[lane].gi=sum.lo;
+        }
+        workgroupBarrier();
+    }
+    if lane==0u && i>=j {
+        let value=-factors[index].x*(partial_hi[0].gi.x+partial_lo[0].gi.x);
+        if !finite4(vec4<f32>(value)) {atomicOr(&status,8u);return;}
+        lattice_kernel[index]=value;
+        if i!=j {lattice_kernel[j*n+i]=value;}
+    }
+}
+
+fn finish_lattice_response(owner:u32,lane:u32,n:u32,sum:Expansion) {
+    partial_hi[lane]=sum.hi;partial_lo[lane]=sum.lo;
+    workgroupBarrier();
+    for(var stride=32u;stride!=0u;stride/=2u) {
+        if lane<stride {
+            let merged=accumulate(accumulate(Expansion(partial_hi[lane],partial_lo[lane]),partial_hi[lane+stride]),partial_lo[lane+stride]);
+            partial_hi[lane]=merged.hi;partial_lo[lane]=merged.lo;
+        }
+        workgroupBarrier();
+    }
+    if lane==0u {store(owner,expand_owned(partial_hi[0]));store(n+owner,expand_owned(partial_lo[0]));}
+}
+
+@compute @workgroup_size(64)
+fn gxtb_d4_lattice_atm_main(@builtin(workgroup_id) group:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>,@builtin(local_invocation_index) lane:u32) {
+    let owner=group.x+group.y*grid.x;
+    let n=params.counts.y;
+    if owner>=n {return;}
+    let words=(arrayLength(&periodic)+31u)/32u;
+    let base=owner*n*words;
+    var sum:Expansion;
+    let atm_task=tasks[1];
+    if atm_task.p1.z!=0.0 {
+        for(var upper=lane;upper<n*words;upper+=64u) {
+            var selected=neighbor_bits[base+upper];
+            while selected!=0u {
+                let bit=firstTrailingBit(selected);selected&=selected-1u;
+                let j=upper/words;
+                let ij=bitcast<vec4<i32>>(periodic[(upper%words)*32u+bit]);
+                for(var lower=0u;lower<=upper;lower++) {
+                    var earlier=neighbor_bits[base+lower];
+                    if lower==upper {earlier&=(1u<<bit)-1u;}
+                    while earlier!=0u {
+                        let kbit=firstTrailingBit(earlier);earlier&=earlier-1u;
+                        var task=atm_task;
+                        task.atoms=vec4<u32>(owner,j,lower/words,3u);task.image_j=ij;
+                        task.image_k=bitcast<vec4<i32>>(periodic[(lower%words)*32u+kbit]);
+                        sum=accumulate(sum,owned_response(evaluate_task(task,3u),3u));
+                    }
+                }
+            }
+        }
+    }
+    finish_lattice_response(owner,lane,n,sum);
+}
+
+@compute @workgroup_size(64)
+fn gxtb_d4_lattice_pair_main(@builtin(workgroup_id) group:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>,@builtin(local_invocation_index) lane:u32) {
+    let owner=group.x+group.y*grid.x;
+    let n=params.counts.y;
+    if owner>=n {return;}
+    var sum:Expansion;
+    let count=arrayLength(&periodic);
+    for(var site=lane;site<n*count;site+=64u) {
+        var task=tasks[0];
+        task.atoms=vec4<u32>(owner,site/count,0u,2u);
+        task.image_j=bitcast<vec4<i32>>(periodic[site%count]);
+        sum=accumulate(sum,owned_response(evaluate_task(task,2u),2u));
+    }
+    finish_lattice_response(owner,lane,n,sum);
+}

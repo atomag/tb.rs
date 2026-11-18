@@ -549,6 +549,7 @@ impl WebGpuContext {
         let one_electron = super::gxtb_prepared::GxtbOneElectronResident {
             nao: n,
             hamiltonian: self.create_storage("g-xTB resident SCF Fock H0", h0)?,
+            periodic_geometry: None,
             overlap: self.create_storage("g-xTB resident SCF overlap", overlap)?,
             integrals: self
                 .create_storage("g-xTB resident SCF Fock integrals", &packed_integrals)?,
@@ -735,6 +736,7 @@ impl WebGpuContext {
         let one_electron = super::gxtb_prepared::GxtbOneElectronResident {
             nao: n,
             hamiltonian: self.create_storage("g-xTB resident SCF Fock H0", &h0_f32)?,
+            periodic_geometry: None,
             overlap: self.create_storage("g-xTB resident SCF overlap", &overlap_f32)?,
             integrals: self
                 .create_storage("g-xTB resident SCF Fock integrals", &packed_integrals)?,
@@ -768,7 +770,7 @@ impl WebGpuContext {
             hamiltonian: h0_buffer,
             overlap: overlap_buffer,
             integrals: integral_buffer,
-            integral_tiles: _,
+            ..
         } = one_electron;
         let square = n
             .checked_mul(n)

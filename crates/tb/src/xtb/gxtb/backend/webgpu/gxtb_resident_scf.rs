@@ -239,6 +239,7 @@ struct GxtbResidentScfControl {
     potential_energy: wgpu::Buffer,
     total_energy: wgpu::Buffer,
     control: wgpu::Buffer,
+    initial_control: wgpu::Buffer,
     potential_pipeline: wgpu::ComputePipeline,
     potential_bind_group: wgpu::BindGroup,
     total_pipeline: wgpu::ComputePipeline,
@@ -480,6 +481,11 @@ impl GxtbResidentScfControl {
             potential_energy,
             total_energy,
             control,
+            initial_control: context.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("resident initial SCF control"),
+                contents: bytemuck::bytes_of(&initial_control),
+                usage: wgpu::BufferUsages::COPY_SRC,
+            }),
             potential_pipeline,
             potential_bind_group,
             total_pipeline,
@@ -1546,15 +1552,8 @@ impl GxtbResidentCanonicalMacrocycle {
             && self.classical.is_some()
     }
 
-    fn reset(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) -> Result<()> {
-        context.write_buffer(
-            &self.control.control,
-            0,
-            bytemuck::bytes_of(&GxtbResidentScfControlGpu {
-                flags: [1, 0, 0, 0],
-                ..GxtbResidentScfControlGpu::zeroed()
-            }),
-        );
+    fn reset(&self, encoder: &mut wgpu::CommandEncoder) -> Result<()> {
+        encoder.copy_buffer_to_buffer(&self.control.initial_control, 0, &self.control.control, 0, self.control.initial_control.size());
         encoder.clear_buffer(self.diis.state(), 0, None);
         encoder.clear_buffer(&self.control.external_status, 0, None);
         // A zero history length makes stale history unreachable until overwritten.
@@ -1575,7 +1574,7 @@ impl GxtbResidentCanonicalMacrocycle {
         encoder: &mut wgpu::CommandEncoder,
         density: Option<&[f32]>,
         density_beta: Option<&[f32]>,
-        populations: &super::super::GxtbMullikenStateF32,
+        populations: Option<&super::super::GxtbMullikenStateF32>,
     ) -> Result<()> {
         if let Some(density) = density {
             if density.len() != self.square || !density.iter().all(|x| x.is_finite()) {
@@ -1600,9 +1599,9 @@ impl GxtbResidentCanonicalMacrocycle {
             })?;
             context.write_buffer(target, 0, bytemuck::cast_slice(density_beta));
         }
-        self.density_fock
-            .mulliken()
-            .write_state(context, populations)?;
+        if let Some(seed) = populations {
+            self.density_fock.mulliken().write_state(context, seed)?;
+        }
         let guard = context
             .gxtb_scf_fock
             .lock()
@@ -1616,12 +1615,11 @@ impl GxtbResidentCanonicalMacrocycle {
                 label: Some("resident initial population-to-Fock"),
                 ..Default::default()
             });
-            self.density_fock.encode_potential_in_pass_with_cursor(
-                context,
-                fock,
-                &mut pass,
-                &mut cursor,
-            )?;
+            if populations.is_some() {
+                self.density_fock.encode_potential_in_pass_with_cursor(context, fock, &mut pass, &mut cursor)?;
+            } else {
+                self.density_fock.encode_in_pass_with_cursor(context, fock, &mut pass, &mut cursor)?;
+            }
             self.kfock_coefficients
                 .encode_in_pass_with_cursor(context, &mut pass, &mut cursor);
             self.kfock.encode_bootstrap_fock_passes(context, &mut pass);
@@ -2367,7 +2365,7 @@ impl GxtbResidentCanonicalMacrocycle {
 /// Geometry-static potential and AO-Fock resources must already be prepared in
 /// the [`WebGpuContext`]. This boundary owns graph composition, the complete
 /// indirect macrocycle budget, one submission, and one terminal readback.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub(crate) struct GxtbResidentScfExecutionInputF32<'a> {
     pub(crate) progress_callback: Option<&'a crate::scf::ScfProgressCallback>,
     pub(crate) external_field: Option<[f32; 3]>,
@@ -2378,7 +2376,7 @@ pub(crate) struct GxtbResidentScfExecutionInputF32<'a> {
     pub(crate) restart_device_state: bool,
     /// Explicit restart request; usable only while the geometry-owned graph survives.
     pub(crate) restart_spectral_basis: bool,
-    pub(crate) initial_populations: &'a super::super::GxtbMullikenStateF32,
+    pub(crate) initial_populations: Option<&'a super::super::GxtbMullikenStateF32>,
     pub(crate) build_xmat: bool,
     pub(crate) electron_counts: [f32; 2],
     pub(crate) max_jacobi_sweeps: usize,
@@ -2399,7 +2397,7 @@ pub(crate) struct GxtbResidentScfExecutionInputF32<'a> {
     pub(crate) repulsion_model: &'a crate::xtb::gxtb::Model,
     pub(crate) pre_scf: &'a crate::xtb::gxtb::PreparedSystem,
     pub(crate) repulsion_charge_parameters: &'a [[f32; 4]],
-    pub(crate) d4: &'a crate::disp::d4::GxtbD4SRevResidentF32,
+    pub(crate) d4: &'a ScfDispersion,
 }
 
 /// Terminal state decoded from one resident g-xTB SCF submission.
@@ -2459,8 +2457,124 @@ impl WebGpuContext {
         prepared: &crate::xtb::gxtb::PreparedSystem,
         structure: &mctc::io::Structure,
         cutoff: f64,
-        d4: &crate::disp::d4::GxtbD4SRevResidentF32,
+        d4: &PeriodicD4,
     ) -> Result<(ndarray::Array2<f64>, ndarray::Array2<f64>)> {
+        let count = 1 + 3 * structure.natoms + 9;
+        self.finish_nuclear_response(model, prepared, structure, cutoff, d4, true, |encoder, buffers| {
+            self.begin_readback_many(encoder, buffers, "periodic gradient and sigma observables")?.wait_decode(|slices| {
+                let control = pod_slice_from_bytes::<GxtbResidentScfControlGpu>(slices[3], 1, "response SCF control")?[0];
+                let exchange_status = pod_slice_from_bytes::<u32>(slices[1], 1, "response exchange status")?[0];
+                let source_status = pod_slice_from_bytes::<u32>(slices[2], 1, "response source status")?[0];
+                let physical_status = pod_slice_from_bytes::<u32>(slices[4], 1, "direct response status")?[0];
+                if control.flags[2] == 0 || control.flags[3] != 0 || exchange_status | source_status | physical_status != 0 {
+                    return Err(Error::Numerical(format!(
+                        "resident response rejected SCF/status: converged={} scf={} exchange={} sources={} physical={}",
+                        control.flags[2], control.flags[3], exchange_status, source_status, physical_status)));
+                }
+                let values = pod_slice_from_bytes::<[f32; 2]>(slices[0], count, "response observables")?;
+                if values[0] != [1.0, 0.0] || values.iter().flatten().any(|v| !v.is_finite()) {
+                    return Err(Error::Numerical("resident response is nonfinite or lost its source sentinel".into()));
+                }
+                let value = |i: usize| f64::from(values[i][0]) + f64::from(values[i][1]);
+                let gradient = ndarray::Array2::from_shape_fn((structure.natoms, 3), |(a,c)| value(1+3*a+c));
+                let sigma = ndarray::Array2::from_shape_fn((3,3), |(r,c)| value(1+3*structure.natoms+3*r+c));
+                Ok((gradient, sigma))
+            })
+        })
+    }
+
+    pub(crate) fn gxtb_device_nuclear_gradient(
+        &self,
+        model: &crate::xtb::gxtb::Model,
+        prepared: &crate::xtb::gxtb::PreparedSystem,
+        structure: &mctc::io::Structure,
+        cutoff: f64,
+        d4: &PeriodicD4,
+    ) -> Result<crate::xtb::gxtb::ResidentNuclearGradient> {
+        self.finish_nuclear_response(model, prepared, structure, cutoff, d4, false, |mut encoder, buffers| {
+            let rows = self.create_output::<[f32; 2]>("nuclear gradient snapshot", 1 + 3 * structure.natoms + 9)?;
+            let status = self.create_output::<u32>("nuclear gradient snapshot status", 5)?;
+            encoder.copy_buffer_to_buffer(buffers[0].0, 0, &rows, 0, buffers[0].1 as u64);
+            encoder.copy_buffer_to_buffer(buffers[3].0, 8, &status, 0, 8);
+            for (index, source) in [buffers[1].0, buffers[2].0, buffers[4].0].into_iter().enumerate() {
+                encoder.copy_buffer_to_buffer(source, 0, &status, (index as u64 + 2) * 4, 4);
+            }
+            self.queue.submit([encoder.finish()]);
+            Ok(crate::xtb::gxtb::ResidentNuclearGradient {
+                device: self.device.clone(), queue: self.queue.clone(), rows, status, natoms: structure.natoms,
+            })
+        })
+    }
+
+    pub(crate) fn check_trajectory_device(&self) -> Result<()> { self.shared.check_health() }
+
+    pub(crate) fn submit_trial_force(&self,trial:&PeriodicTrialIntegrals,d4:&PeriodicD4,
+        packet:&crate::xtb::gxtb::ResidentNuclearGradient)->Result<()> {
+        let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let result = self.queue_trial_force(trial, d4, packet);
+        for scope in [validation, internal, memory] {
+            if let Some(error) = block_on(scope.pop()) {
+                return Err(Error::External(format!("resident trajectory submission: {error}")));
+            }
+        }
+        result
+    }
+
+    fn queue_trial_force(&self,trial:&PeriodicTrialIntegrals,d4:&PeriodicD4,
+        packet:&crate::xtb::gxtb::ResidentNuclearGradient)->Result<()> {
+        let mut retained=self.gxtb_resident_scf.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let graph=retained.as_mut().ok_or_else(||Error::InvalidInput("missing resident trajectory SCF".into()))?;
+        if graph.nspin!=1 || graph.terminal.is_none() || graph.nuclear_response.is_none() {
+            return Err(Error::InvalidInput("device trajectory requires a restricted, certified bulk force graph".into()));
+        }
+        let mut encoder=self.device.create_command_encoder(&Default::default());
+        encoder.clear_buffer(&packet.status, 0, None);
+        trial.encode(self,&mut encoder);
+        graph.canonical_orbitals_valid=false;
+        graph.reset(&mut encoder)?;
+        d4.encode(self,&mut encoder);
+        {
+            let guard=self.gxtb_potential.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.as_ref().and_then(|p|p.periodic_plan.as_ref()).ok_or_else(||Error::InvalidInput("missing periodic trajectory potential".into()))?.encode(self,&mut encoder);
+        }
+        encoder.copy_buffer_to_buffer(trial.status(),0,&graph.control.external_status,4,4);
+        graph.encode_initial_fock(self,&mut encoder,None,None,None)?;
+        for first in (0..graph.max_cycles).step_by(4) {
+            let end=(first+4).min(graph.max_cycles);
+            graph.encode_iteration_range(self,&mut encoder,first..end,None,true,false)?;
+            self.submit(encoder.finish());
+            encoder=self.device.create_command_encoder(&Default::default());
+        }
+        graph.encode_certified_terminal(self,&mut encoder)?;
+        graph.density_fock.encode_final_atom_scalar(self,&mut encoder);
+        let classical=graph.classical.as_ref().ok_or_else(||Error::InvalidInput("missing classical energy graph".into()))?;
+        classical.encode_static(self,&mut encoder);
+        classical.encode_total(self,&mut encoder);
+        graph.encode_canonical_orbitals(self,&mut encoder)?;
+        graph.spectral.encode_weighted_density(self,&mut encoder)?;
+        let response=graph.nuclear_response.as_ref().unwrap();
+        let mut encoder=response.encode(self,encoder);
+        encoder.copy_buffer_to_buffer(&response.output,0,&packet.rows,0,packet.rows.size());
+        encoder.copy_buffer_to_buffer(graph.final_control(),8,&packet.status,0,8);
+        for (slot,status) in [&response.exchange.status,&response.sources.status,&response.status].into_iter().enumerate() {
+            encoder.copy_buffer_to_buffer(status,0,&packet.status,8+4*slot as u64,4);
+        }
+        self.submit(encoder.finish());
+        self.check_trajectory_device()
+    }
+
+    fn finish_nuclear_response<T>(
+        &self,
+        model: &crate::xtb::gxtb::Model,
+        prepared: &crate::xtb::gxtb::PreparedSystem,
+        structure: &mctc::io::Structure,
+        cutoff: f64,
+        d4: &PeriodicD4,
+        validates_output: bool,
+        finish: impl FnOnce(wgpu::CommandEncoder, &[(&wgpu::Buffer, usize)]) -> Result<T>,
+    ) -> Result<T> {
         use super::gxtb_resident_response::{
             ResidentExchangeResponse, ResidentNuclearResponse, ResidentSourceInputs, ResidentSources,
         };
@@ -2471,6 +2585,9 @@ impl WebGpuContext {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let graph = retained.as_mut().ok_or_else(|| Error::InvalidInput(
             "resident nuclear response has no accepted SCF graph".into()))?;
+        if graph.nspin != 1 || structure.num_unpaired != 0 {
+            return Err(Error::InvalidInput("resident nuclear response requires a restricted state".into()));
+        }
         graph.spectral.prepare_weighted_density(self)?;
         if graph.nuclear_response.as_ref().is_none_or(|r| r.cutoff != cutoff) {
             let geometry = crate::xtb::gxtb::response::geometry::GeometryResponse::prepare(
@@ -2516,34 +2633,15 @@ impl WebGpuContext {
         let response = graph.nuclear_response.as_ref().expect("prepared response graph");
         let encoder = response.encode(self, encoder);
         let count = 1 + 3 * structure.natoms + 9;
-        let result = self.begin_readback_many(encoder, &[
+        let result = finish(encoder, &[
             (&response.output, count * size_of::<[f32; 2]>()),
             (&response.exchange.status, size_of::<u32>()),
             (&response.sources.status, size_of::<u32>()),
             (graph.final_control(), size_of::<GxtbResidentScfControlGpu>()),
             (&response.status, size_of::<u32>()),
-        ], "periodic gradient and sigma observables")?.wait_decode(|slices| {
-            let control = pod_slice_from_bytes::<GxtbResidentScfControlGpu>(slices[3], 1, "response SCF control")?[0];
-            let exchange_status = pod_slice_from_bytes::<u32>(slices[1], 1, "response exchange status")?[0];
-            let source_status = pod_slice_from_bytes::<u32>(slices[2], 1, "response source status")?[0];
-            let physical_status = pod_slice_from_bytes::<u32>(slices[4], 1, "direct response status")?[0];
-            if control.flags[2] == 0 || control.flags[3] != 0 || exchange_status | source_status | physical_status != 0 {
-                return Err(Error::Numerical(format!(
-                    "resident response rejected SCF/status: converged={} scf={} exchange={} sources={} physical={}",
-                    control.flags[2], control.flags[3], exchange_status, source_status, physical_status)));
-            }
-            let values = pod_slice_from_bytes::<[f32; 2]>(slices[0], count, "response observables")?;
-            if values[0] != [1.0, 0.0] || values.iter().flatten().any(|v| !v.is_finite()) {
-                return Err(Error::Numerical("resident response is nonfinite or lost its source sentinel".into()));
-            }
-            let value = |i: usize| f64::from(values[i][0]) + f64::from(values[i][1]);
-            let gradient = ndarray::Array2::from_shape_fn((structure.natoms, 3), |(a,c)| value(1+3*a+c));
-            let sigma = ndarray::Array2::from_shape_fn((3,3), |(r,c)| value(1+3*structure.natoms+3*r+c));
-            Ok((gradient, sigma))
-        });
-        if result.is_ok() {
+        ]);
+        if validates_output && result.is_ok() {
             graph.canonical_orbitals_valid = true;
-            graph.nuclear_response.as_mut().expect("validated response graph").mark_accepted();
         }
         result
     }
@@ -3101,11 +3199,7 @@ impl WebGpuContext {
         let internal_scope = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let memory_scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let d4 = Some(GxtbResidentD4InputF32 {
-            kernel_matrix: &input.d4.kernel_matrix,
-            charge_parameters: &input.d4.charge_parameters,
-            atom_count: input.atom_count,
-        });
+        let d4 = Some(input.d4.input());
         let mut retained = self
             .gxtb_resident_scf
             .lock()
@@ -3173,7 +3267,10 @@ impl WebGpuContext {
             let (orthogonalizer, orthogonalizer_status) = match cached_orthogonalizer {
                 Some(pair) => pair,
                 None => {
-                    let pair = self.lowdin_from_overlap_f32(&overlap_buffer, n)?;
+                    let pair = if let Some(geometry)=input.pre_scf.device_one_electron.as_ref().and_then(|one|one.periodic_geometry.as_ref()) {
+                        let metric=geometry.metric(self,&overlap_buffer,n)?;
+                        (metric.result.clone(),metric.status.clone())
+                    } else {self.lowdin_from_overlap_f32(&overlap_buffer,n)?};
                     if let Some(fock) = self
                         .gxtb_scf_fock
                         .lock()
@@ -3207,7 +3304,10 @@ impl WebGpuContext {
                     atom_count: input.atom_count,
                     max_local_shells: input.max_local_shells,
                     kfock_coefficients: GxtbKfockResidentCoefficientInputF32 {
-                        pair_base_sp: input.kfock_pair_base_sp,
+                        pair_base_sp: match input.pre_scf.device_one_electron.as_ref().and_then(|one|one.periodic_geometry.as_ref()).and_then(|geometry|geometry.gamma.as_ref()) {
+                            Some(gamma)=>KfockPairBase::Device(&gamma.matrix),
+                            None=>KfockPairBase::Host(input.kfock_pair_base_sp),
+                        },
                         pair_prefactor: input.kfock_pair_prefactor,
                         ao_shell: input.kfock_ao_shell,
                         ao_coefficients: input.kfock_ao_coefficients,
@@ -3239,10 +3339,9 @@ impl WebGpuContext {
         graph.density_fock.update_external_field(self, input.external_field);
         graph.canonical_orbitals_valid = false;
         if !reuse {
-            graph.classical = Some(GxtbResidentClassicalGraph::new(
+            graph.classical = Some(input.d4.classical(
                 self,
                 graph.final_total_energy(),
-                input.d4,
                 input
                     .pre_scf
                     .atomic_increment_energies
@@ -3284,7 +3383,7 @@ impl WebGpuContext {
             .classical
             .as_ref()
             .expect("resident classical graph prepared above");
-        let mut classical_static_pending = !reuse;
+        let mut classical_static_pending = !reuse || matches!(input.d4, ScfDispersion::Bulk(_));
         let mut checkpoint_output = None;
         // Bound native command residency as well as individual command buffers.
         // Scalar checkpoints avoid encoding the unused remainder of the SCF budget;
@@ -3342,7 +3441,16 @@ impl WebGpuContext {
                         );
                     }
                 }
-                graph.reset(self, &mut batch)?;
+                graph.reset(&mut batch)?;
+                if let ScfDispersion::Bulk(plan) = input.d4 {
+                    plan.encode(self, &mut batch);
+                    let guard=self.gxtb_potential.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.as_ref().and_then(|p|p.periodic_plan.as_ref()).ok_or_else(||Error::InvalidInput("bulk SCF requires resident electrostatics".into()))?.encode(self,&mut batch);
+                }
+                if let Some(geometry) = input.pre_scf.device_one_electron.as_ref()
+                    .and_then(|owner| owner.periodic_geometry.as_ref()) {
+                    batch.copy_buffer_to_buffer(&geometry.descriptors.status, 0, &graph.control.external_status, 4, 4);
+                }
                 if let Some((density, density_beta)) = restart_density.as_ref() {
                     if (independent_restart || !reuse) && density != graph.density_fock.density() {
                         batch.copy_buffer_to_buffer(
@@ -4208,7 +4316,7 @@ mod tests {
                 atom_count: 1,
                 max_local_shells: 1,
                 kfock_coefficients: GxtbKfockResidentCoefficientInputF32 {
-                    pair_base_sp: &pair_base_sp,
+                    pair_base_sp: crate::scf::f32_native::KfockPairBase::Host(&pair_base_sp),
                     pair_prefactor: &pair_prefactor,
                     ao_shell: &TINY_AO_TO_SHELL,
                     ao_coefficients: &ao_coefficients,
@@ -4319,7 +4427,7 @@ mod tests {
             let mut encoder = context
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-            graph.reset(&context, &mut encoder).unwrap();
+            graph.reset(&mut encoder).unwrap();
             graph
                 .encode_iteration_budget(&context, &mut encoder, None)
                 .unwrap();
@@ -4515,7 +4623,7 @@ mod tests {
             reference_atom: &reference_atom,
         };
         let coefficient_input = GxtbKfockResidentCoefficientInputF32 {
-            pair_base_sp: &pair_base_sp,
+            pair_base_sp: crate::scf::f32_native::KfockPairBase::Host(&pair_base_sp),
             pair_prefactor: &pair_prefactor,
             ao_shell: &ao_to_shell,
             ao_coefficients: &ao_coefficients,
@@ -4909,14 +5017,14 @@ mod tests {
         let mut bootstrap = context
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        graph.reset(&context, &mut bootstrap).unwrap();
+        graph.reset(&mut bootstrap).unwrap();
         graph
             .encode_initial_fock(
                 &context,
                 &mut bootstrap,
                 Some(&expected_spectral.densities[0]),
                 None,
-                &expected_base.mulliken,
+                Some(&expected_base.mulliken),
             )
             .unwrap();
         let initial_fock = context
@@ -5405,7 +5513,7 @@ mod tests {
                     0,
                     bytemuck::cast_slice(&TINY_INITIAL_FOCK),
                 );
-                graph.reset(&context, &mut encoder).unwrap();
+                graph.reset(&mut encoder).unwrap();
             }
             let mut commands = Vec::with_capacity(graph.max_cycles.div_ceil(4));
             for first in (0..graph.max_cycles).step_by(4) {
@@ -5463,7 +5571,7 @@ mod tests {
                 assert_eq!(delta.pipeline_compilations, 0);
                 assert_eq!(delta.submissions, 1);
                 assert_eq!(delta.hard_waits, 1);
-                assert_eq!(delta.upload_calls, 2);
+                assert_eq!(delta.upload_calls, 1);
             } else {
                 reference = Some(result);
             }

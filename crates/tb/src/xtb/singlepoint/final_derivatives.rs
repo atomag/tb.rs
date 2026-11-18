@@ -2,14 +2,18 @@
 
 fn resident_periodic_response_requested(
     mol: &Structure, calc: &impl PreparedXtbSystem, accuracy: &ScfOptions,
-) -> bool {
-    cfg!(feature = "webgpu")
-        && calc.h0.is_gxtb() && mol.periodic == PeriodicBoundary::Bulk
-        && !calc.is_spin_polarized()
-        && mol.num_unpaired == 0
-        && accuracy.initial_magnetic_moments.is_none()
-        && accuracy.gxtb_execution.scf.resolve_for_geometry(calc.basis.nao(), mol.periodic)
-            .uses_resident_scf()
+) -> Result<bool> {
+    let resident = calc.h0.is_gxtb() && accuracy.gxtb_execution.scf
+        .resolve_for_geometry(calc.basis.nao(), mol.periodic).uses_resident_scf();
+    if resident && (!cfg!(feature = "webgpu") || mol.periodic != PeriodicBoundary::Bulk
+        || calc.is_spin_polarized() || mol.num_unpaired != 0
+        || accuracy.initial_magnetic_moments.is_some())
+    {
+        return Err(Error::InvalidInput(
+            "resident g-xTB nuclear response requires WebGPU and a restricted bulk Gamma-point state".into(),
+        ));
+    }
+    Ok(resident)
 }
 
 /// Compute the full post-SCF gradient and stress ladder in tblite order.
@@ -24,7 +28,7 @@ fn compute_final_derivatives(
     exchange_shell_potential_handoff: Option<ArrayView1<'_, Real>>,
 ) -> Result<FinalDerivativeOutput> {
     #[cfg(feature = "webgpu")]
-    if resident_periodic_response_requested(mol, calc, accuracy) {
+    if resident_periodic_response_requested(mol, calc, accuracy)? {
         if capture_periodic_trace {
             return Err(Error::InvalidInput("resident response does not materialize the CPU writer trace".into()));
         }
@@ -37,7 +41,7 @@ fn compute_final_derivatives(
         let d4 = owner.resident_d4.as_ref().ok_or_else(|| Error::InvalidInput(
             "resident response has no prepared revD4 charge law".into()))?;
         let (gradient, sigma) = context.gxtb_resident_nuclear_response(
-            &owner.model, prepared, mol, accuracy.integral_cutoff, d4,
+            &owner.model, prepared, mol, accuracy.integral_cutoff, d4.bulk()?,
         )?;
         return Ok(FinalDerivativeOutput { gradient, sigma,
             #[cfg(feature = "gxtb-audit")]

@@ -361,7 +361,7 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
     let kernels = wgsl_kernels().collect::<Vec<_>>();
     let mut identities = BTreeSet::new();
     let mut parsed_sources = BTreeSet::new();
-    assert_eq!(kernels.len(), 276); // Two CC layout-copy entries and two open-shell RDM entries.
+    assert_eq!(kernels.len(), 302);
     for entry in [
         "gxtb_bloch_algebra_main",
         "gxtb_bloch_transform_main",
@@ -497,7 +497,7 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
             }
         }
     }
-    assert_eq!(parsed_sources.len(), 173); // Includes the staged CC layout-copy and open-shell RDM modules.
+    assert_eq!(parsed_sources.len(), 181);
 }
 
 #[test]
@@ -506,7 +506,7 @@ fn f32_native_spirv_registry() {
     // build.rs validates the IR before emitting each module. Check the embedded
     // catalog separately: source-free builds intentionally have no `source` field.
     let kernels = wgsl_kernels().collect::<Vec<_>>();
-    assert_eq!(kernels.len(), 278); // The build also discovers shared D4 entries.
+    assert_eq!(kernels.len(), 306); // The build also discovers shared D4 entries.
     let mut identities = BTreeSet::new();
     for kernel in &kernels {
         assert!(identities.insert((kernel.source_name, kernel.entry_point)));
@@ -2256,7 +2256,7 @@ fn webgpu_resident_kfock_coefficients_match_released_charge_scaling() {
         .gxtb_kfock_resident_coefficients_f32(
             &shell_state,
             GxtbKfockResidentCoefficientInputF32 {
-                pair_base_sp: &pair_base_sp,
+                pair_base_sp: crate::scf::f32_native::KfockPairBase::Host(&pair_base_sp),
                 pair_prefactor: &pair_prefactor,
                 ao_shell: &ao_shell,
                 ao_coefficients: &ao_coefficients,

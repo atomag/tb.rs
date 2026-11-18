@@ -35,6 +35,7 @@ pub(super) struct BlockJacobiState {
     pub(super) norms: [f32; 4],
 }
 
+#[derive(Debug)]
 struct JacobiPass {
     pipeline: wgpu::ComputePipeline,
     bind_group: wgpu::BindGroup,
@@ -87,6 +88,7 @@ impl JacobiPass {
 /// Two-sided block Jacobi: U^T A U and V U, with disjoint 32-column pivots.
 /// The cyclic scalar rotation is the one used by jacobi_eigensolve_main.wgsl;
 /// dispatch boundaries provide ordering between full-matrix transformations.
+#[derive(Debug)]
 pub(super) struct BlockJacobiGraph {
     initial: JacobiPass,
     rounds: Vec<[JacobiPass; 2]>,

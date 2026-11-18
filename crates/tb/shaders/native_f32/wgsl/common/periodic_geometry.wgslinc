@@ -1,0 +1,20 @@
+fn periodic_round(v: vec3<f32>) -> vec3<f32> {
+    return bitcast<vec3<f32>>(bitcast<vec3<u32>>(v) ^ vec3<u32>(bitcast<u32>(periodic_data[0].z)));
+}
+fn periodic_difference(a: vec3<f32>, b: vec3<f32>) -> array<vec3<f32>,2> {
+    let high = periodic_round(a-b);
+    let back = periodic_round(a-high);
+    let low = periodic_round(periodic_round(a-periodic_round(high+back)) + periodic_round(back-b));
+    return array<vec3<f32>,2>(high,low);
+}
+fn periodic_displacement(row_atom: u32, col_atom: u32, image: u32) -> array<vec3<f32>,2> {
+    let nat = u32(periodic_data[0].x);
+    let row = 1u + nat + 2u * row_atom;
+    let col = 1u + nat + 2u * col_atom;
+    let translation = 1u + 3u * nat + 2u * image;
+    let delta = periodic_difference(periodic_data[col].xyz,periodic_data[row].xyz);
+    let shifted = periodic_difference(delta[0],periodic_data[translation].xyz);
+    let low = delta[1] + shifted[1] + periodic_data[col+1u].xyz
+        - periodic_data[row+1u].xyz - periodic_data[translation+1u].xyz;
+    return array<vec3<f32>,2>(shifted[0],low);
+}

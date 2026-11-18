@@ -10,6 +10,7 @@ mod tests;
 #[path = "gxtb_direct_response_tests.rs"]
 mod direct_tests;
 
+#[derive(Debug)]
 pub(crate) struct Step {
     pipeline: wgpu::ComputePipeline,
     bind_group: wgpu::BindGroup,

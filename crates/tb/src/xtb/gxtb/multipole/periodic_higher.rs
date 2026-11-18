@@ -79,6 +79,28 @@ impl Electrostatics {
     }
 
     pub(crate) fn higher_rank_images(&self, structure: &Structure) -> Result<Vec<[Real; 3]>> {
+        let mut lo = structure.positions.first().ok_or_else(|| Error::InvalidInput("empty DQ/QQ structure".into()))?.coords;
+        let mut hi = lo;
+        for position in &structure.positions {
+            lo = lo.inf(&position.coords);
+            hi = hi.sup(&position.coords);
+        }
+        self.higher_rank_images_with_diameter(structure, (hi - lo).norm())
+    }
+
+    #[cfg(feature = "webgpu")]
+    pub(crate) fn moving_higher_rank_images(&self, structure: &Structure) -> Result<Vec<[Real; 3]>> {
+        let cell = &structure.lattice.as_ref().ok_or_else(|| Error::InvalidInput("DQ/QQ requires lattice".into()))?.vectors;
+        let mut diameter = 0.0_f64;
+        for second in [-1.0, 1.0] {
+            for third in [-1.0, 1.0] {
+                diameter = diameter.max((cell.column(0) + second * cell.column(1) + third * cell.column(2)).norm());
+            }
+        }
+        self.higher_rank_images_with_diameter(structure, diameter)
+    }
+
+    fn higher_rank_images_with_diameter(&self, structure: &Structure, diameter: Real) -> Result<Vec<[Real; 3]>> {
         if structure.periodic != PeriodicBoundary::Bulk {
             return Err(Error::InvalidInput(
                 "physical periodic DQ/QQ currently requires bulk PBC".into(),
@@ -95,17 +117,9 @@ impl Electrostatics {
         if !inv.iter().all(|x| x.is_finite()) || structure.natoms == 0 {
             return Err(Error::InvalidInput("invalid DQ/QQ cell".into()));
         }
-        let mut lo = structure.positions[0].coords;
-        let mut hi = lo;
-        for r in &structure.positions {
-            for a in 0..3 {
-                lo[a] = lo[a].min(r[a]);
-                hi[a] = hi[a].max(r[a]);
-            }
-        }
         // If |T| > cutoff + diameter, every |r_j-r_i+T| exceeds the cutoff.
         // The small relative margin covers rounding in the norm comparisons.
-        let search = (self.higher_rank_cutoff[0] + (hi - lo).norm())
+        let search = (self.higher_rank_cutoff[0] + diameter)
             * (1.0 + 64.0 * Real::EPSILON);
         let mut count = 1usize;
         for a in 0..3 {

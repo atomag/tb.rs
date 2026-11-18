@@ -51,6 +51,11 @@ impl Truncation {
     }
 }
 
+#[cfg(feature="webgpu")]
+pub(crate) fn boundary_polynomial(radii:Truncation, reference:f64, hardness:f64)->Result<[f64;3]> {
+    Ok(Radial::new(radii,reference,hardness)?.polynomial)
+}
+
 struct Radial {
     radii: Truncation,
     reference: f64,

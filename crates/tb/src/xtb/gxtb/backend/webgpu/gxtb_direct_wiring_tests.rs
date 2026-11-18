@@ -14,9 +14,12 @@ fn direct_wiring_classical_intermediates_match_cpu_owners() {
     structure.positions[2].x += 0.037;
     structure.positions[4].y -= 0.021;
     let model = Model::from_gxtb_tables(&structure).unwrap();
-    let prepared = model
+    let mut prepared = model
         .prepare_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
         .unwrap();
+    prepared.device_one_electron = Some(context.prepare_periodic_one_electron_f32(
+        &model, &structure, &prepared.state, &prepared.h0_basis, &prepared.acp_basis,
+    ).unwrap());
     let basis = &prepared.acp_basis;
     let cn = prepared.state.coordination_numbers().internal();
     let sources = Sources::new(basis.nao(), basis.nsh, structure.natoms, structure.natoms).unwrap();
@@ -129,12 +132,32 @@ fn direct_wiring_classical_intermediates_match_cpu_owners() {
     let final_output = context
         .create_output::<[f32; 2]>("wiring final observables", rows.final_len())
         .unwrap();
+    let periodic = PeriodicD4::new(&context, &model, &prepared, &structure, &D4Dispersion::from_gxtb(&structure)).unwrap();
+    let mut encoder = context.device.create_command_encoder(&Default::default());
+    periodic.encode(&context, &mut encoder);
+    let nat = structure.natoms;
+    let status = &prepared.device_one_electron.as_ref().unwrap().periodic_geometry.as_ref().unwrap().descriptors.status;
+    context.begin_readback_many(encoder, &[(&periodic.matrix, nat*nat*4), (&periodic.atm, 256*nat), (status,4)], "periodic D4 reference")
+        .unwrap().wait_decode(|bytes| {
+            assert_eq!(pod_slice_from_bytes::<u32>(bytes[2],1,"D4 status")?[0],0);
+            let matrix = pod_slice_from_bytes::<f32>(bytes[0],nat*nat,"D4 matrix")?;
+            assert!(d4.kernel_matrix[0].abs() > 1e-7);
+            for (&actual,&expected) in matrix.iter().zip(&d4.kernel_matrix) {
+                assert!((actual-expected).abs() < 2e-8+5e-5*expected.abs(), "D4 matrix {actual} != {expected}");
+            }
+            let records = pod_slice_from_bytes::<[f32;32]>(bytes[1],2*nat,"D4 ATM")?;
+            for (atom, &expected) in d4.periodic_atm.as_ref().unwrap().iter().enumerate() {
+                let actual=f64::from(records[atom][11])+f64::from(records[nat+atom][11]);
+                assert!((actual-expected).abs() < 2e-9+5e-5*expected.abs(), "D4 ATM {atom}: {actual} != {expected}");
+            }
+            Ok(())
+        }).unwrap();
     let mut graph = PhysicalResponse::new(
         &context,
         &model,
         &prepared,
         &structure,
-        &d4,
+        &periodic,
         sources,
         &input,
         rows,
@@ -208,7 +231,6 @@ fn direct_wiring_classical_intermediates_match_cpu_owners() {
             .collect::<Vec<_>>();
         context.write_buffer(&input, 0, bytemuck::cast_slice(&packed));
         let before = context.telemetry.snapshot();
-        let was_ready = graph.descriptor_primal_ready;
         let mut encoder = context.device.create_command_encoder(&Default::default());
         encoder.clear_buffer(&output, 0, None);
         encoder.copy_buffer_to_buffer(&input, 0, &output, 0, 8);
@@ -229,12 +251,7 @@ fn direct_wiring_classical_intermediates_match_cpu_owners() {
             })
             .unwrap();
         let io = context.telemetry.snapshot().delta_since(before);
-        let skipped = if was_ready { graph.descriptor_primal_steps.len() } else { 0 };
-        assert_eq!(io.dispatches as usize, graph.steps.len() - skipped);
-        assert!(!graph.descriptor_primal_steps.is_empty());
-        assert_eq!(graph.descriptor_primal_ready, was_ready, "encoding cannot certify a primal cache");
-        graph.mark_accepted();
-        eprintln!("WIRING_PRIMAL_CACHE reused={was_ready} saved_dispatches={skipped} dispatches={}", io.dispatches);
+        assert_eq!(io.dispatches as usize, graph.steps.len());
         if std::env::var_os("CTB_STRESS_STAGE_DIAGNOSTIC").is_some() {
             let mut previous = [0.0; 9];
             for &(label, end) in &graph.stress_stages {
@@ -399,7 +416,10 @@ fn direct_wiring_classical_intermediates_match_cpu_owners() {
         if label == "rebuilt" {
             // Reassemble the geometry owners once as an independent replay
             // oracle: cached and recomputed responses must match bitwise.
-            graph.descriptor_primal_ready = false;
+            let mut encoder = context.device.create_command_encoder(&Default::default());
+            prepared.device_one_electron.as_ref().unwrap().periodic_geometry.as_ref().unwrap()
+                .descriptors.encode(&context, &mut encoder);
+            context.submit(encoder.finish());
         }
         context.write_buffer(&input, 0, bytemuck::cast_slice(packed));
         let before = context.telemetry.snapshot();
@@ -428,8 +448,7 @@ fn direct_wiring_classical_intermediates_match_cpu_owners() {
         assert_eq!(io.buffer_allocations, 0);
         assert_eq!(io.pipeline_compilations, 0);
         assert_eq!(io.upload_bytes, 0);
-        let skipped = if graph.descriptor_primal_ready { graph.descriptor_primal_steps.len() } else { 0 };
-        assert_eq!(io.dispatches as usize, graph.steps.len() - skipped);
+        assert_eq!(io.dispatches as usize, graph.steps.len());
         if label == "invalid" {
             assert_ne!(status, 0);
         } else {

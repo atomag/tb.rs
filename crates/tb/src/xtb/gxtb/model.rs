@@ -1965,6 +1965,9 @@ impl Model {
         self.local_response = table;
     }
 
+    #[cfg(feature="webgpu")]
+    pub(crate) fn exchange_truncation(&self)->Option<super::GammaExchangeTruncation> { self.gamma_exchange_truncation }
+
     pub(crate) fn set_gamma_exchange_truncation(&mut self, radii: Option<super::GammaExchangeTruncation>) {
         self.gamma_exchange_truncation = radii;
     }
@@ -2607,9 +2610,11 @@ impl Model {
             #[cfg(feature = "webgpu")]
             {
                 if let Some(context) = webgpu {
-                    let buffers = context.gxtb_prepared_one_electron_buffers_f32(
-                        structure, &state, &h0_basis, &acp_basis,
-                    )?;
+                    let buffers = if structure.periodic == PeriodicBoundary::Bulk {
+                        context.prepare_periodic_one_electron_f32(self, structure, &state, &h0_basis, &acp_basis)?
+                    } else {
+                        context.gxtb_prepared_one_electron_buffers_f32(structure, &state, &h0_basis, &acp_basis)?
+                    };
                     device_one_electron = Some(buffers);
                     Some(())
                 } else {

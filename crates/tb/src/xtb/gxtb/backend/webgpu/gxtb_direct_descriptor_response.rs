@@ -27,7 +27,9 @@ struct LuParams {
     values: [f32; 4],
 }
 
+#[derive(Debug)]
 pub(super) struct Descriptors {
+    pub(super) positions: wgpu::Buffer,
     pub(super) basis_atoms: [wgpu::Buffer; 2],
     params: wgpu::Buffer,
     atoms: wgpu::Buffer,
@@ -46,11 +48,12 @@ impl Descriptors {
     pub(super) fn prepare(
         build: &mut Recorder<'_>,
         model: &Model,
-        prepared: &PreparedSystem,
         structure: &Structure,
         cell: [[f32; 4]; 3],
+        cn: &wgpu::Buffer,
+        geometry: &wgpu::Buffer,
     ) -> Result<Self> {
-        if model.eeqbc_fragment_spec().is_some() || prepared.eeqbc_fragment_spec.is_some() {
+        if model.eeqbc_fragment_spec().is_some() {
             return Err(Error::InvalidInput(
                 "resident GPU EEQBC-Fragment charge response is unavailable; use CPU f64".into(),
             ));
@@ -70,14 +73,23 @@ impl Descriptors {
         let direct_count = topology.direct_images.len();
         images.extend_from_slice(&topology.direct_images);
         let ws_start = images.len();
-        images.extend_from_slice(&topology.pair_images);
+        images.extend_from_slice(&topology.ws_images);
+        let lattice = &structure.lattice.as_ref().ok_or_else(|| Error::InvalidInput("missing EEQBC cell".into()))?.vectors;
+        let mut shifts = Vec::with_capacity(2 * topology.ws_images.len());
+        for image in &topology.ws_images {
+            let point = lattice * Vector3::new(f64::from(image[0]), f64::from(image[1]), f64::from(image[2]));
+            let high = [point.x as f32, point.y as f32, point.z as f32, 0.0];
+            shifts.push(high);
+            shifts.push([(point.x-f64::from(high[0])) as f32,(point.y-f64::from(high[1])) as f32,
+                (point.z-f64::from(high[2])) as f32,0.0]);
+        }
         let mut atoms = Vec::with_capacity(nat);
         let mut pairs = Vec::with_capacity(product(nat, nat)?);
-        for (i, p) in structure.positions.iter().enumerate() {
-            let z = usize::from(structure.elements[i].atomic_number());
+        for element in &structure.elements {
+            let z = usize::from(element.atomic_number());
             let e = parameters.element(z)?;
             atoms.push([
-                [p.x as f32, p.y as f32, p.z as f32, 0.0],
+                [0.0; 4],
                 [
                     e.hardness as f32,
                     e.hardness_charge as f32,
@@ -104,11 +116,8 @@ impl Descriptors {
                     .ok_or_else(|| Error::InvalidInput("missing EEQ pair VdW radius".into()))?
                     * 0.5
                     * (e.vdw_radius_scale + ej.vdw_radius_scale);
-                let pair = i * nat + j;
-                let first = topology.pair_offsets[pair] as usize;
-                let end = topology.pair_offsets[pair + 1] as usize;
                 pairs.push(EeqPair {
-                    topology: [u32n(ws_start + first)?, u32n(end - first)?, 0, 0],
+                    topology: [0;4],
                     values: [radius as f32, 0.0, 0.0, 0.0],
                 });
             }
@@ -143,6 +152,11 @@ impl Descriptors {
             build.output::<f32>("EEQ direct constrained system", product(extent, extent)?)?;
         let records = build.output::<[f32; 32]>("EEQ direct response records", nat)?;
         let status = build.status.clone();
+        let dims = build.uniform("EEQ image mask dimensions", &[u32n(nat)?,u32n(ws_start)?,u32n(topology.ws_images.len())?,0]);
+        let shifts = build.storage("EEQ cell translations", &shifts)?;
+        let positions = build.output::<[f32;4]>("periodic canonical positions", nat)?;
+        build.invocations("gxtb_eeqbc_image_mask_main", &[(0,&dims),(1,geometry),(2,&shifts),
+            (3,&atoms),(4,&pairs),(5,&status),(6,&positions)], product(nat,nat)?)?;
         let bindings = [
             (0, &params),
             (1, &atoms),
@@ -212,17 +226,7 @@ impl Descriptors {
             };
             constants.push([pack(normal), pack(h0)]);
         }
-        let cn = prepared
-            .state
-            .coordination_numbers()
-            .qvszp()
-            .iter()
-            .map(|&v| {
-                let hi = v as f32;
-                [hi, (v - f64::from(hi)) as f32]
-            })
-            .collect::<Vec<_>>();
-        let cn = build.storage("q-vSZP geometric coordination values", &cn)?;
+        let cn = cn.clone();
         let constants = build.storage("q-vSZP dual descriptor constants", &constants)?;
         let normal = build.output::<[[f32; 4]; 2]>("q-vSZP device normal atoms", nat)?;
         let h0 = build.output::<[[f32; 4]; 2]>("q-vSZP device H0 atoms", nat)?;
@@ -245,6 +249,7 @@ impl Descriptors {
             )?;
         }
         Ok(Self {
+            positions,
             basis_atoms: [normal, h0],
             params,
             atoms,
@@ -265,7 +270,7 @@ impl Descriptors {
         &self,
         build: &mut Recorder<'_>,
         structure: &Structure,
-        prepared: &PreparedSystem,
+        images: &wgpu::Buffer,
         positions: &wgpu::Buffer,
         cell: [[f32; 4]; 3],
         rows: Rows,
@@ -353,17 +358,6 @@ impl Descriptors {
             ],
             nat,
         )?;
-        let lattice = &structure.lattice.as_ref().expect("validated cell").vectors;
-        let inverse = lattice
-            .try_inverse()
-            .ok_or_else(|| Error::InvalidInput("singular q-vSZP CN cell".into()))?;
-        let images = prepared
-            .state
-            .translations()
-            .rows()
-            .into_iter()
-            .map(|v| integer_image(&inverse, [v[0], v[1], v[2]]))
-            .collect::<Result<Vec<_>>>()?;
         let radii = structure
             .elements
             .iter()
@@ -372,42 +366,8 @@ impl Descriptors {
                     .ok_or_else(|| Error::InvalidInput("missing q-vSZP radius".into()))
             })
             .collect::<Result<Vec<_>>>()?;
-        // q-vSZP uses the complete caller-owned image list.  Derive one finite
-        // shader cutoff that includes every noncentral pair/image without
-        // materializing those tasks.
-        let mut cutoff = 1.0_f64;
-        for i in 0..nat {
-            for j in 0..=i {
-                for &image in &images {
-                    let r = structure.positions[i]
-                        - structure.positions[j]
-                        - lattice * Vector3::new(
-                            image[0] as f64,
-                            image[1] as f64,
-                            image[2] as f64,
-                        );
-                    let r2 = r.norm_squared();
-                    if r2 >= 1.0e-12 {
-                        cutoff = cutoff.max(r2.sqrt() + 1.0);
-                    }
-                }
-            }
-        }
-        cn_response::append_windowed_domain(
-            build,
-            structure,
-            &atoms,
-            cell,
-            &images,
-            &radii,
-            3.75,
-            cutoff,
-            0,
-            rows.post_gradient,
-            rows.post_cn,
-            Some(rows.post_sigma),
-            output,
-        )
+        cn_response::Domain::from_images(build,images,&radii)?.append(build,&atoms,cell,
+            0,0.0,3.75,rows.post_gradient,rows.post_sigma,output)
     }
 }
 fn lu_params(extent: usize, pivot: usize, transpose: bool) -> Result<LuParams> {

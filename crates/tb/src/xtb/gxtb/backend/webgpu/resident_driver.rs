@@ -398,6 +398,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             basis,
             wavefunction: &wfn,
         },
+        prepared.device_one_electron.as_ref(),
     )?;
     let initial_density = if restart_device_state {
         Vec::new()
@@ -409,68 +410,72 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
     } else {
         checked_f32_vec(wfn.density[1].iter().copied(), "initial beta density")?
     };
-    let mut multipole_input = MultipoleInputScratch::default();
-    let multipoles_charge = multipole_input.prepare(&wfn, nat, 0)?;
-    let charge_dipoles = multipoles_charge.dipoles.to_owned();
-    let charge_quadrupoles = multipoles_charge.quadrupoles_fortran.to_owned();
-    let (magnet_dipoles, magnet_quadrupoles) = if spin.nspin == 2 {
-        let multipoles_magnet = multipole_input.prepare(&wfn, nat, 1)?;
-        (
-            Some(multipoles_magnet.dipoles.to_owned()),
-            Some(multipoles_magnet.quadrupoles_fortran.to_owned()),
-        )
+    let initial_populations = if restart_device_state {
+        None
     } else {
-        (None, None)
-    };
-    let initial_populations = crate::scf::f32_native::GxtbMullikenStateF32 {
-        shell: (0..basis.nsh)
-            .map(|sh| {
-                [
-                    wfn.qsh[0][sh] as f32,
-                    if spin.nspin == 2 {
-                        wfn.qsh[1][sh] as f32
-                    } else {
-                        0.0
-                    },
-                ]
-            })
-            .collect(),
-        atom: (0..nat)
-            .map(|at| {
-                [
-                    wfn.qat[0][at] as f32,
-                    if spin.nspin == 2 {
-                        wfn.qat[1][at] as f32
-                    } else {
-                        0.0
-                    },
-                ]
-            })
-            .collect(),
-        dipole: (0..nat)
-            .map(|atom| {
-                [
-                    std::array::from_fn(|axis| charge_dipoles[[axis, atom]] as f32),
-                    if let Some(mag) = magnet_dipoles.as_ref() {
-                        std::array::from_fn(|axis| mag[[axis, atom]] as f32)
-                    } else {
-                        [0.0; 3]
-                    },
-                ]
-            })
-            .collect(),
-        quadrupole: (0..nat)
-            .map(|atom| {
-                [
-                    std::array::from_fn(|axis| charge_quadrupoles[[axis, atom]] as f32),
-                    if let Some(mag) = magnet_quadrupoles.as_ref() {
-                        std::array::from_fn(|axis| mag[[axis, atom]] as f32)
-                    } else {
-                        [0.0; 6]
-                    },
-                ]
-            })
-            .collect(),
+        let mut multipole_input = MultipoleInputScratch::default();
+        let multipoles_charge = multipole_input.prepare(&wfn, nat, 0)?;
+        let charge_dipoles = multipoles_charge.dipoles.to_owned();
+        let charge_quadrupoles = multipoles_charge.quadrupoles_fortran.to_owned();
+        let (magnet_dipoles, magnet_quadrupoles) = if spin.nspin == 2 {
+            let multipoles_magnet = multipole_input.prepare(&wfn, nat, 1)?;
+            (
+                Some(multipoles_magnet.dipoles.to_owned()),
+                Some(multipoles_magnet.quadrupoles_fortran.to_owned()),
+            )
+        } else {
+            (None, None)
+        };
+        Some(crate::scf::f32_native::GxtbMullikenStateF32 {
+            shell: (0..basis.nsh)
+                .map(|sh| {
+                    [
+                        wfn.qsh[0][sh] as f32,
+                        if spin.nspin == 2 {
+                            wfn.qsh[1][sh] as f32
+                        } else {
+                            0.0
+                        },
+                    ]
+                })
+                .collect(),
+            atom: (0..nat)
+                .map(|at| {
+                    [
+                        wfn.qat[0][at] as f32,
+                        if spin.nspin == 2 {
+                            wfn.qat[1][at] as f32
+                        } else {
+                            0.0
+                        },
+                    ]
+                })
+                .collect(),
+            dipole: (0..nat)
+                .map(|atom| {
+                    [
+                        std::array::from_fn(|axis| charge_dipoles[[axis, atom]] as f32),
+                        if let Some(mag) = magnet_dipoles.as_ref() {
+                            std::array::from_fn(|axis| mag[[axis, atom]] as f32)
+                        } else {
+                            [0.0; 3]
+                        },
+                    ]
+                })
+                .collect(),
+            quadrupole: (0..nat)
+                .map(|atom| {
+                    [
+                        std::array::from_fn(|axis| charge_quadrupoles[[axis, atom]] as f32),
+                        if let Some(mag) = magnet_quadrupoles.as_ref() {
+                            std::array::from_fn(|axis| mag[[axis, atom]] as f32)
+                        } else {
+                            [0.0; 6]
+                        },
+                    ]
+                })
+                .collect(),
+        })
     };
     if !context.gxtb_scf_fock_resident_matches(0, n, spin.nspin, basis_layout.nshell, nat) {
         let prepared = pre_scf_components.as_deref().ok_or_else(|| {
@@ -479,7 +484,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         let one_electron = if let Some(buffers) = prepared.device_one_electron.as_ref() {
             buffers.clone()
         } else if structure.periodic == PeriodicBoundary::Bulk {
-            context.upload_gxtb_periodic_one_electron(prepared)?
+            return Err(Error::InvalidInput("resident bulk g-xTB SCF requires the device-prepared periodic Hamiltonian".into()));
         } else {
             context.gxtb_prepared_one_electron_buffers_f32(
                 structure, &prepared.state, &prepared.h0_basis, &prepared.acp_basis,
@@ -495,10 +500,13 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         let dispersion = prepared_dispersion.as_ref().ok_or_else(|| {
             Error::InvalidInput("resident final energy requires native D4S-rev".into())
         })?;
-        let cache = dcache.as_deref_mut().ok_or_else(|| {
-            Error::InvalidInput("resident D4S-rev requires a mutable geometry cache".to_string())
-        })?;
-        *resident_d4 = Some(dispersion.prepare_d4srev_resident_f32(structure, cache)?);
+        use crate::scf::f32_native::{PeriodicD4, ScfDispersion};
+        *resident_d4 = Some(if structure.periodic == PeriodicBoundary::Bulk {
+            ScfDispersion::Bulk(PeriodicD4::new(context, model, prepared, structure, dispersion)?)
+        } else {
+            let cache = dcache.as_deref_mut().ok_or_else(|| Error::InvalidInput("finite D4 requires its geometry cache".into()))?;
+            context.finite_scf_dispersion(dispersion.prepare_d4srev_resident_f32(structure, cache)?)?
+        });
     }
     let d4_prepared = resident_d4.as_ref().expect("prepared geometry-static resident D4");
     let half_electrons = 0.5 * target_electrons as f32;
@@ -517,7 +525,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         materialize_host_state,
         restart_device_state,
         restart_spectral_basis,
-        initial_populations: &initial_populations,
+        initial_populations: initial_populations.as_ref(),
         build_xmat,
         electron_counts,
         // The finite 2/6-sweep micro-budgets do not cover periodic band

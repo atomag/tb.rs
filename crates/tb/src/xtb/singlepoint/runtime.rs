@@ -241,6 +241,33 @@ impl SinglepointExecutionRuntime {
             .is_some_and(|runtime| runtime.resident_state_pending)
     }
 
+    #[cfg(feature = "webgpu")]
+    pub(crate) fn resident_nuclear_gradient(&self, structure: &Structure) -> Result<gxtb::ResidentNuclearGradient> {
+        let owner = self.scf.gxtb_runtime().ok_or_else(|| Error::InvalidInput("missing g-xTB force runtime".into()))?;
+        let context = owner.webgpu.as_ref().ok_or_else(|| Error::InvalidInput("missing g-xTB force device".into()))?;
+        let prepared = owner.pre_scf_components.as_deref().ok_or_else(|| Error::InvalidInput("missing g-xTB force geometry".into()))?;
+        let d4 = owner.resident_d4.as_ref().ok_or_else(|| Error::InvalidInput("missing g-xTB force dispersion".into()))?;
+        let key = self.preparation.ok_or_else(|| Error::InvalidInput("missing g-xTB preparation settings".into()))?;
+        context.gxtb_device_nuclear_gradient(&owner.model, prepared, structure, key.integral_cutoff, d4.bulk()?)
+    }
+
+    #[cfg(feature="webgpu")]
+    pub(crate) fn bind_trial(&self,trial:&wgpu::Buffer,failure:&wgpu::Buffer)->Result<crate::scf::f32_native::PeriodicTrialIntegrals> {
+        let owner=self.scf.gxtb_runtime().ok_or_else(||Error::InvalidInput("missing trajectory runtime".into()))?;
+        let one=owner.pre_scf_components.as_ref().and_then(|p|p.device_one_electron.as_ref()).ok_or_else(||Error::InvalidInput("missing trajectory integral buffers".into()))?;
+        one.bind_trial_integrals(owner.webgpu.as_ref().ok_or_else(||Error::InvalidInput("missing trajectory GPU".into()))?,trial,failure)
+    }
+
+    #[cfg(feature="webgpu")]
+    pub(crate) fn take_force_context(&mut self)->Result<(Box<crate::scf::f32_native::WebGpuContext>,crate::scf::f32_native::PeriodicD4)> {
+        let owner=self.scf.gxtb_runtime_mut().ok_or_else(||Error::InvalidInput("missing trajectory runtime".into()))?;
+        let Some(crate::scf::f32_native::ScfDispersion::Bulk(d4))=owner.resident_d4.take() else {
+            return Err(Error::InvalidInput("missing bulk trajectory dispersion".into()));
+        };
+        let context=owner.webgpu.take().ok_or_else(||Error::InvalidInput("missing trajectory device".into()))?;
+        Ok((Box::new(context),d4))
+    }
+
     pub(crate) fn gpu_telemetry(&self) -> Option<crate::diagnostics::WebGpuTelemetrySnapshot> {
         #[cfg(feature = "webgpu")]
         {

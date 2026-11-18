@@ -2691,6 +2691,7 @@ mod gxtb_h1_field;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_kfock.rs"]
 mod gxtb_kfock;
 pub(crate) use gxtb_kfock::{
+    KfockPairBase,
     GxtbKfockDirectInputF32, GxtbKfockDirectOutputF32, GxtbKfockDynamicInputF32,
     GxtbKfockResidentCoefficientInputF32, GxtbKfockResidentCoefficientOutputF32,
     GxtbKfockShellMetaF32,
@@ -2705,6 +2706,7 @@ mod gxtb_one_electron;
 mod gxtb_pair;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_periodic.rs"]
 mod gxtb_periodic;
+pub(crate) use gxtb_periodic::PeriodicTrialIntegrals;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_bloch.rs"]
 mod gxtb_bloch;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_potential.rs"]
@@ -2723,6 +2725,8 @@ mod gxtb_resident_fock;
 mod gxtb_resident_repulsion;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_resident_response.rs"]
 mod gxtb_resident_response;
+pub(crate) use gxtb_resident_response::PeriodicD4;
+pub(crate) use gxtb_resident_d4::ScfDispersion;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_direct_resident_response.rs"]
 mod gxtb_direct_resident_response;
 #[path = "../../xtb/gxtb/backend/webgpu/gxtb_resident_scf.rs"]

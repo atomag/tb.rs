@@ -15,6 +15,7 @@ pub(crate) struct IntegralTiles {
 }
 
 impl IntegralTiles {
+    pub(crate) fn consider(n: usize) -> bool { n >= 256 }
     /// Retain whole tiles touched by potentially nonzero shell pairs. This
     /// prefilter proves that *all* primitives fail the existing intcut test.
     /// In particular a*b/(a+b) >= min(a,b)/2. The extra factor of two below
@@ -28,7 +29,7 @@ impl IntegralTiles {
         intcut: f64,
         distance_squared: impl Fn(usize, usize) -> f64,
     ) -> Result<Option<Self>> {
-        if n < 256 {
+        if !Self::consider(n) {
             return Ok(None);
         }
         if starts.len() != counts.len()
@@ -86,7 +87,7 @@ impl IntegralTiles {
         n: usize,
         integrals: &crate::electronic::integrals::HamiltonianIntegrals,
     ) -> Result<Option<Self>> {
-        if n < 256 {
+        if !Self::consider(n) {
             return Ok(None);
         }
         let side = n.div_ceil(TILE);

@@ -109,6 +109,7 @@ pub(crate) fn ensure_potential_resident(
     shell_tb: &mut Expansion,
     spin: &Polarization,
     input: ScfMethodInput<'_>,
+    one:Option<&crate::scf::f32_native::GxtbOneElectronResident>,
 ) -> Result<bool> {
     let periodic = input.structure.periodic == mctc::io::PeriodicBoundary::Bulk;
     if !periodic {
@@ -168,7 +169,7 @@ pub(crate) fn ensure_potential_resident(
             .map(|&value| value as f32)
             .collect::<Vec<_>>();
         let charge = &shell_tb.second_order().effective_coulomb().charge;
-        let generated = context.gxtb_periodic_tb_static_f32(
+        let generated = context.resident_tb_plan(
             input.structure,
             input.basis,
             shell_hardness,
@@ -176,6 +177,7 @@ pub(crate) fn ensure_potential_resident(
             charge.rcut as f32,
             charge.hubbard_screening.unwrap_or(0.0) as f32,
             shell_tb.translations(),
+            one.ok_or_else(||Error::InvalidInput("resident bulk TB needs one-electron buffers".into()))?,
         )?;
         (Vec::new(), Vec::new(), Some(generated))
     } else {
@@ -258,9 +260,7 @@ pub(crate) fn ensure_potential_resident(
         &second_kernel,
         periodic_tb_static
             .as_ref()
-            .map(|(buffer, offsite_offset, second_offset, tau_offset)| {
-                (buffer, *offsite_offset, *second_offset, *tau_offset)
-            }),
+            .map(|plan|(&plan.output,plan.offsets[0],plan.offsets[1],plan.offsets[2])),
         third_gamma.as_deref(),
         third_tau.as_deref(),
         &fourth_derivative,
@@ -271,13 +271,13 @@ pub(crate) fn ensure_potential_resident(
         damping_f32,
         weights_f32,
     )?;
-    if periodic {
-        context.prepare_gxtb_periodic_aes_f32(
+    if let Some(tb)=periodic_tb_static {
+        context.install_periodic_potential(
             input.structure,
             &reference_distances,
             &dipole_response,
             damping_f32,
-            weights_f32,
+            weights_f32,input.basis,one.expect("validated periodic geometry"),tb,
         )?;
     }
     Ok(spin_active)
@@ -295,7 +295,7 @@ pub(crate) fn prepare_fused_dynamic_inputs_into(
     // Only the resident recurrence consumes the periodic Ewald dispatch.
     // Legacy/fused pipelines retain their explicit finite-only boundary.
     ensure_finite_structure(input)?;
-    let spin_active = ensure_potential_resident(context, aes, shell_tb, spin, input)?;
+    let spin_active = ensure_potential_resident(context, aes, shell_tb, spin, input,None)?;
     let qsh = input
         .wavefunction
         .qsh
@@ -782,7 +782,7 @@ fn prepare_generation_kfock_scratch(
         &scratch.shell_meta,
         &scratch.ao_to_shell,
         GxtbKfockResidentCoefficientInputF32 {
-            pair_base_sp: &scratch.prepared.resident_pair_base_sp,
+            pair_base_sp: crate::scf::f32_native::KfockPairBase::Host(&scratch.prepared.resident_pair_base_sp),
             pair_prefactor: &scratch.prepared.resident_pair_prefactor,
             ao_shell: &scratch.prepared.resident_ao_shell,
             ao_coefficients: &scratch.prepared.resident_ao_coefficients,

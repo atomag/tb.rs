@@ -175,8 +175,11 @@ impl<'a> Graph<'a> {
         assert_eq!(size_of::<H0Shell>(), 48);
         assert_eq!(size_of::<H0Pair>(), 64);
         let params = context.create_uniform("H0 response parameters", &f.params);
+        let mut geometry = vec![[f.atoms.len() as f32, 0.0, 0.0, 0.0]];
+        geometry.extend(f.atoms.iter().map(|atom| atom.field));
+        geometry.extend(f.atoms.iter().flat_map(|atom| [atom.position_cn, [0.0; 4]]));
         let atoms = context
-            .create_storage("H0 geometric state", &f.atoms)
+            .create_storage("H0 geometric state", &geometry)
             .unwrap();
         let shells = context
             .create_storage("H0 shell tables", &f.shells)

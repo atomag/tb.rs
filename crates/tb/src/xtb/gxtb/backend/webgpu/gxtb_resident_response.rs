@@ -6,6 +6,8 @@ use crate::xtb::gxtb::response::resident::{Program, Term};
 mod kernels;
 #[path = "gxtb_direct_response.rs"]
 mod physical;
+pub(super) use physical::PeriodicDescriptors;
+pub(crate) use physical::{PeriodicD4,PeriodicGamma};
 pub(super) use kernels::{ResidentExchangeResponse, ResidentSourceInputs, ResidentSources, Step};
 
 /// A geometry-bound graph; accepted electronic inputs are read only at dispatch.
@@ -31,7 +33,7 @@ impl ResidentNuclearResponse {
         model: &crate::xtb::gxtb::Model,
         prepared: &crate::xtb::gxtb::PreparedSystem,
         structure: &mctc::io::Structure,
-        d4: &crate::disp::d4::GxtbD4SRevResidentF32,
+        d4: &PeriodicD4,
     ) -> Result<Self> {
         let intermediate = context.create_output::<[f32; 2]>(
             "periodic response intermediate adjoints", geometry.rows.len,
@@ -47,10 +49,6 @@ impl ResidentNuclearResponse {
             + physical.storage_bytes;
         Ok(Self { cutoff, output, exchange, sources, storage_bytes, status, physical,
             _intermediate: intermediate })
-    }
-
-    pub(super) fn mark_accepted(&mut self) {
-        self.physical.mark_accepted();
     }
 
     pub(super) fn encode(&self, context: &WebGpuContext, mut encoder: wgpu::CommandEncoder) -> wgpu::CommandEncoder {

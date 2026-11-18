@@ -150,7 +150,7 @@ pub(super) fn run_scf(
     // Bulk resident response builds W in the accepted device graph; the generic
     // flag also requests host W materialization and belongs to the CPU ladder.
     scf_settings.build_xmat =
-        accuracy.compute_gradient && !resident_periodic_response_requested(mol, calc, accuracy);
+        accuracy.compute_gradient && !resident_periodic_response_requested(mol, calc, accuracy)?;
     scf_settings.collect_info = false;
     scf_settings.external_electric_field = accuracy.external_electric_field;
     scf_settings.symmetrize_blocks = accuracy.symmetrize_blocks;

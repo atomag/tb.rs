@@ -865,6 +865,14 @@ impl D4Dispersion {
         self.damping
     }
 
+    #[cfg(feature = "webgpu")]
+    pub(crate) fn lattice_kernel_parameters(&self) -> ([[f32; 4]; 2], [f32; 2], f32) {
+        let screened=self.screened_pair.as_ref();
+        let pair=[self.damping.s6,self.damping.s8,self.damping.a1,self.damping.a2];
+        let atm=[screened.map_or(0.0,|p|p.beta),screened.map_or(0.0,|p|p.rs),self.damping.s9,self.damping.alp];
+        ([pair.map(|x|x as f32),atm.map(|x|x as f32)],self.cutoff_widths.map(|x|x as f32),u32::from(screened.is_some()) as f32)
+    }
+
     /// Return the real-space cutoffs.
     #[inline]
     pub const fn cutoff(&self) -> RealspaceCutoff {

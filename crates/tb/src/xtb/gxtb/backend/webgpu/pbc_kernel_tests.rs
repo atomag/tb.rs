@@ -15,11 +15,13 @@ fn periodic_one_electron_includes_image_complete_acp() {
     let structure=Structure::new(vec![Element::Oxygen,Element::Hydrogen,Element::Hydrogen],
         vec![Point3::origin(),Point3::new(1.8,0.1,0.0),Point3::new(-0.5,1.7,0.2)]).unwrap()
         .with_lattice(Lattice::new(Matrix3::new(7.0,0.3,0.2,0.0,8.0,0.4,0.0,0.0,9.0)),PeriodicBoundary::Bulk);
-    let prepared=gxtb::Model::from_gxtb_tables(&structure).unwrap().prepare_pre_scf_components_with_gxtb_defaults(&structure,0.0).unwrap();
-    let resident=context.prepare_periodic_one_electron_f32(&structure,&prepared.state,&prepared.h0_basis,&prepared.acp_basis).unwrap();
+    let model=gxtb::Model::from_gxtb_tables(&structure).unwrap();
+    let prepared=model.prepare_pre_scf_components_with_gxtb_defaults(&structure,0.0).unwrap();
+    let resident=context.prepare_periodic_one_electron_f32(&model,&structure,&prepared.state,&prepared.h0_basis,&prepared.acp_basis).unwrap();
     let actual=context.readback::<f32>(&resident.hamiltonian,resident.nao*resident.nao,"periodic full H0").unwrap();
     let error=actual.iter().zip(prepared.one_electron.hamiltonian.iter()).map(|(a,b)|(*a as f64-*b).abs()).fold(0.0,f64::max);
     assert!(prepared.one_electron.h_acp.iter().any(|x|x.abs()>1e-4));
+    assert!(prepared.one_electron.h_h1_anisotropy.iter().any(|value| value.abs() > 2e-5));
     assert!(error<2e-5,"periodic complete one-electron error {error:e}");
 }
 
@@ -469,6 +471,7 @@ fn periodic_tb_static_producer_matches_retained_cpu_owners() {
 
 #[test]
 fn webgpu_image_bitset_order() {
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
     use mctc::io::{Element,Lattice,PeriodicBoundary};
     use nalgebra::{Matrix3,Point3};
     let mut structure=Structure::new(vec![Element::Hydrogen,Element::Oxygen],
@@ -477,12 +480,16 @@ fn webgpu_image_bitset_order() {
     for wrapped in [false,true] {
         if wrapped {structure.positions[1]+=structure.lattice.as_ref().unwrap().vectors.column(1);}
         let reference=crate::periodic_pair::PeriodicPairList::new(&structure,14.0).unwrap();
-        let packed=periodic_geometry_packed_f32(&structure,Array2::zeros((2,3)).view(),14.0).unwrap();
+        let geometry=context.periodic_geometry_buffers(&structure,14.0).unwrap();
+        let mut encoder=context.device.create_command_encoder(&Default::default());
+        geometry.membership.encode(&context,&mut encoder);
+        context.submit(encoder.finish());
+        let ranges=context.readback::<u32>(&geometry.ranges, geometry.ranges.size() as usize / 4, "image membership").unwrap();
         let mut count=0;
         for i in 0..2 {for j in 0..=i {
-            let owner=i*(i+1)+2*j;let start=packed.ranges[owner] as usize;let end=packed.ranges[owner+1] as usize;
+            let owner=i*(i+1)+2*j;let start=ranges[owner] as usize;let end=ranges[owner+1] as usize;
             let mut decoded=Vec::new();
-            for (word,&mask) in packed.ranges[start..end].iter().enumerate() {
+            for (word,&mask) in ranges[start..end].iter().enumerate() {
                 let mut bits=mask;while bits!=0 {decoded.push(word*32+bits.trailing_zeros() as usize);bits&=bits-1;}
             }
             let expected:Vec<_>=reference.pairs().iter().filter(|p|p.iat==i && p.jat==j).map(|p|p.translation_index).collect();
@@ -516,6 +523,137 @@ fn webgpu_periodic_lithium_h0() {
     let expected=&cache.repulsion.matrix;
     assert!(expected[[0,0]]>1e-6,"self-image counting test must be non-vacuous");
     for (a,b) in actual.iter().zip(expected) {assert!((*a as f64-b).abs()<1e-8);}
+}
+
+#[test]
+fn periodic_basis_primitives_and_derivatives_match_descriptor() {
+    let context=WebGpuContext::request_blocking().expect("native WebGPU required");
+    let structure=Structure::new(vec![Element::Cerium,Element::Cerium],
+        vec![Point3::origin(),Point3::new(3.5,0.5,0.25)]).unwrap();
+    let charges=[0.25,-0.375];
+    let atoms=charges.map(|q|[[q as f32,0.0,0.0,0.0],[1.0,0.0,0.0,0.0]]);
+    let atoms=context.create_storage("basis test charges",&atoms).unwrap();
+    let status=context.create_output::<u32>("basis test status",1).unwrap();
+    let table=crate::xtb::qvszp::gxtb_qvszp_basis_table();
+    for h0 in [false,true] {
+        let (basis,shells)=if h0 {
+            (table.gxtb_h0_basis_set(&structure,&charges).unwrap(),table.gxtb_h0_element_shell_descriptors(58).unwrap())
+        } else {
+            (table.gxtb_descriptor_basis_set(&structure,&charges).unwrap(),table.gxtb_element_shell_descriptors(58).unwrap())
+        };
+        assert!(shells.iter().any(|s|s.angular==3));
+        let plan=PeriodicBasis::new(&context,&structure,&basis,h0,&atoms,&status).unwrap();
+        let mut encoder=context.device.create_command_encoder(&Default::default());
+        plan.encode(&context,&mut encoder);
+        context.submit(encoder.finish());
+        assert_eq!(context.readback::<u32>(&status,1,"basis status").unwrap(),[0]);
+        let forward=context.readback::<[f32;4]>(&plan.forward,plan.nprim,"basis primitive test").unwrap();
+        let response=context.readback::<[f32;4]>(&plan.response,plan.nprim,"basis derivative test").unwrap();
+        let mut index=0;
+        for charge in charges {for shell in &shells {
+            let state=shell.normalization_state(charge).unwrap();
+            let values=shell.materialized_coefficients(state).unwrap();
+            let derivatives=shell.materialized_coefficient_derivatives(state).unwrap();
+            for (local,&expected) in values.iter().enumerate() {
+                let value=f64::from(forward[index][1])+f64::from(forward[index][3]);
+                let delta=(value-expected).abs();
+                assert!(delta<2e-10*(1.0+expected.abs()),"h0={h0} shell={} primitive={local} error={delta:e}",shell.angular);
+                let derivative=derivatives[local];
+                assert!((f64::from(response[index][2])-derivative).abs()<2e-7*(1.0+derivative.abs()));
+                index+=1;
+            }
+        }}
+        assert_eq!(index,plan.nprim);
+    }
+}
+
+#[test]
+fn descriptor_images_follow_motion_across_cell() {
+    let context = WebGpuContext::request_blocking().expect("hardware GPU required");
+    let lattice = Matrix3::identity() * 12.0;
+    let original = Structure::new(vec![Element::Hydrogen; 2], vec![
+        Point3::new(1.0, 1.0, 1.0), Point3::new(3.0, 1.0, 1.0),
+    ]).unwrap().with_lattice(Lattice::new(lattice), PeriodicBoundary::Bulk);
+    let mut moved = original.clone();
+    moved.positions[1].x = 11.0;
+    let geometry = context.create_output::<[f32; 4]>("moving image test geometry", periodic_atom_data(&original).unwrap().len()).unwrap();
+    let domain = DescriptorImages::new(&context, &original, &geometry).unwrap();
+    let mut counts = Vec::new();
+    for structure in [&original, &moved, &original] {
+        context.write_buffer(&geometry, 0, bytemuck::cast_slice(&periodic_atom_data(structure).unwrap()));
+        let mut encoder = context.device.create_command_encoder(&Default::default());
+        domain.select.encode(&context, &mut encoder);
+        context.submit(encoder.finish());
+        let actual = context.readback::<[i32;4]>(&domain.indices,domain.count,"descriptor membership").unwrap()
+            .into_iter().filter(|v| v[3] == 0).map(|v| [v[0],v[1],v[2]]).collect::<std::collections::BTreeSet<_>>();
+        let expected = crate::xtb::gxtb::gxtb_lattice_translations(structure,30.0).unwrap();
+        let reference = expected.rows().into_iter().map(|row| std::array::from_fn(|axis|(row[axis]/12.0).round() as i32)).collect();
+        assert_eq!(actual,reference);
+        counts.push(actual.len());
+    }
+    assert!(counts[1] > counts[0] && counts[2] == counts[0]);
+    let aes = crate::xtb::gxtb::multipole::electrostatics::Electrostatics::from_gxtb_tables(&original).unwrap();
+    let image = [84.0,0.0,0.0];
+    assert!(!aes.higher_rank_images(&original).unwrap().contains(&image));
+    assert!(aes.higher_rank_images(&moved).unwrap().contains(&image));
+    assert!(aes.moving_higher_rank_images(&original).unwrap().contains(&image));
+}
+
+#[test]
+fn periodic_trial_replays_one_electron_without_host_transfers() {
+    let context=WebGpuContext::request_blocking().expect("native WebGPU required");
+    let lattice=Matrix3::new(8.0,0.375,0.25,0.0,9.0,0.5,0.0,0.0,10.0);
+    let original=Structure::new(vec![Element::Oxygen,Element::Hydrogen,Element::Hydrogen],
+        vec![Point3::new(2.0,2.0,2.0),Point3::new(3.8,2.1,2.0),Point3::new(1.5,3.7,2.2)]).unwrap()
+        .with_lattice(Lattice::new(lattice),PeriodicBoundary::Bulk);
+    let mut moved=original.clone();
+    moved.positions[1].x+=0.2;
+    moved.positions[2].z-=0.14;
+    let model=Model::from_gxtb_tables(&original).unwrap();
+    let prepared=model.prepare_pre_scf_components_with_gxtb_defaults(&original,0.0).unwrap();
+    let reference=model.prepare_pre_scf_components_with_gxtb_defaults(&moved,0.0).unwrap();
+    let owner=context.prepare_periodic_one_electron_f32(&model,&original,&prepared.state,
+        &prepared.h0_basis,&prepared.acp_basis).unwrap();
+    let mut trial=Vec::new();
+    for (atom,point) in moved.positions.iter().enumerate() {
+        let unwrapped=point.coords+lattice.column(atom)*(atom as f64-1.0);
+        for value in unwrapped.iter().copied() {
+            let high=value as f32;
+            trial.push([high,(value-f64::from(high)) as f32,0.0,0.0]);
+        }
+    }
+    let trial=context.create_storage("trial electronic state",&trial).unwrap();
+    let success=context.create_storage("valid trial",&[0u32]).unwrap();
+    let failure=context.create_storage("invalid trial",&[1u32]).unwrap();
+    let refresh=owner.bind_trial_integrals(&context,&trial,&success).unwrap();
+    let rejected=owner.bind_trial_integrals(&context,&trial,&failure).unwrap();
+    let before=context.telemetry.snapshot();
+    let mut encoder=context.device.create_command_encoder(&Default::default());
+    for _ in 0..2 {refresh.encode(&context,&mut encoder);}
+    context.submit(encoder.finish());
+    let traffic=context.telemetry.snapshot().delta_since(before);
+    assert!(traffic.dispatches>0 && traffic.submissions==1);
+    assert_eq!(traffic.upload_bytes+traffic.initialization_bytes+traffic.readback_bytes,0);
+    assert_eq!(traffic.hard_waits,0);
+    let (actual,ints)=context.materialize_gxtb_one_electron(&prepared.acp_basis,&owner).unwrap();
+    let maximum=|a:&Array2<f64>,b:&Array2<f64>| a.iter().zip(b).map(|(x,y)|(x-y).abs()).fold(0.0_f64,f64::max);
+    assert!(maximum(&actual.hamiltonian,&prepared.one_electron.hamiltonian)>1.0e-3);
+    let dh=maximum(&actual.hamiltonian,&reference.one_electron.hamiltonian);
+    let ds=maximum(&ints.overlap,&reference.scf_integrals.overlap);
+    assert!(dh<2e-5 && ds<2e-5,"Verlet integral replay errors {dh:e} {ds:e}");
+    let metric=&refresh.metric;
+    assert_eq!(context.readback::<u32>(&metric.status,2,"trial metric rank").unwrap(),[0,owner.nao as u32]);
+    let values=context.readback::<f32>(&metric.result,owner.nao*owner.nao,"trial metric").unwrap();
+    let inverse=Array2::from_shape_vec((owner.nao,owner.nao),values.into_iter().map(f64::from).collect()).unwrap();
+    let identity=inverse.t().dot(&reference.scf_integrals.overlap.dot(&inverse));
+    assert!(maximum(&identity,&Array2::eye(owner.nao))<2e-5);
+    let status=&owner.periodic_geometry.as_ref().unwrap().descriptors.status;
+    assert_eq!(context.readback::<u32>(status,1,"valid electronic trial").unwrap(),[0]);
+    let mut encoder=context.device.create_command_encoder(&Default::default());
+    rejected.encode(&context,&mut encoder);
+    refresh.encode(&context,&mut encoder);
+    context.submit(encoder.finish());
+    assert_ne!(context.readback::<u32>(status,1,"rejected electronic trial").unwrap()[0]&16,0);
 }
 
 #[test]

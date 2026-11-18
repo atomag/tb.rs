@@ -61,6 +61,7 @@ struct PreparedH1ParamsGpu {
 
 #[derive(Debug, Clone)]
 pub(crate) struct GxtbOneElectronResident {
+    pub(super) periodic_geometry: Option<Arc<super::gxtb_periodic::PeriodicResponseGeometry>>,
     pub(crate) nao: usize,
     pub(crate) hamiltonian: wgpu::Buffer,
     pub(crate) overlap: wgpu::Buffer,
@@ -495,7 +496,7 @@ impl WebGpuContext {
         acp_basis: &crate::basis::BasisSet,
     ) -> Result<GxtbOneElectronResident> {
         if structure.periodic == mctc::io::PeriodicBoundary::Bulk {
-            return self.prepare_periodic_one_electron_f32(structure, state, h0_basis, acp_basis);
+            return Err(Error::InvalidInput("bulk g-xTB preparation requires its periodic descriptor model".into()));
         }
         let plan =
             gxtb_prepared_one_electron_plan_f32(structure, state, h0_basis, acp_basis, None)?;
@@ -615,6 +616,7 @@ impl WebGpuContext {
         self.dispatch_acp_hamiltonian_accumulate_f32(&acp)?;
         Ok(GxtbOneElectronResident {
             nao: plan.nao,
+            periodic_geometry: None,
             hamiltonian: output,
             overlap,
             integrals,

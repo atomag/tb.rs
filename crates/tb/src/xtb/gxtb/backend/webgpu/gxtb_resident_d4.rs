@@ -20,14 +20,38 @@ struct GxtbResidentClassicalParamsGpu {
     cutoff: [f32; 4],
 }
 
+pub(crate) enum ScfDispersion {
+    Bulk(PeriodicD4),
+    Finite {source:crate::disp::d4::GxtbD4SRevResidentF32, matrix:wgpu::Buffer},
+}
+impl WebGpuContext {
+    pub(crate) fn finite_scf_dispersion(&self, source:crate::disp::d4::GxtbD4SRevResidentF32)->Result<ScfDispersion> {
+        let matrix=self.create_storage("finite D4 geometry matrix",&source.kernel_matrix)?;
+        Ok(ScfDispersion::Finite{source,matrix})
+    }
+}
+impl ScfDispersion {
+    pub(crate) fn bulk(&self)->Result<&PeriodicD4> {
+        match self {Self::Bulk(plan)=>Ok(plan),_=>Err(Error::InvalidInput("bulk gradient requires a periodic D4 plan".into()))}
+    }
+    pub(super) fn input(&self)->GxtbResidentD4InputF32<'_> {
+        let (kernel_matrix,charge_parameters)=match self {
+            Self::Bulk(plan)=>(&plan.matrix,&plan.charge_parameters),
+            Self::Finite{matrix,source}=>(matrix,&source.charge_parameters),
+        };
+        GxtbResidentD4InputF32 {kernel_matrix,charge_parameters,atom_count:charge_parameters.len()}
+    }
+    pub(super) fn classical(&self,ctx:&WebGpuContext,energy:&wgpu::Buffer,increments:&[f64])->Result<GxtbResidentClassicalGraph> {
+        match self {
+            Self::Bulk(plan)=>GxtbResidentClassicalGraph::periodic(ctx,energy,plan,increments),
+            Self::Finite{source,..}=>GxtbResidentClassicalGraph::new(ctx,energy,source,increments),
+        }
+    }
+}
 pub(super) struct GxtbResidentClassicalGraph {
-    atom_groups: u32,
-    _buffers: [wgpu::Buffer; 5],
     pub(super) energy: wgpu::Buffer,
-    atom_pipeline: wgpu::ComputePipeline,
-    atom_bind_group: wgpu::BindGroup,
-    total_pipeline: wgpu::ComputePipeline,
-    total_bind_group: wgpu::BindGroup,
+    atom: super::gxtb_resident_response::Step,
+    total: super::gxtb_resident_response::Step,
 }
 
 impl GxtbResidentClassicalGraph {
@@ -101,102 +125,45 @@ impl GxtbResidentClassicalGraph {
         let increments = context.create_storage("resident atomic increments", &increments)?;
         let atom_energy =
             context.create_output::<[f32; 2]>("resident classical atom energies", n)?;
-        let energy = context.create_output::<[f32; 4]>("resident final energy", 1)?;
-        let atom_pipeline = context.pipeline(find_kernel("gxtb_resident_classical_main")?);
-        let atom_bind_group = context
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("resident ATM and atomic increments"),
-                layout: &atom_pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: params.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: atoms.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: c6.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: increments.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: atom_energy.as_entire_binding(),
-                    },
-                ],
-            });
-        let total_pipeline = context.pipeline(find_kernel("gxtb_resident_final_energy_main")?);
-        let total_bind_group = context
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("resident total energy"),
-                layout: &total_pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: params.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: atom_energy.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: electronic_energy.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: energy.as_entire_binding(),
-                    },
-                ],
-            });
-        Ok(Self {
-            atom_groups: div_ceil(n as u32, 64),
-            _buffers: [params, atoms, c6, increments, atom_energy],
-            energy,
-            atom_pipeline,
-            atom_bind_group,
-            total_pipeline,
-            total_bind_group,
-        })
+        let atom=super::gxtb_resident_response::Step::new(context,"gxtb_resident_classical_main",&[
+            (0,&params),(1,&atoms),(2,&c6),(3,&increments),(4,&atom_energy)
+        ],[(n as u32).div_ceil(64),1,1])?;
+        Self::finish(context,electronic_energy,params,atom_energy,atom)
     }
-
-    pub(super) fn encode_static(
-        &self,
-        context: &WebGpuContext,
-        encoder: &mut wgpu::CommandEncoder,
-    ) {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("resident classical energy"),
-            ..Default::default()
+    fn periodic(context:&WebGpuContext,electronic_energy:&wgpu::Buffer,plan:&PeriodicD4,increments:&[f64])->Result<Self> {
+        let n=plan.charge_parameters.len();
+        if increments.len()!=n || increments.iter().any(|&x|!(x as f32).is_finite()) {
+            return Err(Error::InvalidInput("invalid periodic D4 atomic increments".into()));
+        }
+        let inc=increments.iter().map(|&x|[x as f32,(x-f64::from(x as f32)) as f32]).collect::<Vec<_>>();
+        let inc=context.create_storage("periodic atomic increments",&inc)?;
+        let params=context.create_uniform("periodic classical energy parameters",&GxtbResidentClassicalParamsGpu{
+            counts:[n as u32,0,0,0],damping:[0.0;4],screening:[0.0;4],cutoff:[0.0;4],
         });
-        pass.set_pipeline(&self.atom_pipeline);
-        pass.set_bind_group(0, &self.atom_bind_group, &[]);
-        pass.dispatch_workgroups(self.atom_groups, 1, 1);
-        context.telemetry.record_dispatch();
+        let atom_energy=context.create_output::<[f32;2]>("periodic classical energy",n)?;
+        let atom=super::gxtb_resident_response::Step::new(context,"gxtb_d4_lattice_energy_main",&[
+            (0,&params),(3,&inc),(4,&atom_energy),(7,&plan.atm)
+        ],[(n as u32).div_ceil(64),1,1])?;
+        Self::finish(context,electronic_energy,params,atom_energy,atom)
     }
-
-    pub(super) fn encode_total(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("resident total energy"),
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.total_pipeline);
-        pass.set_bind_group(0, &self.total_bind_group, &[]);
-        pass.dispatch_workgroups(1, 1, 1);
-        context.telemetry.record_dispatch();
+    fn finish(context:&WebGpuContext,electronic_energy:&wgpu::Buffer,params:wgpu::Buffer,
+        atom_energy:wgpu::Buffer,atom:super::gxtb_resident_response::Step)->Result<Self> {
+        let energy=context.create_output::<[f32;4]>("resident final energy",1)?;
+        let total=super::gxtb_resident_response::Step::new(context,"gxtb_resident_final_energy_main",
+            &[(0,&params),(4,&atom_energy),(5,electronic_energy),(6,&energy)],[1,1,1])?;
+        Ok(Self{energy,atom,total})
+    }
+    pub(super) fn encode_static(&self,context:&WebGpuContext,encoder:&mut wgpu::CommandEncoder) {
+        self.atom.encode(context,encoder);
+    }
+    pub(super) fn encode_total(&self,context:&WebGpuContext,encoder:&mut wgpu::CommandEncoder) {
+        self.total.encode(context,encoder);
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct GxtbResidentD4InputF32<'a> {
-    pub(super) kernel_matrix: &'a [f32],
+    pub(super) kernel_matrix: &'a wgpu::Buffer,
     pub(super) charge_parameters: &'a [[f32; 4]],
     pub(super) atom_count: usize,
 }
@@ -248,12 +215,10 @@ impl GxtbResidentD4Graph {
             })? as u64;
         if input.atom_count == 0
             || input.atom_count > 1024
-            || input.kernel_matrix.len() != matrix_len
+            || !input.kernel_matrix.usage().contains(wgpu::BufferUsages::STORAGE)
+            || input.kernel_matrix.size() != (4*matrix_len) as u64
             || input.charge_parameters.len() != input.atom_count
-            || !input
-                .kernel_matrix
-                .iter()
-                .chain(input.charge_parameters.iter().flatten())
+            || !input.charge_parameters.iter().flatten()
                 .all(|value| value.is_finite())
             || atom_state.size() < atom_state_bytes
             || atom_output.size() < atom_output_bytes
@@ -273,8 +238,7 @@ impl GxtbResidentD4Graph {
                 reserved1: 0,
             },
         );
-        let kernel_matrix =
-            context.create_storage("resident g-xTB D4 atom-pair matrix", input.kernel_matrix)?;
+        let kernel_matrix = input.kernel_matrix.clone();
         let charge_parameters = context.create_storage(
             "resident g-xTB D4 charge parameters",
             input.charge_parameters,
@@ -423,7 +387,7 @@ mod tests {
                 0,
                 false,
                 GxtbResidentD4InputF32 {
-                    kernel_matrix: &matrix,
+                    kernel_matrix: &context.create_storage("test D4 kernel",&matrix).unwrap(),
                     charge_parameters: &d4_parameters,
                     atom_count: n,
                 },
@@ -855,7 +819,7 @@ mod tests {
             1,
             false,
             GxtbResidentD4InputF32 {
-                kernel_matrix: &matrix,
+                kernel_matrix: &context.create_storage("test D4 kernel",&matrix).unwrap(),
                 charge_parameters: &parameters,
                 atom_count: 3,
             },
