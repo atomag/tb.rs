@@ -108,6 +108,8 @@ pub struct ResidentNuclearGradient {
     /// Five u32 words: SCF convergence, SCF error, exchange, source and physical errors.
     /// Consumers must require [1, 0, 0, 0, 0], the sentinel, and finite gradient words.
     pub status: wgpu::Buffer,
+    /// Device generation. Zero identifies the initial gradient of a new force session.
+    pub generation: wgpu::Buffer,
     /// Number of atoms in input order.
     pub natoms: usize,
 }
@@ -120,16 +122,29 @@ pub struct ResidentForceTrajectory {
     trial:crate::scf::f32_native::PeriodicTrialIntegrals,
     gradient:ResidentNuclearGradient,
     submission_failed: bool,
+    reference_density: Option<wgpu::Buffer>,
+}
+
+/// Initial electronic density for each fixed-cell force evaluation.
+#[cfg(feature = "webgpu")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ForceRestart {
+    /// Continue from the preceding accepted electronic state.
+    Continue,
+    /// Restore the initial accepted density before every evaluation.
+    Independent,
 }
 #[cfg(feature="webgpu")]
 impl ResidentForceTrajectory {
+    /// The bound output packet. Its initial contents describe the reference geometry.
+    pub fn gradient(&self) -> &ResidentNuclearGradient { &self.gradient }
     /// Submit SCF and analytic response. Consume the force only if all device status checks pass.
     pub fn submit(&mut self)->Result<&ResidentNuclearGradient> {
         if self.submission_failed {
             return Err(Error::InvalidInput("resident force trajectory has a failed submission".into()));
         }
         self.submission_failed = true;
-        self.context.submit_trial_force(&self.trial,&self.dispersion,&self.gradient)?;
+        self.context.submit_trial_force(&self.trial,&self.dispersion,&self.gradient,self.reference_density.as_ref())?;
         self.submission_failed = false;
         Ok(&self.gradient)
     }
@@ -141,13 +156,16 @@ impl ResidentForceTrajectory {
 }
 
 impl GxtbCalculation {
-    /// Bind a fixed-cell Verlet trial and its sticky failure flag. Consume the host geometry session.
+    /// Bind fixed-cell Cartesian coordinates in bohr and a sticky failure flag.
+    /// Supply three high/low f32 pairs per atom, tightly packed or interleaved with velocity pairs.
     #[cfg(feature="webgpu")]
-    pub fn into_force_trajectory(mut self:Box<Self>,trial:&wgpu::Buffer,failure:&wgpu::Buffer)->Result<ResidentForceTrajectory> {
+    pub fn into_force_trajectory(mut self:Box<Self>,trial:&wgpu::Buffer,failure:&wgpu::Buffer,restart:ForceRestart)->Result<ResidentForceTrajectory> {
         let gradient=self.resident_nuclear_gradient()?;
-        let trial=self.work.bind_trial(trial,failure)?;
+        let mut trial=self.work.bind_trial(trial,failure)?;
         let (context,dispersion)=self.work.take_force_context()?;
-        Ok(ResidentForceTrajectory{context,dispersion,trial,gradient,submission_failed:false})
+        trial.bind_certificate(&context,&gradient,failure)?;
+        let reference_density = (restart == ForceRestart::Independent).then(|| context.capture_force_reference()).transpose()?;
+        Ok(ResidentForceTrajectory{context,dispersion,trial,gradient,submission_failed:false,reference_density})
     }
     /// Evaluate nuclear derivatives of the current accepted restricted bulk state on its device.
     #[cfg(feature = "webgpu")]

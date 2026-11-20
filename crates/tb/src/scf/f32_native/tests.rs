@@ -361,7 +361,7 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
     let kernels = wgsl_kernels().collect::<Vec<_>>();
     let mut identities = BTreeSet::new();
     let mut parsed_sources = BTreeSet::new();
-    assert_eq!(kernels.len(), 302);
+    assert_eq!(kernels.len(), 303);
     for entry in [
         "gxtb_bloch_algebra_main",
         "gxtb_bloch_transform_main",
@@ -506,7 +506,7 @@ fn f32_native_spirv_registry() {
     // build.rs validates the IR before emitting each module. Check the embedded
     // catalog separately: source-free builds intentionally have no `source` field.
     let kernels = wgsl_kernels().collect::<Vec<_>>();
-    assert_eq!(kernels.len(), 306); // The build also discovers shared D4 entries.
+    assert_eq!(kernels.len(), 307); // The build also discovers shared D4 entries.
     let mut identities = BTreeSet::new();
     for kernel in &kernels {
         assert!(identities.insert((kernel.source_name, kernel.entry_point)));

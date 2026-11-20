@@ -2494,6 +2494,7 @@ impl WebGpuContext {
         self.finish_nuclear_response(model, prepared, structure, cutoff, d4, false, |mut encoder, buffers| {
             let rows = self.create_output::<[f32; 2]>("nuclear gradient snapshot", 1 + 3 * structure.natoms + 9)?;
             let status = self.create_output::<u32>("nuclear gradient snapshot status", 5)?;
+            let generation = self.create_output::<u32>("gradient generation", 1)?;
             encoder.copy_buffer_to_buffer(buffers[0].0, 0, &rows, 0, buffers[0].1 as u64);
             encoder.copy_buffer_to_buffer(buffers[3].0, 8, &status, 0, 8);
             for (index, source) in [buffers[1].0, buffers[2].0, buffers[4].0].into_iter().enumerate() {
@@ -2501,19 +2502,29 @@ impl WebGpuContext {
             }
             self.queue.submit([encoder.finish()]);
             Ok(crate::xtb::gxtb::ResidentNuclearGradient {
-                device: self.device.clone(), queue: self.queue.clone(), rows, status, natoms: structure.natoms,
+                device: self.device.clone(), queue: self.queue.clone(), rows, status, generation, natoms: structure.natoms,
             })
         })
     }
 
     pub(crate) fn check_trajectory_device(&self) -> Result<()> { self.shared.check_health() }
 
+    pub(crate) fn capture_force_reference(&self) -> Result<wgpu::Buffer> {
+        let retained = self.gxtb_resident_scf.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let graph = retained.as_ref().ok_or_else(|| Error::InvalidInput("missing reference SCF".into()))?;
+        let reference = self.create_output::<f32>("independent force reference density", graph.square)?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(graph.final_density(), 0, &reference, 0, reference.size());
+        self.submit(encoder.finish());
+        Ok(reference)
+    }
+
     pub(crate) fn submit_trial_force(&self,trial:&PeriodicTrialIntegrals,d4:&PeriodicD4,
-        packet:&crate::xtb::gxtb::ResidentNuclearGradient)->Result<()> {
+        packet:&crate::xtb::gxtb::ResidentNuclearGradient, reference:Option<&wgpu::Buffer>)->Result<()> {
         let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let result = self.queue_trial_force(trial, d4, packet);
+        let result = self.queue_trial_force(trial, d4, packet, reference);
         for scope in [validation, internal, memory] {
             if let Some(error) = block_on(scope.pop()) {
                 return Err(Error::External(format!("resident trajectory submission: {error}")));
@@ -2523,7 +2534,7 @@ impl WebGpuContext {
     }
 
     fn queue_trial_force(&self,trial:&PeriodicTrialIntegrals,d4:&PeriodicD4,
-        packet:&crate::xtb::gxtb::ResidentNuclearGradient)->Result<()> {
+        packet:&crate::xtb::gxtb::ResidentNuclearGradient, reference:Option<&wgpu::Buffer>)->Result<()> {
         let mut retained=self.gxtb_resident_scf.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let graph=retained.as_mut().ok_or_else(||Error::InvalidInput("missing resident trajectory SCF".into()))?;
         if graph.nspin!=1 || graph.terminal.is_none() || graph.nuclear_response.is_none() {
@@ -2540,6 +2551,9 @@ impl WebGpuContext {
             guard.as_ref().and_then(|p|p.periodic_plan.as_ref()).ok_or_else(||Error::InvalidInput("missing periodic trajectory potential".into()))?.encode(self,&mut encoder);
         }
         encoder.copy_buffer_to_buffer(trial.status(),0,&graph.control.external_status,4,4);
+        if let Some(reference) = reference {
+            encoder.copy_buffer_to_buffer(reference,0,graph.density_fock.density(),0,reference.size());
+        }
         graph.encode_initial_fock(self,&mut encoder,None,None,None)?;
         for first in (0..graph.max_cycles).step_by(4) {
             let end=(first+4).min(graph.max_cycles);
@@ -2557,10 +2571,12 @@ impl WebGpuContext {
         let response=graph.nuclear_response.as_ref().unwrap();
         let mut encoder=response.encode(self,encoder);
         encoder.copy_buffer_to_buffer(&response.output,0,&packet.rows,0,packet.rows.size());
+        encoder.copy_buffer_to_buffer(&trial.generation,0,&packet.generation,0,4);
         encoder.copy_buffer_to_buffer(graph.final_control(),8,&packet.status,0,8);
         for (slot,status) in [&response.exchange.status,&response.sources.status,&response.status].into_iter().enumerate() {
             encoder.copy_buffer_to_buffer(status,0,&packet.status,8+4*slot as u64,4);
         }
+        trial.certificate.as_ref().ok_or_else(||Error::InvalidInput("force session lacks a packet certificate".into()))?.encode(self,&mut encoder);
         self.submit(encoder.finish());
         self.check_trajectory_device()
     }

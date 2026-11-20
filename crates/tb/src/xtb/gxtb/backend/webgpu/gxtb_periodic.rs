@@ -162,9 +162,21 @@ impl PeriodicPotential {
 pub(crate) struct PeriodicTrialIntegrals {
     geometry: Arc<PeriodicResponseGeometry>,
     coordinates: Step,
+    pub(super) generation: wgpu::Buffer,
+    pub(super) certificate: Option<Step>,
     metric: Arc<super::eigensolver::OverlapMetric>,
 }
 impl PeriodicTrialIntegrals {
+    pub(crate) fn bind_certificate(&mut self, context:&WebGpuContext, packet:&crate::xtb::gxtb::ResidentNuclearGradient, failure:&wgpu::Buffer)->Result<()> {
+        let rows=to_u32(packet.rows.size() as usize / 8,"gradient rows")?;
+        let certificate=Step::new(context,"gxtb_trial_certificate_main",&[(1,&packet.rows),(2,failure),(5,&self.generation),(6,&packet.status),(7,&packet.generation)],
+            linear_workgroups_2d(rows.div_ceil(64)))?;
+        let mut encoder=context.device.create_command_encoder(&Default::default());
+        certificate.encode(context,&mut encoder);
+        context.submit(encoder.finish());
+        self.certificate=Some(certificate);
+        Ok(())
+    }
     pub(super) fn status(&self)->&wgpu::Buffer { &self.geometry.descriptors.status }
     pub(crate) fn encode(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
         self.coordinates.encode(context,encoder);
@@ -180,15 +192,20 @@ impl GxtbOneElectronResident {
             return Err(Error::InvalidInput("moving atoms cannot reuse geometry-screened integral tiles".into()));
         }
         let nat=geometry.cell[0][0];
-        if trial.size()!=48*u64::from(nat) || failure.size()!=4 ||
+        let component_bytes = 24 * u64::from(nat);
+        let stride = if trial.size() == component_bytes { 1 } else { 2 };
+        if trial.size()!=component_bytes*u64::from(stride) || failure.size()!=4 ||
             ![trial,failure].iter().all(|buffer|buffer.usage().contains(wgpu::BufferUsages::STORAGE)) {
-            return Err(Error::InvalidInput("trial integrals require three Verlet components per atom and one status word".into()));
+            return Err(Error::InvalidInput("invalid trial coordinate layout or failure flag".into()));
         }
-        let cell=context.create_uniform("Verlet integral cell",&geometry.cell);
+        let mut shape = geometry.cell;
+        shape[0][1] = stride;
+        let cell=context.create_uniform("trial integral cell",&shape);
+        let generation=context.create_output::<u32>("trial geometry generation",1)?;
         let coordinates=Step::new(context,"gxtb_periodic_trial_main",&[(0,&cell),(1,trial),(2,failure),
-            (3,&geometry.data),(4,&geometry.descriptors.status)],linear_workgroups_2d(div_ceil(nat,64)))?;
+            (3,&geometry.data),(4,&geometry.descriptors.status),(5,&generation)],linear_workgroups_2d(div_ceil(nat,64)))?;
         let metric=geometry.metric(context,&self.overlap,self.nao)?;
-        Ok(PeriodicTrialIntegrals {geometry:geometry.clone(),coordinates,metric})
+        Ok(PeriodicTrialIntegrals {geometry:geometry.clone(),coordinates,generation,certificate:None,metric})
     }
 }
 impl PeriodicResponseGeometry {

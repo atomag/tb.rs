@@ -15,7 +15,7 @@
 
 mod calculation;
 #[cfg(feature = "webgpu")]
-pub use calculation::{ResidentNuclearGradient,ResidentForceTrajectory};
+pub use calculation::{ForceRestart, ResidentNuclearGradient, ResidentForceTrajectory};
 mod diagnostics;
 mod root_search;
 mod sampling;
