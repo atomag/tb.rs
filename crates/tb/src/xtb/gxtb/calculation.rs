@@ -818,9 +818,7 @@ impl GxtbCalculation {
 
     /// Evaluate a supported response with independent work and the method's backend policy.
     ///
-    /// The session's restart state is unchanged. Unsupported requests and failed
-    /// finite-field SCF convergence return errors. Excitations use the separate STDA
-    /// package, which can borrow this session's converged ground-state data.
+    /// Molecular response uses the converged state. Excitations use the STDA package.
     pub fn property(
         &mut self,
         request: PropertyRequest,
