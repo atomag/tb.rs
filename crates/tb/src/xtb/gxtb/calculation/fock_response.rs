@@ -661,13 +661,13 @@ impl GxtbCalculation {
                 tensor[i][j] = 0.5 * (alpha_raw[i][j] + alpha_raw[j][i]);
             }
         }
-        Ok((MolecularPolarizability::from_tensor(tensor, 0.0), dip_derivs))
+        Ok((MolecularPolarizability::from_tensor(tensor), dip_derivs))
     }
 
     /// Compute the static molecular dipole polarizability tensor analytically via coupled-perturbed /
     /// Z-vector orbital response (3 linear solves, no finite-field SCF runs), supporting both
     /// closed-shell (`nspin == 1`) and spin-unrestricted (`nspin == 2`) references.
-    pub fn analytical_polarizability(
+    pub fn polarizability(
         &mut self,
         options: &ScfOptions,
     ) -> Result<MolecularPolarizability> {
@@ -1731,9 +1731,6 @@ mod tests {
 
     #[test]
     fn analytical_polarizability_and_dipole_derivatives_match_fd_closed_and_open_shell() {
-        use crate::properties::{
-            PolarizabilityMethod, PolarizabilityRequest, PropertyRequest, PropertyResult,
-        };
         let mut h2o = molecule("H2O").0;
         h2o.num_unpaired = 0;
         let mut nh2 = Structure::new(
@@ -1797,23 +1794,27 @@ mod tests {
                 .unwrap();
 
             // 1. Compare static polarizability against finite-field dipole derivative.
-            let ff_pol = match calc
-                .property(
-                    PropertyRequest::MolecularPolarizability(PolarizabilityRequest {
-                        method: PolarizabilityMethod::FiniteFieldDipole { field_au: 5e-4 },
-                    }),
-                    &options,
-                )
-                .unwrap()
-            {
-                PropertyResult::MolecularPolarizability(p) => p,
-                other => panic!("unexpected property result {other:?}"),
-            };
+            let step = 5e-4;
+            let mut reference = [[0.0; 3]; 3];
+            for axis in 0..3 {
+                let mut dipoles = [[0.0; 3]; 2];
+                for (slot, sign) in [1.0, -1.0].into_iter().enumerate() {
+                    let mut field = [0.0; 3];
+                    field[axis] = sign * step;
+                    let mut probe = base_method.clone().prepare(mol.clone()).unwrap();
+                    let mut settings = options.clone();
+                    settings.external_electric_field = Some(field);
+                    dipoles[slot] = probe.dipole_moment(&settings).unwrap();
+                }
+                for row in 0..3 {
+                    reference[row][axis] = (dipoles[0][row] - dipoles[1][row]) / (2.0 * step);
+                }
+            }
             let mut max_pol_err = 0.0_f64;
             for i in 0..3 {
                 for j in 0..3 {
                     max_pol_err = max_pol_err
-                        .max((pol_ana.tensor_au[i][j] - ff_pol.tensor_au[i][j]).abs());
+                        .max((pol_ana.tensor_au[i][j] - reference[i][j]).abs());
                 }
             }
 

@@ -18,7 +18,6 @@ use super::{
     Wb97mVExternalSpace, WgxtbProgressCallback,
 };
 use crate::error::{Error, Result};
-use crate::properties::MolecularPolarizability;
 use crate::xtb::{Gxtb, GxtbCalculation, ScfOptions};
 use mctc::Structure;
 use nalgebra::DMatrix;
@@ -357,31 +356,7 @@ impl GeometryMatchedWgxtb {
         Ok(self.point(field, &evaluation, iterations, reference.energy_hartree))
     }
 
-    /// Central finite-field polarizability from six converged dipole evaluations.
-    ///
-    /// This includes the full nonlinear retained/external response and preserves
-    /// the raw tensor asymmetry for convergence checks. Compare two field steps
-    /// before using the tensor in Raman differences.
-    pub fn polarizability(&mut self, step: f64) -> Result<MolecularPolarizability> {
-        if !step.is_finite() || !(1e-6..=1e-2).contains(&step) {
-            return Err(invalid(
-                "geometry-matched field step must be in [1e-6,1e-2]",
-            ));
-        }
-        let mut tensor = [[0.0; 3]; 3];
-        for beta in 0..3 {
-            let mut field = [0.0; 3];
-            field[beta] = step;
-            let plus = self.energy_and_dipole(field)?;
-            field[beta] = -step;
-            let minus = self.energy_and_dipole(field)?;
-            for alpha in 0..3 {
-                tensor[alpha][beta] =
-                    (plus.dipole_au[alpha] - minus.dipole_au[alpha]) / (2.0 * step);
-            }
-        }
-        Ok(MolecularPolarizability::from_tensor(tensor, step))
-    }
+
 }
 
 #[cfg(test)]

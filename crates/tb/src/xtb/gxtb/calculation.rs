@@ -405,7 +405,7 @@ impl GxtbCalculation {
             && !self.has_interactions()
             && self.system.dispersion.scf_d4().is_some()
         {
-            caps.analytical_molecular_polarizability = true;
+            caps.molecular_polarizability = true;
             caps.analytical_dipole_derivatives = true;
         }
         caps
@@ -828,13 +828,9 @@ impl GxtbCalculation {
     ) -> Result<PropertyResult> {
         self.require_gamma_state()?;
         match request {
-            PropertyRequest::MolecularPolarizability(
-                crate::properties::PolarizabilityRequest {
-                    method: crate::properties::PolarizabilityMethod::Analytical,
-                },
-            ) => {
+            PropertyRequest::MolecularPolarizability => {
                 return Ok(PropertyResult::MolecularPolarizability(
-                    self.analytical_polarizability(options)?,
+                    self.polarizability(options)?,
                 ));
             }
             PropertyRequest::DipoleDerivatives => {

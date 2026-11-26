@@ -11,8 +11,8 @@ use crate::disp::{DispersionCorrection, DispersionKind};
 use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::properties::{
-    d4_reference_atomic_polarizabilities, AtomicPolarizabilityMethod, MolecularPolarizability,
-    PolarizabilityMethod, PropertyCapabilities, PropertyRequest, PropertyResult,
+    d4_reference_atomic_polarizabilities, AtomicPolarizabilityMethod,
+    PropertyCapabilities, PropertyRequest, PropertyResult,
 };
 use crate::repulsion::effective::EffectiveRepulsion;
 use crate::solvation::{SolvationInput, SolvationModelType};
@@ -21,7 +21,7 @@ use crate::xtb::gxtb::{PreparedSystem, ResponseLevel};
 use crate::xtb::h0::CoreHamiltonian;
 use crate::xtb::singlepoint::ScfOptions;
 use mctc::env::Real;
-use mctc::io::{PeriodicBoundary, Structure};
+use mctc::io::Structure;
 
 /// Maintained xTB Hamiltonian family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -119,8 +119,7 @@ impl XtbCommon {
     pub(crate) fn capabilities(&self) -> PropertyCapabilities {
         PropertyCapabilities {
             atomic_d4_reference_polarizability: true,
-            finite_field_molecular_polarizability: true,
-            analytical_molecular_polarizability: false,
+            molecular_polarizability: false,
             analytical_dipole_derivatives: false,
             excitations: false,
             transition_response: false,
@@ -178,9 +177,9 @@ pub(crate) trait PreparedXtbSystem: Deref<Target = XtbCommon> + Sized {
         &self,
         structure: &Structure,
         request: PropertyRequest,
-        options: Option<&ScfOptions>,
-        runtime: &mut crate::xtb::singlepoint::SinglepointExecutionRuntime,
-        restart: Option<&ElectronicState>,
+        _options: Option<&ScfOptions>,
+        _runtime: &mut crate::xtb::singlepoint::SinglepointExecutionRuntime,
+        _restart: Option<&ElectronicState>,
     ) -> Result<PropertyResult> {
         match request {
             PropertyRequest::AtomicPolarizabilities(AtomicPolarizabilityMethod::D4Reference) => {
@@ -188,20 +187,7 @@ pub(crate) trait PreparedXtbSystem: Deref<Target = XtbCommon> + Sized {
                     d4_reference_atomic_polarizabilities(structure, Self::FAMILY.name())?,
                 ))
             }
-            PropertyRequest::MolecularPolarizability(request) => Ok(
-                PropertyResult::MolecularPolarizability(match request.method {
-                    PolarizabilityMethod::FiniteFieldDipole { field_au } => {
-                        finite_field_polarizability(
-                            self, structure, field_au, options, runtime, restart,
-                        )?
-                    }
-                    PolarizabilityMethod::Analytical => {
-                        return Err(Error::UnsupportedProperty(
-                            "analytical molecular polarizability is only supported for molecular g-xTB and wgxtb".into(),
-                        ));
-                    }
-                }),
-            ),
+            PropertyRequest::MolecularPolarizability => Err(Error::UnsupportedProperty("this method has no molecular polarizability operator".into())),
             PropertyRequest::DipoleDerivatives => Err(Error::UnsupportedProperty(
                 "analytical dipole derivatives are only supported for molecular g-xTB and wgxtb"
                     .into(),
@@ -218,133 +204,6 @@ pub(crate) trait PreparedXtbSystem: Deref<Target = XtbCommon> + Sized {
             }
         }
     }
-}
-
-fn finite_field_polarizability<S: PreparedXtbSystem>(
-    system: &S,
-    structure: &Structure,
-    field_au: Real,
-    options: Option<&ScfOptions>,
-    runtime: &mut crate::xtb::singlepoint::SinglepointExecutionRuntime,
-    restart: Option<&ElectronicState>,
-) -> Result<MolecularPolarizability> {
-    if !field_au.is_finite() || field_au <= 0.0 {
-        return Err(Error::InvalidInput(
-            "finite-field molecular polarizability requires a positive finite field".to_string(),
-        ));
-    }
-    if structure.periodic != PeriodicBoundary::None {
-        return Err(Error::UnsupportedProperty(
-            "finite-field molecular polarizability is unavailable for periodic systems".to_string(),
-        ));
-    }
-
-    let mut settings = options.cloned().unwrap_or_default();
-    if options.is_none() {
-        settings.max_iterations = system.max_iter;
-    }
-    if settings.mixer_damping.is_none() {
-        settings.mixer_damping = Some(system.mixer_damping);
-    }
-    settings.compute_gradient = false;
-
-    let mut base_state = match restart {
-        Some(st) => st.clone(),
-        None => ElectronicState::new(&system.basis, structure)?,
-    };
-    let base = crate::xtb::singlepoint::xtb_singlepoint_with_runtime(
-        structure,
-        system,
-        &mut base_state,
-        settings.clone(),
-        runtime,
-    )?;
-    if !base.converged {
-        return Err(Error::Numerical(format!(
-            "unperturbed SCF did not converge for finite-field polarizability after {} iterations",
-            base.iterations
-        )));
-    }
-
-    let mut tensor = [[0.0; 3]; 3];
-    for axis in 0..3 {
-        let plus = finite_field_dipole(
-            system,
-            structure,
-            &base_state,
-            &settings,
-            axis,
-            field_au,
-            runtime,
-        )?;
-        let minus = finite_field_dipole(
-            system,
-            structure,
-            &base_state,
-            &settings,
-            axis,
-            -field_au,
-            runtime,
-        )?;
-        for component in 0..3 {
-            tensor[component][axis] = (plus[component] - minus[component]) / (2.0 * field_au);
-        }
-    }
-
-    Ok(MolecularPolarizability::from_tensor(tensor, field_au))
-}
-
-fn finite_field_dipole<S: PreparedXtbSystem>(
-    system: &S,
-    structure: &Structure,
-    restart: &ElectronicState,
-    settings: &ScfOptions,
-    axis: usize,
-    field_au: Real,
-    runtime: &mut crate::xtb::singlepoint::SinglepointExecutionRuntime,
-) -> Result<[Real; 3]> {
-    let mut state = restart.clone();
-    let mut settings = settings.clone();
-    let mut field = [0.0; 3];
-    field[axis] = field_au;
-    settings.external_electric_field = Some(field);
-    let result = crate::xtb::singlepoint::xtb_singlepoint_with_runtime(
-        structure,
-        system,
-        &mut state,
-        settings,
-        runtime,
-    )?;
-    if !result.converged {
-        return Err(Error::Numerical(format!(
-            "finite-field SCF did not converge for axis {axis} field {field_au:.6e} after {} iterations",
-            result.iterations
-        )));
-    }
-    molecular_dipole(structure, &state)
-}
-
-fn molecular_dipole(structure: &Structure, state: &ElectronicState) -> Result<[Real; 3]> {
-    let atomic_charges = state.qat.first().ok_or_else(|| {
-        Error::InvalidInput("molecular dipole requires atomic charges".to_string())
-    })?;
-    let atomic_dipoles = state.dpat.first().ok_or_else(|| {
-        Error::InvalidInput("molecular dipole requires atomic dipoles".to_string())
-    })?;
-    if atomic_charges.len() < structure.natoms
-        || atomic_dipoles.nrows() < 3
-        || atomic_dipoles.ncols() < structure.natoms
-    {
-        return Err(Error::InvalidInput(
-            "molecular dipole state channels do not match structure".to_string(),
-        ));
-    }
-
-    Ok(crate::electronic::mulliken::get_molecular_dipole_moment(
-        structure,
-        atomic_charges,
-        atomic_dipoles,
-    ))
 }
 
 #[cfg(test)]

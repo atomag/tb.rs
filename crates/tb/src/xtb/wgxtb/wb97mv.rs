@@ -9169,7 +9169,7 @@ impl WgxtbCalculation {
     /// Compute the static molecular electric dipole polarizability tensor
     /// $\alpha_{\beta\gamma} = \partial \mu_\beta / \partial F_\gamma$ (in $a_0^3$) analytically
     /// via coupled external-chart + native `g-xTB` Z-vector / CPKS linear response.
-    pub fn analytical_polarizability(
+    pub fn polarizability(
         &mut self,
         options: &ScfOptions,
     ) -> Result<crate::properties::MolecularPolarizability> {
@@ -9209,82 +9209,12 @@ impl WgxtbCalculation {
         Ok(dmu)
     }
 
-    /// Compute the static molecular electric dipole polarizability tensor $\alpha_{\beta\gamma} = \partial \mu_\beta / \partial F_\gamma$
-    /// (in atomic units, $a_0^3$) via central finite differences of the `wgxtb` molecular dipole moment
-    /// at field strength `field_au` (in $E_{\text{h}} / (e a_0)$), reusing the prepared Gaussian
-    /// basis, RI operator, quadrature grid, and WebGPU buffers across all 6 field perturbations.
-    pub fn polarizability(
-        &mut self,
-        options: &ScfOptions,
-        field_au: f64,
-    ) -> Result<crate::properties::MolecularPolarizability> {
-        if !field_au.is_finite() || field_au <= 0.0 {
-            return Err(Error::InvalidInput(
-                "finite-field molecular polarizability requires a positive finite field".into(),
-            ));
-        }
-        if self.structure().periodic != PeriodicBoundary::None {
-            return Err(Error::UnsupportedProperty(
-                "finite-field molecular polarizability is unavailable for periodic systems".into(),
-            ));
-        }
-        let mut base_opts = options.clone();
-        base_opts.external_electric_field = None;
-        let _ = self.ensure_solved(&base_opts)?;
-        let x_base = self.x_opt.clone();
-        let eval_base = self.last_eval.clone();
-        let convergence_base = self.last_convergence;
-        let det_base = self.det_density.clone();
-        let enlarged_base = self.enlarged_state.clone();
-
-        let mut tensor = [[0.0_f64; 3]; 3];
-        for axis in 0..3 {
-            let mut plus_opts = base_opts.clone();
-            let mut f_plus = [0.0_f64; 3];
-            f_plus[axis] = field_au;
-            plus_opts.external_electric_field = Some(f_plus);
-            self.x_opt = x_base.clone();
-            let dip_plus = self.dipole_moment(&plus_opts)?;
-
-            let mut minus_opts = base_opts.clone();
-            let mut f_minus = [0.0_f64; 3];
-            f_minus[axis] = -field_au;
-            minus_opts.external_electric_field = Some(f_minus);
-            self.x_opt = x_base.clone();
-            let dip_minus = self.dipole_moment(&minus_opts)?;
-
-            for comp in 0..3 {
-                tensor[comp][axis] = (dip_plus[comp] - dip_minus[comp]) / (2.0 * field_au);
-            }
-        }
-
-        // Restore unperturbed state
-        let _ = self.native.energy(&base_opts)?;
-        if let (Some(space), Some(h0)) = (self.space.as_mut(), self.hcore_zero.as_ref()) {
-            space.physical.hcore.assign(h0);
-        }
-        self.x_opt = x_base;
-        self.last_eval = eval_base;
-        self.last_convergence = convergence_base;
-        self.det_density = det_base;
-        self.enlarged_state = enlarged_base;
-        self.last_field = None;
-        if options.external_electric_field.is_some() {
-            let _ = self.ensure_solved(options)?;
-        }
-
-        Ok(crate::properties::MolecularPolarizability::from_tensor(
-            tensor, field_au,
-        ))
-    }
-
     /// Report optional properties supported by this `wgxtb` calculation.
     pub fn capabilities(&self) -> crate::properties::PropertyCapabilities {
         let is_molecular = self.structure().periodic == PeriodicBoundary::None;
         crate::properties::PropertyCapabilities {
             atomic_d4_reference_polarizability: false,
-            finite_field_molecular_polarizability: is_molecular,
-            analytical_molecular_polarizability: is_molecular,
+            molecular_polarizability: is_molecular,
             analytical_dipole_derivatives: is_molecular,
             excitations: false,
             transition_response: false,
@@ -9299,18 +9229,7 @@ impl WgxtbCalculation {
         options: &ScfOptions,
     ) -> Result<crate::properties::PropertyResult> {
         match request {
-            crate::properties::PropertyRequest::MolecularPolarizability(req) => match req.method {
-                crate::properties::PolarizabilityMethod::FiniteFieldDipole { field_au } => Ok(
-                    crate::properties::PropertyResult::MolecularPolarizability(
-                        self.polarizability(options, field_au)?,
-                    ),
-                ),
-                crate::properties::PolarizabilityMethod::Analytical => Ok(
-                    crate::properties::PropertyResult::MolecularPolarizability(
-                        self.analytical_polarizability(options)?,
-                    ),
-                ),
-            },
+            crate::properties::PropertyRequest::MolecularPolarizability => Ok(crate::properties::PropertyResult::MolecularPolarizability(self.polarizability(options)?)),
             crate::properties::PropertyRequest::DipoleDerivatives => Ok(
                 crate::properties::PropertyResult::DipoleDerivatives(
                     self.analytical_dipole_derivatives(options)?,

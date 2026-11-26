@@ -269,7 +269,7 @@ fn public_h2_reports_follow_cache_reset_geometry_and_field() {
     verify_cached_point(&calculation, &options);
 
     let before_polarizability = *calculation.convergence_diagnostics().unwrap();
-    calculation.polarizability(&options, 1e-3).unwrap();
+    calculation.polarizability(&options).unwrap();
     assert_eq!(
         calculation.convergence_diagnostics(),
         Some(&before_polarizability)

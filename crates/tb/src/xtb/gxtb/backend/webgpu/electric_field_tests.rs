@@ -6,7 +6,7 @@ use mctc::io::{read_structure, CoordinateUnit};
 #[test]
 fn resident_electric_field_geometry_update_and_polarizability_match_cpu() {
     use crate::properties::{
-        PolarizabilityMethod, PolarizabilityRequest, PropertyRequest, PropertyResult,
+        PropertyRequest, PropertyResult,
     };
     use crate::xtb::StateReuse;
     let mut structure = water();
@@ -29,9 +29,7 @@ fn resident_electric_field_geometry_update_and_polarizability_match_cpu() {
     let expected = cpu.energy(&options).unwrap();
     assert!(actual.convergence.converged && expected.convergence.converged);
     assert!((actual.total - expected.total).abs() < 2.0e-5);
-    let request = PropertyRequest::MolecularPolarizability(PolarizabilityRequest {
-        method: PolarizabilityMethod::FiniteFieldDipole { field_au: 0.001 },
-    });
+    let request = PropertyRequest::MolecularPolarizability;
     let PropertyResult::MolecularPolarizability(actual) = gpu
         .property(request.clone(), &ScfOptions::default())
         .unwrap()

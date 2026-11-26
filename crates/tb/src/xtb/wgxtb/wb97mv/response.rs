@@ -2699,7 +2699,7 @@ impl MatchedExternalWb97mV<'_> {
             ));
         }
         if n == 0 || nocc == 0 {
-            let pol = crate::properties::MolecularPolarizability::from_tensor([[0.0; 3]; 3], 0.0);
+            let pol = crate::properties::MolecularPolarizability::from_tensor([[0.0; 3]; 3]);
             let dmu = need_dipole_derivatives.then(|| Array2::zeros((3 * natoms, 3)));
             return Ok((pol, dmu));
         }
@@ -3173,7 +3173,7 @@ impl MatchedExternalWb97mV<'_> {
             }
         }
 
-        let pol = crate::properties::MolecularPolarizability::from_tensor(alpha_raw, 0.0);
+        let pol = crate::properties::MolecularPolarizability::from_tensor(alpha_raw);
         Ok((pol, dmu_out))
     }
 
@@ -3200,7 +3200,7 @@ impl MatchedExternalWb97mV<'_> {
             ));
         }
         if n == 0 || noa == 0 {
-            let pol = crate::properties::MolecularPolarizability::from_tensor([[0.0; 3]; 3], 0.0);
+            let pol = crate::properties::MolecularPolarizability::from_tensor([[0.0; 3]; 3]);
             let dmu = need_dipole_derivatives.then(|| Array2::zeros((3 * natoms, 3)));
             return Ok((pol, dmu));
         }
@@ -3725,7 +3725,7 @@ impl MatchedExternalWb97mV<'_> {
             }
         }
 
-        let pol = crate::properties::MolecularPolarizability::from_tensor(alpha_raw, 0.0);
+        let pol = crate::properties::MolecularPolarizability::from_tensor(alpha_raw);
         Ok((pol, dmu_out))
     }
 }
