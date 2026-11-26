@@ -66,7 +66,7 @@ integral = { version = "0.3.0", path = "../.tb-deps/packages/integral", default-
 ndarray = { version = "0.17.2", default-features = false, features = ["std"] }
 
 # Numerical
-nalgebra = { version = "0.33", default-features = false, features = ["std"] }
+nalgebra = { version = "0.35.0", default-features = false, features = ["std"] }
 libm = "0.2"
 
 # WebGPU compute

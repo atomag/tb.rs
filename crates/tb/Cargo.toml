@@ -51,14 +51,14 @@ wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "webgpu"]
 
 [features]
 default = ["runtime-diagnostics"]
-runtime-diagnostics = ["algebra/runtime-diagnostics", "tb-core/runtime-diagnostics", "tb-gfn2/runtime-diagnostics", "tb-scf/runtime-diagnostics"]
+runtime-diagnostics = ["tb-core/runtime-diagnostics", "tb-gfn2/runtime-diagnostics", "tb-scf/runtime-diagnostics"]
 # Native-f32 WGSL kernels, WebGPU dispatch, and CPU validation oracle.
 # Note: wgpu/webgpu is currently not maintained while optimization focuses on g-xTB.
 webgpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu", "dep:tb-shaders", "dep:naga", "dep:atomio-device"]
 # Native product builds compile checked-in WGSL to SPIR-V in build.rs and do
 # not retain the shader text in the linked binary.
 precompiled-shaders = ["webgpu", "tb-shaders/precompiled-shaders"]
-openblas-eigensolver = ["algebra/openblas-eigensolver"]
+openblas-eigensolver = ["algebra/system-openblas"]
 fixture-json = ["fixtures", "serde", "serde_json"]
 fixtures = []
 gxtb-audit = []

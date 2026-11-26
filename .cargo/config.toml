@@ -7,6 +7,94 @@ replace-with = "vendored-sources"
 [source.vendored-sources]
 directory = "vendor"
 
+# Use the dependency copies that QC supplies for its algebra stack.
+[patch.crates-io]
+"aho-corasick-1.1.5" = { package = "aho-corasick", path = "../.tb-deps/vendor/aho-corasick-1.1.5" }
+"atomic-wait-1.1.0" = { package = "atomic-wait", path = "../.tb-deps/vendor/atomic-wait-1.1.0" }
+"crossbeam-0.8.5" = { package = "crossbeam", path = "../.tb-deps/vendor/crossbeam-0.8.5" }
+"crossbeam-channel-0.5.17" = { package = "crossbeam-channel", path = "../.tb-deps/vendor/crossbeam-channel-0.5.17" }
+"crossbeam-queue-0.3.14" = { package = "crossbeam-queue", path = "../.tb-deps/vendor/crossbeam-queue-0.3.14" }
+"defer-0.2.1" = { package = "defer", path = "../.tb-deps/vendor/defer-0.2.1" }
+"dyn-stack-0.13.2" = { package = "dyn-stack", path = "../.tb-deps/vendor/dyn-stack-0.13.2" }
+"dyn-stack-macros-0.1.3" = { package = "dyn-stack-macros", path = "../.tb-deps/vendor/dyn-stack-macros-0.1.3" }
+"enum-as-inner-0.6.1" = { package = "enum-as-inner", path = "../.tb-deps/vendor/enum-as-inner-0.6.1" }
+"equator-0.2.2" = { package = "equator", path = "../.tb-deps/vendor/equator-0.2.2" }
+"equator-0.4.2" = { package = "equator", path = "../.tb-deps/vendor/equator-0.4.2" }
+"equator-0.6.0" = { package = "equator", path = "../.tb-deps/vendor/equator-0.6.0" }
+"equator-macro-0.2.1" = { package = "equator-macro", path = "../.tb-deps/vendor/equator-macro-0.2.1" }
+"equator-macro-0.4.2" = { package = "equator-macro", path = "../.tb-deps/vendor/equator-macro-0.4.2" }
+"equator-macro-0.6.0" = { package = "equator-macro", path = "../.tb-deps/vendor/equator-macro-0.6.0" }
+"faer-0.24.4" = { package = "faer", path = "../.tb-deps/vendor/faer-0.24.4" }
+"faer-traits-0.24.0" = { package = "faer-traits", path = "../.tb-deps/vendor/faer-traits-0.24.0" }
+"fixedbitset-0.5.7" = { package = "fixedbitset", path = "../.tb-deps/vendor/fixedbitset-0.5.7" }
+"foldhash-0.1.5" = { package = "foldhash", path = "../.tb-deps/vendor/foldhash-0.1.5" }
+"gemm-0.19.0" = { package = "gemm", path = "../.tb-deps/vendor/gemm-0.19.0" }
+"gemm-c32-0.19.0" = { package = "gemm-c32", path = "../.tb-deps/vendor/gemm-c32-0.19.0" }
+"gemm-c64-0.19.0" = { package = "gemm-c64", path = "../.tb-deps/vendor/gemm-c64-0.19.0" }
+"gemm-common-0.19.0" = { package = "gemm-common", path = "../.tb-deps/vendor/gemm-common-0.19.0" }
+"gemm-f16-0.19.0" = { package = "gemm-f16", path = "../.tb-deps/vendor/gemm-f16-0.19.0" }
+"gemm-f32-0.19.0" = { package = "gemm-f32", path = "../.tb-deps/vendor/gemm-f32-0.19.0" }
+"gemm-f64-0.19.0" = { package = "gemm-f64", path = "../.tb-deps/vendor/gemm-f64-0.19.0" }
+"generativity-1.2.1" = { package = "generativity", path = "../.tb-deps/vendor/generativity-1.2.1" }
+"generator-0.8.9" = { package = "generator", path = "../.tb-deps/vendor/generator-0.8.9" }
+"glam-0.30.10" = { package = "glam", path = "../.tb-deps/vendor/glam-0.30.10" }
+"glam-0.31.1" = { package = "glam", path = "../.tb-deps/vendor/glam-0.31.1" }
+"glam-0.32.1" = { package = "glam", path = "../.tb-deps/vendor/glam-0.32.1" }
+"glam-0.33.12" = { package = "glam", path = "../.tb-deps/vendor/glam-0.33.12" }
+"hashbrown-0.15.5" = { package = "hashbrown", path = "../.tb-deps/vendor/hashbrown-0.15.5" }
+"hermit-abi-0.5.3" = { package = "hermit-abi", path = "../.tb-deps/vendor/hermit-abi-0.5.3" }
+"interpol-0.2.1" = { package = "interpol", path = "../.tb-deps/vendor/interpol-0.2.1" }
+"lazy_static-1.5.1" = { package = "lazy_static", path = "../.tb-deps/vendor/lazy_static-1.5.1" }
+"loom-0.7.2" = { package = "loom", path = "../.tb-deps/vendor/loom-0.7.2" }
+"matchers-0.2.0" = { package = "matchers", path = "../.tb-deps/vendor/matchers-0.2.0" }
+"memmap2-0.9.12" = { package = "memmap2", path = "../.tb-deps/vendor/memmap2-0.9.12" }
+"nalgebra-0.35.0" = { package = "nalgebra", path = "../.tb-deps/vendor/nalgebra-0.35.0" }
+"nano-gemm-0.2.2" = { package = "nano-gemm", path = "../.tb-deps/vendor/nano-gemm-0.2.2" }
+"nano-gemm-c32-0.2.1" = { package = "nano-gemm-c32", path = "../.tb-deps/vendor/nano-gemm-c32-0.2.1" }
+"nano-gemm-c64-0.2.1" = { package = "nano-gemm-c64", path = "../.tb-deps/vendor/nano-gemm-c64-0.2.1" }
+"nano-gemm-codegen-0.2.1" = { package = "nano-gemm-codegen", path = "../.tb-deps/vendor/nano-gemm-codegen-0.2.1" }
+"nano-gemm-core-0.2.1" = { package = "nano-gemm-core", path = "../.tb-deps/vendor/nano-gemm-core-0.2.1" }
+"nano-gemm-f32-0.2.1" = { package = "nano-gemm-f32", path = "../.tb-deps/vendor/nano-gemm-f32-0.2.1" }
+"nano-gemm-f64-0.2.1" = { package = "nano-gemm-f64", path = "../.tb-deps/vendor/nano-gemm-f64-0.2.1" }
+"nu-ansi-term-0.50.3" = { package = "nu-ansi-term", path = "../.tb-deps/vendor/nu-ansi-term-0.50.3" }
+"num_cpus-1.17.0" = { package = "num_cpus", path = "../.tb-deps/vendor/num_cpus-1.17.0" }
+"petgraph-0.8.3" = { package = "petgraph", path = "../.tb-deps/vendor/petgraph-0.8.3" }
+"private-gemm-x86-0.1.22" = { package = "private-gemm-x86", path = "../.tb-deps/vendor/private-gemm-x86-0.1.22" }
+"pulp-0.22.3" = { package = "pulp", path = "../.tb-deps/vendor/pulp-0.22.3" }
+"pulp-wasm-simd-flag-0.1.1" = { package = "pulp-wasm-simd-flag", path = "../.tb-deps/vendor/pulp-wasm-simd-flag-0.1.1" }
+"qd-0.8.0" = { package = "qd", path = "../.tb-deps/vendor/qd-0.8.0" }
+"raw-cpuid-11.6.0" = { package = "raw-cpuid", path = "../.tb-deps/vendor/raw-cpuid-11.6.0" }
+"reborrow-0.5.5" = { package = "reborrow", path = "../.tb-deps/vendor/reborrow-0.5.5" }
+"regex-automata-0.4.18" = { package = "regex-automata", path = "../.tb-deps/vendor/regex-automata-0.4.18" }
+"regex-syntax-0.8.11" = { package = "regex-syntax", path = "../.tb-deps/vendor/regex-syntax-0.8.11" }
+"safe_arch-1.2.0" = { package = "safe_arch", path = "../.tb-deps/vendor/safe_arch-1.2.0" }
+"same-file-1.0.6" = { package = "same-file", path = "../.tb-deps/vendor/same-file-1.0.6" }
+"scoped-tls-1.0.1" = { package = "scoped-tls", path = "../.tb-deps/vendor/scoped-tls-1.0.1" }
+"seq-macro-0.3.6" = { package = "seq-macro", path = "../.tb-deps/vendor/seq-macro-0.3.6" }
+"sharded-slab-0.1.7" = { package = "sharded-slab", path = "../.tb-deps/vendor/sharded-slab-0.1.7" }
+"simba-0.10.2" = { package = "simba", path = "../.tb-deps/vendor/simba-0.10.2" }
+"spindle-0.2.6" = { package = "spindle", path = "../.tb-deps/vendor/spindle-0.2.6" }
+"syn-1.0.109" = { package = "syn", path = "../.tb-deps/vendor/syn-1.0.109" }
+"sysctl-0.6.0" = { package = "sysctl", path = "../.tb-deps/vendor/sysctl-0.6.0" }
+"thiserror-1.0.69" = { package = "thiserror", path = "../.tb-deps/vendor/thiserror-1.0.69" }
+"thiserror-impl-1.0.69" = { package = "thiserror-impl", path = "../.tb-deps/vendor/thiserror-impl-1.0.69" }
+"thread_local-1.1.10" = { package = "thread_local", path = "../.tb-deps/vendor/thread_local-1.1.10" }
+"tracing-0.1.44" = { package = "tracing", path = "../.tb-deps/vendor/tracing-0.1.44" }
+"tracing-core-0.1.36" = { package = "tracing-core", path = "../.tb-deps/vendor/tracing-core-0.1.36" }
+"tracing-log-0.2.0" = { package = "tracing-log", path = "../.tb-deps/vendor/tracing-log-0.2.0" }
+"tracing-subscriber-0.3.23" = { package = "tracing-subscriber", path = "../.tb-deps/vendor/tracing-subscriber-0.3.23" }
+"valuable-0.1.1" = { package = "valuable", path = "../.tb-deps/vendor/valuable-0.1.1" }
+"walkdir-2.5.0" = { package = "walkdir", path = "../.tb-deps/vendor/walkdir-2.5.0" }
+"wide-1.7.1" = { package = "wide", path = "../.tb-deps/vendor/wide-1.7.1" }
+"windows-sys-0.42.0" = { package = "windows-sys", path = "../.tb-deps/vendor/windows-sys-0.42.0" }
+"windows_aarch64_gnullvm-0.42.2" = { package = "windows_aarch64_gnullvm", path = "../.tb-deps/vendor/windows_aarch64_gnullvm-0.42.2" }
+"windows_aarch64_msvc-0.42.2" = { package = "windows_aarch64_msvc", path = "../.tb-deps/vendor/windows_aarch64_msvc-0.42.2" }
+"windows_i686_gnu-0.42.2" = { package = "windows_i686_gnu", path = "../.tb-deps/vendor/windows_i686_gnu-0.42.2" }
+"windows_i686_msvc-0.42.2" = { package = "windows_i686_msvc", path = "../.tb-deps/vendor/windows_i686_msvc-0.42.2" }
+"windows_x86_64_gnu-0.42.2" = { package = "windows_x86_64_gnu", path = "../.tb-deps/vendor/windows_x86_64_gnu-0.42.2" }
+"windows_x86_64_gnullvm-0.42.2" = { package = "windows_x86_64_gnullvm", path = "../.tb-deps/vendor/windows_x86_64_gnullvm-0.42.2" }
+"windows_x86_64_msvc-0.42.2" = { package = "windows_x86_64_msvc", path = "../.tb-deps/vendor/windows_x86_64_msvc-0.42.2" }
+
 # Fast lean one-core release build:
 # CARGO_BUILD_JOBS=1 cargo build --locked --offline --release -p tb --bin tb
 #
