@@ -3,23 +3,23 @@ use ndarray::Array2;
 /// Convergence criteria for SCF
 #[derive(Debug, Clone)]
 pub struct ConvergenceCriteria {
-    /// Energy convergence threshold (Hartree)
-    pub energy: f64,
-    /// Density convergence threshold
-    pub density: f64,
-    /// Maximum number of iterations
+    /// Energy convergence tolerance, in Hartree.
+    pub energy_tolerance: f64,
+    /// Density convergence tolerance.
+    pub density_tolerance: f64,
+    /// Maximum number of iterations.
     pub max_iter: usize,
-    /// DIIS error threshold
-    pub diis_error: f64,
+    /// DIIS error tolerance.
+    pub diis_tolerance: f64,
 }
 
 impl Default for ConvergenceCriteria {
     fn default() -> Self {
         Self {
-            energy: 1e-6,
-            density: 1e-5,
+            energy_tolerance: 1e-6,
+            density_tolerance: 1e-5,
             max_iter: 250,
-            diis_error: 1e-3,
+            diis_tolerance: 1e-3,
         }
     }
 }
@@ -39,11 +39,11 @@ impl ScfConvergenceSpec {
         criteria: &ConvergenceCriteria,
         transform: impl FnOnce(f64, f64) -> (f64, f64),
     ) -> Self {
-        let (energy_threshold, density_threshold) = transform(criteria.energy, criteria.density);
+        let (energy_threshold, density_threshold) = transform(criteria.energy_tolerance, criteria.density_tolerance);
         Self {
-            max_cycles: criteria.max_iter,
-            energy_threshold,
-            density_threshold,
+            max_iter: criteria.max_iter,
+            energy_tolerance: energy_threshold,
+            density_tolerance: density_threshold,
         }
     }
 }
@@ -88,8 +88,8 @@ pub fn check_convergence(
     let rms_density = (delta_p.mapv(|x| x * x).sum() / delta_p.len() as f64).sqrt();
 
     // Check convergence criteria
-    let energy_converged = delta_e < criteria.energy;
-    let density_converged = rms_density < criteria.density;
+    let energy_converged = delta_e < criteria.energy_tolerance;
+    let density_converged = rms_density < criteria.density_tolerance;
 
     let status = match (energy_converged, density_converged) {
         (true, true) => ConvergenceStatus::FullyConverged,

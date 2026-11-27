@@ -461,7 +461,7 @@ impl GxtbCpuRootSearch {
                 for angle in [0.1,-0.1,0.3,-0.3,1.0,-1.0,3.0,-3.0] {
                     let (c,p)=frame.rotated(&ritz.vector,angle)?;
                     let e=calc.evaluate_cpu_density(&p,&self.options,CpuDensityRequest::Energy)?;
-                    if e.total_energy<best-self.options.energy_threshold {
+                    if e.total_energy<best-self.options.energy_tolerance {
                         best=e.total_energy;let mut s=e.state;s.coeff=c;
                         s.emo=if expand {vec![state.emo[0].clone();2]}else{state.emo.clone()};
                         s.focc=state.focc.clone();s.nel=state.nel.clone();s.nocc=state.nocc;s.nuhf=state.nuhf;s.kt=0.0;
@@ -487,7 +487,7 @@ impl GxtbCpuRootSearch {
                         let (c,p)=moving.rotated(&direction,step)?;
                         let trial=calc.evaluate_cpu_density(&p,&self.options,CpuDensityRequest::Energy)?;
                         if trial.total_energy<best+1e-4*step*slope
-                            && trial.total_energy<best-self.options.energy_threshold {
+                            && trial.total_energy<best-self.options.energy_tolerance {
                             best=trial.total_energy;let mut next=trial.state;next.coeff=c;
                             next.emo=current.emo.clone();next.focc=state.focc.clone();next.nel=state.nel.clone();
                             next.nocc=state.nocc;next.nuhf=state.nuhf;next.kt=0.0;

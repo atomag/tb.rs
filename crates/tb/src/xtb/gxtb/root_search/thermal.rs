@@ -53,7 +53,7 @@ impl GxtbCpuRootSearch {
             ));
         }
         if warm_cycle_cap == 0
-            || warm_cycle_cap > self.options.max_iterations
+            || warm_cycle_cap > self.options.max_iter
             || additional_cycles
                 .checked_sub(FINAL_RESERVE)
                 .is_none_or(|available| warm_cycle_cap >= available)
@@ -94,7 +94,7 @@ impl GxtbCpuRootSearch {
             warm_options.electronic_temperature =
                 ElectronicTemperature::explicit(temperature_hartree)?;
             warm_options.gxtb_periodic_pulay = None;
-            warm_options.max_iterations = warm_cycle_cap;
+            warm_options.max_iter = warm_cycle_cap;
             let warm = observed_energy(
                 &mut candidate,
                 &warm_options,
@@ -124,7 +124,7 @@ impl GxtbCpuRootSearch {
             let mut cooling_options = self.options.clone();
             cooling_options.electronic_temperature = ElectronicTemperature::explicit(0.0)?;
             cooling_options.gxtb_periodic_pulay = None;
-            cooling_options.max_iterations = self.options.max_iterations.min(cooling_budget);
+            cooling_options.max_iter = self.options.max_iter.min(cooling_budget);
             let cooled = observed_energy(
                 &mut candidate,
                 &cooling_options,

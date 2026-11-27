@@ -18,7 +18,7 @@ pub(super) fn certify(
     if !energy.convergence.converged {
         return Err(Error::Numerical(format!(
             "finite root SCF failed to converge after {} iterations: total={:.17e} Ha, required energy_change<{:e} Ha and Fock_rms<{:e} Ha",
-            energy.convergence.iterations, energy.total, options.energy_threshold, options.density_threshold)));
+            energy.convergence.iterations, energy.total, options.energy_tolerance, options.density_tolerance)));
     }
     let state = physical_checks(calc, options, work)?;
     let seed = calc
@@ -32,7 +32,7 @@ pub(super) fn certify(
     let callback = options.scf_progress.clone();
     let mut controls = options.clone();
     controls.gxtb_periodic_pulay = None;
-    controls.max_iterations = restart_budget.min(options.max_iterations);
+    controls.max_iter = restart_budget.min(options.max_iter);
     controls.scf_progress = Some(ScfProgressCallback::new(move |row| {
         *capture
             .lock()
@@ -55,12 +55,12 @@ pub(super) fn certify(
     let energy_error = (result.total - energy.total).abs();
     if !result.convergence.converged
         || !energy_error.is_finite()
-        || energy_error > options.energy_threshold
+        || energy_error > options.energy_tolerance
         || !row.delta_e.is_finite()
-        || row.delta_e.abs() >= options.energy_threshold
+        || row.delta_e.abs() >= options.energy_tolerance
         || !row.density_rmsd.is_finite()
         || row.density_rmsd < 0.0
-        || row.density_rmsd >= options.density_threshold
+        || row.density_rmsd >= options.density_tolerance
         || row.iteration != result.convergence.iterations
         || row.electronic_temperature != 0.0
         || row.energy.to_bits() != result.electronic.to_bits()
@@ -105,8 +105,8 @@ pub(super) fn certify(
         )));
     }
     Ok(CpuRootCertificate {
-        energy_threshold: options.energy_threshold,
-        fock_threshold: options.density_threshold,
+        energy_threshold: options.energy_tolerance,
+        fock_threshold: options.density_tolerance,
         physical_tolerance: CPU_ROOT_PHYSICAL_TOLERANCE,
         real_stability: CpuRealStabilityStatus::NotAssessed,
         state,

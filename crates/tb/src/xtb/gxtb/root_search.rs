@@ -458,8 +458,8 @@ impl GxtbCpuRootSearch {
             let mut candidate_method = self.method.clone();
             let mut explicit_spin_expansion = false;
             options.gxtb_periodic_pulay = mixer;
-            options.max_iterations = options
-                .max_iterations
+            options.max_iter = options
+                .max_iter
                 .min(additional_cycles - CPU_ROOT_RESTART_CYCLES);
             let restart_seed = match seed {
                 CpuRootSeed::Configured => None,
@@ -552,7 +552,7 @@ impl GxtbCpuRootSearch {
                 return Err(Error::Numerical("nonfinite candidate energy".into()));
             }
             if previous_energy.is_some_and(|old| {
-                !resolved_decrease(result.total, old, self.options.energy_threshold)
+                !resolved_decrease(result.total, old, self.options.energy_tolerance)
             }) {
                 report.decision = CpuRootDecision::NotLower;
                 return Ok(());
@@ -616,11 +616,11 @@ fn validate_controls(method: &Gxtb, options: &ScfOptions) -> Result<()> {
             "root protection requires unshifted CPU-f64 zero-temperature g-xTB".into(),
         ));
     }
-    if options.max_iterations == 0
-        || !options.energy_threshold.is_finite()
-        || options.energy_threshold <= 0.0
-        || !options.density_threshold.is_finite()
-        || options.density_threshold <= 0.0
+    if options.max_iter == 0
+        || !options.energy_tolerance.is_finite()
+        || options.energy_tolerance <= 0.0
+        || !options.density_tolerance.is_finite()
+        || options.density_tolerance <= 0.0
     {
         return Err(Error::InvalidInput(
             "root protection requires positive finite accuracy and iteration controls".into(),

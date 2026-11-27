@@ -9427,7 +9427,6 @@ impl WgxtbCalculation {
             total_energy_hartree: Some(ev.energy_hartree),
             electronvolt_per_hartree: Some(27.211_386_245_988),
             overlap: Some(&space.spherical_overlap),
-            calculator_identity: Some("wgxtb"),
             initial_magnetic_moments: None,
         };
         crate::electronic::wavefunction_with_info(

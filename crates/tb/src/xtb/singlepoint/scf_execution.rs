@@ -31,7 +31,7 @@ pub(super) fn run_scf_with_temperature_annealing(
         let probe_accuracy = scf_accuracy_for_temperature(
             accuracy,
             target_temperature,
-            accuracy.max_iterations,
+            accuracy.max_iter,
             accuracy.compute_gradient,
             false,
             false,
@@ -66,7 +66,7 @@ pub(super) fn run_scf_with_temperature_annealing(
     let final_accuracy = scf_accuracy_for_temperature(
         accuracy,
         target_temperature,
-        accuracy.max_iterations,
+        accuracy.max_iter,
         accuracy.compute_gradient,
         false,
         false,
@@ -87,15 +87,15 @@ pub(super) fn scf_accuracy_for_temperature(
     let mut stage_accuracy = accuracy.clone();
     stage_accuracy.temperature_anneal = None;
     stage_accuracy.electronic_temperature = ElectronicTemperature::Explicit(electronic_temperature);
-    stage_accuracy.max_iterations = max_iterations;
+    stage_accuracy.max_iter = max_iterations;
     stage_accuracy.compute_gradient = compute_gradient;
     stage_accuracy.include_stabilizers = include_stabilizers;
     if bootstrap_stage {
-        stage_accuracy.energy_threshold = stage_accuracy
-            .energy_threshold
+        stage_accuracy.energy_tolerance = stage_accuracy
+            .energy_tolerance
             .max(SCF_ANNEAL_BOOTSTRAP_ENERGY_THRESHOLD);
-        stage_accuracy.density_threshold = stage_accuracy
-            .density_threshold
+        stage_accuracy.density_tolerance = stage_accuracy
+            .density_tolerance
             .max(SCF_ANNEAL_BOOTSTRAP_DENSITY_THRESHOLD);
     }
     stage_accuracy
@@ -117,10 +117,10 @@ pub(super) fn run_scf(
 
     let mut scf_settings = ScfSettings {
         convergence: crate::scf::convergence::ConvergenceCriteria {
-            max_iter: accuracy.max_iterations,
-            energy: accuracy.energy_threshold,
-            density: accuracy.density_threshold,
-            diis_error: 1e-3,
+            max_iter: accuracy.max_iter,
+            energy_tolerance: accuracy.energy_tolerance,
+            density_tolerance: accuracy.density_tolerance,
+            diis_tolerance: 1e-3,
         },
         ..ScfSettings::default()
     };
@@ -129,8 +129,8 @@ pub(super) fn run_scf(
         .mixer
         .clone()
         .unwrap_or_else(|| MixerSettings::Auto {
-            memory: accuracy.max_iterations,
-            damping: accuracy.mixer_damping.unwrap_or(xtb_calc.mixer_damping),
+            memory: accuracy.max_iter,
+            damping: accuracy.damping.unwrap_or(xtb_calc.mixer_damping),
         });
     let mut fallback_wfn = Some(std::mem::take(wfn));
     if fallback_wfn

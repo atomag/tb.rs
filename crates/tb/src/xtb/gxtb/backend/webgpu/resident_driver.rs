@@ -201,9 +201,9 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             )
         },
     );
-    let max_cycles = convergence_spec.max_cycles;
-    let energy_threshold = convergence_spec.energy_threshold;
-    let density_threshold = convergence_spec.density_threshold;
+    let max_cycles = convergence_spec.max_iter;
+    let energy_threshold = convergence_spec.energy_tolerance;
+    let density_threshold = convergence_spec.density_tolerance;
     let initial_guess = settings.initial_guess.clone();
     let eigensolver = settings.eigensolver;
     let build_xmat = settings.build_xmat;

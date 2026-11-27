@@ -387,16 +387,16 @@ impl ScfTemperatureAnneal {
 /// choice made on its method configuration, independently of these numerical controls.
 #[derive(Debug, Clone)]
 pub struct ScfOptions {
-    /// Absolute SCF energy-change convergence threshold in Hartree.
-    pub energy_threshold: Real,
+    /// Absolute SCF energy-change convergence tolerance, in Hartree.
+    pub energy_tolerance: Real,
     /// Threshold for the method's density/charge convergence metric.
     /// Resident g-xTB applies this to historical macrocycle-input Fock-DIIS RMS
     /// (Hartree), with independently latched stopping criteria. Its optional
     /// physical terminal orbital certificate has a separate fixed norm/limit;
     /// this setting does not specify returned-orbital or physical energy accuracy.
-    pub density_threshold: Real,
+    pub density_tolerance: Real,
     /// Maximum final-temperature SCF macro-iterations for this operation.
-    pub max_iterations: usize,
+    pub max_iter: usize,
     /// Low-level derivative request; concrete energy/gradient operations override it.
     pub compute_gradient: bool,
     /// Dimensionless Gaussian integral screening threshold, independent of distance cutoffs.
@@ -414,7 +414,7 @@ pub struct ScfOptions {
     /// Include SCF-only stabilizer interactions in this SCF run.
     pub include_stabilizers: bool,
     /// Optional override for the xTB SCF mixer damping.
-    pub mixer_damping: Option<Real>,
+    pub damping: Option<Real>,
     /// Explicit periodic full-Fock Pulay for zero-temperature CPU g-xTB.
     /// `None` preserves the fast released DIIS policy. This option changes
     /// only the solver iteration; it does not change spin or physical terms.
@@ -460,9 +460,9 @@ pub struct ScfOptions {
 impl Default for ScfOptions {
     fn default() -> Self {
         Self {
-            energy_threshold: 1e-6,
-            density_threshold: 2e-5,
-            max_iterations: 250,
+            energy_tolerance: 1e-6,
+            density_tolerance: 2e-5,
+            max_iter: 250,
             compute_gradient: false,
             integral_cutoff: 1e-10,
             initial_guess: None,
@@ -471,7 +471,7 @@ impl Default for ScfOptions {
             electronic_temperature: ElectronicTemperature::MethodDefault,
             temperature_anneal: None,
             include_stabilizers: false,
-            mixer_damping: None,
+            damping: None,
             gxtb_periodic_pulay: None,
             mixer: None,
             atom_energy_mode: AtomEnergyMode::Off,

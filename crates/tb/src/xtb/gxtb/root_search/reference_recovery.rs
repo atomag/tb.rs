@@ -36,7 +36,7 @@ impl GxtbCpuRootSearch {
         }
         if !self.primary_attempted && additional_cycles > CPU_ROOT_RESTART_CYCLES {
             let mut warm = self.options.clone();
-            warm.max_iterations = warm.max_iterations.min(32);
+            warm.max_iter = warm.max_iter.min(32);
             // Retain any numerical failure for the explicitly allocated cold
             // fallback; structural/input errors remain unrecoverable.
             if let Err(error) = self.run_primary(&warm) {

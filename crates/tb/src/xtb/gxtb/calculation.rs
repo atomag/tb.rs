@@ -208,9 +208,9 @@ impl GxtbCalculation {
             return Err(Error::InvalidInput("sampled periodic execution requires fixed temperature and no auxiliary field/interactions".into()));
         }
         Ok(super::exchange::bloch::ScfControls {
-            max_iterations: options.max_iterations,
-            energy_tolerance: options.energy_threshold,
-            residual_tolerance: options.density_threshold.min(1e-6),
+            max_iterations: options.max_iter,
+            energy_tolerance: options.energy_tolerance,
+            residual_tolerance: options.density_tolerance.min(1e-6),
             history: 6,
         })
     }
@@ -574,7 +574,7 @@ impl GxtbCalculation {
         let evaluated =
             self.evaluate_cpu_density(&state.density, &options, CpuDensityRequest::Energy)?;
         let error = (evaluated.total_energy - energy.total).abs();
-        if !error.is_finite() || error > options.energy_threshold {
+        if !error.is_finite() || error > options.energy_tolerance {
             return Err(Error::Numerical(format!(
                 "stationary scalar energy changed on replay: {error:e}"
             )));

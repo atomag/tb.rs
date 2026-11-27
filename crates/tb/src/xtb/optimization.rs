@@ -1006,8 +1006,8 @@ pub(crate) fn optimize_sampled_periodic(
 )->Result<OptimizationResult> {
     validate_optimization_inputs(structure,settings)?;
     let sampling=method.periodic_sampling().ok_or_else(||Error::InvalidInput("missing periodic sampling".into()))?;
-    let controls=crate::xtb::gxtb::exchange::bloch::ScfControls {max_iterations:settings.accuracy.max_iterations,
-        energy_tolerance:settings.accuracy.energy_threshold,residual_tolerance:settings.accuracy.density_threshold.min(1e-6),history:6};
+    let controls=crate::xtb::gxtb::exchange::bloch::ScfControls {max_iterations:settings.accuracy.max_iter,
+        energy_tolerance:settings.accuracy.energy_tolerance,residual_tolerance:settings.accuracy.density_tolerance.min(1e-6),history:6};
     let mapper=CoordinateMapper::new(structure,settings.optimize_cell,&settings.fixed_atoms,settings.cell_mask,settings.cell_factor)?;
     let x0=mapper.encode(structure)?;
     struct State {structure:Structure,result:GradientResult,metrics:OptimizationMetrics,force_norm:f64,cell_norm:f64}

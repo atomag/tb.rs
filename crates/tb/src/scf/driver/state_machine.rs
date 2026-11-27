@@ -224,9 +224,9 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
         &settings.convergence,
         |energy, density| M::convergence_thresholds(energy, density),
     );
-    let max_iter = convergence_spec.max_cycles;
-    let convergence_energy = convergence_spec.energy_threshold;
-    let convergence_density = convergence_spec.density_threshold;
+    let max_iter = convergence_spec.max_iter;
+    let convergence_energy = convergence_spec.energy_tolerance;
+    let convergence_density = convergence_spec.density_tolerance;
     let initial_guess = settings.initial_guess.clone();
     let level_shift = settings.level_shift;
     let temperature = settings.temperature;
