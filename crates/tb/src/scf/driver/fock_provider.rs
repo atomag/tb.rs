@@ -1,4 +1,4 @@
-// AO Fock assembly and analytic/finite-difference TRAH response providers.
+// AO Fock assembly and TRAH response.
 // Included into scf::driver to retain private zero-cost boundaries.
 
 #[cfg(test)]
@@ -702,7 +702,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
             .collect())
     }
 
-    fn finite_difference_scale(&self, density_response: &[Array2<f64>]) -> Result<Option<f64>> {
+    fn density_response_max_abs(density_response: &[Array2<f64>]) -> Result<f64> {
         let mut max_abs = 0.0_f64;
         for density in density_response {
             for value in density {
@@ -714,10 +714,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
                 max_abs = max_abs.max(value.abs());
             }
         }
-        if max_abs <= 0.0 {
-            return Ok(None);
-        }
-        Ok(Some(TRAH_AO_SIGMA_FD_STEP / max_abs.max(1.0)))
+        Ok(max_abs)
     }
 
     fn analytic_gfn2_response_focks(
@@ -738,17 +735,11 @@ impl<'a> ScfAoSigmaResponse<'a> {
         let (Some(third_order), Some(multipole)) = (self.third_order, self.multipole) else {
             return Ok(None);
         };
-        if self.local_shell_coulomb_cache.is_none() {
-            return Ok(None);
-        }
-
+        let started = Instant::now();
+        // H0 and the applied electric field are constant in the density response.
         let response_wfn = self.response_wavefunction(problem, density_response)?;
         self.scratch
             .ensure_scc_potential(self.structure, self.basis, problem.nspin());
-        let shell_cache = self
-            .local_shell_coulomb_cache
-            .as_mut()
-            .expect("GFN2 analytic response shell cache checked above");
         let ScfScratch {
             scc_potential,
             multipole_input,
@@ -756,10 +747,19 @@ impl<'a> ScfAoSigmaResponse<'a> {
             ..
         } = &mut self.scratch;
         scc_potential.reset();
-        let qsh = response_wfn.qsh.first().ok_or_else(|| {
-            Error::InvalidInput("GFN2 analytic response needs a shell-charge channel".to_string())
-        })?;
-        shell_cache.accumulate_potential_into(qsh, scc_potential.vsh.column_mut(0))?;
+        if let Some(shell_cache) = self.local_shell_coulomb_cache.as_mut() {
+            let qsh = response_wfn.qsh.first().ok_or_else(|| {
+                Error::InvalidInput("GFN2 analytic response needs a shell-charge channel".into())
+            })?;
+            shell_cache.accumulate_potential_into(qsh, scc_potential.vsh.column_mut(0))?;
+        } else {
+            let vsh = crate::xtb::gfn2::charge::shell::potential(
+                self.structure,
+                self.basis,
+                &response_wfn,
+            );
+            scc_potential.vsh.column_mut(0).assign(&vsh);
+        }
         add_third_order_response_potential(
             third_order,
             self.base_wfn,
@@ -767,23 +767,14 @@ impl<'a> ScfAoSigmaResponse<'a> {
             self.structure,
             scc_potential,
         );
-        let nat = self.structure.natoms;
-        if scc_potential.vat.nrows() != nat {
-            return Err(Error::InvalidInput(format!(
-                "GFN2 analytic response needs {nat} atom-potential rows, got {}",
-                scc_potential.vat.nrows()
-            )));
-        }
-        if nat > 0 {
-            let inputs = multipole_input.prepare(&response_wfn, nat, 0)?;
-            multipole.accumulate_potential_into(
-                inputs.charges.as_ref(),
-                inputs.dipoles,
-                inputs.quadrupoles_fortran,
-                scc_potential,
-                0,
-            );
-        }
+        crate::scf::scc_potential::add_gfn2_multipole_potential_terms(
+            &response_wfn,
+            self.structure,
+            self.cn,
+            multipole,
+            scc_potential,
+            multipole_input,
+        )?;
         if let Some(interaction) = self.spin_polarization {
             interaction.add_potential(self.structure, &response_wfn, scc_potential);
         }
@@ -828,14 +819,22 @@ impl<'a> ScfAoSigmaResponse<'a> {
         for fock in &mut response_focks {
             symmetrize_fock_storage(fock);
         }
+        if let Some(stats) = self.timing.as_deref_mut() {
+            stats.trah_sigma_fock_time += started.elapsed();
+            stats.trah_sigma_fock_builds += 1;
+        }
         Ok(Some(response_focks))
     }
 
     fn has_uncovered_analytic_response_terms(&self) -> bool {
         self.interactions
-            .map(|interactions| !interactions.is_empty())
+            .map(|interactions| {
+                interactions.into_iter().any(|term| {
+                    self.include_stabilizers
+                        || term.role() != crate::container::InteractionRole::ScfStabilizer
+                })
+            })
             .unwrap_or(false)
-            || self.external_electric_field.is_some()
             || self.dense_fock.is_some()
     }
 
@@ -844,18 +843,20 @@ impl<'a> ScfAoSigmaResponse<'a> {
         problem: &OrbitalRotationProblem,
         density_response: &[Array2<f64>],
     ) -> Result<Vec<Array2<f64>>> {
-        let Some(scale) = self.finite_difference_scale(density_response)? else {
+        let max_abs = Self::density_response_max_abs(density_response)?;
+        if max_abs == 0.0 {
             let nao = self.overlap.nrows();
             return Ok(vec![
                 Array2::<f64>::zeros((nao, nao));
                 problem.nspin().max(1)
             ]);
-        };
+        }
         if let Some(response_focks) =
             self.analytic_gfn2_response_focks(problem, density_response)?
         {
             return Ok(response_focks);
         }
+        let scale = TRAH_AO_SIGMA_FD_STEP / max_abs.max(1.0);
         self.finite_difference_response_focks(problem, density_response, scale)
     }
 
