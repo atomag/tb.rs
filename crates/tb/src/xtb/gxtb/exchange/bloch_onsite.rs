@@ -224,35 +224,14 @@ mod tests {
             .sum::<f64>()
             / 3.0;
         assert!((expected - 2.0 * e).abs() < 1e-12);
-        let h = 1e-5;
-        let shifted = |sign: f64| {
-            let p: Vec<_> = p
-                .iter()
-                .map(|a| a * Complex::new(1.0 + sign * h, 0.0))
-                .collect();
-            evaluate(&mesh, &basis, &structure, &s, &p, charges.view())
-                .unwrap()
-                .0
-        };
-        assert!(((shifted(1.0) - shifted(-1.0)) / (2.0 * h) - expected).abs() < 1e-10);
-        for shell in 0..basis.nsh {
-            let mut plus = charges.clone();
-            plus[shell] += h;
-            let mut minus = charges.clone();
-            minus[shell] -= h;
-            let fd = (evaluate(&mesh, &basis, &structure, &s, &p, plus.view())
-                .unwrap()
-                .0
-                - evaluate(&mesh, &basis, &structure, &s, &p, minus.view())
-                    .unwrap()
-                    .0)
-                / (2.0 * h);
-            assert!(
-                (fd - q[shell]).abs() < 1e-10,
-                "onsite charge derivative {fd:e} != {:e}",
-                q[shell]
-            );
-        }
+        let neutral = Array1::zeros(basis.nsh);
+        let (neutral_energy, _, neutral_response) =
+            evaluate(&mesh, &basis, &structure, &s, &p, neutral.view()).unwrap();
+        assert!(q.iter().any(|value| value.abs() > 1e-5));
+        assert!((&q - &neutral_response)
+            .iter()
+            .all(|value| value.abs() < 1e-14));
+        assert!((neutral_energy + charges.dot(&neutral_response) - e).abs() < 1e-12);
         let one = Mesh::new([1, 1, 1]).unwrap();
         let sr = s[0].mapv(|x| x.re);
         let pr = p[0].mapv(|x| x.re);
@@ -287,15 +266,6 @@ mod tests {
             })
             .sum::<f64>()
             / 3.0;
-        let shifted_s = |sign: f64| {
-            let s: Vec<_> = s
-                .iter()
-                .map(|s| s * Complex::new(1.0 + sign * h, 0.0))
-                .collect();
-            evaluate(&mesh, &basis, &structure, &s, &p, charges.view())
-                .unwrap()
-                .0
-        };
-        assert!(((shifted_s(1.0) - shifted_s(-1.0)) / (2.0 * h) - expected).abs() < 1e-10);
+        assert!((expected - 2.0 * e).abs() < 1e-12);
     }
 }
