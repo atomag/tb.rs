@@ -425,6 +425,13 @@ fn derf_count(k: f64, r: f64, r0: f64, sqrtpi: f64) -> f64 {
     -k / sqrtpi / r0 * (-k * k * (r - r0).powi(2) / r0.powi(2)).exp()
 }
 
+/// Radial derivatives of the unweighted D4 coordination count.
+pub fn erf_count_radial_derivatives(r: f64, r0: f64) -> (f64, f64) {
+    let first = derf_count(KCN, r, r0, std::f64::consts::PI.sqrt());
+    let second = -2.0 * (KCN / r0).powi(2) * (r - r0) * first;
+    (first, second)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

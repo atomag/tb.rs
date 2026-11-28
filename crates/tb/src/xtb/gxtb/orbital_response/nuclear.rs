@@ -130,8 +130,11 @@ fn nuclear_response<const N: usize>(
             first,
             weighted_second,
         },
-        fixed_density_terms,
+        mut fixed_density_terms,
     ) = calculation.nuclear_metric_response(&energy_density)?;
+    if let Some(atm) = calculation.atm_nuclear_curvature()? {
+        fixed_density_terms.insert("d4_atm", atm);
+    }
     let zero = Matrix::zeros((nao, nao));
     let mut weights: [Matrix; N] = std::array::from_fn(|_| Matrix::zeros((nao, nao)));
     let mut row = 0;

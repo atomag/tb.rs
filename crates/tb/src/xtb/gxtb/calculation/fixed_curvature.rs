@@ -69,6 +69,24 @@ const TERMS: [&str; 6] = [
     "current_charge_repulsion",
 ];
 
+impl GxtbCalculation {
+    pub(in crate::xtb::gxtb) fn atm_nuclear_curvature(&self) -> Result<Option<NuclearEnergyTerm>> {
+        self.system
+            .dispersion
+            .scf_d4()
+            .map(|dispersion| {
+                let (energy, gradient, hessian) =
+                    dispersion.atm_nuclear_curvature(self.system.prepared_structure())?;
+                Ok(NuclearEnergyTerm {
+                    energy,
+                    gradient,
+                    hessian,
+                })
+            })
+            .transpose()
+    }
+}
+
 /// Differentiate the released scalar kernels. Reference populations are constant.
 /// At fixed AO density, the shell charge derivatives come entirely from S(R).
 pub(super) fn charge_energy_terms(

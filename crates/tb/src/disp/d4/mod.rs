@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 
+mod curvature;
 mod rev_factor;
 #[cfg(feature = "webgpu")]
 mod resident_response;
@@ -1049,13 +1050,12 @@ impl D4Dispersion {
                             let fdmp = if let Some(screened) = self.screened_pair.as_ref() {
                                 let screened_edge = |r2: Real, r0: Real| {
                                     let distance = r2.sqrt();
-                                    let screen = 0.5
-                                        * (1.0
-                                            + libm::erf(
-                                                -screened.beta * (distance - screened.rs * r0),
-                                            ));
-                                    let denominator =
-                                        distance + (screened.a1 * r0 + screened.a2) * screen;
+                                    let denominator = curvature::screened_distance(
+                                        distance,
+                                        r0,
+                                        screened,
+                                        libm::erf,
+                                    );
                                     (distance / denominator).powi(3)
                                 };
                                 screened.s9
@@ -1066,12 +1066,7 @@ impl D4Dispersion {
                                 self.damping.s9
                                     / (1.0 + 6.0 * atm_rational_power(rational_r0 / r1, self.damping.alp))
                             };
-                            let ang = 0.375
-                                * (r2ij + r2jk - r2ik)
-                                * (r2ij - r2jk + r2ik)
-                                * (-r2ij + r2jk + r2ik)
-                                / r5
-                                + 1.0 / r3;
+                            let ang = curvature::atm_angle([r2ij, r2ik, r2jk], r3, r5);
                             let switch = [r2ij, r2ik, r2jk]
                                 .into_iter()
                                 .map(|r2| {

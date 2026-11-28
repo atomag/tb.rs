@@ -12,6 +12,150 @@ pub(super) struct RevD4Factors {
     pub(super) parameters: Vec<[Real; 4]>,
 }
 
+struct ReferenceWeights {
+    weights: Vec<Real>,
+    derivatives: Vec<Real>,
+    curvature: Vec<Real>,
+    parameters: Vec<[Real; 4]>,
+}
+
+// SI Eq. 165. Differentiate norm * w = expw through second order.
+fn reference_weights<const SECOND: bool>(
+    model: &RevD4Model,
+    species: &[usize],
+    cn: &[Real],
+) -> Result<ReferenceWeights> {
+    let n = species.len();
+    let m = model.max_reference_count();
+    let u = model.unique_vec.len();
+    let count = n
+        .checked_mul(u)
+        .and_then(|x| x.checked_mul(m))
+        .ok_or_else(|| Error::InvalidInput("D4S-rev compact weight extent overflow".into()))?;
+    let mut weights = vec![0.0; count];
+    let mut derivatives = vec![0.0; count];
+    let mut curvature = if SECOND { vec![0.0; count] } else { Vec::new() };
+    let mut parameters = Vec::with_capacity(n);
+    let mut sums = vec![[0.0; 3]; m];
+    for (i, &z) in species.iter().enumerate() {
+        let nr = model.ref_count[z];
+        let [a, b, c, d] = model.tanh_params[z];
+        parameters.push([a, b, c, d]);
+        let max_cn = (0..nr).map(|r| model.cn[r][z]).fold(0.0, Real::max);
+        for partner in 0..u {
+            let (mut norm, mut dnorm, mut ddnorm) = (0.0, 0.0, 0.0);
+            for (r, sum) in sums[..nr].iter_mut().enumerate() {
+                *sum = [0.0; 3];
+                for k in 1..=model.ngw[z][r] {
+                    let wf = k as Real * model.wf[z][partner];
+                    let w = weight_cn(wf, cn[i], model.cn[r][z]);
+                    let slope = 2.0 * wf * (model.cn[r][z] - cn[i]);
+                    norm += w;
+                    dnorm += slope * w;
+                    sum[0] += w;
+                    sum[1] += slope * w;
+                    if SECOND {
+                        let second = (slope * slope - 2.0 * wf) * w;
+                        ddnorm += second;
+                        sum[2] += second;
+                    }
+                }
+            }
+            norm = 1.0 / norm;
+            for (r, &[expw, expd, expdd]) in sums[..nr].iter().enumerate() {
+                let mut w = if nr == 1 { 1.0 } else { expw * norm };
+                let mut dw = if nr == 1 {
+                    0.0
+                } else {
+                    norm * (expd - expw * dnorm * norm)
+                };
+                // Retain the released high-CN limit when Gaussian weights underflow.
+                if !w.is_finite() {
+                    w = if (max_cn - model.cn[r][z]).abs() < 1e-12 {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                }
+                if !dw.is_finite() {
+                    dw = 0.0;
+                }
+                let denominator = a + b * (c * model.q[r][z] + d).tanh();
+                if !denominator.is_finite() || denominator == 0.0 {
+                    return Err(Error::Numerical(
+                        "singular D4S-rev reference charge scale".into(),
+                    ));
+                }
+                let offset = (i * u + partner) * m + r;
+                weights[offset] = w / denominator;
+                derivatives[offset] = dw / denominator;
+                if SECOND && nr > 1 && norm.is_finite() {
+                    curvature[offset] =
+                        norm * (expdd - w * ddnorm - 2.0 * dw * dnorm) / denominator;
+                }
+            }
+        }
+    }
+    Ok(ReferenceWeights {
+        weights,
+        derivatives,
+        curvature,
+        parameters,
+    })
+}
+
+impl ReferenceWeights {
+    // Return C6 and its first and second derivatives with respect to CN_i and CN_j.
+    fn pair<const SECOND: bool>(
+        &self,
+        model: &RevD4Model,
+        (i, zi): (usize, usize),
+        (j, zj): (usize, usize),
+    ) -> [Real; 6] {
+        let m = model.max_reference_count();
+        let u = model.unique_vec.len();
+        let left = (i * u + zj) * m;
+        let right = (j * u + zi) * m;
+        let mut pair = [0.0; 6];
+        for r in 0..model.ref_count[zi] {
+            let a = left + r;
+            for t in 0..model.ref_count[zj] {
+                let b = right + t;
+                let c = model.reference_c6(zi, zj, r, t);
+                let wi = self.weights[a];
+                let wj = self.weights[b];
+                let di = self.derivatives[a];
+                let dj = self.derivatives[b];
+                pair[0] += wi * wj * c;
+                pair[1] += di * wj * c;
+                pair[2] += wi * dj * c;
+                if SECOND {
+                    pair[3] += self.curvature[a] * wj * c;
+                    pair[4] += di * dj * c;
+                    pair[5] += wi * self.curvature[b] * c;
+                }
+            }
+        }
+        pair
+    }
+}
+
+pub(super) fn c6_cn_curvature(
+    model: &RevD4Model,
+    species: &[usize],
+    cn: &[Real],
+) -> Result<Array2<[Real; 6]>> {
+    let weights = reference_weights::<true>(model, species, cn)?;
+    let n = cn.len();
+    let mut pairs = Array2::from_elem((n, n), [0.0; 6]);
+    for (i, &zi) in species.iter().enumerate() {
+        for (j, &zj) in species[..i].iter().enumerate() {
+            pairs[[i, j]] = weights.pair::<true>(model, (i, zi), (j, zj));
+        }
+    }
+    Ok(pairs)
+}
+
 impl RevD4Factors {
     pub(super) fn build(
         owner: &D4Dispersion,
@@ -31,71 +175,7 @@ impl RevD4Factors {
             ));
         }
         let species = model.element_indices(structure);
-        let m = model.max_reference_count();
-        let u = model.unique_vec.len();
-        let count = n
-            .checked_mul(u)
-            .and_then(|x| x.checked_mul(m))
-            .ok_or_else(|| Error::InvalidInput("D4S-rev compact weight extent overflow".into()))?;
-        let mut weights = vec![0.0; count];
-        let mut derivatives = vec![0.0; count];
-        let mut parameters = Vec::with_capacity(n);
-        for i in 0..n {
-            let z = species[i];
-            let nr = model.ref_count[z];
-            let [a, b, c, d] = model.tanh_params[z];
-            parameters.push([a, b, c, d]);
-            let max_cn = (0..nr).map(|r| model.cn[r][z]).fold(0.0, Real::max);
-            for partner in 0..u {
-                let mut norm = 0.0;
-                let mut dnorm = 0.0;
-                for r in 0..nr {
-                    for k in 1..=model.ngw[z][r] {
-                        let wf = k as Real * model.wf[z][partner];
-                        let w = weight_cn(wf, cn[i], model.cn[r][z]);
-                        norm += w;
-                        dnorm += 2.0 * wf * (model.cn[r][z] - cn[i]) * w;
-                    }
-                }
-                norm = 1.0 / norm;
-                for r in 0..nr {
-                    let mut expw = 0.0;
-                    let mut expd = 0.0;
-                    for k in 1..=model.ngw[z][r] {
-                        let wf = k as Real * model.wf[z][partner];
-                        let w = weight_cn(wf, cn[i], model.cn[r][z]);
-                        expw += w;
-                        expd += 2.0 * wf * (model.cn[r][z] - cn[i]) * w;
-                    }
-                    let mut w = if nr == 1 { 1.0 } else { expw * norm };
-                    let mut dw = if nr == 1 {
-                        0.0
-                    } else {
-                        norm * (expd - expw * dnorm * norm)
-                    };
-                    // Retain the released high-CN limit when Gaussian weights underflow.
-                    if !w.is_finite() {
-                        w = if (max_cn - model.cn[r][z]).abs() < 1e-12 {
-                            1.0
-                        } else {
-                            0.0
-                        };
-                    }
-                    if !dw.is_finite() {
-                        dw = 0.0;
-                    }
-                    let denominator = a + b * (c * model.q[r][z] + d).tanh();
-                    if !denominator.is_finite() || denominator == 0.0 {
-                        return Err(Error::Numerical(
-                            "singular D4S-rev reference charge scale".into(),
-                        ));
-                    }
-                    let offset = (i * u + partner) * m + r;
-                    weights[offset] = w / denominator;
-                    derivatives[offset] = dw / denominator;
-                }
-            }
-        }
+        let weights = reference_weights::<false>(model, &species, cn)?;
         let mut c6 = Array2::zeros((n, n));
         let mut dc6dcn = Array2::zeros((n, n));
         let mut kernel = Array2::zeros((n, n));
@@ -103,19 +183,7 @@ impl RevD4Factors {
             let zi = species[i];
             for j in 0..=i {
                 let zj = species[j];
-                let wi = &weights[(i * u + zj) * m..(i * u + zj + 1) * m];
-                let wj = &weights[(j * u + zi) * m..(j * u + zi + 1) * m];
-                let di = &derivatives[(i * u + zj) * m..(i * u + zj + 1) * m];
-                let dj = &derivatives[(j * u + zi) * m..(j * u + zi + 1) * m];
-                let (mut value, mut deriv_i, mut deriv_j) = (0.0, 0.0, 0.0);
-                for r in 0..model.ref_count[zi] {
-                    for t in 0..model.ref_count[zj] {
-                        let reference = model.reference_c6(zi, zj, r, t);
-                        value += wi[r] * wj[t] * reference;
-                        deriv_i += di[r] * wj[t] * reference;
-                        deriv_j += wi[r] * dj[t] * reference;
-                    }
-                }
+                let [value, deriv_i, deriv_j, ..] = weights.pair::<false>(model, (i, zi), (j, zj));
                 c6[[i, j]] = value;
                 c6[[j, i]] = value;
                 dc6dcn[[i, j]] = deriv_i;
@@ -137,7 +205,7 @@ impl RevD4Factors {
             kernel,
             c6,
             dc6dcn,
-            parameters,
+            parameters: weights.parameters,
         })
     }
 
