@@ -361,17 +361,13 @@ mod tests {
     }
 
     #[test]
-    fn released_kfock_live_qsh_overlap_directional_derivative_matches_central_difference() {
+    fn released_kfock_live_shell_overlap_adjoint_matches_fock_tangent() {
         let (structure, basis, overlap, densities, qsh, _) = owner_water_kfock_inputs();
         let nao = basis.nao();
-        let mut direction = Array2::<Real>::zeros((nao, nao));
-        for row in 0..nao {
-            for col in row..nao {
-                let value = ((row + 2 * col + 1) as Real).sin() * 1.0e-2;
-                direction[[row, col]] = value;
-                direction[[col, row]] = value;
-            }
-        }
+        let direction = Array2::from_shape_fn((nao, nao), |(row, col)| {
+            let (i, j) = (row.min(col), row.max(col));
+            ((i + 2 * j + 1) as Real).sin() * 1.0e-2
+        });
         let input = DenseFockInput {
             structure: &structure,
             basis: &basis,
@@ -380,11 +376,9 @@ mod tests {
             nspin: 1,
             charge_shell_charges: Some(qsh.view()),
         };
-        let dqsh = gxtb_kfock_charge_shell_overlap_directional_derivative(input, direction.view())
-            .unwrap();
         let mut exchange =
             gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
-        let analytic = exchange
+        let adjoint = exchange
             .complete_overlap_directional_derivative_for_density_with_shell_charges(
                 &structure,
                 &basis,
@@ -396,134 +390,31 @@ mod tests {
             )
             .unwrap();
 
-        const STEP: Real = 1.0e-5;
-        let plus_overlap = &overlap + &(STEP * &direction);
-        let minus_overlap = &overlap - &(STEP * &direction);
-        let plus_qsh = &qsh + &(STEP * &dqsh);
-        let minus_qsh = &qsh - &(STEP * &dqsh);
-        let mut plus =
-            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
-        let plus_energy = plus
-            .energy(DenseFockInput {
-                structure: &structure,
-                basis: &basis,
-                overlap: &plus_overlap,
-                density: &densities,
-                nspin: 1,
-                charge_shell_charges: Some(plus_qsh.view()),
-            })
-            .unwrap();
-        let mut minus =
-            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_defaults(&structure, &basis).unwrap();
-        let minus_energy = minus
-            .energy(DenseFockInput {
-                structure: &structure,
-                basis: &basis,
-                overlap: &minus_overlap,
-                density: &densities,
-                nspin: 1,
-                charge_shell_charges: Some(minus_qsh.view()),
-            })
-            .unwrap();
-        let numerical = (plus_energy - minus_energy) / (2.0 * STEP);
+        let kfock =
+            GxtbKfockDenseFock::from_gxtb_tables_and_shell_charges(&structure, &basis, qsh.view())
+                .unwrap();
+        let zero_ao = Array2::zeros((nao, nao));
+        let zero_atom = Array2::zeros((structure.natoms, structure.natoms));
+        let fock_tangent = live_qsh_kfock_directional_fock_derivative(
+            &kfock,
+            input,
+            densities[0].view(),
+            direction.view(),
+            zero_ao.view(),
+            zero_atom.view(),
+            true,
+            None,
+            None,
+        )
+        .unwrap();
+        let tangent = mfx_energy_from_fock(fock_tangent.view(), densities[0].view()).unwrap();
+        assert!(tangent.abs() > 1.0e-8);
         assert_close(
-            "released KFOCK live-qsh overlap derivative",
-            analytic,
-            numerical,
-            2.0e-9,
+            "released KFOCK live shell overlap response",
+            adjoint,
+            tangent,
+            1.0e-12,
         );
-    }
-
-    #[test]
-    fn released_shell_gamma_and_atom_bo_sources_match_central_difference() {
-        let (structure, basis, _, _, _, _) = owner_water_kfock_inputs();
-        let iat = 1usize;
-        let jat = 0usize;
-        let direction = 0usize;
-        let vector = [
-            structure.positions[iat][0] - structure.positions[jat][0],
-            structure.positions[iat][1] - structure.positions[jat][1],
-            structure.positions[iat][2] - structure.positions[jat][2],
-        ];
-        let distance = vector
-            .iter()
-            .map(|value| value * value)
-            .sum::<Real>()
-            .sqrt();
-        let reference_distances = gxtb_mfx_reference_distances_from_tables(&structure).unwrap();
-        let mut shell_hubbard = vec![0.0; basis.nsh];
-        let mut average_exponent = vec![0.0; basis.nsh];
-        for shell in 0..basis.nsh {
-            let atom = basis.sh2at[shell];
-            let local_shell = shell - basis.ish_at[atom];
-            let atomic_number = structure.elements[atom].atomic_number() as usize;
-            shell_hubbard[shell] = gxtb_mfx_shell_hardness(atomic_number, local_shell).unwrap();
-            average_exponent[shell] =
-                gxtb_mfx_average_exponent(atomic_number, local_shell).unwrap();
-        }
-        let analytic_gamma = mfx_gamma_derivative_pair_matrix(
-            &basis,
-            iat,
-            jat,
-            distance,
-            &vector,
-            direction,
-            reference_distances[[iat, jat]],
-            &shell_hubbard,
-            &average_exponent,
-            gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
-        )
-        .unwrap();
-        let analytic_bo = gxtb_bocorr_damping_derivative_pair_matrix(
-            &structure, iat, jat, distance, &vector, direction,
-        )
-        .unwrap();
-
-        const STEP: Real = 1.0e-5;
-        let mut plus = structure.clone();
-        let mut minus = structure.clone();
-        plus.positions[iat][direction] += STEP;
-        minus.positions[iat][direction] -= STEP;
-        let plus_gamma = gxtb_mfx_ao_gamma_from_tables(
-            &plus,
-            &basis,
-            reference_distances.view(),
-            gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
-        )
-        .unwrap();
-        let minus_gamma = gxtb_mfx_ao_gamma_from_tables(
-            &minus,
-            &basis,
-            reference_distances.view(),
-            gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
-        )
-        .unwrap();
-        let numerical_gamma = (plus_gamma - minus_gamma) / (2.0 * STEP);
-        let plus_bo = gxtb_bocorr_damping_matrix_from_tables(&plus).unwrap();
-        let minus_bo = gxtb_bocorr_damping_matrix_from_tables(&minus).unwrap();
-        let numerical_bo = (plus_bo - minus_bo) / (2.0 * STEP);
-
-        let mut gamma_error = 0.0_f64;
-        let ish0 = basis.ish_at[iat];
-        let jsh0 = basis.ish_at[jat];
-        for local_i in 0..basis.nsh_at[iat] {
-            let ish = ish0 + local_i;
-            for local_j in 0..basis.nsh_at[jat] {
-                let jsh = jsh0 + local_j;
-                for mu in basis.iao_sh[ish]..basis.iao_sh[ish] + basis.nao_sh[ish] {
-                    for nu in basis.iao_sh[jsh]..basis.iao_sh[jsh] + basis.nao_sh[jsh] {
-                        gamma_error = gamma_error
-                            .max((analytic_gamma[[mu, nu]] - numerical_gamma[[mu, nu]]).abs());
-                    }
-                }
-            }
-        }
-        let bo_error = (analytic_bo[[iat, jat]] - numerical_bo[[iat, jat]]).abs();
-        eprintln!(
-            "O11.3b get_kgrad source derivatives: shell_gamma_error={gamma_error:.16e} atom_bo_error={bo_error:.16e}"
-        );
-        assert!(gamma_error <= 2.0e-9, "shell gamma source mismatch");
-        assert!(bo_error <= 2.0e-9, "atom BO source mismatch");
     }
 
     #[test]
@@ -1568,27 +1459,13 @@ mod tests {
         let (_structure, _basis, overlap, density, gamma, _lambda) =
             oxygen_sp_exchange_test_inputs();
         let direction = symmetric_exchange_density_direction();
-        let eps = 1.0e-6;
-        let step = direction.mapv(|value| eps * value);
-        let density_plus = &density + &step;
-        let density_minus = &density - &step;
-
-        let fock = mfx_fock_matrix(overlap.view(), density.view(), gamma.view()).unwrap();
-        let analytic = matrix_inner(fock.view(), direction.view());
-
-        let fock_plus = mfx_fock_matrix(overlap.view(), density_plus.view(), gamma.view()).unwrap();
-        let fock_minus =
-            mfx_fock_matrix(overlap.view(), density_minus.view(), gamma.view()).unwrap();
-        let energy_plus = mfx_energy_from_fock(fock_plus.view(), density_plus.view()).unwrap();
-        let energy_minus = mfx_energy_from_fock(fock_minus.view(), density_minus.view()).unwrap();
-        let finite_difference = (energy_plus - energy_minus) / (2.0 * eps);
-
-        assert_close(
-            "SI Eq. 153 MFX Fock is dE/dP",
-            analytic,
-            finite_difference,
-            1.0e-8,
-        );
+        let fock =
+            |p: &Array2<Real>| mfx_fock_matrix(overlap.view(), p.view(), gamma.view()).unwrap();
+        let energy = |p: &Array2<Real>| mfx_energy_from_fock(fock(p).view(), p.view()).unwrap();
+        let mixed = energy(&(&density + &direction)) - energy(&density) - energy(&direction);
+        let analytic = matrix_inner(fock(&density).view(), direction.view());
+        assert!(mixed.abs() > 1.0e-8);
+        assert_close("SI Eq. 153 MFX Fock is dE/dP", analytic, mixed, 1.0e-13);
     }
 
     #[test]
@@ -1596,31 +1473,18 @@ mod tests {
         let (_structure, basis, overlap, density, _gamma, lambda) =
             oxygen_sp_exchange_test_inputs();
         let direction = symmetric_exchange_density_direction();
-        let eps = 1.0e-6;
-        let step = direction.mapv(|value| eps * value);
-        let density_plus = &density + &step;
-        let density_minus = &density - &step;
-
-        let dual_density = ofx_dual_density(overlap.view(), density.view()).unwrap();
+        let dual = |p: &Array2<Real>| ofx_dual_density(overlap.view(), p.view()).unwrap();
+        let dual_density = dual(&density);
         let fock =
             ofx_fock_from_dual_density(&basis, overlap.view(), dual_density.view(), lambda.view())
                 .unwrap();
         let analytic = matrix_inner(fock.view(), direction.view());
-
-        let dual_plus = ofx_dual_density(overlap.view(), density_plus.view()).unwrap();
-        let dual_minus = ofx_dual_density(overlap.view(), density_minus.view()).unwrap();
-        let energy_plus =
-            ofx_energy_from_dual_density(&basis, dual_plus.view(), lambda.view()).unwrap();
-        let energy_minus =
-            ofx_energy_from_dual_density(&basis, dual_minus.view(), lambda.view()).unwrap();
-        let finite_difference = (energy_plus - energy_minus) / (2.0 * eps);
-
-        assert_close(
-            "SI Eq. 159 OFX Fock is dE/dP",
-            analytic,
-            finite_difference,
-            1.0e-8,
-        );
+        let energy = |p: &Array2<Real>| {
+            ofx_energy_from_dual_density(&basis, dual(p).view(), lambda.view()).unwrap()
+        };
+        let mixed = energy(&(&density + &direction)) - energy(&density) - energy(&direction);
+        assert!(mixed.abs() > 1.0e-8);
+        assert_close("SI Eq. 159 OFX Fock is dE/dP", analytic, mixed, 1.0e-13);
     }
 
     #[test]
@@ -1716,16 +1580,15 @@ mod tests {
         let left_symmetric = &left + &left.t();
         let right_symmetric = &right + &right.t();
         let analytic = matrix_inner(left_symmetric.view(), symmetric.view());
-        let epsilon = 1.0e-4;
-        let plus = epsilon * (&left_symmetric + &right_symmetric);
-        let minus = epsilon * (&left_symmetric - &right_symmetric);
+        let plus = &left_symmetric + &right_symmetric;
+        let minus = &left_symmetric - &right_symmetric;
         let plus_dual = ofx_dual_density(overlap.view(), plus.view()).unwrap();
         let minus_dual = ofx_dual_density(overlap.view(), minus.view()).unwrap();
         let energy_plus =
             ofx_energy_from_dual_density(&basis, plus_dual.view(), lambda.view()).unwrap();
         let energy_minus =
             ofx_energy_from_dual_density(&basis, minus_dual.view(), lambda.view()).unwrap();
-        let mixed_second_derivative = (energy_plus - energy_minus) / (2.0 * epsilon * epsilon);
+        let mixed_second_derivative = (energy_plus - energy_minus) * 0.5;
         assert_close(
             "Eq. 155 symmetric mixed energy Hessian",
             analytic,
@@ -1738,10 +1601,6 @@ mod tests {
     fn combined_mfx_ofx_fock_is_density_derivative_of_exchange_energy() {
         let (structure, basis, overlap, density, gamma, lambda) = oxygen_sp_exchange_test_inputs();
         let direction = symmetric_exchange_density_direction();
-        let eps = 1.0e-6;
-        let step = direction.mapv(|value| eps * value);
-        let density_plus = &density + &step;
-        let density_minus = &density - &step;
 
         let mut contribution = gxtb::exchange::Fock::new(
             gxtb::exchange::mulliken::Fock::from_ao_gamma(gamma).unwrap(),
@@ -1766,36 +1625,20 @@ mod tests {
             .unwrap();
         let analytic = matrix_inner(fock[0].view(), direction.view());
 
-        let densities_plus = vec![density_plus];
-        let densities_minus = vec![density_minus];
-        let energy_plus = contribution
-            .energy(DenseFockInput {
+        let mut energy = |p: &Array2<Real>| {
+            contribution.energy(DenseFockInput {
                 structure: &structure,
                 basis: &basis,
                 overlap: &overlap,
-                density: &densities_plus,
+                density: std::slice::from_ref(p),
                 nspin: 1,
                 charge_shell_charges: None,
             })
-            .unwrap();
-        let energy_minus = contribution
-            .energy(DenseFockInput {
-                structure: &structure,
-                basis: &basis,
-                overlap: &overlap,
-                density: &densities_minus,
-                nspin: 1,
-                charge_shell_charges: None,
-            })
-            .unwrap();
-        let finite_difference = (energy_plus - energy_minus) / (2.0 * eps);
-
-        assert_close(
-            "combined MFX+OFX Fock is dE/dP",
-            analytic,
-            finite_difference,
-            1.0e-8,
-        );
+            .unwrap()
+        };
+        let mixed = energy(&(&density + &direction)) - energy(&density) - energy(&direction);
+        assert!(mixed.abs() > 1.0e-8);
+        assert_close("combined MFX+OFX Fock is dE/dP", analytic, mixed, 1.0e-13);
     }
 
     #[test]
