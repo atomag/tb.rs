@@ -4034,6 +4034,173 @@ struct BipartiteCayleyOcc {
     u21: DMatrix<f64>,
 }
 
+impl BipartiteCayleyOcc {
+    fn tangent(&self, direction: &[f64]) -> Self {
+        let b = DMatrix::from_column_slice(self.b.nrows(), self.b.ncols(), direction);
+        let bt_db = self.b.transpose() * &b;
+        let metric = 0.25 * (&bt_db + bt_db.transpose());
+        // P1 = (I + B^T B / 4)^(-1).
+        let p1 = -&self.p1 * metric * &self.p1;
+        let u11 = 2.0 * &p1;
+        let u21 = &b * &self.p1 + &self.b * &p1;
+        Self { b, p1, u11, u21 }
+    }
+
+    fn occupied_columns(&self, basis: &DMatrix<f64>) -> DMatrix<f64> {
+        let nocc = self.u11.nrows();
+        basis.columns(0, nocc) * &self.u11 + basis.columns(nocc, self.b.nrows()) * &self.u21
+    }
+
+    fn pullback_tangent(
+        &self,
+        tangent: &Self,
+        m: [&DMatrix<f64>; 2],
+        dm: [&DMatrix<f64>; 2],
+        scale: f64,
+        out: &mut Vec<f64>,
+    ) {
+        if self.b.is_empty() {
+            return;
+        }
+        let [m1, m2] = m;
+        let [dm1, dm2] = dm;
+        let rhs = m1 + 0.5 * self.b.transpose() * m2;
+        let drhs = dm1 + 0.5 * (tangent.b.transpose() * m2 + self.b.transpose() * dm2);
+        let w1 = &self.p1 * &rhs;
+        let dw1 = &tangent.p1 * rhs + &self.p1 * drhs;
+        let w2 = m2 - 0.5 * &self.b * &w1;
+        let dw2 = dm2 - 0.5 * (&tangent.b * &w1 + &self.b * &dw1);
+        let dg = dw2 * self.p1.transpose() + w2 * tangent.p1.transpose()
+            - 0.5 * (&tangent.u21 * w1.transpose() + &self.u21 * dw1.transpose());
+        out.extend(dg.iter().map(|g| scale * g));
+    }
+}
+
+fn occupied_density_tangent(
+    occupied: &DMatrix<f64>,
+    tangent: &DMatrix<f64>,
+    occupation: f64,
+) -> Array2<f64> {
+    let product = tangent * occupied.transpose();
+    Array2::from_shape_fn((product.nrows(), product.ncols()), |(i, j)| {
+        occupation * (product[(i, j)] + product[(j, i)])
+    })
+}
+
+#[cfg(test)]
+mod analytical_derivative_tests {
+    use super::*;
+    use mctc::io::Element;
+    use nalgebra::Point3;
+
+    fn hydrogen_pair() -> Structure {
+        Structure::new(
+            vec![Element::Hydrogen; 2],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.1, -0.2, 1.65)],
+        )
+        .unwrap()
+    }
+
+    fn options() -> ScfOptions {
+        ScfOptions {
+            electronic_temperature: crate::xtb::ElectronicTemperature::Explicit(0.0),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn chart_hessian_preserves_the_overlap_probe_identity() {
+        let options = options();
+        let restricted = crate::xtb::Gxtb::default();
+        for (spin, method) in [restricted.clone(), restricted.with_spin_polarization()]
+            .into_iter()
+            .enumerate()
+        {
+            let mut native = method.prepare(hydrogen_pair()).unwrap();
+            assert!(native.energy(&options).unwrap().convergence.converged);
+            let anchor = native.state().unwrap().unwrap();
+            let space = Wb97mVExternalSpace::from_native(&native, &[1.0], 0).unwrap();
+            let chart =
+                MatchedExternalWb97mV::prepare_from_space(&native, &options, anchor, &space)
+                    .unwrap();
+            assert_eq!(chart.nspin, spin + 1);
+            assert!(chart.retained_dimension() > 0 && chart.external_dimension() > 0);
+            let n = chart.dimension();
+            let x = (0..n)
+                .map(|i| 0.01 * ((i + 1) as f64).sin())
+                .collect::<Vec<_>>();
+            let probe = &space.physical.overlap * 0.25;
+            let bare = chart.quadratic_at(&x, None, 0.0, 1e-7).unwrap();
+            let shifted = chart.quadratic_at(&x, Some(&probe), 0.0, 1e-7).unwrap();
+            let mut bare_gradient = vec![0.0; n];
+            let mut shifted_gradient = vec![0.0; n];
+            for direction in [
+                vec![0.0; n],
+                vec![0.1; n],
+                (0..n).map(|i| 0.1 * (i as f64).cos()).collect(),
+            ] {
+                let energy = bare
+                    .energy_gradient(&direction, &mut bare_gradient)
+                    .unwrap();
+                let probe_energy = shifted
+                    .energy_gradient(&direction, &mut shifted_gradient)
+                    .unwrap();
+                assert!((probe_energy - energy - 0.5).abs() < 1e-10);
+                assert!(bare_gradient
+                    .iter()
+                    .zip(&shifted_gradient)
+                    .all(|(a, b)| (a - b).abs() < 1e-10));
+            }
+            let center = chart.evaluate(&x, None).unwrap();
+            assert!(bare_gradient
+                .iter()
+                .zip(center.gradient)
+                .any(|(a, b)| (a - b).abs() > 1e-4));
+        }
+    }
+
+    #[test]
+    fn molecular_gradient_satisfies_virial_and_armijo_conditions() {
+        let options = options();
+        let structure = hydrogen_pair();
+        let method = WgxtbModel::default().with_orbital_convergence(1e-7, 100);
+        let mut calc = method.prepare(structure.clone()).unwrap();
+        let result = calc.gradient(&options).unwrap();
+        assert!(result.energy.convergence.converged);
+        let gradient = result.gradient;
+        let virial = result.deformation_derivative.unwrap();
+        let expected = Array2::from_shape_fn((3, 3), |(a, b)| {
+            structure
+                .positions
+                .iter()
+                .enumerate()
+                .map(|(atom, r)| 0.5 * (gradient[[atom, a]] * r[b] + gradient[[atom, b]] * r[a]))
+                .sum::<f64>()
+        });
+        assert!(gradient
+            .sum_axis(ndarray::Axis(0))
+            .iter()
+            .all(|v| v.abs() < 1e-8));
+        assert!((&virial - &virial.t()).iter().all(|v| v.abs() < 1e-10));
+        assert!((&virial - &expected).iter().all(|v| v.abs() < 1e-8));
+
+        let norm_sq = gradient.iter().map(|g| g * g).sum::<f64>();
+        assert!(norm_sq > 1e-8);
+        let step = 0.01 / norm_sq.sqrt();
+        let mut trial = structure;
+        for (atom, position) in trial.positions.iter_mut().enumerate() {
+            for axis in 0..3 {
+                position[axis] -= step * gradient[[atom, axis]];
+            }
+        }
+        calc.replace_structure(trial, crate::xtb::StateReuse::Preserve)
+            .unwrap();
+        let energy = calc.energy(&options).unwrap();
+        assert!(energy.convergence.converged);
+        assert!(energy.total <= result.energy.total - 1e-4 * step * norm_sq);
+    }
+}
+
 /// Fast $O(n_{\text{occ}}^3)$ block-Woodbury Cayley retraction for a bipartite occupied-virtual chart
 /// coupling `0..nocc` with a virtual subspace of dimension `nvir`.
 fn bipartite_cayley_occ(nocc: usize, nvir: usize, x: &[f64]) -> Result<BipartiteCayleyOcc> {
@@ -4132,6 +4299,7 @@ struct PreparedRetainedWb97mV {
     ref_occ: DMatrix<f64>,
     ref_density: Array2<f64>,
     native_density: Array2<f64>,
+    native_fock: DMatrix<f64>,
     native_energy: f64,
     er: f64,
     fc_ref_occ: DMatrix<f64>,
@@ -4149,6 +4317,7 @@ struct PreparedRetainedSpinWb97mV {
     ref_occ: [DMatrix<f64>; 2],
     ref_density: [Array2<f64>; 2],
     native_density: [Array2<f64>; 2],
+    native_fock: [DMatrix<f64>; 2],
     native_energy: f64,
     er: f64,
     fc_ref_occ: [DMatrix<f64>; 2],
@@ -4158,6 +4327,41 @@ struct PreparedRetainedSpinWb97mV {
     f_nat_diag: [Vec<f64>; 2],
     eps_occ_phys: [Vec<f64>; 2],
     eps_ext_phys: [Vec<f64>; 2],
+}
+
+struct ChartSpin<'a> {
+    native_coeff: &'a DMatrix<f64>,
+    frame: &'a DMatrix<f64>,
+    retained: &'a BipartiteCayleyOcc,
+    external: BipartiteCayleyOcc,
+    native_fock: &'a DMatrix<f64>,
+    base_minus_ref_occ: &'a DMatrix<f64>,
+}
+
+impl ChartSpin<'_> {
+    fn retained_occupied(&self, cayley: &BipartiteCayleyOcc) -> DMatrix<f64> {
+        let nocc = cayley.u11.nrows();
+        self.frame.columns(0, nocc) * &cayley.u11
+            + self.frame.columns(nocc, cayley.b.nrows()) * &cayley.u21
+    }
+
+    fn external_occupied(
+        &self,
+        reference: &DMatrix<f64>,
+        cayley: &BipartiteCayleyOcc,
+    ) -> DMatrix<f64> {
+        reference * &cayley.u11
+            + self
+                .frame
+                .columns(self.native_coeff.nrows(), cayley.b.nrows())
+                * &cayley.u21
+    }
+}
+
+struct ChartOrbitals<const N: usize> {
+    native: [DMatrix<f64>; N],
+    retained: [DMatrix<f64>; N],
+    full: [DMatrix<f64>; N],
 }
 
 /// Fixed-geometry $\Delta$-matched external-space $\omega$B97M-V + active-space `CCSD(T)`
@@ -4868,6 +5072,28 @@ impl<'a> MatchedExternalWb97mV<'a> {
         self.retained.len() + self.external.len()
     }
 
+    #[cfg(feature = "webgpu")]
+    fn with_host_derivative_chart<T>(
+        &self,
+        evaluate: impl FnOnce(&MatchedExternalWb97mV<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let anchor = self
+            .native
+            .state()?
+            .ok_or_else(|| invalid("missing native reference state for analytical response"))?;
+        let mut space = Wb97mVExternalSpace::from_native_with_progress(
+            self.native,
+            self.radial_scales,
+            self.physical.grid_level,
+            self.progress.as_ref(),
+        )?;
+        space.physical.hcore.assign(&self.physical.hcore);
+        let chart =
+            MatchedExternalWb97mV::prepare_from_space(self.native, self.options, anchor, &space)?
+                .with_cc_metric_mode(self.physical_cc_metric);
+        evaluate(&chart)
+    }
+
     /// Observe solver progress without changing numerical controls or device readbacks.
     pub fn with_progress_callback(mut self, progress: WgxtbProgressCallback) -> Self {
         self.progress = Some(progress);
@@ -4980,6 +5206,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
             ref_occ,
             ref_density,
             native_density,
+            native_fock: fnative,
             native_energy,
             er,
             fc_ref_occ,
@@ -5116,6 +5343,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
             ref_occ,
             ref_density,
             native_density,
+            native_fock: fnative,
             native_energy,
             er,
             fc_ref_occ,
@@ -5585,132 +5813,287 @@ impl<'a> MatchedExternalWb97mV<'a> {
         Ok((s2_exact, s2_uks))
     }
 
-    /// Differentiate the analytical gradient in this fixed chart using central differences.
+    /// Evaluate the energy, gradient and analytical Hessian in the fixed orbital chart.
+    ///
+    /// The legacy step argument is ignored.
     pub fn quadratic_at(
         &self,
         x: &[f64],
         potential: Option<&Array2<f64>>,
-        step: f64,
+        _step: f64,
         tolerance: f64,
     ) -> Result<WgxtbResponse> {
-        if !(1e-6..=1e-3).contains(&step) || !(1e-10..=1e-5).contains(&tolerance) {
-            return Err(invalid("invalid numerical Hessian controls"));
+        if !(1e-10..=1e-5).contains(&tolerance) {
+            return Err(invalid("invalid chart Hessian symmetry tolerance"));
         }
         if x.len() != self.dimension() || x.iter().any(|v| !v.is_finite()) {
             return Err(invalid("invalid chart coordinates"));
+        }
+        #[cfg(feature = "webgpu")]
+        if self.physical.gpu.is_some() && self.physical.ri.is_empty() {
+            return self.with_host_derivative_chart(|host| {
+                host.quadratic_at(x, potential, _step, tolerance)
+            });
         }
         *self.anchor_native_eval.borrow_mut() = None;
         *self.retained_cache.borrow_mut() = None;
         *self.spin_anchor_native_eval.borrow_mut() = None;
         *self.spin_retained_cache.borrow_mut() = None;
-        let n = x.len();
         let p = self.retained_dimension();
-        if self.nspin == 2 {
+        let n0 = self.native_coeff.nrows();
+        let nvir_q = self.frame.ncols() - n0;
+        let (center, mut hessian) = if self.nspin == 2 {
             let pot_pair = potential.map(|v| [v.clone(), v.clone()]);
-            let retained_center = self.prepare_retained_spin(&x[..p])?;
+            let retained = self.prepare_retained_spin(&x[..p])?;
             let (center, _, _) =
-                self.evaluate_with_retained_spin(&retained_center, &x[p..], pot_pair.as_ref())?;
-            let mut h = vec![0.0; n * n];
-            let mut plus = x.to_vec();
-            let mut minus = x.to_vec();
-            for j in 0..p {
-                plus[j] = x[j] + step;
-                minus[j] = x[j] - step;
-                let rp = self.prepare_retained_spin(&plus[..p])?;
-                let rm = self.prepare_retained_spin(&minus[..p])?;
-                let gp = self
-                    .evaluate_with_retained_spin(&rp, &x[p..], pot_pair.as_ref())?
-                    .0
-                    .gradient;
-                let gm = self
-                    .evaluate_with_retained_spin(&rm, &x[p..], pot_pair.as_ref())?
-                    .0
-                    .gradient;
-                for i in 0..n {
-                    h[i * n + j] = (gp[i] - gm[i]) / (2.0 * step);
-                }
-                plus[j] = x[j];
-                minus[j] = x[j];
-            }
-            for j in p..n {
-                plus[j] = x[j] + step;
-                minus[j] = x[j] - step;
-                let gp = self
-                    .evaluate_with_retained_spin(&retained_center, &plus[p..], pot_pair.as_ref())?
-                    .0
-                    .gradient;
-                let gm = self
-                    .evaluate_with_retained_spin(&retained_center, &minus[p..], pot_pair.as_ref())?
-                    .0
-                    .gradient;
-                for i in 0..n {
-                    h[i * n + j] = (gp[i] - gm[i]) / (2.0 * step);
-                }
-                plus[j] = x[j];
-                minus[j] = x[j];
-            }
-            for i in 0..n {
-                for j in 0..i {
-                    if !h[i * n + j].is_finite()
-                        || !h[j * n + i].is_finite()
-                        || (h[i * n + j] - h[j * n + i]).abs() > tolerance
-                    {
-                        return Err(invalid("unresolved matched omegaB97M-V Hessian symmetry"));
-                    }
-                    let mean = 0.5 * h[i * n + j] + 0.5 * h[j * n + i];
-                    h[i * n + j] = mean;
-                    h[j * n + i] = mean;
-                }
-            }
-            return WgxtbResponse::new(center.energy_hartree, center.gradient, h);
-        }
-        let retained_center = self.prepare_retained(&x[..p])?;
-        let center = self.evaluate_with_retained(&retained_center, &x[p..], potential)?;
-        let mut h = vec![0.0; n * n];
-        let mut plus = x.to_vec();
-        let mut minus = x.to_vec();
-        for j in 0..p {
-            plus[j] = x[j] + step;
-            minus[j] = x[j] - step;
-            let rp = self.prepare_retained(&plus[..p])?;
-            let rm = self.prepare_retained(&minus[..p])?;
-            let gp = self.evaluate_with_retained(&rp, &x[p..], potential)?.gradient;
-            let gm = self.evaluate_with_retained(&rm, &x[p..], potential)?.gradient;
-            for i in 0..n {
-                h[i * n + j] = (gp[i] - gm[i]) / (2.0 * step);
-            }
-            plus[j] = x[j];
-            minus[j] = x[j];
-        }
-        for j in p..n {
-            plus[j] = x[j] + step;
-            minus[j] = x[j] - step;
-            let gp = self
-                .evaluate_with_retained(&retained_center, &plus[p..], potential)?
-                .gradient;
-            let gm = self
-                .evaluate_with_retained(&retained_center, &minus[p..], potential)?
-                .gradient;
-            for i in 0..n {
-                h[i * n + j] = (gp[i] - gm[i]) / (2.0 * step);
-            }
-            plus[j] = x[j];
-            minus[j] = x[j];
+                self.evaluate_with_retained_spin(&retained, &x[p..], pot_pair.as_ref())?;
+            let na = self.spin_occ[0] * nvir_q;
+            let q = [
+                bipartite_cayley_occ(self.spin_occ[0], nvir_q, &x[p..p + na])?,
+                bipartite_cayley_occ(self.spin_occ[1], nvir_q, &x[p + na..])?,
+            ];
+            let chart = std::array::from_fn(|s| ChartSpin {
+                native_coeff: &self.spin_native_coeff[s],
+                frame: &self.spin_frame[s],
+                retained: &retained.cayley_p[s],
+                external: q[s].clone(),
+                native_fock: &retained.native_fock[s],
+                base_minus_ref_occ: &retained.base_minus_ref_occ[s],
+            });
+            let full = std::array::from_fn(|s| {
+                chart[s].external_occupied(&retained.ref_occ[s], &chart[s].external)
+            });
+            let full_density = std::array::from_fn(|s| spin_density(&full[s], self.spin_occ[s]));
+            let (_, _, full_fc, full_f1) =
+                self.physical
+                    .energy_fock_occ_polarized(&full, &full_density, pot_pair.as_ref())?;
+            let full_f1 = full_f1.each_ref().map(matrix);
+            let ref_f1 = self
+                .physical
+                .ri
+                .fock_1e2e_polarized_from_occ(
+                    &self.physical.hcore,
+                    &retained.ref_occ,
+                    &retained.ref_density,
+                )
+                .each_ref()
+                .map(matrix);
+            let mut native = self
+                .native
+                .unrestricted_fock_response(&retained.native_density, self.options)?;
+            let hessian = self.chart_hessian(
+                &chart,
+                &retained.ref_occ,
+                full,
+                &full_fc,
+                1.0,
+                |dp| native.apply(dp),
+                |orbitals, tangent, is_full| {
+                    let f1 = if is_full { &full_f1 } else { &ref_f1 };
+                    let dp = std::array::from_fn(|s| {
+                        occupied_density_tangent(&orbitals[s], &tangent[s], 1.0)
+                    });
+                    let df1 = self
+                        .physical
+                        .ri
+                        .fock_1e2e_polarized_tangent_from_occ(orbitals, tangent, &dp);
+                    let (dxc, xc, _) = self
+                        .physical
+                        .xc_tangent_fock_and_nuclear_gradient_polarized(
+                            orbitals,
+                            tangent,
+                            self.ao2atom,
+                            false,
+                        )?;
+                    Ok(std::array::from_fn(|s| {
+                        &f1[s] * &tangent[s] + matrix(&df1[s]) * &orbitals[s] + &dxc[s] + &xc[s]
+                    }))
+                },
+            )?;
+            (center, hessian)
+        } else {
+            let retained = self.prepare_retained(&x[..p])?;
+            let center = self.evaluate_with_retained(&retained, &x[p..], potential)?;
+            let chart = [ChartSpin {
+                native_coeff: &self.native_coeff,
+                frame: &self.frame,
+                retained: &retained.cayley_p,
+                external: bipartite_cayley_occ(self.nocc, nvir_q, &x[p..])?,
+                native_fock: &retained.native_fock,
+                base_minus_ref_occ: &retained.base_minus_ref_occ,
+            }];
+            let full = chart[0].external_occupied(&retained.ref_occ, &chart[0].external);
+            let full_density = density(&full, self.nocc);
+            let (_, _, full_fc, full_f1) =
+                self.physical
+                    .energy_fock_occ(&full, &full_density, potential)?;
+            let full_f1 = matrix(&full_f1);
+            let ref_f1 = matrix(&self.physical.ri.fock_1e2e_from_occ(
+                &self.physical.hcore,
+                &retained.ref_occ,
+                &retained.ref_density,
+            ));
+            let mut native = self
+                .native
+                .fock_response(&retained.native_density, self.options)?;
+            let hessian = self.chart_hessian(
+                &chart,
+                std::array::from_ref(&retained.ref_occ),
+                [full],
+                &[full_fc],
+                2.0,
+                |dp| Ok([native.apply(&dp[0])?]),
+                |[orbitals], [tangent], is_full| {
+                    let f1 = if is_full { &full_f1 } else { &ref_f1 };
+                    let dp = occupied_density_tangent(orbitals, tangent, 2.0);
+                    let df1 = self
+                        .physical
+                        .ri
+                        .fock_1e2e_tangent_from_occ(orbitals, tangent, &dp);
+                    let (dxc, xc, _) = self.physical.xc_tangent_fock_and_nuclear_gradient(
+                        orbitals,
+                        &(2.0 * tangent),
+                        self.ao2atom,
+                        false,
+                    )?;
+                    Ok([f1 * tangent + matrix(&df1) * orbitals + dxc + 0.5 * xc])
+                },
+            )?;
+            (center, hessian)
+        };
+
+        let n = x.len();
+        if hessian.iter().any(|entry| !entry.is_finite()) {
+            return Err(invalid("non-finite matched omegaB97M-V Hessian"));
         }
         for i in 0..n {
             for j in 0..i {
-                if !h[i * n + j].is_finite()
-                    || !h[j * n + i].is_finite()
-                    || (h[i * n + j] - h[j * n + i]).abs() > tolerance
-                {
+                let ij = hessian[i * n + j];
+                let ji = hessian[j * n + i];
+                if (ij - ji).abs() > tolerance {
                     return Err(invalid("unresolved matched omegaB97M-V Hessian symmetry"));
                 }
-                let mean = 0.5 * h[i * n + j] + 0.5 * h[j * n + i];
-                h[i * n + j] = mean;
-                h[j * n + i] = mean;
+                let mean = 0.5 * ij + 0.5 * ji;
+                hessian[i * n + j] = mean;
+                hessian[j * n + i] = mean;
             }
         }
-        WgxtbResponse::new(center.energy_hartree, center.gradient, h)
+        WgxtbResponse::new(center.energy_hartree, center.gradient, hessian)
+    }
+
+    fn chart_hessian<const N: usize>(
+        &self,
+        chart: &[ChartSpin<'_>; N],
+        retained: &[DMatrix<f64>; N],
+        full: [DMatrix<f64>; N],
+        full_fc: &[DMatrix<f64>; N],
+        occupation: f64,
+        mut native_jvp: impl FnMut(&[Array2<f64>; N]) -> Result<[Array2<f64>; N]>,
+        mut physical_jvp: impl FnMut(
+            &[DMatrix<f64>; N],
+            &[DMatrix<f64>; N],
+            bool,
+        ) -> Result<[DMatrix<f64>; N]>,
+    ) -> Result<Vec<f64>> {
+        let n = self.dimension();
+        let p = self.retained_dimension();
+        let mut next_p = 0;
+        let mut next_q = p;
+        let ranges: [_; N] = std::array::from_fn(|s| {
+            let p_range = next_p..next_p + chart[s].retained.b.len();
+            let q_range = next_q..next_q + chart[s].external.b.len();
+            next_p = p_range.end;
+            next_q = q_range.end;
+            (p_range, q_range)
+        });
+        let native: [_; N] =
+            std::array::from_fn(|s| chart[s].retained.occupied_columns(chart[s].native_coeff));
+        let mut hessian = vec![0.0; n * n];
+        let mut direction = vec![0.0; n];
+        // Each column differentiates the native, full and retained orbital pullbacks.
+        for j in 0..n {
+            direction[j] = 1.0;
+            let dp: [_; N] =
+                std::array::from_fn(|s| chart[s].retained.tangent(&direction[ranges[s].0.clone()]));
+            let dq: [_; N] =
+                std::array::from_fn(|s| chart[s].external.tangent(&direction[ranges[s].1.clone()]));
+            direction[j] = 0.0;
+            let dretained = std::array::from_fn(|s| chart[s].retained_occupied(&dp[s]));
+            let tangent = ChartOrbitals {
+                native: std::array::from_fn(|s| dp[s].occupied_columns(chart[s].native_coeff)),
+                full: std::array::from_fn(|s| {
+                    chart[s].external_occupied(&retained[s], &dq[s])
+                        + &dretained[s] * &chart[s].external.u11
+                }),
+                retained: dretained,
+            };
+            let dfull_fc = physical_jvp(&full, &tangent.full, true)?;
+            let mut retained_column = Vec::with_capacity(p);
+            let mut external_column = Vec::with_capacity(n - p);
+
+            let mut dbase_minus_ref: [_; N] = std::array::from_fn(|s| {
+                DMatrix::zeros(chart[s].native_coeff.nrows(), chart[s].retained.u11.nrows())
+            });
+            if j < p {
+                let dnative_density = std::array::from_fn(|s| {
+                    occupied_density_tangent(&native[s], &tangent.native[s], occupation)
+                });
+                let dnative_fock = native_jvp(&dnative_density)?;
+                let dref_fc = physical_jvp(retained, &tangent.retained, false)?;
+                for s in 0..N {
+                    let n0 = chart[s].native_coeff.nrows();
+                    let dnative_fc = matrix(&dnative_fock[s]) * &native[s]
+                        + chart[s].native_fock * &tangent.native[s];
+                    dbase_minus_ref[s] = chart[s].native_coeff.transpose() * dnative_fc
+                        - chart[s].frame.columns(0, n0).transpose() * &dref_fc[s];
+                }
+            }
+            for s in 0..N {
+                let spin = &chart[s];
+                let n0 = spin.native_coeff.nrows();
+                let nocc = spin.retained.u11.nrows();
+                let frame0 = spin.frame.columns(0, n0);
+                let frameq = spin.frame.columns(n0, spin.external.b.nrows());
+                let f0 = frame0.transpose() * &full_fc[s];
+                let m = &f0 * spin.external.u11.transpose() + spin.base_minus_ref_occ;
+                let dm = (frame0.transpose() * &dfull_fc[s]) * spin.external.u11.transpose()
+                    + f0 * dq[s].u11.transpose()
+                    + &dbase_minus_ref[s];
+                spin.retained.pullback_tangent(
+                    &dp[s],
+                    [
+                        &m.rows(0, nocc).into_owned(),
+                        &m.rows(nocc, n0 - nocc).into_owned(),
+                    ],
+                    [
+                        &dm.rows(0, nocc).into_owned(),
+                        &dm.rows(nocc, n0 - nocc).into_owned(),
+                    ],
+                    2.0 * occupation,
+                    &mut retained_column,
+                );
+                let m1 = retained[s].transpose() * &full_fc[s];
+                let m2 = frameq.transpose() * &full_fc[s];
+                let dm1 = tangent.retained[s].transpose() * &full_fc[s]
+                    + retained[s].transpose() * &dfull_fc[s];
+                let dm2 = frameq.transpose() * &dfull_fc[s];
+                spin.external.pullback_tangent(
+                    &dq[s],
+                    [&m1, &m2],
+                    [&dm1, &dm2],
+                    2.0 * occupation,
+                    &mut external_column,
+                );
+            }
+            for (i, value) in retained_column
+                .into_iter()
+                .chain(external_column)
+                .enumerate()
+            {
+                hessian[i * n + j] = value;
+            }
+        }
+        Ok(hessian)
     }
 
     fn diagonal_preconditioner(&self, xp: &[f64]) -> Result<Vec<f64>> {
@@ -7947,6 +8330,33 @@ impl<'a> MatchedExternalWb97mV<'a> {
         self.nuclear_derivatives_with_controls(x_opt, true, compute_sigma, 1e-5, 50)
     }
 
+    fn analytical_delta_nuclear_gradient(&self, x: &[f64]) -> Result<Array2<f64>> {
+        if self
+            .native
+            .temperature(self.options.electronic_temperature)?
+            != 0.0
+        {
+            return Err(Error::UnsupportedProperty(
+                "wgxtb Cartesian response requires a zero-temperature anchor".into(),
+            ));
+        }
+        #[cfg(feature = "webgpu")]
+        if self.physical.gpu.is_some() && self.physical.ri.is_empty() {
+            return self
+                .with_host_derivative_chart(|host| host.analytical_delta_nuclear_gradient(x));
+        }
+        if self.physical.ri.is_empty() {
+            return Err(Error::UnsupportedProperty(
+                "wgxtb Cartesian response requires RI integrals".into(),
+            ));
+        }
+        if self.nspin == 1 {
+            self.analytical_closed_shell_delta_nuclear_gradient(x)
+        } else {
+            self.analytical_open_shell_delta_nuclear_gradient(x)
+        }
+    }
+
     fn nuclear_derivatives_with_controls(
         &self,
         x_opt: &[f64],
@@ -7988,81 +8398,36 @@ impl<'a> MatchedExternalWb97mV<'a> {
 
         let base_structure =
             super::gaussian_integrals::canonicalize_periodic_with_margin(&self.physical.structure)?;
-        let planar_axis = [
-            self.is_reflection_plane_axis(0),
-            self.is_reflection_plane_axis(1),
-            self.is_reflection_plane_axis(2),
-        ];
-
-        // 2. Translational- and reflection-symmetry-reduced nuclear gradient of
-        //    \Delta E_wgxtb(R, L) = E_wgxtb(R, L) - E_g-xTB(R, L):
         let need_atomic_delta = compute_gradient
             || (compute_sigma && self.physical.structure.periodic == PeriodicBoundary::None);
-        let mut g_delta = Array2::<f64>::zeros((natoms, 3));
         if need_atomic_delta {
-            if matches!(
-                self.physical.structure.periodic,
-                PeriodicBoundary::None | PeriodicBoundary::Bulk
-            ) && !self.physical.ri.is_empty()
-                && self
-                    .native
-                    .temperature(self.options.electronic_temperature)
-                    .ok()
-                    == Some(0.0)
-            {
-                report("nuclear-one-electron-cc", 0, 1);
-                g_delta = if self.nspin == 1 {
-                    self.analytical_closed_shell_delta_nuclear_gradient(x_opt)?
-                } else {
-                    self.analytical_open_shell_delta_nuclear_gradient(x_opt)?
-                };
-                report("nuclear-one-electron-cc", 1, 1);
-                grad += &g_delta;
-            } else {
-                const STEP_DELTA: f64 = 2e-3;
-                let total_dirs = 3 * natoms.saturating_sub(1);
-                report("nuclear-one-electron-cc", 0, total_dirs);
-                for atom in 0..natoms.saturating_sub(1) {
-                    for dir in 0..3 {
-                        if !planar_axis[dir] {
-                            let mut de_pm = [0.0_f64; 2];
-                            for (idx, sign) in [1.0_f64, -1.0_f64].iter().enumerate() {
-                                let mut struct_pm = base_structure.clone();
-                                struct_pm.positions[atom][dir] += sign * STEP_DELTA;
-                                let (de_val, _) = self.eval_displaced_with_convergence(
-                                    struct_pm,
-                                    false,
-                                    Some(x_opt),
-                                    orbital_tolerance,
-                                    max_iterations,
-                                )?;
-                                de_pm[idx] = de_val;
-                            }
-                            let d_b3 = (de_pm[0] - de_pm[1]) / (2.0 * STEP_DELTA);
-                            g_delta[[atom, dir]] = d_b3;
-                            g_delta[[natoms - 1, dir]] -= d_b3;
-                        }
-                        report("nuclear-one-electron-cc", 3 * atom + dir + 1, total_dirs);
-                    }
-                }
-                grad += &g_delta;
-            }
+            report("nuclear-one-electron-cc", 0, 1);
+            grad += &self.analytical_delta_nuclear_gradient(x_opt)?;
+            report("nuclear-one-electron-cc", 1, 1);
         }
 
         // 3. Extensive affine deformation derivative \sigma_{\alpha\beta} = dE / d\varepsilon_{\alpha\beta}:
         if compute_sigma {
             if self.physical.structure.periodic == PeriodicBoundary::None {
+                // Molecular strain changes the nuclear positions. The total
+                // Cartesian gradient gives the complete affine derivative.
+                sigma_nat.fill(0.0);
                 for a in 0..natoms {
                     let pos = &base_structure.positions[a];
                     let r = [pos.x, pos.y, pos.z];
                     for alpha in 0..3 {
                         for beta in 0..3 {
                             sigma_nat[[alpha, beta]] += 0.5
-                                * (g_delta[[a, alpha]] * r[beta] + g_delta[[a, beta]] * r[alpha]);
+                                * (grad[[a, alpha]] * r[beta] + grad[[a, beta]] * r[alpha]);
                         }
                     }
                 }
             } else if let Some(lattice) = base_structure.lattice.as_ref() {
+                let planar_axis = [
+                    self.is_reflection_plane_axis(0),
+                    self.is_reflection_plane_axis(1),
+                    self.is_reflection_plane_axis(2),
+                ];
                 const STEP_STRAIN: f64 = 2e-4;
                 let mut sigma_delta = Array2::<f64>::zeros((3, 3));
                 let mut computed_diag = [false; 3];
@@ -8125,18 +8490,15 @@ impl<'a> MatchedExternalWb97mV<'a> {
     /// [`GxtbCalculation::stationary_nuclear_gradient_and_sigma`], while the
     /// external $\omega$B97M-V + active-space coupled-cluster increment
     /// $\Delta E_{\text{wgxtb}}(\mathbf{R}) = E_{\text{wgxtb}}(\mathbf{R}) - E_{\text{g-xTB}}(\mathbf{R})$
-    /// uses analytical CC and orbital response for zero-temperature molecules
-    /// and 3D periodic Bulk cells with a nonempty RI operator. The other supported
-    /// branches retain symmetry-reduced central differences.
-    /// GPU/CPU execution follows the physical model's configured context.
+    /// uses the analytical CC and orbital response of the zero-temperature RI model.
+    /// WebGPU calculations use the host response kernels at the accepted coordinates.
     pub fn nuclear_gradient(&self, x_opt: &[f64]) -> Result<Array2<f64>> {
         let (grad, _) = self.nuclear_gradient_and_sigma_inner(x_opt, false)?;
         Ok(grad)
     }
 
     /// Evaluate the nuclear gradient with explicit orbital convergence controls.
-    /// Displaced calculations retain the parent grid level and radial scales.
-    /// The tolerance uses Hartree. The iteration limit applies to each displaced solve.
+    /// The legacy convergence controls are validated. The gradient uses the supplied chart point.
     pub fn nuclear_gradient_with_convergence(
         &self,
         x_opt: &[f64],
@@ -8670,7 +9032,7 @@ pub struct QuasiparticleBandgap {
 }
 
 /// Method configuration for stateful [`WgxtbCalculation`] sessions (molecular and periodic
-/// single-points, mixed analytical/numerical nuclear gradients, stress tensors,
+/// single-points, analytical nuclear gradients, stress tensors,
 /// numerical nuclear Hessians, and warm-started molecular dynamics).
 #[derive(Clone, Debug)]
 pub struct WgxtbModel {
@@ -8781,7 +9143,7 @@ impl WgxtbModel {
 
 /// Stateful `wgxtb` calculation session supporting warm-started geometry updates
 /// ([`Self::replace_structure`]), scalar energies ([`Self::energy`]), mixed
-/// analytical/numerical nuclear gradients and periodic stress tensors
+/// analytical nuclear gradients and periodic stress tensors
 /// ([`Self::gradient`]), numerical nuclear Hessians ([`Self::hessian`]), and
 /// Velocity-Verlet molecular dynamics ([`Self::velocity_verlet_step`]).
 pub struct WgxtbCalculation {
@@ -9592,7 +9954,7 @@ impl WgxtbCalculation {
         })
     }
 
-    /// Evaluate the `wgxtb` energy and mixed analytical/numerical nuclear gradient
+/// Evaluate the `wgxtb` energy and analytical nuclear gradient
     /// (in Hartree/Bohr), `(3, 3)` periodic stress tensor (in Hartree/Bohr$^3$), and `(3, 3)`
     /// extensive deformation derivative (in Hartree).
     /// The energy report has the constrained-core scope documented by
