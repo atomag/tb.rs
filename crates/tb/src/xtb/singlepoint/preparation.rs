@@ -163,10 +163,14 @@ pub(super) fn prepare_singlepoint_runtime(
         one_electron: gxtb_one_electron_policy,
         scf: gxtb_scf_policy,
     };
+    let gamma_cpu = calc.family() == XtbFamily::Gxtb
+        && mol.periodic == PeriodicBoundary::Bulk
+        && gxtb_scf_policy == gxtb::scf::IterationPolicy::CpuF64
+        && gxtb_one_electron_policy == gxtb::scf::OneElectronPolicy::CpuF64;
     runtime.scf.begin_run();
-    // Derivative context contains accepted-state products and is never reused
-    // across SCF runs, even while the immutable geometry is retained.
-    runtime.derivative_context = None;
+    if !gamma_cpu {
+        runtime.derivative_context = None;
+    }
     if runtime.retain_geometry && runtime.preparation.is_some_and(|saved| saved.supports(key)) {
         // User interactions may read externally controlled parameters. Retain
         // built-in geometry products, while refreshing their classical cache.
@@ -176,6 +180,7 @@ pub(super) fn prepare_singlepoint_runtime(
         return Ok(());
     }
     runtime.preparation = None;
+    runtime.derivative_context = None;
     runtime.scf.set_h0_override(None);
     runtime.scf.set_gxtb_pre_scf_components(None);
     #[cfg(feature = "webgpu")]
@@ -290,6 +295,16 @@ pub(super) fn prepare_singlepoint_runtime(
                             .to_string(),
                     )
                 })?;
+            if gamma_cpu {
+                let basis = &components.acp_basis;
+                // The normal basis defines the image support of both AO metrics and H0.
+                runtime.derivative_context =
+                    Some(crate::xtb::h0::build_hamiltonian_derivative_context_with_cutoff(
+                        mol,
+                        basis,
+                        basis.realspace_cutoff(None),
+                    )?);
+            }
         }
         // Generic GFN coordination derivatives remain runtime-owned. g-xTB
         // keeps its values and both derivative tensors in the shared prepared
@@ -376,7 +391,6 @@ pub(super) fn prepare_singlepoint_runtime(
     debug_exit_in_runtime_stage("third_order");
     debug_exit_in_runtime_stage("multipole");
     debug_exit_in_runtime_stage("geometry");
-    runtime.derivative_context = None;
     runtime.classical_prescf = None;
     runtime.preparation = Some(key);
     runtime.preparations = runtime.preparations.saturating_add(1);

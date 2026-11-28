@@ -162,6 +162,11 @@ impl GxtbCalculation {
             .prepared_components(structure, super::super::ResponseLevel::Energy)?
             .ok_or_else(|| Error::InvalidInput("missing periodic g-xTB geometry".into()))?;
         let model = self.method.model_for_structure(structure)?;
+        if model.eeqbc_fragment_spec().is_some() {
+            return Err(Error::UnsupportedProperty(
+                "periodic fragment-constrained EEQBC basis curvature".into(),
+            ));
+        }
         let lattice = lattice_array(structure.lattice.as_ref().ok_or_else(|| {
             Error::InvalidInput("fixed-lattice nuclear response requires a lattice".into())
         })?);
