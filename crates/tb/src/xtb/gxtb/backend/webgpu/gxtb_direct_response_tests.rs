@@ -420,7 +420,7 @@ fn direct_wgsl_cn_reverse_matches_f64_and_self_image_strain() {
         .any(|(t, r)| t.atoms[0] == t.atoms[1] && r[12].abs() > 1.0e-5));
 }
 #[test]
-fn direct_wgsl_anisotropy_matches_energy_fd_and_explicit_strain_conventions() {
+fn direct_wgsl_anisotropy_matches_analytical_cartesian_and_strain_derivatives() {
     let context = WebGpuContext::request_blocking().expect("native WebGPU required");
     let (mut params, atoms, mut tasks) = geometry_fixture(67);
     for t in &mut tasks {
@@ -448,26 +448,19 @@ fn direct_wgsl_anisotropy_matches_energy_fd_and_explicit_strain_conventions() {
                         - f64::from(atoms[t.atoms[0] as usize].adjoint[c])
                 });
                 let p = t.p[0].map(f64::from);
-                let energy = |v: [f64; 3]| {
-                    let d = v.iter().map(|x| x * x).sum::<f64>().sqrt();
-                    p[0] * v.iter().zip(adj).map(|(r, a)| r * a).sum::<f64>()
-                        * 0.5
-                        * (1.0 + libm::erf(-p[2] * (d - p[1])))
-                };
-                let h = 1.0e-5;
+                let projection = r.iter().zip(adj).map(|(r, a)| r * a).sum::<f64>();
+                let arg = -p[2] * (d - p[1]);
+                let damping = 0.5 * (1.0 + libm::erf(arg));
+                let radial = -p[2] * (-arg * arg).exp() / std::f64::consts::PI.sqrt();
                 let g = std::array::from_fn(|c| {
-                    let mut plus = r;
-                    let mut minus = r;
-                    plus[c] += h;
-                    minus[c] -= h;
-                    (energy(plus) - energy(minus)) / (2.0 * h)
+                    p[0] * (adj[c] * damping + projection * radial * r[c] / d)
                 });
-                response_pair(g, r, false, energy(r), mode == 1)
+                response_pair(g, r, false, p[0] * projection * damping, mode == 1)
             })
             .collect::<Vec<_>>();
         let (actual, status) = graph.run();
         assert_eq!(status, 0);
-        check_records("h0_anisotropy_fd", &actual, &expected, 3.0e-7, 4.0e-6);
+        check_records("h0_anisotropy", &actual, &expected, 3.0e-7, 4.0e-6);
     }
 }
 #[test]
