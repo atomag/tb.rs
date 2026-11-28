@@ -149,7 +149,7 @@ pub(super) fn c6_cn_curvature(
     let n = cn.len();
     let mut pairs = Array2::from_elem((n, n), [0.0; 6]);
     for (i, &zi) in species.iter().enumerate() {
-        for (j, &zj) in species[..i].iter().enumerate() {
+        for (j, &zj) in species[..=i].iter().enumerate() {
             pairs[[i, j]] = weights.pair::<true>(model, (i, zi), (j, zj));
         }
     }

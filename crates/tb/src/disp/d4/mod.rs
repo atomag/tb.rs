@@ -962,24 +962,7 @@ impl D4Dispersion {
             model.fill_atomic_c6(structure, &gwvec, None, None, &mut c6, None, None);
         }
 
-        // Fortran: get_lattice_points(..., cutoff%disp3, lattr)
-        let periodic = match structure.periodic {
-            mctc::io::PeriodicBoundary::None => [false, false, false],
-            mctc::io::PeriodicBoundary::Chain => [true, false, false],
-            mctc::io::PeriodicBoundary::Slab => [true, true, false],
-            mctc::io::PeriodicBoundary::Bulk => [true, true, true],
-        };
-        let lat_arr = if let Some(lat) = &structure.lattice {
-            let mut arr = ndarray::Array2::zeros((3, 3));
-            for i in 0..3 {
-                for j in 0..3 {
-                    arr[(i, j)] = lat.vectors[(i, j)];
-                }
-            }
-            arr
-        } else {
-            ndarray::Array2::eye(3)
-        };
+        let (periodic, lat_arr) = dispersion_lattice(structure);
         let trans =
             mctc::lattice::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.disp3)?;
 
@@ -1207,23 +1190,7 @@ impl D4Dispersion {
             );
         }
 
-        let periodic = match structure.periodic {
-            mctc::io::PeriodicBoundary::None => [false, false, false],
-            mctc::io::PeriodicBoundary::Chain => [true, false, false],
-            mctc::io::PeriodicBoundary::Slab => [true, true, false],
-            mctc::io::PeriodicBoundary::Bulk => [true, true, true],
-        };
-        let lat_arr = if let Some(lat) = &structure.lattice {
-            let mut arr = ndarray::Array2::zeros((3, 3));
-            for i in 0..3 {
-                for j in 0..3 {
-                    arr[(i, j)] = lat.vectors[(i, j)];
-                }
-            }
-            arr
-        } else {
-            ndarray::Array2::eye(3)
-        };
+        let (periodic, lat_arr) = dispersion_lattice(structure);
         let trans =
             mctc::lattice::get_lattice_points_cutoff(&periodic, lat_arr.view(), self.cutoff.disp3)?;
 
@@ -1535,30 +1502,7 @@ impl D4Dispersion {
             d4_cache.ensure_allocated(mref, nat, ncoup);
         }
 
-        // Helper to convert Option<Lattice> to ndarray Array2
-        let get_lat_arr = |lat_opt: &Option<mctc::io::Lattice>| -> ndarray::Array2<Real> {
-            if let Some(lat) = lat_opt {
-                let mut arr = ndarray::Array2::zeros((3, 3));
-                for i in 0..3 {
-                    for j in 0..3 {
-                        arr[(i, j)] = lat.vectors[(i, j)];
-                    }
-                }
-                arr
-            } else {
-                // Default identity-like lattice for non-periodic
-                ndarray::Array2::eye(3)
-            }
-        };
-
-        // Get periodicity from structure
-        let periodic = match structure.periodic {
-            mctc::io::PeriodicBoundary::None => [false, false, false],
-            mctc::io::PeriodicBoundary::Chain => [true, false, false],
-            mctc::io::PeriodicBoundary::Slab => [true, true, false],
-            mctc::io::PeriodicBoundary::Bulk => [true, true, true],
-        };
-        let lat_arr = get_lat_arr(&structure.lattice);
+        let (periodic, lat_arr) = dispersion_lattice(structure);
 
         // Get lattice points for CN calculation
         let lattr =
@@ -2062,8 +2006,7 @@ impl D4Dispersion {
     /// Evaluate only the D4S-rev two-body scalar for explicit charge and CN.
     ///
     /// Geometry controls the pair kernel; the caller-provided CN and charge
-    /// control the reference weights. This makes the pair, CN, and accepted-
-    /// charge chains independently central-differenceable.
+    /// control the reference weights. Each descriptor can vary independently.
     pub fn d4srev_two_body_energy_from_charge_and_coordination(
         &self,
         structure: &Structure,
@@ -2595,6 +2538,20 @@ fn triple_scale(ii: usize, jj: usize, kk: usize) -> Real {
     } else {
         0.5
     }
+}
+
+fn dispersion_lattice(structure: &Structure) -> ([bool; 3], Array2<Real>) {
+    let periodic = match structure.periodic {
+        mctc::io::PeriodicBoundary::None => [false, false, false],
+        mctc::io::PeriodicBoundary::Chain => [true, false, false],
+        mctc::io::PeriodicBoundary::Slab => [true, true, false],
+        mctc::io::PeriodicBoundary::Bulk => [true, true, true],
+    };
+    let lattice = structure.lattice.as_ref().map_or_else(
+        || Array2::eye(3),
+        |lat| Array2::from_shape_fn((3, 3), |(i, j)| lat.vectors[(i, j)]),
+    );
+    (periodic, lattice)
 }
 
 #[inline]

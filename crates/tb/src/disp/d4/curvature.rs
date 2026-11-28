@@ -1,5 +1,6 @@
 use super::*;
 use mctc::hyperdual::{GeometryScalar, HyperDual};
+use nalgebra::Vector3;
 
 pub(super) fn screened_distance<T: GeometryScalar>(
     distance: T,
@@ -33,19 +34,51 @@ pub(super) fn atm_angle<T: GeometryScalar>([ij, ik, jk]: [T; 3], r3: T, r5: T) -
 struct Edge {
     i: usize,
     j: usize,
+    vector: Vector3<Real>,
     distance: Real,
     unit: [Real; 3],
 }
 
 impl Edge {
+    fn screened(
+        i: usize,
+        j: usize,
+        vector: Vector3<Real>,
+        cutoff: Real,
+        width: Real,
+        minimum2: Real,
+    ) -> Result<Option<Self>> {
+        let r2 = vector.norm_squared();
+        let cutoff2 = cutoff * cutoff;
+        if !r2.is_finite() || (width == 0.0 && r2 == cutoff2) || r2 == minimum2 {
+            return Err(Error::InvalidInput(
+                "g-xTB dispersion curvature is undefined at the cutoff".into(),
+            ));
+        }
+        Ok((r2 <= cutoff2 && r2 > minimum2).then(|| {
+            let distance = r2.sqrt();
+            Self {
+                i,
+                j,
+                vector,
+                distance,
+                unit: (vector / distance).into(),
+            }
+        }))
+    }
+
     fn cartesian(&self) -> impl Iterator<Item = (usize, Real)> + '_ {
         self.unit
             .into_iter()
             .enumerate()
+            .filter(|_| self.i != self.j)
             .flat_map(|(axis, unit)| [(3 * self.i + axis, unit), (3 * self.j + axis, -unit)])
     }
 
     fn add_radial_curvature(&self, target: &mut Array2<Real>, first: Real, second: Real) {
+        if self.i == self.j {
+            return;
+        }
         for a in 0..3 {
             for b in 0..3 {
                 let uv = self.unit[a] * self.unit[b];
@@ -57,6 +90,27 @@ impl Edge {
             }
         }
     }
+}
+
+fn edges_from(
+    structure: &Structure,
+    trans: &Array2<Real>,
+    i: usize,
+    cutoff: Real,
+    width: Real,
+    minimum2: Real,
+) -> Result<Vec<Edge>> {
+    let mut edges = Vec::new();
+    for j in 0..=i {
+        for t in trans.columns() {
+            let vector =
+                structure.positions[i] - (structure.positions[j] + Vector3::new(t[0], t[1], t[2]));
+            if let Some(edge) = Edge::screened(i, j, vector, cutoff, width, minimum2)? {
+                edges.push(edge);
+            }
+        }
+    }
+    Ok(edges)
 }
 
 fn switch_response(distance: HyperDual, cutoff: Real, width: Real) -> HyperDual {
@@ -95,10 +149,10 @@ fn c6_response([c6, ci, cj, cii, cij, cjj]: [Real; 6], i: HyperDual, j: HyperDua
 
 type EnergyCurvature = (Real, Array1<Real>, Array2<Real>);
 
-struct MolecularDispersionGeometry {
+struct DispersionGeometry {
     species: Vec<usize>,
     c6: Array2<[Real; 6]>,
-    edges: Array2<Option<Edge>>,
+    cn_edges: Vec<Edge>,
     cn_jacobian: Array2<Real>,
 }
 
@@ -127,9 +181,8 @@ impl CartesianCurvature {
     fn project(
         mut self,
         jacobian: ArrayView2<'_, Real>,
-        cn: &MolecularDispersionGeometry,
+        cn: &DispersionGeometry,
         model: &RevD4Model,
-        cutoff: Real,
         charge_second: Option<ndarray::ArrayView3<'_, Real>>,
     ) -> Result<EnergyCurvature> {
         self.gradient += &jacobian.t().dot(&self.descriptor_gradient);
@@ -137,19 +190,11 @@ impl CartesianCurvature {
         let mixed = jacobian.t().dot(&self.cartesian_descriptor);
         self.hessian += &mixed;
         self.hessian += &mixed.t();
-        for (i, &zi) in cn.species.iter().enumerate() {
-            for (j, &zj) in cn.species[..i].iter().enumerate() {
-                let Some(edge) = cn.edges[[i, j]]
-                    .filter(|p| p.distance <= cutoff && p.distance * p.distance >= 1.0e-12)
-                else {
-                    continue;
-                };
-                let rc = model.rcov()[zi] + model.rcov()[zj];
-                let (first, second) =
-                    dftd4::ncoord::erf_count_radial_derivatives(edge.distance, rc);
-                let weight = self.descriptor_gradient[i] + self.descriptor_gradient[j];
-                edge.add_radial_curvature(&mut self.hessian, first * weight, second * weight);
-            }
+        for edge in &cn.cn_edges {
+            let rc = model.rcov()[cn.species[edge.i]] + model.rcov()[cn.species[edge.j]];
+            let (first, second) = dftd4::ncoord::erf_count_radial_derivatives(edge.distance, rc);
+            let weight = self.descriptor_gradient[edge.i] + self.descriptor_gradient[edge.j];
+            edge.add_radial_curvature(&mut self.hessian, first * weight, second * weight);
         }
         if let Some(second) = charge_second {
             for (i, hessian) in second.outer_iter().enumerate() {
@@ -164,18 +209,17 @@ impl CartesianCurvature {
                 .chain(self.hessian.iter())
                 .any(|v| !v.is_finite())
         {
-            return Err(Error::Numerical(
-                "nonfinite molecular revD4 curvature".into(),
-            ));
+            return Err(Error::Numerical("nonfinite revD4 curvature".into()));
         }
         Ok((self.value, self.gradient, self.hessian))
     }
 }
 
 impl D4Dispersion {
-    /// Cartesian derivatives of the screened pair and ATM energies, SI Eq. 161.
-    /// Both terms share the geometry, CN responses, and C6 derivatives.
-    pub(crate) fn rev_nuclear_curvature(
+    /// Cartesian derivatives of the screened pair and ATM energies in SI Eq. 161.
+    /// Return energy, atom-major gradient, and Hessian for each term in atomic units.
+    /// The lattice stays fixed. Charge derivatives follow atom-major coordinates.
+    pub fn rev_nuclear_curvature(
         &self,
         structure: &Structure,
         charges: &Array1<Real>,
@@ -189,55 +233,46 @@ impl D4Dispersion {
                 "dispersion curvature requires the native g-xTB model".into(),
             ));
         };
-        if structure.periodic != mctc::io::PeriodicBoundary::None {
-            return Err(Error::UnsupportedProperty(
-                "periodic g-xTB dispersion curvature".into(),
-            ));
-        }
         let n = structure.natoms;
         let dof = 3 * n;
+        if charges.len() != n
+            || charge_first.dim() != (n, dof)
+            || charge_second.dim() != (n, dof, dof)
+        {
+            return Err(Error::InvalidInput(
+                "invalid charge response dimensions for revD4 curvature".into(),
+            ));
+        }
+        let (periodic, lattice) = dispersion_lattice(structure);
+        let images =
+            |cutoff| mctc::lattice::get_lattice_points_cutoff(&periodic, lattice.view(), cutoff);
         let species = model.element_indices(structure);
-        let (cn, dcndr, _) =
-            self.coordination_numbers_with_derivatives(structure, &Array2::zeros((3, 1)))?;
+        let cn_images = images(self.cutoff.cn)?;
+        let (cn, dcndr, _) = self.coordination_numbers_with_derivatives(structure, &cn_images)?;
         let cn_jacobian = Array2::from_shape_fn((n, dof), |(i, x)| dcndr[[x % 3, x / 3, i]]);
         let c6 = rev_factor::c6_cn_curvature(model, &species, &cn)?;
-        let mut edges = Array2::from_elem((n, n), None);
+        let mut cn_edges = Vec::new();
         for i in 0..n {
-            for j in 0..i {
-                let delta = structure.positions[i] - structure.positions[j];
-                let r2 = delta.norm_squared();
-                let distance = r2.sqrt();
-                if !distance.is_finite()
-                    || r2 == 1.0e-12
-                    || r2 == Real::EPSILON
-                    || distance == self.cutoff.cn
-                    || [self.cutoff.disp2, self.cutoff.disp3]
-                        .into_iter()
-                        .zip(self.cutoff_widths)
-                        .any(|(cutoff, width)| width == 0.0 && distance == cutoff)
-                {
-                    return Err(Error::InvalidInput(
-                        "undefined g-xTB dispersion curvature at a cutoff".into(),
-                    ));
-                }
-                if r2 < Real::EPSILON {
-                    continue;
-                }
-                edges[[i, j]] = Some(Edge {
-                    i,
-                    j,
-                    distance,
-                    unit: (delta / distance).into(),
-                });
-            }
+            cn_edges.extend(
+                edges_from(structure, &cn_images, i, self.cutoff.cn, 0.0, 1.0e-12)?
+                    .into_iter()
+                    .filter(|edge| edge.i != edge.j),
+            );
         }
-        let geometry = MolecularDispersionGeometry {
+        let geometry = DispersionGeometry {
             species,
             c6,
-            edges,
+            cn_edges,
             cn_jacobian,
         };
-        let pair = self.pair_curvature(&geometry, model, damping, charges);
+        let pair = self.pair_curvature(
+            structure,
+            &images(self.cutoff.disp2)?,
+            &geometry,
+            model,
+            damping,
+            charges,
+        )?;
         let mut jacobian = Array2::zeros((2 * n, dof));
         jacobian
             .slice_mut(ndarray::s![..n, ..])
@@ -249,27 +284,28 @@ impl D4Dispersion {
             jacobian.view(),
             &geometry,
             model,
-            self.cutoff.cn,
             Some(charge_second.view()),
         )?;
-        let atm = self.atm_curvature(&geometry, model, damping);
-        let atm = atm.project(
-            geometry.cn_jacobian.view(),
+        let atm = self.atm_curvature(
+            structure,
+            &images(self.cutoff.disp3)?,
             &geometry,
             model,
-            self.cutoff.cn,
-            None,
+            damping,
         )?;
+        let atm = atm.project(geometry.cn_jacobian.view(), &geometry, model, None)?;
         Ok([pair, atm])
     }
 
     /// Collect the ATM Hessian in local distance and CN coordinates.
     fn atm_curvature(
         &self,
-        geometry: &MolecularDispersionGeometry,
+        structure: &Structure,
+        images: &Array2<Real>,
+        geometry: &DispersionGeometry,
         model: &RevD4Model,
         damping: &ScreenedDampingParameters,
-    ) -> CartesianCurvature {
+    ) -> Result<CartesianCurvature> {
         let species = &geometry.species;
         let neutral: Vec<_> = species
             .iter()
@@ -280,48 +316,41 @@ impl D4Dispersion {
             .collect();
         let n = species.len();
         let mut energy = CartesianCurvature::new(n, n);
-        if n < 3 || self.damping.s9.abs() < Real::EPSILON {
-            return energy;
+        if self.damping.s9.abs() < Real::EPSILON {
+            return Ok(energy);
         }
-        let MolecularDispersionGeometry { edges, c6, .. } = geometry;
-        let mut damping_edges = Array2::from_elem((n, n), [0.0; 3]);
+        let c6 = &geometry.c6;
+        let cutoff = self.cutoff.disp3;
         let width = self.cutoff_widths[1];
-        for (i, &zi) in species.iter().enumerate() {
-            for (j, &zj) in species[..i].iter().enumerate() {
-                let Some(Edge { distance, .. }) = edges[[i, j]] else {
-                    continue;
-                };
-                if distance <= self.cutoff.disp3 {
-                    let r = partial(distance, 0, 0, 0);
-                    let reference = (3.0 * model.r4r2()[zi] * model.r4r2()[zj]).sqrt();
-                    let ratio = r / screened_distance(r, reference, damping, HyperDual::erf);
-                    let factor =
-                        ratio * ratio * ratio * switch_response(r, self.cutoff.disp3, width);
-                    damping_edges[[i, j]] = [factor.value, factor.x, factor.xy];
-                }
-            }
-        }
+        let edge_damping = |edge: &Edge| {
+            let zi = species[edge.i];
+            let zj = species[edge.j];
+            let r = partial(edge.distance, 0, 0, 0);
+            let reference = (3.0 * model.r4r2()[zi] * model.r4r2()[zj]).sqrt();
+            let ratio = r / screened_distance(r, reference, damping, HyperDual::erf);
+            let factor = ratio * ratio * ratio * switch_response(r, cutoff, width);
+            [factor.value, factor.x, factor.xy]
+        };
 
         for i in 0..n {
-            for j in 0..i {
-                let Some(ij) = edges[[i, j]].filter(|p| p.distance <= self.cutoff.disp3) else {
-                    continue;
-                };
-                for k in 0..j {
-                    let Some(ik) = edges[[i, k]].filter(|p| p.distance <= self.cutoff.disp3) else {
-                        continue;
-                    };
-                    let Some(jk) = edges[[j, k]].filter(|p| p.distance <= self.cutoff.disp3) else {
+            let neighbors = edges_from(structure, images, i, cutoff, width, Real::EPSILON)?
+                .into_iter()
+                .map(|edge| (edge, edge_damping(&edge)))
+                .collect::<Vec<_>>();
+            for &(ij, dij) in &neighbors {
+                let j = ij.j;
+                for &(ik, dik) in neighbors.iter().take_while(|(ik, _)| ik.j <= j) {
+                    let k = ik.j;
+                    let Some(jk) =
+                        Edge::screened(j, k, ik.vector - ij.vector, cutoff, width, Real::EPSILON)?
+                    else {
                         continue;
                     };
                     let d = [ij, ik, jk];
-                    let damping_edge = [
-                        damping_edges[[i, j]],
-                        damping_edges[[i, k]],
-                        damping_edges[[j, k]],
-                    ];
+                    let damping_edge = [dij, dik, edge_damping(&jk)];
                     let atoms = [i, j, k];
                     let neutral_scale = (neutral[i] * neutral[j] * neutral[k]).abs();
+                    let scale = damping.s9 * triple_scale(i, j, k);
                     for x in 0..3 {
                         for y in 0..=x {
                             let r =
@@ -330,7 +359,7 @@ impl D4Dispersion {
                             let p = r[0] * r[1] * r[2];
                             let p3 = p * p * p;
                             let p5 = p3 * p * p;
-                            let mut radial = atm_angle(r2, p3, p5) * damping.s9;
+                            let mut radial = atm_angle(r2, p3, p5) * scale;
                             for (r, [value, first, second]) in r.into_iter().zip(damping_edge) {
                                 radial = radial * r.compose(value, first, second);
                             }
@@ -377,19 +406,19 @@ impl D4Dispersion {
                 }
             }
         }
-        energy
+        Ok(energy)
     }
 
     fn pair_curvature(
         &self,
-        geometry: &MolecularDispersionGeometry,
+        structure: &Structure,
+        images: &Array2<Real>,
+        geometry: &DispersionGeometry,
         model: &RevD4Model,
         damping: &ScreenedDampingParameters,
         charges: &Array1<Real>,
-    ) -> CartesianCurvature {
-        let MolecularDispersionGeometry {
-            edges, species, c6, ..
-        } = geometry;
+    ) -> Result<CartesianCurvature> {
+        let DispersionGeometry { species, c6, .. } = geometry;
         let n = species.len();
         let mut energy = CartesianCurvature::new(n, 2 * n);
         let charge_scale: Vec<_> = species
@@ -397,15 +426,17 @@ impl D4Dispersion {
             .zip(charges)
             .map(|(&z, &q)| rev_factor::charge_scale_derivatives::<true>(model.tanh_params[z], q))
             .collect();
+        let cutoff = self.cutoff.disp2;
+        let width = self.cutoff_widths[0];
         for (i, &zi) in species.iter().enumerate() {
-            for (j, &zj) in species[..i].iter().enumerate() {
-                let Some(edge) = edges[[i, j]].filter(|p| p.distance <= self.cutoff.disp2) else {
-                    continue;
-                };
-                let rrij = 3.0 * model.r4r2()[zi] * model.r4r2()[zj];
+            for edge in edges_from(structure, images, i, cutoff, width, Real::EPSILON)? {
+                let j = edge.j;
+                let rrij = 3.0 * model.r4r2()[zi] * model.r4r2()[species[j]];
                 let r = partial(edge.distance, 0, 0, 0);
+                let weight = if i == j { 0.5 } else { 1.0 };
                 let radial = -screened_pair_kernel(r, rrij, damping, HyperDual::erf)
-                    * switch_response(r, self.cutoff.disp2, self.cutoff_widths[0]);
+                    * switch_response(r, cutoff, width)
+                    * weight;
                 let [ki, dik, ddik] = charge_scale[i];
                 let [kj, djk, ddjk] = charge_scale[j];
                 let ids = [i, j, n + i, n + j];
@@ -438,6 +469,6 @@ impl D4Dispersion {
                 }
             }
         }
-        energy
+        Ok(energy)
     }
 }
