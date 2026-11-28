@@ -250,7 +250,7 @@ fn wgxtb_gpu_physical_wb97mv() {
 }
 
 #[test]
-fn wgxtb_gpu_nuclear_gradient_and_hessian() {
+fn wgxtb_gpu_nuclear_gradient() {
     let molecule = Structure::new(
         vec![Element::H, Element::H],
         vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 0.0, 1.45)],
@@ -281,11 +281,4 @@ fn wgxtb_gpu_nuclear_gradient_and_hessian() {
         .map(|v| v.abs())
         .fold(0.0_f64, f64::max);
     assert!(dg < 2e-5, "CPU vs WebGPU nuclear_gradient max diff = {dg:.3e}");
-    let h_cpu = matched_cpu.nuclear_hessian(&x_cpu, 2e-3).unwrap();
-    let h_gpu = matched_gpu.nuclear_hessian(&x_gpu, 2e-3).unwrap();
-    let dh = (&h_cpu - &h_gpu)
-        .iter()
-        .map(|v| v.abs())
-        .fold(0.0_f64, f64::max);
-    assert!(dh < 2e-3, "CPU vs WebGPU nuclear_hessian max diff = {dh:.3e}");
 }

@@ -20,6 +20,11 @@ use mctc::env::Real;
 use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3, ArrayView2};
 
+mod curvature;
+pub use curvature::{molecular_descriptor_response, MolecularDescriptorResponse};
+mod metric;
+pub use metric::{molecular_metric_response, MolecularMetricResponse};
+
 /// Closed/source q-vSZP guarded square-root shift for the CN term.
 pub const QVSZP_EFFECTIVE_CHARGE_CN_SQRT_EPS: Real = 1.0e-12;
 /// Shift paired with [`QVSZP_EFFECTIVE_CHARGE_CN_SQRT_EPS`] so zero CN is finite.
@@ -211,6 +216,29 @@ impl QvszpShellDescriptor {
                 })
                 .collect(),
         })
+    }
+
+    /// Return a normalized shell and its first two derivatives in effective charge.
+    ///
+    /// SI Eq. 27 fixes the primitive exponents and makes the unnormalized
+    /// contraction affine. For v = N(c0 + q c1), the component of v'' along
+    /// v' is 2 N'/N. Twice differentiating <v,v> = 1 fixes the other component.
+    pub fn normalized_charge_response(&self, charge: Real) -> Result<[Cgto; 3]> {
+        let state = self.normalization_state(charge)?;
+        let shell = self.materialized_cgto(state)?;
+        let first = Cgto {
+            coefficients: self.materialized_coefficient_derivatives(state)?.to_vec(),
+            ..shell.clone()
+        };
+        let norm = overlap_cgto(&first, &first, 0., &[0.; 3], 1e12)[[0, 0]];
+        let factor = 2. * state.normalization_derivative / state.normalization;
+        let coefficients: Vec<_> = first.coefficients.iter().zip(&shell.coefficients)
+            .map(|(d, v)| factor * d - norm * v).collect();
+        if coefficients.iter().any(|v| !v.is_finite()) {
+            return Err(Error::Numerical("nonfinite q-vSZP coefficient curvature".into()));
+        }
+        let second = Cgto { coefficients, ..shell.clone() };
+        Ok([shell, first, second])
     }
 
     pub fn materialized_cgto(&self, state: QvszpDescriptorState) -> Result<Cgto> {

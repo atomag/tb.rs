@@ -8256,125 +8256,11 @@ impl<'a> MatchedExternalWb97mV<'a> {
         })
     }
 
-    /// Evaluate the `(3 * natoms, 3 * natoms)` symmetric nuclear Hessian matrix
-    /// $\nabla_{\mathbf{R}}^2 E_{\text{wgxtb}}(\mathbf{R})$ (in Hartree/Bohr$^2$) by central
-    /// differences of the analytical `wgxtb` nuclear gradient.
-    pub fn nuclear_hessian(&self, x_opt: &[f64], step: f64) -> Result<Array2<f64>> {
-        if x_opt.len() != self.dimension() || x_opt.iter().any(|v| !v.is_finite()) {
-            return Err(invalid("invalid chart coordinates for nuclear_hessian"));
-        }
-        if !(1e-5..=1e-2).contains(&step) {
-            return Err(invalid("nuclear_hessian step must be in [1e-5, 1e-2] Bohr"));
-        }
-        let natoms = self.physical.structure.natoms;
-        let ndof = 3 * natoms;
-        if natoms == 0
-            || (natoms == 1 && self.physical.structure.periodic == PeriodicBoundary::None)
-        {
-            return Ok(Array2::zeros((ndof, ndof)));
-        }
-        let is_molecular = self.physical.structure.periodic == PeriodicBoundary::None
-            && self
-                .options
-                .external_electric_field
-                .is_none_or(|f| f.iter().all(|&v| v == 0.0));
-        let n_disp_atoms = if is_molecular && natoms > 1 {
-            natoms - 1
-        } else {
-            natoms
-        };
-        let reference = self
-            .native
-            .state()?
-            .ok_or_else(|| invalid("missing native reference state for nuclear_hessian"))?
-            .clone();
-        let _ = x_opt;
-
-        let eval_grad = |struct_pm: Structure| -> Result<Array2<f64>> {
-            let mut calc_pm = self
-                .native
-                .prepare_for_structure_with_response(struct_pm, true)?;
-            calc_pm.replace_state(reference.clone())?;
-            let nat_pm = calc_pm.energy(self.options)?;
-            if !nat_pm.convergence.converged {
-                return Err(invalid(
-                    "displaced native g-xTB SCF did not converge in nuclear_hessian",
-                ));
-            }
-            let anchor_pm = calc_pm
-                .state()?
-                .ok_or_else(|| invalid("missing displaced native g-xTB state"))?
-                .clone();
-            #[cfg(feature = "webgpu")]
-            let space_pm = if self.physical.gpu.is_some() {
-                Wb97mVExternalSpace::from_native_with_progress(
-                    &calc_pm,
-                    self.radial_scales,
-                    self.physical.grid_level,
-                    self.progress.as_ref(),
-                )?
-                .with_webgpu_progress(self.progress.as_ref())?
-            } else {
-                Wb97mVExternalSpace::from_native_with_progress(
-                    &calc_pm,
-                    self.radial_scales,
-                    self.physical.grid_level,
-                    self.progress.as_ref(),
-                )?
-            };
-            #[cfg(not(feature = "webgpu"))]
-            let space_pm = Wb97mVExternalSpace::from_native_with_progress(
-                &calc_pm,
-                self.radial_scales,
-                self.physical.grid_level,
-                self.progress.as_ref(),
-            )?;
-            let m_pm = MatchedExternalWb97mV::prepare_from_space(
-                &calc_pm,
-                self.options,
-                &anchor_pm,
-                &space_pm,
-            )?
-            .with_cc_metric_mode(self.physical_cc_metric);
-            let x_init = vec![0.0; m_pm.dimension()];
-            let (x_pm, mut ev_pm, _) = m_pm.minimize_core(&x_init, None, 1e-7, 80, false)?;
-            m_pm.apply_ccsd_t_correction(&x_pm, &mut ev_pm, None)?;
-            m_pm.nuclear_gradient(&x_pm)
-        };
-
-        let mut hess = Array2::<f64>::zeros((ndof, ndof));
-        for atom in 0..n_disp_atoms {
-            for dir in 0..3 {
-                let col = 3 * atom + dir;
-                let mut struct_p = self.physical.structure.clone();
-                struct_p.positions[atom][dir] += step;
-                let g_p = eval_grad(struct_p)?;
-
-                let mut struct_m = self.physical.structure.clone();
-                struct_m.positions[atom][dir] -= step;
-                let g_m = eval_grad(struct_m)?;
-
-                for a2 in 0..natoms {
-                    for d2 in 0..3 {
-                        let row = 3 * a2 + d2;
-                        let val = (g_p[[a2, d2]] - g_m[[a2, d2]]) / (2.0 * step);
-                        hess[[row, col]] = val;
-                        if n_disp_atoms < natoms {
-                            hess[[row, 3 * (natoms - 1) + dir]] -= val;
-                        }
-                    }
-                }
-            }
-        }
-
-        for i in 0..ndof {
-            for j in 0..i {
-                let avg = 0.5 * (hess[[i, j]] + hess[[j, i]]);
-                hess[[i, j]] = avg;
-                hess[[j, i]] = avg;
-            }
-        }
-        Ok(hess)
+    /// Request the analytical nuclear Hessian at the supplied orbital coordinates.
+    pub fn nuclear_hessian(&self, _x_opt: &[f64]) -> Result<Array2<f64>> {
+        Err(crate::error::Error::UnsupportedProperty(
+            "analytical Hessian not available for wgxtb".into(),
+        ))
     }
 
     /// Construct a complete [`ElectronicState`] in the spherical enlarged AO basis
@@ -9759,80 +9645,11 @@ impl WgxtbCalculation {
         })
     }
 
-    /// Evaluate the numerical `(3 * natoms, 3 * natoms)` symmetric nuclear Hessian.
-    ///
-    /// Uses central differences of analytical nuclear gradients at the supplied Bohr step;
-    /// results are in Hartree/Bohr².
-    pub fn hessian(&mut self, options: &ScfOptions, step: f64) -> Result<Array2<f64>> {
-        crate::xtb::hessian::validate_step(self.structure(), step)?;
-        let orig_structure = self.structure().clone();
-        let natoms = orig_structure.natoms;
-        let ndof = 3 * natoms;
-        if natoms == 0 || (natoms == 1 && orig_structure.periodic == PeriodicBoundary::None) {
-            return Ok(Array2::zeros((ndof, ndof)));
-        }
-        let _ = self.ensure_solved(options)?;
-        let x_base = self.x_opt.clone();
-        let is_molecular = orig_structure.periodic == PeriodicBoundary::None
-            && options
-                .external_electric_field
-                .is_none_or(|f| f.iter().all(|&v| v == 0.0));
-        let n_disp_atoms = if is_molecular && natoms > 1 {
-            natoms - 1
-        } else {
-            natoms
-        };
-        let saved_grad_tol = self.model.grad_tol;
-        let saved_max_iter = self.model.max_iter;
-        self.model.grad_tol = saved_grad_tol.min(1e-7);
-        self.model.max_iter = saved_max_iter.max(80);
-
-        let mut hess = Array2::<f64>::zeros((ndof, ndof));
-        let hess_res: Result<()> = (|| {
-            for atom in 0..n_disp_atoms {
-                for dir in 0..3 {
-                    let col = 3 * atom + dir;
-                    let mut struct_p = orig_structure.clone();
-                    struct_p.positions[atom][dir] += step;
-                    self.replace_structure(struct_p, crate::xtb::StateReuse::Preserve)?;
-                    self.x_opt = None;
-                    let g_p = self.gradient(options)?.gradient;
-
-                    let mut struct_m = orig_structure.clone();
-                    struct_m.positions[atom][dir] -= step;
-                    self.replace_structure(struct_m, crate::xtb::StateReuse::Preserve)?;
-                    self.x_opt = None;
-                    let g_m = self.gradient(options)?.gradient;
-
-                    for a2 in 0..natoms {
-                        for d2 in 0..3 {
-                            let row = 3 * a2 + d2;
-                            let val = (g_p[[a2, d2]] - g_m[[a2, d2]]) / (2.0 * step);
-                            hess[[row, col]] = val;
-                            if n_disp_atoms < natoms {
-                                hess[[row, 3 * (natoms - 1) + dir]] -= val;
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(())
-        })();
-
-        self.model.grad_tol = saved_grad_tol;
-        self.model.max_iter = saved_max_iter;
-        let _ = self.replace_structure(orig_structure, crate::xtb::StateReuse::Preserve);
-        self.x_opt = x_base;
-        hess_res?;
-
-        for i in 0..ndof {
-            for j in 0..i {
-                let avg = 0.5 * (hess[[i, j]] + hess[[j, i]]);
-                hess[[i, j]] = avg;
-                hess[[j, i]] = avg;
-            }
-        }
-        Ok(hess)
+    /// Request the analytical wgxtb nuclear Hessian.
+    pub fn hessian(&mut self, _options: &ScfOptions) -> Result<Array2<f64>> {
+        Err(crate::error::Error::UnsupportedProperty(
+            "analytical Hessian not available for wgxtb".into(),
+        ))
     }
 
     /// Advance one NVE Velocity-Verlet molecular dynamics step of duration `dt_fs` (in femtoseconds)

@@ -126,27 +126,11 @@ impl Gfn2Calculation {
         )
     }
 
-    /// Compute a numerical nuclear Hessian from central differences of gradients.
-    ///
-    /// `step` is finite and positive, in Bohr. The raw, unsymmetrized matrix has
-    /// shape `(3 * natoms, 3 * natoms)`, atom-major xyz order, and units
-    /// Hartree/Bohr². Each of the `6 * natoms` gradients starts from the same
-    /// reference state, converged in one additional energy evaluation.
-    /// All evaluations must converge with `options`. Periodic calculations
-    /// differentiate nuclear coordinates at a fixed lattice, yielding the cell's
-    /// Gamma-point Hessian. Geometry, electronic state (including an empty state
-    /// slot), and reusable work remain unchanged on success or error.
-    pub fn nuclear_hessian(&mut self, options: &ScfOptions, step: Real) -> Result<Array2<Real>> {
-        let structure = self.system.structure.clone();
-        crate::xtb::hessian::nuclear_hessian(
-            &mut self.system,
-            &structure,
-            self.state.as_ref(),
-            options,
-            step,
-            SinglepointExecutionRuntime::for_session(),
-            |structure, _work| self.method.prepare_system(structure),
-        )
+    /// Request the analytical GFN2-xTB nuclear Hessian.
+    pub fn nuclear_hessian(&mut self, _options: &ScfOptions) -> Result<Array2<Real>> {
+        Err(Error::UnsupportedProperty(
+            "analytical Hessian not available for GFN2-xTB".into(),
+        ))
     }
 
     /// Run SCF and return atom-resolved energies in Hartree, in input atom order.

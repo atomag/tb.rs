@@ -1,0 +1,180 @@
+//! Molecular AO overlap derivatives with moving q-vSZP contractions.
+
+use super::*;
+use crate::integral::multipole_grad::multipole_curvature;
+use crate::integral::overlap::{
+    overlap_grad_and_both_coefficient_derivatives_cgto_gxtb_ordered, overlap_grad_cgto_gxtb_ordered,
+};
+use mctc::io::PeriodicBoundary;
+use ndarray::s;
+
+pub struct MolecularMetricResponse {
+    /// AO overlap derivative matrices in atom-major nuclear coordinate order.
+    pub first: Vec<Array2<Real>>,
+    /// Contraction of the AO weights with each second overlap derivative.
+    pub weighted_second: Array2<Real>,
+}
+
+/// Differentiate the AO metric of a molecular normal or H0 q-vSZP basis.
+/// Each shell pair depends on five scalars: three separations and two charges.
+/// Contract the AO weights before transforming the curvature to nuclear coordinates.
+pub fn molecular_metric_response(
+    structure: &Structure,
+    basis: &BasisSet,
+    descriptor: &MolecularDescriptorResponse,
+    h0: bool,
+    weights: &Array2<Real>,
+) -> Result<MolecularMetricResponse> {
+    let n = structure.natoms;
+    let d = 3 * n;
+    if structure.periodic != PeriodicBoundary::None
+        || structure.elements.len() != n
+        || structure.positions.len() != n
+        || descriptor.effective.len() != n
+        || descriptor.first.dim() != (n, d)
+        || descriptor.second.dim() != (n, d, d)
+        || weights.dim() != (basis.nao, basis.nao)
+        || weights.iter().any(|v| !v.is_finite())
+        || basis.nsh_at.len() != n
+    {
+        return Err(Error::InvalidInput(
+            "invalid molecular AO metric response input".into(),
+        ));
+    }
+    let table = gxtb_qvszp_basis_table();
+    let mut shells = Vec::with_capacity(basis.nsh);
+    for (i, element) in structure.elements.iter().enumerate() {
+        let z = element.atomic_number() as usize;
+        let descriptors = if h0 {
+            table.gxtb_h0_element_shell_descriptors(z)?
+        } else {
+            table.gxtb_element_shell_descriptors(z)?
+        };
+        if descriptors.len() != basis.nsh_at[i] {
+            return Err(Error::InvalidInput(
+                "q-vSZP metric shell count mismatch".into(),
+            ));
+        }
+        for (local, desc) in descriptors.iter().enumerate() {
+            let response = desc.normalized_charge_response(descriptor.effective[i])?;
+            let sh = basis.ish_at[i] + local;
+            let live = &basis.cgtos[local * basis.nsh_id.len() + basis.sh2type[sh]][0];
+            if response[0].angular != live.angular
+                || response[0].exponents != live.exponents
+                || response[0].coefficients.len() != live.coefficients.len()
+                || response[0]
+                    .coefficients
+                    .iter()
+                    .zip(&live.coefficients)
+                    .any(|(v, w)| (v - w).abs() > 1e-12)
+            {
+                return Err(Error::InvalidInput(
+                    "q-vSZP descriptors differ from the active AO basis".into(),
+                ));
+            }
+            shells.push(response);
+        }
+    }
+    let mut first = vec![Array2::zeros(weights.dim()); d];
+    let mut weighted_second = Array2::zeros((d, d));
+    let cutoff2 = basis.realspace_cutoff(None).powi(2);
+    let mut source = Array2::zeros((5, d));
+    let mut charge_weight = Array1::<Real>::zeros(n);
+    for ket in 0..basis.nsh {
+        let i = basis.sh2at[ket];
+        let ii = basis.iao_sh[ket];
+        let [ci, ci_q, ci_qq] = &shells[ket];
+        for bra in 0..=ket {
+            let j = basis.sh2at[bra];
+            let jj = basis.iao_sh[bra];
+            let [cj, cj_q, cj_qq] = &shells[bra];
+            let delta = structure.positions[i] - structure.positions[j];
+            let r2 = delta.norm_squared();
+            if r2 == cutoff2 {
+                return Err(Error::InvalidInput(
+                    "AO metric curvature is undefined at the pair cutoff".into(),
+                ));
+            }
+            if r2 > cutoff2 {
+                continue;
+            }
+            let v = delta.into();
+            let (_, ds, dbra, dket) =
+                overlap_grad_and_both_coefficient_derivatives_cgto_gxtb_ordered(
+                    cj,
+                    ci,
+                    cj_q,
+                    ci_q,
+                    r2,
+                    &v,
+                    basis.intcut,
+                )?;
+            let pair_shape = dbra.dim();
+            let w = Array2::from_shape_fn(pair_shape, |(a, b)| {
+                weights[[jj + a, ii + b]]
+                    + if bra == ket {
+                        0.
+                    } else {
+                        weights[[ii + b, jj + a]]
+                    }
+            });
+            source.fill(0.);
+            for a in 0..3 {
+                source[[a, 3 * i + a]] += 1.;
+                source[[a, 3 * j + a]] -= 1.;
+            }
+            source.row_mut(3).assign(&descriptor.first.row(j));
+            source.row_mut(4).assign(&descriptor.first.row(i));
+            charge_weight[j] += (&w * &dbra).sum();
+            charge_weight[i] += (&w * &dket).sum();
+            for (x, block) in first.iter_mut().enumerate() {
+                for ((a, b), &db) in dbra.indexed_iter() {
+                    let val = ds[x % 3][[a, b]] * source[[x % 3, x]]
+                        + db * source[[3, x]]
+                        + dket[[a, b]] * source[[4, x]];
+                    block[[jj + a, ii + b]] = val;
+                    if bra != ket {
+                        block[[ii + b, jj + a]] = val;
+                    }
+                }
+            }
+            let mut local = Array2::zeros((5, 5));
+            if i != j {
+                let h = multipole_curvature(cj, ci, v, basis.intcut)
+                    .map_err(|e| Error::InvalidInput(e.into()))?;
+                for a in 0..3 {
+                    for b in 0..3 {
+                        local[[a, b]] = (&w * &h.slice(s![a, b, 0, .., ..])).sum();
+                    }
+                }
+                for (slot, left, right) in [(3, cj_q, ci), (4, cj, ci_q)] {
+                    let (_, mixed) =
+                        overlap_grad_cgto_gxtb_ordered(left, right, r2, &v, basis.intcut);
+                    for a in 0..3 {
+                        local[[a, slot]] = (&w * &mixed[a]).sum();
+                        local[[slot, a]] = local[[a, slot]];
+                    }
+                }
+            }
+            for (a, b, left, right) in [(3, 3, cj_qq, ci), (4, 4, cj, ci_qq), (3, 4, cj_q, ci_q)] {
+                local[[a, b]] = (&w * &overlap_cgto(left, right, r2, &v, basis.intcut)).sum();
+                local[[b, a]] = local[[a, b]];
+            }
+            weighted_second += &source.t().dot(&local.dot(&source));
+        }
+    }
+    for (i, &w) in charge_weight.iter().enumerate() {
+        weighted_second.scaled_add(w, &descriptor.second.slice(s![i, .., ..]));
+    }
+    if weighted_second
+        .iter()
+        .chain(first.iter().flatten())
+        .any(|v| !v.is_finite())
+    {
+        return Err(Error::Numerical("nonfinite AO metric response".into()));
+    }
+    Ok(MolecularMetricResponse {
+        first,
+        weighted_second,
+    })
+}

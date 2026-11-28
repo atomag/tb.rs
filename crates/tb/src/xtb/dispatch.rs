@@ -89,17 +89,11 @@ impl XtbCalculation {
         }
     }
 
-    /// Compute a raw nuclear Hessian in Hartree/Bohr², in atom-major xyz order.
-    ///
-    /// Central differences use a positive finite `step` in Bohr and a common
-    /// converged reference state for all displacements. Periodic derivatives hold
-    /// the lattice fixed and retain the configured electronic sampling. The
-    /// selected method's backend policy applies. Every SCF must converge. Session
-    /// geometry, state and reusable work remain unchanged, including on error.
-    pub fn nuclear_hessian(&mut self, options: &ScfOptions, step: Real) -> Result<Array2<Real>> {
+    /// Request the analytical Hessian in Hartree/Bohr² and atom-major xyz order.
+    pub fn nuclear_hessian(&mut self, options: &ScfOptions) -> Result<Array2<Real>> {
         match self {
-            Self::Gfn2(calculation) => calculation.nuclear_hessian(options, step),
-            Self::Gxtb(calculation) => calculation.nuclear_hessian(options, step),
+            Self::Gfn2(calculation) => calculation.nuclear_hessian(options),
+            Self::Gxtb(calculation) => calculation.nuclear_hessian(options),
         }
     }
 

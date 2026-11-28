@@ -32,7 +32,6 @@ pub mod gxtb_xtb_param_data;
 // its remaining mechanical cleanup isolated from workspace lint maintenance.
 #[allow(clippy::assign_op_pattern, clippy::unnecessary_cast)]
 pub mod h0;
-mod hessian;
 pub mod optimization;
 pub mod param;
 pub mod qvszp;

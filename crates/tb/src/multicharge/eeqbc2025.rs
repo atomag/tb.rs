@@ -19,6 +19,8 @@
 
 #[path = "eeqbc_fragment.rs"]
 pub mod fragment;
+mod curvature;
+pub use curvature::MolecularChargeResponse;
 
 use crate::error::{Error, Result};
 use crate::lapack;

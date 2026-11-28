@@ -140,85 +140,11 @@ impl GxtbPeriodicCalculation {
         self.solve(controls, kt)
     }
 
-    /// Numerical Cartesian Hessian at fixed lattice and zero electronic temperature.
-    ///
-    /// Returns the raw atom-major xyz matrix in Hartree/Bohr². The positive finite
-    /// step is in Bohr. Sampling, geometry, objective caches and accepted state
-    /// remain unchanged, including on error.
-    pub fn nuclear_hessian(
-        &self,
-        controls: &ScfControls,
-        step: f64,
-    ) -> Result<ndarray::Array2<f64>> {
-        self.nuclear_hessian_at_temperature(controls, 0.0, step)
-    }
-
-    /// Numerical fixed-cell Hessian of free energy at the specified kT in Hartree.
-    ///
-    /// All displacements start from the same privately converged sampled density.
-    /// Its normalization is transferred to each new overlap metric before SCF.
-    pub fn nuclear_hessian_at_temperature(
-        &self,
-        controls: &ScfControls,
-        kt: f64,
-        step: f64,
-    ) -> Result<ndarray::Array2<f64>> {
-        crate::xtb::hessian::validate_step(&self.structure, step)?;
-        let mut reference = Self::new(self.structure.clone(), self.sampling)?;
-        let state = reference.objective.solve_at_temperature(
-            controls,
-            self.accepted.as_ref().map(|state| state.density.as_slice()),
-            kt,
-        )?;
-        let energy = reference.accept(state);
-        crate::xtb::hessian::require_converged(&energy, "sampled reference")?;
-        let density = &reference
-            .accepted
-            .as_ref()
-            .expect("qualified sampled state")
-            .density;
-        let electrons = reference
-            .objective
-            .one_electron()
-            .populations
-            .project(density)?
-            .shell_electrons
-            .sum();
-        crate::xtb::hessian::differentiate_gradients(&self.structure, step, |displaced| {
-            let mut trial = Self::new(displaced.clone(), self.sampling)?;
-            // The sampled solver checks Tr(P S) before accepting a restart. Keep
-            // the common reference density's shape, Hermiticity and positivity,
-            // scaling only its electron normalization in the displaced metric.
-            let population = trial
-                .objective
-                .one_electron()
-                .populations
-                .project(density)?
-                .shell_electrons
-                .sum();
-            let scale = if electrons == 0.0 && population == 0.0 {
-                1.0
-            } else if electrons.is_finite()
-                && population.is_finite()
-                && electrons > 0.0
-                && population > 0.0
-            {
-                electrons / population
-            } else {
-                return Err(Error::Numerical(
-                    "invalid sampled Hessian restart population".into(),
-                ));
-            };
-            let restart = density
-                .iter()
-                .map(|matrix| matrix.mapv(|value| value * scale))
-                .collect::<Vec<_>>();
-            let state = trial
-                .objective
-                .solve_at_temperature(controls, Some(&restart), kt)?;
-            let energy = trial.accept(state);
-            trial.gradient_result(energy)
-        })
+    /// Request the analytical fixed-cell nuclear Hessian.
+    pub fn nuclear_hessian(&self, _controls: &ScfControls) -> Result<ndarray::Array2<f64>> {
+        Err(Error::UnsupportedProperty(
+            "analytical Hessian not available for periodic g-xTB".into(),
+        ))
     }
 
     /// Solve and evaluate analytic gradient and volume-normalized stress.

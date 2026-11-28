@@ -8,7 +8,6 @@
 
 mod density;
 mod fock_response;
-mod hessian;
 mod restart;
 #[cfg(test)]
 mod restart_tests;
@@ -527,32 +526,50 @@ impl GxtbCalculation {
         result
     }
 
-    /// Compute a numerical nuclear Hessian from central differences of gradients.
-    ///
-    /// `step` is finite and positive, in Bohr. The raw, unsymmetrized matrix has
-    /// shape `(3 * natoms, 3 * natoms)`, atom-major xyz order, and units
-    /// Hartree/Bohr². Each of the `6 * natoms` gradients starts from the same
-    /// reference state, converged in one additional energy evaluation.
-    /// All evaluations must converge with `options` and retain this method's
-    /// backend policy. Periodic derivatives hold the lattice fixed; Gamma and
-    /// experimental sampled calculations retain their electronic sampling.
-    /// Independent GPU work shares the device/pipelines, while resident graphs
-    /// and geometry buffers remain private. The shared independent-seed API
-    /// copies resident density only on its device; the caller is not materialized
-    /// or re-solved, and each displacement restores that common device seed.
-    /// Geometry, electronic state, diagnostics and reusable work remain unchanged
-    /// on success or error. GPU gradients use f32 arithmetic: choose the step
-    /// with a convergence study rather than assuming CPU-sized displacements
-    /// retain f64 accuracy; the hardware acceptance tests use 0.01 Bohr.
-    pub fn nuclear_hessian(&mut self, options: &ScfOptions, step: Real) -> Result<Array2<Real>> {
-        crate::xtb::hessian::validate_step(&self.system.structure, step)?;
-        if let Some(periodic) = self.periodic.as_ref() {
-            let controls = self.periodic_controls(options)?;
-            let kt = self.temperature(options.electronic_temperature)?;
-            return periodic.nuclear_hessian_at_temperature(&controls, kt, step);
+    /// Request the analytical g-xTB nuclear Hessian in Hartree/Bohr².
+    pub fn nuclear_hessian(&mut self, _options: &ScfOptions) -> Result<Array2<Real>> {
+        let method = if self.system.structure.periodic == mctc::io::PeriodicBoundary::None {
+            "molecular g-xTB"
+        } else {
+            "periodic g-xTB"
+        };
+        Err(Error::UnsupportedProperty(format!(
+            "analytical Hessian not available for {method}"
+        )))
+    }
+
+    pub(super) fn cpu_nuclear_response(&self) -> bool {
+        use super::scf::{IterationPolicy, OneElectronPolicy};
+        let geometry = self.structure().periodic;
+        let nao = self.basis().nao();
+        let execution = self.method.execution();
+        geometry == mctc::io::PeriodicBoundary::None
+            && execution.scf.resolve_for_geometry(nao, geometry) == IterationPolicy::CpuF64
+            && execution.one_electron.resolve_for_geometry(nao, geometry) == OneElectronPolicy::CpuF64
+    }
+
+    pub(super) fn nuclear_metric_response(
+        &self,
+        weights: &Array2<Real>,
+    ) -> Result<crate::xtb::qvszp::MolecularMetricResponse> {
+        use crate::multicharge::eeqbc2025::Eeqbc2025SolveInput;
+        use crate::xtb::qvszp::{molecular_descriptor_response, molecular_metric_response};
+        let structure = self.system.prepared_structure();
+        let model = self.method.model_for_structure(structure)?;
+        if model.eeqbc_fragment_spec().is_some() {
+            return Err(Error::UnsupportedProperty("fragment-constrained EEQBC basis curvature".into()));
         }
-        let options = self.options(options);
-        self.gamma_nuclear_hessian(&options, step)
+        let prepared = self.system.prepared_components(structure, super::ResponseLevel::Energy)?
+            .ok_or_else(|| Error::InvalidInput("missing molecular g-xTB geometry".into()))?;
+        let input = Eeqbc2025SolveInput {
+            positions: prepared.state.positions(),
+            translations: prepared.state.translations(),
+            external_potential: None,
+            total_charge: structure.total_charge,
+        };
+        let charge = model.eeqbc2025().molecular_charge_response(input, model.eeqbc2025_parameters())?;
+        let [normal, _] = molecular_descriptor_response(structure, &charge)?;
+        molecular_metric_response(structure, &prepared.acp_basis, &normal, false, weights)
     }
 
     /// Evaluate the sealed stationary root without changing its SCF state.

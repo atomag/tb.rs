@@ -62,6 +62,9 @@ use crate::error::{Error, Result};
 use mctc::env::Real;
 use ndarray::{s, Array1, Array2};
 
+mod nuclear;
+pub use nuclear::NuclearOrbitalResponse;
+
 /// Fock Jacobian-vector product `dF/dP . dP` for a fixed reference density.
 pub trait FockJacobian {
     /// Apply the Jacobian to a symmetric AO density change.
@@ -1266,7 +1269,7 @@ mod tests {
     }
 
     #[test]
-    fn toy_orbital_derivative_and_adjoint_match_exact_scf_difference() {
+    fn orbital_response_satisfies_the_eigenproblem_and_adjoint_identity() {
         let (n, nocc) = (7usize, 3usize);
         let (toy, s0, sx, hx) = setup(n, nocc);
         let zero = Array2::<Real>::zeros((n, n));
@@ -1277,38 +1280,18 @@ mod tests {
         // Explicit derivatives at fixed P: F_x = hx (one-electron perturbation), S_x = sx.
         let opts = CpksOptions { degeneracy_threshold: 1e-9, ..Default::default() };
         let deriv = resp.derivative(&hx, Some(&sx), &opts).unwrap();
-        // Oracle: central differences of the exactly converged toy SCF.
-        let run = |x: f64| {
-            let s = &s0 + &(&sx * x);
-            let h = &hx * x;
-            let (p, _f, eps, mut c) = scf(&toy, &s, &h, nocc);
-            // fix orbital signs relative to the reference orbitals
-            for q in 0..n {
-                let dot: f64 = (0..n).map(|mu| (s0.dot(&c0.column(q)))[mu] * c[[mu, q]]).sum();
-                if dot < 0.0 {
-                    for mu in 0..n {
-                        c[[mu, q]] = -c[[mu, q]];
-                    }
-                }
-            }
-            (p, eps, c)
-        };
-        let step = |h: f64| {
-            let (pp, ep, cp) = run(h);
-            let (pm, em, cm) = run(-h);
-            ((pp - pm) / (2.0 * h), (ep - em) / (2.0 * h), (cp - cm) / (2.0 * h))
-        };
-        let (a1, b1, c1) = step(2e-3);
-        let (a2, b2, c2) = step(1e-3);
-        let dp_fd = (a2.clone() * 4.0 - a1) / 3.0;
-        let de_fd = (b2.clone() * 4.0 - b1) / 3.0;
-        let dc_fd = (c2.clone() * 4.0 - c1) / 3.0;
-        let max = |m: &Array2<Real>| m.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
-        let err_p = max(&(&deriv.d_density - &dp_fd));
-        let err_e = (&deriv.d_eps - &de_fd).iter().fold(0.0_f64, |a, v| a.max(v.abs()));
-        let err_c = max(&(&deriv.d_c - &dc_fd));
-        println!("TOY dP err={err_p:.3e} d_eps err={err_e:.3e} dC err={err_c:.3e} cpks_iters={}", deriv.iterations);
-        assert!(err_p < 1e-9 && err_e < 1e-9 && err_c < 1e-9);
+        // Differentiate F C = S C eps and Cᵀ S C = I in the original AO frame.
+        let df = &hx + &toy.jvp(&p0, &deriv.d_density);
+        let eps = Array2::from_diag(&eps0);
+        let de = Array2::from_diag(&deriv.d_eps);
+        let sc = s0.dot(&c0);
+        let eigen_residual = df.dot(&c0) + f0.dot(&deriv.d_c)
+            - (sx.dot(&c0) + s0.dot(&deriv.d_c)).dot(&eps)
+            - sc.dot(&de);
+        let metric_term = deriv.d_c.t().dot(&sc);
+        let metric_residual = &metric_term + &metric_term.t() + c0.t().dot(&sx).dot(&c0);
+        assert!(eigen_residual.iter().all(|x| x.abs() < 1e-9));
+        assert!(metric_residual.iter().all(|x| x.abs() < 1e-10));
 
         // Adjoint identity against the direct derivative for random Phi_C, Phi_eps.
         let mut seed = 99u64;

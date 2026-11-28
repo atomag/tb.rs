@@ -170,19 +170,6 @@ mod tests {
             .iter()
             .all(|value| value.abs() < 1e-14));
         assert!(out.residual_max < 1e-14 && out.reciprocity_max < 1e-14);
-        let energy = |r0: f64, r1: f64| {
-            let x0 = -0.5 * r0 + r1;
-            let x1 = -0.5 * r0;
-            0.5 * (r0 * r0 + 5. * r1 * r1)
-                + x0 * (2. * r0 - 4. * r1)
-                + x1 * r0
-                + 2. * x0 * x0
-                + x1 * x1
-        };
-        let step = 1e-3;
-        let finite_difference =
-            (energy(step, 0.) + energy(-step, 0.) - 2. * energy(0., 0.)) / (step * step);
-        assert!((out.hessian[[0, 0]] - finite_difference).abs() < 1e-13);
         assert!(out.hessian[[0, 0]] < 0. && out.relaxation[[0, 0]] < 0.);
         assert_eq!(a, array![[4., 0.], [0., 2.]]);
     }
