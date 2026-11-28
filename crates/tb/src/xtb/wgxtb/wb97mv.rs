@@ -8763,8 +8763,8 @@ pub struct QuasiparticleBandgap {
 }
 
 /// Method configuration for stateful [`WgxtbCalculation`] sessions (molecular and periodic
-/// single-points, analytical nuclear gradients, stress tensors,
-/// numerical nuclear Hessians, and warm-started molecular dynamics).
+/// single-points, analytical nuclear gradients, stress tensors, and
+/// warm-started molecular dynamics).
 #[derive(Clone, Debug)]
 pub struct WgxtbModel {
     gxtb: crate::xtb::Gxtb,
@@ -8875,8 +8875,8 @@ impl WgxtbModel {
 /// Stateful `wgxtb` calculation session supporting warm-started geometry updates
 /// ([`Self::replace_structure`]), scalar energies ([`Self::energy`]), mixed
 /// analytical nuclear gradients and periodic stress tensors
-/// ([`Self::gradient`]), numerical nuclear Hessians ([`Self::hessian`]), and
-/// Velocity-Verlet molecular dynamics ([`Self::velocity_verlet_step`]).
+/// ([`Self::gradient`]), and Velocity-Verlet molecular dynamics
+/// ([`Self::velocity_verlet_step`]).
 pub struct WgxtbCalculation {
     model: WgxtbModel,
     native: GxtbCalculation,
