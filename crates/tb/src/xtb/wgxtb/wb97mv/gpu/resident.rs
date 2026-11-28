@@ -108,7 +108,7 @@ impl MatchedExternalWb97mV<'_> {
             ao_eri: &[],
             fragments: &fragments,
             rotation_mask: &rotation_mask,
-            periodic: !matches!(self.physical.structure.periodic, PeriodicBoundary::None),
+            periodic: self.uses_legacy_periodic_cc_metric(),
         };
         let graph = ResidentMatched::new(gpu, &input, initial, grad_tol)?;
         let result = graph.minimize(gpu, max_iter, self.progress.as_ref())?;

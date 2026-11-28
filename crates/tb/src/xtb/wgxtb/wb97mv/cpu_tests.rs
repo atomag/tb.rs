@@ -14,9 +14,9 @@ fn water(shift: f64) -> (GxtbCalculation, ScfOptions) {
     )
     .unwrap();
     let options = ScfOptions {
-        energy_threshold: 1e-12,
-        density_threshold: 1e-11,
-        max_iterations: 200,
+        energy_tolerance: 1e-12,
+        density_tolerance: 1e-11,
+        max_iter: 200,
         ..Default::default()
     };
     let mut native = Gxtb::default().prepare(mol).unwrap();
@@ -123,9 +123,9 @@ fn wgxtb_polarized_grid_cache_and_closed_shell_uks_equivalence() {
     )
     .unwrap();
     let opts = ScfOptions {
-        energy_threshold: 1e-12,
-        density_threshold: 1e-11,
-        max_iterations: 200,
+        energy_tolerance: 1e-12,
+        density_tolerance: 1e-11,
+        max_iter: 200,
         ..Default::default()
     };
     let mut rks_native = Gxtb::default().prepare(mol.clone()).unwrap();
@@ -286,9 +286,9 @@ fn fragment_cc_probe(copies: usize, separation: f64, polarized: bool) -> (f64, f
     }
     let structure = Structure::new(atoms, positions).unwrap();
     let opts = ScfOptions {
-        energy_threshold: 1e-12,
-        density_threshold: 1e-11,
-        max_iterations: 250,
+        energy_tolerance: 1e-12,
+        density_tolerance: 1e-11,
+        max_iter: 250,
         electronic_temperature: crate::xtb::ElectronicTemperature::Explicit(0.0),
         ..Default::default()
     };
@@ -482,9 +482,9 @@ fn wgxtb_periodic_gradient_symmetry_and_stress_normalization() {
     .with_lattice(mctc::io::Lattice::new(lattice), PeriodicBoundary::Bulk);
 
     let opts = ScfOptions {
-        energy_threshold: 1e-12,
-        density_threshold: 1e-11,
-        max_iterations: 200,
+        energy_tolerance: 1e-12,
+        density_tolerance: 1e-11,
+        max_iter: 200,
         ..Default::default()
     };
     let method = Gxtb::default()
@@ -499,20 +499,124 @@ fn wgxtb_periodic_gradient_symmetry_and_stress_normalization() {
     let model = MatchedExternalWb97mV::prepare_from_space(&native, &opts, &state, &space).unwrap();
     let x0 = vec![0.0; model.dimension()];
     let (x_opt, _ev0, _) = model.minimize(&x0, None, 1e-5, 80).unwrap();
-    let res = model
-        .nuclear_gradient_and_stress_with_convergence(&x_opt, 1e-5, 80)
-        .unwrap();
+    let res = model.nuclear_gradient_and_stress(&x_opt).unwrap();
     let grad = &res.gradient;
     let sigma = res.deformation_derivative.as_ref().unwrap();
     let stress = res.stress.as_ref().unwrap();
+    let delta = model
+        .analytical_delta_nuclear_derivatives(&x_opt, true)
+        .unwrap();
 
     // The total gradient and the components in the reflection plane are zero.
     for dir in 0..3 {
         assert!((grad[[0, dir]] + grad[[1, dir]]).abs() < 1e-12);
+        for other in 0..dir {
+            assert!(delta.sigma[[dir, other]].abs() < 1e-10);
+            assert!(delta.sigma[[other, dir]].abs() < 1e-10);
+        }
     }
     assert!(grad[[0, 0]].abs() < 1e-12 && grad[[0, 1]].abs() < 1e-12);
+    let gradient_only = model.nuclear_gradient(&x_opt).unwrap();
+    assert!((grad - &gradient_only).iter().all(|v| v.abs() < 1e-13));
     let vol = lattice.determinant().abs();
-    assert!((stress[[2, 2]] - sigma[[2, 2]] / vol).abs() < 1e-15);
+    assert!((stress - &(sigma / vol)).iter().all(|v| v.abs() < 1e-15));
+    let stress_only = model.stress_tensor(&x_opt).unwrap();
+    assert!((stress - &stress_only).iter().all(|v| v.abs() < 1e-15));
+    if model.retained_dimension() > 0 {
+        let mut rotated = x_opt.clone();
+        rotated[0] = 0.01;
+        assert!(matches!(
+            model.stress_tensor(&rotated),
+            Err(Error::UnsupportedProperty(_))
+        ));
+    }
+}
+
+#[test]
+fn wgxtb_periodic_nve_conserves_energy() {
+    use mctc::io::Lattice;
+
+    let structure = Structure::new(
+        vec![Element::H; 2],
+        vec![Point3::new(2.0, 2.0, 2.0), Point3::new(3.6, 2.0, 2.0)],
+    )
+    .unwrap()
+    .with_lattice(
+        Lattice::new(nalgebra::Matrix3::from_diagonal_element(16.0)),
+        PeriodicBoundary::Bulk,
+    );
+    let opts = ScfOptions {
+        energy_tolerance: 1e-12,
+        density_tolerance: 1e-11,
+        max_iter: 200,
+        ..Default::default()
+    };
+    let mut calc = WgxtbModel::new()
+        .with_gamma_exchange_truncation(2.0, 4.0)
+        .unwrap()
+        .with_orbital_convergence(1e-7, 80)
+        .prepare(structure)
+        .unwrap();
+    let initial = calc.gradient(&opts).unwrap();
+    assert!(initial.energy.convergence.converged);
+    let mut velocities = ndarray::array![[-0.0018, 0.0, 0.0], [0.0018, 0.0, 0.0]];
+    let mass = 1.00784;
+    let kinetic = |v: &Array2<f64>| 0.5 * mass * 1822.888_486_209 * (v * v).sum();
+    let kinetic_initial = kinetic(&velocities);
+    let conserved = initial.energy.total + kinetic_initial;
+    for _ in 0..5 {
+        let result = calc
+            .velocity_verlet_step(&mut velocities, &[mass; 2], 0.04, &opts)
+            .unwrap();
+        assert!(result.energy.convergence.converged);
+        let drift = (result.energy.total + kinetic(&velocities) - conserved).abs();
+        assert!(drift < 1e-6, "periodic NVE energy drift {drift:e} Hartree");
+    }
+    assert!((kinetic(&velocities) - kinetic_initial).abs() > 1e-5);
+}
+
+#[test]
+fn wgxtb_periodic_open_shell_stress_has_zero_shear_on_reflection_axes() {
+    use mctc::io::Lattice;
+
+    let mut structure = Structure::new(
+        vec![Element::Oxygen, Element::H],
+        vec![Point3::new(2.0, 2.0, 2.0), Point3::new(2.0, 2.0, 3.8)],
+    )
+    .unwrap()
+    .with_lattice(
+        Lattice::new(nalgebra::Matrix3::from_diagonal_element(16.0)),
+        PeriodicBoundary::Bulk,
+    );
+    structure.num_unpaired = 1;
+    let opts = ScfOptions {
+        energy_tolerance: 1e-12,
+        density_tolerance: 1e-11,
+        max_iter: 200,
+        ..Default::default()
+    };
+    let method = WgxtbModel::new()
+        .with_gamma_exchange_truncation(2.0, 4.0)
+        .unwrap()
+        .with_orbital_convergence(1e-6, 80);
+    for method in [
+        method.clone(),
+        method.with_physical_cc_metric().with_radial_scales(vec![1.0, 0.6]),
+    ] {
+        let mut calc = method.prepare(structure.clone()).unwrap();
+        let result = calc.gradient(&opts).unwrap();
+        assert!(result.energy.convergence.converged);
+        assert_eq!(calc.native.state().unwrap().unwrap().nspin, 2);
+        let sigma = result.deformation_derivative.unwrap();
+        for row in 0..3 {
+            assert!(result.gradient.column(row).sum().abs() < 1e-10);
+            for col in 0..row {
+                assert_eq!(sigma[[row, col]], sigma[[col, row]]);
+                assert!(sigma[[row, col]].abs() < 1e-9);
+            }
+        }
+        assert!(sigma.diag().iter().any(|value| value.abs() > 1e-4));
+    }
 }
 
 #[test]
@@ -719,9 +823,9 @@ fn wgxtb_periodic_crystals_energy_gradient_and_stress() {
         let tio2 = read_poscar(File::open(&tio2_path).unwrap(), CoordinateUnit::Angstrom).unwrap();
 
         let opts = ScfOptions {
-            energy_threshold: 1e-10,
-            density_threshold: 1e-9,
-            max_iterations: 200,
+            energy_tolerance: 1e-10,
+            density_tolerance: 1e-9,
+            max_iter: 200,
             ..Default::default()
         };
         let method = Gxtb::default()
@@ -739,8 +843,7 @@ fn wgxtb_periodic_crystals_energy_gradient_and_stress() {
         assert!(ev0.energy_hartree.is_finite());
     }
 
-    // 2. NaCl rocksalt, diamond Si, and bcc Li from checked-in POSCAR fixtures:
-    //    verify analytical periodic nuclear gradient and stress against finite differences
+    // Check gradient translation invariance and stress symmetry for three crystals.
     let fixtures = [
         (
             "NaCl_rocksalt",
@@ -757,9 +860,9 @@ fn wgxtb_periodic_crystals_energy_gradient_and_stress() {
     ];
 
     let opts = ScfOptions {
-        energy_threshold: 1e-11,
-        density_threshold: 1e-10,
-        max_iterations: 200,
+        energy_tolerance: 1e-11,
+        density_tolerance: 1e-10,
+        max_iter: 200,
         ..Default::default()
     };
     let method = Gxtb::default()
@@ -782,7 +885,7 @@ fn wgxtb_periodic_crystals_energy_gradient_and_stress() {
         let x0 = vec![0.0; model.dimension()];
         let (x_opt, _, _) = model.minimize_external(&x0, None, 1e-6, 60).unwrap();
         let grad_res = model
-            .nuclear_gradient_and_stress_with_convergence(&x_opt, 1e-6, 60)
+            .nuclear_gradient_and_stress_with_convergence(&x_opt, 1e-6)
             .unwrap();
         let grad = grad_res.gradient;
         assert!(grad.iter().all(|v| v.is_finite()), "{name}: non-finite gradient");
@@ -808,4 +911,3 @@ fn wgxtb_periodic_crystals_energy_gradient_and_stress() {
         }
     }
 }
-

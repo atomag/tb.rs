@@ -26,7 +26,7 @@ fn periodic_becke_weight_gradient_conserves_force() {
             (-0.2 * r2).exp() * (1.0 + 0.3 * (index as f64 * 0.71).sin())
         }).collect();
     let mut analytic = ndarray::Array2::zeros((structure.natoms, 3));
-    grid.accumulate_weight_nuclear_gradient(&structure, &weights, &mut analytic).unwrap();
+    grid.accumulate_weight_nuclear_gradient(&structure, &weights, &mut analytic, None).unwrap();
     assert!(analytic.iter().all(|v| v.is_finite()));
     for axis in 0..3 {
         assert!(analytic.column(axis).sum().abs() < 1e-10);

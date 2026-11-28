@@ -604,7 +604,7 @@ impl MatchedExternalWb97mV<'_> {
         let d_occ = 2.0 * &dot_c_full;
         let (dot_vxc_c_full, vxc_d_occ, _) = self
             .physical
-            .xc_tangent_fock_and_nuclear_gradient(full_occ, &d_occ, self.ao2atom, false)?;
+            .xc_tangent_fock_and_nuclear_gradient(full_occ, &d_occ, self.ao2atom, false, None)?;
 
         let dot_fc_full =
             f_1e2e_full * &dot_c_full + &dot_f_1e2e * full_occ + 0.5 * vxc_d_occ + dot_vxc_c_full;
@@ -729,7 +729,7 @@ impl MatchedExternalWb97mV<'_> {
                 &mut mo_act.slice_mut(ndarray::s![.., nocc_act + nvir_p_act..]),
             );
 
-            let cc_norm_scales = if self.physical.structure.periodic != PeriodicBoundary::None {
+            let cc_norm_scales = if self.uses_legacy_periodic_cc_metric() {
                 normalize_cc_columns(&mut mo_act)
             } else {
                 Vec::new()
@@ -910,12 +910,23 @@ impl MatchedExternalWb97mV<'_> {
     /// Evaluate the complete analytical nuclear gradient of
     /// $\Delta E_{\text{wgxtb}}(\mathbf{R}) = E_{\text{wgxtb}}(\mathbf{R}) - E_{\text{g-xTB}}(\mathbf{R})$
     /// at chart coordinates `x` for a closed-shell molecule (`n_frags >= 1`).
-    pub fn analytical_closed_shell_delta_nuclear_gradient(
+    pub fn analytical_closed_shell_delta_nuclear_gradient(&self, x: &[f64]) -> Result<Array2<f64>> {
+        Ok(self
+            .analytical_closed_shell_delta_nuclear_gradients(x, false)?
+            .gradient)
+    }
+
+    pub(super) fn analytical_closed_shell_delta_nuclear_gradients(
         &self,
         x: &[f64],
-    ) -> Result<Array2<f64>> {
+        compute_strain: bool,
+    ) -> Result<crate::xtb::h0::GxtbCartesianDerivativeComponent> {
+        let mut sigma_correction = Matrix3::zeros();
+        let mut strain = compute_strain.then_some(&mut sigma_correction);
         let natoms = self.physical.structure.natoms;
         let n = self.frame.nrows();
+        let periodic = self.physical.structure.periodic != PeriodicBoundary::None;
+        let large_gradient = n > 120 && !periodic;
         let n0 = self.native_coeff.nrows();
         let n_mo = self.frame.ncols();
         let nocc = self.nocc;
@@ -923,8 +934,11 @@ impl MatchedExternalWb97mV<'_> {
         let nvir_q = n_mo - n0;
         let p = self.retained_dimension();
         let q = self.external_dimension();
-        if natoms <= 1 || n == 0 || nocc == 0 {
-            return Ok(Array2::zeros((natoms, 3)));
+        if natoms == 0 || (natoms == 1 && !compute_strain) || n == 0 || nocc == 0 {
+            return Ok(crate::xtb::h0::GxtbCartesianDerivativeComponent {
+                gradient: Array2::zeros((natoms, 3)),
+                sigma: Array2::zeros((3, 3)),
+            });
         }
         if x.len() != self.dimension() || x.iter().any(|v| !v.is_finite()) {
             return Err(invalid("invalid chart coordinates for analytical_closed_shell_delta_nuclear_gradient"));
@@ -986,6 +1000,11 @@ impl MatchedExternalWb97mV<'_> {
         // 3. Solve H^core_{qq} z_q = -(g^core_q + grad_xq_cc) by preconditioned CG
         // only when `x[p..]` is stationary for E_core (i.e. `||g_core_q|| < 1e-3`).
         let g_core_norm = g_core_q.iter().fold(0.0_f64, |acc, &v| acc.hypot(v));
+        if periodic && (!g_core_norm.is_finite() || g_core_norm >= 1e-3) {
+            return Err(Error::Convergence(format!(
+                "periodic wgxtb response requires external orbital stationarity (residual {g_core_norm:e})"
+            )));
+        }
         let rhs_zq: Vec<f64> = if g_core_norm < 1e-3 {
             g_core_q
                 .iter()
@@ -999,7 +1018,7 @@ impl MatchedExternalWb97mV<'_> {
         let mut z_q = vec![0.0_f64; q];
         if rhs_norm > 1e-14 && q > 0 {
             let precond = &retained_state.diag_precond[p..];
-            if n > 120 {
+            if large_gradient {
                 for k in 0..q {
                     z_q[k] = rhs_zq[k] / precond[k].max(0.25);
                 }
@@ -1049,6 +1068,14 @@ impl MatchedExternalWb97mV<'_> {
                     }
                     rz_old = rz_new;
                 }
+                if periodic {
+                    let residual = r_cg.iter().fold(0.0_f64, |norm, &v| norm.hypot(v));
+                    if !residual.is_finite() || residual > cg_tol {
+                        return Err(Error::Convergence(format!(
+                            "periodic wgxtb orbital adjoint residual {residual:e} exceeds {cg_tol:e}"
+                        )));
+                    }
+                }
             }
         }
 
@@ -1084,7 +1111,7 @@ impl MatchedExternalWb97mV<'_> {
         }
 
         let zeros_ao = Array2::<f64>::zeros((n, n));
-        let (dot_fc_full_z, g_xc_z) = if n > 120 {
+        let (dot_fc_full_z, g_xc_z) = if large_gradient {
             (&f_1e2e_full * &dot_c_full_z, Array2::zeros((natoms, 3)))
         } else {
             let dot_f_1e2e_z = matrix(
@@ -1096,7 +1123,7 @@ impl MatchedExternalWb97mV<'_> {
             let d_occ_z = 2.0 * &dot_c_full_z;
             let (dot_vxc_c_full_z, vxc_d_occ_z, g_xc_z) = self
                 .physical
-                .xc_tangent_fock_and_nuclear_gradient(&full_occ, &d_occ_z, self.ao2atom, true)?;
+                .xc_tangent_fock_and_nuclear_gradient(&full_occ, &d_occ_z, self.ao2atom, true, strain.as_deref_mut())?;
             (
                 &f_1e2e_full * &dot_c_full_z
                     + &dot_f_1e2e_z * &full_occ
@@ -1182,7 +1209,8 @@ impl MatchedExternalWb97mV<'_> {
                 &retained_state.ref_occ,
                 &d_ref_occ,
                 self.ao2atom,
-                n <= 120,
+                !large_gradient,
+                strain.as_deref_mut(),
             )?
         } else {
             (
@@ -1193,7 +1221,7 @@ impl MatchedExternalWb97mV<'_> {
         };
 
         // 6. Accumulate all orbital adjoints into c_ref_bar and q_bar
-        if n > 120 {
+        if large_gradient {
             let hcore_dm = matrix(&self.physical.hcore);
             let fc_1exc_full = &fc_full_occ + (&hcore_dm - &f_1e2e_full) * &full_occ;
             let fc_1exc_ref =
@@ -1249,7 +1277,7 @@ impl MatchedExternalWb97mV<'_> {
         let (phi_c_nat, phi_eps_nat, phi_fock_opt, mut phi_overlap_opt) = if self.n_frags <= 1 {
             let mut c_deg_bar = c_loc_bar;
             pullback_canonicalize_degenerate_spin_mos(&c_deg, &anchor.emo[0], &mut c_deg_bar);
-            if n > 120 {
+            if large_gradient {
                 let sn = matrix(self.native.overlap()?);
                 let gamma = c_deg.transpose() * &c_deg_bar;
                 let mut gamma_sym = gamma.clone();
@@ -1352,7 +1380,7 @@ impl MatchedExternalWb97mV<'_> {
         };
 
         // 8. Fixed-MO XC increment nuclear + quadrature weight + VV10 + q_eff gradient
-        let g_xc_inc = if n > 120 {
+        let g_xc_inc = if large_gradient {
             self.physical.xc_nuclear_gradient_increment(
                 &full_occ,
                 &retained_state.ref_occ,
@@ -1363,11 +1391,12 @@ impl MatchedExternalWb97mV<'_> {
                 &full_occ,
                 &retained_state.ref_occ,
                 self.ao2atom,
+                strain.as_deref_mut(),
             )?
         };
 
         // 9. Enlarged-basis 1e, external penalty, frame connection, and 2e RI nuclear gradients
-        let w_h = if n > 120 {
+        let w_h = if large_gradient {
             &full_density - &retained_state.ref_density
         } else {
             (&full_density - &retained_state.ref_density) + &p_z + &p_gap_1e2e
@@ -1381,6 +1410,7 @@ impl MatchedExternalWb97mV<'_> {
                 &self.physical.overlap,
                 self.embedding,
                 &w_h,
+                strain.as_deref_mut(),
             )?;
         let q_bar_arr = Array2::from_shape_fn((n, nvir_q), |(i, j)| q_bar[(i, j)] + q_bar_pen[[i, j]]);
         let w_s_frame = deriv_integrals::external_frame_lagrangian_to_w_s(
@@ -1419,7 +1449,7 @@ impl MatchedExternalWb97mV<'_> {
             &cpks_opts,
         )?;
 
-        let g_1e_ri = if n > 120 {
+        let g_1e_ri = if large_gradient {
             deriv_integrals::one_electron_fixed_gradient(
                 &self.physical.structure,
                 &self.physical.ao_grid.shells,
@@ -1466,16 +1496,26 @@ impl MatchedExternalWb97mV<'_> {
                 &self.physical.structure,
                 &self.physical.ao_grid.shells,
                 self.ao2atom,
-                n0,
                 &w_s_tot,
                 &w_h,
                 &ri_inp,
+                strain.as_deref_mut(),
             )?
         };
 
-        let g_delta =
-            &g_1e_ri + &grad_r_pen + &g_xc_inc + &g_xc_z + &g_xc_ref + &anchor_comp.gradient;
-        Ok(g_delta)
+        let physical_gradient = &g_1e_ri + &grad_r_pen + &g_xc_inc + &g_xc_z + &g_xc_ref;
+        let sigma = if compute_strain {
+            let physical_sigma =
+                deriv_integrals::cartesian_moment(&self.physical.structure, &physical_gradient)
+                    + sigma_correction;
+            Array2::from_shape_fn((3, 3), |(i, j)| physical_sigma[(i, j)]) + &anchor_comp.sigma
+        } else {
+            Array2::zeros((3, 3))
+        };
+        Ok(crate::xtb::h0::GxtbCartesianDerivativeComponent {
+            gradient: physical_gradient + &anchor_comp.gradient,
+            sigma,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1564,7 +1604,7 @@ impl MatchedExternalWb97mV<'_> {
             .fock_1e2e_polarized_tangent_from_occ(full_occ, &dot_c_full, &dot_p_full);
         let (dot_vxc_c_full, vxc_d_occ, _) = self
             .physical
-            .xc_tangent_fock_and_nuclear_gradient_polarized(full_occ, &dot_c_full, self.ao2atom, false)?;
+            .xc_tangent_fock_and_nuclear_gradient_polarized(full_occ, &dot_c_full, self.ao2atom, false, None)?;
 
         let mut out = Vec::with_capacity(q);
         for s in 0..2 {
@@ -1760,7 +1800,7 @@ impl MatchedExternalWb97mV<'_> {
                         &mut q_view,
                     );
                 }
-                if self.physical.structure.periodic != PeriodicBoundary::None {
+                if self.uses_legacy_periodic_cc_metric() {
                     cc_norm_scales[s] = normalize_cc_columns(&mut c_s);
                 }
                 mo_spin[s] = c_s;
@@ -2041,12 +2081,22 @@ impl MatchedExternalWb97mV<'_> {
     /// Evaluate the complete analytical nuclear gradient of
     /// $\Delta E_{\text{wgxtb}}(\mathbf{R}) = E_{\text{wgxtb}}(\mathbf{R}) - E_{\text{g-xTB}}(\mathbf{R})$
     /// at chart coordinates `x` for an open-shell (`nspin == 2`) molecule (`n_frags >= 1`).
-    pub fn analytical_open_shell_delta_nuclear_gradient(
+    pub fn analytical_open_shell_delta_nuclear_gradient(&self, x: &[f64]) -> Result<Array2<f64>> {
+        Ok(self
+            .analytical_open_shell_delta_nuclear_gradients(x, false)?
+            .gradient)
+    }
+
+    pub(super) fn analytical_open_shell_delta_nuclear_gradients(
         &self,
         x: &[f64],
-    ) -> Result<Array2<f64>> {
+        compute_strain: bool,
+    ) -> Result<crate::xtb::h0::GxtbCartesianDerivativeComponent> {
+        let mut sigma_correction = Matrix3::zeros();
+        let mut strain = compute_strain.then_some(&mut sigma_correction);
         let natoms = self.physical.structure.natoms;
         let n = self.frame.nrows();
+        let periodic = self.physical.structure.periodic != PeriodicBoundary::None;
         let n0 = self.native_coeff.nrows();
         let n_mo = self.frame.ncols();
         let nvir_q = n_mo - n0;
@@ -2054,8 +2104,11 @@ impl MatchedExternalWb97mV<'_> {
         let nvir_p = [n0 - noa, n0 - nob];
         let p = self.retained_dimension();
         let q = self.external_dimension();
-        if natoms <= 1 || n == 0 || noa == 0 {
-            return Ok(Array2::zeros((natoms, 3)));
+        if natoms == 0 || (natoms == 1 && !compute_strain) || n == 0 || noa == 0 {
+            return Ok(crate::xtb::h0::GxtbCartesianDerivativeComponent {
+                gradient: Array2::zeros((natoms, 3)),
+                sigma: Array2::zeros((3, 3)),
+            });
         }
         if x.len() != self.dimension() || x.iter().any(|v| !v.is_finite()) {
             return Err(invalid("invalid chart coordinates for analytical_open_shell_delta_nuclear_gradient"));
@@ -2147,6 +2200,11 @@ impl MatchedExternalWb97mV<'_> {
         // 3. Solve H^core_{qq} z_q = -(g^core_q + grad_xq_cc) by preconditioned CG
         // only when `x[p..]` is stationary for E_core (i.e. `||g_core_q|| < 1e-3`).
         let g_core_norm = g_core_q.iter().fold(0.0_f64, |acc, &v| acc.hypot(v));
+        if periodic && (!g_core_norm.is_finite() || g_core_norm >= 1e-3) {
+            return Err(Error::Convergence(format!(
+                "periodic wgxtb response requires external orbital stationarity (residual {g_core_norm:e})"
+            )));
+        }
         let rhs_zq: Vec<f64> = if g_core_norm < 1e-3 {
             g_core_q
                 .iter()
@@ -2168,12 +2226,12 @@ impl MatchedExternalWb97mV<'_> {
                 .collect();
             let mut p_cg = z_pre.clone();
             let mut rz_old: f64 = r_cg.iter().zip(z_pre.iter()).map(|(&a, &b)| a * b).sum();
-            let cg_tol = if n > 200 {
+            let cg_tol = if n > 200 && !periodic {
                 (1e-2 * rhs_norm).max(1e-5)
             } else {
                 (1e-6 * rhs_norm).max(1e-9)
             };
-            let max_cg_iters = if n > 200 { 1 } else { 30 };
+            let max_cg_iters = if n > 200 && !periodic { 1 } else { 30 };
             for _iter in 0..max_cg_iters {
                 let ap = self.apply_core_hessian_qq_spin(
                     retained_state,
@@ -2208,6 +2266,14 @@ impl MatchedExternalWb97mV<'_> {
                     p_cg[k] = z_pre[k] + beta * p_cg[k];
                 }
                 rz_old = rz_new;
+            }
+            if periodic {
+                let residual = r_cg.iter().fold(0.0_f64, |norm, &v| norm.hypot(v));
+                if !residual.is_finite() || residual > cg_tol {
+                    return Err(Error::Convergence(format!(
+                        "periodic wgxtb orbital adjoint residual {residual:e} exceeds {cg_tol:e}"
+                    )));
+                }
             }
         }
 
@@ -2260,7 +2326,7 @@ impl MatchedExternalWb97mV<'_> {
             .fock_1e2e_polarized_tangent_from_occ(&full_occ, &dot_c_full_z, &p_z);
         let (dot_vxc_c_full_z, vxc_d_occ_z, g_xc_z) = self
             .physical
-            .xc_tangent_fock_and_nuclear_gradient_polarized(&full_occ, &dot_c_full_z, self.ao2atom, true)?;
+            .xc_tangent_fock_and_nuclear_gradient_polarized(&full_occ, &dot_c_full_z, self.ao2atom, true, strain.as_deref_mut())?;
         let dot_fc_full_z: [DMatrix<f64>; 2] = std::array::from_fn(|s| {
             &f_1e2e_full[s] * &dot_c_full_z[s]
                 + matrix(&dot_f_1e2e_z_arr[s]) * &full_occ[s]
@@ -2360,6 +2426,7 @@ impl MatchedExternalWb97mV<'_> {
                 &d_ref_occ,
                 self.ao2atom,
                 true,
+                strain.as_deref_mut(),
             )?
         } else {
             (
@@ -2542,6 +2609,7 @@ impl MatchedExternalWb97mV<'_> {
             &full_occ,
             &retained_state.ref_occ,
             self.ao2atom,
+            strain.as_deref_mut(),
         )?;
 
         // 9. Enlarged-basis 1e, external penalty, frame connection, and 2e RI nuclear gradients
@@ -2559,6 +2627,7 @@ impl MatchedExternalWb97mV<'_> {
                 &self.physical.overlap,
                 self.embedding,
                 &w_h,
+                strain.as_deref_mut(),
             )?;
         let q_bar_arr = Array2::from_shape_fn((n, nvir_q), |(i, j)| q_bar[(i, j)] + q_bar_pen[[i, j]]);
         let w_s_frame = deriv_integrals::external_frame_lagrangian_to_w_s(
@@ -2635,15 +2704,26 @@ impl MatchedExternalWb97mV<'_> {
             &self.physical.structure,
             &self.physical.ao_grid.shells,
             self.ao2atom,
-            n0,
+
             &w_s_tot,
             &w_h,
             &ri_inp,
+            strain.as_deref_mut(),
         )?;
 
-        let g_delta =
-            &g_1e_ri + &grad_r_pen + &g_xc_inc + &g_xc_z + &g_xc_ref + &anchor_comp.gradient;
-        Ok(g_delta)
+        let physical_gradient = &g_1e_ri + &grad_r_pen + &g_xc_inc + &g_xc_z + &g_xc_ref;
+        let sigma = if compute_strain {
+            let physical_sigma =
+                deriv_integrals::cartesian_moment(&self.physical.structure, &physical_gradient)
+                    + sigma_correction;
+            Array2::from_shape_fn((3, 3), |(i, j)| physical_sigma[(i, j)]) + &anchor_comp.sigma
+        } else {
+            Array2::zeros((3, 3))
+        };
+        Ok(crate::xtb::h0::GxtbCartesianDerivativeComponent {
+            gradient: physical_gradient + &anchor_comp.gradient,
+            sigma,
+        })
     }
 
     /// Evaluate the analytical static dipole polarizability tensor $\alpha_{\beta\gamma} = \partial \mu_\beta / \partial F_\gamma$
@@ -2905,6 +2985,7 @@ impl MatchedExternalWb97mV<'_> {
                         &d_occ_z,
                         self.ao2atom,
                         need_dipole_derivatives,
+                        None,
                     )?;
                 (
                     &f_1e2e_full * &dot_c_full_z
@@ -3065,6 +3146,7 @@ impl MatchedExternalWb97mV<'_> {
                             &self.physical.overlap,
                             self.embedding,
                             &zeros_ao,
+                            None,
                         )?;
                     let q_bar_arr = Array2::from_shape_fn((n, nvir_q), |(i, j)| q_bar[(i, j)]);
                     let w_s_frame = deriv_integrals::external_frame_lagrangian_to_w_s(
@@ -3100,6 +3182,7 @@ impl MatchedExternalWb97mV<'_> {
                             &self.physical.overlap,
                             self.embedding,
                             &w_h,
+                            None,
                         )?;
                     let q_bar_arr = Array2::from_shape_fn((n, nvir_q), |(i, j)| {
                         q_bar[(i, j)] + q_bar_pen[[i, j]]
@@ -3137,10 +3220,10 @@ impl MatchedExternalWb97mV<'_> {
                         &self.physical.structure,
                         &self.physical.ao_grid.shells,
                         self.ao2atom,
-                        n0,
                         &w_s_tot,
                         &w_h,
                         &ri_inp,
+                        None,
                     )?;
                     for a in 0..natoms {
                         dmu[[3 * a + beta, beta]] += self.valence_charges[a];
@@ -3486,6 +3569,7 @@ impl MatchedExternalWb97mV<'_> {
                     &dot_c_full_z,
                     self.ao2atom,
                     need_dipole_derivatives,
+                    None,
                 )?;
             let dot_fc_full_z: [DMatrix<f64>; 2] = std::array::from_fn(|s| {
                 &f_1e2e_full[s] * &dot_c_full_z[s]
@@ -3646,6 +3730,7 @@ impl MatchedExternalWb97mV<'_> {
                         &self.physical.overlap,
                         self.embedding,
                         &w_h,
+                        None,
                     )?;
                 let q_bar_arr = Array2::from_shape_fn((n, nvir_q), |(i, j)| {
                     q_bar[(i, j)] + q_bar_pen[[i, j]]
@@ -3685,10 +3770,10 @@ impl MatchedExternalWb97mV<'_> {
                     &self.physical.structure,
                     &self.physical.ao_grid.shells,
                     self.ao2atom,
-                    n0,
                     &w_s_tot,
                     &w_h,
                     &ri_inp,
+                    None,
                 )?;
                 for a in 0..natoms {
                     dmu[[3 * a + beta, beta]] += self.valence_charges[a];

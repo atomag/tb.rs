@@ -725,6 +725,7 @@ struct CompactAoTerms {
 
 #[derive(Clone)]
 struct ShellPairPrimitive {
+    indices: [usize; 2],
     p: f64,
     center: [f64; 3],
     bound: f64,
@@ -1185,6 +1186,7 @@ fn build_shell_pair(
                 }
             }
             primitives.push(ShellPairPrimitive {
+                indices: [ip, jp],
                 p,
                 center,
                 bound,
@@ -1201,6 +1203,31 @@ fn build_shell_pair(
         primitives,
         one_center,
     }
+}
+
+/// Return forward primitive-pair bounds in ordered primitive-index order.
+///
+/// A zero bound excludes the primitive pair. Expand combined one-center
+/// primitives so that derivatives can contract each tangent separately.
+pub(crate) fn ri_primitive_pair_bounds(
+    a: &ShellSpec,
+    b: &ShellSpec,
+    same_shell: bool,
+    ab: [f64; 3],
+    bound_cutoff: f64,
+) -> Vec<f64> {
+    let na = a.exponents.len();
+    let nb = b.exponents.len();
+    let combined = ab == [0.0; 3] && a.exponents == b.exponents;
+    let mut bounds = vec![0.0; na * nb];
+    for pair in build_shell_pair(a, b, same_shell, Some(ab), bound_cutoff).primitives {
+        let [i, j] = pair.indices;
+        bounds[i * nb + j] = pair.bound;
+        if combined {
+            bounds[j * nb + i] = pair.bound;
+        }
+    }
+    bounds
 }
 
 fn compute_one_electron_shells(
@@ -1535,6 +1562,8 @@ fn fill_hermite_coulomb_r0_dual(
     fill_hermite_coulomb_r0_from_d(lmax, &d, r, r0);
 }
 
+pub(crate) const ERI_PRIMITIVE_QUARTET_CUTOFF: f64 = 1e-12;
+
 fn eval_quartet_eri_dual(
     pair_ij: &ShellPairData,
     pair_kl: &ShellPairData,
@@ -1560,7 +1589,7 @@ fn eval_quartet_eri_dual(
             let mut inner_l = 0.0;
             let mut any_cd = false;
             for cd_prim in &pair_kl.primitives {
-                if ab_prim.bound * cd_prim.bound < 1e-12 {
+                if ab_prim.bound * cd_prim.bound < ERI_PRIMITIVE_QUARTET_CUTOFF {
                     break;
                 }
                 any_cd = true;
@@ -1612,7 +1641,7 @@ fn eval_quartet_eri_dual(
                 let mut d_cd = [[[0.0_f64; 2]; MAX_HERMITE_ORDER + 1]; 4];
                 let mut any_cd = false;
                 for cd_prim in &pair_kl.primitives {
-                    if ab_prim.bound * cd_prim.bound < 1e-12 {
+                    if ab_prim.bound * cd_prim.bound < ERI_PRIMITIVE_QUARTET_CUTOFF {
                         break;
                     }
                     any_cd = true;
@@ -1733,7 +1762,7 @@ fn eval_quartet_eri_dual(
             let mut d_cd = [[[0.0_f64; 2]; MAX_HERMITE_ORDER + 1]; 4];
             let mut any_cd = false;
             for cd_prim in &pair_kl.primitives {
-                if ab_prim.bound * cd_prim.bound < 1e-12 {
+                if ab_prim.bound * cd_prim.bound < ERI_PRIMITIVE_QUARTET_CUTOFF {
                     break;
                 }
                 any_cd = true;
@@ -1818,7 +1847,7 @@ fn eval_quartet_eri_dual(
         let mut any_cd = false;
         let mut zeroed = false;
         for cd_prim in &pair_kl.primitives {
-            if ab_prim.bound * cd_prim.bound < 1e-12 {
+            if ab_prim.bound * cd_prim.bound < ERI_PRIMITIVE_QUARTET_CUTOFF {
                 break;
             }
             if !zeroed {
@@ -2735,7 +2764,7 @@ pub(crate) fn eri_heavy_atoms(structure: &mctc::Structure) -> Vec<bool> {
 }
 
 #[inline]
-fn eri_primitive_cutoff(heavy: bool) -> f64 {
+pub(crate) fn eri_primitive_cutoff(heavy: bool) -> f64 {
     if heavy { 2e-6 } else { 1e-12 }
 }
 

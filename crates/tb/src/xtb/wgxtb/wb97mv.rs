@@ -474,14 +474,14 @@ where
 
 #[cfg(feature = "webgpu")]
 mod gpu;
-#[cfg(feature = "webgpu")]
-pub use gpu::WgxtbGpuReport;
 use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::xtb::gxtb::{CpuDensityRequest, GxtbCalculation};
 use crate::xtb::ScfOptions;
+#[cfg(feature = "webgpu")]
+pub use gpu::WgxtbGpuReport;
 use mctc::io::{PeriodicBoundary, Structure};
-use nalgebra::DMatrix;
+use nalgebra::{DMatrix, Matrix3};
 use ndarray::Array2;
 
 fn invalid(msg: &str) -> Error {
@@ -1684,7 +1684,7 @@ impl PhysicalWb97mV {
             }
         }
         self.grid
-            .accumulate_weight_nuclear_gradient(&self.structure, &d_e_dw, &mut grad)?;
+            .accumulate_weight_nuclear_gradient(&self.structure, &d_e_dw, &mut grad, None)?;
 
         for (chunk_idx, chunk_start) in (0..ngrids).step_by(GRID_CHUNK).enumerate() {
             let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
@@ -1794,14 +1794,15 @@ impl PhysicalWb97mV {
         c_full: &DMatrix<f64>,
         c_ref: &DMatrix<f64>,
         ao2atom: &[usize],
+        mut strain: Option<&mut Matrix3<f64>>,
     ) -> Result<Array2<f64>> {
         let natoms = self.structure.natoms;
         let n = self.dimension();
         let nocc = c_full.ncols();
-        if natoms <= 1 || n == 0 || nocc == 0 {
+        if (natoms <= 1 && strain.is_none()) || n == 0 || nocc == 0 {
             return Ok(Array2::zeros((natoms, 3)));
         }
-        let (_q_eff, dq_eff, sh_dots) = super::deriv_integrals::build_all_shell_dots_for_q_eff(
+        let (dq_eff, sh_dots) = super::deriv_integrals::build_all_shell_dots_for_q_eff(
             &self.structure,
             &self.ao_grid.shells,
             ao2atom,
@@ -1973,7 +1974,7 @@ impl PhysicalWb97mV {
             }
         }
         self.grid
-            .accumulate_weight_nuclear_gradient(&self.structure, &d_e_dw, &mut grad)?;
+            .accumulate_weight_nuclear_gradient(&self.structure, &d_e_dw, &mut grad, strain.as_deref_mut())?;
 
         for (chunk_idx, chunk_start) in (0..ngrids).step_by(GRID_CHUNK).enumerate() {
             let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
@@ -2072,17 +2073,7 @@ impl PhysicalWb97mV {
                 &mut de_dq,
             );
         }
-        for atom in 0..natoms {
-            let coeff = de_dq[atom];
-            if coeff == 0.0 {
-                continue;
-            }
-            for moved in 0..natoms {
-                for d in 0..3 {
-                    grad[[moved, d]] += coeff * dq_eff[atom][moved][d];
-                }
-            }
-        }
+        dq_eff.contract(&de_dq, &mut grad, strain);
         Ok(grad)
     }
 
@@ -2100,8 +2091,10 @@ impl PhysicalWb97mV {
         d_occ: &DMatrix<f64>,
         ao2atom: &[usize],
         want_nuclear_grad: bool,
+        mut strain: Option<&mut Matrix3<f64>>,
     ) -> Result<(DMatrix<f64>, DMatrix<f64>, Array2<f64>)> {
         let natoms = self.structure.natoms;
+        let geometry_response = want_nuclear_grad && (natoms > 1 || strain.is_some());
         let n = self.dimension();
         let nocc = c_occ.ncols();
         if n == 0 || nocc == 0 || d_occ.nrows() != n || d_occ.ncols() != nocc {
@@ -2214,7 +2207,7 @@ impl PhysicalWb97mV {
         .map_err(|e| invalid(&e))?;
 
         let mut grad = Array2::<f64>::zeros((natoms, 3));
-        let mut d_e_dw = if want_nuclear_grad && natoms > 1 {
+        let mut d_e_dw = if geometry_response {
             let mut dw = vec![0.0_f64; ngrids];
             for g in 0..ngrids {
                 if rho[g] >= 1e-12 {
@@ -2246,7 +2239,7 @@ impl PhysicalWb97mV {
             let vv_params = Vv10Parameters::WB97M_V;
             let vv_beta = (3.0 / (vv_params.b * vv_params.b)).powf(0.75) / 32.0;
             for (k, &idx) in self.vv10_indices.iter().enumerate() {
-                if want_nuclear_grad && natoms > 1 {
+                if geometry_response {
                     let host = self.grid.atom_indices[idx];
                     for d in 0..3 {
                         grad[[host, d]] += vv_tan.dot_coord_grad[k][d];
@@ -2260,20 +2253,20 @@ impl PhysicalWb97mV {
                 sl_tan.vsigma[idx] += ratio * vv_tan.vsigma[k];
                 sl_tan.dot_vrho[idx] += ratio * vv_tan.dot_vrho[k];
                 sl_tan.dot_vsigma[idx] += ratio * vv_tan.dot_vsigma[k];
-                if want_nuclear_grad && natoms > 1 && vv_rho[k] >= vv_params.density_threshold {
+                if geometry_response && vv_rho[k] >= vv_params.density_threshold {
                     d_e_dw[idx] += ratio
                         * (vv_drho[k] * (2.0 * vv_tan.exc[k] - vv_beta)
                             + 2.0 * vv_rho[k] * vv_tan.dot_exc[k]);
                 }
             }
         }
-        if want_nuclear_grad && natoms > 1 {
+        if geometry_response {
             self.grid
-                .accumulate_weight_nuclear_gradient(&self.structure, &d_e_dw, &mut grad)?;
+                .accumulate_weight_nuclear_gradient(&self.structure, &d_e_dw, &mut grad, strain.as_deref_mut())?;
         }
 
-        let sh_dots_dq = if want_nuclear_grad && natoms > 1 {
-            let (_q_eff, dq_eff, sh_dots) = super::deriv_integrals::build_all_shell_dots_for_q_eff(
+        let sh_dots_dq = if geometry_response {
+            let (dq_eff, sh_dots) = super::deriv_integrals::build_all_shell_dots_for_q_eff(
                 &self.structure,
                 &self.ao_grid.shells,
                 ao2atom,
@@ -2286,7 +2279,7 @@ impl PhysicalWb97mV {
 
         let mut fock_comb = Array2::<f64>::zeros((ncomb, n));
         let mut u_fock = Array2::<f64>::zeros((4 * max_chunk, ncomb));
-        let mut delta_u = if want_nuclear_grad && natoms > 1 {
+        let mut delta_u = if geometry_response {
             Array2::<f64>::zeros((4 * max_chunk, n))
         } else {
             Array2::<f64>::zeros((0, 0))
@@ -2380,7 +2373,7 @@ impl PhysicalWb97mV {
                         uf[2 * ncomb + nocc + i] = u2_y;
                         uf[3 * ncomb + nocc + i] = u2_z;
 
-                        if want_nuclear_grad && natoms > 1 {
+                        if geometry_response {
                             let u3_0 = a_g * psi + bx * px + by * py + bz * pz;
                             let u3_x = bx * psi + c_g * px;
                             let u3_y = by * psi + c_g * py;
@@ -2432,17 +2425,7 @@ impl PhysicalWb97mV {
         }
 
         if let Some((_, ref dq_eff)) = sh_dots_dq {
-            for atom in 0..natoms {
-                let coeff = de_dq[atom];
-                if coeff == 0.0 {
-                    continue;
-                }
-                for moved in 0..natoms {
-                    for d in 0..3 {
-                        grad[[moved, d]] += coeff * dq_eff[atom][moved][d];
-                    }
-                }
-            }
+            dq_eff.contract(&de_dq, &mut grad, strain);
         }
 
         let mut dot_vxc_c_occ = DMatrix::<f64>::zeros(n, nocc);
@@ -2681,7 +2664,7 @@ impl PhysicalWb97mV {
             }
         }
         self.grid
-            .accumulate_weight_nuclear_gradient(&self.structure, &d_e_dw, &mut grad)?;
+            .accumulate_weight_nuclear_gradient(&self.structure, &d_e_dw, &mut grad, None)?;
 
         for chunk_start in (0..ngrids).step_by(GRID_CHUNK) {
             let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
@@ -2804,16 +2787,17 @@ impl PhysicalWb97mV {
         c_full: &[DMatrix<f64>; 2],
         c_ref: &[DMatrix<f64>; 2],
         ao2atom: &[usize],
+        mut strain: Option<&mut Matrix3<f64>>,
     ) -> Result<Array2<f64>> {
         let natoms = self.structure.natoms;
         let n = self.dimension();
         let noa = c_full[0].ncols();
         let nob = c_full[1].ncols();
         let nocc_tot = noa + nob;
-        if natoms <= 1 || n == 0 || nocc_tot == 0 {
+        if (natoms <= 1 && strain.is_none()) || n == 0 || nocc_tot == 0 {
             return Ok(Array2::zeros((natoms, 3)));
         }
-        let (_q_eff, dq_eff, sh_dots) = super::deriv_integrals::build_all_shell_dots_for_q_eff(
+        let (dq_eff, sh_dots) = super::deriv_integrals::build_all_shell_dots_for_q_eff(
             &self.structure,
             &self.ao_grid.shells,
             ao2atom,
@@ -3026,7 +3010,7 @@ impl PhysicalWb97mV {
             }
         }
         self.grid
-            .accumulate_weight_nuclear_gradient(&self.structure, &d_e_dw, &mut grad)?;
+            .accumulate_weight_nuclear_gradient(&self.structure, &d_e_dw, &mut grad, strain.as_deref_mut())?;
 
         for chunk_start in (0..ngrids).step_by(GRID_CHUNK) {
             let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
@@ -3140,17 +3124,7 @@ impl PhysicalWb97mV {
                 &mut de_dq,
             );
         }
-        for atom in 0..natoms {
-            let coeff = de_dq[atom];
-            if coeff == 0.0 {
-                continue;
-            }
-            for moved in 0..natoms {
-                for d in 0..3 {
-                    grad[[moved, d]] += coeff * dq_eff[atom][moved][d];
-                }
-            }
-        }
+        dq_eff.contract(&de_dq, &mut grad, strain);
         Ok(grad)
     }
 
@@ -3163,8 +3137,10 @@ impl PhysicalWb97mV {
         d_occ: &[DMatrix<f64>; 2],
         ao2atom: &[usize],
         want_nuclear_grad: bool,
+        mut strain: Option<&mut Matrix3<f64>>,
     ) -> Result<([DMatrix<f64>; 2], [DMatrix<f64>; 2], Array2<f64>)> {
         let natoms = self.structure.natoms;
+        let geometry_response = want_nuclear_grad && (natoms > 1 || strain.is_some());
         let n = self.dimension();
         let noa = c_occ[0].ncols();
         let nob = c_occ[1].ncols();
@@ -3329,7 +3305,7 @@ impl PhysicalWb97mV {
         .map_err(|e| invalid(&e))?;
 
         let mut grad = Array2::<f64>::zeros((natoms, 3));
-        let mut d_e_dw = if want_nuclear_grad && natoms > 1 {
+        let mut d_e_dw = if geometry_response {
             let mut dw = vec![0.0_f64; ngrids];
             for g in 0..ngrids {
                 if rho_a[g] + rho_b[g] >= 1e-12 {
@@ -3381,7 +3357,7 @@ impl PhysicalWb97mV {
             let vv_params = Vv10Parameters::WB97M_V;
             let vv_beta = (3.0 / (vv_params.b * vv_params.b)).powf(0.75) / 32.0;
             for (k, &idx) in self.vv10_indices.iter().enumerate() {
-                if want_nuclear_grad && natoms > 1 {
+                if geometry_response {
                     let host = self.grid.atom_indices[idx];
                     for d in 0..3 {
                         grad[[host, d]] += vv_tan.dot_coord_grad[k][d];
@@ -3401,20 +3377,20 @@ impl PhysicalWb97mV {
                 sl_tan.dot_vsigma_aa[idx] += ratio * vv_tan.dot_vsigma[k];
                 sl_tan.dot_vsigma_ab[idx] += 2.0 * ratio * vv_tan.dot_vsigma[k];
                 sl_tan.dot_vsigma_bb[idx] += ratio * vv_tan.dot_vsigma[k];
-                if want_nuclear_grad && natoms > 1 && vv_rho[k] >= vv_params.density_threshold {
+                if geometry_response && vv_rho[k] >= vv_params.density_threshold {
                     d_e_dw[idx] += ratio
                         * (vv_drho[k] * (2.0 * vv_tan.exc[k] - vv_beta)
                             + 2.0 * vv_rho[k] * vv_tan.dot_exc[k]);
                 }
             }
         }
-        if want_nuclear_grad && natoms > 1 {
+        if geometry_response {
             self.grid
-                .accumulate_weight_nuclear_gradient(&self.structure, &d_e_dw, &mut grad)?;
+                .accumulate_weight_nuclear_gradient(&self.structure, &d_e_dw, &mut grad, strain.as_deref_mut())?;
         }
 
-        let sh_dots_dq = if want_nuclear_grad && natoms > 1 {
-            let (_q_eff, dq_eff, sh_dots) = super::deriv_integrals::build_all_shell_dots_for_q_eff(
+        let sh_dots_dq = if geometry_response {
+            let (dq_eff, sh_dots) = super::deriv_integrals::build_all_shell_dots_for_q_eff(
                 &self.structure,
                 &self.ao_grid.shells,
                 ao2atom,
@@ -3427,7 +3403,7 @@ impl PhysicalWb97mV {
 
         let mut fock_comb = Array2::<f64>::zeros((ncomb, n));
         let mut u_fock = Array2::<f64>::zeros((4 * max_chunk, ncomb));
-        let mut delta_u = if want_nuclear_grad && natoms > 1 {
+        let mut delta_u = if geometry_response {
             Array2::<f64>::zeros((4 * max_chunk, n))
         } else {
             Array2::<f64>::zeros((0, 0))
@@ -3534,7 +3510,7 @@ impl PhysicalWb97mV {
                         uf[2 * ncomb + nocc_tot + i] = u2_y;
                         uf[3 * ncomb + nocc_tot + i] = u2_z;
 
-                        if want_nuclear_grad && natoms > 1 {
+                        if geometry_response {
                             let u3_0 = aa_g * psi + bax * px + bay * py + baz * pz;
                             let u3_x = bax * psi + ca_g * px;
                             let u3_y = bay * psi + ca_g * py;
@@ -3582,7 +3558,7 @@ impl PhysicalWb97mV {
                         uf[2 * ncomb + nocc_tot + i] = u2_y;
                         uf[3 * ncomb + nocc_tot + i] = u2_z;
 
-                        if want_nuclear_grad && natoms > 1 {
+                        if geometry_response {
                             let u3_0 = ab_g * psi + bbx * px + bby * py + bbz * pz;
                             let u3_x = bbx * psi + cb_g * px;
                             let u3_y = bby * psi + cb_g * py;
@@ -3623,17 +3599,7 @@ impl PhysicalWb97mV {
         }
 
         if let Some((_, ref dq_eff)) = sh_dots_dq {
-            for atom in 0..natoms {
-                let coeff = de_dq[atom];
-                if coeff == 0.0 {
-                    continue;
-                }
-                for moved in 0..natoms {
-                    for d in 0..3 {
-                        grad[[moved, d]] += coeff * dq_eff[atom][moved][d];
-                    }
-                }
-            }
+            dq_eff.contract(&de_dq, &mut grad, strain);
         }
 
         let mut dot_vxc_c_a = DMatrix::<f64>::zeros(n, noa);
@@ -4130,8 +4096,8 @@ mod analytical_derivative_tests {
                 .map(|i| 0.01 * ((i + 1) as f64).sin())
                 .collect::<Vec<_>>();
             let probe = &space.physical.overlap * 0.25;
-            let bare = chart.quadratic_at(&x, None, 0.0, 1e-7).unwrap();
-            let shifted = chart.quadratic_at(&x, Some(&probe), 0.0, 1e-7).unwrap();
+            let bare = chart.quadratic_at(&x, None, 1e-7).unwrap();
+            let shifted = chart.quadratic_at(&x, Some(&probe), 1e-7).unwrap();
             let mut bare_gradient = vec![0.0; n];
             let mut shifted_gradient = vec![0.0; n];
             for direction in [
@@ -5122,6 +5088,10 @@ impl<'a> MatchedExternalWb97mV<'a> {
         self
     }
 
+    fn uses_legacy_periodic_cc_metric(&self) -> bool {
+        !self.physical_cc_metric && self.physical.structure.periodic != PeriodicBoundary::None
+    }
+
     fn prepare_retained(&self, xp: &[f64]) -> Result<PreparedRetainedWb97mV> {
         let n0 = self.native_coeff.nrows();
         let n_mo = self.frame.ncols();
@@ -5814,13 +5784,10 @@ impl<'a> MatchedExternalWb97mV<'a> {
     }
 
     /// Evaluate the energy, gradient and analytical Hessian in the fixed orbital chart.
-    ///
-    /// The legacy step argument is ignored.
     pub fn quadratic_at(
         &self,
         x: &[f64],
         potential: Option<&Array2<f64>>,
-        _step: f64,
         tolerance: f64,
     ) -> Result<WgxtbResponse> {
         if !(1e-10..=1e-5).contains(&tolerance) {
@@ -5831,9 +5798,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
         }
         #[cfg(feature = "webgpu")]
         if self.physical.gpu.is_some() && self.physical.ri.is_empty() {
-            return self.with_host_derivative_chart(|host| {
-                host.quadratic_at(x, potential, _step, tolerance)
-            });
+            return self.with_host_derivative_chart(|host| host.quadratic_at(x, potential, tolerance));
         }
         *self.anchor_native_eval.borrow_mut() = None;
         *self.retained_cache.borrow_mut() = None;
@@ -5904,6 +5869,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
                             tangent,
                             self.ao2atom,
                             false,
+                            None,
                         )?;
                     Ok(std::array::from_fn(|s| {
                         &f1[s] * &tangent[s] + matrix(&df1[s]) * &orbitals[s] + &dxc[s] + &xc[s]
@@ -5955,6 +5921,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
                         &(2.0 * tangent),
                         self.ao2atom,
                         false,
+                        None,
                     )?;
                     Ok([f1 * tangent + matrix(&df1) * orbitals + dxc + 0.5 * xc])
                 },
@@ -6655,9 +6622,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
         // both RI and density transforms. Keep the saved legacy periodic
         // ERI normalization below until physical-metric acceptance is complete.
         let mo_act_rdm = mo_act.clone();
-        if !self.physical_cc_metric
-            && !matches!(self.physical.structure.periodic, PeriodicBoundary::None)
-        {
+        if self.uses_legacy_periodic_cc_metric() {
             for col in 0..n_mo_act {
                 let norm_sq: f64 = (0..n).map(|r| mo_act[[r, col]] * mo_act[[r, col]]).sum();
                 if norm_sq > 1e-12 {
@@ -6810,8 +6775,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
     )> {
         let n = spin_frame[0].nrows();
         let n0 = self.native_coeff.nrows();
-        let legacy_periodic_metric = !self.physical_cc_metric
-            && !matches!(self.physical.structure.periodic, PeriodicBoundary::None);
+        let legacy_periodic_metric = self.uses_legacy_periodic_cc_metric();
 
         let mut occ_act: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
         let mut vir_p_act: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
@@ -8156,331 +8120,141 @@ impl<'a> MatchedExternalWb97mV<'a> {
         Ok(total_de_cc)
     }
 
-    /// Evaluate the `wgxtb` energy increment
-    /// $\Delta E_{\text{wgxtb}}(\mathbf{R}) = E_{\text{wgxtb}}(\mathbf{R}) - E_{\text{g-xTB}}(\mathbf{R})$
-    /// and optionally the exact analytical native `g-xTB` nuclear gradient at a displaced geometry
-    /// `struct_pm`.
-    #[allow(dead_code)]
-    fn eval_displaced_increment_and_native_grad(
-        &self,
-        struct_pm: Structure,
-        need_native_grad: bool,
-    ) -> Result<(f64, Option<Array2<f64>>)> {
-        self.eval_displaced_with_convergence(struct_pm, need_native_grad, None, 1e-5, 50)
-    }
-
-    fn eval_displaced_with_convergence(
-        &self,
-        struct_pm: Structure,
-        need_native_grad: bool,
-        x_warm: Option<&[f64]>,
-        orbital_tolerance: f64,
-        max_iterations: usize,
-    ) -> Result<(f64, Option<Array2<f64>>)> {
-        let mut calc_pm = self
+    #[cfg(all(test, feature = "webgpu"))]
+    fn relaxed_increment_at(&self, structure: Structure) -> Result<f64> {
+        let mut calculation = self
             .native
-            .prepare_for_structure_with_response(struct_pm, need_native_grad)?;
-        // Each displacement starts from the same accepted state, independently of other directions.
+            .prepare_for_structure_with_response(structure, false)?;
+        // Start both backend checks from the same accepted state.
         let reference = self.native.state()?
-            .ok_or_else(|| invalid("missing native reference state for nuclear derivative"))?;
-        calc_pm.replace_state(reference.clone())?;
-        let nat_pm = calc_pm.energy(self.options)?;
-        if !nat_pm.convergence.converged {
+            .ok_or_else(|| invalid("missing native reference state for the energy comparison"))?;
+        calculation.replace_state(reference.clone())?;
+        let native = calculation.energy(self.options)?;
+        if !native.convergence.converged {
             return Err(invalid(
-                "displaced native g-xTB SCF did not converge in nuclear derivative",
+                "native g-xTB SCF did not converge in the energy comparison",
             ));
         }
-        let g_nat_pm = if need_native_grad {
-            Some(
-                calc_pm
-                    .stationary_nuclear_gradient_and_sigma(self.options)?
-                    .0,
-            )
-        } else {
-            None
-        };
-        let anchor_pm = calc_pm
+        let anchor = calculation
             .state()?
-            .ok_or_else(|| invalid("missing displaced native g-xTB state"))?
-            .clone();
-        #[cfg(feature = "webgpu")]
-        let space_pm = if self.physical.gpu.is_some() {
-            Wb97mVExternalSpace::from_native_for_webgpu(&calc_pm, self.radial_scales, self.physical.grid_level,
+            .ok_or_else(|| invalid("missing native g-xTB state"))?;
+        let space = if self.physical.gpu.is_some() {
+            Wb97mVExternalSpace::from_native_for_webgpu(&calculation, self.radial_scales, self.physical.grid_level,
                 self.progress.as_ref())?.with_webgpu_progress(self.progress.as_ref())?
         } else {
-            Wb97mVExternalSpace::from_native_with_progress(&calc_pm, self.radial_scales, self.physical.grid_level,
+            Wb97mVExternalSpace::from_native_with_progress(&calculation, self.radial_scales, self.physical.grid_level,
                 self.progress.as_ref())?
         };
-        #[cfg(not(feature = "webgpu"))]
-        let space_pm = Wb97mVExternalSpace::from_native_with_progress(&calc_pm, self.radial_scales, self.physical.grid_level,
-            self.progress.as_ref())?;
-        let m_pm = MatchedExternalWb97mV::prepare_from_space(
-            &calc_pm,
+        let model = MatchedExternalWb97mV::prepare_from_space(
+            &calculation,
             self.options,
-            &anchor_pm,
-            &space_pm,
+            anchor,
+            &space,
         )?
         .with_cc_metric_mode(self.physical_cc_metric);
-        let p = m_pm.retained_dimension();
-        let coupled = if m_pm.physical.structure.periodic != PeriodicBoundary::None {
-            false
-        } else {
-            match x_warm {
-                Some(x) if x.len() == m_pm.dimension() => x[..p].iter().any(|&v| v != 0.0),
-                _ => orbital_tolerance < 1e-5,
-            }
-        };
-        let x_init = vec![0.0; m_pm.dimension()];
-        let (x_pm, mut ev_pm, _) =
-            m_pm.minimize_core(&x_init, None, orbital_tolerance, max_iterations, coupled)?;
-        m_pm.apply_ccsd_t_correction(&x_pm, &mut ev_pm, None)?;
-        Ok((ev_pm.energy_hartree - nat_pm.total, g_nat_pm))
+        let initial = vec![0.0; model.dimension()];
+        let (x, mut evaluation, _) = model.minimize_core(&initial, None, 1e-5, 50, false)?;
+        model.apply_ccsd_t_correction(&x, &mut evaluation, None)?;
+        Ok(evaluation.energy_hartree - native.total)
     }
 
-    fn is_reflection_plane_axis(&self, dir: usize) -> bool {
-        let natoms = self.physical.structure.natoms;
-        if natoms == 0 {
-            return true;
-        }
-        if self
-            .options
-            .external_electric_field
-            .is_some_and(|f| f[dir].abs() > 1e-12)
-        {
-            return false;
-        }
-        let Ok(canon) =
-            super::gaussian_integrals::canonicalize_periodic_with_margin(&self.physical.structure)
-        else {
-            return false;
-        };
-        if canon.periodic == PeriodicBoundary::None {
-            return (1..natoms)
-                .all(|a| (canon.positions[a][dir] - canon.positions[0][dir]).abs() < 1e-12);
-        }
-        let Some(lat) = canon.lattice.as_ref() else {
-            return false;
-        };
-        let Some(lat_inv) = lat.vectors.try_inverse() else {
-            return false;
-        };
-        let mut m_op = nalgebra::Matrix3::<f64>::identity();
-        m_op[(dir, dir)] = -1.0;
-        let u = lat_inv * m_op * lat.vectors;
-        if !u.iter().all(|&v| (v - v.round()).abs() < 1e-8) {
-            return false;
-        }
-        let r0 = canon.positions[0].coords;
-        (0..natoms).all(|a| {
-            let da = canon.positions[a].coords - r0;
-            let da_ref = m_op * da;
-            let diff = da_ref - da;
-            let frac = lat_inv * diff;
-            frac.iter().all(|&v| (v - v.round()).abs() < 1e-8)
-        })
-    }
-
-    fn are_axes_swap_symmetric(&self, alpha: usize, beta: usize) -> bool {
-        if alpha == beta {
-            return true;
-        }
-        if let Some(f) = self.options.external_electric_field {
-            if (f[alpha] - f[beta]).abs() > 1e-12 {
-                return false;
-            }
-        }
-        let Ok(canon) =
-            super::gaussian_integrals::canonicalize_periodic_with_margin(&self.physical.structure)
-        else {
-            return false;
-        };
-        let Some(lat) = canon.lattice.as_ref() else {
-            return false;
-        };
-        let Some(lat_inv) = lat.vectors.try_inverse() else {
-            return false;
-        };
-        let mut m_op = nalgebra::Matrix3::<f64>::identity();
-        m_op[(alpha, alpha)] = 0.0;
-        m_op[(beta, beta)] = 0.0;
-        m_op[(alpha, beta)] = 1.0;
-        m_op[(beta, alpha)] = 1.0;
-        let u = lat_inv * m_op * lat.vectors;
-        if !u.iter().all(|&v| (v - v.round()).abs() < 1e-8) {
-            return false;
-        }
-        let r0 = canon.positions[0].coords;
-        (0..canon.natoms).all(|a| {
-            let r_swapped = r0 + m_op * (canon.positions[a].coords - r0);
-            (0..canon.natoms).any(|b| {
-                if canon.elements[b] != canon.elements[a] {
-                    return false;
-                }
-                let frac = lat_inv * (r_swapped - canon.positions[b].coords);
-                frac.iter().all(|&v| (v - v.round()).abs() < 1e-8)
-            })
-        })
-    }
-
-    fn nuclear_gradient_and_sigma_inner(
+    fn analytical_delta_nuclear_derivatives(
         &self,
-        x_opt: &[f64],
-        compute_sigma: bool,
-    ) -> Result<(Array2<f64>, Option<Array2<f64>>)> {
-        self.nuclear_derivatives_with_controls(x_opt, true, compute_sigma, 1e-5, 50)
-    }
-
-    fn analytical_delta_nuclear_gradient(&self, x: &[f64]) -> Result<Array2<f64>> {
+        x: &[f64],
+        compute_strain: bool,
+    ) -> Result<crate::xtb::h0::GxtbCartesianDerivativeComponent> {
         if self
             .native
             .temperature(self.options.electronic_temperature)?
             != 0.0
         {
             return Err(Error::UnsupportedProperty(
-                "wgxtb Cartesian response requires a zero-temperature anchor".into(),
+                "wgxtb nuclear response requires a zero-temperature anchor".into(),
             ));
         }
         #[cfg(feature = "webgpu")]
         if self.physical.gpu.is_some() && self.physical.ri.is_empty() {
-            return self
-                .with_host_derivative_chart(|host| host.analytical_delta_nuclear_gradient(x));
+            return self.with_host_derivative_chart(|host| {
+                host.analytical_delta_nuclear_derivatives(x, compute_strain)
+            });
         }
         if self.physical.ri.is_empty() {
             return Err(Error::UnsupportedProperty(
-                "wgxtb Cartesian response requires RI integrals".into(),
+                "wgxtb nuclear response requires RI integrals".into(),
             ));
         }
         if self.nspin == 1 {
-            self.analytical_closed_shell_delta_nuclear_gradient(x)
+            self.analytical_closed_shell_delta_nuclear_gradients(x, compute_strain)
         } else {
-            self.analytical_open_shell_delta_nuclear_gradient(x)
+            self.analytical_open_shell_delta_nuclear_gradients(x, compute_strain)
         }
     }
 
-    fn nuclear_derivatives_with_controls(
+    fn nuclear_derivatives(
         &self,
-        x_opt: &[f64],
-        compute_gradient: bool,
-        compute_sigma: bool,
-        orbital_tolerance: f64,
-        max_iterations: usize,
+        x: &[f64],
+        compute_strain: bool,
     ) -> Result<(Array2<f64>, Option<Array2<f64>>)> {
-        if x_opt.len() != self.dimension() || x_opt.iter().any(|v| !v.is_finite()) {
-            return Err(invalid("invalid chart coordinates for nuclear_gradient"));
+        if x.len() != self.dimension() || x.iter().any(|v| !v.is_finite()) {
+            return Err(invalid("invalid chart coordinates for nuclear derivatives"));
         }
-        if !orbital_tolerance.is_finite() || orbital_tolerance <= 0.0 || max_iterations == 0 {
-            return Err(invalid("invalid nuclear-gradient orbital convergence controls"));
-        }
-        let natoms = self.physical.structure.natoms;
-        if natoms == 0 {
-            return Ok((
-                Array2::zeros((0, 3)),
-                compute_sigma.then(|| Array2::zeros((3, 3))),
+        let structure = &self.physical.structure;
+        let periodic = structure.periodic != PeriodicBoundary::None;
+        if periodic && x[..self.retained_dimension()].iter().any(|&xi| xi != 0.0) {
+            return Err(Error::UnsupportedProperty(
+                "periodic wgxtb nuclear response requires the unrotated native reference".into(),
             ));
         }
-
-        let report = |stage, iteration, total| {
+        if structure.natoms == 0 {
+            return Ok((
+                Array2::zeros((0, 3)),
+                compute_strain.then(|| Array2::zeros((3, 3))),
+            ));
+        }
+        let report = |stage, iteration| {
             if let Some(progress) = &self.progress {
                 progress.emit(WgxtbProgress {
                     stage,
                     iteration,
-                    total,
+                    total: 1,
                     energy_hartree: None,
                     gradient_norm: None,
                 });
             }
         };
-        report("nuclear-native", 0, 1);
-        // 1. Exact analytical native g-xTB nuclear gradient and deformation derivative:
-        let (mut grad, mut sigma_nat) =
+        report("nuclear-native", 0);
+        let (native_gradient, native_sigma) =
             self.native.stationary_nuclear_gradient_and_sigma(self.options)?;
-        report("nuclear-native", 1, 1);
+        report("nuclear-native", 1);
 
-        let base_structure =
-            super::gaussian_integrals::canonicalize_periodic_with_margin(&self.physical.structure)?;
-        let need_atomic_delta = compute_gradient
-            || (compute_sigma && self.physical.structure.periodic == PeriodicBoundary::None);
-        if need_atomic_delta {
-            report("nuclear-one-electron-cc", 0, 1);
-            grad += &self.analytical_delta_nuclear_gradient(x_opt)?;
-            report("nuclear-one-electron-cc", 1, 1);
-        }
+        let delta_stage = if compute_strain && periodic {
+            "nuclear-strain-cc"
+        } else {
+            "nuclear-one-electron-cc"
+        };
+        report(delta_stage, 0);
+        let delta = self.analytical_delta_nuclear_derivatives(x, compute_strain && periodic)?;
+        report(delta_stage, 1);
 
-        // 3. Extensive affine deformation derivative \sigma_{\alpha\beta} = dE / d\varepsilon_{\alpha\beta}:
-        if compute_sigma {
-            if self.physical.structure.periodic == PeriodicBoundary::None {
-                // Molecular strain changes the nuclear positions. The total
-                // Cartesian gradient gives the complete affine derivative.
-                sigma_nat.fill(0.0);
-                for a in 0..natoms {
-                    let pos = &base_structure.positions[a];
-                    let r = [pos.x, pos.y, pos.z];
-                    for alpha in 0..3 {
-                        for beta in 0..3 {
-                            sigma_nat[[alpha, beta]] += 0.5
-                                * (grad[[a, alpha]] * r[beta] + grad[[a, beta]] * r[alpha]);
-                        }
-                    }
-                }
-            } else if let Some(lattice) = base_structure.lattice.as_ref() {
-                let planar_axis = [
-                    self.is_reflection_plane_axis(0),
-                    self.is_reflection_plane_axis(1),
-                    self.is_reflection_plane_axis(2),
-                ];
-                const STEP_STRAIN: f64 = 2e-4;
-                let mut sigma_delta = Array2::<f64>::zeros((3, 3));
-                let mut computed_diag = [false; 3];
-                let mut step_idx = 0usize;
-                report("nuclear-strain-cc", 0, 6);
-                for alpha in 0..3 {
-                    for beta in alpha..3 {
-                        step_idx += 1;
-                        if alpha != beta && (planar_axis[alpha] || planar_axis[beta]) {
-                            report("nuclear-strain-cc", step_idx, 6);
-                            continue;
-                        }
-                        let mut de_pm = [0.0_f64; 2];
-                        for (idx, sign) in [1.0_f64, -1.0_f64].iter().enumerate() {
-                            let s = sign * STEP_STRAIN;
-                            let mut f_mat = nalgebra::Matrix3::<f64>::identity();
-                            if alpha == beta {
-                                f_mat[(alpha, alpha)] += s;
-                            } else {
-                                f_mat[(alpha, beta)] += 0.5 * s;
-                                f_mat[(beta, alpha)] += 0.5 * s;
-                            }
-                            let mut struct_pm = base_structure.clone();
-                            struct_pm.lattice =
-                                Some(mctc::io::Lattice::new(f_mat * lattice.vectors));
-                            for pos in &mut struct_pm.positions {
-                                let c = f_mat * pos.coords;
-                                *pos = nalgebra::Point3::new(c.x, c.y, c.z);
-                            }
-                            let (de_val, _) = self.eval_displaced_with_convergence(
-                                struct_pm,
-                                false,
-                                Some(x_opt),
-                                orbital_tolerance,
-                                max_iterations,
-                            )?;
-                            de_pm[idx] = de_val;
-                        }
-                        let d_sigma = (de_pm[0] - de_pm[1]) / (2.0 * STEP_STRAIN);
-                        sigma_delta[[alpha, beta]] = d_sigma;
-                        sigma_delta[[beta, alpha]] = d_sigma;
-                        if alpha == beta {
-                            computed_diag[alpha] = true;
-                        }
-                        report("nuclear-strain-cc", step_idx, 6);
-                    }
-                }
-                sigma_nat += &sigma_delta;
-            }
+        let gradient = native_gradient + delta.gradient;
+        let sigma = compute_strain.then(|| {
+            let unprojected = if periodic {
+                native_sigma + delta.sigma
+            } else {
+                let moment = super::deriv_integrals::cartesian_moment(structure, &gradient);
+                Array2::from_shape_fn((3, 3), |(i, j)| moment[(i, j)])
+            };
+            0.5 * (&unprojected + &unprojected.t())
+        });
+        if gradient.iter().any(|v| !v.is_finite())
+            || sigma
+                .as_ref()
+                .is_some_and(|s| s.iter().any(|v| !v.is_finite()))
+        {
+            return Err(invalid("non-finite wgxtb nuclear derivative"));
         }
-        let sigma_out = compute_sigma.then_some(sigma_nat);
-        report("nuclear-complete", 1, 1);
-        Ok((grad, sigma_out))
+        report("nuclear-complete", 1);
+        Ok((gradient, sigma))
     }
 
     /// Evaluate the nuclear energy gradient.
@@ -8491,54 +8265,18 @@ impl<'a> MatchedExternalWb97mV<'a> {
     /// external $\omega$B97M-V + active-space coupled-cluster increment
     /// $\Delta E_{\text{wgxtb}}(\mathbf{R}) = E_{\text{wgxtb}}(\mathbf{R}) - E_{\text{g-xTB}}(\mathbf{R})$
     /// uses the analytical CC and orbital response of the zero-temperature RI model.
+    /// Periodic derivatives require zero retained coordinates.
     /// WebGPU calculations use the host response kernels at the accepted coordinates.
     pub fn nuclear_gradient(&self, x_opt: &[f64]) -> Result<Array2<f64>> {
-        let (grad, _) = self.nuclear_gradient_and_sigma_inner(x_opt, false)?;
+        let (grad, _) = self.nuclear_derivatives(x_opt, false)?;
         Ok(grad)
     }
 
-    /// Evaluate the nuclear gradient with explicit orbital convergence controls.
-    /// The legacy convergence controls are validated. The gradient uses the supplied chart point.
-    pub fn nuclear_gradient_with_convergence(
-        &self,
-        x_opt: &[f64],
-        orbital_tolerance: f64,
-        max_iterations: usize,
-    ) -> Result<Array2<f64>> {
-        let (gradient, _) = self.nuclear_derivatives_with_controls(
-            x_opt,
-            true,
-            false,
-            orbital_tolerance,
-            max_iterations,
-        )?;
-        Ok(gradient)
-    }
-
-    /// Evaluate the `(3, 3)` symmetric stress tensor $\sigma_{\alpha\beta}$ (in Hartree/Bohr$^3$
-    /// for periodic cells with volume $V$, or extensive affine deformation derivative
-    /// $\partial E / \partial \varepsilon_{\alpha\beta}$ in Hartree for non-periodic systems).
+    /// Evaluate periodic stress in Hartree/Bohr cubed at zero retained coordinates.
+    ///
+    /// For a molecule, return the extensive deformation derivative in Hartree.
     pub fn stress_tensor(&self, x_opt: &[f64]) -> Result<Array2<f64>> {
-        self.stress_tensor_with_convergence(x_opt, 1e-5, 50)
-    }
-
-    /// Evaluate the `(3, 3)` symmetric stress tensor $\sigma_{\alpha\beta}$ (in Hartree/Bohr$^3$
-    /// for periodic cells with volume $V$, or extensive affine deformation derivative
-    /// $\partial E / \partial \varepsilon_{\alpha\beta}$ in Hartree for non-periodic systems)
-    /// with explicit orbital convergence controls.
-    pub fn stress_tensor_with_convergence(
-        &self,
-        x_opt: &[f64],
-        orbital_tolerance: f64,
-        max_iterations: usize,
-    ) -> Result<Array2<f64>> {
-        let (_, sigma_opt) = self.nuclear_derivatives_with_controls(
-            x_opt,
-            false,
-            true,
-            orbital_tolerance,
-            max_iterations,
-        )?;
+        let (_, sigma_opt) = self.nuclear_derivatives(x_opt, true)?;
         let sigma = sigma_opt.ok_or_else(|| invalid("missing deformation derivative"))?;
         if let Some(lattice) = self.physical.structure.lattice.as_ref() {
             let volume = lattice.vectors.determinant().abs();
@@ -8558,31 +8296,24 @@ impl<'a> MatchedExternalWb97mV<'a> {
     /// at `x_opt`; the derivatives retain the approximation boundaries documented
     /// by [`Self::nuclear_gradient`].
     pub fn nuclear_gradient_and_stress(&self, x_opt: &[f64]) -> Result<crate::xtb::GradientResult> {
-        self.nuclear_gradient_and_stress_with_convergence(x_opt, 1e-5, 50)
+        self.nuclear_gradient_and_stress_with_convergence(x_opt, 1e-5)
     }
 
-    /// Evaluate the complete [`crate::xtb::GradientResult`] with explicit orbital convergence
-    /// controls in a single pass.
+    /// Evaluate the complete [`crate::xtb::GradientResult`] with an explicit orbital tolerance.
     ///
     /// The returned convergence flag measures the full core orbital residual at
-    /// the supplied point. This call performs zero central orbital iterations;
-    /// the controls also govern displaced solves used by the derivative path.
-    /// It infers no native-SCF certificate and excludes the post-CC gradient.
+    /// the supplied point. The convergence flag excludes the post-CC orbital gradient.
     pub fn nuclear_gradient_and_stress_with_convergence(
         &self,
         x_opt: &[f64],
         orbital_tolerance: f64,
-        max_iterations: usize,
     ) -> Result<crate::xtb::GradientResult> {
+        if !orbital_tolerance.is_finite() || orbital_tolerance <= 0.0 {
+            return Err(invalid("invalid orbital convergence tolerance"));
+        }
         let ev = self.evaluate_corrected(x_opt)?;
         let core_norm = WgxtbConvergenceDiagnostics::gradient_norm(&ev.gradient);
-        let (gradient, sigma_opt) = self.nuclear_derivatives_with_controls(
-            x_opt,
-            true,
-            true,
-            orbital_tolerance,
-            max_iterations,
-        )?;
+        let (gradient, sigma_opt) = self.nuclear_derivatives(x_opt, true)?;
         let deformation_derivative = sigma_opt;
         let stress = if let (Some(sigma), Some(lattice)) = (
             deformation_derivative.as_ref(),
@@ -9954,7 +9685,7 @@ impl WgxtbCalculation {
         })
     }
 
-/// Evaluate the `wgxtb` energy and analytical nuclear gradient
+    /// Evaluate the `wgxtb` energy and analytical nuclear gradient
     /// (in Hartree/Bohr), `(3, 3)` periodic stress tensor (in Hartree/Bohr$^3$), and `(3, 3)`
     /// extensive deformation derivative (in Hartree).
     /// The energy report has the constrained-core scope documented by
@@ -9975,8 +9706,7 @@ impl WgxtbCalculation {
         )?
         .with_cc_metric_mode(self.model.physical_cc_metric);
         let x_opt = self.x_opt.as_ref().unwrap();
-        let (gradient, deformation_derivative) =
-            matched.nuclear_derivatives_with_controls(x_opt, true, true, 1e-5, 50)?;
+        let (gradient, deformation_derivative) = matched.nuclear_derivatives(x_opt, true)?;
         let stress = if let (Some(sigma), Some(lattice)) = (
             deformation_derivative.as_ref(),
             matched.physical.structure.lattice.as_ref(),

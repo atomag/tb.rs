@@ -1,8 +1,7 @@
 //! Analytic nuclear derivatives of the wgxtb core-energy integrals at a fixed electronic state.
 //!
-//! Everything here is deterministic `f64` McMurchie-Davidson (Helgaker, Jorgensen, Olsen,
-//! Ch. 9): no pair screening, no primitive cutoffs, no finite differences. Finite differences
-//! appear only in the test module as oracles.
+//! The reference contractions use deterministic `f64` McMurchie-Davidson integrals
+//! (Helgaker, Jorgensen, Olsen, Ch. 9).
 //!
 //! Derivative rule used throughout: for a Cartesian Gaussian `x_A^i exp(-a r_A^2)`,
 //! `d/dA_x = 2 a (i+1) - i (i-1)`, i.e. the derivative integral is a signed combination of
@@ -20,13 +19,14 @@
 //! (see `RiOperator::build`), not the 4-center ERIs.
 
 use super::gaussian_integrals::{
-    RiAtomWhitenBlock, RiAuxLayout, RiWhitenParts, ShellSpec, build_ri_aux_layout,
-    covalent_fragments, eri_heavy_atoms, ri_eri_shells, whiten_ri_parts,
+    build_ri_aux_layout, covalent_fragments, eri_heavy_atoms, eri_primitive_cutoff,
+    ri_eri_shells, ri_primitive_pair_bounds, whiten_ri_parts, RiAtomWhitenBlock, RiAuxLayout,
+    RiWhitenParts, ShellSpec, ERI_PRIMITIVE_QUARTET_CUTOFF,
 };
 use crate::error::Result;
 use crate::xtb::gxtb::{
+    model::{gxtb_lattice_translations, ChargeEquilibrationInput, RuntimeCache, D4S_REV_CN_CUTOFF},
     Model,
-    model::{ChargeEquilibrationInput, RuntimeCache, D4S_REV_CN_CUTOFF, gxtb_lattice_translations},
 };
 use crate::xtb::gxtb_xtb_param_data::{H0_REFERENCE_OCC, NSHELL};
 use crate::xtb::qvszp::{
@@ -35,9 +35,41 @@ use crate::xtb::qvszp::{
     qvszp_effective_charge, qvszp_effective_charge_derivatives,
 };
 use mctc::Structure;
-use nalgebra::DMatrix;
+use nalgebra::{DMatrix, Matrix3};
 use ndarray::Array2;
 use std::f64::consts::PI;
+
+/// Contract a Cartesian derivative with the displacement that moves under strain.
+pub(super) fn add_strain(
+    sigma: &mut Matrix3<f64>,
+    gradient: [f64; 3],
+    displacement: [f64; 3],
+    weight: f64,
+) {
+    for col in 0..3 {
+        for row in 0..3 {
+            sigma[(row, col)] += weight * gradient[row] * displacement[col];
+        }
+    }
+}
+
+/// Translation of center B used in the integral with displacement A - B(image).
+fn image_shift_b(a: [f64; 3], b: [f64; 3], displacement: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|d| a[d] - b[d] - displacement[d])
+}
+
+pub(super) fn cartesian_moment(structure: &Structure, gradient: &Array2<f64>) -> Matrix3<f64> {
+    let mut sigma = Matrix3::zeros();
+    for (atom, position) in structure.positions.iter().enumerate() {
+        add_strain(
+            &mut sigma,
+            std::array::from_fn(|d| gradient[[atom, d]]),
+            [position.x, position.y, position.z],
+            1.0,
+        );
+    }
+    sigma
+}
 
 #[derive(Clone, Copy)]
 struct MinimumImage {
@@ -290,6 +322,7 @@ fn hermite_r(l: usize, alpha: f64, r: [f64; 3], out: &mut Vec<f64>, work: &mut V
 pub(crate) struct BraPrim {
     p: f64,
     center: [f64; 3],
+    bound: f64,
     /// `exp(-mu |AB|^2) c_a c_b`
     k: f64,
     alpha_a: f64,
@@ -300,15 +333,29 @@ pub(crate) struct BraPrim {
 /// Build all primitive pairs of `(a, b)`. `ab = A - B_eff` where `B_eff` is the (possibly
 /// lattice-translated) position of `b` used for the pair; pass `a.center - b.center` for molecules.
 pub(crate) fn bra_prims(a: &ShellSpec, b: &ShellSpec, ab: [f64; 3]) -> Vec<BraPrim> {
+    bra_prims_with_bounds(a, b, ab, None)
+}
+
+fn bra_prims_with_bounds(
+    a: &ShellSpec,
+    b: &ShellSpec,
+    ab: [f64; 3],
+    bounds: Option<&[f64]>,
+) -> Vec<BraPrim> {
     let b_c = [a.center[0] - ab[0], a.center[1] - ab[1], a.center[2] - ab[2]];
     let r2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
-    let mut out = Vec::with_capacity(a.exponents.len() * b.exponents.len());
-    for (&aa, &ca) in a.exponents.iter().zip(&a.coefficients) {
-        for (&ab_e, &cb) in b.exponents.iter().zip(&b.coefficients) {
+    let nb = b.exponents.len();
+    let mut out = Vec::with_capacity(a.exponents.len() * nb);
+    for (i, (&aa, &ca)) in a.exponents.iter().zip(&a.coefficients).enumerate() {
+        for (j, (&ab_e, &cb)) in b.exponents.iter().zip(&b.coefficients).enumerate() {
+            let bound = bounds.map_or(1.0, |values| values[i * nb + j]);
+            if bound == 0.0 {
+                continue;
+            }
             let p = aa + ab_e;
             let mu = aa * ab_e / p;
             let k = (-mu * r2).exp() * ca * cb;
-            if k.abs() < 1e-18 {
+            if k == 0.0 || (bounds.is_none() && k.abs() < 1e-18) {
                 continue;
             }
             let center = [
@@ -319,7 +366,7 @@ pub(crate) fn bra_prims(a: &ShellSpec, b: &ShellSpec, ab: [f64; 3]) -> Vec<BraPr
             let e = std::array::from_fn(|d| {
                 hermite_e(a.l + 1, b.l + 1, p, center[d] - a.center[d], center[d] - b_c[d])
             });
-            out.push(BraPrim { p, center, k, alpha_a: aa, alpha_b: ab_e, e });
+            out.push(BraPrim { p, center, bound, k, alpha_a: aa, alpha_b: ab_e, e });
         }
     }
     out
@@ -348,6 +395,19 @@ pub(crate) fn triple_kernel(
     b: &ShellSpec,
     bra: &[BraPrim],
     c: &ShellSpec,
+    op: CoulombOp,
+    mode: TripleMode<'_>,
+    ws: &mut Ws,
+) {
+    triple_kernel_with_bounds(a, b, bra, c, None, op, mode, ws);
+}
+
+fn triple_kernel_with_bounds(
+    a: &ShellSpec,
+    b: &ShellSpec,
+    bra: &[BraPrim],
+    c: &ShellSpec,
+    ket_bounds: Option<&[f64]>,
     op: CoulombOp,
     mode: TripleMode<'_>,
     ws: &mut Ws,
@@ -381,7 +441,10 @@ pub(crate) fn triple_kernel(
         ];
         ws.h.clear();
         ws.h.resize(nc * dh3, 0.0);
-        for ((&q, &cc), ec) in c.exponents.iter().zip(&c.coefficients).zip(&ec_tabs) {
+        for (k, ((&q, &cc), ec)) in c.exponents.iter().zip(&c.coefficients).zip(&ec_tabs).enumerate() {
+            if ket_bounds.is_some_and(|bounds| bp.bound * bounds[k] < ERI_PRIMITIVE_QUARTET_CUTOFF) {
+                continue;
+            }
             let sum = p + q;
             let alpha0 = p * q / sum;
             let (alpha, scale) = match op {
@@ -610,6 +673,7 @@ pub(crate) struct RiFixedResult {
     pub energy_k_full: f64,
     pub energy_k_lr: f64,
     pub gradient: Option<Array2<f64>>,
+    strain_correction: Matrix3<f64>,
 }
 
 impl RiFixedResult {
@@ -660,8 +724,39 @@ fn z_factor(v: DMatrix<f64>, parts: RiWhitenParts) -> ZFactor {
 }
 
 struct PairList {
-    /// `(ish, jsh)` with `ish >= jsh`.
-    pairs: Vec<(usize, usize)>,
+    pairs: Vec<RiShellPair>,
+    aux_bounds: Vec<Vec<f64>>,
+}
+
+struct RiShellPair {
+    ish: usize,
+    jsh: usize,
+    ab: [f64; 3],
+    bounds: Vec<f64>,
+}
+
+impl PairList {
+    fn new(inp: &RiFixedInput<'_>, aux: &RiAuxLayout) -> Self {
+        let images = MinimumImage::new(inp.structure);
+        let heavy = eri_heavy_atoms(inp.structure);
+        let mut pairs = Vec::new();
+        for (ish, a) in inp.eri_shells.iter().enumerate() {
+            for (jsh, b) in inp.eri_shells.iter().enumerate().take(ish + 1) {
+                let ab = images.displacement(a.center, b.center);
+                let cutoff = eri_primitive_cutoff(
+                    heavy[inp.ao2atom[a.ao_offset]] || heavy[inp.ao2atom[b.ao_offset]],
+                );
+                let bounds = ri_primitive_pair_bounds(a, b, ish == jsh, ab, cutoff);
+                if bounds.iter().any(|&bound| bound != 0.0) {
+                    pairs.push(RiShellPair { ish, jsh, ab, bounds });
+                }
+            }
+        }
+        let aux_bounds = aux.shells.iter().map(|sh| {
+            ri_primitive_pair_bounds(sh, &unit_shell_at(sh.center), false, [0.0; 3], 0.0)
+        }).collect();
+        Self { pairs, aux_bounds }
+    }
 }
 
 fn packed(mu: usize, nu: usize) -> usize {
@@ -670,7 +765,6 @@ fn packed(mu: usize, nu: usize) -> usize {
 
 /// `A[P * npair + packed(mu, nu)] = (mu nu | P)` in `f64`, aux-major.
 fn three_center_packed(
-    structure: &Structure,
     eri: &[ShellSpec],
     aux: &[ShellSpec],
     naux: usize,
@@ -679,20 +773,20 @@ fn three_center_packed(
     pl: &PairList,
 ) -> Vec<f64> {
     let npair = n * (n + 1) / 2;
-    let images = MinimumImage::new(structure);
     let blocks = par_fold(
         pl.pairs.len(),
         Vec::<(usize, usize, Vec<f64>)>::new,
         |acc, idx, ws| {
-            let (ish, jsh) = pl.pairs[idx];
-            let (sa, sb) = (&eri[ish], &eri[jsh]);
-            let ab = images.displacement(sa.center, sb.center);
-            let bra = bra_prims(sa, sb, ab);
+            let pair = &pl.pairs[idx];
+            let (sa, sb) = (&eri[pair.ish], &eri[pair.jsh]);
+            let bra = bra_prims_with_bounds(sa, sb, pair.ab, Some(&pair.bounds));
             let (na, nb) = (sa.components.len(), sb.components.len());
             for (ic, c) in aux.iter().enumerate() {
                 let nc = c.components.len();
                 let mut buf = vec![0.0; na * nb * nc];
-                triple_kernel(sa, sb, &bra, c, op, TripleMode::Values(&mut buf), ws);
+                triple_kernel_with_bounds(
+                    sa, sb, &bra, c, Some(&pl.aux_bounds[ic]), op, TripleMode::Values(&mut buf), ws,
+                );
                 acc.push((idx, ic, buf));
             }
         },
@@ -700,8 +794,8 @@ fn three_center_packed(
     let mut a = vec![0.0; naux * npair];
     for list in blocks {
         for (idx, ic, buf) in list {
-            let (ish, jsh) = pl.pairs[idx];
-            let (sa, sb) = (&eri[ish], &eri[jsh]);
+            let pair = &pl.pairs[idx];
+            let (sa, sb) = (&eri[pair.ish], &eri[pair.jsh]);
             let c = &aux[ic];
             let (na, nb, nc) = (sa.components.len(), sb.components.len(), c.components.len());
             for ia in 0..na {
@@ -721,15 +815,17 @@ fn three_center_packed(
     a
 }
 
-fn aux_metric(aux: &[ShellSpec], naux: usize, op: CoulombOp) -> DMatrix<f64> {
+fn aux_metric(aux: &[ShellSpec], naux: usize, op: CoulombOp, pl: &PairList) -> DMatrix<f64> {
     let blocks = par_fold(aux.len(), Vec::<(usize, usize, Vec<f64>)>::new, |acc, p, ws| {
         let sp = &aux[p];
         let unit = unit_shell_at(sp.center);
-        let bra = bra_prims(sp, &unit, [0.0; 3]);
+        let bra = bra_prims_with_bounds(sp, &unit, [0.0; 3], Some(&pl.aux_bounds[p]));
         for q in 0..=p {
             let sq = &aux[q];
             let mut buf = vec![0.0; sp.components.len() * sq.components.len()];
-            triple_kernel(sp, &unit, &bra, sq, op, TripleMode::Values(&mut buf), ws);
+            triple_kernel_with_bounds(
+                sp, &unit, &bra, sq, Some(&pl.aux_bounds[q]), op, TripleMode::Values(&mut buf), ws,
+            );
             acc.push((p, q, buf));
         }
     });
@@ -842,9 +938,9 @@ fn build_channel(
     pl: &PairList,
     tols: (f64, f64),
 ) -> Option<Channel> {
-    let v = aux_metric(&aux.shells, aux.naux_raw, op);
+    let v = aux_metric(&aux.shells, aux.naux_raw, op, pl);
     let parts = whiten_ri_parts(&v, &aux.atom_ranges, tols.0, tols.1)?;
-    let a = three_center_packed(inp.structure, inp.eri_shells, &aux.shells, aux.naux_raw, inp.n, op, pl);
+    let a = three_center_packed(inp.eri_shells, &aux.shells, aux.naux_raw, inp.n, op, pl);
     Some(Channel { a, zf: z_factor(v, parts) })
 }
 
@@ -923,19 +1019,18 @@ fn ri_fixed_intermediates(
     let npair = n * (n + 1) / 2;
     let aux = build_ri_aux_layout(inp.eri_shells, inp.ao2atom);
     let naux = aux.naux_raw;
-    let mut pairs = Vec::new();
-    for i in 0..inp.eri_shells.len() {
-        for j in 0..=i {
-            pairs.push((i, j));
-        }
-    }
-    let pl = PairList { pairs };
+    let pl = PairList::new(inp, &aux);
     let ch_f = build_channel(inp, &aux, CoulombOp::Full, &pl, (5e-4, 1e-4));
     let ch_l = build_channel(inp, &aux, CoulombOp::Erf(inp.omega), &pl, (2e-3, 5e-4));
     let kts: Vec<KTerm> = inp.k_terms.iter().map(|(p, w)| k_term(p, *w)).collect();
 
-    let mut res =
-        RiFixedResult { energy_j: 0.0, energy_k_full: 0.0, energy_k_lr: 0.0, gradient: None };
+    let mut res = RiFixedResult {
+        energy_j: 0.0,
+        energy_k_full: 0.0,
+        energy_k_lr: 0.0,
+        gradient: None,
+        strain_correction: Matrix3::zeros(),
+    };
     let mut works: Vec<Option<ChanWork>> = Vec::new();
     for (ci, ch) in [ch_f.as_ref(), ch_l.as_ref()].into_iter().enumerate() {
         let Some(ch) = ch else {
@@ -1181,7 +1276,6 @@ fn ri_fixed_energy_gradient_from_inter(
     (RiAuxLayout, Vec<Option<ChanWork>>, PairList),
 ) {
     let n = inp.n;
-    let images = MinimumImage::new(inp.structure);
     let npair = n * (n + 1) / 2;
     let (mut res, aux, works, pl) = inter;
     let mut grad = Array2::<f64>::zeros((inp.natoms, 3));
@@ -1193,12 +1287,14 @@ fn ri_fixed_energy_gradient_from_inter(
             // three-center
             let parts = par_fold(
                 pl.pairs.len(),
-                || Array2::<f64>::zeros((inp.natoms, 3)),
-                |g, idx, ws| {
-                    let (ish, jsh) = pl.pairs[idx];
+                || (Array2::<f64>::zeros((inp.natoms, 3)), Matrix3::zeros()),
+                |(g, sigma), idx, ws| {
+                    let pair = &pl.pairs[idx];
+                    let (ish, jsh) = (pair.ish, pair.jsh);
                     let (sa, sb) = (&inp.eri_shells[ish], &inp.eri_shells[jsh]);
-                    let ab = images.displacement(sa.center, sb.center);
-                    let bra = bra_prims(sa, sb, ab);
+                    // The forward RI bra uses the image of B. Auxiliary centers stay in the cell.
+                    let shift_b = image_shift_b(sa.center, sb.center, pair.ab);
+                    let bra = bra_prims_with_bounds(sa, sb, pair.ab, Some(&pair.bounds));
                     let (na, nb) = (sa.components.len(), sb.components.len());
                     let (at_a, at_b) = (inp.ao2atom[sa.ao_offset], inp.ao2atom[sb.ao_offset]);
                     let dbl = if ish == jsh { 1.0 } else { 2.0 };
@@ -1220,7 +1316,13 @@ fn ri_fixed_energy_gradient_from_inter(
                             continue;
                         }
                         let mut out = [[0.0; 3]; 3];
-                        triple_kernel(sa, sb, &bra, c, op, TripleMode::Grad { gamma: &gamma, out: &mut out }, ws);
+                        triple_kernel_with_bounds(
+                            sa, sb, &bra, c, Some(&pl.aux_bounds[icx]), op,
+                            TripleMode::Grad { gamma: &gamma, out: &mut out }, ws,
+                        );
+                        if inp.structure.periodic != mctc::io::PeriodicBoundary::None {
+                            add_strain(sigma, out[1], shift_b, 1.0);
+                        }
                         let at_c = aux.atom_of_shell[icx];
                         for d in 0..3 {
                             g[[at_a, d]] += out[0][d];
@@ -1230,8 +1332,9 @@ fn ri_fixed_energy_gradient_from_inter(
                     }
                 },
             );
-            for g in parts {
+            for (g, sigma) in parts {
                 grad += &g;
+                res.strain_correction += sigma;
             }
             // two-center
             let parts2 = par_fold(
@@ -1240,7 +1343,7 @@ fn ri_fixed_energy_gradient_from_inter(
                 |g, p, ws| {
                     let sp = &aux.shells[p];
                     let unit = unit_shell_at(sp.center);
-                    let bra = bra_prims(sp, &unit, [0.0; 3]);
+                    let bra = bra_prims_with_bounds(sp, &unit, [0.0; 3], Some(&pl.aux_bounds[p]));
                     let np = sp.components.len();
                     for q in 0..=p {
                         let sq = &aux.shells[q];
@@ -1255,7 +1358,10 @@ fn ri_fixed_energy_gradient_from_inter(
                             }
                         }
                         let mut out = [[0.0; 3]; 3];
-                        triple_kernel(sp, &unit, &bra, sq, op, TripleMode::Grad { gamma: &gamma, out: &mut out }, ws);
+                        triple_kernel_with_bounds(
+                            sp, &unit, &bra, sq, Some(&pl.aux_bounds[q]), op,
+                            TripleMode::Grad { gamma: &gamma, out: &mut out }, ws,
+                        );
                         for d in 0..3 {
                             g[[aux.atom_of_shell[p], d]] += out[0][d];
                             g[[aux.atom_of_shell[q], d]] += out[2][d];
@@ -1629,6 +1735,7 @@ pub(crate) struct OneElectronTermGradients {
     pub grad_t: Array2<f64>,
     pub grad_v_nuc: Array2<f64>,
     pub grad_v_hpk: Array2<f64>,
+    strain_correction: Matrix3<f64>,
 }
 
 /// Compute separate fixed-exponent nuclear gradients for overlap, kinetic, nuclear attraction,
@@ -1650,6 +1757,8 @@ pub(crate) fn one_electron_term_gradients(
     let mut grad_t = Array2::<f64>::zeros((natoms, 3));
     let mut grad_v_nuc = Array2::<f64>::zeros((natoms, 3));
     let mut grad_v_hpk = Array2::<f64>::zeros((natoms, 3));
+    let mut strain_correction = Matrix3::zeros();
+    let periodic = images.lattice.is_some();
 
     let parts = par_fold(
         shells.len(),
@@ -1658,9 +1767,10 @@ pub(crate) fn one_electron_term_gradients(
                 Array2::<f64>::zeros((natoms, 3)),
                 Array2::<f64>::zeros((natoms, 3)),
                 Array2::<f64>::zeros((natoms, 3)),
+                Matrix3::zeros(),
             )
         },
-        |(gs, gt, gvn), ish, ws| {
+        |(gs, gt, gvn, sigma), ish, ws| {
             for jsh in 0..=ish {
                 let (sa, sb) = (&shells[ish], &shells[jsh]);
                 let (la, lb) = (sa.l, sb.l);
@@ -1668,6 +1778,7 @@ pub(crate) fn one_electron_term_gradients(
                 let dbl = if ish == jsh { 1.0 } else { 2.0 };
                 let ab = images.displacement(sa.center, sb.center);
                 let ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+                let mut gradient_b = [0.0; 3];
 
                 for (&aa, &ca) in sa.exponents.iter().zip(sa.coefficients.iter()) {
                     for (&bb, &cb) in sb.exponents.iter().zip(sb.coefficients.iter()) {
@@ -1763,6 +1874,9 @@ pub(crate) fn one_electron_term_gradients(
                                     gs[[at_b, d]] += ws_mn * ds_db[d];
                                     gt[[at_a, d]] += wt_mn * dt_da[d];
                                     gt[[at_b, d]] += wt_mn * dt_db[d];
+                                    if periodic {
+                                        gradient_b[d] += ws_mn * ds_db[d] + wt_mn * dt_db[d];
+                                    }
                                 }
                             }
                         }
@@ -1892,16 +2006,23 @@ pub(crate) fn one_electron_term_gradients(
                         for d in 0..3 {
                             gvn[[at_a, d]] += da_tot[d];
                             gvn[[at_b, d]] += db_tot[d];
+                            if periodic {
+                                gradient_b[d] += db_tot[d];
+                            }
                         }
                     }
+                }
+                if periodic {
+                    add_strain(sigma, gradient_b, image_shift_b(sa.center, sb.center, ab), 1.0);
                 }
             }
         },
     );
-    for (gs, gt, gvn) in parts {
+    for (gs, gt, gvn, sigma) in parts {
         grad_s += &gs;
         grad_t += &gt;
         grad_v_nuc += &gvn;
+        strain_correction += sigma;
     }
 
     let vc = valence_charges_for_structure(structure);
@@ -1920,18 +2041,26 @@ pub(crate) fn one_electron_term_gradients(
             atom_c,
             alpha_1s,
         );
-        for mu in 0..n_ao {
-            let mut u_mu = 0.0;
-            for nu in 0..n_ao {
-                u_mu += 0.5 * (w_v_hpk[[mu, nu]] + w_v_hpk[[nu, mu]]) * s_vec[nu];
-            }
-            let coeff = 2.0 * b_pauli * u_mu;
-            if coeff == 0.0 {
-                continue;
-            }
-            for at in 0..natoms {
-                for d in 0..3 {
-                    grad_v_hpk[[at, d]] += coeff * ds_vec[[mu, 3 * at + d]];
+        let rc = [p.x, p.y, p.z];
+        for shell in shells {
+            let shift_c = image_shift_b(shell.center, rc, images.displacement(shell.center, rc));
+            for mu in shell.ao_offset..shell.ao_offset + shell.components.len() {
+                let mut u_mu = 0.0;
+                for nu in 0..n_ao {
+                    u_mu += 0.5 * (w_v_hpk[[mu, nu]] + w_v_hpk[[nu, mu]]) * s_vec[nu];
+                }
+                let coeff = 2.0 * b_pauli * u_mu;
+                if coeff == 0.0 {
+                    continue;
+                }
+                for at in 0..natoms {
+                    for d in 0..3 {
+                        grad_v_hpk[[at, d]] += coeff * ds_vec[[mu, 3 * at + d]];
+                    }
+                }
+                if periodic {
+                    let dc = std::array::from_fn(|d| ds_vec[[mu, 3 * atom_c + d]]);
+                    add_strain(&mut strain_correction, dc, shift_c, coeff);
                 }
             }
         }
@@ -1942,6 +2071,7 @@ pub(crate) fn one_electron_term_gradients(
         grad_t,
         grad_v_nuc,
         grad_v_hpk,
+        strain_correction,
     }
 }
 
@@ -2310,12 +2440,37 @@ fn dual_condense_eri_shell(ds: &DualShell, l: usize, heavy_system: bool) -> Dual
     DualShell { exps, coeffs }
 }
 
-/// Analytical derivative of `q_eff[atom]` with respect to nuclear coordinates `R[moved_atom, dir]`,
-/// returned as an array of shape `(natoms, natoms, 3)` indexed as `dq_eff[[atom, moved_atom, dir]]`,
-/// together with `q_eff[atom]`.
-pub(crate) fn qvszp_q_eff_and_nuclear_grad(
+pub(super) struct QvszpGeometryResponse {
+    pub cartesian: Vec<Vec<[f64; 3]>>,
+    strain_correction: Vec<Matrix3<f64>>,
+}
+
+impl QvszpGeometryResponse {
+    pub(super) fn contract(
+        &self,
+        weights: &[f64],
+        gradient: &mut Array2<f64>,
+        mut strain: Option<&mut Matrix3<f64>>,
+    ) {
+        for (source, &weight) in weights.iter().enumerate() {
+            if weight != 0.0 {
+                for (moved, derivative) in self.cartesian[source].iter().enumerate() {
+                    for d in 0..3 {
+                        gradient[[moved, d]] += weight * derivative[d];
+                    }
+                }
+                if let Some(sigma) = strain.as_deref_mut() {
+                    *sigma += weight * self.strain_correction[source];
+                }
+            }
+        }
+    }
+}
+
+/// Effective charges and their Cartesian and affine response to geometry.
+fn qvszp_q_eff_and_nuclear_grad(
     structure: &Structure,
-) -> Result<(Vec<f64>, Vec<Vec<[f64; 3]>>)> {
+) -> Result<(Vec<f64>, QvszpGeometryResponse)> {
     let natoms = structure.natoms;
     let model = Model::from_gxtb_tables(structure)?;
     let mut cache = RuntimeCache::new(natoms);
@@ -2341,13 +2496,14 @@ pub(crate) fn qvszp_q_eff_and_nuclear_grad(
         },
         &mut cache,
     )?;
-    let (cn_qvszp, dcndr, _) =
+    let (cn_qvszp, dcndr, dcnd_strain) =
         qvszp_coordination_numbers_with_derivatives(structure, translations.view())?;
     let dqdr = &eeq.dqdr;
     let params = gxtb_qvszp_effective_charge_parameters();
 
     let mut q_eff = vec![0.0; natoms];
     let mut dq_eff = vec![vec![[0.0; 3]; natoms]; natoms];
+    let mut strain_correction = vec![Matrix3::zeros(); natoms];
     for atom in 0..natoms {
         let z = structure.elements[atom] as usize;
         let param = params[z - 1];
@@ -2363,8 +2519,28 @@ pub(crate) fn qvszp_q_eff_and_nuclear_grad(
                     dq_coeff * dqdr[[dir, moved, atom]] + dcn_coeff * dcndr[[dir, moved, atom]];
             }
         }
+        if structure.periodic != mctc::io::PeriodicBoundary::None {
+            let mut correction = Matrix3::from_fn(|i, j| {
+                dq_coeff * eeq.dqd_l[[i, j, atom]] + dcn_coeff * dcnd_strain[[i, j, atom]]
+            });
+            for (moved, position) in structure.positions.iter().enumerate() {
+                add_strain(
+                    &mut correction,
+                    dq_eff[atom][moved],
+                    [position.x, position.y, position.z],
+                    -1.0,
+                );
+            }
+            strain_correction[atom] = correction;
+        }
     }
-    Ok((q_eff, dq_eff))
+    Ok((
+        q_eff,
+        QvszpGeometryResponse {
+            cartesian: dq_eff,
+            strain_correction,
+        },
+    ))
 }
 
 /// Differentiate a shell with parameter sensitivities `(dot_exps, dot_coeffs)` into a list of
@@ -2873,7 +3049,6 @@ fn ri_param_derivative_all_atoms(
 ) {
     let natoms = structure.natoms;
     let npair = n_ao * (n_ao + 1) / 2;
-    let images = MinimumImage::new(structure);
     let tan_eri: Vec<Vec<ShellSpec>> = eri_shells
         .iter()
         .zip(eri_dots.iter())
@@ -2895,12 +3070,14 @@ fn ri_param_derivative_all_atoms(
             pl.pairs.len(),
             || vec![0.0_f64; natoms],
             |loc_dq, idx, ws| {
-                let (ish, jsh) = pl.pairs[idx];
+                let pair = &pl.pairs[idx];
+                let (ish, jsh) = (pair.ish, pair.jsh);
                 let (sa, sb) = (&eri_shells[ish], &eri_shells[jsh]);
                 let (na, nb) = (sa.components.len(), sb.components.len());
                 let (at_a, at_b) = (ao2atom[sa.ao_offset], ao2atom[sb.ao_offset]);
                 let dbl = if ish == jsh { 1.0 } else { 2.0 };
-                let ab = images.displacement(sa.center, sb.center);
+                let ab = pair.ab;
+                let bounds = Some(pair.bounds.as_slice());
                 let mut bra_00: Option<Vec<BraPrim>> = None;
                 let mut bra_ti_opt: Option<Vec<Vec<BraPrim>>> = None;
                 let mut bra_tj_opt: Option<Vec<Vec<BraPrim>>> = None;
@@ -2927,13 +3104,16 @@ fn ri_param_derivative_all_atoms(
                     let mut buf = Vec::new();
                     if !tan_eri[ish].is_empty() {
                         let bra_tis = bra_ti_opt.get_or_insert_with(|| {
-                            tan_eri[ish].iter().map(|ti| bra_prims(ti, sb, ab)).collect()
+                            tan_eri[ish].iter().map(|ti| bra_prims_with_bounds(ti, sb, ab, bounds)).collect()
                         });
                         for (ti, bra) in tan_eri[ish].iter().zip(bra_tis.iter()) {
                             let nta = ti.components.len();
                             buf.clear();
                             buf.resize(nta * nb * nc, 0.0);
-                            triple_kernel(ti, sb, bra, c, op, TripleMode::Values(&mut buf), ws);
+                            triple_kernel_with_bounds(
+                                ti, sb, bra, c, Some(&pl.aux_bounds[ic]), op,
+                                TripleMode::Values(&mut buf), ws,
+                            );
                             for chunk in buf.chunks_exact(na * nb * nc) {
                                 loc_dq[at_a] += gamma.iter().zip(chunk).map(|(g, b)| g * b).sum::<f64>();
                             }
@@ -2941,13 +3121,16 @@ fn ri_param_derivative_all_atoms(
                     }
                     if !tan_eri[jsh].is_empty() {
                         let bra_tjs = bra_tj_opt.get_or_insert_with(|| {
-                            tan_eri[jsh].iter().map(|tj| bra_prims(sa, tj, ab)).collect()
+                            tan_eri[jsh].iter().map(|tj| bra_prims_with_bounds(sa, tj, ab, bounds)).collect()
                         });
                         for (tj, bra) in tan_eri[jsh].iter().zip(bra_tjs.iter()) {
                             let ntb = tj.components.len();
                             buf.clear();
                             buf.resize(na * ntb * nc, 0.0);
-                            triple_kernel(sa, tj, bra, c, op, TripleMode::Values(&mut buf), ws);
+                            triple_kernel_with_bounds(
+                                sa, tj, bra, c, Some(&pl.aux_bounds[ic]), op,
+                                TripleMode::Values(&mut buf), ws,
+                            );
                             let mut acc = 0.0;
                             for ia in 0..na {
                                 for ib in 0..ntb {
@@ -2962,13 +3145,16 @@ fn ri_param_derivative_all_atoms(
                         }
                     }
                     if !tan_aux[ic].is_empty() {
-                        let bra0 = bra_00.get_or_insert_with(|| bra_prims(sa, sb, ab));
+                        let bra0 = bra_00.get_or_insert_with(|| bra_prims_with_bounds(sa, sb, ab, bounds));
                         let at_c = aux.atom_of_shell[ic];
                         for tc in &tan_aux[ic] {
                             let ntc = tc.components.len();
                             buf.clear();
                             buf.resize(na * nb * ntc, 0.0);
-                            triple_kernel(sa, sb, bra0, tc, op, TripleMode::Values(&mut buf), ws);
+                            triple_kernel_with_bounds(
+                                sa, sb, bra0, tc, Some(&pl.aux_bounds[ic]), op,
+                                TripleMode::Values(&mut buf), ws,
+                            );
                             let mut acc = 0.0;
                             for iab in 0..(na * nb) {
                                 let g_slice = &gamma[iab * nc..][..nc];
@@ -2999,10 +3185,11 @@ fn ri_param_derivative_all_atoms(
                 let np = sp.components.len();
                 let at_p = aux.atom_of_shell[p];
                 let unit = unit_shell_at(sp.center);
-                let bra_p0 = bra_prims(sp, &unit, [0.0; 3]);
+                let bra_p0 =
+                    bra_prims_with_bounds(sp, &unit, [0.0; 3], Some(&pl.aux_bounds[p]));
                 let bra_tps: Vec<Vec<BraPrim>> = tan_aux[p]
                     .iter()
-                    .map(|tp| bra_prims(tp, &unit, [0.0; 3]))
+                    .map(|tp| bra_prims_with_bounds(tp, &unit, [0.0; 3], Some(&pl.aux_bounds[p])))
                     .collect();
                 let mut buf = Vec::new();
                 for q in 0..=p {
@@ -3026,7 +3213,10 @@ fn ri_param_derivative_all_atoms(
                         let ntp = tp.components.len();
                         buf.clear();
                         buf.resize(ntp * nq, 0.0);
-                        triple_kernel(tp, &unit, bra, sq, op, TripleMode::Values(&mut buf), ws);
+                        triple_kernel_with_bounds(
+                            tp, &unit, bra, sq, Some(&pl.aux_bounds[q]), op,
+                            TripleMode::Values(&mut buf), ws,
+                        );
                         for chunk in buf.chunks_exact(np * nq) {
                             loc_dq[at_p] += gamma.iter().zip(chunk).map(|(g, b)| g * b).sum::<f64>();
                         }
@@ -3035,7 +3225,10 @@ fn ri_param_derivative_all_atoms(
                         let ntq = tq.components.len();
                         buf.clear();
                         buf.resize(np * ntq, 0.0);
-                        triple_kernel(sp, &unit, &bra_p0, tq, op, TripleMode::Values(&mut buf), ws);
+                        triple_kernel_with_bounds(
+                            sp, &unit, &bra_p0, tq, Some(&pl.aux_bounds[q]), op,
+                            TripleMode::Values(&mut buf), ws,
+                        );
                         let mut acc = 0.0;
                         for ip in 0..np {
                             let g_slice = &gamma[ip * nq..][..nq];
@@ -3061,11 +3254,11 @@ fn ri_param_derivative_all_atoms(
 /// Pure q-vSZP basis-parameter chain-rule nuclear gradient (`dE/dq_eff * dq_eff/dR`)
 /// for `Tr[W_S S] + Tr[W_h h_1e] + E_RI`. The external-space penalty is differentiated
 /// separately by `ext_pen_gradient_and_pullback`, matching its forward Hamiltonian.
+#[cfg(test)]
 pub(crate) fn qvszp_basis_param_gradient(
     structure: &Structure,
     shells: &[ShellSpec],
     ao2atom: &[usize],
-    _n_ref: usize,
     w_s: &Array2<f64>,
     w_h: &Array2<f64>,
     ri_inp: Option<&RiFixedInput<'_>>,
@@ -3082,6 +3275,7 @@ pub(crate) fn qvszp_basis_param_gradient(
         w_h,
         ri_inp,
         ri_inter.as_ref(),
+        None,
     )
 }
 
@@ -3093,6 +3287,7 @@ fn qvszp_basis_param_gradient_with_inter(
     w_h: &Array2<f64>,
     ri_inp: Option<&RiFixedInput<'_>>,
     ri_inter: Option<&(RiAuxLayout, Vec<Option<ChanWork>>, PairList)>,
+    strain: Option<&mut Matrix3<f64>>,
 ) -> Result<Array2<f64>> {
     let natoms = structure.natoms;
     let n_ao = w_s.nrows();
@@ -3125,28 +3320,17 @@ fn qvszp_basis_param_gradient_with_inter(
         );
     }
     let mut grad = Array2::<f64>::zeros((natoms, 3));
-    for diff_atom in 0..natoms {
-        let d_val = de_dq[diff_atom];
-        if d_val == 0.0 {
-            continue;
-        }
-        for moved in 0..natoms {
-            for dir in 0..3 {
-                grad[[moved, dir]] += d_val * dq_eff[diff_atom][moved][dir];
-            }
-        }
-    }
-
+    dq_eff.contract(&de_dq, &mut grad, strain);
     Ok(grad)
 }
 
-/// Return `(q_eff, dq_eff, all_shell_dots)` where `all_shell_dots[sh_idx]` is `(dot_exps, dot_coeffs)`
+/// Return `(dq_eff, all_shell_dots)` where `all_shell_dots[sh_idx]` is `(dot_exps, dot_coeffs)`
 /// of `shells[sh_idx]` with respect to its owner atom's `q_eff[ao2atom[shells[sh_idx].ao_offset]]`.
-pub(crate) fn build_all_shell_dots_for_q_eff(
+pub(super) fn build_all_shell_dots_for_q_eff(
     structure: &Structure,
     shells: &[ShellSpec],
     ao2atom: &[usize],
-) -> Result<(Vec<f64>, Vec<Vec<[f64; 3]>>, Vec<(Vec<f64>, Vec<f64>)>)> {
+) -> Result<(QvszpGeometryResponse, Vec<(Vec<f64>, Vec<f64>)>)> {
     let (q_eff, dq_eff) = qvszp_q_eff_and_nuclear_grad(structure)?;
     let deriv_cgtos = qvszp_descriptor_derivative_cgtos(structure, &q_eff, false)?;
     let mut all_shell_dots: Vec<(Vec<f64>, Vec<f64>)> = Vec::with_capacity(shells.len());
@@ -3218,7 +3402,7 @@ pub(crate) fn build_all_shell_dots_for_q_eff(
             sh_cursor += 1;
         }
     }
-    Ok((q_eff, dq_eff, all_shell_dots))
+    Ok((dq_eff, all_shell_dots))
 }
 
 /// Reconstruct the constant external trial matrix `T` (`(n, n_ext)`) and external atom ownership
@@ -3275,6 +3459,50 @@ pub(crate) fn trial_and_ext_atoms_from_shells(
     (trial, ext_atoms)
 }
 
+/// Pull back the spectral term `(S Q0) f(M_Q) (S Q0)^T` in the external penalty.
+fn spectral_external_penalty_pullback(
+    s: &DMatrix<f64>,
+    q0: &DMatrix<f64>,
+    w_h: &DMatrix<f64>,
+    eigenvalues: &[f64],
+    eigenvectors: &DMatrix<f64>,
+) -> (DMatrix<f64>, DMatrix<f64>) {
+    let weights: Vec<_> = eigenvalues
+        .iter()
+        .map(|&lambda| {
+            let penalty = 2.0 * (lambda.clamp(1e-6, 1.0).recip() - 1.0);
+            if penalty > 1e-12 { penalty / lambda } else { 0.0 }
+        })
+        .collect();
+    let n_ext = weights.len();
+    let projected = s * q0 * eigenvectors;
+    let weighted = w_h * &projected;
+    let metric_weight = projected.transpose() * &weighted;
+    let metric_modes = DMatrix::from_fn(n_ext, n_ext, |i, j| {
+        let (a, b) = (eigenvalues[i], eigenvalues[j]);
+        let (fa, fb) = (weights[i], weights[j]);
+        // Use exact divided differences within each smooth branch.
+        let factor = if fa == 0.0 && fb == 0.0 {
+            0.0
+        } else if a <= 1e-6 && b <= 1e-6 {
+            -fa / b
+        } else if fa != 0.0 && fb != 0.0 && a >= 1e-6 && b >= 1e-6 {
+            2.0 * (1.0 - a.recip() - b.recip()) / (a * b)
+        } else {
+            (fa - fb) / (a - b)
+        };
+        factor * metric_weight[(i, j)]
+    });
+    let metric_adjoint = eigenvectors * metric_modes * eigenvectors.transpose();
+    let x_adjoint = DMatrix::from_fn(s.nrows(), n_ext, |i, j| {
+        2.0 * weights[j] * weighted[(i, j)]
+    }) * eigenvectors.transpose();
+    let direct = &x_adjoint * q0.transpose();
+    let s_adjoint = 0.5 * (&direct + direct.transpose())
+        + q0 * metric_adjoint * q0.transpose();
+    (s_adjoint, s * x_adjoint)
+}
+
 /// Evaluate the analytical gradient and frame/overlap pullbacks of the external-space penalty
 /// Hamiltonian `H_ext_pen(S, Q(S), M_Q(S), R)` contracted with `w_h`:
 ///   `E_ext_pen = Tr[w_h H_ext_pen]`,
@@ -3288,7 +3516,14 @@ pub(crate) fn ext_pen_gradient_and_pullback(
     s: &Array2<f64>,
     embed: &Array2<f64>,
     w_h: &Array2<f64>,
-) -> Result<(Array2<f64>, Array2<f64>, Array2<f64>, Array2<f64>, Array2<f64>)> {
+    mut strain: Option<&mut Matrix3<f64>>,
+) -> Result<(
+    Array2<f64>,
+    Array2<f64>,
+    Array2<f64>,
+    Array2<f64>,
+    Array2<f64>,
+)> {
     let n = s.nrows();
     let n0 = embed.ncols();
     let natoms = structure.natoms;
@@ -3327,14 +3562,29 @@ pub(crate) fn ext_pen_gradient_and_pullback(
             metric_q[(j, i)] = avg;
         }
     }
-    let eig = metric_q.clone().symmetric_eigen();
-    let mut inv_sqrt_vecs = eig.eigenvectors.clone();
+    let (eigenvalues, eigenvectors) = super::gaussian_integrals::robust_symmetric_eigen(&metric_q);
+    let mut inv_sqrt_vecs = eigenvectors.clone();
     for col in 0..n_ext {
-        let scale = 1.0 / eig.eigenvalues[col].max(1e-10).sqrt();
+        let scale = 1.0 / eigenvalues[col].max(1e-10).sqrt();
         let mut c = inv_sqrt_vecs.column_mut(col);
         c *= scale;
     }
-    let mut q_mat = &q0 * (&inv_sqrt_vecs * eig.eigenvectors.transpose());
+    if radial_scales.len() > 1 {
+        let (direct, q0_adjoint) =
+            spectral_external_penalty_pullback(
+                &s_mat, &q0, &wh_mat, eigenvalues.as_slice(), &eigenvectors,
+            );
+        // Q0 is S-orthogonal to the native block. This removes its variation
+        // from dM_Q and gives dQ0 = -E S0^(-1) E^T (dS) Q0.
+        let pullback = embed_mat.transpose() * q0_adjoint;
+        let z = &embed_mat * s0_lu.solve(&pullback).ok_or_else(|| {
+            crate::error::Error::Numerical("singular native overlap in spectral penalty".into())
+        })?;
+        let projected = z * q0.transpose();
+        let weight = direct - 0.5 * (&projected + projected.transpose());
+        w_s_pen.assign(&Array2::from_shape_fn((n, n), |(i, j)| weight[(i, j)]));
+    }
+    let mut q_mat = &q0 * (&inv_sqrt_vecs * eigenvectors.transpose());
     if let Some(resid_q) = s0_lu.solve(&(embed_mat.transpose() * &s_mat * &q_mat)) {
         q_mat -= &embed_mat * resid_q;
     }
@@ -3725,9 +3975,6 @@ pub(crate) fn ext_pen_gradient_and_pullback(
         if let Some((lat, nx, ny, nz)) = periodic_range {
             let pc = structure.positions[c_atom];
             for b in 0..natoms {
-                if b == c_atom {
-                    continue;
-                }
                 let zb = structure.elements[b].atomic_number();
                 let rb = qvszp_coordination_covalent_radius(usize::from(zb)).unwrap();
                 let pb = structure.positions[b];
@@ -3754,11 +4001,18 @@ pub(crate) fn ext_pen_gradient_and_pullback(
                                 let mu_dot_u =
                                     mu_bar[0] * u[0] + mu_bar[1] * u[1] + mu_bar[2] * u[2];
                                 let w_bar = d_cn_max + z_val_b * (n_c_bar + mu_dot_u);
-                                for d in 0..3 {
-                                    let f_d = w_bar * dw_dr * u[d]
-                                        + (z_val_b * w / r) * (mu_bar[d] - mu_dot_u * u[d]);
-                                    grad_r_pen[[c_atom, d]] += f_d;
-                                    grad_r_pen[[b, d]] -= f_d;
+                                let gradient = std::array::from_fn(|d| {
+                                    w_bar * dw_dr * u[d]
+                                        + (z_val_b * w / r) * (mu_bar[d] - mu_dot_u * u[d])
+                                });
+                                if c_atom != b {
+                                    for d in 0..3 {
+                                        grad_r_pen[[c_atom, d]] += gradient[d];
+                                        grad_r_pen[[b, d]] -= gradient[d];
+                                    }
+                                }
+                                if let Some(sigma) = strain.as_deref_mut() {
+                                    add_strain(sigma, gradient, shift.into(), -1.0);
                                 }
                             }
                         }
@@ -3815,15 +4069,19 @@ pub(crate) fn total_fixed_mo_1e_ri_gradient(
     structure: &Structure,
     shells: &[ShellSpec],
     ao2atom: &[usize],
-    _n_ref: usize,
     w_s: &Array2<f64>,
     w_h: &Array2<f64>,
     ri_inp: &RiFixedInput<'_>,
+    mut strain: Option<&mut Matrix3<f64>>,
 ) -> Result<Array2<f64>> {
-    let g_1e_centers = one_electron_fixed_gradient(structure, shells, ao2atom, w_h, w_s);
+    let one = one_electron_term_gradients(structure, shells, ao2atom, w_s, w_h, w_h, w_h);
+    let g_1e_centers = &one.grad_s + &one.grad_t + &one.grad_v_nuc + &one.grad_v_hpk;
     let inter = ri_fixed_intermediates(ri_inp, true);
     let (res_ri, ri_inter_rest) = ri_fixed_energy_gradient_from_inter(ri_inp, true, inter);
     let g_ri_centers = res_ri.gradient.expect("RI center gradient");
+    if let Some(sigma) = strain.as_deref_mut() {
+        *sigma += one.strain_correction + res_ri.strain_correction;
+    }
     let g_param = qvszp_basis_param_gradient_with_inter(
         structure,
         shells,
@@ -3832,6 +4090,7 @@ pub(crate) fn total_fixed_mo_1e_ri_gradient(
         w_h,
         Some(ri_inp),
         Some(&ri_inter_rest),
+        strain,
     )?;
     Ok(&g_1e_centers + &g_ri_centers + &g_param)
 }
@@ -3994,7 +4253,7 @@ pub(crate) fn dipole_integral_nuclear_gradients(
         }
     }
 
-    let (_, dq_eff, all_shell_dots) = build_all_shell_dots_for_q_eff(structure, shells, ao2atom)?;
+    let (dq_eff, all_shell_dots) = build_all_shell_dots_for_q_eff(structure, shells, ao2atom)?;
     let mut de_dq = [vec![0.0; natoms], vec![0.0; natoms], vec![0.0; natoms]];
     for ish in 0..shells.len() {
         let tan_i =
@@ -4099,7 +4358,7 @@ pub(crate) fn dipole_integral_nuclear_gradients(
             }
             for moved in 0..natoms {
                 for dir in 0..3 {
-                    grads[beta][[moved, dir]] += dq_val * dq_eff[diff_atom][moved][dir];
+                    grads[beta][[moved, dir]] += dq_val * dq_eff.cartesian[diff_atom][moved][dir];
                 }
             }
         }
@@ -4116,6 +4375,144 @@ mod tests {
     use crate::xtb::wgxtb::wb97mv_xc::{WB97M_V_HF_LONG_RANGE, WB97M_V_HF_SHORT_RANGE, WB97M_V_OMEGA};
     use mctc::{Structure, io::Element};
     use nalgebra::Point3;
+
+    #[test]
+    fn spectral_external_penalty_matches_inverse_matrix_identity() {
+        let s = DMatrix::from_row_slice(3, 3, &[
+            1.2, 0.0, 0.0,
+            0.0, 0.6, 0.1,
+            0.0, 0.1, 0.7,
+        ]);
+        let q0 = DMatrix::from_row_slice(3, 2, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+        let w = DMatrix::from_row_slice(3, 3, &[
+            0.4, 0.3, -0.2,
+            0.3, 0.6, 0.2,
+            -0.2, 0.2, 0.5,
+        ]);
+        let m = q0.transpose() * &s * &q0;
+        let eig = m.clone().symmetric_eigen();
+        let (s_bar, q0_bar) = spectral_external_penalty_pullback(
+            &s, &q0, &w, eig.eigenvalues.as_slice(), &eig.eigenvectors,
+        );
+        let h = m.try_inverse().unwrap();
+        let h2 = &h * &h;
+        let x = &s * &q0;
+        let f = 2.0 * (&h2 - &h);
+        for ds in [
+            DMatrix::from_diagonal(&nalgebra::DVector::from_vec(vec![0.0, 0.2, -0.15])),
+            DMatrix::from_row_slice(3, 3, &[
+                0.0, -0.2, 0.1,
+                -0.2, 0.0, 0.3,
+                0.1, 0.3, 0.0,
+            ]),
+        ] {
+            let mut dq0 = DMatrix::zeros(3, 2);
+            for j in 0..2 {
+                dq0[(0, j)] = -ds[(0, j + 1)] / s[(0, 0)];
+            }
+            let dx = &ds * &q0 + &s * &dq0;
+            let dm = q0.transpose() * &ds * &q0;
+            let df = 2.0 * (&h * &dm * &h - &h * &dm * &h2 - &h2 * &dm * &h);
+            let dh = &dx * &f * x.transpose()
+                + &x * &f * dx.transpose()
+                + &x * df * x.transpose();
+            let expected = w.dot(&dh);
+            assert!(expected.abs() > 1e-3);
+            assert!((s_bar.dot(&ds) + q0_bar.dot(&dq0) - expected).abs() < 1e-13);
+        }
+    }
+
+    #[test]
+    fn screened_ri_gradient_matches_retained_gaussian() {
+        let shell = |center, exponents, coefficients| ShellSpec {
+            center,
+            l: 0,
+            ao_offset: 0,
+            components: vec![[0; 3]],
+            exponents,
+            coefficients,
+        };
+        let a = shell([0.0; 3], vec![0.7, 6.0], vec![1.0, 1.0]);
+        let b = shell([5.0, 0.0, 0.0], vec![0.7, 6.0], vec![1.0, 1.0]);
+        let c = shell([2.5, 0.0, 0.0], vec![0.5, 0.8], vec![0.9, 1e-10]);
+        let ab = [-5.0, 0.0, 0.0];
+        let bounds = ri_primitive_pair_bounds(&a, &b, false, ab, eri_primitive_cutoff(true));
+        let ket_bounds = ri_primitive_pair_bounds(
+            &c, &unit_shell_at(c.center), false, [0.0; 3], 0.0,
+        );
+        let bra = bra_prims_with_bounds(&a, &b, ab, Some(&bounds));
+        assert_eq!(bra.len(), 1);
+        assert!(bounds[0] * ket_bounds[0] > ERI_PRIMITIVE_QUARTET_CUTOFF);
+        assert!(bounds[0] * ket_bounds[1] < ERI_PRIMITIVE_QUARTET_CUTOFF);
+
+        let mut ws = Ws::default();
+        let mu = 0.35_f64;
+        let p = 1.4_f64;
+        let q = 0.5_f64;
+        let value = 2.0 * PI.powf(2.5) / (p * q * (p + q).sqrt())
+            * 0.9 * (-mu * ab[0].powi(2)).exp();
+        let mut out = [[0.0; 3]; 3];
+        triple_kernel_with_bounds(
+            &a, &b, &bra, &c, Some(&ket_bounds), CoulombOp::Full,
+            TripleMode::Grad { gamma: &[1.0], out: &mut out }, &mut ws,
+        );
+        assert!(value > 1e-3);
+        assert!((out[0][0] + 2.0 * mu * ab[0] * value).abs() < 1e-14);
+        assert!((out[1][0] - 2.0 * mu * ab[0] * value).abs() < 1e-14);
+        assert!(out[2].iter().all(|value| value.abs() < 1e-14));
+    }
+
+    #[test]
+    fn periodic_overlap_virial_uses_translated_displacement() {
+        use mctc::io::{Lattice, PeriodicBoundary};
+        use nalgebra::Vector3;
+
+        let cell = Matrix3::new(8.0, 0.7, 0.0, 0.0, 7.0, 0.0, 0.0, 0.0, 9.0);
+        let fractions = [Vector3::new(0.1, 0.25, 0.3), Vector3::new(0.9, 0.32, 0.28)];
+        let structure = Structure::new(
+            vec![Element::H; 2],
+            fractions.iter().map(|f| Point3::from(cell * f)).collect(),
+        )
+        .unwrap()
+        .with_lattice(Lattice::new(cell), PeriodicBoundary::Bulk);
+        let exponent = 0.8_f64;
+        let shells: Vec<_> = structure
+            .positions
+            .iter()
+            .enumerate()
+            .map(|(ao, r)| ShellSpec {
+                center: r.coords.into(),
+                l: 0,
+                ao_offset: ao,
+                components: vec![[0, 0, 0]],
+                exponents: vec![exponent],
+                coefficients: vec![(2.0 * exponent / PI).powf(0.75)],
+            })
+            .collect();
+        let weight = ndarray::array![[0.0, 0.5], [0.5, 0.0]];
+        let zero = Array2::zeros((2, 2));
+        let terms =
+            one_electron_term_gradients(&structure, &shells, &[0, 1], &weight, &zero, &zero, &zero);
+        let image_fraction = fractions[1] - fractions[0] - Vector3::x();
+        let displacement = cell * image_fraction;
+        let overlap = (-0.5 * exponent * displacement.norm_squared()).exp();
+        let gradient_b = -exponent * overlap * displacement;
+        let moment = cartesian_moment(&structure, &terms.grad_s);
+        let strain = moment + terms.strain_correction;
+
+        assert!((strain - gradient_b * displacement.transpose()).norm() < 1e-13);
+        assert!((strain - strain.transpose()).norm() < 1e-13);
+        assert!((moment - strain).norm() > 0.1);
+        for axis in 0..3 {
+            assert!((terms.grad_s[[1, axis]] - gradient_b[axis]).abs() < 1e-13);
+            assert!(terms.grad_s.column(axis).sum().abs() < 1e-13);
+        }
+
+        // The cell derivative holds fractional coordinates fixed.
+        let cell_gradient = gradient_b * image_fraction.transpose();
+        let direction = Matrix3::new(0.2, -0.3, 0.1, -0.3, 0.0, 0.2, 0.1, 0.2, -0.1);
+        assert!((strain.dot(&direction) - cell_gradient.dot(&(direction * cell))).abs() < 1e-13);
+    }
 
     pub(super) struct Fix {
         pub structure: Structure,
@@ -4220,7 +4617,7 @@ mod tests {
             let w_h = pseudo_sym(fx.n, 0.51, 0.03);
             let (trial, ws_direct, qb, mb, gr) = ext_pen_gradient_and_pullback(
                 &fx.structure, &fx.shells, &fx.ao2atom, &[1.0],
-                &fx.basis.overlap, &fx.basis.embedding, &w_h,
+                &fx.basis.overlap, &fx.basis.embedding, &w_h, None,
             ).unwrap();
             let ws = ws_direct + external_frame_lagrangian_to_w_s(
                 &fx.basis.overlap, &fx.basis.embedding, &trial, &qb, Some(&mb),
@@ -4228,7 +4625,7 @@ mod tests {
             let grad = one_electron_fixed_gradient(
                 &fx.structure, &fx.shells, &fx.ao2atom, &w_h, &ws,
             ) + qvszp_basis_param_gradient(
-                &fx.structure, &fx.shells, &fx.ao2atom, fx.basis.embedding.ncols(),
+                &fx.structure, &fx.shells, &fx.ao2atom,
                 &ws, &w_h, None,
             ).unwrap() + gr;
             let direction = Array2::from_shape_fn((fx.structure.natoms, 3), |(a, d)| {
@@ -4301,7 +4698,7 @@ mod tests {
 
 
     #[test]
-    fn periodic_ri_energy_matches_production_f32_path() {
+    fn periodic_ri_energy_matches_production() {
         use mctc::io::{Lattice, PeriodicBoundary};
         let structure = Structure::new(
             vec![Element::Lithium, Element::H],
@@ -4325,12 +4722,13 @@ mod tests {
         let zero = Array2::zeros((fx.n, fx.n));
         let f = fx.basis.ri.fock_1e2e_from_density(&zero, &pj);
         let e_prod = 0.5 * pj.iter().zip(&f).map(|(a, b)| a * b).sum::<f64>();
+        eprintln!("periodic RI energy residual: {:.3e} Hartree", ri.energy() - e_prod);
         assert!((ri.energy() - e_prod).abs() < 1e-5,
             "periodic RI value differs from production: analytic={} production={e_prod}", ri.energy());
     }
 
     #[test]
-    fn ri_energy_matches_production_f32_path() {
+    fn ri_energy_matches_production() {
         for (name, el, pos) in molecules() {
             let fx = fixture(&el, &pos);
             let p = pseudo_sym(fx.n, 0.4, 0.3);
@@ -4340,7 +4738,7 @@ mod tests {
             let f = fx.basis.ri.fock_1e2e_from_density(&zeros, &p);
             let e_prod = 0.5 * p.iter().zip(&f).map(|(a, b)| a * b).sum::<f64>();
             eprintln!(
-                "{name}: n={} E_ref(f64,unscreened)={:.10} E_prod(f32)={:.10} diff={:.3e}",
+                "{name}: n={} E_response={:.10} E_forward={:.10} diff={:.3e}",
                 fx.n, r.energy(), e_prod, r.energy() - e_prod
             );
             assert!((r.energy() - e_prod).abs() < 1e-4 * (1.0 + e_prod.abs()));

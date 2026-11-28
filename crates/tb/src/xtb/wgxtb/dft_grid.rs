@@ -916,6 +916,7 @@ impl MolecularGrid {
         structure: &Structure,
         d_e_dw: &[f64],
         grad: &mut ndarray::Array2<f64>,
+        mut strain: Option<&mut nalgebra::Matrix3<f64>>,
     ) -> Result<()> {
         let ncentre = structure.natoms;
         if ncentre <= 1 || self.coords.is_empty() {
@@ -942,6 +943,12 @@ impl MolecularGrid {
         let adjustment = treutler_radii_adjustment(&atomic_numbers)?;
         let mut pairs = Vec::with_capacity(ncentre * (ncentre - 1) / 2);
         let mut pair_unit = Vec::with_capacity(ncentre * (ncentre - 1) / 2);
+        let mut pair_image = Vec::new();
+        let mut point_image = Vec::new();
+        if strain.is_some() {
+            pair_image.reserve(ncentre * (ncentre - 1) / 2);
+            point_image.resize(ncentre, [0.0_f64; 3]);
+        }
         for left in 0..ncentre {
             for right in 0..left {
                 let [dx, dy, dz] =
@@ -959,6 +966,12 @@ impl MolecularGrid {
                     radius_adjustment: adjustment[left * ncentre + right],
                 });
                 pair_unit.push([dx / dist, dy / dist, dz / dist]);
+                if strain.is_some() {
+                    let delta = [dx, dy, dz];
+                    pair_image.push(std::array::from_fn(|d| {
+                        delta[d] - (positions[left][d] - positions[right][d])
+                    }));
+                }
             }
         }
 
@@ -989,6 +1002,12 @@ impl MolecularGrid {
                 } else {
                     [0.0; 3]
                 };
+                if strain.is_some() {
+                    // The radial grid offset stays fixed when the host atom moves.
+                    let delta = [dx, dy, dz];
+                    point_image[c] =
+                        std::array::from_fn(|d| delta[d] - (pt[d] - positions[c][d]));
+                }
             }
             products.fill(1.0);
             for c in 0..ncentre {
@@ -1064,6 +1083,12 @@ impl MolecularGrid {
                 for d in 0..3 {
                     grad[[left, d]] -= g_r * u_lr[d];
                     grad[[right, d]] += g_r * u_lr[d];
+                }
+                if let Some(sigma) = strain.as_deref_mut() {
+                    use super::deriv_integrals::add_strain;
+                    add_strain(sigma, unit_vecs[left], point_image[left], g_mu);
+                    add_strain(sigma, unit_vecs[right], point_image[right], -g_mu);
+                    add_strain(sigma, u_lr, pair_image[p_idx], -g_r);
                 }
             }
         }

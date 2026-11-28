@@ -5,6 +5,48 @@ use mctc::io::{Element, Structure};
 use nalgebra::Point3;
 
 #[test]
+fn wgxtb_periodic_webgpu_stress_preserves_reflection_symmetry() {
+    use crate::xtb::wgxtb::WgxtbModel;
+    use mctc::io::{Lattice, PeriodicBoundary};
+
+    let structure = Structure::new(
+        vec![Element::H; 2],
+        vec![Point3::new(2.0, 2.0, 2.0), Point3::new(3.6, 2.0, 2.0)],
+    )
+    .unwrap()
+    .with_lattice(
+        Lattice::new(nalgebra::Matrix3::from_diagonal_element(16.0)),
+        PeriodicBoundary::Bulk,
+    );
+    let options = ScfOptions {
+        energy_tolerance: 1e-12,
+        density_tolerance: 1e-11,
+        max_iter: 200,
+        ..Default::default()
+    };
+    let mut calculation = WgxtbModel::new()
+        .with_gamma_exchange_truncation(2.0, 4.0)
+        .unwrap()
+        .with_physical_cc_metric()
+        .with_webgpu(true)
+        .prepare(structure)
+        .unwrap();
+    let result = calculation.gradient(&options).unwrap();
+    assert!(result.energy.convergence.converged);
+    let sigma = result.deformation_derivative.unwrap();
+    let stress = result.stress.unwrap();
+    assert!(sigma[[0, 0]].abs() > 1e-4);
+    assert!((&sigma - &(stress * 16.0_f64.powi(3))).iter().all(|v| v.abs() < 1e-14));
+    for i in 0..3 {
+        assert!(result.gradient.column(i).sum().abs() < 1e-10);
+        for j in 0..i {
+            assert_eq!(sigma[[i, j]], sigma[[j, i]]);
+            assert!(sigma[[i, j]].abs() < 1e-9);
+        }
+    }
+}
+
+#[test]
 fn wgxtb_gpu_residency_audit() {
     let molecule = Structure::new(
         vec![Element::Oxygen, Element::H, Element::H],
@@ -16,9 +58,9 @@ fn wgxtb_gpu_residency_audit() {
     )
     .unwrap();
     let options = ScfOptions {
-        energy_threshold: 1e-12,
-        density_threshold: 1e-11,
-        max_iterations: 200,
+        energy_tolerance: 1e-12,
+        density_tolerance: 1e-11,
+        max_iter: 200,
         ..Default::default()
     };
     let mut native = Gxtb::default().prepare(molecule).unwrap();
@@ -149,17 +191,12 @@ fn wgxtb_caffeine_cpu_vs_gpu_displaced_convergence() {
     let gpu_space = cpu_space.clone().with_webgpu().expect("hardware WebGPU required");
     let cpu = MatchedExternalWb97mV::prepare_from_space(&native, &options, anchor, &cpu_space).unwrap();
     let gpu = MatchedExternalWb97mV::prepare_from_space(&native, &options, anchor, &gpu_space).unwrap();
-    let base_struct = crate::xtb::wgxtb::gaussian_integrals::canonicalize_periodic_with_margin(
+    let mut geometry = crate::xtb::wgxtb::gaussian_integrals::canonicalize_periodic_with_margin(
         &gpu.physical.structure,
     )
     .unwrap();
-    let mut s_pm = base_struct;
-    s_pm.positions[0][1] -= 2e-3;
-    let (e_cpu, _) = cpu
-        .eval_displaced_with_convergence(s_pm.clone(), false, None, 1e-5, 50)
-        .unwrap();
-    let (e_gpu, _) = gpu
-        .eval_displaced_with_convergence(s_pm, false, None, 1e-5, 50)
-        .unwrap();
+    geometry.positions[0][1] -= 2e-3;
+    let e_cpu = cpu.relaxed_increment_at(geometry.clone()).unwrap();
+    let e_gpu = gpu.relaxed_increment_at(geometry).unwrap();
     assert!((e_cpu - e_gpu).abs() < 5e-7, "e_cpu={e_cpu} e_gpu={e_gpu}");
 }
