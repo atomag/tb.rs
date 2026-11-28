@@ -33,16 +33,15 @@ fn direct_wgsl_d4_switch_boundaries_keep_energy_and_all_responses_consistent() {
         if arity == 2 { assert!(expected[4][28].abs() > 1e-9, "active switch charge response"); }
         for (index, (observed, reference)) in actual.iter().zip(&expected).enumerate() {
             let error = (f64::from(observed[3]) - reference[3]).abs();
-            eprintln!("D4_SWITCH_BOUNDARY arity={arity} cutoff={} energy={} expected={} error={error:e}",
-                tasks[index].p[3][0], observed[3], reference[3]);
             assert!(error < 1e-17 + 2e-5 * reference[3].abs(), "cutoff switch scalar arity={arity} index={index}");
         }
-        check_records("d4_switch_boundary_fd", &actual, &expected, 2e-9, 2e-5);
+        check_records("d4_switch_boundary", &actual, &expected, 2e-9, 2e-5);
         assert!(actual[..2].iter().all(|record| record.iter().all(|&x| x == 0.0)));
     }
 }
 
 use super::*;
+use mctc::hyperdual::HyperDual as Jet;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -362,74 +361,91 @@ fn d4_fixture(
     }
     (params, atoms, tasks, fixture)
 }
-fn switch64(r: f64, t: GeometryTask) -> f64 {
+fn switch64(r: Jet, t: GeometryTask) -> Jet {
     let cutoff = f64::from(t.p[3][0]);
     let width = f64::from(t.p[2][1]);
-    if r > cutoff {
-        0.0
-    } else if width == 0.0 || r <= cutoff - width {
-        1.0
+    let one = Jet::constant(1.0);
+    if r.value > cutoff {
+        Jet::default()
+    } else if width == 0.0 || r.value <= cutoff - width {
+        one
     } else {
-        let x = (r - cutoff + width) / width;
-        1.0 - 10.0 * x.powi(3) + 15.0 * x.powi(4) - 6.0 * x.powi(5)
+        let x = (r + Jet::constant(width - cutoff)) * width.recip();
+        one + x * x * x * (Jet::constant(-10.0) + x * (Jet::constant(15.0) - x * 6.0))
     }
 }
 fn d4_energy(
     f: &FactorFixture,
     atoms: &[GeometryAtom],
     t: GeometryTask,
-    positions: [[f64; 3]; 3],
-    cn: [f64; 3],
-    charge: [f64; 3],
-) -> f64 {
+    positions: [[Jet; 3]; 3],
+    cn: [Jet; 3],
+    charge: [Jet; 3],
+) -> Jet {
     let arity = t.atoms[3] as usize;
     let ids = t.atoms.map(|v| v as usize);
     let p = t.p.map(|v| v.map(f64::from));
+    let one = Jet::constant(1.0);
     let edge = |i: usize, j: usize| {
-        let r = std::array::from_fn::<_, 3, _>(|c| positions[i][c] - positions[j][c]);
-        let d = r.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let [x, y, z] = std::array::from_fn(|c| positions[i][c] - positions[j][c]);
+        let radius2 = x * x + y * y + z * z;
+        if radius2.value < f64::EPSILON || radius2.value > p[3][0] * p[3][0] {
+            return None;
+        }
+        let d = radius2.sqrt();
         let ri = f64::from(atoms[ids[i]].descriptor[2]);
         let rj = f64::from(atoms[ids[j]].descriptor[2]);
         let ref_distance = (3.0 * ri * rj).sqrt();
-        let mut c6 = f.coefficient(ids[i] % 2, ids[j] % 2, cn[i], cn[j])[0];
+        let [value, di, dj] = f.coefficient(ids[i] % 2, ids[j] % 2, cn[i].value, cn[j].value);
+        let mut c6 = Jet {
+            x: di * cn[i].x + dj * cn[j].x,
+            ..Jet::constant(value)
+        };
         for endpoint in [i, j] {
             let coeff = atoms[ids[endpoint]].coefficients.map(f64::from);
-            let q = if arity == 2 { charge[endpoint] } else { 0.0 };
-            c6 *= coeff[0] + coeff[1] * (coeff[2] * q + coeff[3]).tanh();
+            let q = if arity == 2 {
+                charge[endpoint]
+            } else {
+                Jet::default()
+            };
+            let input = q * coeff[2] + Jet::constant(coeff[3]);
+            let value = input.value.tanh();
+            let first = 1.0 - value * value;
+            let gate = input.compose(value, first, -2.0 * value * first);
+            c6 = c6 * (Jet::constant(coeff[0]) + gate * coeff[1]);
         }
         let denom = d
-            + (p[0][2] * ref_distance + p[0][3])
-                * 0.5
-                * (1.0 + libm::erf(-p[1][0] * (d - p[1][1] * ref_distance)));
-        (d, ref_distance, c6, denom)
+            + (one + ((d - Jet::constant(p[1][1] * ref_distance)) * -p[1][0]).erf())
+                * (0.5 * (p[0][2] * ref_distance + p[0][3]));
+        Some((d, ref_distance, c6, denom))
     };
-    let (a, ra, ca, sa) = edge(0, 1);
-    if a * a < f64::EPSILON || a > p[3][0] {
-        return 0.0;
-    }
+    let Some((a, ra, ca, sa)) = edge(0, 1) else {
+        return Jet::default();
+    };
+    let s8 = p[0][1] * ra * ra;
     if arity == 2 {
         let kernel = if p[2][0] == 1.0 {
-            p[0][0] / sa.powi(6) + p[0][1] * ra * ra / sa.powi(8)
+            sa.powf(-6.0) * p[0][0] + sa.powf(-8.0) * s8
         } else {
             let r0 = p[0][2] * ra + p[0][3];
-            p[0][0] / (a.powi(6) + r0.powi(6)) + p[0][1] * ra * ra / (a.powi(8) + r0.powi(8))
+            (a.powf(6.0) + Jet::constant(r0.powi(6))).recip() * p[0][0]
+                + (a.powf(8.0) + Jet::constant(r0.powi(8))).recip() * s8
         };
-        return -if ids[0] == ids[1] { 0.5 } else { 1.0 } * ca * kernel * switch64(a, t);
+        let weight = if ids[0] == ids[1] { 0.5 } else { 1.0 };
+        return ca * kernel * switch64(a, t) * -weight;
     }
-    let (b, rb, cb, sb) = edge(0, 2);
-    let (c, rc, cc, sc) = edge(1, 2);
-    if b * b < f64::EPSILON || c * c < f64::EPSILON || b > p[3][0] || c > p[3][0] {
-        return 0.0;
-    }
-    let angle = 1.0
-        + 3.0 * (a * a + b * b - c * c) / (2.0 * a * b) * (a * a + c * c - b * b) / (2.0 * a * c)
-            * (b * b + c * c - a * a)
-            / (2.0 * b * c);
+    let (Some((b, rb, cb, sb)), Some((c, rc, cc, sc))) = (edge(0, 2), edge(1, 2)) else {
+        return Jet::default();
+    };
+    let [a2, b2, c2] = [a * a, b * b, c * c];
+    let product = a * b * c;
+    let angle =
+        one + (a2 + b2 - c2) * (a2 + c2 - b2) * (b2 + c2 - a2) / (product * product) * (3.0 / 8.0);
     let damping = if p[2][0] == 1.0 {
-        p[1][2] * (a / sa * b / sb * c / sc).powi(3)
+        (product / (sa * sb * sc)).powf(3.0) * p[1][2]
     } else {
         let r0 = (p[0][2] * ra + p[0][3]) * (p[0][2] * rb + p[0][3]) * (p[0][2] * rc + p[0][3]);
-        p[1][2] / (1.0 + 6.0 * (r0 / (a * b * c)).powf(p[1][3] / 3.0))
+        (one + (product.recip() * r0).powf(p[1][3] / 3.0) * 6.0).recip() * p[1][2]
     };
     let weight = if ids[0] == ids[1] && ids[1] == ids[2] {
         1.0 / 6.0
@@ -438,11 +454,12 @@ fn d4_energy(
     } else {
         1.0
     };
-    weight * (ca * cb * cc).sqrt() * angle / (a * b * c).powi(3)
+    (ca * cb * cc).sqrt() * angle * product.powf(-3.0)
         * damping
         * switch64(a, t)
         * switch64(b, t)
         * switch64(c, t)
+        * weight
 }
 fn d4_expected(
     f: &FactorFixture,
@@ -461,19 +478,18 @@ fn d4_expected(
             } else {
                 t.image_k
             };
-            f64::from(atoms[t.atoms[e] as usize].position[c])
+            let value = f64::from(atoms[t.atoms[e] as usize].position[c])
                 + (0..3)
                     .map(|a| f64::from(params.cell[a][c]) * f64::from(image[a]))
-                    .sum::<f64>()
+                    .sum::<f64>();
+            Jet::constant(value)
         })
     });
-    let cn = std::array::from_fn(|e| f64::from(atoms[t.atoms[e] as usize].descriptor[0]));
-    let charge = std::array::from_fn(|e| f64::from(atoms[t.atoms[e] as usize].descriptor[1]));
-    out[3] = d4_energy(f, atoms, t, positions, cn, charge);
-    if out[3] == 0.0 {
-        return out;
-    }
-    let h = 2.0e-5;
+    let cn =
+        std::array::from_fn(|e| Jet::constant(f64::from(atoms[t.atoms[e] as usize].descriptor[0])));
+    let charge =
+        std::array::from_fn(|e| Jet::constant(f64::from(atoms[t.atoms[e] as usize].descriptor[1])));
+    out[3] = d4_energy(f, atoms, t, positions, cn, charge).value;
     let ids = t.atoms;
     let weight = if ids[0] == ids[1] && ids[1] == ids[2] {
         1.0 / 6.0
@@ -487,44 +503,28 @@ fn d4_expected(
             if arity == 2 && ids[0] == ids[1] {
                 continue;
             }
-            let mut plus = positions;
-            let mut minus = positions;
-            plus[endpoint][axis] += h;
-            minus[endpoint][axis] -= h;
-            let mut fd = (d4_energy(f, atoms, t, plus, cn, charge)
-                - d4_energy(f, atoms, t, minus, cn, charge))
-                / (2.0 * h);
+            let mut coordinates = positions;
+            coordinates[endpoint][axis].x = 1.0;
+            let mut derivative = d4_energy(f, atoms, t, coordinates, cn, charge).x;
             if arity == 3 && params.meta[3] == 1 {
-                fd /= weight;
+                derivative /= weight;
             }
-            out[4 * endpoint + axis] = fd;
+            out[4 * endpoint + axis] = derivative;
         }
-        let mut plus = cn;
-        let mut minus = cn;
-        plus[endpoint] += h;
-        minus[endpoint] -= h;
-        out[24 + endpoint] = (d4_energy(f, atoms, t, positions, plus, charge)
-            - d4_energy(f, atoms, t, positions, minus, charge))
-            / (2.0 * h);
-        let mut plus = charge;
-        let mut minus = charge;
-        plus[endpoint] += h;
-        minus[endpoint] -= h;
-        out[28 + endpoint] = (d4_energy(f, atoms, t, positions, cn, plus)
-            - d4_energy(f, atoms, t, positions, cn, minus))
-            / (2.0 * h);
+        let mut coordination = cn;
+        coordination[endpoint].x = 1.0;
+        out[24 + endpoint] = d4_energy(f, atoms, t, positions, coordination, charge).x;
+        let mut charges = charge;
+        charges[endpoint].x = 1.0;
+        out[28 + endpoint] = d4_energy(f, atoms, t, positions, cn, charges).x;
     }
     for row in 0..3 {
         for col in 0..3 {
-            let mut plus = positions;
-            let mut minus = positions;
-            for e in 0..arity {
-                plus[e][row] += h * positions[e][col];
-                minus[e][row] -= h * positions[e][col];
+            let mut strained = positions;
+            for position in &mut strained[..arity] {
+                position[row].x = position[col].value;
             }
-            out[12 + 4 * row + col] = (d4_energy(f, atoms, t, plus, cn, charge)
-                - d4_energy(f, atoms, t, minus, cn, charge))
-                / (2.0 * h);
+            out[12 + 4 * row + col] = d4_energy(f, atoms, t, strained, cn, charge).x;
         }
     }
     out
@@ -558,7 +558,7 @@ fn run_chain(factors: &Factors<'_>, pairs: &PairHarness<'_>) -> (Vec<[f32; 32]>,
         .unwrap()
 }
 #[test]
-fn direct_wgsl_d4_pair_device_factors_matches_independent_finite_difference() {
+fn direct_wgsl_d4_pair_matches_analytical_scalar_response() {
     let context = WebGpuContext::request_blocking().expect("native WebGPU required");
     let (params, atoms, tasks, fixture) = d4_fixture(2, 131);
     let factors = Factors::new(&context, &atoms, &fixture);
@@ -576,7 +576,7 @@ fn direct_wgsl_d4_pair_device_factors_matches_independent_finite_difference() {
         .collect::<Vec<_>>();
     let (actual, status) = run_chain(&factors, &graph);
     assert_eq!(status, 0);
-    check_records("d4_pair_energy_fd", &actual, &expected, 5.0e-8, 8.0e-6);
+    check_records("d4_pair_energy", &actual, &expected, 5.0e-8, 8.0e-6);
     let before = context.telemetry.snapshot();
     assert_eq!(run_chain(&factors, &graph), (actual, 0));
     let io = context.telemetry.snapshot().delta_since(before);
@@ -586,7 +586,7 @@ fn direct_wgsl_d4_pair_device_factors_matches_independent_finite_difference() {
     assert_eq!(io.readback_bytes, 132 * 128 + 8);
 }
 #[test]
-fn direct_wgsl_d4_atm_device_factors_matches_independent_finite_difference() {
+fn direct_wgsl_d4_atm_matches_analytical_scalar_response() {
     let context = WebGpuContext::request_blocking().expect("native WebGPU required");
     let (mut params, mut atoms, tasks, fixture) = d4_fixture(3, 131);
     let factors = Factors::new(&context, &atoms, &fixture);
@@ -606,7 +606,7 @@ fn direct_wgsl_d4_atm_device_factors_matches_independent_finite_difference() {
             .collect::<Vec<_>>();
         let (actual, status) = run_chain(&factors, &graph);
         assert_eq!(status, 0);
-        check_records("d4_atm_energy_fd", &actual, &expected, 5.0e-8, 1.2e-5);
+        check_records("d4_atm_energy", &actual, &expected, 5.0e-8, 1.2e-5);
         for a in &mut atoms {
             a.descriptor[1] += 0.47;
         }
