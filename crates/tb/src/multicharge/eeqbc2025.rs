@@ -20,7 +20,7 @@
 mod curvature;
 #[path = "eeqbc_fragment.rs"]
 pub mod fragment;
-pub use curvature::MolecularChargeResponse;
+pub use curvature::CartesianChargeResponse;
 
 use crate::error::{Error, Result};
 use crate::lapack;
@@ -1134,6 +1134,20 @@ impl Eeqbc2025Model {
         parameters: &Eeqbc2025Parameters,
         cache: &mut Eeqbc2025Cache,
     ) -> Result<()> {
+        self.prepare_periodic_charge_system(input, parameters, cache)?;
+        let solution = solve_eeqbc_lu(&cache.amat, &cache.xvec)?;
+        for (i, charge) in cache.charges.iter_mut().enumerate() {
+            *charge = solution[i];
+        }
+        Ok(())
+    }
+
+    fn prepare_periodic_charge_system(
+        &self,
+        input: Eeqbc2025PeriodicSolveInput<'_>,
+        parameters: &Eeqbc2025Parameters,
+        cache: &mut Eeqbc2025Cache,
+    ) -> Result<(WignerSeitzCell, Array2<Real>)> {
         self.validate_periodic_solve_input(&input, parameters)?;
 
         let cn_translations = lattice_points_for_cutoff(
@@ -1176,11 +1190,7 @@ impl Eeqbc2025Model {
             cache,
         )?;
 
-        let solution = solve_eeqbc_lu(&cache.amat, &cache.xvec)?;
-        for iat in 0..self.natoms() {
-            cache.charges[iat] = solution[iat];
-        }
-        Ok(())
+        Ok((wigner_seitz, cn_translation_array))
     }
 
     /// Solve the periodic EEQBC2025 constrained system and its analytic
@@ -1212,7 +1222,7 @@ impl Eeqbc2025Model {
             parameters,
         )?;
         let wigner_seitz = WignerSeitzCell::new(input.positions, input.lattice, input.periodic)?;
-        let response_geometry = self.periodic_response_geometry(
+        let response_geometry = self.periodic_response_geometry::<false>(
             input.positions,
             input.lattice,
             parameters,
@@ -1329,7 +1339,7 @@ impl Eeqbc2025Model {
             parameters,
         )?;
         let wigner_seitz = WignerSeitzCell::new(input.positions, input.lattice, input.periodic)?;
-        let response_geometry = self.periodic_response_geometry(
+        let response_geometry = self.periodic_response_geometry::<false>(
             input.positions,
             input.lattice,
             parameters,
@@ -1899,7 +1909,7 @@ impl Eeqbc2025Model {
         dqloc: ArrayView1<'_, Real>,
         direction: EeqbcDerivativeDirection,
     ) -> Result<Array1<Real>> {
-        let geometry = self.periodic_response_geometry(
+        let geometry = self.periodic_response_geometry::<false>(
             positions,
             lattice,
             parameters,
@@ -1911,7 +1921,7 @@ impl Eeqbc2025Model {
 
     /// Evaluate every exp/erf lattice sum of the charge-response right-hand
     /// side once. All derivative directions reuse the result.
-    fn periodic_response_geometry(
+    fn periodic_response_geometry<const SECOND: bool>(
         &self,
         positions: ArrayView2<'_, Real>,
         lattice: ArrayView2<'_, Real>,
@@ -1920,8 +1930,8 @@ impl Eeqbc2025Model {
         cache: &Eeqbc2025Cache,
     ) -> Result<EeqbcPeriodicResponseGeometry> {
         let natoms = self.natoms();
-        let repetitions = self.periodic_capacity_repetitions(
-            positions, lattice, parameters, wigner_seitz)?;
+        let repetitions =
+            self.periodic_capacity_repetitions(positions, lattice, parameters, wigner_seitz)?;
         let dtrans = lattice_points_from_repetitions(lattice, repetitions, true);
         let kbc = parameters.global.bond_capacity_decay;
         let mut atom_parameters = Vec::with_capacity(natoms);
@@ -1954,7 +1964,7 @@ impl Eeqbc2025Model {
                 let mut images = Vec::with_capacity(image_indices.len());
                 for &image_index in image_indices {
                     let image = wigner_seitz.translation(image_index)?;
-                    images.push(eeqbc_response_image(
+                    images.push(eeqbc_response_image::<SECOND>(
                         kbc,
                         sub_vec(position_difference(positions, iat, jat), image),
                         &dtrans,
@@ -1979,7 +1989,7 @@ impl Eeqbc2025Model {
             let weight = 1.0 / image_indices.len() as Real;
             let mut images = Vec::with_capacity(image_indices.len());
             for &image_index in image_indices {
-                images.push(eeqbc_response_image(
+                images.push(eeqbc_response_image::<SECOND>(
                     kbc,
                     wigner_seitz.translation(image_index)?,
                     &dtrans,
@@ -2330,7 +2340,7 @@ impl EeqbcDirectionSums {
 }
 
 /// Direction-independent lattice sums for one Wigner-Seitz pair image.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Default)]
 struct EeqbcResponseImage {
     weight: Real,
     /// Bond-capacity value summed over translations.
@@ -2341,6 +2351,32 @@ struct EeqbcResponseImage {
     damat: EeqbcDirectionSums,
     /// Coefficient of d(gamma) in the Coulomb-matrix derivative.
     damat_dgamma: Real,
+    curvature: Option<Box<EeqbcResponseImageCurvature>>,
+}
+
+#[derive(Debug, Default)]
+struct EeqbcResponseImageCurvature {
+    amat: Real,
+    capacity_rr: [[Real; 3]; 3],
+    amat_rr: [[Real; 3]; 3],
+    amat_r_gamma: [Real; 3],
+    amat_gamma_gamma: Real,
+}
+
+fn add_radial_curvature(
+    target: &mut [[Real; 3]; 3],
+    vector: [Real; 3],
+    distance: Real,
+    first: Real,
+    second: Real,
+) {
+    let unit = vector.map(|v| v / distance);
+    let tangent = first / distance;
+    for a in 0..3 {
+        for b in 0..3 {
+            target[a][b] += (second - tangent) * unit[a] * unit[b] + tangent * Real::from(a == b);
+        }
+    }
 }
 
 /// Everything in the periodic charge-response right-hand side that does not
@@ -2364,7 +2400,7 @@ impl EeqbcPeriodicResponseGeometry {
 /// The Coulomb sums use the capacity orientation `displacement + t`. The
 /// translation set is closed under `t -> -t`, and swapping the coordinate
 /// atoms negates `v`, so this equals the original `-displacement + t` sweep.
-fn eeqbc_response_image(
+fn eeqbc_response_image<const SECOND: bool>(
     kbc: Real,
     displacement: [Real; 3],
     translations: &[[Real; 3]],
@@ -2378,6 +2414,7 @@ fn eeqbc_response_image(
     let sqrt_pi = std::f64::consts::PI.sqrt();
     let mut image = EeqbcResponseImage {
         weight,
+        curvature: SECOND.then(|| Box::new(EeqbcResponseImageCurvature::default())),
         ..EeqbcResponseImage::default()
     };
     for &translation in translations {
@@ -2398,12 +2435,29 @@ fn eeqbc_response_image(
             - erf_argument / (distance * distance);
         let dscreened_dgamma = 2.0 * screened_exp / sqrt_pi;
 
+        let damat_dr = -(dc_dr * screened + capacity * dscreened_dr);
         image.capacity += capacity;
         image.dcapacity.add(dc_dr, vec, distance);
-        image
-            .damat
-            .add(-(dc_dr * screened + capacity * dscreened_dr), vec, distance);
+        image.damat.add(damat_dr, vec, distance);
         image.damat_dgamma -= capacity * dscreened_dgamma;
+
+        if let Some(curvature) = image.curvature.as_mut() {
+            let ddc_dr2 = 2.0 * argument * kbc / vdw_radius * dc_dr;
+            let dd_screened_dr2 =
+                -2.0 * (gamma.powi(3) * dscreened_dgamma + dscreened_dr / distance);
+            let dd_screened_dr_gamma = -2.0 * gamma * gamma * distance * dscreened_dgamma;
+            let dd_screened_dgamma2 = -2.0 * gamma * distance * distance * dscreened_dgamma;
+            let ddamat_dr2 =
+                -(ddc_dr2 * screened + 2.0 * dc_dr * dscreened_dr + capacity * dd_screened_dr2);
+            let ddamat_dr_gamma = -(dc_dr * dscreened_dgamma + capacity * dd_screened_dr_gamma);
+            curvature.amat -= capacity * screened;
+            add_radial_curvature(&mut curvature.capacity_rr, vec, distance, dc_dr, ddc_dr2);
+            add_radial_curvature(&mut curvature.amat_rr, vec, distance, damat_dr, ddamat_dr2);
+            for (cart, delta) in vec.into_iter().enumerate() {
+                curvature.amat_r_gamma[cart] += ddamat_dr_gamma * delta / distance;
+            }
+            curvature.amat_gamma_gamma -= capacity * dd_screened_dgamma2;
+        }
     }
     image
 }

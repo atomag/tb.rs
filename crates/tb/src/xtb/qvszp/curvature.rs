@@ -1,7 +1,7 @@
 //! Molecular derivatives of the normal and H0 q-vSZP basis descriptors.
 
 use super::*;
-use crate::multicharge::eeqbc2025::MolecularChargeResponse;
+use crate::multicharge::eeqbc2025::CartesianChargeResponse;
 use mctc::io::PeriodicBoundary;
 
 /// Atomic effective charges and their Cartesian derivatives in atomic units.
@@ -17,7 +17,7 @@ pub struct MolecularDescriptorResponse {
 /// set to the pre-SCF EEQBC solution. Return the normal and H0 descriptors.
 pub fn molecular_descriptor_response(
     structure: &Structure,
-    charge: &MolecularChargeResponse,
+    charge: &CartesianChargeResponse,
 ) -> Result<[MolecularDescriptorResponse; 2]> {
     let n = structure.natoms;
     let d = 3 * n;
