@@ -17,8 +17,7 @@ pub(crate) struct ShellPairCurvature {
 }
 
 impl ShellPairCurvature {
-    pub(crate) fn add_parameter(&mut self, value: f64, first: f64, second: f64) {
-        self.value += value;
+    pub(crate) fn add_parameter(&mut self, first: f64, second: f64) {
         self.parameter += first;
         self.parameter_second += second;
     }
@@ -138,7 +137,7 @@ impl ShellCoulombCache {
                                     * radius.recip();
                                 common.add_radial(v, r, weight, bare.x, bare.xy, 0.0);
                             }
-                            if switch[0] != 0.0 {
+                            if r < rcut {
                                 images.push(DirectImage {
                                     vector: v,
                                     distance: r,
@@ -195,7 +194,7 @@ impl ShellCoulombCache {
                             let w = image.weight;
                             let [a, ar, arr, ag, arg, agg] =
                                 screened_partials(r, gamma, gexp, screening);
-                            pair.add_parameter(0.0, w * f * ag, w * f * agg);
+                            pair.add_parameter(w * f * ag, w * f * agg);
                             if i != j {
                                 pair.add_radial(
                                     image.vector,

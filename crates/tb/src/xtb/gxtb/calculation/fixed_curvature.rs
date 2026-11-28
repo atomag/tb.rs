@@ -28,33 +28,10 @@ use mctc::hyperdual::HyperDual as Jet;
 use ndarray::{Array1, Array3, ArrayView2};
 use std::collections::BTreeMap;
 
-struct Pair {
-    i: usize,
-    j: usize,
-    unit: [f64; 3],
-    distance: f64,
-}
-
-impl Pair {
-    fn distance_response(&self, x: usize, y: usize) -> Jet {
-        let sign = |a| f64::from(a == self.i) - f64::from(a == self.j);
-        let dx = sign(x / 3) * self.unit[x % 3];
-        let dy = sign(y / 3) * self.unit[y % 3];
-        Jet {
-            value: self.distance,
-            x: dx,
-            y: dy,
-            xy: (sign(x / 3) * sign(y / 3) * f64::from(x % 3 == y % 3) - dx * dy) / self.distance,
-        }
-    }
-}
-
 struct Shell {
     atom: usize,
-    hardness: [f64; 3],
     chemical_potential: [f64; 3],
     reference_charge: f64,
-    cubic: f64,
     quartic: f64,
 }
 
@@ -66,7 +43,7 @@ fn cn_derivatives(value: Option<f64>, slope: Option<f64>, cn: f64, eps: f64) -> 
     Ok([v, f, -0.5 * f / (cn + eps)])
 }
 
-const TERMS: [&str; 4] = ["tb1", "tb3", "tb4", "spin"];
+const TERMS: [&str; 3] = ["tb1", "tb4", "spin"];
 
 fn internal_cn_radial_derivatives(r: Real, rc: Real) -> [Real; 3] {
     let first = gxtb_internal_erf_count_derivative(r, rc);
@@ -345,25 +322,7 @@ pub(super) fn charge_energy_terms(
     let n = structure.natoms;
     let d = n * 3;
     let cn0 = prepared.state.coordination_numbers().internal();
-    let mut pairs = Vec::with_capacity(n * (n - 1) / 2);
     let numbers = model.atomic_numbers();
-    for i in 0..n {
-        for j in 0..i {
-            let delta = structure.positions[i] - structure.positions[j];
-            let r = delta.norm();
-            if r * r <= 1e-12 {
-                return Err(Error::InvalidInput(
-                    "undefined charge curvature at coincident centers".into(),
-                ));
-            }
-            pairs.push(Pair {
-                i,
-                j,
-                unit: (delta / r).into(),
-                distance: r,
-            });
-        }
-    }
     let shells = (0..basis.nsh)
         .map(|s| {
             let i = basis.sh2at[s];
@@ -372,12 +331,6 @@ pub(super) fn charge_energy_terms(
             let cn = cn0[i];
             Ok(Shell {
                 atom: i,
-                hardness: cn_derivatives(
-                    gxtb_tb2_shell_hardness(z, l, cn),
-                    gxtb_tb2_shell_hardness_cn_derivative(z, l, cn),
-                    cn,
-                    GXTB_TB2_CN_SQRT_EPS,
-                )?,
                 chemical_potential: cn_derivatives(
                     gxtb_tb1_onsite_chemical_potential(z, l, cn),
                     gxtb_tb1_onsite_chemical_potential_cn_derivative(z, l, cn),
@@ -386,8 +339,6 @@ pub(super) fn charge_energy_terms(
                 )?,
                 reference_charge: gxtb_tb1_reference_shell_charge(z, l)
                     .ok_or_else(|| Error::InvalidInput("missing shell reference charge".into()))?,
-                cubic: gxtb_tb3_shell_hubbard_derivative(z, l)
-                    .ok_or_else(|| Error::InvalidInput("missing cubic shell coefficient".into()))?,
                 quartic: GXTB_TB4_GLOBAL_SECOND_DERIVATIVE * TB4_KSHELL_GLOBAL[l],
             })
         })
@@ -436,12 +387,29 @@ pub(super) fn charge_energy_terms(
         shell_second[0].view(),
         reference.view(),
     )?;
+    let cubic_term = ThirdOrder::from_shell_hardness_with_translations(
+        structure,
+        basis,
+        second_order.shell_hardness(),
+        translations,
+    )?
+    .cartesian_curvature(
+        &second_order,
+        structure,
+        basis,
+        translations,
+        cn0,
+        cn_first.view(),
+        cn_second.view(),
+        state.qsh[0].view(),
+        qfirst[0].view(),
+        shell_second[0].view(),
+    )?;
     let mut result = TERMS.map(|_| NuclearEnergyTerm {
         energy: 0.,
         gradient: Array1::zeros(d),
         hessian: Array2::zeros((d, d)),
     });
-    let mut distance = vec![Jet::default(); n * n];
     let compose = |v: Jet, f: [f64; 3]| v.compose(f[0], f[1], f[2]);
     for x in 0..d {
         for y in 0..=x {
@@ -455,11 +423,6 @@ pub(super) fn charge_energy_terms(
                     xy: cn_second[[i, x, y]],
                 })
                 .collect();
-            for p in &pairs {
-                let r = p.distance_response(x, y);
-                distance[p.i * n + p.j] = r;
-                distance[p.j * n + p.i] = r;
-            }
             let shell_charge = |channel: usize, s: usize| Jet {
                 value: state.qsh[channel][s],
                 x: qfirst[channel][[s, x]],
@@ -468,10 +431,8 @@ pub(super) fn charge_energy_terms(
             };
             let q: Vec<_> = (0..basis.nsh).map(|s| shell_charge(0, s)).collect();
             let mut qat = vec![Jet::default(); n];
-            let mut u = Vec::with_capacity(basis.nsh);
             for (s, shell) in shells.iter().enumerate() {
                 qat[shell.atom] = qat[shell.atom] + q[s];
-                u.push(compose(cn[shell.atom], shell.hardness));
             }
             let discont: Vec<_> = qat
                 .iter()
@@ -489,26 +450,14 @@ pub(super) fn charge_energy_terms(
                 energies[0] =
                     energies[0] + compose(cn[i], sh.chemical_potential) * discont[i] * q[s];
                 let qi2 = q[s] * q[s];
-                energies[2] = energies[2] + qi2 * qi2 * (sh.quartic / 24.);
-                for t in 0..=s {
-                    let j = shells[t].atom;
-                    let r = distance[i * n + j];
-                    let tau = if i == j {
-                        gxtb_tb3_onsite_tau(u[s], u[t])
-                    } else {
-                        gxtb_tb3_offsite_tau(u[s], u[t], r)
-                    };
-                    let multiplicity = if s == t { 0.5 } else { 1. };
-                    energies[1] = energies[1]
-                        + q[s]
-                            * q[t]
-                            * tau
-                            * (q[s] * sh.cubic + q[t] * shells[t].cubic)
-                            * (multiplicity / 3.);
-                    if density.len() == 2 && i == j {
-                        let w =
-                            spin.atom_wll(i).unwrap()[[s - basis.ish_at[i], t - basis.ish_at[i]]];
-                        energies[3] = energies[3]
+                energies[1] = energies[1] + qi2 * qi2 * (sh.quartic / 24.);
+                if density.len() == 2 {
+                    let start = basis.ish_at[i];
+                    let weights = spin.atom_wll(i).unwrap();
+                    for t in start..=s {
+                        let multiplicity = if s == t { 0.5 } else { 1. };
+                        let w = weights[[s - start, t - start]];
+                        energies[2] = energies[2]
                             + shell_charge(1, s) * shell_charge(1, t) * (multiplicity * w);
                     }
                 }
@@ -528,5 +477,6 @@ pub(super) fn charge_energy_terms(
     }
     let mut terms: BTreeMap<_, _> = TERMS.into_iter().zip(result).collect();
     terms.insert("tb2", screened_term);
+    terms.insert("tb3", cubic_term);
     Ok(terms)
 }

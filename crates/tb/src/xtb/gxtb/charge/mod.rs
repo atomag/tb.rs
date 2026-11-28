@@ -3194,6 +3194,13 @@ pub(super) fn gxtb_tb3_offsite_tau<S: mctc::hyperdual::GeometryScalar>(
     distance: S,
 ) -> S {
     let inverse_average = (lhs_hardness.recip() + rhs_hardness.recip()) * 0.5;
+    gxtb_tb3_tau_from_inverse_average(inverse_average, distance)
+}
+
+fn gxtb_tb3_tau_from_inverse_average<S: mctc::hyperdual::GeometryScalar>(
+    inverse_average: S,
+    distance: S,
+) -> S {
     let scaled_distance = inverse_average * distance;
     (inverse_average * GXTB_TB3_CONSTRUCTOR_RANGE * distance
         - inverse_average
