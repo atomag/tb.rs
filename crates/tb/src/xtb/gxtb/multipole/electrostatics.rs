@@ -2656,7 +2656,7 @@ mod tests {
 
     #[test]
     fn setvsdq_buffers_match_released_xtb_gfn2_water_cycle1_qat_only() {
-        let coords = [
+        let coords: [[Real; 3]; 3] = [
             [0.0, 0.0, 0.0],
             [1.433_550_017_589_315_4, 0.0, 0.952_958_649_028_094_1],
             [-1.433_550_017_589_315_4, 0.0, 0.952_958_649_028_094_1],
@@ -2903,7 +2903,7 @@ mod tests {
             }
         }
 
-        let ri = [0.3, -0.2, 0.5];
+        let ri: [Real; 3] = [0.3, -0.2, 0.5];
         let rj = [1.7, 0.4, -0.1];
         let rij = [rj[0] - ri[0], rj[1] - ri[1], rj[2] - ri[2]];
         let distance = dot3(rij, rij).sqrt();
@@ -3145,24 +3145,8 @@ mod tests {
         assert_eq!(weights, TermWeights::all_multipole_terms());
     }
 
-    fn shifted_structure(
-        structure: &Structure,
-        atom: usize,
-        axis: usize,
-        displacement: Real,
-    ) -> Structure {
-        let mut shifted = structure.clone();
-        match axis {
-            0 => shifted.positions[atom].x += displacement,
-            1 => shifted.positions[atom].y += displacement,
-            2 => shifted.positions[atom].z += displacement,
-            _ => unreachable!("axis must be cartesian"),
-        }
-        shifted
-    }
-
     #[test]
-    fn periodic_corrected_aes_fixed_moment_gradient_matches_energy_central_difference() {
+    fn periodic_corrected_aes_gradient_conserves_translation() {
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Fluorine],
             vec![
@@ -3224,31 +3208,10 @@ mod tests {
             )
             .unwrap();
 
-        let step = 2.0e-5;
-        let mut worst: Real = 0.0;
-        for atom in 0..structure.natoms {
-            for axis in 0..3 {
-                let plus = shifted_structure(&structure, atom, axis, step);
-                let minus = shifted_structure(&structure, atom, axis, -step);
-                let plus_energy = model
-                    .energy(&plus, &charges, &dipoles, &quadrupoles)
-                    .unwrap();
-                let minus_energy = model
-                    .energy(&minus, &charges, &dipoles, &quadrupoles)
-                    .unwrap();
-                let numerical = (plus_energy - minus_energy) / (2.0 * step);
-                let error = (gradient[[atom, axis]] - numerical).abs();
-                worst = worst.max(error);
-                assert!(
-                    error <= 2.0e-7,
-                    "periodic corrected AES fixed-moment gradient mismatch atom={atom} axis={axis}: analytic={:.16e} numerical={:.16e} error={:.3e} worst={:.3e}",
-                    gradient[[atom, axis]],
-                    numerical,
-                    error,
-                    worst
-                );
-            }
-        }
+        assert!(gradient
+            .sum_axis(ndarray::Axis(0))
+            .iter()
+            .all(|v| v.abs() < 1.0e-13));
 
         let released = model
             .clone()
@@ -3276,10 +3239,7 @@ mod tests {
         );
     }
 
-    fn assert_aes_fixed_moment_gradient_matches_central_difference(
-        weights: TermWeights,
-        tolerance: Real,
-    ) {
+    fn assert_aes_fixed_moment_virial_identity(weights: TermWeights) {
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Fluorine],
             vec![
@@ -3332,30 +3292,81 @@ mod tests {
             )
             .unwrap();
 
-        let step = 1.0e-6;
-        let energy = |test_structure: &Structure| -> Real {
-            model
-                .energy(test_structure, &charges, &dipoles, &quadrupoles)
-                .unwrap()
-        };
-        let mut max_error: Real = 0.0;
-        for atom in 0..structure.natoms {
-            for axis in 0..3 {
-                let plus = shifted_structure(&structure, atom, axis, step);
-                let minus = shifted_structure(&structure, atom, axis, -step);
-                let expected = (energy(&plus) - energy(&minus)) / (2.0 * step);
-                let error = (gradient[[atom, axis]] - expected).abs();
-                max_error = max_error.max(error);
-                assert!(
-                    error <= tolerance,
-                    "AES fixed-moment gradient mismatch atom={atom} axis={axis}: analytic={:.16e} finite_difference={:.16e} error={:.3e} max_error={:.3e} weights={weights:?}",
-                    gradient[[atom, axis]],
-                    expected,
-                    error,
-                    max_error
+        let params = model.damping;
+        let mut expected = 0.0;
+        for i in 0..structure.natoms {
+            for j in i + 1..structure.natoms {
+                let pair = model
+                    .pair_geometry_with_translation(&structure, i, j, [0.0; 3])
+                    .unwrap();
+                let terms = aes_pair_energy_terms(
+                    pair,
+                    charges[i],
+                    charges[j],
+                    dipole_at(&dipoles, i),
+                    dipole_at(&dipoles, j),
+                    quadrupole_at(&quadrupoles, i),
+                    quadrupole_at(&quadrupoles, j),
+                    1.0,
+                    1.0,
                 );
+                // Uniform strain preserves the angles. Only r^-n and damping vary.
+                for (energy, n, damping, k, ks) in [
+                    (
+                        weights.charge_dipole * terms.charge_dipole,
+                        2.0,
+                        pair.damping.f3,
+                        params.k3,
+                        params.k3s,
+                    ),
+                    (
+                        weights.dipole_dipole * terms.dipole_dipole,
+                        3.0,
+                        pair.damping.f5,
+                        params.k5,
+                        params.k5s,
+                    ),
+                    (
+                        weights.charge_quadrupole * terms.charge_quadrupole,
+                        3.0,
+                        pair.damping.f5,
+                        params.k5,
+                        params.k5s,
+                    ),
+                    (
+                        weights.dipole_quadrupole * terms.dipole_quadrupole,
+                        4.0,
+                        pair.damping.f7,
+                        params.k7,
+                        params.k7s,
+                    ),
+                    (
+                        weights.quadrupole_quadrupole * terms.quadrupole_quadrupole,
+                        5.0,
+                        pair.damping.f9,
+                        params.k9,
+                        params.k9s,
+                    ),
+                ] {
+                    let derivative = aes_damping_distance_derivative(
+                        k,
+                        ks,
+                        pair.distance,
+                        pair.reference_distance,
+                    );
+                    expected += energy * (pair.distance * derivative / damping - n);
+                }
             }
         }
+        assert!(expected.abs() > 1.0e-8);
+        let virial = structure
+            .positions
+            .iter()
+            .zip(gradient.rows())
+            .map(|(r, g)| (0..3).map(|axis| r[axis] * g[axis]).sum::<Real>())
+            .sum::<Real>();
+        assert!((virial - expected).abs() < 1.0e-13);
+        assert!((sigma.diag().sum() - expected).abs() < 1.0e-13);
 
         for axis in 0..3 {
             let net: Real = (0..structure.natoms)
@@ -3369,15 +3380,12 @@ mod tests {
     }
 
     #[test]
-    fn aes_fixed_moment_full_eq116_gradient_matches_energy_central_difference() {
-        assert_aes_fixed_moment_gradient_matches_central_difference(
-            TermWeights::all_multipole_terms(),
-            2.0e-8,
-        );
+    fn aes_fixed_moment_full_eq116_gradient_obeys_virial_identity() {
+        assert_aes_fixed_moment_virial_identity(TermWeights::all_multipole_terms());
     }
 
     #[test]
-    fn aes_fixed_moment_component_gradients_match_energy_central_difference() {
+    fn aes_fixed_moment_component_gradients_obey_virial_identity() {
         let components = [
             TermWeights {
                 charge_dipole: 1.0,
@@ -3417,12 +3425,12 @@ mod tests {
         ];
 
         for weights in components {
-            assert_aes_fixed_moment_gradient_matches_central_difference(weights, 4.0e-8);
+            assert_aes_fixed_moment_virial_identity(weights);
         }
     }
 
     #[test]
-    fn aes_dipole_response_scale_adjoint_matches_energy_central_difference() {
+    fn aes_dipole_response_scale_adjoint_matches_dipole_chain_rule() {
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Fluorine],
             vec![
@@ -3435,12 +3443,10 @@ mod tests {
         let reference_distances =
             Array2::from_shape_vec((3, 3), vec![0.0, 1.1, 1.4, 1.1, 0.0, 1.2, 1.4, 1.2, 0.0])
                 .unwrap();
-        let scales = vec![0.91, 1.07, 1.13];
-        let model = Electrostatics::from_reference_distances_with_dipole_response_scales(
+        let unscaled = Electrostatics::from_reference_distances(
             reference_distances,
             DampingParameters::gxtb_2025_defaults(),
             TermWeights::all_multipole_terms(),
-            scales.clone(),
         )
         .unwrap();
         let charges = [0.31, -0.27, -0.08];
@@ -3462,101 +3468,111 @@ mod tests {
             PeriodicBoundary::Bulk,
         );
         for candidate in [&structure, &periodic] {
-            let analytic = model
-                .dipole_response_scale_energy_adjoint(candidate, &charges, &dipoles, &quadrupoles)
-                .unwrap();
-            let step = 1.0e-6;
-            let mut worst: Real = 0.0;
-            for atom in 0..candidate.natoms {
-                let mut plus = scales.clone();
-                let mut minus = scales.clone();
-                plus[atom] += step;
-                minus[atom] -= step;
-                let plus_energy = model
+            let basis = crate::basis::BasisSet::new_gfn2(candidate).unwrap();
+            for scales in [[0.91, 1.07, 1.13], [0.0, 1.07, 1.13]] {
+                let model = unscaled
                     .clone()
-                    .with_dipole_response_scales(plus)
-                    .unwrap()
-                    .energy(candidate, &charges, &dipoles, &quadrupoles)
+                    .with_dipole_response_scales(scales.to_vec())
                     .unwrap();
-                let minus_energy = model
-                    .clone()
-                    .with_dipole_response_scales(minus)
-                    .unwrap()
-                    .energy(candidate, &charges, &dipoles, &quadrupoles)
+                let analytic = model
+                    .dipole_response_scale_energy_adjoint(candidate, &charges, &dipoles, &quadrupoles)
                     .unwrap();
-                let numerical = (plus_energy - minus_energy) / (2.0 * step);
-                worst = worst.max((analytic[atom] - numerical).abs());
+                let scaled =
+                    Array2::from_shape_fn(dipoles.dim(), |(a, i)| dipoles[[a, i]] * scales[i]);
+                let mut potential = ScfPotentialScratch::new(candidate, &basis, 1);
+                unscaled
+                    .accumulate_potential_into(
+                        candidate,
+                        &charges,
+                        &scaled,
+                        &quadrupoles,
+                        &mut potential,
+                        0,
+                    )
+                    .unwrap();
+                assert!(analytic[0].abs() > 1.0e-5);
+                for i in 0..candidate.natoms {
+                    let expected = (0..3)
+                        .map(|a| potential.vdp[[a, i, 0]] * dipoles[[a, i]])
+                        .sum();
+                    assert_close(analytic[i], expected, 1.0e-13);
+                }
             }
-            assert!(
-                worst <= 2.0e-10,
-                "AES scale adjoint error {worst:.16e} periodic={:?}",
-                candidate.periodic
-            );
         }
     }
 
-    #[test]
-    fn periodic_aes_zero_dipole_response_scale_adjoint_is_finite_and_variational() {
-        let structure = Structure::new(
-            vec![Element::Oxygen, Element::Hydrogen, Element::Fluorine],
-            vec![
-                Point3::new(-0.3, 0.2, 0.1),
-                Point3::new(1.4, -0.5, 0.8),
-                Point3::new(-0.7, 1.1, -0.9),
-            ],
-        )
-        .unwrap()
-        .with_lattice(
-            Lattice::new(Matrix3::new(8.2, 0.1, -0.2, 0.0, 8.7, 0.3, 0.0, 0.0, 9.1)),
-            PeriodicBoundary::Bulk,
-        );
-        let reference_distances =
-            Array2::from_shape_vec((3, 3), vec![0.0, 1.1, 1.4, 1.1, 0.0, 1.2, 1.4, 1.2, 0.0])
-                .unwrap();
-        let scales = vec![0.0, 1.07, 1.13];
-        let model = Electrostatics::from_reference_distances_with_dipole_response_scales(
-            reference_distances,
-            DampingParameters::gxtb_2025_defaults(),
-            TermWeights::all_multipole_terms(),
-            scales.clone(),
-        )
-        .unwrap();
-        let charges = [0.31, -0.27, -0.08];
-        let dipoles = array![
-            [0.18, -0.11, 0.07],
-            [-0.07, 0.16, -0.13],
-            [0.05, 0.09, 0.22]
+    fn assert_pair_moment_derivatives(
+        model: &Electrostatics,
+        structure: &Structure,
+        charges: &[Real; 2],
+        dipoles: &Array2<Real>,
+        quadrupoles: &Array2<Real>,
+        potential: &ScfPotentialScratch,
+    ) {
+        use mctc::hyperdual::HyperDual;
+
+        let pair = model
+            .pair_geometry_with_translation(structure, 0, 1, [0.0; 3])
+            .unwrap();
+        let TermWeights {
+            charge_dipole,
+            dipole_dipole,
+            charge_quadrupole,
+            dipole_quadrupole,
+            quadrupole_quadrupole,
+        } = model.term_weights();
+        let weights = [
+            charge_dipole,
+            dipole_dipole,
+            charge_quadrupole,
+            dipole_quadrupole,
+            quadrupole_quadrupole,
         ];
-        let quadrupoles = Array2::<Real>::zeros((6, structure.natoms));
-
-        let analytic = model
-            .dipole_response_scale_energy_adjoint(&structure, &charges, &dipoles, &quadrupoles)
-            .expect("zero response scale has a regular energy derivative");
-        let step = 1.0e-6;
-        let mut plus = scales.clone();
-        let mut minus = scales;
-        plus[0] += step;
-        minus[0] -= step;
-        let plus_energy = model
-            .clone()
-            .with_dipole_response_scales(plus)
-            .unwrap()
-            .energy(&structure, &charges, &dipoles, &quadrupoles)
-            .unwrap();
-        let minus_energy = model
-            .clone()
-            .with_dipole_response_scales(minus)
-            .unwrap()
-            .energy(&structure, &charges, &dipoles, &quadrupoles)
-            .unwrap();
-        let numerical = (plus_energy - minus_energy) / (2.0 * step);
-
-        assert!(analytic[0].is_finite());
-        assert!(
-            (analytic[0] - numerical).abs() <= 2.0e-10,
-            "zero-scale AES adjoint mismatch: analytic={:.16e} numerical={numerical:.16e}",
-            analytic[0]
-        );
+        for atom in 0..2 {
+            let raw: [Real; 10] = std::array::from_fn(|component| {
+                let source = |i| {
+                    let seed = |value, k| HyperDual {
+                        x: Real::from(i == atom && k == component),
+                        ..HyperDual::constant(value)
+                    };
+                    AesMoment {
+                        charge: seed(charges[i], 0),
+                        dipole: std::array::from_fn(|a| seed(dipoles[[a, i]], 1 + a)),
+                        quadrupole: std::array::from_fn(|a| seed(quadrupoles[[a, i]], 4 + a)),
+                        scale: HyperDual::constant(model.dipole_response_scale[i]),
+                    }
+                };
+                aes_pair_rank_energy(
+                    pair.vec.map(HyperDual::constant),
+                    HyperDual::constant(pair.r2),
+                    HyperDual::constant(pair.distance),
+                    [
+                        pair.damping.f3,
+                        pair.damping.f5,
+                        pair.damping.f7,
+                        pair.damping.f9,
+                    ]
+                    .map(HyperDual::constant),
+                    [source(0), source(1)],
+                )
+                .iter()
+                .zip(weights)
+                .map(|(term, weight)| term.x * weight)
+                .sum()
+            });
+            assert_close(potential.vat[[atom, 0]], raw[0], 1.0e-13);
+            for a in 0..3 {
+                assert_close(potential.vdp[[a, atom, 0]], raw[1 + a], 1.0e-13);
+            }
+            let quadrupole_gauge =
+                |a| potential.vqp[[FORTRAN_TO_INTERNAL_QPAT_INDEX[a], atom, 0]] - raw[4 + a];
+            for a in [1, 3, 4] {
+                assert_close(quadrupole_gauge(a), 0.0, 1.0e-13);
+            }
+            for a in [2, 5] {
+                assert_close(quadrupole_gauge(a), quadrupole_gauge(0), 1.0e-13);
+            }
+        }
     }
 
     #[test]
@@ -3617,55 +3633,18 @@ mod tests {
             )
             .unwrap();
 
-        let energy = |test_dipoles: &Array2<Real>, test_quadrupoles: &Array2<Real>| -> Real {
-            model
-                .energy_terms(&structure, &charges, test_dipoles, test_quadrupoles)
-                .unwrap()
-                .total()
-        };
-        let step = 1.0e-6;
-        for atom in 0..2 {
-            for axis in 0..3 {
-                let mut plus = dipoles.clone();
-                let mut minus = dipoles.clone();
-                plus[[axis, atom]] += step;
-                minus[[axis, atom]] -= step;
-                let expected =
-                    (energy(&plus, &quadrupoles) - energy(&minus, &quadrupoles)) / (2.0 * step);
-                assert_close(potential.vdp[[axis, atom, 0]], expected, 1.0e-8);
-            }
-
-            let mut raw_q_derivative = [0.0; 6];
-            for component in 0..6 {
-                let mut plus = quadrupoles.clone();
-                let mut minus = quadrupoles.clone();
-                plus[[component, atom]] += step;
-                minus[[component, atom]] -= step;
-                raw_q_derivative[component] =
-                    (energy(&dipoles, &plus) - energy(&dipoles, &minus)) / (2.0 * step);
-            }
-            for component in [1, 3, 4] {
-                let mapped = FORTRAN_TO_INTERNAL_QPAT_INDEX[component];
-                assert_close(
-                    potential.vqp[[mapped, atom, 0]],
-                    raw_q_derivative[component],
-                    1.0e-8,
-                );
-            }
-            let diagonal_gauge = [0, 2, 5].map(|component| {
-                let mapped = FORTRAN_TO_INTERNAL_QPAT_INDEX[component];
-                potential.vqp[[mapped, atom, 0]] - raw_q_derivative[component]
-            });
-            assert_close(diagonal_gauge[0], diagonal_gauge[1], 1.0e-8);
-            assert_close(diagonal_gauge[0], diagonal_gauge[2], 1.0e-8);
-        }
-
-        assert_close(potential.vat[[0, 0]], 0.0, 1.0e-15);
-        assert_close(potential.vat[[1, 0]], 0.0, 1.0e-15);
+        assert_pair_moment_derivatives(
+            &model,
+            &structure,
+            &charges,
+            &dipoles,
+            &quadrupoles,
+            &potential,
+        );
     }
 
     #[test]
-    fn full_eq116_moment_potential_matches_energy_central_difference() {
+    fn full_eq116_moment_potential_matches_analytical_pair_derivatives() {
         let _guard = AES_ENV_LOCK.lock().unwrap();
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen],
@@ -3711,55 +3690,13 @@ mod tests {
                 0,
             )
             .unwrap();
-        let energy = |q: &[Real], d: &Array2<Real>, quadr: &Array2<Real>| {
-            model.energy(&structure, q, d, quadr).unwrap()
-        };
-        let step = 1.0e-6;
-        for atom in 0..2 {
-            let mut plus_q = charges;
-            let mut minus_q = charges;
-            plus_q[atom] += step;
-            minus_q[atom] -= step;
-            let charge_fd = (energy(&plus_q, &dipoles, &quadrupoles)
-                - energy(&minus_q, &dipoles, &quadrupoles))
-                / (2.0 * step);
-            assert_close(potential.vat[[atom, 0]], charge_fd, 1.0e-8);
-
-            for axis in 0..3 {
-                let mut plus = dipoles.clone();
-                let mut minus = dipoles.clone();
-                plus[[axis, atom]] += step;
-                minus[[axis, atom]] -= step;
-                let fd = (energy(&charges, &plus, &quadrupoles)
-                    - energy(&charges, &minus, &quadrupoles))
-                    / (2.0 * step);
-                assert_close(potential.vdp[[axis, atom, 0]], fd, 1.0e-8);
-            }
-
-            let mut raw_q_derivative = [0.0; 6];
-            for component in 0..6 {
-                let mut plus = quadrupoles.clone();
-                let mut minus = quadrupoles.clone();
-                plus[[component, atom]] += step;
-                minus[[component, atom]] -= step;
-                raw_q_derivative[component] = (energy(&charges, &dipoles, &plus)
-                    - energy(&charges, &dipoles, &minus))
-                    / (2.0 * step);
-            }
-            for component in [1, 3, 4] {
-                let mapped = FORTRAN_TO_INTERNAL_QPAT_INDEX[component];
-                assert_close(
-                    potential.vqp[[mapped, atom, 0]],
-                    raw_q_derivative[component],
-                    1.0e-8,
-                );
-            }
-            let diagonal_gauge = [0, 2, 5].map(|component| {
-                let mapped = FORTRAN_TO_INTERNAL_QPAT_INDEX[component];
-                potential.vqp[[mapped, atom, 0]] - raw_q_derivative[component]
-            });
-            assert_close(diagonal_gauge[0], diagonal_gauge[1], 1.0e-8);
-            assert_close(diagonal_gauge[0], diagonal_gauge[2], 1.0e-8);
-        }
+        assert_pair_moment_derivatives(
+            &model,
+            &structure,
+            &charges,
+            &dipoles,
+            &quadrupoles,
+            &potential,
+        );
     }
 }

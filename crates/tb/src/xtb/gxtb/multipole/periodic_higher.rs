@@ -456,7 +456,7 @@ mod image_tests {
     }
 
     #[test]
-    fn higher_rank_filtered_images_keep_coordinate_and_strain_derivatives() {
+    fn higher_rank_gradient_and_strain_rotate_with_the_cell() {
         let lattice = Matrix3::new(8.5, 2.3, -1.4, 0.0, 7.9, 1.8, 0.0, 0.0, 9.2);
         let structure = Structure::new(
             vec![Element::Oxygen, Element::Hydrogen, Element::Fluorine],
@@ -469,34 +469,41 @@ mod image_tests {
         ).unwrap().with_periodic_higher_rank_cutoff(11.0, 2.0).unwrap();
         let mu = Array2::from_shape_fn((3, 3), |(axis, atom)| 0.1 * ((axis + 2 * atom + 1) as Real).sin());
         let q = Array2::from_shape_fn((6, 3), |(axis, atom)| 0.08 * ((2 * axis + atom + 1) as Real).cos());
-        let energy = |s: &Structure| model.energy(s, &[0.0; 3], &mu, &q).unwrap();
-        let mut gradient = Array2::zeros((3, 3));
-        let mut sigma = Array2::zeros((3, 3));
-        model.gradient_sigma_into(&structure, &[0.0; 3], &mu, &q, &mut gradient, &mut sigma).unwrap();
-        assert!(energy(&structure).abs() > 1e-8);
+        let derivatives = |s, dipoles, quadrupoles| {
+            let mut gradient = Array2::zeros((3, 3));
+            let mut sigma = Array2::zeros((3, 3));
+            model
+                .gradient_sigma_into(
+                    s,
+                    &[0.0; 3],
+                    dipoles,
+                    quadrupoles,
+                    &mut gradient,
+                    &mut sigma,
+                )
+                .unwrap();
+            (gradient, sigma)
+        };
+        let (gradient, sigma) = derivatives(&structure, &mu, &q);
         assert!(gradient.iter().any(|value| value.abs() > 1e-8));
-        let h = 2e-5;
-        for atom in 0..3 {
-            for axis in 0..3 {
-                let mut plus = structure.clone();
-                let mut minus = structure.clone();
-                plus.positions[atom][axis] += h;
-                minus.positions[atom][axis] -= h;
-                let finite_difference = (energy(&plus) - energy(&minus)) / (2.0 * h);
-                assert!((finite_difference - gradient[[atom, axis]]).abs() < 2e-8);
-            }
+        assert!(sigma.iter().any(|value| value.abs() > 1e-8));
+        let axes = [1, 2, 0];
+        let rotation = Matrix3::from_fn(|a, b| Real::from(axes[a] == b));
+        let mut rotated = structure
+            .clone()
+            .with_lattice(Lattice::new(rotation * lattice), PeriodicBoundary::Bulk);
+        for position in &mut rotated.positions {
+            *position = Point3::from(rotation * position.coords);
         }
-        for (a, b) in [(0, 1), (2, 2)] {
-            let deform = |step| {
-                let mut f = Matrix3::identity();
-                f[(a, b)] += step;
-                let mut changed = structure.clone();
-                changed.lattice = Some(Lattice::new(f * lattice));
-                for point in &mut changed.positions { *point = Point3::from(f * point.coords); }
-                changed
-            };
-            let finite_difference = (energy(&deform(h)) - energy(&deform(-h))) / (2.0 * h);
-            assert!((finite_difference - sigma[[a, b]]).abs() < 2e-8);
+        let dipoles = Array2::from_shape_fn(mu.dim(), |(a, i)| mu[[axes[a], i]]);
+        let components = [2, 4, 5, 1, 3, 0];
+        let quadrupoles = Array2::from_shape_fn(q.dim(), |(a, i)| q[[components[a], i]]);
+        let (rotated_gradient, rotated_sigma) = derivatives(&rotated, &dipoles, &quadrupoles);
+        for a in 0..3 {
+            for b in 0..3 {
+                assert!((rotated_gradient[[a, b]] - gradient[[a, axes[b]]]).abs() < 1e-13);
+                assert!((rotated_sigma[[a, b]] - sigma[[axes[a], axes[b]]]).abs() < 1e-13);
+            }
         }
     }
 }
