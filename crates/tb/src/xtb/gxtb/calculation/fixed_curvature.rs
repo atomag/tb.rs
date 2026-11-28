@@ -3,9 +3,7 @@
 
 use super::*;
 use crate::multicharge::eeqbc2025::Eeqbc2025SolveInput;
-use crate::repulsion::gxtb::{
-    repulsion_kernel_at, GxtbRepulsionChargeLaw, GxtbRepulsionPairParameters,
-};
+use crate::repulsion::gxtb::{repulsion_cartesian_curvature, GxtbRepulsionChargeLaw};
 use crate::scf::dense_fock::DenseFockInput;
 use crate::xtb::acp::{AcpModel, AcpParameters};
 use crate::xtb::gxtb::{
@@ -27,7 +25,7 @@ use crate::xtb::qvszp::{
     MolecularBasisDerivatives,
 };
 use mctc::hyperdual::HyperDual as Jet;
-use ndarray::{Array1, Array3};
+use ndarray::{Array1, Array3, ArrayView2};
 use std::collections::BTreeMap;
 
 struct Pair {
@@ -36,7 +34,6 @@ struct Pair {
     unit: [f64; 3],
     distance: f64,
     count: [f64; 3],
-    repulsion: Option<GxtbRepulsionPairParameters>,
 }
 
 impl Pair {
@@ -70,14 +67,7 @@ fn cn_derivatives(value: Option<f64>, slope: Option<f64>, cn: f64, eps: f64) -> 
     Ok([v, f, -0.5 * f / (cn + eps)])
 }
 
-const TERMS: [&str; 6] = [
-    "tb1",
-    "tb2",
-    "tb3",
-    "tb4",
-    "spin",
-    "current_charge_repulsion",
-];
+const TERMS: [&str; 5] = ["tb1", "tb2", "tb3", "tb4", "spin"];
 
 fn internal_cn_radial_derivatives(r: Real, rc: Real) -> [Real; 3] {
     let first = gxtb_internal_erf_count_derivative(r, rc);
@@ -86,6 +76,58 @@ fn internal_cn_radial_derivatives(r: Real, rc: Real) -> [Real; 3] {
         first,
         -2.0 * (INTERNAL_CN_KCN / rc).powi(2) * (r - rc) * first,
     ]
+}
+
+fn add_internal_cn_curvature(
+    structure: &Structure,
+    translations: ArrayView2<'_, Real>,
+    terms: &mut [(&mut Array2<Real>, &Array1<Real>)],
+) -> Result<()> {
+    let central = Array2::zeros((1, 3));
+    let translations = if translations.nrows() == 0 {
+        central.view()
+    } else {
+        translations
+    };
+    let cutoff2 = INTERNAL_CN_CUTOFF * INTERNAL_CN_CUTOFF;
+    for (i, &zi) in structure.elements.iter().enumerate() {
+        for (j, &zj) in structure.elements[..i].iter().enumerate() {
+            let delta = structure.positions[i] - structure.positions[j];
+            let rc =
+                CN_RCOV[zi.atomic_number() as usize - 1] + CN_RCOV[zj.atomic_number() as usize - 1];
+            for image in translations.rows() {
+                let vector = delta - nalgebra::Vector3::new(image[0], image[1], image[2]);
+                let r2 = vector.norm_squared();
+                if r2 == cutoff2 || r2 == 1.0e-12 {
+                    return Err(Error::InvalidInput(
+                        "internal CN curvature is undefined at the cutoff".into(),
+                    ));
+                }
+                if r2 > cutoff2 || r2 < 1.0e-12 {
+                    continue;
+                }
+                let r = r2.sqrt();
+                let [_, first, second] = internal_cn_radial_derivatives(r, rc);
+                let unit = vector / r;
+                let tangent = first / r;
+                for (hessian, gradient) in terms.iter_mut() {
+                    let weight = gradient[i] + gradient[j];
+                    for a in 0..3 {
+                        for b in 0..3 {
+                            let v = weight
+                                * ((second - tangent) * unit[a] * unit[b]
+                                    + tangent * Real::from(a == b));
+                            hessian[[3 * i + a, 3 * i + b]] += v;
+                            hessian[[3 * j + a, 3 * j + b]] += v;
+                            hessian[[3 * i + a, 3 * j + b]] -= v;
+                            hessian[[3 * j + a, 3 * i + b]] -= v;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 impl GxtbCalculation {
@@ -191,38 +233,42 @@ impl GxtbCalculation {
             cn,
             derivatives,
         )?;
-        for (i, &zi) in structure.elements.iter().enumerate() {
-            for (j, &zj) in structure.elements[..i].iter().enumerate() {
-                let vector = structure.positions[i] - structure.positions[j];
-                let r = vector.norm();
-                if r >= INTERNAL_CN_CUTOFF {
-                    continue;
-                }
-                let rc = CN_RCOV[zi.atomic_number() as usize - 1]
-                    + CN_RCOV[zj.atomic_number() as usize - 1];
-                let [_, first, second] = internal_cn_radial_derivatives(r, rc);
-                let unit = vector / r;
-                let tangent = first / r;
-                for (term, gradient) in [
-                    (&mut acp, &acp_cn),
-                    (&mut aes, &aes_cn),
-                    (&mut eht, &eht_cn),
-                ] {
-                    let weight = gradient[i] + gradient[j];
-                    for a in 0..3 {
-                        for b in 0..3 {
-                            let v = weight
-                                * ((second - tangent) * unit[a] * unit[b]
-                                    + tangent * Real::from(a == b));
-                            term.hessian[[3 * i + a, 3 * i + b]] += v;
-                            term.hessian[[3 * j + a, 3 * j + b]] += v;
-                            term.hessian[[3 * i + a, 3 * j + b]] -= v;
-                            term.hessian[[3 * j + a, 3 * i + b]] -= v;
-                        }
-                    }
-                }
-            }
-        }
+        let rep = model.repulsion();
+        let mut repulsion = repulsion_cartesian_curvature(
+            prepared.state.positions(),
+            prepared.state.translations(),
+            model.element_ids(),
+            model.atomic_numbers(),
+            cn,
+            derivatives,
+            state.qat[0].as_slice().ok_or_else(|| {
+                Error::InvalidInput("g-xTB repulsion curvature requires contiguous charges".into())
+            })?,
+            charges.first.view(),
+            charges.second.view(),
+            &rep.element.rep_alpha,
+            &rep.element.rep_cn,
+            GxtbRepulsionChargeLaw::linear(&rep.element.rep_zeff, &rep.element.rep_q),
+            &rep.parameters,
+        )?;
+        add_internal_cn_curvature(
+            structure,
+            prepared.state.translations(),
+            &mut [
+                (&mut acp.hessian, &acp_cn),
+                (&mut aes.hessian, &aes_cn),
+                (&mut eht.hessian, &eht_cn),
+                (&mut repulsion.hessian, &repulsion.coordination_adjoint),
+            ],
+        )?;
+        terms.insert(
+            "current_charge_repulsion",
+            NuclearEnergyTerm {
+                energy: repulsion.energy,
+                gradient: repulsion.gradient,
+                hessian: repulsion.hessian,
+            },
+        );
         terms.insert("acp", acp);
         terms.insert("aes", aes);
         terms.insert("h1_static", h1);
@@ -278,14 +324,12 @@ pub(super) fn charge_energy_terms(
     let d = n * 3;
     let cn0 = prepared.state.coordination_numbers().internal();
     let mut pairs = Vec::with_capacity(n * (n - 1) / 2);
-    let rep = model.repulsion();
     let numbers = model.atomic_numbers();
-    let types = model.element_ids();
     for i in 0..n {
         for j in 0..i {
             let delta = structure.positions[i] - structure.positions[j];
             let r = delta.norm();
-            if r * r <= 1e-12 || r == INTERNAL_CN_CUTOFF || r == rep.parameters.cutoff {
+            if r * r <= 1e-12 || r == INTERNAL_CN_CUTOFF {
                 return Err(Error::InvalidInput(
                     "undefined molecular charge curvature at a cutoff or coincident centers".into(),
                 ));
@@ -302,8 +346,6 @@ pub(super) fn charge_energy_terms(
                 unit: (delta / r).into(),
                 distance: r,
                 count,
-                repulsion: (r < rep.parameters.cutoff)
-                    .then(|| rep.parameters.pairs[[types[j], types[i]]]),
             });
         }
     }
@@ -348,7 +390,6 @@ pub(super) fn charge_energy_terms(
             out
         })
         .collect::<Vec<_>>();
-    let charge_law = GxtbRepulsionChargeLaw::linear(&rep.element.rep_zeff, &rep.element.rep_q);
     let mut result = TERMS.map(|_| NuclearEnergyTerm {
         energy: 0.,
         gradient: Array1::zeros(d),
@@ -390,7 +431,7 @@ pub(super) fn charge_energy_terms(
                     )
                 })
                 .collect();
-            let mut energies = [Jet::default(); 6];
+            let mut energies = [Jet::default(); TERMS.len()];
             for (s, sh) in shells.iter().enumerate() {
                 let i = sh.atom;
                 energies[0] =
@@ -424,28 +465,6 @@ pub(super) fn charge_energy_terms(
                         energies[4] = energies[4]
                             + shell_charge(1, s) * shell_charge(1, t) * (multiplicity * w);
                     }
-                }
-            }
-            let mut alpha = Vec::with_capacity(n);
-            let mut zeff = Vec::with_capacity(n);
-            for i in 0..n {
-                let z = numbers[i] - 1;
-                let shift = (cn[i] + Jet::constant(1e-12)).sqrt() - Jet::constant(1e-6);
-                alpha.push(
-                    (Jet::constant(1.) + shift * rep.element.rep_cn[z]) * rep.element.rep_alpha[z],
-                );
-                let v = qat[i].value;
-                zeff.push(qat[i].compose(
-                    charge_law.scaled_effective_charge(z, v),
-                    charge_law.scaled_effective_charge_derivative(z, v),
-                    charge_law.scaled_effective_charge_second_derivative(z),
-                ));
-            }
-            for p in &pairs {
-                if let Some(param) = p.repulsion {
-                    let a = alpha[p.i] * alpha[p.j] / (alpha[p.i] + alpha[p.j]);
-                    let g = repulsion_kernel_at(distance[p.i * n + p.j], a, param);
-                    energies[5] = energies[5] + zeff[p.i] * zeff[p.j] * g;
                 }
             }
             for (target, e) in result.iter_mut().zip(energies) {

@@ -8,6 +8,10 @@
 use mctc::env::Real;
 use ndarray::{Array1, Array2, ArrayView2, ArrayView3};
 
+#[path = "repulsion_curvature.rs"]
+mod curvature;
+pub use curvature::{repulsion_cartesian_curvature, GxtbRepulsionCurvature};
+
 /// g-xTB SI Eq. 53 quadratic effective-charge term weight for the decompiled binary path.
 ///
 /// The paper equation is `Zeff(q) = Zeff0 * (1 - kq*q + kq2*q^2)`. Current
