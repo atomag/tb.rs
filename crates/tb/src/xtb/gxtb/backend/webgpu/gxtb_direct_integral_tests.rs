@@ -308,6 +308,31 @@ fn reference_values(
     }
     out
 }
+
+fn reference_gradients(f: &IntegralFixture, p: IntegralPair, r: [f64; 3]) -> Vec<[f64; 3]> {
+    let row = f.cgto(p.indices[0] as usize, false);
+    let col = f.cgto(p.indices[1] as usize, false);
+    let radius2 = r.iter().map(|value| value * value).sum();
+    let (s, _, _, ds, ddi, ddj, dqi, dqj) =
+        multipole_grad_cgto_gxtb_ordered(&row, &col, radius2, &r, f64::from(f.params.values[0]));
+    let mut gradients = vec![[0.0; 3]; s.len() * 19];
+    for ((row, col), _) in s.indexed_iter() {
+        let offset = 19 * (row * s.ncols() + col);
+        for axis in 0..3 {
+            gradients[offset][axis] = ds[axis][[row, col]];
+            for mu in 0..3 {
+                gradients[offset + 1 + mu][axis] = ddi[axis][mu][[row, col]];
+                gradients[offset + 10 + mu][axis] = ddj[axis][mu][[row, col]];
+            }
+            for (mu, index) in [0, 1, 3, 2, 4, 5].into_iter().enumerate() {
+                gradients[offset + 4 + mu][axis] = dqi[axis][index][[row, col]];
+                gradients[offset + 13 + mu][axis] = dqj[axis][index][[row, col]];
+            }
+        }
+    }
+    gradients
+}
+
 #[test]
 fn direct_wgsl_integral_jets_match_spdf_cpu_values_gradients_and_basis_derivatives() {
     let context = WebGpuContext::request_blocking().expect("native WebGPU required");
@@ -326,9 +351,7 @@ fn direct_wgsl_integral_jets_match_spdf_cpu_values_gradients_and_basis_derivativ
         let offset = pair.indices[3] as usize;
         let row = f.cgto(pair.indices[0] as usize, false);
         let col = f.cgto(pair.indices[1] as usize, false);
-        let r2 = r.iter().map(|v| v * v).sum::<f64>();
-        let (_, _, _, ds, ddi, ddj, dqi, dqj) =
-            multipole_grad_cgto_gxtb_ordered(&row, &col, r2, &r, f64::from(f.params.values[0]));
+        let gradients = reference_gradients(&f, pair, r);
         for c in 0..values.len() {
             let jet = actual[offset + c];
             let e = (f64::from(jet.g[0]) - values[c]).abs();
@@ -348,20 +371,8 @@ fn direct_wgsl_integral_jets_match_spdf_cpu_values_gradients_and_basis_derivativ
                 assert!(error < 1e-6 + 8e-6 * expected.abs());
             }
             let ch = c % 19;
-            let e = c / 19;
-            let nr = 2 * row.angular + 1;
-            let nc = 2 * col.angular + 1;
-            let rr = e / nc;
-            let cc = e % nc;
-            assert!(rr < nr);
             for axis in 0..3 {
-                let expected = match ch {
-                    0 => ds[axis][[rr, cc]],
-                    1..=3 => ddi[axis][ch - 1][[rr, cc]],
-                    4..=9 => dqi[axis][[0, 1, 3, 2, 4, 5][ch - 4]][[rr, cc]],
-                    10..=12 => ddj[axis][ch - 10][[rr, cc]],
-                    _ => dqj[axis][[0, 1, 3, 2, 4, 5][ch - 13]][[rr, cc]],
-                };
+                let expected = gradients[c][axis];
                 let error = (f64::from(jet.g[axis + 1]) - expected).abs();
                 maxg = maxg.max(error);
                 assert!(

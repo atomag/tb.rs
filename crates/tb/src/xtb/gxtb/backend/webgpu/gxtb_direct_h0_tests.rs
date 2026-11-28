@@ -291,7 +291,13 @@ impl<'a> Graph<'a> {
         .unwrap()
     }
 }
-fn energy(f: &Fixture, pair: usize, r: [f64; 3], cn: [f64; 2], basis: Option<(bool, bool)>) -> f64 {
+fn reference(
+    f: &Fixture,
+    pair: usize,
+    r: [f64; 3],
+    cn: [f64; 2],
+    basis: Option<(bool, bool)>,
+) -> [f64; 6] {
     let p = f.pairs[pair];
     let original = f.normal.pairs[pair];
     let si = f.shells[p.indices[1] as usize];
@@ -307,6 +313,9 @@ fn energy(f: &Fixture, pair: usize, r: [f64; 3], cn: [f64; 2], basis: Option<(bo
             _ => None,
         },
     );
+    let normal_gradients = basis
+        .is_none()
+        .then(|| reference_gradients(&f.normal, original, r));
     let scaled = scaled_reference(
         &f.h0,
         original,
@@ -320,21 +329,28 @@ fn energy(f: &Fixture, pair: usize, r: [f64; 3], cn: [f64; 2], basis: Option<(bo
     let rad = f64::from(si.parameters[2]) + f64::from(sj.parameters[2]);
     let poly = |s: H0Shell| {
         let c = s.polynomial.map(f64::from);
-        1.0 + c[0] * (distance / rad).sqrt()
-            + c[1] * distance / rad
-            + c[2] * distance * distance / rad
+        let root = (distance / rad).sqrt();
+        let value = 1.0 + c[0] * root + c[1] * distance / rad + c[2] * distance * distance / rad;
+        let derivative = if distance >= 1e-12 {
+            (0.5 * c[0] / root + c[1] + 2.0 * c[2] * distance) / rad
+        } else {
+            0.0
+        };
+        (value, derivative)
     };
-    let h = 0.5
-        * (f64::from(si.parameters[0])
-            + f64::from(si.parameters[1]) * cn[0]
-            + f64::from(sj.parameters[0])
-            + f64::from(sj.parameters[1]) * cn[1])
-        * f64::from(p.weights[1])
-        * poly(si)
-        * poly(sj);
+    let (pi, dpi) = poly(si);
+    let (pj, dpj) = poly(sj);
+    let scale = 0.5 * f64::from(p.weights[1]);
+    let level = f64::from(si.parameters[0])
+        + f64::from(si.parameters[1]) * cn[0]
+        + f64::from(sj.parameters[0])
+        + f64::from(sj.parameters[1]) * cn[1];
+    let h = scale * level * pi * pj;
+    let radial = scale * level * (dpi * pj + pi * dpj);
+    let h_cn = [si, sj].map(|shell| scale * f64::from(shell.parameters[1]) * pi * pj);
     let ni = 2 * si.indices[2] as usize + 1;
     let nj = 2 * sj.indices[2] as usize + 1;
-    let mut energy = 0.0;
+    let mut out = [0.0; 6];
     for row in 0..nj {
         for col in 0..ni {
             let aoj = sj.indices[1] as usize + row;
@@ -343,44 +359,61 @@ fn energy(f: &Fixture, pair: usize, r: [f64; 3], cn: [f64; 2], basis: Option<(bo
             let w = f.source(f.layout.w(aoj, aoi));
             let e = row * ni + col;
             if p.flags[0] & 1 != 0 && distance >= 1e-12 && basis.is_none_or(|(h0, _)| h0) {
-                energy += f64::from(if basis.is_some() {
+                let weight = f64::from(if basis.is_some() {
                     p.weights[2]
                 } else {
                     p.weights[0]
-                }) * density
-                    * h
-                    * scaled[e];
+                }) * density;
+                let [overlap, dx, dy, dz] = scaled[e];
+                out[0] += weight * h * overlap;
+                if basis.is_none() {
+                    for (axis, derivative) in [dx, dy, dz].into_iter().enumerate() {
+                        out[1 + axis] +=
+                            weight * (h * derivative + overlap * radial * r[axis] / distance);
+                    }
+                    for (endpoint, derivative) in h_cn.into_iter().enumerate() {
+                        out[4 + endpoint] += weight * overlap * derivative;
+                    }
+                }
             }
             if p.flags[0] & 2 != 0 && basis.is_none_or(|(h0, _)| !h0) {
-                let v = &normal[e * 19..(e + 1) * 19];
                 let vs = f.source(f.layout.scalar_potential + si.indices[3] as usize)
                     + f.source(f.layout.scalar_potential + sj.indices[3] as usize);
-                let mut sum = (-0.5 * density * vs - w) * v[0];
-                for c in 0..3 {
-                    sum -= 0.5 * density * f.field(i, c, false) * v[1 + c];
-                    if p.flags[0] & 8 == 0 {
-                        sum -= 0.5 * density * f.field(j, c, false) * v[10 + c];
-                    }
-                }
-                for c in 0..6 {
-                    sum -= 0.5 * density * f.field(i, c, true) * v[4 + c];
-                    if p.flags[0] & 8 == 0 {
-                        sum -= 0.5 * density * f.field(j, c, true) * v[13 + c];
-                    }
-                }
-                energy += f64::from(if basis.is_some() {
+                let weight = f64::from(if basis.is_some() {
                     p.weights[3]
                 } else {
                     p.weights[0]
-                }) * sum;
+                });
+                let density = -0.5 * density * weight;
+                let mut weights = [0.0; 19];
+                weights[0] = density * vs - weight * w;
+                for c in 0..3 {
+                    weights[1 + c] = density * f.field(i, c, false);
+                    if p.flags[0] & 8 == 0 {
+                        weights[10 + c] = density * f.field(j, c, false);
+                    }
+                }
+                for c in 0..6 {
+                    weights[4 + c] = density * f.field(i, c, true);
+                    if p.flags[0] & 8 == 0 {
+                        weights[13 + c] = density * f.field(j, c, true);
+                    }
+                }
+                for (channel, weight) in weights.into_iter().enumerate() {
+                    let index = e * 19 + channel;
+                    out[0] += weight * normal[index];
+                    if let Some(gradients) = &normal_gradients {
+                        for axis in 0..3 {
+                            out[1 + axis] += weight * gradients[index][axis];
+                        }
+                    }
+                }
             }
         }
     }
-    energy
+    out
 }
-fn check(f: &Fixture, actual: &[[f32; 40]], onsite: &[[f32; 40]]) -> [f64; 4] {
-    let mut max = [0.0_f64; 4];
-    let h = 2e-5;
+fn check(f: &Fixture, actual: &[[f32; 40]], onsite: &[[f32; 40]]) {
     for pair in 0..f.pairs.len() {
         let p = f.pairs[pair];
         let r = f.normal.displacement(f.normal.pairs[pair]);
@@ -393,15 +426,10 @@ fn check(f: &Fixture, actual: &[[f32; 40]], onsite: &[[f32; 40]]) -> [f64; 4] {
             f64::from(f.atoms[j].position_cn[3]),
         ];
         let mut expected = [0.0; 40];
-        expected[3] = energy(f, pair, r, cn, None);
+        let [energy, dx, dy, dz, dcni, dcnj] = reference(f, pair, r, cn, None);
+        expected[3] = energy;
         if p.flags[0] & 4 != 0 {
-            for c in 0..3 {
-                let mut plus = r;
-                let mut minus = r;
-                plus[c] += h;
-                minus[c] -= h;
-                let gradient = (energy(f, pair, plus, cn, None) - energy(f, pair, minus, cn, None))
-                    / (2.0 * h);
+            for (c, gradient) in [dx, dy, dz].into_iter().enumerate() {
                 if i != j {
                     expected[c] = gradient;
                     expected[4 + c] = -gradient;
@@ -420,21 +448,15 @@ fn check(f: &Fixture, actual: &[[f32; 40]], onsite: &[[f32; 40]]) -> [f64; 4] {
                 }
             }
         }
-        for e in 0..2 {
-            let mut plus = cn;
-            let mut minus = cn;
-            plus[e] += h;
-            minus[e] -= h;
-            expected[24 + e] =
-                (energy(f, pair, r, plus, None) - energy(f, pair, r, minus, None)) / (2.0 * h);
-        }
+        expected[24] = dcni;
+        expected[25] = dcnj;
         for (slot, basis) in [
             (28, (false, true)),
             (29, (false, false)),
             (30, (true, true)),
             (31, (true, false)),
         ] {
-            expected[slot] = energy(f, pair, r, cn, Some(basis));
+            expected[slot] = reference(f, pair, r, cn, Some(basis))[0];
         }
         let normal = reference_values(&f.normal, f.normal.pairs[pair], r, None);
         let ni = 2 * si.indices[2] as usize + 1;
@@ -474,16 +496,6 @@ fn check(f: &Fixture, actual: &[[f32; 40]], onsite: &[[f32; 40]]) -> [f64; 4] {
         }
         for c in 0..40 {
             let error = (f64::from(actual[pair][c]) - expected[c]).abs();
-            let category = if c >= 32 {
-                3
-            } else if c >= 28 {
-                2
-            } else if c >= 24 {
-                1
-            } else {
-                0
-            };
-            max[category] = max[category].max(error);
             assert!(
                 actual[pair][c].is_finite() && error < 2e-6 + 2e-5 * expected[c].abs(),
                 "H0 pair={pair} component={c} gpu={} expected={} error={error:e}",
@@ -510,16 +522,15 @@ fn check(f: &Fixture, actual: &[[f32; 40]], onsite: &[[f32; 40]]) -> [f64; 4] {
         );
         assert!((f64::from(actual[24]) - p * f64::from(s.parameters[1])).abs() < 1e-6);
     }
-    max
 }
 #[test]
-fn direct_wgsl_h0_pulay_dual_basis_and_anisotropy_chain_match_f64_and_fd() {
+fn direct_wgsl_h0_pulay_dual_basis_and_anisotropy_match_analytical_f64() {
     let context = WebGpuContext::request_blocking().expect("native WebGPU required");
     let f = Fixture::new();
     let graph = Graph::new(&context, &f);
     let (actual, onsite, status) = graph.run();
     assert_eq!(status, 0);
-    let m = check(&f, &actual, &onsite);
+    check(&f, &actual, &onsite);
     let before = context.telemetry.snapshot();
     assert_eq!(graph.run(), (actual, onsite, 0));
     let io = context.telemetry.snapshot().delta_since(before);
@@ -527,10 +538,6 @@ fn direct_wgsl_h0_pulay_dual_basis_and_anisotropy_chain_match_f64_and_fd() {
     assert_eq!(io.buffer_allocations, 0);
     assert_eq!(io.pipeline_compilations, 0);
     assert_eq!(io.dispatches, 7);
-    eprintln!(
-        "DIRECT_WGSL h0_dual_chain gradient_strain={} cn={} basis={} anisotropy={}",
-        m[0], m[1], m[2], m[3]
-    );
 }
 #[test]
 fn direct_wgsl_h0_explicit_potential_order_strain_and_invalid_sources() {
