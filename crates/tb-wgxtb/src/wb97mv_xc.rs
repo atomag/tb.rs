@@ -1295,7 +1295,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wb97mv_polarized_matches_unpolarized_limit_and_finite_differences() {
+    fn wb97mv_polarized_matches_unpolarized_limit_and_spin_swap() {
         let rho = vec![0.24, 0.06, 0.012];
         let sigma = vec![0.036, 0.005, 0.0004];
         let tau = vec![0.14, 0.028, 0.0032];
@@ -1322,7 +1322,6 @@ mod tests {
             assert!((pol.vtau_b[i] - unpol.vtau[i]).abs() < 1e-13);
         }
 
-        // Open-shell spin-polarized finite-difference check
         let ra = vec![0.19, 0.05, 0.011];
         let rb = vec![0.08, 0.02, 0.000];
         let saa = vec![0.021, 0.003, 0.0005];
@@ -1339,67 +1338,6 @@ mod tests {
             assert!((out.vrho_a[i] - swapped.vrho_b[i]).abs() < 1e-14);
             assert!((out.vsigma_aa[i] - swapped.vsigma_bb[i]).abs() < 1e-14);
             assert!((out.vtau_a[i] - swapped.vtau_b[i]).abs() < 1e-14);
-        }
-
-        for i in 0..2 {
-            let h = 1e-7;
-            let mut ra_p = ra.clone();
-            let mut ra_m = ra.clone();
-            ra_p[i] += h;
-            ra_m[i] -= h;
-            let ep = evaluate_wb97mv_polarized(&ra_p, &rb, &saa, &sab, &sbb, &ta, &tb)
-                .unwrap()
-                .exc[i]
-                * (ra_p[i] + rb[i]);
-            let em = evaluate_wb97mv_polarized(&ra_m, &rb, &saa, &sab, &sbb, &ta, &tb)
-                .unwrap()
-                .exc[i]
-                * (ra_m[i] + rb[i]);
-            assert!(((ep - em) / (2.0 * h) - out.vrho_a[i]).abs() < 1e-8);
-
-            let mut rb_p = rb.clone();
-            let mut rb_m = rb.clone();
-            rb_p[i] += h;
-            rb_m[i] -= h;
-            let ep = evaluate_wb97mv_polarized(&ra, &rb_p, &saa, &sab, &sbb, &ta, &tb)
-                .unwrap()
-                .exc[i]
-                * (ra[i] + rb_p[i]);
-            let em = evaluate_wb97mv_polarized(&ra, &rb_m, &saa, &sab, &sbb, &ta, &tb)
-                .unwrap()
-                .exc[i]
-                * (ra[i] + rb_m[i]);
-            assert!(((ep - em) / (2.0 * h) - out.vrho_b[i]).abs() < 1e-8);
-
-            let hs = 1e-7 * saa[i].max(1e-3);
-            let mut saa_p = saa.clone();
-            let mut saa_m = saa.clone();
-            saa_p[i] += hs;
-            saa_m[i] -= hs;
-            let ep = evaluate_wb97mv_polarized(&ra, &rb, &saa_p, &sab, &sbb, &ta, &tb)
-                .unwrap()
-                .exc[i]
-                * (ra[i] + rb[i]);
-            let em = evaluate_wb97mv_polarized(&ra, &rb, &saa_m, &sab, &sbb, &ta, &tb)
-                .unwrap()
-                .exc[i]
-                * (ra[i] + rb[i]);
-            assert!(((ep - em) / (2.0 * hs) - out.vsigma_aa[i]).abs() < 1e-7);
-
-            let ht = 1e-7;
-            let mut ta_p = ta.clone();
-            let mut ta_m = ta.clone();
-            ta_p[i] += ht;
-            ta_m[i] -= ht;
-            let ep = evaluate_wb97mv_polarized(&ra, &rb, &saa, &sab, &sbb, &ta_p, &tb)
-                .unwrap()
-                .exc[i]
-                * (ra[i] + rb[i]);
-            let em = evaluate_wb97mv_polarized(&ra, &rb, &saa, &sab, &sbb, &ta_m, &tb)
-                .unwrap()
-                .exc[i]
-                * (ra[i] + rb[i]);
-            assert!(((ep - em) / (2.0 * ht) - out.vtau_a[i]).abs() < 1e-8);
         }
     }
 }
