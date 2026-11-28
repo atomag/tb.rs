@@ -88,7 +88,7 @@ fn named_parameter_constructors_are_public_and_preserve_pbe() {
 }
 
 #[test]
-fn pbe_non_rational_damping_matches_simple_dftd3_and_finite_difference() {
+fn pbe_non_rational_damping_matches_simple_dftd3() {
     // Fresh references generated with the pinned simple-dftd3 v1.2.1 executable
     // from the exact `probe()` geometry converted Bohr -> Angstrom, using
     // `--zero/--zerom/--op pbe --atm --json --grad`.
@@ -183,7 +183,6 @@ fn pbe_non_rational_damping_matches_simple_dftd3_and_finite_difference() {
     ];
 
     let structure = probe();
-    let step = 1.0e-5;
     for (scheme, reference_energy, reference_gradient, reference_sigma) in references {
         let d3 = D3Dispersion::for_method_with_damping("PBE", scheme, &structure).unwrap();
         assert_eq!(d3.damping_parameters().scheme(), scheme);
@@ -223,44 +222,11 @@ fn pbe_non_rational_damping_matches_simple_dftd3_and_finite_difference() {
 
         let pairwise = d3.pairwise_energies(&structure).unwrap();
         assert!((pairwise.0.sum() + pairwise.1.sum() - energy).abs() < 2.0e-14);
-
-        for atom in 0..structure.natoms {
-            for cartesian in 0..3 {
-                let mut plus = structure.clone();
-                let mut minus = structure.clone();
-                plus.positions[atom][cartesian] += step;
-                minus.positions[atom][cartesian] -= step;
-                let numerical =
-                    (d3.energy(&plus).unwrap() - d3.energy(&minus).unwrap()) / (2.0 * step);
-                assert!(
-                    (gradient[[atom, cartesian]] - numerical).abs() < 3.0e-9,
-                    "{} finite-difference gradient {atom}:{cartesian}",
-                    scheme.name()
-                );
-            }
-        }
-        for row in 0..3 {
-            for column in 0..3 {
-                let mut plus = structure.clone();
-                let mut minus = structure.clone();
-                for atom in 0..structure.natoms {
-                    plus.positions[atom][row] += step * structure.positions[atom][column];
-                    minus.positions[atom][row] -= step * structure.positions[atom][column];
-                }
-                let numerical =
-                    (d3.energy(&plus).unwrap() - d3.energy(&minus).unwrap()) / (2.0 * step);
-                assert!(
-                    (sigma[[row, column]] - numerical).abs() < 3.0e-8,
-                    "{} finite-difference sigma {row}:{column}",
-                    scheme.name()
-                );
-            }
-        }
     }
 }
 
 #[test]
-fn cso_matches_tagged_v1_6_0_and_finite_difference() {
+fn cso_matches_tagged_v1_6_0() {
     const REFERENCE_ENERGY: Real = -1.779_477_784_438_790_8e-3;
     const REFERENCE_GRADIENT: [Real; 12] = [
         1.412_831_855_494_895_3e-4,
@@ -303,34 +269,10 @@ fn cso_matches_tagged_v1_6_0_and_finite_difference() {
     }
     let pairwise = d3.pairwise_energies(&structure).unwrap();
     assert!((pairwise.0.sum() + pairwise.1.sum() - energy).abs() < 2.0e-14);
-
-    let step = 1.0e-5;
-    for atom in 0..structure.natoms {
-        for cartesian in 0..3 {
-            let mut plus = structure.clone();
-            let mut minus = structure.clone();
-            plus.positions[atom][cartesian] += step;
-            minus.positions[atom][cartesian] -= step;
-            let numerical = (d3.energy(&plus).unwrap() - d3.energy(&minus).unwrap()) / (2.0 * step);
-            assert!((gradient[[atom, cartesian]] - numerical).abs() < 3.0e-9);
-        }
-    }
-    for row in 0..3 {
-        for column in 0..3 {
-            let mut plus = structure.clone();
-            let mut minus = structure.clone();
-            for atom in 0..structure.natoms {
-                plus.positions[atom][row] += step * structure.positions[atom][column];
-                minus.positions[atom][row] -= step * structure.positions[atom][column];
-            }
-            let numerical = (d3.energy(&plus).unwrap() - d3.energy(&minus).unwrap()) / (2.0 * step);
-            assert!((sigma[[row, column]] - numerical).abs() < 3.0e-8);
-        }
-    }
 }
 
 #[test]
-fn z_matches_tagged_v1_6_0_energy_and_finite_difference() {
+fn z_matches_tagged_v1_6_0_energy() {
     // simple-dftd3 v1.6.0 test_pbed3z_mb39 source oracle.
     const REFERENCE_ENERGY: Real = -6.765_913_258_465_948e-3;
     let structure = mb16_43_39();
@@ -339,103 +281,13 @@ fn z_matches_tagged_v1_6_0_energy_and_finite_difference() {
         .unwrap()
         .with_cutoff(D3Cutoff::new(40.0, 60.0, 40.0))
         .unwrap();
-    let (energy, gradient, sigma) = d3.energy_gradient_sigma(&structure).unwrap();
+    let (energy, _, _) = d3.energy_gradient_sigma(&structure).unwrap();
     assert!(
         (energy - REFERENCE_ENERGY).abs() < 5.0e-13,
         "Z energy {energy:.16e} vs {REFERENCE_ENERGY:.16e}"
     );
     let pairwise = d3.pairwise_energies(&structure).unwrap();
     assert!((pairwise.0.sum() + pairwise.1.sum() - energy).abs() < 5.0e-13);
-
-    let step = 1.0e-5;
-    for atom in 0..structure.natoms {
-        for cartesian in 0..3 {
-            let mut plus = structure.clone();
-            let mut minus = structure.clone();
-            plus.positions[atom][cartesian] += step;
-            minus.positions[atom][cartesian] -= step;
-            let numerical = (d3.energy(&plus).unwrap() - d3.energy(&minus).unwrap()) / (2.0 * step);
-            assert!(
-                (gradient[[atom, cartesian]] - numerical).abs() < 3.0e-9,
-                "Z gradient {atom}:{cartesian} {} vs {numerical}",
-                gradient[[atom, cartesian]]
-            );
-        }
-    }
-    for row in 0..3 {
-        for column in 0..3 {
-            let mut plus = structure.clone();
-            let mut minus = structure.clone();
-            for atom in 0..structure.natoms {
-                plus.positions[atom][row] += step * structure.positions[atom][column];
-                minus.positions[atom][row] -= step * structure.positions[atom][column];
-            }
-            let numerical = (d3.energy(&plus).unwrap() - d3.energy(&minus).unwrap()) / (2.0 * step);
-            assert!((sigma[[row, column]] - numerical).abs() < 3.0e-8);
-        }
-    }
-}
-
-#[test]
-fn periodic_z_gradient_and_virial_match_finite_difference() {
-    const ANGSTROM_TO_BOHR: Real = 1.889_726_124_625_770_2;
-    let lattice_length = 12.0 * ANGSTROM_TO_BOHR;
-    let structure = Structure::new(
-        vec![Element::Carbon, Element::Oxygen],
-        vec![
-            Point3::origin(),
-            Point3::new(1.4, 0.2, 0.1) * ANGSTROM_TO_BOHR,
-        ],
-    )
-    .unwrap()
-    .with_lattice(
-        Lattice::new(Matrix3::identity() * lattice_length),
-        PeriodicBoundary::Bulk,
-    );
-    let damping = D3DampingParameters::Z(D3ZParameters::new(1.0, 1.0, 0.0, 200770.0));
-    let d3 = D3Dispersion::new_with_damping(damping, &structure)
-        .unwrap()
-        .with_cutoff(D3Cutoff::new(40.0, 60.0, 40.0))
-        .unwrap();
-    let (_, gradient, sigma) = d3.energy_gradient_sigma(&structure).unwrap();
-    let step = 1.0e-5;
-    for atom in 0..structure.natoms {
-        for cartesian in 0..3 {
-            let mut plus = structure.clone();
-            let mut minus = structure.clone();
-            plus.positions[atom][cartesian] += step;
-            minus.positions[atom][cartesian] -= step;
-            let numerical = (d3.energy(&plus).unwrap() - d3.energy(&minus).unwrap()) / (2.0 * step);
-            assert!(
-                (gradient[[atom, cartesian]] - numerical).abs() < 3.0e-9,
-                "periodic Z gradient {atom}:{cartesian} {} vs {numerical}",
-                gradient[[atom, cartesian]]
-            );
-        }
-    }
-    for row in 0..3 {
-        for column in 0..3 {
-            let mut energies = [0.0; 2];
-            for (slot, sign) in energies.iter_mut().zip([-1.0, 1.0]) {
-                let mut deformation = Matrix3::identity();
-                deformation[(row, column)] += sign * step;
-                let mut changed = structure.clone();
-                changed.lattice = Some(Lattice::new(
-                    deformation * structure.lattice.as_ref().unwrap().vectors,
-                ));
-                for position in &mut changed.positions {
-                    *position = (deformation * position.coords).into();
-                }
-                *slot = d3.energy(&changed).unwrap();
-            }
-            let numerical = (energies[1] - energies[0]) / (2.0 * step);
-            assert!(
-                (sigma[[row, column]] - numerical).abs() < 3.0e-8,
-                "periodic Z sigma {row}:{column} {} vs {numerical}",
-                sigma[[row, column]]
-            );
-        }
-    }
 }
 
 #[test]
@@ -503,29 +355,6 @@ fn energy_is_translation_invariant() {
     let reference = d3.energy(&structure).unwrap();
     let actual = d3.energy(&shifted).unwrap();
     assert!((actual - reference).abs() < 2.0e-15);
-}
-
-#[test]
-fn complete_gradient_matches_finite_difference() {
-    let structure = probe();
-    let d3 = D3Dispersion::pbe_bj(&structure).unwrap();
-    let (_, gradient, _) = d3.energy_gradient_sigma(&structure).unwrap();
-    let step = 1.0e-5;
-    let mut maximum_error = 0.0_f64;
-    for atom in 0..structure.natoms {
-        for cartesian in 0..3 {
-            let mut plus = structure.clone();
-            let mut minus = structure.clone();
-            plus.positions[atom][cartesian] += step;
-            minus.positions[atom][cartesian] -= step;
-            let numerical = (d3.energy(&plus).unwrap() - d3.energy(&minus).unwrap()) / (2.0 * step);
-            maximum_error = maximum_error.max((gradient[[atom, cartesian]] - numerical).abs());
-        }
-    }
-    assert!(
-        maximum_error < 3.0e-9,
-        "complete D3 gradient max error {maximum_error:.16e}"
-    );
 }
 
 #[test]

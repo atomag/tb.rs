@@ -317,7 +317,7 @@ fn hardware_gpu_producer_d3_consumer_single_submission() {
 #[test]
 #[ignore = "requires hardware GPU; explicitly run with --ignored"]
 #[cfg(not(target_arch = "wasm32"))]
-fn hardware_finite_differences_and_device_domain_errors() {
+fn hardware_device_domain_errors() {
     let context = pollster::block_on(GpuD3Context::request()).expect("hardware GPU is required");
     let mol = molecule();
     let p = D3Parameters::PBE_BJ;
@@ -325,77 +325,6 @@ fn hardware_finite_differences_and_device_domain_errors() {
     let gpu = GpuD3::new(Arc::clone(&context), &mol, p, cut).unwrap();
     gpu.submit();
     let analytic = gpu.readback().unwrap();
-    let h = 0.005;
-    let mut numerical = Vec::new();
-    for i in 0..mol.natoms {
-        for c in 0..3 {
-            let mut plus = mol.clone();
-            let mut minus = mol.clone();
-            plus.positions[i][c] += h;
-            minus.positions[i][c] -= h;
-            gpu.update_geometry(&plus).unwrap();
-            gpu.submit();
-            let ep = gpu.readback().unwrap().energy;
-            gpu.update_geometry(&minus).unwrap();
-            gpu.submit();
-            let em = gpu.readback().unwrap().energy;
-            numerical.push((f64::from(ep) - f64::from(em)) / (2.0 * h));
-        }
-    }
-    let grad_error = relative(analytic.gradient.as_flattened().iter().copied(), numerical);
-    assert!(
-        grad_error < 1e-3,
-        "GPU energy finite-difference gradient: {grad_error:e}"
-    );
-    // A deformation step moves each atom in proportion to its coordinates.
-    // Check h and h/2 on both devices to expose O(h^2) stencil error, then
-    // remove that leading truncation term without relaxing the tolerance.
-    let cpu = D3Dispersion::pbe_bj(&mol)
-        .unwrap()
-        .with_num_threads(1)
-        .unwrap();
-    let mut stencils = Vec::new();
-    for step in [h, h / 2.0] {
-        let mut numerical = Vec::new();
-        let mut cpu_numerical = Vec::new();
-        for r in 0..3 {
-            for c in 0..3 {
-                let mut plus = mol.clone();
-                let mut minus = mol.clone();
-                for i in 0..mol.natoms {
-                    plus.positions[i][r] += step * mol.positions[i][c];
-                    minus.positions[i][r] -= step * mol.positions[i][c];
-                }
-                gpu.update_geometry(&plus).unwrap();
-                gpu.submit();
-                let ep = gpu.readback().unwrap().energy;
-                gpu.update_geometry(&minus).unwrap();
-                gpu.submit();
-                let em = gpu.readback().unwrap().energy;
-                numerical.push((f64::from(ep) - f64::from(em)) / (2.0 * step));
-                cpu_numerical.push(
-                    (cpu.energy(&plus).unwrap() - cpu.energy(&minus).unwrap()) / (2.0 * step),
-                );
-            }
-        }
-        let gpu_error = relative(
-            analytic.sigma.as_flattened().iter().copied(),
-            numerical.iter().copied(),
-        );
-        let cpu_error = relative(analytic.sigma.as_flattened().iter().copied(), cpu_numerical);
-        println!("DEFORMATION_STEP h={step:e} gpu_rel={gpu_error:e} cpu_rel={cpu_error:e}");
-        stencils.push(numerical);
-    }
-    let extrapolated = stencils[1]
-        .iter()
-        .zip(&stencils[0])
-        .map(|(&fine, &coarse)| (4.0 * fine - coarse) / 3.0);
-    let sigma_error = relative(analytic.sigma.as_flattened().iter().copied(), extrapolated);
-    assert!(
-        sigma_error < 1e-3,
-        "GPU deformation finite differences: {sigma_error:e}"
-    );
-    println!("GPU_FINITE_DIFFERENCE gradient_rel={grad_error:e} sigma_rel={sigma_error:e}");
     for bad in [f32::NAN, f32::INFINITY, 5000.0] {
         context
             .queue

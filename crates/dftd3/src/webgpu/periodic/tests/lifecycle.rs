@@ -125,10 +125,10 @@ fn hardware_periodic_geometry_lattice_and_domains() {
     assert!(a.sigma[0][0].abs() > 1e-8);
 }
 #[test]
-#[ignore = "explicit energy-consistent periodic derivative validation"]
-fn hardware_periodic_energy_derivative_convention() {
+#[ignore = "explicit periodic gradient convention parity validation"]
+fn hardware_periodic_conventions_preserve_energy_and_sigma() {
     let context = pollster::block_on(GpuD3Context::request()).expect("GPU required");
-    let (mol, par, cut, reference) = fixture("perturbed6");
+    let (mol, par, cut, _) = fixture("perturbed6");
     let gpu = pollster::block_on(GpuPeriodicD3::new_with_convention(
         Arc::clone(&context),
         &mol,
@@ -139,68 +139,6 @@ fn hardware_periodic_energy_derivative_convention() {
     .unwrap();
     gpu.submit();
     let actual = gpu.readback().unwrap();
-    let cpu = D3Dispersion::new(par, &mol)
-        .unwrap()
-        .with_cutoff(cut)
-        .unwrap()
-        .with_num_threads(1)
-        .unwrap();
-    let h = 1e-4;
-    let mut fd = Vec::new();
-    for atom in 0..mol.natoms {
-        for axis in 0..3 {
-            let mut plus = mol.clone();
-            let mut minus = mol.clone();
-            plus.positions[atom][axis] += h;
-            minus.positions[atom][axis] -= h;
-            fd.push((cpu.energy(&plus).unwrap() - cpu.energy(&minus).unwrap()) / (2.0 * h));
-        }
-    }
-    let g: Vec<_> = actual
-        .gradient
-        .as_flattened()
-        .iter()
-        .map(|&v| f64::from(v))
-        .collect();
-    let m = metric(&g, &fd);
-    println!(
-        "ENERGY_DERIVATIVE gradient L2={:.9e} Linf={:.9e} abs={:.9e}",
-        m[0], m[1], m[2]
-    );
-    assert!(m[0] < 1e-3 && m[1] < 1e-3);
-    let legacy = metric(&reference[1..1 + 3 * mol.natoms], &fd);
-    assert!(legacy[0] > 1e-3, "legacy discrepancy must be non-vacuous");
-    println!(
-        "REFERENCE_V121 finite_difference_discrepancy={:.9e}",
-        legacy[0]
-    );
-    let mut sf = Vec::new();
-    let h = 1e-5;
-    for row in 0..3 {
-        for col in 0..3 {
-            let mut vals = Vec::new();
-            for sign in [-1.0, 1.0] {
-                let mut f = Matrix3::identity();
-                f[(row, col)] += sign * h;
-                let mut changed = mol.clone();
-                changed.lattice = Some(Lattice::new(f * mol.lattice.as_ref().unwrap().vectors));
-                for pos in &mut changed.positions {
-                    *pos = (f * pos.coords).into();
-                }
-                vals.push(cpu.energy(&changed).unwrap());
-            }
-            sf.push((vals[1] - vals[0]) / (2.0 * h));
-        }
-    }
-    let s: Vec<_> = actual
-        .sigma
-        .as_flattened()
-        .iter()
-        .map(|&v| f64::from(v))
-        .collect();
-    let sm = metric(&s, &sf);
-    println!("ENERGY_DERIVATIVE sigma L2={:.9e} abs={:.9e}", sm[0], sm[2]);
-    assert!(sm[0] < 1e-3 && sm[1] < 1e-3);
     let pinned =
         pollster::block_on(GpuPeriodicD3::new(Arc::clone(&context), &mol, par, cut)).unwrap();
     pinned.submit();

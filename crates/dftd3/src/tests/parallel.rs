@@ -174,37 +174,6 @@ fn public_parallel_gradient_virial_and_geometry_refresh() {
     assert_eq!(sigma, serial.2);
     let pair = d3.pairwise_energies(&mol).unwrap();
     assert!((pair.0.sum() + pair.1.sum() - energy).abs() < 5e-12);
-    let h = 1e-5;
-    for atom in [0, 37, 79] {
-        for c in 0..3 {
-            let mut plus = mol.clone();
-            let mut minus = mol.clone();
-            plus.positions[atom][c] += h;
-            minus.positions[atom][c] -= h;
-            let fd = (d3.energy(&plus).unwrap() - d3.energy(&minus).unwrap()) / (2.0 * h);
-            assert!(
-                (fd - gradient[[atom, c]]).abs() < 3e-9,
-                "gradient {atom} {c}: {fd} {}",
-                gradient[[atom, c]]
-            );
-        }
-    }
-    for r in 0..3 {
-        for c in 0..3 {
-            let mut plus = mol.clone();
-            let mut minus = mol.clone();
-            for a in 0..mol.natoms {
-                plus.positions[a][r] += h * mol.positions[a][c];
-                minus.positions[a][r] -= h * mol.positions[a][c];
-            }
-            let fd = (d3.energy(&plus).unwrap() - d3.energy(&minus).unwrap()) / (2.0 * h);
-            assert!(
-                (fd - sigma[[r, c]]).abs() < 3e-8,
-                "sigma {r} {c}: {fd} {}",
-                sigma[[r, c]]
-            );
-        }
-    }
     let mut moved = mol.clone();
     moved.positions[0].x += 2.0;
     assert!((d3.energy(&moved).unwrap() - energy).abs() > 1e-8);

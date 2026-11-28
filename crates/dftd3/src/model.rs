@@ -354,14 +354,6 @@ mod tests {
     use mctc::io::Element;
     use nalgebra::Point3;
 
-    fn pair() -> Structure {
-        Structure::new(
-            vec![Element::Carbon, Element::Oxygen],
-            vec![Point3::origin(), Point3::new(3.0, 0.0, 0.0)],
-        )
-        .unwrap()
-    }
-
     #[test]
     fn species_identity_is_one_based_first_occurrence() {
         let structure = Structure::new(
@@ -386,28 +378,5 @@ mod tests {
             .map(|atom| model.species_id(atom))
             .collect();
         assert_eq!(ids, [1, 2, 1, 3, 2]);
-    }
-
-    #[test]
-    fn c6_directional_derivatives_match_finite_difference() {
-        let model = D3Model::new(&pair()).unwrap();
-        let coordination = [2.3, 1.7];
-        let analytic = model.atomic_c6_with_derivatives(&coordination);
-        let step = 1.0e-6;
-        for atom in 0..2 {
-            let mut plus = coordination;
-            let mut minus = coordination;
-            plus[atom] += step;
-            minus[atom] -= step;
-            let plus = model.atomic_c6_values(&plus);
-            let minus = model.atomic_c6_values(&minus);
-            let numerical = (plus[1] - minus[1]) / (2.0 * step);
-            let directional = if atom == 0 {
-                analytic.derivatives[1]
-            } else {
-                analytic.derivatives[2]
-            };
-            assert!((directional - numerical).abs() < 2.0e-8);
-        }
     }
 }

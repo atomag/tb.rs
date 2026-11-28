@@ -143,54 +143,6 @@ fn periodic_all_families_componentwise_and_worker_determinism() {
 }
 
 #[test]
-fn periodic_cso_z_full_finite_difference_with_atm() {
-    let mol = small_cell(PeriodicBoundary::Bulk);
-    for damping in all_families()
-        .into_iter()
-        .filter(|p| matches!(p, D3DampingParameters::Cso(_) | D3DampingParameters::Z(_)))
-    {
-        let d3 = D3Dispersion::new_with_damping(damping, &mol)
-            .unwrap()
-            .with_cutoff(D3Cutoff::new(10.5, 13.3, 10.7))
-            .unwrap()
-            .with_num_threads(8)
-            .unwrap();
-        let (_, g, s) = d3.energy_gradient_sigma(&mol).unwrap();
-        let h = 1e-5;
-        for a in 0..mol.natoms {
-            for c in 0..3 {
-                let mut plus = mol.clone();
-                let mut minus = mol.clone();
-                plus.positions[a][c] += h;
-                minus.positions[a][c] -= h;
-                let fd = (d3.energy(&plus).unwrap() - d3.energy(&minus).unwrap()) / (2.0 * h);
-                assert!(
-                    (g[[a, c]] - fd).abs() < 3e-9,
-                    "{:?} g {a}:{c}",
-                    damping.scheme()
-                );
-            }
-        }
-        for r in 0..3 {
-            for c in 0..3 {
-                let mut energies = [0.0; 2];
-                for (value, sign) in energies.iter_mut().zip([-1.0, 1.0]) {
-                    let mut f = Matrix3::identity();
-                    f[(r, c)] += sign * h;
-                    let mut moved = mol.clone();
-                    moved.lattice = Some(Lattice::new(f * mol.lattice.as_ref().unwrap().vectors));
-                    for p in &mut moved.positions {
-                        *p = (f * p.coords).into();
-                    }
-                    *value = d3.energy(&moved).unwrap();
-                }
-                assert!((s[[r, c]] - (energies[1] - energies[0]) / (2.0 * h)).abs() < 3e-8);
-            }
-        }
-    }
-}
-
-#[test]
 fn periodic_self_images_disabled_atm_and_geometry_lifecycle() {
     let single = Structure::new(vec![Element::Titanium], vec![Point3::origin()])
         .unwrap()

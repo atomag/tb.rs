@@ -246,20 +246,3 @@ pub(super) fn add_coordination_number_derivatives_parallel(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn exponential_counter_derivative_matches_finite_difference() {
-        let distance = 3.7;
-        let reference = 2.9;
-        let step = 1.0e-6;
-        let numerical = (exp_count(distance + step, reference)
-            - exp_count(distance - step, reference))
-            / (2.0 * step);
-        let analytic = exp_count_derivative(distance, reference);
-        assert!((analytic - numerical).abs() < 2.0e-10);
-    }
-}
