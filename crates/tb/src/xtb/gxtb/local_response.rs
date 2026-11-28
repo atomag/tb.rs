@@ -285,23 +285,27 @@ mod tests {
         (r,s,p)
     }
     #[test]
-    fn local_energy_fock_overlap_and_hessian_match() {
-        let (r,s,p)=sample();let h=1e-4;
-        let d=Array2::from_shape_fn((8,8),|(i,j)|0.1*((i*j+2) as f64).cos());
-        let mut f=vec![Array2::zeros((8,8));2];r.add_fock(&s,&p,&mut f).unwrap();
-        let mut sp=s.clone();sp+=&(&d*h);let mut sm=s.clone();sm-=&(&d*h);
-        let mut adj=Array2::zeros((8,8));r.add_overlap_adjoint(&s,&p,&mut adj,1.).unwrap();
-        let fd=(r.energy(&sp,&p).unwrap()-r.energy(&sm,&p).unwrap())/(2.*h);
-        assert!((fd-adj.iter().zip(&d).map(|(a,b)|a*b).sum::<f64>()).abs()<1e-9);
+    fn local_fock_and_overlap_adjoint_integrate_to_energy() {
+        let (response, overlap, density) = sample();
+        let direction = Array2::from_shape_fn((8, 8), |(i, j)| 0.1 * ((i * j + 2) as f64).cos());
+        let energy = response.energy(&overlap, &density).unwrap();
+        let displaced_overlap = &overlap + &direction;
+        let midpoint_overlap = &overlap + &(&direction * 0.5);
+        let mut adjoint = Array2::zeros((8, 8));
+        response
+            .add_overlap_adjoint(&midpoint_overlap, &density, &mut adjoint, 1.0)
+            .unwrap();
+        let difference = response.energy(&displaced_overlap, &density).unwrap() - energy;
+        assert!((difference - (&adjoint * &direction).sum()).abs() < 1e-12);
         for spin in 0..2 {
-            let mut pp=p.clone();let mut pm=p.clone();pp[spin]+=&(&d*h);pm[spin]-=&(&d*h);
-            let ep=r.energy(&s,&pp).unwrap();let em=r.energy(&s,&pm).unwrap();
-            let analytic=f[spin].iter().zip(&d).map(|(a,b)|a*b).sum::<f64>();
-            assert!(((ep-em)/(2.*h)-analytic).abs()<1e-9);
-            let mut fp=vec![Array2::zeros((8,8));2];let mut fm=fp.clone();
-            r.add_fock(&s,&pp,&mut fp).unwrap();r.add_fock(&s,&pm,&mut fm).unwrap();
-            let curvature=fp[spin].iter().zip(&fm[spin]).zip(&d).map(|((a,b),d)|(a-b)*d/(2.*h)).sum::<f64>();
-            assert!(((ep+em-2.*r.energy(&s,&p).unwrap())/(h*h)-curvature).abs()<1e-7);
+            let mut midpoint = density.clone();
+            midpoint[spin] += &(&direction * 0.5);
+            let mut fock = vec![Array2::zeros((8, 8)); 2];
+            response.add_fock(&overlap, &midpoint, &mut fock).unwrap();
+            let mut displaced_density = density.clone();
+            displaced_density[spin] += &direction;
+            let difference = response.energy(&overlap, &displaced_density).unwrap() - energy;
+            assert!((difference - (&fock[spin] * &direction).sum()).abs() < 1e-12);
         }
     }
     #[test]
