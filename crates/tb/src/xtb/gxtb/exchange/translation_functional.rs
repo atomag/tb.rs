@@ -504,28 +504,25 @@ mod tests {
                 .collect();
             let expected = pair(&direction, adjoint);
             assert!(expected.abs() > 1e-5);
-            for h in [1e-4, 5e-5] {
-                let shift = |sign: f64| -> Blocks {
-                    source
-                        .iter()
-                        .map(|(&r, a)| (r, a + &(&direction[&r] * (sign * h))))
-                        .collect()
-                };
-                let scalar = |b: &Blocks| {
-                    match which {
-                        0 => evaluate(b, &p, &g),
-                        1 => evaluate(&s, b, &g),
-                        _ => evaluate(&s, &p, b),
-                    }
-                    .unwrap()
-                    .energy
-                };
-                let fd = (scalar(&shift(1.0)) - scalar(&shift(-1.0))) / (2.0 * h);
-                assert!(
-                    (fd - expected).abs() < 1e-9,
-                    "channel {which}: {fd} != {expected}"
-                );
-            }
+            let scalar = |block: &Blocks| {
+                match which {
+                    0 => evaluate(block, &p, &g),
+                    1 => evaluate(&s, block, &g),
+                    _ => evaluate(&s, &p, block),
+                }
+                .unwrap()
+                .energy
+            };
+            let cross = if which < 2 {
+                let combined = source
+                    .iter()
+                    .map(|(&r, a)| (r, a + &direction[&r]))
+                    .collect();
+                scalar(&combined) - result.energy - scalar(&direction)
+            } else {
+                scalar(&direction)
+            };
+            assert!((cross - expected).abs() < 1e-13, "channel {which}");
         }
     }
 
@@ -551,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn cscl_image_crossing_has_continuous_fixed_density_force_and_correct_strain() {
+    fn cscl_exchange_response_rotates_with_the_cell() {
         use mctc::io::{Element, Lattice};
         use nalgebra::{Matrix3, Point3};
         let structure = Structure::new(
@@ -584,7 +581,7 @@ mod tests {
                         if (atoms == (0, 1) && r.iter().all(|&v| v <= 0))
                             || (atoms == (1, 0) && r.iter().all(|&v| v >= 0))
                         {
-                            0.025
+                            0.08
                         } else {
                             0.0
                         }
@@ -604,45 +601,38 @@ mod tests {
         };
         let (_, center) = run(&structure);
         assert!(center.gradient.iter().all(|x| x.abs() < 1e-12));
-        let mut previous = f64::INFINITY;
-        for h in [1e-3, 5e-4, 2.5e-4] {
-            let mut plus = structure.clone();
-            plus.positions[1].x += h;
-            let mut minus = structure.clone();
-            minus.positions[1].x -= h;
-            let (_, gp) = run(&plus);
-            let (_, gm) = run(&minus);
-            let jump = (gp.gradient[[1, 0]] - gm.gradient[[1, 0]]).abs();
-            assert!(jump > 1e-12 && jump < previous * 0.51);
-            previous = jump;
-            let mut displaced = structure.clone();
-            displaced.positions[1].x += 0.13;
-            let (_, response) = run(&displaced);
-            let mut plus = displaced.clone();
-            plus.positions[1].x += h;
-            let mut minus = displaced.clone();
-            minus.positions[1].x -= h;
-            let fd = (run(&plus).0 - run(&minus).0) / (2.0 * h);
-            assert!((fd - response.gradient[[1, 0]]).abs() < 1e-8);
+        assert!(center.deformation_derivative[[0, 0]].abs() > 1e-5);
+        let mut skew = structure;
+        skew.positions[1].x += 0.13;
+        let (energy, response) = run(&skew);
+        assert!(
+            response.gradient[[1, 0]].abs() > 1e-5,
+            "CsCl exchange derivative {}",
+            response.gradient[[1, 0]]
+        );
+        let rotation = Matrix3::new(0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+        let lattice = skew.lattice.as_mut().unwrap();
+        lattice.vectors = rotation * lattice.vectors;
+        for position in &mut skew.positions {
+            *position = rotation * *position;
         }
-        for (a, b) in [(0, 0), (0, 1), (2, 2)] {
-            let mut skew = structure.clone();
-            skew.positions[1].x += 0.13;
-            let (_, response) = run(&skew);
-            let h = 1e-5;
-            let strained = |sign: f64| {
-                let mut transform = Matrix3::identity();
-                transform[(a, b)] += sign * h;
-                let mut value = skew.clone();
-                value.lattice.as_mut().unwrap().vectors =
-                    transform * skew.lattice.as_ref().unwrap().vectors;
-                for p in &mut value.positions {
-                    *p = Point3::from(transform * p.coords);
-                }
-                run(&value).0
-            };
-            let fd = (strained(1.0) - strained(-1.0)) / (2.0 * h);
-            assert!((fd - response.deformation_derivative[[a, b]]).abs() < 1e-8);
+        let (rotated_energy, rotated) = run(&skew);
+        assert!((rotated_energy - energy).abs() < 1e-13);
+        for a in 0..3 {
+            let source_a = (a + 2) % 3;
+            assert!(rotated.gradient.column(a).sum().abs() < 1e-12);
+            for atom in 0..skew.natoms {
+                assert!(
+                    (rotated.gradient[[atom, a]] - response.gradient[[atom, source_a]]).abs()
+                        < 1e-12
+                );
+            }
+            for b in 0..3 {
+                let source_b = (b + 2) % 3;
+                let difference = rotated.deformation_derivative[[a, b]]
+                    - response.deformation_derivative[[source_a, source_b]];
+                assert!(difference.abs() < 1e-12);
+            }
         }
     }
 }

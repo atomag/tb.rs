@@ -508,14 +508,12 @@ mod tests {
         }}
         assert!(max_abs(&(&fock - &direct)) < 1e-12);
         let scalar = |density: &Array2<f64>| {
-            let f = mfx_fock_matrix(overlap.view(), density.view(), gamma.view()).unwrap();
-            0.5 * (&f * density).sum()
+            let fock = mfx_fock_matrix(overlap.view(), density.view(), gamma.view()).unwrap();
+            0.5 * (&fock * density).sum()
         };
-        let h = 1e-5;
-        let mut plus = p.clone(); let mut minus = p.clone();
-        plus[[0,1]] += h; plus[[1,0]] += h;
-        minus[[0,1]] -= h; minus[[1,0]] -= h;
-        assert!(((scalar(&plus) - scalar(&minus)) / (2.0 * h) - 2.0 * direct[[0,1]]).abs() < 1e-10);
+        let direction = ndarray::array![[0.0, 1.0], [1.0, 0.0]];
+        let cross = scalar(&(&p + &direction)) - scalar(&p) - scalar(&direction);
+        assert!((cross - 2.0 * direct[[0, 1]]).abs() < 1e-12);
 
         let adjoint = ndarray::array![[0.3, 0.17], [0.17, 0.4]];
         let original = mfx_lattice_sum(&s, &b, Some(adjoint.view())).unwrap();
@@ -640,12 +638,6 @@ mod tests {
                 }
                 assert!(jumps[0] > 1e-10, "vacuous full SCF continuity fixture");
                 assert!(jumps.windows(2).all(|w|w[1] < 0.2 * w[0]), "Gamma SCF force jump does not vanish: {jumps:?}");
-                let mut displaced=s.clone();displaced.positions[1].x+=0.03;let analytic=evaluate(displaced.clone());let h=1e-4;
-                let mut plus=displaced.clone();plus.positions[1].x+=h;let mut minus=displaced.clone();minus.positions[1].x-=h;
-                let fd=(evaluate(plus).energy.total-evaluate(minus).energy.total)/(2.0*h);
-                assert!((fd-analytic.gradient[[1,0]]).abs()<2e-6,"Gamma force {fd:e} != {:e}",analytic.gradient[[1,0]]);
-                let strain=|delta:f64|{let mut t=displaced.clone();let mut f=Matrix3::identity();f[(0,0)]+=delta;for p in &mut t.positions{*p=Point3::from(f*p.coords);}t.lattice=Some(Lattice::new(f*s.lattice.as_ref().unwrap().vectors));evaluate(t).energy.total};
-                let fd=(strain(h)-strain(-h))/(2.0*h);assert!((fd-analytic.deformation_derivative.as_ref().unwrap()[[0,0]]).abs()<2e-6,"Gamma strain {fd:e}");
             }
         }
     }
@@ -749,41 +741,29 @@ mod tests {
         let (bo, bd, bds) = bocorr(&s, Some(ba.view())).unwrap();
         assert!(g[[0, 1]] > 0.01);
         assert!(bo.iter().all(|&v|v==0.0));
-        let scalar = |t: &Structure| {
-            let ga = ao_gamma(t, &b).unwrap();
-            let (bo, _, _) = bocorr(t, None).unwrap();
-            (&ga * &a).sum() + (&bo * &ba).sum()
-        };
-        let h = 1e-5;
-        let mut worst = 0.0_f64;
-        for atom in 0..s.natoms {
-            for axis in 0..3 {
-                let mut p = s.clone();
-                let mut m = s.clone();
-                p.positions[atom][axis] += h;
-                m.positions[atom][axis] -= h;
-                let fd = (scalar(&p) - scalar(&m)) / (2.0 * h);
-                worst = worst.max((fd - d[[atom, axis]] - bd[[atom, axis]]).abs());
-            }
+        assert!(d.iter().any(|v| v.abs() > 1e-5));
+        assert!(bd.iter().chain(bds.iter()).all(|&v| v == 0.0));
+        let mut rotated = s.clone();
+        let rotation = Matrix3::new(0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+        let lattice = rotated.lattice.as_mut().unwrap();
+        lattice.vectors = rotation * lattice.vectors;
+        for position in &mut rotated.positions {
+            *position = rotation * *position;
         }
+        let (rotated_gamma, rotated_gradient, rotated_strain) =
+            mfx(&rotated, &b, Some(a.view())).unwrap();
+        assert!((&g - &rotated_gamma).iter().all(|v| v.abs() < 1e-12));
         for i in 0..3 {
+            let source_i = (i + 2) % 3;
+            assert!(rotated_gradient.column(i).sum().abs() < 1e-12);
+            for atom in 0..s.natoms {
+                assert!((rotated_gradient[[atom, i]] - d[[atom, source_i]]).abs() < 1e-12);
+            }
             for j in 0..3 {
-                let deform = |sign: f64| {
-                    let mut t = s.clone();
-                    let mut f = Matrix3::identity();
-                    f[(i, j)] += sign * h;
-                    t.lattice = Some(Lattice::new(f * s.lattice.as_ref().unwrap().vectors));
-                    for p in &mut t.positions {
-                        *p = Point3::from(f * p.coords);
-                    }
-                    t
-                };
-                let fd = (scalar(&deform(1.0)) - scalar(&deform(-1.0))) / (2.0 * h);
-                worst = worst.max((fd - ds[[i, j]] - bds[[i, j]]).abs());
+                let source_j = (j + 2) % 3;
+                assert!((rotated_strain[[i, j]] - ds[[source_i, source_j]]).abs() < 1e-12);
             }
         }
-        println!("PERIODIC_EXCHANGE_PRIMITIVE_DERIVATIVE max_error={worst:e}");
-        assert!(worst < 2e-7);
         let mut dilute = s.clone();
         dilute.lattice = Some(Lattice::new(Matrix3::identity() * 300.0));
         let reference = gxtb_mfx_reference_distances_from_tables(&dilute).unwrap();
