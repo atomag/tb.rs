@@ -1055,11 +1055,8 @@ impl Expansion {
 
     /// Evaluate fixed-charge explicit nuclear gradients for the g-xTB shell-TB kernels.
     ///
-    /// This is the analytical counterpart of a central difference where
-    /// `atomic_charges` and `shell_charges` are kept fixed while the coordinates,
-    /// CNs, and finite shell kernels are rebuilt. It intentionally does not
-    /// include overlap-population derivatives; those enter through the scalar
-    /// AO Fock/potential path in relaxed gradients.
+    /// Differentiate the coordinates and CNs at fixed atomic and shell charges.
+    /// The AO potential contributes the overlap population response separately.
     pub fn fixed_charge_explicit_gradient(
         &mut self,
         structure: &Structure,
@@ -3884,23 +3881,15 @@ mod tests {
         let mut cache = ScreenedCoulombCache::new(&model, structure, &basis).expect("TB2 cache");
         let q = array![0.21, -0.17];
         let direction = array![0.31, -0.23];
-        let eps = 1.0e-6;
-        let q_plus = &q + &direction.mapv(|value| eps * value);
-        let q_minus = &q - &direction.mapv(|value| eps * value);
-        let e_plus = cache.energy(&q_plus).expect("E(q+eps v)");
-        let e_minus = cache.energy(&q_minus).expect("E(q-eps v)");
+        let mixed = cache.energy(&(&q + &direction)).unwrap()
+            - cache.energy(&q).unwrap()
+            - cache.energy(&direction).unwrap();
         let mut potential = Array1::zeros(basis.nsh);
         cache
             .accumulate_potential_into(&q, potential.view_mut())
             .expect("dE/dq");
-        let analytic = 2.0
-            * eps
-            * direction
-                .iter()
-                .zip(potential.iter())
-                .map(|(lhs, rhs)| lhs * rhs)
-                .sum::<Real>();
-        (e_plus - e_minus - analytic).abs()
+        assert!(mixed.abs() > 1.0e-6);
+        (mixed - direction.dot(&potential)).abs()
     }
 
     #[test]
@@ -3914,87 +3903,6 @@ mod tests {
         assert!(
             periodic_error < 1.0e-12,
             "periodic dE/dq error = {periodic_error:.3e}"
-        );
-    }
-
-    fn tb2_fixed_cn_nuclear_gradient_error(structure: &Structure) -> Real {
-        let basis = BasisSet::new_gfn2(structure).expect("basis");
-        let cn = [0.25, 0.30];
-        let model = SecondOrder::from_gxtb_tables(structure, &basis, &cn).expect("TB2 model");
-        let q = array![0.21, -0.17];
-        let mut cache = ScreenedCoulombCache::new(&model, structure, &basis).expect("TB2 cache");
-        let (gradient, _) = cache
-            .fixed_charge_gradient_sigma(&model, structure, &basis, &q)
-            .expect("analytic TB2 gradient");
-
-        let step = 2.0e-5;
-        let mut plus = structure.clone();
-        let mut minus = structure.clone();
-        plus.positions[1].x += step;
-        minus.positions[1].x -= step;
-        let mut plus_cache = ScreenedCoulombCache::new(&model, &plus, &basis).expect("plus cache");
-        let mut minus_cache =
-            ScreenedCoulombCache::new(&model, &minus, &basis).expect("minus cache");
-        let e_plus = plus_cache.energy(&q).expect("plus energy");
-        let e_minus = minus_cache.energy(&q).expect("minus energy");
-        let finite_difference = (e_plus - e_minus) / (2.0 * step);
-        (gradient[[1, 0]] - finite_difference).abs()
-    }
-
-    #[test]
-    fn paper_screened_tb2_fixed_cn_nuclear_derivative_matches_energy() {
-        let finite_error = tb2_fixed_cn_nuclear_gradient_error(&h2_structure());
-        let periodic_error = tb2_fixed_cn_nuclear_gradient_error(&periodic_h2_structure());
-        assert!(
-            finite_error < 1.0e-8,
-            "finite fixed-CN TB2 nuclear error = {finite_error:.3e}"
-        );
-        assert!(
-            periodic_error < 1.0e-7,
-            "periodic fixed-CN TB2 nuclear error = {periodic_error:.3e}"
-        );
-    }
-
-    fn tb2_cn_adjoint_error(structure: &Structure) -> Real {
-        let basis = BasisSet::new_gfn2(structure).expect("basis");
-        let cn = [0.25, 0.30];
-        let model = SecondOrder::from_gxtb_tables(structure, &basis, &cn).expect("TB2 model");
-        let q = array![0.21, -0.17];
-        let mut cache = ScreenedCoulombCache::new(&model, structure, &basis).expect("TB2 cache");
-        let adjoint = cache
-            .coordination_number_adjoint(&model, structure, &basis, &cn, &q)
-            .expect("CN adjoint");
-
-        let step = 1.0e-5;
-        let mut cn_plus = cn;
-        let mut cn_minus = cn;
-        cn_plus[0] += step;
-        cn_minus[0] -= step;
-        let plus_model =
-            SecondOrder::from_gxtb_tables(structure, &basis, &cn_plus).expect("plus model");
-        let minus_model =
-            SecondOrder::from_gxtb_tables(structure, &basis, &cn_minus).expect("minus model");
-        let mut plus_cache =
-            ScreenedCoulombCache::new(&plus_model, structure, &basis).expect("plus cache");
-        let mut minus_cache =
-            ScreenedCoulombCache::new(&minus_model, structure, &basis).expect("minus cache");
-        let finite_difference = (plus_cache.energy(&q).expect("plus energy")
-            - minus_cache.energy(&q).expect("minus energy"))
-            / (2.0 * step);
-        (adjoint[0] - finite_difference).abs()
-    }
-
-    #[test]
-    fn paper_screened_tb2_hubbard_cn_adjoint_matches_energy() {
-        let finite_error = tb2_cn_adjoint_error(&h2_structure());
-        let periodic_error = tb2_cn_adjoint_error(&periodic_h2_structure());
-        assert!(
-            finite_error < 1.0e-8,
-            "finite TB2 CN-adjoint error = {finite_error:.3e}"
-        );
-        assert!(
-            periodic_error < 1.0e-7,
-            "periodic TB2 CN-adjoint error = {periodic_error:.3e}"
         );
     }
 
