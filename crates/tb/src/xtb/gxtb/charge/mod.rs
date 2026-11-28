@@ -213,6 +213,9 @@ pub struct ScreenedCoulombCache {
 }
 
 mod curvature;
+mod third_order_derivatives;
+
+use third_order_derivatives::ThirdOrderDerivatives;
 
 impl ScreenedCoulombCache {
     pub fn new(model: &SecondOrder, structure: &Structure, basis: &BasisSet) -> Result<Self> {
@@ -440,6 +443,7 @@ pub struct Expansion {
     second_order_cache: Option<ScreenedCoulombCache>,
     second_order_structure: Structure,
     third_order: ThirdOrder,
+    third_order_derivatives: Option<ThirdOrderDerivatives>,
     fourth_order: FourthOrder,
     /// Lattice translations the shell-TB kernels were built with. A single
     /// zero row for molecules; the shared explicit-image list for crystals.
@@ -542,6 +546,7 @@ impl Expansion {
             second_order_cache,
             second_order_structure: structure.clone(),
             third_order,
+            third_order_derivatives: None,
             fourth_order,
             translations,
             first_order_offsite_potential: None,
@@ -621,6 +626,49 @@ impl Expansion {
 
     pub(crate) fn translations(&self) -> ArrayView2<'_, Real> {
         self.translations.view()
+    }
+
+    fn contract_third_order_derivatives(
+        &mut self,
+        structure: &Structure,
+        basis: &BasisSet,
+        coordination_numbers: &[Real],
+        charges: ArrayView1<'_, Real>,
+        response: Option<ArrayView1<'_, Real>>,
+        out: &mut GxtbShellTbFixedChargeGradient,
+    ) -> Result<Array1<Real>> {
+        let build = || {
+            ThirdOrderDerivatives::new(
+                structure,
+                basis,
+                self.second_order.shell_hardness(),
+                self.translations.view(),
+            )
+        };
+        let local;
+        let derivatives = if structure.positions == self.second_order_structure.positions {
+            let cached = &mut self.third_order_derivatives;
+            if cached
+                .as_ref()
+                .is_none_or(|data| !data.matches_basis(basis))
+            {
+                *cached = Some(build());
+            }
+            cached.as_ref().expect("prepared TB3 geometry derivatives")
+        } else {
+            local = build();
+            &local
+        };
+        let weight = |s: usize, t: usize| {
+            let (qs, qt) = (charges[s], charges[t]);
+            let charge_product = if let Some(dq) = &response {
+                2.0 * qs * dq[s] * qt + qs * qs * dq[t]
+            } else {
+                qs * qs * qt
+            };
+            self.third_order.shell_hubbard_derivatives[s] * charge_product / 3.0
+        };
+        derivatives.contract(structure, basis, coordination_numbers, weight, out)
     }
 
     pub fn fourth_order(&self) -> &FourthOrder {
@@ -1120,7 +1168,6 @@ impl Expansion {
         let mut out = GxtbShellTbFixedChargeGradient::new(structure.natoms);
         let mut d_edcn_tb1_onsite = Array1::zeros(structure.natoms);
         let mut d_edcn_tb1_offsite = Array1::zeros(structure.natoms);
-        let mut d_edcn_tb3 = Array1::zeros(structure.natoms);
 
         // TB2 is evaluated through one variationally closed cache.  The
         // explicit coordinate derivative and the Hubbard/CN adjoint therefore
@@ -1238,90 +1285,14 @@ impl Expansion {
             }
         }
 
-        // Differentiate the same current-release shell-cubic TB3 functional used by
-        // the production energy and potential, including the identical image-summed tau.
-        for ish in 0..basis.nsh {
-            let iat = basis.sh2at[ish];
-            let local_i = ish - basis.ish_at[iat];
-            let ui = self.second_order.shell_hardness[[local_i, iat]];
-            let dui_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
-                structure.elements[iat].atomic_number() as usize,
-                local_i,
-                coordination_numbers[iat],
-            )?;
-            let gamma_i = self.third_order.shell_hubbard_derivatives[ish];
-
-            for jsh in 0..basis.nsh {
-                let jat = basis.sh2at[jsh];
-                let local_j = jsh - basis.ish_at[jat];
-                let uj = self.second_order.shell_hardness[[local_j, jat]];
-                let duj_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
-                    structure.elements[jat].atomic_number() as usize,
-                    local_j,
-                    coordination_numbers[jat],
-                )?;
-                let qi = shell_charges[ish];
-                let qj = shell_charges[jsh];
-                // Current-release cubic: E = 1/3 Σ_ij Γ_i τ_ij q_i² q_j.
-                // Directed (ish,jsh) only; the reverse is visited separately.
-                let current_ij = gamma_i * qi * qi * qj / 3.0;
-
-                // Differentiate the same image-summed tau the TB3 energy
-                // uses (`gxtb_tb3_periodic_tau_sum`): every lattice image
-                // contributes its radial pair force and its hardness/CN
-                // response. Same-atom images (iat == jat, T != 0) carry no
-                // position derivative because their distance |T| is
-                // position independent; the zero-distance slot keeps the
-                // released onsite tau derivative. For molecules the
-                // translation list is the single zero row, reproducing the
-                // finite path exactly.
-                let mut dtau_ij_dui = 0.0;
-                let mut dtau_ij_duj = 0.0;
-                for itrans in 0..self.translations.nrows() {
-                    let vec = [
-                        structure.positions[iat].x
-                            - structure.positions[jat].x
-                            - self.translations[[itrans, 0]],
-                        structure.positions[iat].y
-                            - structure.positions[jat].y
-                            - self.translations[[itrans, 1]],
-                        structure.positions[iat].z
-                            - structure.positions[jat].z
-                            - self.translations[[itrans, 2]],
-                    ];
-                    let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
-                    if r2 <= 1.0e-24 {
-                        if iat == jat {
-                            dtau_ij_dui += gxtb_tb3_onsite_tau_derivative_lhs(ui, uj);
-                            dtau_ij_duj += gxtb_tb3_onsite_tau_derivative_rhs(ui, uj);
-                        }
-                        continue;
-                    }
-                    let r = r2.sqrt();
-                    let dtau_ij_dr_over_r =
-                        gxtb_tb3_offsite_tau_radial_derivative_over_r(ui, uj, r);
-                    let coeff = current_ij * dtau_ij_dr_over_r;
-                    let pair = [coeff * vec[0], coeff * vec[1], coeff * vec[2]];
-                    if iat != jat {
-                        add_shell_tb_gradient_pair(&mut out.third_order, iat, jat, &pair);
-                    }
-                    // Differentiate the same directed image sum as E3:
-                    // dE/deps_ab = (dE/dr_a) * (r_i-r_j-T)_b.
-                    // Self images have no atomic force but retain this cell
-                    // derivative. The /3 is already in current_ij; no /2.
-                    for row in 0..3 {
-                        for col in 0..3 {
-                            out.third_order_sigma[[row, col]] += pair[row] * vec[col];
-                        }
-                    }
-                    dtau_ij_dui += gxtb_tb3_offsite_tau_hardness_derivative_lhs(ui, uj, r);
-                    dtau_ij_duj += gxtb_tb3_offsite_tau_hardness_derivative_rhs(ui, uj, r);
-                }
-
-                d_edcn_tb3[iat] += current_ij * dtau_ij_dui * dui_dcn;
-                d_edcn_tb3[jat] += current_ij * dtau_ij_duj * duj_dcn;
-            }
-        }
+        let d_edcn_tb3 = self.contract_third_order_derivatives(
+            structure,
+            basis,
+            coordination_numbers,
+            shell_charges,
+            None,
+            &mut out,
+        )?;
 
         out.first_order_onsite_dedcn.assign(&d_edcn_tb1_onsite);
         out.first_order_offsite_dedcn.assign(&d_edcn_tb1_offsite);
@@ -1453,7 +1424,6 @@ impl Expansion {
         let mut out = GxtbShellTbFixedChargeGradient::new(structure.natoms);
         let mut d_edcn_tb1_onsite = Array1::zeros(structure.natoms);
         let mut d_edcn_tb1_offsite = Array1::zeros(structure.natoms);
-        let mut d_edcn_tb3 = Array1::zeros(structure.natoms);
 
         let fixed_shell_charges = shell_charges.to_owned();
         let fixed_shell_charge_response = shell_charge_response.to_owned();
@@ -1565,76 +1535,14 @@ impl Expansion {
             }
         }
 
-        for ish in 0..basis.nsh {
-            let iat = basis.sh2at[ish];
-            let local_i = ish - basis.ish_at[iat];
-            let ui = self.second_order.shell_hardness[[local_i, iat]];
-            let dui_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
-                structure.elements[iat].atomic_number() as usize,
-                local_i,
-                coordination_numbers[iat],
-            )?;
-            let gamma_i = self.third_order.shell_hubbard_derivatives[ish];
-
-            for jsh in 0..basis.nsh {
-                let jat = basis.sh2at[jsh];
-                let local_j = jsh - basis.ish_at[jat];
-                let uj = self.second_order.shell_hardness[[local_j, jat]];
-                let duj_dcn = required_gxtb_tb2_shell_hardness_cn_derivative(
-                    structure.elements[jat].atomic_number() as usize,
-                    local_j,
-                    coordination_numbers[jat],
-                )?;
-                let qi = shell_charges[ish];
-                let qj = shell_charges[jsh];
-                let dqi = shell_charge_response[ish];
-                let dqj = shell_charge_response[jsh];
-                // Directional derivative of current_ij = gamma_i * qi^2 * qj / 3.
-                let d_current_ij = gamma_i * (2.0 * qi * dqi * qj + qi * qi * dqj) / 3.0;
-
-                let mut dtau_ij_dui = 0.0;
-                let mut dtau_ij_duj = 0.0;
-                for itrans in 0..self.translations.nrows() {
-                    let vec = [
-                        structure.positions[iat].x
-                            - structure.positions[jat].x
-                            - self.translations[[itrans, 0]],
-                        structure.positions[iat].y
-                            - structure.positions[jat].y
-                            - self.translations[[itrans, 1]],
-                        structure.positions[iat].z
-                            - structure.positions[jat].z
-                            - self.translations[[itrans, 2]],
-                    ];
-                    let r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
-                    if r2 <= 1.0e-24 {
-                        if iat == jat {
-                            dtau_ij_dui += gxtb_tb3_onsite_tau_derivative_lhs(ui, uj);
-                            dtau_ij_duj += gxtb_tb3_onsite_tau_derivative_rhs(ui, uj);
-                        }
-                        continue;
-                    }
-                    let r = r2.sqrt();
-                    let dtau_ij_dr_over_r =
-                        gxtb_tb3_offsite_tau_radial_derivative_over_r(ui, uj, r);
-                    let coeff = d_current_ij * dtau_ij_dr_over_r;
-                    let pair = [coeff * vec[0], coeff * vec[1], coeff * vec[2]];
-                    if iat != jat {
-                        add_shell_tb_gradient_pair(&mut out.third_order, iat, jat, &pair);
-                    }
-                    for row in 0..3 {
-                        for col in 0..3 {
-                            out.third_order_sigma[[row, col]] += pair[row] * vec[col];
-                        }
-                    }
-                    dtau_ij_dui += gxtb_tb3_offsite_tau_hardness_derivative_lhs(ui, uj, r);
-                    dtau_ij_duj += gxtb_tb3_offsite_tau_hardness_derivative_rhs(ui, uj, r);
-                }
-
-                d_edcn_tb3[iat] += d_current_ij * dtau_ij_dui * dui_dcn;
-                d_edcn_tb3[jat] += d_current_ij * dtau_ij_duj * duj_dcn;
-            }
-        }
+        let d_edcn_tb3 = self.contract_third_order_derivatives(
+            structure,
+            basis,
+            coordination_numbers,
+            shell_charges,
+            Some(shell_charge_response),
+            &mut out,
+        )?;
 
         out.first_order_onsite_dedcn.assign(&d_edcn_tb1_onsite);
         out.first_order_offsite_dedcn.assign(&d_edcn_tb1_offsite);
