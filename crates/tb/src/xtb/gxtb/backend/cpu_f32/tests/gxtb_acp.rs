@@ -86,7 +86,7 @@ fn f64_contraction_reference(input: &GxtbAcpContractionF32) -> Vec<f32> {
 }
 
 #[test]
-fn gxtb_acp_weights_match_si_eq_80_and_finite_difference() {
+fn gxtb_acp_weights_match_si_eq_80() {
     let inputs = weight_fixture();
     let actual = gxtb_acp_weights_f32(&inputs).unwrap();
     for (index, (input, output)) in inputs.iter().zip(&actual).enumerate() {
@@ -108,23 +108,6 @@ fn gxtb_acp_weights_match_si_eq_80_and_finite_difference() {
             expected_derivative,
             2.0e-7,
         );
-
-        let step = 2.0e-3;
-        let mut plus = *input;
-        let mut minus = *input;
-        plus.coordination_number += step;
-        minus.coordination_number = (minus.coordination_number - step).max(0.0);
-        if input.coordination_number > step {
-            let numeric = (gxtb_acp_weights_f32(&[plus]).unwrap()[0].weight
-                - gxtb_acp_weights_f32(&[minus]).unwrap()[0].weight)
-                / (2.0 * step);
-            close(
-                &format!("ACP Eq. 80 finite-difference derivative {index}"),
-                output.cn_derivative,
-                numeric,
-                3.0e-5,
-            );
-        }
     }
 }
 

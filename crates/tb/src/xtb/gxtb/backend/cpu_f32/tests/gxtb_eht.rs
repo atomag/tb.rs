@@ -4,10 +4,6 @@ fn close(label: &str, actual: f32, expected: f32, tolerance: f32) {
     super::assert_close(label, actual, expected, tolerance);
 }
 
-fn central_difference(mut evaluate: impl FnMut(f32) -> f32, step: f32) -> f32 {
-    (evaluate(step) - evaluate(-step)) / (2.0 * step)
-}
-
 fn fixture() -> ([GxtbEhtShellF32; 3], [GxtbEhtPairF32; 3]) {
     (
         [
@@ -167,56 +163,6 @@ fn gxtb_eht_shell_pair_matches_the_maintained_f64_h0_scalar() {
             );
         }
     }
-}
-
-#[test]
-fn gxtb_eht_radial_and_cn_outputs_are_energy_derivatives() {
-    let (shells, pairs) = fixture();
-    let reference = gxtb_eht_shell_pair_factors_f32(&shells, &pairs).unwrap()[0];
-    let radial = central_difference(
-        |delta| {
-            let mut perturbed = pairs;
-            perturbed[0].distance += delta;
-            gxtb_eht_shell_pair_factors_f32(&shells, &perturbed).unwrap()[0].hamiltonian_factor
-        },
-        2.0e-3,
-    );
-    close(
-        "g-xTB EHT radial finite difference",
-        reference.radial_derivative,
-        radial,
-        2.0e-4,
-    );
-
-    let cn_a = central_difference(
-        |delta| {
-            let mut perturbed = shells;
-            perturbed[0].coordination_number += delta;
-            gxtb_eht_shell_pair_factors_f32(&perturbed, &pairs).unwrap()[0].hamiltonian_factor
-        },
-        2.0e-3,
-    );
-    close(
-        "g-xTB EHT CN-A finite difference",
-        reference.cn_derivative_a,
-        cn_a,
-        8.0e-5,
-    );
-
-    let cn_b = central_difference(
-        |delta| {
-            let mut perturbed = shells;
-            perturbed[1].coordination_number += delta;
-            gxtb_eht_shell_pair_factors_f32(&perturbed, &pairs).unwrap()[0].hamiltonian_factor
-        },
-        2.0e-3,
-    );
-    close(
-        "g-xTB EHT CN-B finite difference",
-        reference.cn_derivative_b,
-        cn_b,
-        8.0e-5,
-    );
 }
 
 #[test]

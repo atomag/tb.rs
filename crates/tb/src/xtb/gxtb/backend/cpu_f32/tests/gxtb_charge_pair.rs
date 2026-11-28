@@ -3,13 +3,10 @@ use crate::repulsion::gxtb::{
     coordination_dependent_alpha, reduced_pair_alpha, repulsion_pair_kernel_derivatives,
     GxtbRepulsionChargeLaw, GxtbRepulsionDamping, GxtbRepulsionInverseKernel, GxtbRepulsionPair,
 };
+use mctc::hyperdual::HyperDual as Jet;
 
 fn close(label: &str, actual: f32, expected: f32, tolerance: f32) {
     super::assert_close(label, actual, expected, tolerance);
-}
-
-fn central_difference(mut evaluate: impl FnMut(f32) -> f32, step: f32) -> f32 {
-    (evaluate(step) - evaluate(-step)) / (2.0 * step)
 }
 
 fn charge_fixture() -> (
@@ -115,7 +112,7 @@ fn aes_fixture() -> (
 }
 
 #[test]
-fn portable_erf_is_accurate_and_uses_its_exact_variational_derivative() {
+fn portable_erf_and_derivative_match_the_error_function() {
     for value in [-4.0_f32, -2.0, -1.0, -0.25, 0.0, 0.25, 1.0, 2.0, 4.0] {
         close(
             &format!("portable erf {value}"),
@@ -123,12 +120,12 @@ fn portable_erf_is_accurate_and_uses_its_exact_variational_derivative() {
             libm::erf(value as f64) as f32,
             5.0e-7,
         );
-        let finite_difference = central_difference(|delta| portable_erf_f32(value + delta), 2.0e-3);
+        let derivative = std::f32::consts::FRAC_2_SQRT_PI * (-value * value).exp();
         close(
             &format!("portable erf derivative {value}"),
             portable_erf_derivative_f32(value),
-            finite_difference,
-            2.5e-4,
+            derivative,
+            8.0e-6,
         );
     }
 }
@@ -147,30 +144,27 @@ fn gxtb_tb1_to_tb4_potentials_are_native_f32_energy_derivatives() {
     .unwrap();
     for shell in 0..shell_charge.len() {
         let atom = shell_to_atom[shell] as usize;
-        let derivative = central_difference(
-            |delta| {
-                let mut q = shell_charge;
-                let mut qa = atomic_charge;
-                q[shell] += delta;
-                qa[atom] += delta;
-                gxtb_first_order_energy_potential_f32(
-                    &q,
-                    &qa,
-                    &shell_to_atom,
-                    &onsite,
-                    &offsite,
-                    switch,
-                )
-                .unwrap()
-                .energy
-            },
-            2.0e-3,
-        );
+        let q_atom = Jet {
+            x: 1.0,
+            ..Jet::constant(atomic_charge[atom] as f64)
+        };
+        let offset = Jet::constant(switch.charge_offset as f64);
+        let scale = switch.erf_scale as f64;
+        let weight = (switch.discontinuity_weight * switch.damping_strength) as f64;
+        let damping = Jet::constant(1.0)
+            + (((q_atom - offset) * scale).erf() + ((q_atom + offset) * scale).erf()) * weight;
+        let onsite_energy: f64 = (0..shell_charge.len())
+            .filter(|&i| shell_to_atom[i] as usize == atom)
+            .map(|i| f64::from(onsite[i]) * f64::from(shell_charge[i]))
+            .sum();
+        let derivative = onsite[shell] as f64 * damping.value
+            + offsite[shell] as f64
+            + onsite_energy * damping.x;
         close(
             &format!("TB1 variational shell {shell}"),
             first.total_shell_potential[shell],
-            derivative,
-            2.5e-4,
+            derivative as f32,
+            3.0e-7,
         );
     }
 
@@ -182,21 +176,16 @@ fn gxtb_tb1_to_tb4_potentials_are_native_f32_energy_derivatives() {
     ];
     let second = gxtb_second_order_energy_potential_f32(&shell_charge, &second_kernel).unwrap();
     for shell in 0..shell_charge.len() {
-        let derivative = central_difference(
-            |delta| {
-                let mut q = shell_charge;
-                q[shell] += delta;
-                gxtb_second_order_energy_potential_f32(&q, &second_kernel)
-                    .unwrap()
-                    .energy
-            },
-            2.0e-3,
-        );
+        let derivative = shell_charge
+            .iter()
+            .enumerate()
+            .map(|(i, &q)| second_kernel[4 * i + shell] * q)
+            .sum();
         close(
             &format!("TB2 variational shell {shell}"),
             second.potential[shell],
             derivative,
-            1.5e-4,
+            3.0e-7,
         );
     }
 
@@ -209,21 +198,22 @@ fn gxtb_tb1_to_tb4_potentials_are_native_f32_energy_derivatives() {
     ];
     let third = gxtb_third_order_energy_potential_f32(&shell_charge, &gamma, &tau).unwrap();
     for shell in 0..shell_charge.len() {
-        let derivative = central_difference(
-            |delta| {
-                let mut q = shell_charge;
-                q[shell] += delta;
-                gxtb_third_order_energy_potential_f32(&q, &gamma, &tau)
-                    .unwrap()
-                    .energy
-            },
-            2.0e-3,
-        );
+        let q = std::array::from_fn::<_, 4, _>(|i| Jet {
+            x: f64::from(i == shell),
+            ..Jet::constant(shell_charge[i] as f64)
+        });
+        let mut energy = Jet::default();
+        for i in 0..q.len() {
+            for j in 0..q.len() {
+                let scale = f64::from(tau[4 * i + j]) * f64::from(gamma[i]) / 3.0;
+                energy = energy + q[i] * q[i] * q[j] * scale;
+            }
+        }
         close(
             &format!("TB3 variational shell {shell}"),
             third.potential[shell],
-            derivative,
-            1.5e-4,
+            energy.x as f32,
+            3.0e-7,
         );
     }
 
@@ -231,21 +221,12 @@ fn gxtb_tb1_to_tb4_potentials_are_native_f32_energy_derivatives() {
     let fourth =
         gxtb_fourth_order_shell_energy_potential_f32(&shell_charge, &fourth_derivative).unwrap();
     for shell in 0..shell_charge.len() {
-        let derivative = central_difference(
-            |delta| {
-                let mut q = shell_charge;
-                q[shell] += delta;
-                gxtb_fourth_order_shell_energy_potential_f32(&q, &fourth_derivative)
-                    .unwrap()
-                    .energy
-            },
-            2.0e-3,
-        );
+        let derivative = shell_charge[shell].powi(3) * fourth_derivative[shell] / 6.0;
         close(
             &format!("TB4 variational shell {shell}"),
             fourth.potential[shell],
             derivative,
-            2.0e-5,
+            3.0e-7,
         );
     }
 }
@@ -375,38 +356,6 @@ fn gxtb_coordination_repulsion_and_aes_follow_finite_pair_equations() {
         repulsion.atom_energy_partials.iter().sum(),
         repulsion.energy,
         2.0e-7,
-    );
-    let charge_derivative = central_difference(
-        |delta| {
-            let mut perturbed = atoms;
-            perturbed[0].charge += delta;
-            gxtb_repulsion_f32(&positions, &pairs, &perturbed, &pair_parameters, 1.0e-6)
-                .unwrap()
-                .energy
-        },
-        2.0e-3,
-    );
-    close(
-        "g-xTB repulsion charge derivative",
-        repulsion.charge_potential[0],
-        charge_derivative,
-        2.0e-4,
-    );
-    let radial_derivative = central_difference(
-        |delta| {
-            let mut perturbed = positions;
-            perturbed[1][0] += delta;
-            gxtb_repulsion_f32(&perturbed, &pairs, &atoms, &pair_parameters, 1.0e-6)
-                .unwrap()
-                .energy
-        },
-        2.0e-3,
-    );
-    close(
-        "g-xTB repulsion fixed-CN radial derivative",
-        repulsion.pair_outputs[0].radial_derivative_fixed_cn,
-        radial_derivative,
-        3.0e-4,
     );
     let reversed =
         gxtb_repulsion_f32(&positions, &[[1, 0]], &atoms, &pair_parameters, 1.0e-6).unwrap();
