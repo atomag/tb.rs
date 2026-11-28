@@ -50,7 +50,8 @@ impl Edge {
     ) -> Result<Option<Self>> {
         let r2 = vector.norm_squared();
         let cutoff2 = cutoff * cutoff;
-        if !r2.is_finite() || (width == 0.0 && r2 == cutoff2) || r2 == minimum2 {
+        // Translated copies of one atom keep a fixed separation.
+        if !r2.is_finite() || (i != j && ((width == 0.0 && r2 == cutoff2) || r2 == minimum2)) {
             return Err(Error::InvalidInput(
                 "g-xTB dispersion curvature is undefined at the cutoff".into(),
             ));

@@ -12,6 +12,7 @@ use crate::error::{Error, Result};
 use crate::xtb::gxtb::{GxtbCalculation, GxtbFockResponse, GxtbUnrestrictedFockResponse};
 use crate::xtb::qvszp::MolecularMetricResponse;
 use crate::xtb::ScfOptions;
+use mctc::io::PeriodicBoundary;
 use ndarray::{s, Array1, Array2, ArrayView1, ArrayViewMut1};
 use std::collections::BTreeMap;
 
@@ -35,13 +36,18 @@ pub struct NuclearOrbitalResponse {
     pub metric: Array2<f64>,
     /// Energy components at fixed AO densities.
     pub fixed_density_terms: BTreeMap<&'static str, NuclearEnergyTerm>,
-    /// Total dipole derivatives in e. Rows follow atom-major xyz order.
+    /// Molecular dipole derivatives in e, in atom-major order. Empty for bulk.
     pub dipole_derivatives: Array2<f64>,
     /// Largest absolute residual in the susceptibility-scaled response equations.
     pub residual_max: f64,
 }
 
 type Matrix = Array2<f64>;
+
+struct DipoleResponse {
+    fock: [Matrix; 3],
+    derivatives: Matrix,
+}
 
 trait NuclearKernel<const N: usize> {
     fn jacobian(&mut self, density: &[Matrix; N]) -> Result<[Matrix; N]>;
@@ -222,12 +228,11 @@ impl SpinOrbitals {
 fn nuclear_response<const N: usize>(
     mut kernel: impl NuclearKernel<N>,
     spins: [SpinOrbitals; N],
-    fields: [Matrix; 3],
-    mut dipole: Matrix,
+    mut dipole: Option<DipoleResponse>,
     calculation: &GxtbCalculation,
 ) -> Result<NuclearOrbitalResponse> {
-    let dof = dipole.nrows();
-    let nao = fields[0].nrows();
+    let dof = 3 * calculation.structure().natoms;
+    let nao = calculation.basis().nao();
     let mut offset = 0;
     let ranges: [_; N] = std::array::from_fn(|s| {
         let start = offset;
@@ -240,15 +245,20 @@ fn nuclear_response<const N: usize>(
         let weighted = &spin.energies * &spin.occupation;
         energy_density += &(&spin.coefficients * &weighted).dot(&spin.coefficients.t());
     }
-    let (
-        MolecularMetricResponse {
-            first,
-            weighted_second,
-            charge_derivatives,
-            basis_derivatives,
-        },
-        mut fixed_density_terms,
-    ) = calculation.nuclear_metric_response(&energy_density)?;
+    let (metric, mut fixed_density_terms, h0) =
+        if calculation.structure().periodic == PeriodicBoundary::Bulk {
+            let (metric, terms, h0) = calculation.gamma_nuclear_metric_response(&energy_density)?;
+            (metric, terms, Some(h0))
+        } else {
+            let (metric, terms) = calculation.nuclear_metric_response(&energy_density)?;
+            (metric, terms, None)
+        };
+    let MolecularMetricResponse {
+        first,
+        weighted_second,
+        charge_derivatives,
+        basis_derivatives,
+    } = metric;
     let charges = charge_derivatives.ok_or_else(|| {
         Error::InvalidInput("missing fixed-density atomic charge derivatives".into())
     })?;
@@ -259,7 +269,7 @@ fn nuclear_response<const N: usize>(
         &charges.second,
         &mut fixed_density_terms,
     )?;
-    calculation.add_basis_curvatures(&basis, &charges, &first, &mut fixed_density_terms)?;
+    calculation.add_basis_curvatures(&basis, &charges, &first, h0, &mut fixed_density_terms)?;
     let zero = Matrix::zeros((nao, nao));
     let mut weights: [Matrix; N] = std::array::from_fn(|_| Matrix::zeros((nao, nao)));
     for (s, spin) in spins.iter().enumerate() {
@@ -318,8 +328,10 @@ fn nuclear_response<const N: usize>(
             let mut column = mixed.slice_mut(s![ranges[s].clone(), x]);
             spin.add_perturbation(&spin.to_mo(&jpx[s]), column.view_mut());
             spin.remove_chemical_potential(column);
-            for (beta, field) in fields.iter().enumerate() {
-                dipole[[x, beta]] -= (&px[s] * field).sum();
+            if let Some(dipole) = &mut dipole {
+                for (beta, field) in dipole.fock.iter().enumerate() {
+                    dipole.derivatives[[x, beta]] -= (&px[s] * field).sum();
+                }
             }
             for (y, py) in metric_density.iter().enumerate() {
                 metric[[x, y]] += (&jpx[s] * &py[s]).sum();
@@ -355,12 +367,15 @@ fn nuclear_response<const N: usize>(
         relaxation
             .column_mut(x)
             .assign(&mixed.t().dot(&amplitude.column(0)));
-        for p in density(&amplitude) {
-            for (beta, field) in fields.iter().enumerate() {
-                dipole[[x, beta]] -= (&p * field).sum();
+        if let Some(dipole) = &mut dipole {
+            for p in density(&amplitude) {
+                for (beta, field) in dipole.fock.iter().enumerate() {
+                    dipole.derivatives[[x, beta]] -= (&p * field).sum();
+                }
             }
         }
     }
+    let dipole = dipole.map_or_else(|| Matrix::zeros((0, 3)), |d| d.derivatives);
     if relaxation
         .iter()
         .chain(metric.iter())
@@ -422,8 +437,9 @@ mod tests {
 
 fn explicit_dipole(
     charges: &Array1<f64>,
+    fock: [Matrix; 3],
     mut lowering: impl FnMut(usize) -> Result<Matrix>,
-) -> Result<Matrix> {
+) -> Result<DipoleResponse> {
     let mut result = Matrix::zeros((3 * charges.len(), 3));
     for beta in 0..3 {
         let integral = lowering(beta)?;
@@ -434,17 +450,21 @@ fn explicit_dipole(
             result[[3 * atom + beta, beta]] += charge;
         }
     }
-    Ok(result)
+    Ok(DipoleResponse {
+        fock,
+        derivatives: result,
+    })
 }
 
 impl GxtbCalculation {
-    /// Compute the molecular nuclear Hessian terms and analytical dipole derivatives.
+    /// Compute fixed-lattice Gamma nuclear curvature and molecular dipole derivatives.
     pub fn nuclear_orbital_response(
         &mut self,
         options: &ScfOptions,
     ) -> Result<NuclearOrbitalResponse> {
         let kt = self.temperature(options.electronic_temperature)?;
-        if !self.cpu_nuclear_response()
+        let molecular = self.structure().periodic == PeriodicBoundary::None;
+        if !(self.cpu_nuclear_response() || self.supports_gamma_nuclear_response())
             || self.has_interactions()
             || self.has_solvation()
             || options
@@ -452,7 +472,7 @@ impl GxtbCalculation {
                 .is_some_and(|field| field != [0.; 3])
         {
             return Err(Error::UnsupportedProperty(
-                "nuclear orbital response requires molecular CPU f64 at zero field without auxiliary interactions".into(),
+                "nuclear orbital response requires CPU f64 molecular or bulk Gamma g-xTB at zero field without auxiliary interactions".into(),
             ));
         }
         let energy = self.energy(options)?;
@@ -473,12 +493,16 @@ impl GxtbCalculation {
             [p] if state.nel[0] == state.nel[1] => {
                 let mut op = self.fock_response(p, options)?;
                 let spin = SpinOrbitals::new(&op.fock()?, &op.overlap()?, state.nel[0], 2.0, kt)?;
-                let fields = op.unit_field_focks()?;
-                let charges = op.state().qat[0].clone();
-                let dipole = explicit_dipole(&charges, |beta| {
-                    Ok(op.unit_field_ao_lowering_gradient(p, beta)?.gradient)
-                })?;
-                nuclear_response(op, [spin], fields, dipole, self)
+                let dipole = if molecular {
+                    let fields = op.unit_field_focks()?;
+                    let charges = op.state().qat[0].clone();
+                    Some(explicit_dipole(&charges, fields, |beta| {
+                        Ok(op.unit_field_ao_lowering_gradient(p, beta)?.gradient)
+                    })?)
+                } else {
+                    None
+                };
+                nuclear_response(op, [spin], dipole, self)
             }
             [pa, pb] => {
                 let mut op = self.unrestricted_fock_response(&[pa.clone(), pb.clone()], options)?;
@@ -487,13 +511,17 @@ impl GxtbCalculation {
                     SpinOrbitals::new(&f[0], &overlap, state.nel[0], 1.0, kt)?,
                     SpinOrbitals::new(&f[1], &overlap, state.nel[1], 1.0, kt)?,
                 ];
-                let fields = op.unit_field_focks()?;
-                let total = pa + pb;
-                let charges = op.state().qat[0].clone();
-                let dipole = explicit_dipole(&charges, |beta| {
-                    Ok(op.unit_field_ao_lowering_gradient(&total, beta)?.gradient)
-                })?;
-                nuclear_response(op, spins, fields, dipole, self)
+                let dipole = if molecular {
+                    let fields = op.unit_field_focks()?;
+                    let total = pa + pb;
+                    let charges = op.state().qat[0].clone();
+                    Some(explicit_dipole(&charges, fields, |beta| {
+                        Ok(op.unit_field_ao_lowering_gradient(&total, beta)?.gradient)
+                    })?)
+                } else {
+                    None
+                };
+                nuclear_response(op, spins, dipole, self)
             }
             _ => Err(Error::InvalidInput(
                 "invalid g-xTB density channel count or restricted electron populations".into(),
