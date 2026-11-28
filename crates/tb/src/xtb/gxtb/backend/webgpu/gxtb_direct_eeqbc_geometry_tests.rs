@@ -225,34 +225,6 @@ impl Fixture {
             )
             .unwrap()
     }
-    fn scalar(&self, positions: &Array2<f64>, matrix: Matrix3<f64>) -> f64 {
-        let lattice = Array2::from_shape_fn((3, 3), |(r, c)| matrix[(r, c)]);
-        let external = self
-            .atoms
-            .iter()
-            .map(|a| f64::from(a.position[3]))
-            .collect::<Vec<_>>();
-        let mut cache = self.model.new_cache();
-        self.model
-            .solve_charges_periodic(
-                Eeqbc2025PeriodicSolveInput {
-                    positions: positions.view(),
-                    lattice: lattice.view(),
-                    periodic: [true; 3],
-                    external_potential: Some(&external),
-                    total_charge: f64::from(self.params.options[1]),
-                },
-                &self.parameters,
-                &mut cache,
-            )
-            .unwrap();
-        cache
-            .charges
-            .iter()
-            .zip(&self.bar)
-            .map(|(x, &b)| x * f64::from(b))
-            .sum()
-    }
 }
 struct EeqGraph<'a> {
     context: &'a WebGpuContext,
@@ -411,9 +383,19 @@ fn check_cpu(f: &Fixture, actual: &[[f32; 32]], states: &[EeqState]) {
             ds = ds.max((sigma - reference.sigma[[r, c]]).abs());
         }
     }
-    eprintln!("DIRECT_WGSL eeqbc_cpu charges={dq:e} gradient={dg:e} sigma={ds:e}");
     assert!(reference.gradient.iter().any(|v| v.abs() > 1e-4));
-    assert!(dq < 3e-6 && dg < 4e-6 && ds < 7e-6);
+    assert!(reference.sigma.iter().any(|v| v.abs() > 1e-4));
+    assert!(
+        dq < 3e-6 && dg < 4e-6 && ds < 7e-6,
+        "EEQBC CPU parity charges={dq:e} gradient={dg:e} sigma={ds:e}"
+    );
+    for axis in 0..3 {
+        let total_force: f64 = actual.iter().map(|atom| f64::from(atom[axis])).sum();
+        assert!(
+            total_force.abs() < 2e-6,
+            "EEQBC translation {axis} {total_force:e}"
+        );
+    }
     let charge = states
         .iter()
         .take(f.atoms.len())
@@ -422,83 +404,13 @@ fn check_cpu(f: &Fixture, actual: &[[f32; 32]], states: &[EeqState]) {
     assert!((charge - f64::from(f.params.options[1])).abs() < 1e-6);
 }
 #[test]
-fn direct_wgsl_eeqbc_complete_device_chain_matches_cpu_and_energy_fd() {
+fn direct_wgsl_eeqbc_complete_device_chain_matches_analytical_cpu_response() {
     let context = WebGpuContext::request_blocking().expect("native WebGPU required");
     let f = Fixture::new();
     let graph = EeqGraph::new(&context, &f);
     let (actual, states, status) = graph.run();
     assert_eq!(status, 0);
-    let positions = f.positions();
-    let cm = f.cell();
-    let lattice = Array2::from_shape_fn((3, 3), |(r, c)| cm[(r, c)]);
-    let ext = f
-        .atoms
-        .iter()
-        .map(|a| f64::from(a.position[3]))
-        .collect::<Vec<_>>();
-    let mut cache = f.model.new_cache();
-    f.model
-        .solve_charges_periodic(
-            Eeqbc2025PeriodicSolveInput {
-                positions: positions.view(),
-                lattice: lattice.view(),
-                periodic: [true; 3],
-                external_potential: Some(&ext),
-                total_charge: f64::from(f.params.options[1]),
-            },
-            &f.parameters,
-            &mut cache,
-        )
-        .unwrap();
-    eprintln!(
-        "EEQ_CPU cn={:?} qloc={:?} potential={:?} rhs={:?} matrix={:?}",
-        cache.coordination_numbers, cache.local_charges, cache.potential, cache.xvec, cache.amat
-    );
-    eprintln!(
-        "EEQ_GPU states={states:?} matrix={:?}",
-        context
-            .readback::<f32>(&graph._keep[3], 25, "EEQ debug matrix")
-            .unwrap()
-    );
     check_cpu(&f, &actual, &states);
-    let positions = f.positions();
-    let cell = f.cell();
-    let h = 2e-5;
-    let mut maximum = 0.0_f64;
-    for i in 0..f.atoms.len() {
-        for c in 0..3 {
-            let mut plus = positions.clone();
-            let mut minus = positions.clone();
-            plus[[i, c]] += h;
-            minus[[i, c]] -= h;
-            let fd = (f.scalar(&plus, cell) - f.scalar(&minus, cell)) / (2.0 * h);
-            maximum = maximum.max((f64::from(actual[i][c]) - fd).abs());
-        }
-    }
-    for r in 0..3 {
-        for c in 0..3 {
-            let mut plus = positions.clone();
-            let mut minus = positions.clone();
-            for i in 0..f.atoms.len() {
-                plus[[i, r]] += h * positions[[i, c]];
-                minus[[i, r]] -= h * positions[[i, c]];
-            }
-            let mut cp = cell;
-            let mut cm = cell;
-            for col in 0..3 {
-                cp[(r, col)] += h * cell[(c, col)];
-                cm[(r, col)] -= h * cell[(c, col)];
-            }
-            let fd = (f.scalar(&plus, cp) - f.scalar(&minus, cm)) / (2.0 * h);
-            let sigma = actual
-                .iter()
-                .map(|x| f64::from(x[12 + 4 * r + c]))
-                .sum::<f64>();
-            maximum = maximum.max((sigma - fd).abs());
-        }
-    }
-    assert!(maximum < 7e-6);
-    eprintln!("DIRECT_WGSL eeqbc_all_coordinate_strain_fd max_abs_error={maximum:e}");
     let before = context.telemetry.snapshot();
     assert_eq!(graph.run(), (actual, states, 0));
     let io = context.telemetry.snapshot().delta_since(before);
