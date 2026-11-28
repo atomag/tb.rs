@@ -130,6 +130,7 @@ fn nuclear_response<const N: usize>(
             first,
             weighted_second,
             charge_derivatives,
+            basis_derivatives,
         },
         mut fixed_density_terms,
     ) = calculation.nuclear_metric_response(&energy_density)?;
@@ -141,6 +142,9 @@ fn nuclear_response<const N: usize>(
         &charges.second,
         &mut fixed_density_terms,
     )?;
+    let basis = basis_derivatives
+        .ok_or_else(|| Error::InvalidInput("missing molecular q-vSZP basis derivatives".into()))?;
+    fixed_density_terms.insert("acp", calculation.acp_nuclear_curvature(&basis)?);
     let zero = Matrix::zeros((nao, nao));
     let mut weights: [Matrix; N] = std::array::from_fn(|_| Matrix::zeros((nao, nao)));
     let mut row = 0;

@@ -27,6 +27,7 @@ use mctc::env::{Error, Real, Result};
 use mctc::io::{PeriodicBoundary, Structure};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, ArrayView3, Axis};
 
+mod curvature;
 mod periodic;
 mod projection;
 pub(crate) use periodic::AcpPeriodicResponse;

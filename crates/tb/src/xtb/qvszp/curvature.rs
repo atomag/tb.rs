@@ -5,6 +5,7 @@ use crate::multicharge::eeqbc2025::CartesianChargeResponse;
 use mctc::io::PeriodicBoundary;
 
 /// Atomic effective charges and their Cartesian derivatives in atomic units.
+#[derive(Clone)]
 pub struct MolecularDescriptorResponse {
     pub effective: Array1<Real>,
     /// Axes are the descriptor atom and the atom-major nuclear coordinate.

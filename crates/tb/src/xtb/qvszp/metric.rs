@@ -14,6 +14,12 @@ pub struct MolecularMetricResponse {
     /// Contraction of the AO weights with each second overlap derivative.
     pub weighted_second: Array2<Real>,
     pub(crate) charge_derivatives: Option<AtomicChargeDerivatives>,
+    pub(crate) basis_derivatives: Option<MolecularBasisDerivatives>,
+}
+
+pub(crate) struct MolecularBasisDerivatives {
+    pub descriptors: MolecularDescriptorResponse,
+    pub shells: Vec<[Cgto; 3]>,
 }
 
 pub(crate) struct AtomicChargeDerivatives {
@@ -257,6 +263,10 @@ pub(crate) fn metric_and_populations(
             first,
             weighted_second,
             charge_derivatives,
+            basis_derivatives: density.first().map(|_| MolecularBasisDerivatives {
+                descriptors: descriptor.clone(),
+                shells,
+            }),
         },
         shell_second,
     ))
