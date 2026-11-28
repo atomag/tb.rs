@@ -1,5 +1,6 @@
-//! Direct AES shader acceptance against energy FD and maintained CPU owners.
+//! Direct AES shader checks against analytical energy derivatives.
 use super::*;
+use mctc::hyperdual::HyperDual as Jet;
 use crate::xtb::gxtb::multipole::electrostatics::{DampingParameters, Electrostatics, TermWeights};
 use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
 use nalgebra::{Matrix3, Point3, Vector3};
@@ -138,7 +139,7 @@ impl AesFixture {
     }
 }
 #[test]
-fn direct_wgsl_aes_higher_matches_independent_energy_derivatives() {
+fn direct_wgsl_aes_higher_matches_analytical_cpu_response() {
     use mctc::io::{Element,Lattice,PeriodicBoundary,Structure};
     use nalgebra::{Matrix3,Point3};
     use ndarray::Array2;
@@ -165,8 +166,12 @@ fn direct_wgsl_aes_higher_matches_independent_energy_derivatives() {
     let reference=model.periodic_rank_gradient_sigma_and_scale_adjoints(&structure,&[0.0;2],&mu,&q).unwrap();
     let mut gradient=Array2::<f64>::zeros((2,3));let mut sigma=Array2::<f64>::zeros((3,3));let mut cn=[0.0;2];
     for (t,r) in f.tasks.iter().zip(&actual){for a in 0..3{gradient[[t.atom_ws[0] as usize,a]]+=r[a] as f64;gradient[[t.atom_ws[1] as usize,a]]+=r[4+a] as f64;for b in 0..3{sigma[[a,b]]+=r[12+4*a+b] as f64;}}cn[t.atom_ws[0] as usize]+=r[24] as f64;cn[t.atom_ws[1] as usize]+=r[25] as f64;}
-    let h=1e-4;
-    for a in 0..3{let mut plus=structure.clone();plus.positions[1][a]+=h;let mut minus=structure.clone();minus.positions[1][a]-=h;let fd=(energy(&plus,&model)-energy(&minus,&model))/(2.0*h);assert!((gradient[[1,a]]-fd).abs()<2e-8,"higher AES gradient");}
+    for atom in 0..2 {
+        for axis in 0..3 {
+            let expected = reference.gradient[3][[atom, axis]] + reference.gradient[4][[atom, axis]];
+            assert!((gradient[[atom, axis]] - expected).abs() < 2e-8);
+        }
+    }
     for a in 0..3{for b in 0..3{let expected=reference.sigma[3][[a,b]]+reference.sigma[4][[a,b]];assert!((sigma[[a,b]]-expected).abs()<3e-8,"higher AES strain {} {}: {:e} != {expected:e}",a,b,sigma[[a,b]]);}}
     for a in 0..2{let ds=0.5*f.atoms[a].coefficients[0] as f64/(f.atoms[a].descriptor[0] as f64+1e-12).sqrt();assert!((cn[a]-ds*reference.scale_adjoint[3][a]).abs()<2e-8,"higher AES CN");}
     let mut invalid=f;
@@ -273,63 +278,74 @@ impl<'a> AesHarness<'a> {
             .unwrap()
     }
 }
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a.into_iter().zip(b).map(|(a, b)| a * b).sum()
+fn dot(a: [Jet; 3], b: [Jet; 3]) -> Jet {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+fn cross(a: [Jet; 3], b: [Jet; 3]) -> [Jet; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
 }
-fn translate(cell: [[f64; 3]; 3], image: [i32; 4]) -> [f64; 3] {
-    std::array::from_fn(|c| (0..3).map(|a| cell[a][c] * f64::from(image[a])).sum())
+fn translate(cell: [[Jet; 3]; 3], image: [i32; 4]) -> [Jet; 3] {
+    std::array::from_fn(|c| {
+        cell[0][c] * f64::from(image[0])
+            + cell[1][c] * f64::from(image[1])
+            + cell[2][c] * f64::from(image[2])
+    })
 }
-fn qmul(m: AesMoment, v: [f64; 3]) -> [f64; 3] {
+fn qmul(m: AesMoment, v: [Jet; 3]) -> [Jet; 3] {
     let q = m.q0.map(f64::from);
     let t = m.q1.map(f64::from);
     [
-        q[0] * v[0] + q[1] * v[1] + q[3] * v[2],
-        q[1] * v[0] + q[2] * v[1] + t[0] * v[2],
-        q[3] * v[0] + t[0] * v[1] + t[1] * v[2],
+        v[0] * q[0] + v[1] * q[1] + v[2] * q[3],
+        v[0] * q[1] + v[1] * q[2] + v[2] * t[0],
+        v[0] * q[3] + v[1] * t[0] + v[2] * t[1],
     ]
 }
 fn qtrace(m: AesMoment) -> f64 {
     f64::from(m.q0[0]) + f64::from(m.q0[2]) + f64::from(m.q1[1])
 }
-fn energy(f: &AesFixture, t: AesTask, cell: [[f64; 3]; 3], r: [f64; 3], cn: [f64; 2]) -> f64 {
+fn energy(f: &AesFixture, t: AesTask, cell: [[Jet; 3]; 3], r: [Jet; 3], cn: [Jet; 2]) -> Jet {
     let [i, j, ws, nws] = t.atom_ws;
     let i = i as usize;
     let j = j as usize;
     let qi = f64::from(f.atoms[i].descriptor[1]);
     let qj = f64::from(f.atoms[j].descriptor[1]);
-    let si = 1.0 + f64::from(f.atoms[i].coefficients[0]) * ((cn[0] + 1e-12).sqrt() - 1e-6);
-    let sj = 1.0 + f64::from(f.atoms[j].coefficients[0]) * ((cn[1] + 1e-12).sqrt() - 1e-6);
+    let one = Jet::constant(1.0);
+    let scale = |coordination: Jet, atom: usize| {
+        one + ((coordination + Jet::constant(1e-12)).sqrt() - Jet::constant(1e-6))
+            * f64::from(f.atoms[atom].coefficients[0])
+    };
+    let si = scale(cn[0], i);
+    let sj = scale(cn[1], j);
     let ti = f.moments[i];
     let tj = f.moments[j];
     let mi = std::array::from_fn(|a| si * f64::from(ti.dipole[a]));
     let mj = std::array::from_fn(|a| sj * f64::from(tj.dipole[a]));
-    let qa = std::array::from_fn(|a| qj * mi[a] - qi * mj[a]);
+    let qa = std::array::from_fn(|a| mi[a] * qj - mj[a] * qi);
     let trace = qj * qtrace(ti) + qi * qtrace(tj);
     let mm = dot(mi, mj);
-    let qv = |v: [f64; 3]| {
+    let qv = |v: [Jet; 3]| {
         let ti = qmul(ti, v);
         let tj = qmul(tj, v);
-        std::array::from_fn(|a| qj * ti[a] + qi * tj[a])
+        std::array::from_fn(|a| ti[a] * qj + tj[a] * qi)
     };
     let d = f.params.damping.map(f64::from);
     let w = f.params.weights.map(f64::from);
     let alpha = w[3];
     let determinant = dot(cell[0], cross(cell[1], cell[2]));
-    let fac = 4.0 * std::f64::consts::PI / determinant.abs();
+    let inverse_volume = determinant.recip();
+    let fac = inverse_volume * (4.0 * std::f64::consts::PI * determinant.value.signum());
     let recip = [
         cross(cell[1], cell[2]),
         cross(cell[2], cell[0]),
         cross(cell[0], cell[1]),
     ]
-    .map(|v| v.map(|x| 2.0 * std::f64::consts::PI / determinant * x));
-    let mut sum = 0.0;
+    .map(|v| v.map(|x| x * inverse_volume * std::f64::consts::TAU));
+    let mut sum = Jet::default();
+    let image_weight = f64::from(nws).recip();
     let asym = if f.params.counts[3] == 2 {
         [1.0; 2]
     } else {
@@ -344,49 +360,58 @@ fn energy(f: &AesFixture, t: AesTask, cell: [[f64; 3]; 3], r: [f64; 3], cn: [f64
             let shift = translate(cell, *img);
             let v = std::array::from_fn(|a| rij[a] + shift[a]);
             let r2 = dot(v, v);
-            if r2 < 1.4901161193847656e-8_f64.powi(2) {
+            if r2.value < 1.4901161193847656e-8_f64.powi(2) {
                 continue;
             }
             let r = r2.sqrt();
-            let expt = (-alpha * alpha * r2).exp() / std::f64::consts::PI.sqrt();
-            let e1 = (-libm::erf(alpha * r) / r + 2.0 * alpha * expt) / r2;
-            let e2 = (e1 + 4.0 * alpha.powi(3) * expt / 3.0) / r2;
-            let f3 = 0.5 * d[0] * (1.0 + libm::erf(d[2] * (r - f64::from(t.parameters[0]))));
-            let f5 = 0.5 * d[1] * (1.0 + libm::erf(d[3] * (r - f64::from(t.parameters[0]))));
-            let sd = f3 / r.powi(3) + asym[0] * e1;
-            let diag = f5 / r.powi(3) + asym[1] * e1;
-            let rank = f5 / r.powi(5) + asym[1] * e2;
-            sum += (w[0] * dot(qa, v) * sd
-                + w[1] * (mm * diag - 3.0 * dot(mi, v) * dot(mj, v) * rank)
-                + w[2] * (dot(v, qv(v)) * rank - trace * diag / 3.0))
-                / f64::from(nws);
+            let expt = (r2 * (-alpha * alpha)).exp() * std::f64::consts::PI.sqrt().recip();
+            let e1 = (-(r * alpha).erf() / r + expt * (2.0 * alpha)) / r2;
+            let e2 = (e1 + expt * (4.0 * alpha.powi(3) / 3.0)) / r2;
+            let distance = r - Jet::constant(f64::from(t.parameters[0]));
+            let f3 = (one + (distance * d[2]).erf()) * (0.5 * d[0]);
+            let f5 = (one + (distance * d[3]).erf()) * (0.5 * d[1]);
+            let sd = f3 / (r * r2) + e1 * asym[0];
+            let diag = f5 / (r * r2) + e1 * asym[1];
+            let rank = f5 / (r * r2 * r2) + e2 * asym[1];
+            sum = sum
+                + (dot(qa, v) * sd * w[0]
+                    + (mm * diag - dot(mi, v) * dot(mj, v) * rank * 3.0) * w[1]
+                    + (dot(v, qv(v)) * rank - diag * (trace / 3.0)) * w[2])
+                    * image_weight;
         }
         for img in
             &f.images[f.params.ewald[2] as usize..(f.params.ewald[2] + f.params.ewald[3]) as usize]
         {
             let g = translate(recip, *img);
             let g2 = dot(g, g);
-            if g2 < 1.4901161193847656e-8 {
+            if g2.value < 1.4901161193847656e-8 {
                 continue;
             }
-            let pref = fac * (-0.25 * g2 / (alpha * alpha)).exp() / g2;
+            let pref = fac * (g2 * (-0.25 / (alpha * alpha))).exp() / g2;
             let phase = dot(rij, g);
-            // Differentiate the scalar Fourier basis independently: -grad B
-            // for SD and Hess B/3 for SQ, retaining the legacy scalar in mode 2.
-            let (sd_factor, sq_factor) = if f.params.counts[3] == 2 { (2.0, 1.0) } else { (1.0, -1.0/3.0) };
-            sum += pref
-                * (sd_factor * w[0] * asym[0] * phase.sin() * dot(qa, g)
-                    + asym[1]
-                        * phase.cos()
-                        * (w[1] * dot(mi, g) * dot(mj, g) + sq_factor * w[2] * dot(g, qv(g))))
-                / f64::from(nws);
+            let (sin, cos) = phase.value.sin_cos();
+            let sine = phase.compose(sin, cos, -sin);
+            let cosine = phase.compose(cos, -sin, -cos);
+            let (sd_factor, sq_factor) = if f.params.counts[3] == 2 {
+                (2.0, 1.0)
+            } else {
+                (1.0, -1.0 / 3.0)
+            };
+            sum = sum
+                + pref
+                    * (sine * dot(qa, g) * (sd_factor * w[0] * asym[0])
+                        + cosine
+                            * (dot(mi, g) * dot(mj, g) * w[1]
+                                + dot(g, qv(g)) * (sq_factor * w[2]))
+                            * asym[1])
+                    * image_weight;
         }
     }
-    sum += asym[1] * fac * (0.5 * w[1] * mm - w[2] * trace / 9.0);
+    sum = sum + fac * (mm * (0.5 * w[1]) - Jet::constant(w[2] * trace / 9.0)) * asym[1];
     if i == j {
-        sum += asym[1] * alpha.powi(3) / std::f64::consts::PI.sqrt()
-            * (-4.0 / 3.0 * w[1] * mm + 4.0 / 9.0 * w[2] * trace);
-        sum *= 0.5;
+        let self_term = mm * (-4.0 / 3.0 * w[1]) + Jet::constant(4.0 / 9.0 * w[2] * trace);
+        sum =
+            (sum + self_term * (asym[1] * alpha.powi(3) / std::f64::consts::PI.sqrt())) * 0.5;
     }
     sum
 }
@@ -395,52 +420,42 @@ fn expected(f: &AesFixture, t: AesTask) -> [f64; 32] {
     let j = t.atom_ws[1] as usize;
     let r = std::array::from_fn(|c| {
         if i == j {
-            0.0
+            Jet::default()
         } else {
-            f64::from(f.atoms[j].position[c]) - f64::from(f.atoms[i].position[c])
+            Jet::constant(f64::from(f.atoms[j].position[c]) - f64::from(f.atoms[i].position[c]))
         }
     });
     let cell = f
         .params
         .cell
-        .map(|c| [f64::from(c[0]), f64::from(c[1]), f64::from(c[2])]);
+        .map(|c| std::array::from_fn(|axis| Jet::constant(f64::from(c[axis]))));
     let cn = [
-        f64::from(f.atoms[i].descriptor[0]),
-        f64::from(f.atoms[j].descriptor[0]),
+        Jet::constant(f64::from(f.atoms[i].descriptor[0])),
+        Jet::constant(f64::from(f.atoms[j].descriptor[0])),
     ];
     let mut out = [0.0; 32];
-    out[3] = energy(f, t, cell, r, cn);
-    let h = 2e-5;
+    out[3] = energy(f, t, cell, r, cn).value;
     for a in 0..3 {
         if i != j {
-            let mut plus = r;
-            let mut minus = r;
-            plus[a] += h;
-            minus[a] -= h;
-            out[a] = -(energy(f, t, cell, plus, cn) - energy(f, t, cell, minus, cn)) / (2.0 * h);
+            let mut coordinate = r;
+            coordinate[a].x = 1.0;
+            out[a] = -energy(f, t, cell, coordinate, cn).x;
             out[4 + a] = -out[a];
         }
         for b in 0..3 {
-            let mut plus = cell;
-            let mut minus = cell;
+            let mut deformed = cell;
             for c in 0..3 {
-                plus[c][a] += h * cell[c][b];
-                minus[c][a] -= h * cell[c][b];
+                deformed[c][a].x = cell[c][b].value;
             }
-            let mut rp = r;
-            let mut rm = r;
-            rp[a] += h * r[b];
-            rm[a] -= h * r[b];
-            out[12 + 4 * a + b] =
-                (energy(f, t, plus, rp, cn) - energy(f, t, minus, rm, cn)) / (2.0 * h);
+            let mut coordinate = r;
+            coordinate[a].x = r[b].value;
+            out[12 + 4 * a + b] = energy(f, t, deformed, coordinate, cn).x;
         }
     }
     for e in 0..2 {
-        let mut plus = cn;
-        let mut minus = cn;
-        plus[e] += h;
-        minus[e] -= h;
-        out[24 + e] = (energy(f, t, cell, r, plus) - energy(f, t, cell, r, minus)) / (2.0 * h);
+        let mut coordination = cn;
+        coordination[e].x = 1.0;
+        out[24 + e] = energy(f, t, cell, r, coordination).x;
     }
     if f.params.counts[3] == 1 {
         // The variational tensor represents symmetric strain. Independently
@@ -456,7 +471,7 @@ fn expected(f: &AesFixture, t: AesTask) -> [f64; 32] {
     out
 }
 #[test]
-fn direct_wgsl_aes_all_ranks_match_energy_fd_cn_and_nine_strain_components() {
+fn direct_wgsl_aes_all_ranks_match_analytical_scalar_derivatives() {
     let context = WebGpuContext::request_blocking().expect("native WebGPU required");
     let mut f = AesFixture::synthetic(67);
     for weights in [
@@ -472,7 +487,7 @@ fn direct_wgsl_aes_all_ranks_match_energy_fd_cn_and_nine_strain_components() {
             let expected = f.tasks.iter().map(|&t| expected(&f, t)).collect::<Vec<_>>();
             let (actual, status) = graph.run();
             assert_eq!(status, 0);
-            check_records("aes_rank_energy_fd", &actual, &expected, 1.5e-7, 9e-6);
+            check_records("aes_rank_response", &actual, &expected, 1.5e-7, 9e-6);
             let before = context.telemetry.snapshot();
             assert_eq!(graph.run(), (actual, 0));
             let io = context.telemetry.snapshot().delta_since(before);
@@ -684,7 +699,7 @@ fn direct_wgsl_aes_invalid_records_and_cell_update_do_not_reuse_stale_outputs() 
     let expected = f.tasks.iter().map(|&t| expected(&f, t)).collect::<Vec<_>>();
     let (actual, status) = graph.run();
     assert_eq!(status, 0);
-    check_records("aes_new_cell_fd", &actual, &expected, 1.5e-7, 9e-6);
+    check_records("aes_new_cell_response", &actual, &expected, 1.5e-7, 9e-6);
     f.atoms[0].descriptor[0] = f32::NAN;
     context.write_buffer(&graph.atoms, 0, bytemuck::cast_slice(&f.atoms));
     assert_eq!(graph.run().1, 4);
