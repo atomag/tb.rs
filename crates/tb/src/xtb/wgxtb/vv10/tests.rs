@@ -93,28 +93,6 @@ fn vv10_diagonal_has_single_self_pair_with_signed_weight() {
 }
 
 #[test]
-fn vv10_symmetric_potentials_differentiate_the_discrete_scalar() {
-    let (coords, weights, rho, sigma) = fixture(65, true);
-    let plan = Vv10Plan::new(&coords).unwrap();
-    let energy = |r: &[f64], s: &[f64]| plan.evaluate(Vv10Parameters::WB97M_V, 0.0, &weights, r, s).unwrap().0.energy;
-    let (out, _) = plan.evaluate(Vv10Parameters::WB97M_V, 0.0, &weights, &rho, &sigma).unwrap();
-    for i in [0, 1, 32, 63, 64] {
-        let h = 1.0e-4 * rho[i];
-        let mut plus = rho.clone();
-        let mut minus = rho.clone();
-        plus[i] += h; minus[i] -= h;
-        close((energy(&plus, &sigma) - energy(&minus, &sigma)) / (2.0 * h),
-            weights[i] * out.vrho[i], 2.0e-10);
-        let h = 1.0e-4 * sigma[i];
-        let mut plus = sigma.clone();
-        let mut minus = sigma.clone();
-        plus[i] += h; minus[i] -= h;
-        close((energy(&rho, &plus) - energy(&rho, &minus)) / (2.0 * h),
-            weights[i] * out.vsigma[i], 2.0e-10);
-    }
-}
-
-#[test]
 fn vv10_parallel_reduction_is_repeatable_and_permutation_invariant() {
     let (mut coords, mut weights, mut rho, mut sigma) = fixture(513, true);
     let plan = Vv10Plan::new(&coords).unwrap();

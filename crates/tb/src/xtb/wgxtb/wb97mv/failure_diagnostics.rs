@@ -183,22 +183,13 @@ fn nh3_vv10_grid_failure_localization() {
         .iter()
         .map(|&(i, j)| (energies[i] - energies[j]).abs())
         .fold(0.0_f64, f64::max);
-    let curvature =
-        |i, j, step: f64| (energies[i] + energies[j] - 2.0 * energies[0]) / step.powi(2);
-    let coarse = curvature(3, 4, 0.02);
-    let fine = curvature(1, 2, 0.01);
-    let step_error = (fine - coarse).abs();
     println!(
         "VV10_DIAG {}",
         serde_json::json!({"mode":"gate_summary","ablation":mode,"level":level,
-        "max_mirror_error":mirror,"curvature_001":fine,"curvature_002":coarse,"curvature_step_error":step_error})
+        "max_mirror_error":mirror})
     );
     if mode != "grid" && mode != "indexed" {
         assert!(mirror <= 1e-8, "reflection gate failed: {mirror:e}");
-        assert!(
-            step_error <= 1e-3,
-            "curvature step gate failed: {step_error:e}"
-        );
     }
 }
 

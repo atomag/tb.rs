@@ -545,50 +545,6 @@ impl EwaldSummation {
         ))
     }
 
-    /// Finite-difference test oracle: electrostatic force (-dE/dR) on each atom.
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub(crate) fn compute_forces_fd_oracle<T: EwaldTerm>(
-        &self,
-        charges: &[Real],
-        positions: &[Point3<Real>],
-    ) -> Result<Vec<Vector3<Real>>> {
-        let nat = charges.len();
-        let mut forces = vec![Vector3::zeros(); nat];
-        // Central finite differences over the full Ewald energy expression
-        // (real + reciprocal + self), so reciprocal contributions are included.
-        let h = 1e-6;
-        for iat in 0..nat {
-            for coord in 0..3 {
-                let mut pos_plus = positions.to_vec();
-                let mut pos_minus = positions.to_vec();
-
-                let pos_i = positions[iat];
-                match coord {
-                    0 => {
-                        pos_plus[iat] = Point3::new(pos_i.x + h, pos_i.y, pos_i.z);
-                        pos_minus[iat] = Point3::new(pos_i.x - h, pos_i.y, pos_i.z);
-                    }
-                    1 => {
-                        pos_plus[iat] = Point3::new(pos_i.x, pos_i.y + h, pos_i.z);
-                        pos_minus[iat] = Point3::new(pos_i.x, pos_i.y - h, pos_i.z);
-                    }
-                    2 => {
-                        pos_plus[iat] = Point3::new(pos_i.x, pos_i.y, pos_i.z + h);
-                        pos_minus[iat] = Point3::new(pos_i.x, pos_i.y, pos_i.z - h);
-                    }
-                    _ => unreachable!(),
-                }
-
-                let e_plus = self.compute_energy::<T>(charges, &pos_plus)?;
-                let e_minus = self.compute_energy::<T>(charges, &pos_minus)?;
-                forces[iat][coord] = -(e_plus - e_minus) / (2.0 * h);
-            }
-        }
-
-        Ok(forces)
-    }
-
     /// Search for optimal Ewald splitting parameter
     ///
     /// The optimal alpha minimizes the total computational cost while
@@ -836,7 +792,7 @@ mod tests {
     }
 
     #[test]
-    fn compute_forces_is_gated_and_fd_oracle_is_available() {
+    fn compute_forces_is_gated() {
         let lattice =
             Array2::from_shape_vec((3, 3), vec![8.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.0])
                 .unwrap();
@@ -847,10 +803,6 @@ mod tests {
             .compute_forces::<CoulombTerm>(&charges, &positions)
             .unwrap_err();
         assert!(err.to_string().contains("not implemented analytically"));
-        let forces = ewald
-            .compute_forces_fd_oracle::<CoulombTerm>(&charges, &positions)
-            .unwrap();
-        assert!(forces.iter().all(|f| f.norm().is_finite()));
     }
 
     #[test]

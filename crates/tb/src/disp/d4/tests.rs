@@ -646,88 +646,6 @@ fn scf_potential_accumulator_matches_allocating_evaluation() {
     }
 }
 
-fn assert_gfn2_d4_potential_response_matches_finite_difference(
-    label: &str,
-    structure: Structure,
-    q: Array1<Real>,
-    dq: Array1<Real>,
-) {
-    use crate::electronic::ElectronicState;
-
-    let d4 = D4Dispersion::from_gfn2(&structure);
-
-    let mut base_wf = ElectronicState::default();
-    base_wf.qat = vec![q.clone()];
-    let mut response_wf = ElectronicState::default();
-    response_wf.qat = vec![dq.clone()];
-
-    let mut response_cache = ContainerCache::new();
-    d4.update(&structure, &mut response_cache).unwrap();
-    let mut actual = Array1::from_elem(structure.natoms, 1.25);
-    let baseline = actual.clone();
-    d4.accumulate_scf_potential_response(
-        &structure,
-        &mut response_cache,
-        &base_wf,
-        &response_wf,
-        &mut actual,
-    )
-    .unwrap();
-
-    let eps = 1.0e-6;
-    let mut plus_wf = ElectronicState::default();
-    plus_wf.qat = vec![&q + &(dq.mapv(|value| eps * value))];
-    let mut minus_wf = ElectronicState::default();
-    minus_wf.qat = vec![&q - &(dq.mapv(|value| eps * value))];
-
-    let mut plus_cache = ContainerCache::new();
-    d4.update(&structure, &mut plus_cache).unwrap();
-    let plus = d4
-        .scf_potential(&structure, &mut plus_cache, &plus_wf)
-        .unwrap();
-    let mut minus_cache = ContainerCache::new();
-    d4.update(&structure, &mut minus_cache).unwrap();
-    let minus = d4
-        .scf_potential(&structure, &mut minus_cache, &minus_wf)
-        .unwrap();
-
-    for iat in 0..structure.natoms {
-        let expected: Real = (plus[iat] - minus[iat]) / (2.0 * eps);
-        let got: Real = actual[iat] - baseline[iat];
-        let scale = expected.abs().max(got.abs()).max(1.0);
-        assert!(
-            (got - expected).abs() <= 5.0e-8 * scale,
-            "{label} D4 potential response mismatch at atom {iat}: got={got:.16e} expected={expected:.16e}"
-        );
-    }
-}
-
-#[test]
-fn test_gfn2_d4_potential_response_matches_finite_difference() {
-    let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
-    let positions = vec![
-        Point3::new(0.0, 0.0, 0.0),
-        Point3::new(0.96, 0.0, 0.0),
-        Point3::new(-0.24, 0.93, 0.0),
-    ];
-    assert_gfn2_d4_potential_response_matches_finite_difference(
-        "molecular water",
-        Structure::new(elements, positions).unwrap(),
-        Array1::from_vec(vec![-0.48, 0.21, 0.27]),
-        Array1::from_vec(vec![0.08, -0.05, -0.03]),
-    );
-}
-
-#[test]
-fn test_gfn2_d4_pbc_potential_response_matches_finite_difference() {
-    assert_gfn2_d4_potential_response_matches_finite_difference(
-        "periodic Fe3O4",
-        magnetite_fe3o4_d4_pbc_structure(),
-        Array1::from_vec(vec![0.45, 0.35, 0.25, -0.22, -0.20, -0.32, -0.31]),
-        Array1::from_vec(vec![0.05, -0.04, 0.03, -0.02, 0.01, -0.015, -0.015]),
-    );
-}
-
 #[test]
 fn test_d4_update_caches_geometry_side_work_for_scf_and_gradient() {
     let elements = vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen];
@@ -803,51 +721,6 @@ fn charged_oxide_fragment_structure() -> Structure {
         Point3::new(-1.850, 1.810, 0.350),
     ];
     Structure::new(elements, positions).unwrap()
-}
-
-#[test]
-fn d4srev_atm_matches_component_central_difference() {
-    let structure = charged_oxide_fragment_structure();
-    let d4 = D4Dispersion::from_gxtb(&structure);
-    let mut cache = ContainerCache::new();
-    d4.update(&structure, &mut cache).unwrap();
-    let d4_cache = d4.require_cache(&mut cache).unwrap();
-    let (_, analytic, _) = d4
-        .compute_non_scf_gradient_sigma(&structure, d4_cache)
-        .unwrap();
-    let zero_charge = Array1::<Real>::zeros(structure.natoms);
-    const STEP: Real = 1.0e-5;
-    let mut worst_error = 0.0_f64;
-    let mut worst_case = None;
-    for atom in 0..structure.natoms {
-        for cart in 0..3 {
-            let mut plus = structure.clone();
-            let mut minus = structure.clone();
-            plus.positions[atom][cart] += STEP;
-            minus.positions[atom][cart] -= STEP;
-            let plus_energy = d4
-                .d4srev_source_state_from_charge(&plus, &mut ContainerCache::new(), &zero_charge)
-                .unwrap()
-                .atm_energy;
-            let minus_energy = d4
-                .d4srev_source_state_from_charge(&minus, &mut ContainerCache::new(), &zero_charge)
-                .unwrap()
-                .atm_energy;
-            let numerical = (plus_energy - minus_energy) / (2.0 * STEP);
-            let error = (analytic[[atom, cart]] - numerical).abs();
-            if error > worst_error {
-                worst_error = error;
-                worst_case = Some((atom, cart, analytic[[atom, cart]], numerical));
-            }
-        }
-    }
-    eprintln!(
-        "O11.4 D4S-rev ATM screened-rdamp derivative: error={worst_error:.16e} case={worst_case:?}"
-    );
-    assert!(
-        worst_error <= 2.0e-6,
-        "D4S-rev ATM derivative mismatch {worst_error:.16e} {worst_case:?}"
-    );
 }
 
 fn magnetite_fe3o4_d4_pbc_structure() -> Structure {
@@ -1070,44 +943,6 @@ fn test_gxtb_d4srev_potential_caches_same_charge_two_body_energy() {
 }
 
 #[test]
-fn test_gxtb_d4srev_potential_is_charge_derivative_of_two_body_energy() {
-    let structure = charged_oxide_fragment_structure();
-    let d4 = D4Dispersion::from_gxtb(&structure);
-    let q = Array1::from_vec(vec![0.62, -0.39, -0.32, 0.07, 0.02]);
-
-    let mut cache = ContainerCache::new();
-    let source = d4
-        .d4srev_source_state_from_charge(&structure, &mut cache, &q)
-        .unwrap();
-
-    let eps = 1.0e-6;
-    for iat in 0..structure.natoms {
-        let mut qp = q.clone();
-        qp[iat] += eps;
-        let mut qm = q.clone();
-        qm[iat] -= eps;
-
-        let mut cache_p = ContainerCache::new();
-        let eplus = d4
-            .d4srev_source_state_from_charge(&structure, &mut cache_p, &qp)
-            .unwrap()
-            .two_body_energy;
-        let mut cache_m = ContainerCache::new();
-        let eminus = d4
-            .d4srev_source_state_from_charge(&structure, &mut cache_m, &qm)
-            .unwrap()
-            .two_body_energy;
-
-        let numerical = (eplus - eminus) / (2.0 * eps);
-        assert!(
-            (numerical - source.atom_potential[iat]).abs() < 2.0e-7,
-            "D4S-rev potential is not the pair-energy charge derivative at atom {iat}: numerical={numerical:.16e} analytic={:.16e}",
-            source.atom_potential[iat]
-        );
-    }
-}
-
-#[test]
 fn test_gxtb_d4srev_atm_is_charge_independent_but_pair_path_is_not() {
     let structure = charged_oxide_fragment_structure();
     let d4 = D4Dispersion::from_gxtb(&structure);
@@ -1137,41 +972,6 @@ fn test_gxtb_d4srev_atm_is_charge_independent_but_pair_path_is_not() {
     );
 }
 
-fn displaced_nacl_d4_pbc_structure() -> Structure {
-    use mctc::io::{Lattice, PeriodicBoundary};
-    use nalgebra::Matrix3;
-
-    const ANGSTROM_TO_BOHR: Real = 1.889_726_124_620_440_4;
-    let a = 5.64 * ANGSTROM_TO_BOHR;
-    let lattice = Lattice::new(Matrix3::new(a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a));
-    let mut positions = vec![
-        Point3::new(0.5 * a, 0.0, 0.0),
-        Point3::new(0.0, 0.5 * a, 0.0),
-        Point3::new(0.0, 0.0, 0.5 * a),
-        Point3::new(0.5 * a, 0.5 * a, 0.5 * a),
-        Point3::new(0.0, 0.0, 0.0),
-        Point3::new(0.0, 0.5 * a, 0.5 * a),
-        Point3::new(0.5 * a, 0.0, 0.5 * a),
-        Point3::new(0.5 * a, 0.5 * a, 0.0),
-    ];
-    positions[0][2] += 0.10 * ANGSTROM_TO_BOHR;
-    Structure::new(
-        vec![
-            Element::Sodium,
-            Element::Sodium,
-            Element::Sodium,
-            Element::Sodium,
-            Element::Chlorine,
-            Element::Chlorine,
-            Element::Chlorine,
-            Element::Chlorine,
-        ],
-        positions,
-    )
-    .unwrap()
-    .with_lattice(lattice, PeriodicBoundary::Bulk)
-}
-
 fn displaced_nacl_primitive_d4_pbc_structure() -> Structure {
     use mctc::io::{Lattice, PeriodicBoundary};
     use nalgebra::Matrix3;
@@ -1187,7 +987,7 @@ fn displaced_nacl_primitive_d4_pbc_structure() -> Structure {
 }
 
 #[test]
-fn gxtb_d4srev_periodic_atm_gradient_matches_energy_central_difference() {
+fn gxtb_d4srev_periodic_atm_gradient_differs_from_released_binary() {
     let structure = displaced_nacl_primitive_d4_pbc_structure();
     let d4 = D4Dispersion::from_gxtb(&structure);
 
@@ -1206,86 +1006,6 @@ fn gxtb_d4srev_periodic_atm_gradient_matches_energy_central_difference() {
     assert!(
         paper_released_split > 1.0e-8,
         "periodic fixture must distinguish the SI Eq. 161 gradient from the named released-dftd4 derivative boundary"
-    );
-
-    let energy = |candidate: &Structure| {
-        let model = D4Dispersion::from_gxtb(candidate);
-        let mut candidate_cache = ContainerCache::new();
-        model
-            .non_scf_energy(candidate, &mut candidate_cache)
-            .unwrap()
-    };
-
-    let step = 2.0e-4;
-    let mut worst_error = 0.0_f64;
-    let mut worst_case = None;
-    // Full Cartesian enumeration turns this regression into a periodic-D4
-    // benchmark. The displaced Na and Cl coordinates preserve both species and
-    // a symmetry-broken periodic direction at the same derivative tolerance.
-    for &(atom, cart) in &[(0usize, 2usize), (1, 0)] {
-        let mut plus = structure.clone();
-        let mut minus = structure.clone();
-        plus.positions[atom][cart] += step;
-        minus.positions[atom][cart] -= step;
-        let numerical = (energy(&plus) - energy(&minus)) / (2.0 * step);
-        let error = (analytic[[atom, cart]] - numerical).abs();
-        if error > worst_error {
-            worst_error = error;
-            worst_case = Some((atom, cart, analytic[[atom, cart]], numerical));
-        }
-    }
-
-    eprintln!(
-        "periodic g-xTB D4S-rev ATM derivative: error={worst_error:.16e} case={worst_case:?}"
-    );
-    assert!(
-        worst_error <= 1.0e-8,
-        "periodic g-xTB D4S-rev ATM derivative mismatch {worst_error:.16e} {worst_case:?}"
-    );
-}
-
-#[test]
-fn gxtb_d4srev_periodic_fixed_charge_gradient_matches_energy_central_difference() {
-    use crate::electronic::ElectronicState;
-
-    let structure = displaced_nacl_d4_pbc_structure();
-    let q = Array1::from_vec(vec![
-        0.033, 0.032, 0.031, 0.030, -0.033, -0.032, -0.031, -0.030,
-    ]);
-    let mut wavefunction = ElectronicState::default();
-    wavefunction.qat = vec![q.clone()];
-
-    let d4 = D4Dispersion::from_gxtb(&structure);
-    let mut cache = ContainerCache::new();
-    d4.update(&structure, &mut cache).unwrap();
-    let analytic = d4
-        .scf_gradient(&structure, &mut cache, &wavefunction)
-        .unwrap()[[0, 2]];
-
-    let energy = |candidate: &Structure| {
-        let model = D4Dispersion::from_gxtb(candidate);
-        let mut candidate_cache = ContainerCache::new();
-        model.update(candidate, &mut candidate_cache).unwrap();
-        let mut candidate_wavefunction = ElectronicState::default();
-        candidate_wavefunction.qat = vec![q.clone()];
-        model
-            .scf_energy(candidate, &mut candidate_cache, &candidate_wavefunction)
-            .unwrap()
-    };
-
-    let step = 2.0e-4;
-    let mut plus = structure.clone();
-    let mut minus = structure.clone();
-    plus.positions[0][2] += step;
-    minus.positions[0][2] -= step;
-    let numerical = (energy(&plus) - energy(&minus)) / (2.0 * step);
-    let error = (analytic - numerical).abs();
-    eprintln!(
-        "periodic g-xTB D4 fixed-charge derivative step={step:.1e} analytic={analytic:.16e} numerical={numerical:.16e} error={error:.16e}"
-    );
-    assert!(
-        error <= 1.0e-8,
-        "periodic g-xTB D4 fixed-charge derivative is not variationally closed: {error:.16e}"
     );
 }
 

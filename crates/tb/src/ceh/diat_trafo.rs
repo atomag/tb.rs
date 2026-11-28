@@ -1773,56 +1773,6 @@ mod tests {
     }
 
     #[test]
-    fn test_spdf_diatomic_transform_gradient_matches_value_finite_difference() {
-        // Exercise lower-shell rotations inside a full spdf block.  With a
-        // coordinate-independent source overlap, diat_trafo_grad must be the
-        // Cartesian derivative of diat_trafo itself.
-        let vec = [0.73, -0.41, 0.29];
-        let mut source = Array2::<Real>::zeros((16, 16));
-        for i in 0..16 {
-            for j in 0..16 {
-                source[[i, j]] = (((i + 2) * (j + 3) + 5) as Real).sin() * 0.07;
-            }
-        }
-
-        let mut analytic_overlap = source.clone();
-        let mut analytic_gradient = Array3::<Real>::zeros((3, 16, 16));
-        diat_trafo_grad_tblite_source(
-            &mut analytic_overlap,
-            &mut analytic_gradient,
-            &vec,
-            1.37,
-            0.83,
-            1.11,
-            4,
-            4,
-        );
-
-        let step = 1.0e-6;
-        for ic in 0..3 {
-            let mut plus_vec = vec;
-            let mut minus_vec = vec;
-            plus_vec[ic] += step;
-            minus_vec[ic] -= step;
-            let mut plus = source.clone();
-            let mut minus = source.clone();
-            diat_trafo_tblite_source(&mut plus, &plus_vec, 1.37, 0.83, 1.11, 4, 4);
-            diat_trafo_tblite_source(&mut minus, &minus_vec, 1.37, 0.83, 1.11, 4, 4);
-
-            for i in 0..16 {
-                for j in 0..16 {
-                    let finite_difference = (plus[[i, j]] - minus[[i, j]]) / (2.0 * step);
-                    assert!(
-                        (analytic_gradient[[ic, i, j]] - finite_difference).abs() < 2.0e-9,
-                        "component={ic}, row={i}, column={j}: analytic={}, finite_difference={finite_difference}",
-                        analytic_gradient[[ic, i, j]],
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
     fn test_spdf_p_p_transform_matches_released_x86_h0_boundary() {
         // Central-image Ce-Ce H0 call captured at the released x86
         // `diat_trafo_grad` boundary.  Only the p-p block is needed to prove

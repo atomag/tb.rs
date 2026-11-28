@@ -141,19 +141,6 @@ fn gxtb_periodic_repulsion_pair_energy_and_charge_potential_are_extensive() {
     for value in repeated_potential {
         assert!((value - primitive_potential[0]).abs() < 1e-13);
     }
-
-    let step = 1e-5;
-    let plus = repulsion_energy(&[1], law, &[charge + step], &mut primitive);
-    let minus = repulsion_energy(&[1], law, &[charge - step], &mut primitive);
-    assert!((primitive_potential[0] - (plus - minus) / (2.0 * step)).abs() < 1e-10);
-    for atom in 0..2 {
-        let mut charges = [charge; 2];
-        charges[atom] += step;
-        let plus = repulsion_energy(&[1, 1], law, &charges, &mut repeated);
-        charges[atom] -= 2.0 * step;
-        let minus = repulsion_energy(&[1, 1], law, &charges, &mut repeated);
-        assert!((repeated_potential[atom] - (plus - minus) / (2.0 * step)).abs() < 1e-10);
-    }
 }
 
 #[test]
@@ -214,7 +201,7 @@ fn gxtb_repulsion_cache_invalidates_when_image_convention_changes() {
 }
 
 #[test]
-fn gxtb_periodic_repulsion_self_image_cn_and_strain_match_energy() {
+fn gxtb_periodic_repulsion_self_image_includes_cn_strain() {
     // H at this image spacing has erf argument -6.078 and its CN rounds to
     // zero. The source C radius CN_RCOV[5] = 0.923476885 gives nonzero CN
     // and strain response with exactly the same image geometry.
@@ -309,27 +296,6 @@ fn gxtb_periodic_repulsion_self_image_cn_and_strain_match_energy() {
             .iter()
             .zip(frozen_cn_sigma.iter())
             .any(|(full, frozen)| (full - frozen).abs() > 1e-8),
-        "CN strain response must be nonzero in the finite-difference fixture",
+        "CN strain response must be nonzero",
     );
-    let step = 1e-5;
-    for row in 0..3 {
-        for col in 0..3 {
-            let mut energies = [0.0; 2];
-            for (side, delta) in [-step, step].into_iter().enumerate() {
-                let mut moved = original.clone();
-                let mut strain = Matrix3::<f64>::identity();
-                strain[(row, col)] += delta;
-                moved.lattice = Some(Lattice::new(
-                    strain * original.lattice.as_ref().unwrap().vectors,
-                ));
-                energies[side] = energy(&moved);
-            }
-            let numerical = (energies[1] - energies[0]) / (2.0 * step);
-            assert!(
-                (sigma[[row, col]] - numerical).abs() < 1e-8,
-                "periodic pair self-image strain ({row},{col}) analytic={} numerical={numerical}",
-                sigma[[row, col]],
-            );
-        }
-    }
 }

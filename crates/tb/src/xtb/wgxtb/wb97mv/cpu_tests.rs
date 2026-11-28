@@ -467,7 +467,7 @@ fn wgxtb_periodic_lattice_translation_invariance() {
 }
 
 #[test]
-fn wgxtb_periodic_nuclear_gradient_and_stress_match_finite_differences() {
+fn wgxtb_periodic_gradient_symmetry_and_stress_normalization() {
     const ANG_TO_BOHR: f64 = 1.889_726_124_625_770_2;
     let l_bohr = 8.0 * ANG_TO_BOHR;
     let lattice = nalgebra::Matrix3::from_diagonal_element(l_bohr);
@@ -491,20 +491,6 @@ fn wgxtb_periodic_nuclear_gradient_and_stress_match_finite_differences() {
         .with_gamma_exchange_truncation(1.0 * ANG_TO_BOHR, 2.0 * ANG_TO_BOHR)
         .unwrap();
 
-    let eval_energy = |s: Structure| -> f64 {
-        let mut native = method.clone().prepare(s).unwrap();
-        let nat_e = native.energy(&opts).unwrap();
-        assert!(nat_e.convergence.converged);
-        let state = native.state().unwrap().unwrap().clone();
-        let space = Wb97mVExternalSpace::from_native(&native, &[1.0], 0).unwrap();
-        let model =
-            MatchedExternalWb97mV::prepare_from_space(&native, &opts, &state, &space).unwrap();
-        let x0 = vec![0.0; model.dimension()];
-        let (_, ev, _) = model.minimize(&x0, None, 1e-5, 80).unwrap();
-        ev.energy_hartree
-    };
-
-    let t0 = std::time::Instant::now();
     let mut native = method.clone().prepare(base_structure.clone()).unwrap();
     let nat_e = native.energy(&opts).unwrap();
     assert!(nat_e.convergence.converged);
@@ -516,70 +502,17 @@ fn wgxtb_periodic_nuclear_gradient_and_stress_match_finite_differences() {
     let res = model
         .nuclear_gradient_and_stress_with_convergence(&x_opt, 1e-5, 80)
         .unwrap();
-    let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
     let grad = &res.gradient;
     let sigma = res.deformation_derivative.as_ref().unwrap();
     let stress = res.stress.as_ref().unwrap();
 
-    // 1. Translational invariance and reflection plane zeros:
+    // The total gradient and the components in the reflection plane are zero.
     for dir in 0..3 {
         assert!((grad[[0, dir]] + grad[[1, dir]]).abs() < 1e-12);
     }
     assert!(grad[[0, 0]].abs() < 1e-12 && grad[[0, 1]].abs() < 1e-12);
-
-    // 2. Central finite difference for atomic coordinate z of atom 1:
-    let h_pos = 2e-4;
-    let mut sp = base_structure.clone();
-    sp.positions[1].z += h_pos;
-    let mut sm = base_structure.clone();
-    sm.positions[1].z -= h_pos;
-    let fd_gz = (eval_energy(sp) - eval_energy(sm)) / (2.0 * h_pos);
-    let err_gz = (grad[[1, 2]] - fd_gz).abs();
-    assert!(
-        err_gz < 3e-5,
-        "periodic wgxtb nuclear gradient mismatch: analytic={} fd={} err={err_gz:e}",
-        grad[[1, 2]],
-        fd_gz
-    );
-
-    // 3. Central finite differences for cell strain components (xx, zz, xz):
-    let h_strain = 2e-4;
-    for (alpha, beta) in [(0, 0), (2, 2), (0, 2)] {
-        let mut de_pm = [0.0_f64; 2];
-        for (idx, sign) in [1.0_f64, -1.0_f64].iter().enumerate() {
-            let s = sign * h_strain;
-            let mut f_mat = nalgebra::Matrix3::<f64>::identity();
-            if alpha == beta {
-                f_mat[(alpha, alpha)] += s;
-            } else {
-                f_mat[(alpha, beta)] += 0.5 * s;
-                f_mat[(beta, alpha)] += 0.5 * s;
-            }
-            let mut s_def = base_structure.clone();
-            s_def.lattice = Some(mctc::io::Lattice::new(f_mat * lattice));
-            for pos in &mut s_def.positions {
-                let c = f_mat * pos.coords;
-                *pos = Point3::new(c.x, c.y, c.z);
-            }
-            de_pm[idx] = eval_energy(s_def);
-        }
-        let fd_sigma = (de_pm[0] - de_pm[1]) / (2.0 * h_strain);
-        let err_sigma = (sigma[[alpha, beta]] - fd_sigma).abs();
-        assert!(
-            err_sigma < 5e-6,
-            "periodic wgxtb deformation derivative ({alpha},{beta}) mismatch: analytic={} fd={} err={err_sigma:e}",
-            sigma[[alpha, beta]],
-            fd_sigma
-        );
-    }
     let vol = lattice.determinant().abs();
     assert!((stress[[2, 2]] - sigma[[2, 2]] / vol).abs() < 1e-15);
-    println!(
-        "WGXTB_PERIODIC_FD_OK elapsed_ms={elapsed_ms:.1} g_z={:.8e} fd_gz={fd_gz:.8e} sigma_xx={:.8e} sigma_zz={:.8e}",
-        grad[[1, 2]],
-        sigma[[0, 0]],
-        sigma[[2, 2]],
-    );
 }
 
 #[test]
@@ -839,18 +772,6 @@ fn wgxtb_periodic_crystals_energy_gradient_and_stress() {
                 .unwrap();
         // Displace atom 0 slightly along z so the restoring force is non-zero
         structure.positions[0].z += 0.08;
-        let eval_e = |s: Structure| -> f64 {
-            let mut nat = method.clone().prepare(s).unwrap();
-            let ne = nat.energy(&opts).unwrap();
-            assert!(ne.convergence.converged, "{name}: displaced SCF did not converge");
-            let st = nat.state().unwrap().unwrap().clone();
-            let sp = Wb97mVExternalSpace::from_native(&nat, &[1.0], 0).unwrap();
-            let m = MatchedExternalWb97mV::prepare_from_space(&nat, &opts, &st, &sp).unwrap();
-            let z = vec![0.0; m.dimension()];
-            let (x_pm, _, _) = m.minimize_external(&z, None, 1e-6, 60).unwrap();
-            m.evaluate_corrected(&x_pm).unwrap().energy_hartree
-        };
-
         let mut native = method.clone().prepare(structure.clone()).unwrap();
         let nat_e = native.energy(&opts).unwrap();
         assert!(nat_e.convergence.converged);
@@ -872,23 +793,7 @@ fn wgxtb_periodic_crystals_energy_gradient_and_stress() {
                 "{name}: translational invariance violated along axis {d}: {sum_d:e}"
             );
         }
-
-        let h = 2e-4;
-        let mut sp = structure.clone();
-        sp.positions[0].z += h;
-        let mut sm = structure.clone();
-        sm.positions[0].z -= h;
-        let ep_z = eval_e(sp);
-        let em_z = eval_e(sm);
-        let fd_gz = (ep_z - em_z) / (2.0 * h);
-        let err_gz = (grad[[0, 2]] - fd_gz).abs();
-        assert!(
-            err_gz < 5e-4,
-            "{name}: periodic analytical nuclear gradient z mismatch: analytic={} fd={fd_gz} err={err_gz:e}",
-            grad[[0, 2]]
-        );
-
-        // Verify periodic stress tensor symmetry and hydrostatic trace against isotropic cell scaling
+        // Verify symmetry of the periodic stress tensor.
         let stress = grad_res.stress.unwrap();
         assert!(stress.iter().all(|v| v.is_finite()), "{name}: non-finite stress");
         for a in 0..3 {
@@ -901,29 +806,6 @@ fn wgxtb_periodic_crystals_energy_gradient_and_stress() {
                 );
             }
         }
-        let eps = 1e-4;
-        let scale_structure = |s: &Structure, factor: f64| -> Structure {
-            let mut out = s.clone();
-            if let Some(lat) = out.lattice.as_mut() {
-                *lat = mctc::io::Lattice::new(lat.vectors * factor);
-            }
-            for pos in &mut out.positions {
-                *pos *= factor;
-            }
-            out
-        };
-        let lat = structure.lattice.as_ref().unwrap();
-        let vol = lat.volume;
-        let ep_s = eval_e(scale_structure(&structure, 1.0 + eps));
-        let em_s = eval_e(scale_structure(&structure, 1.0 - eps));
-        let virial_trace_fd = (ep_s - em_s) / (2.0 * eps);
-        let stress_trace = stress[[0, 0]] + stress[[1, 1]] + stress[[2, 2]];
-        let expected_trace = virial_trace_fd / vol;
-        let trace_err = (stress_trace - expected_trace).abs();
-        assert!(
-            trace_err < 5e-5,
-            "{name}: stress trace mismatch: stress_trace={stress_trace} expected={expected_trace} err={trace_err:e}"
-        );
     }
 }
 

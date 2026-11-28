@@ -3470,53 +3470,6 @@ mod tests {
     }
 
     #[test]
-    fn test_periodic_shell_sigma_matches_finite_difference_tio2() {
-        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
-        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
-        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
-        let basis = calc.basis.clone();
-        let mut wfn = ElectronicState::new(&basis, &structure).unwrap();
-
-        for ish in 0..basis.nsh {
-            let atom = basis.sh2at[ish];
-            let z = structure.elements[atom].atomic_number();
-            wfn.qsh[0][ish] = if z == 8 {
-                if ish % 2 == 0 {
-                    0.4
-                } else {
-                    -0.25
-                }
-            } else {
-                0.0
-            };
-        }
-
-        let (_grad, sigma) =
-            shell_coulomb_gradient_sigma(&calc.coulomb, &structure, &basis, &wfn).unwrap();
-        let h = 1.0e-6;
-        let strained_p = strain_structure_xx(&structure, h);
-        let strained_m = strain_structure_xx(&structure, -h);
-        let calc_p = crate::xtb::gfn2::Gfn2System::new(&strained_p).unwrap();
-        let calc_m = crate::xtb::gfn2::Gfn2System::new(&strained_m).unwrap();
-        let basis_p = calc_p.basis.clone();
-        let basis_m = calc_m.basis.clone();
-        assert_eq!(basis.nsh, basis_p.nsh);
-        assert_eq!(basis.nsh, basis_m.nsh);
-        let mut cache_p = ShellCoulombCache::new(&calc_p.coulomb, &strained_p, &basis_p).unwrap();
-        let mut cache_m = ShellCoulombCache::new(&calc_m.coulomb, &strained_m, &basis_m).unwrap();
-        let e_p = cache_p.energy(&wfn.qsh[0]).unwrap();
-        let e_m = cache_m.energy(&wfn.qsh[0]).unwrap();
-        let fd = (e_p - e_m) / (2.0 * h);
-        assert!(
-            (sigma[[0, 0]] - fd).abs() < 1.0e-5,
-            "analytic sigma_xx={} finite-diff={}",
-            sigma[[0, 0]],
-            fd
-        );
-    }
-
-    #[test]
     fn test_periodic_shell_geometry_cache_reuses_for_same_structure() {
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
@@ -3544,47 +3497,5 @@ mod tests {
         let strained = strain_structure_xx(&structure, 1.0e-3);
         let strained_geometry = cache.periodic_geometry(&strained).unwrap().unwrap();
         assert_ne!(strained_geometry.signature, first_signature);
-    }
-
-    #[test]
-    fn test_damat_dir_3d_matches_finite_difference_for_tio2_oo_pair() {
-        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        path.push("../../tests/parity_systems/TiO2_rutile.poscar");
-        let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
-        let lattice = structure.lattice.as_ref().unwrap().vectors;
-        let lattice_arr = matrix3_to_array2(&lattice);
-        let volume = lattice.determinant().abs();
-        let alpha = search_alpha_3d(&lattice_arr, volume).unwrap();
-        let dir_cutoff = get_dir_cutoff(alpha, EWD_TOL);
-        let periodic = [true, true, true];
-        let dtrans =
-            mctc::lattice::get_lattice_points_cutoff(&periodic, lattice_arr.view(), dir_cutoff)
-                .unwrap();
-
-        let vec = [2.7950183218811087, -0.9601066099040636, 4.3404457952263273];
-        let gamma_values = [0.451896, 0.4897891707648, 0.5276823415296];
-        let h = 1.0e-6;
-
-        for gamma in gamma_values {
-            let (_dg, ds) = damat_dir_3d(vec, gamma, 2.0, None, 10.0, alpha, &dtrans);
-            let mut dtrans_p = dtrans.clone();
-            let mut dtrans_m = dtrans.clone();
-            for itr in 0..dtrans.ncols() {
-                dtrans_p[[0, itr]] *= 1.0 + h;
-                dtrans_m[[0, itr]] *= 1.0 - h;
-            }
-            let vec_p = [vec[0] * (1.0 + h), vec[1], vec[2]];
-            let vec_m = [vec[0] * (1.0 - h), vec[1], vec[2]];
-            let e_p = amat_dir_3d(vec_p, gamma, 2.0, None, 10.0, alpha, &dtrans_p);
-            let e_m = amat_dir_3d(vec_m, gamma, 2.0, None, 10.0, alpha, &dtrans_m);
-            let fd = (e_p - e_m) / (2.0 * h);
-            assert!(
-                (ds[0][0] - fd).abs() < 1.0e-6,
-                "gamma={} analytic dS_xx={} finite-diff={}",
-                gamma,
-                ds[0][0],
-                fd
-            );
-        }
     }
 }

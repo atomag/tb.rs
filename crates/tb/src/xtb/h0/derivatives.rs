@@ -2157,23 +2157,6 @@ struct GxtbDiatomicOverlapGradientBlock {
     h0_basis_derivative_j: Option<Array2<Real>>,
 }
 
-#[cfg(test)]
-fn gxtb_diatomic_scaled_overlap_block_with_gradient(
-    basis: &BasisSet,
-    iat: usize,
-    jat: usize,
-    type_i: usize,
-    type_j: usize,
-    r2: Real,
-    rvec: &[Real; 3],
-    h0: &CoreHamiltonian,
-) -> Result<(Array2<Real>, Array3<Real>)> {
-    let block = gxtb_diatomic_scaled_overlap_block_with_raw_gradient(
-        basis, iat, jat, type_i, type_j, r2, rvec, h0,
-    )?;
-    Ok((block.scaled_overlap, block.scaled_doverlap))
-}
-
 fn gxtb_diatomic_scaled_overlap_block_with_raw_gradient(
     basis: &BasisSet,
     iat: usize,

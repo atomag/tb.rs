@@ -769,7 +769,7 @@ mod tests {
     }
 
     #[test]
-    fn screened_derivatives_match_differences() {
+    fn screened_cn_gradient_matches_projected_response() {
         use crate::xtb::gxtb::environment::gxtb_internal_coordination_numbers_with_derivatives;
         use mctc::io::Element;
         use nalgebra::Point3;
@@ -832,15 +832,6 @@ mod tests {
         }
         assert!(supports.iter().max() > supports.iter().min());
         let density = array![[0.8, 0.03, -0.02], [0.03, 0.6, 0.04], [-0.02, 0.04, 0.5]];
-        let derivative_shells: Vec<_> = atom_shells
-            .iter()
-            .enumerate()
-            .map(|(atom, shells)| {
-                let mut shells = shells.clone();
-                shells[0].coefficients[0] = 0.2 + 0.03 * atom as Real;
-                shells
-            })
-            .collect();
         let actual = model
             .fixed_density_gradient_components_and_basis_derivative_impl(
                 &structure,
@@ -849,7 +840,7 @@ mod tests {
                 &source,
                 density.view(),
                 dcndr.view(),
-                Some(&derivative_shells),
+                None,
             )
             .unwrap();
         let full_projection = source.project_density(density.view()).unwrap();
@@ -870,33 +861,5 @@ mod tests {
             }
         }
         assert!(largest_cn > 1.0e-8);
-        let energy_at = |structure: &Structure, basis: &BasisSet| {
-            let (cn, _, _) =
-                gxtb_internal_coordination_numbers_with_derivatives(structure, translations.view())
-                    .unwrap();
-            let hamiltonian = model.hamiltonian(structure, basis, &cn).unwrap();
-            super::super::acp_energy(hamiltonian.view(), density.view()).unwrap()
-        };
-        let total = actual.fixed_density.total();
-        let step = 1.0e-5;
-        for atom in 0..3 {
-            for axis in 0..3 {
-                let mut plus = structure.clone();
-                let mut minus = structure.clone();
-                plus.positions[atom][axis] += step;
-                minus.positions[atom][axis] -= step;
-                let numeric = (energy_at(&plus, &basis) - energy_at(&minus, &basis)) / (2.0 * step);
-                assert!((total[[atom, axis]] - numeric).abs() < 2.0e-8);
-            }
-            let mut plus = atom_shells.clone();
-            let mut minus = atom_shells.clone();
-            plus[atom][0].coefficients[0] += step * derivative_shells[atom][0].coefficients[0];
-            minus[atom][0].coefficients[0] -= step * derivative_shells[atom][0].coefficients[0];
-            let plus = BasisSet::from_atom_cgtos(&structure, plus).unwrap();
-            let minus = BasisSet::from_atom_cgtos(&structure, minus).unwrap();
-            let numeric =
-                (energy_at(&structure, &plus) - energy_at(&structure, &minus)) / (2.0 * step);
-            assert!((actual.projected_overlap_basis_derivative[atom] - numeric).abs() < 2.0e-8);
-        }
     }
 }

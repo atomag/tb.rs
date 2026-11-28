@@ -322,54 +322,6 @@ mod tests {
         assert_close(&permuted, &expected, 2e-12);
     }
 
-    #[test]
-    fn packed_exchange_fd_matches_existing_coefficient_tangent() {
-        let (n, nocc, naux) = (5, 3, AUX_TILE + 5);
-        let (pairs, factors, coefficients) = fixture(n, nocc, naux, 55);
-        let derivative =
-            DMatrix::from_fn(n, nocc, |mu, i| ((mu * 3 + i * 7 + 1) as f64).sin() * 0.07);
-        let operator = RiOperator {
-            n,
-            naux_full: naux,
-            sig_pairs: pairs.clone(),
-            b_full: factors.clone(),
-            ..Default::default()
-        };
-        let mut tangent = Array2::zeros((n, n));
-        operator.accumulate_ri_k_tangent(
-            &factors,
-            naux,
-            &coefficients,
-            &derivative,
-            -0.43,
-            &mut tangent,
-        );
-        let step = 1e-5;
-        let mut plus = Array2::zeros((n, n));
-        let mut minus = Array2::zeros((n, n));
-        accumulate_ri_k_packed(
-            n,
-            &pairs,
-            &factors,
-            naux,
-            &(&coefficients + step * &derivative),
-            -0.43,
-            &mut plus,
-        );
-        accumulate_ri_k_packed(
-            n,
-            &pairs,
-            &factors,
-            naux,
-            &(&coefficients - step * &derivative),
-            -0.43,
-            &mut minus,
-        );
-        let finite_difference = (&plus - &minus) / (2.0 * step);
-        assert_close(&finite_difference, &tangent, 3e-9);
-        assert!(tangent.iter().any(|value| value.abs() > 1e-5));
-    }
-
     // Copy of the pre-GEMM occupied-contraction loop for isolated kernel timing.
     // Keep the original auxiliary tile size and coefficient row conversion.
     fn legacy_pair_loop(

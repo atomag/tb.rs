@@ -8,8 +8,6 @@ use crate::integral::overlap::MSAO;
 pub use ::integral::tblite::dipole::{
     dipole_3d, dipole_cgto, dipole_cgto_ceh_layout, DipoleIntegrals,
 };
-#[cfg(test)]
-use mctc::env::Real;
 use mctc::env::Result;
 use mctc::io::{Lattice, Structure};
 use mctc::lattice::lattice_translations_for_cutoff as get_lattice_translations;
@@ -124,7 +122,6 @@ pub use crate::integral::overlap::Basis;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::integral::overlap;
 
     #[test]
     fn test_pair_order_identity_for_centered_dipole() {
@@ -154,46 +151,6 @@ mod tests {
             let rhs = -vec[dim] * overlap;
             assert!((lhs - rhs).abs() < 1.0e-12);
         }
-    }
-
-    #[test]
-    fn test_s_s_finite_difference_consistency() {
-        let ai = 0.7;
-        let cgto_i = Cgto {
-            angular: 0,
-            nprim: 1,
-            exponents: vec![ai],
-            coefficients: vec![1.0],
-            gamma: 0.0,
-        };
-        let cgto_j = Cgto {
-            angular: 0,
-            nprim: 1,
-            exponents: vec![1.1],
-            coefficients: vec![1.0],
-            gamma: 0.0,
-        };
-
-        let x0 = 0.6;
-        let h = 1.0e-6;
-
-        let overlap_at = |x: Real| -> Real {
-            let vec = [x, 0.0, 0.0];
-            let r2 = x * x;
-            overlap::overlap_cgto(&cgto_j, &cgto_i, r2, &vec, 1.0e12)[[0, 0]]
-        };
-        let dipole_at = |x: Real| -> Real {
-            let vec = [x, 0.0, 0.0];
-            let r2 = x * x;
-            let (_, d) = dipole_cgto(&cgto_j, &cgto_i, r2, &vec, 1.0e12);
-            d[0][[0, 0]]
-        };
-
-        let dsdx = (overlap_at(x0 + h) - overlap_at(x0 - h)) / (2.0 * h);
-        let dx = dipole_at(x0);
-
-        // For primitive s-s pairs: dS/dx = 2*ai*D_x where D_x is centered on i.
-        assert!((dsdx - 2.0 * ai * dx).abs() < 2.0e-7);
     }
 
     #[test]

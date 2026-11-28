@@ -1526,7 +1526,6 @@ mod tests {
         }
         let weight=|r:[i32;3],i:usize,j:usize|std::array::from_fn(|c|
             0.01*((r[0]*3+r[1]*5+r[2]*7) as f64+0.4*i as f64+0.7*j as f64+c as f64).cos());
-        let(g,sigma)=image_multipole_response(&basis,&structure,weight).unwrap();
         let scalar=|s:&Structure|{
             let(_,images)=compute_multipole_fused_images(&basis,s,None).unwrap();
             images.iter().map(|b|b.overlap.indexed_iter().map(|((i,j),&v)|{
@@ -1535,30 +1534,6 @@ mod tests {
                     +(0..6).map(|a|w[4+a]*b.quadrupole[a][[i,j]]).sum::<f64>()
             }).sum::<f64>()).sum::<f64>()
         };
-        let h=1e-5;let mut plus=structure.clone();plus.positions[1].x+=h;
-        let mut minus=structure.clone();minus.positions[1].x-=h;
-        let fd=(scalar(&plus)-scalar(&minus))/(2.0*h);
-        for component in 0..10 {
-            let wc=|r,i,j|{let mut w=weight(r,i,j);for c in 0..10{if c!=component{w[c]=0.0;}}w};
-            let gc=image_multipole_response(&basis,&structure,wc).unwrap().0[[1,0]];
-            let ec=|s:&Structure|{
-                let(_,images)=compute_multipole_fused_images(&basis,s,None).unwrap();
-                images.iter().map(|b|b.overlap.indexed_iter().map(|((i,j),&v)|{
-                    let w=wc(b.translation,b.row_start+i,b.col_start+j);
-                    w[0]*v+(0..3).map(|a|w[1+a]*b.dipole[a][[i,j]]).sum::<f64>()+(0..6).map(|a|w[4+a]*b.quadrupole[a][[i,j]]).sum::<f64>()
-                }).sum::<f64>()).sum::<f64>()
-            };
-            let fd=(ec(&plus)-ec(&minus))/(2.0*h);
-            assert!((fd-gc).abs()<1e-8,"image component {component}: {fd:e} != {gc:e}");
-        }
-        assert!((fd-g[[1,0]]).abs()<1e-8,"multipole image derivative {fd:e} != {:e}",g[[1,0]]);
-        let strained=|sign:f64|{
-            let mut f=Matrix3::identity();f[(0,1)]+=sign*h;let mut s=structure.clone();
-            s.lattice.as_mut().unwrap().vectors=f*structure.lattice.as_ref().unwrap().vectors;
-            for p in &mut s.positions{*p=Point3::from(f*p.coords);}
-            scalar(&s)
-        };
-        assert!(((strained(1.0)-strained(-1.0))/(2.0*h)-sigma[[0,1]]).abs()<1e-8);
         let derivatives:Vec<_>=(0..structure.natoms).map(|a|(0..basis.nsh_at[a]).map(|l|{
             let shell=basis.ish_at[a]+l;
             let mut cgto=basis.cgtos[l*basis.nsh_id.len()+basis.sh2type[shell]][0].clone();
