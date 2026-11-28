@@ -454,7 +454,7 @@ fn auxiliary_cgto(channel: &AcpChannelParameters) -> Result<Cgto> {
     })
 }
 
-fn translated_difference(s: &Structure, ao: usize, aux: usize, t: &[Real; 3]) -> [Real; 3] {
+pub(super) fn translated_difference(s: &Structure, ao: usize, aux: usize, t: &[Real; 3]) -> [Real; 3] {
     let v = position_difference(s, ao, aux);
     [v[0] - t[0], v[1] - t[1], v[2] - t[2]]
 }
@@ -534,6 +534,103 @@ mod tests {
             .hamiltonian()
             .unwrap();
         assert!((&original - &moved).iter().all(|v| v.abs() < 1e-12));
+    }
+
+    #[test]
+    fn periodic_acp_curvature_matches_the_analytical_projector_gradient() {
+        use crate::xtb::qvszp::{MolecularBasisDerivatives, MolecularDescriptorResponse};
+        use ndarray::Array3;
+
+        let (model, structure, basis, shells) = fixture();
+        let cn = [1.2, 0.7];
+        let density = array![[0.8, 0.13], [0.13, 0.5]];
+        let direction = array![0.02, 0.1, -0.06, -0.02, -0.1, 0.06];
+        let cn_first = Array3::from_shape_fn((3, 2, 2), |(a, i, j)| cn[j] * direction[3 * i + a]);
+        let derivatives: Vec<_> = shells
+            .iter()
+            .map(|group| {
+                let mut derivative = group[0].clone();
+                derivative.coefficients = vec![0.13, -0.47];
+                vec![derivative]
+            })
+            .collect();
+        let moving = MolecularBasisDerivatives {
+            descriptors: MolecularDescriptorResponse {
+                effective: Array1::zeros(2),
+                first: Array2::from_shape_fn((2, 6), |(i, x)| cn[i] * direction[x]),
+                second: Array3::zeros((2, 6, 6)),
+            },
+            shells: shells
+                .iter()
+                .zip(&derivatives)
+                .map(|(base, first)| {
+                    let mut second = base[0].clone();
+                    second.coefficients.fill(0.0);
+                    [base[0].clone(), first[0].clone(), second]
+                })
+                .collect(),
+        };
+        let source = model
+            .periodic_projector_source(&structure, &basis, &cn)
+            .unwrap();
+        let (term, _) = model
+            .fixed_density_curvature(
+                &structure,
+                &basis,
+                &source,
+                density.view(),
+                &moving,
+                cn_first.view(),
+            )
+            .unwrap();
+        let gradient = model
+            .periodic_fixed_density_response(
+                &structure,
+                &basis,
+                &cn,
+                &source,
+                density.view(),
+                Some(&derivatives),
+            )
+            .unwrap();
+        let energy = (&density * &source.hamiltonian().unwrap()).sum();
+        assert!((term.energy - energy).abs() < 1.0e-14);
+        assert!(term.hessian.iter().any(|v| v.abs() > 1.0e-5));
+        for x in 0..6 {
+            let expected = gradient.gradient[[x / 3, x % 3]]
+                + (0..2)
+                    .map(|i| {
+                        gradient.coordination_number_derivative[i] * cn_first[[x % 3, x / 3, i]]
+                            + gradient.basis_coefficient_derivative[i]
+                                * moving.descriptors.first[[i, x]]
+                    })
+                    .sum::<Real>();
+            assert!((term.gradient[x] - expected).abs() < 1.0e-13);
+            for a in 0..3 {
+                assert!((term.hessian[[x, a]] + term.hessian[[x, 3 + a]]).abs() < 1.0e-13);
+            }
+            for y in 0..x {
+                assert!((term.hessian[[x, y]] - term.hessian[[y, x]]).abs() < 1.0e-13);
+            }
+        }
+        let mut relabeled = structure.clone();
+        relabeled.positions[1] += structure.lattice.as_ref().unwrap().vectors.column(0);
+        let source = model
+            .periodic_projector_source(&relabeled, &basis, &cn)
+            .unwrap();
+        let (relabeled, _) = model
+            .fixed_density_curvature(
+                &relabeled,
+                &basis,
+                &source,
+                density.view(),
+                &moving,
+                cn_first.view(),
+            )
+            .unwrap();
+        assert!((&term.hessian - &relabeled.hessian)
+            .iter()
+            .all(|v| v.abs() < 1.0e-12));
     }
     #[test]
     fn periodic_acp_self_image_has_strain_and_recovers_finite_limit() {

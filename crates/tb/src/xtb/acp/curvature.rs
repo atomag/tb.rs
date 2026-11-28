@@ -34,6 +34,7 @@ impl AcpModel {
         };
         let mut offset = 0;
         let mut block_index = 0;
+        let images = source.periodic_images.as_deref().unwrap_or(&[[0.0; 3]]);
         for (aux_atom, element) in structure.elements.iter().enumerate() {
             let params = self.element_parameters(element.atomic_number() as usize)?;
             let cn_x = Array1::from_shape_fn(d, |x| cn_first[[x % 3, x / 3, aux_atom]]);
@@ -68,47 +69,53 @@ impl AcpModel {
                     let shell = basis.ao2sh[block.ao_offset];
                     let atom = basis.sh2at[shell];
                     let [ao, ao_q, ao_qq] = &shells[shell];
-                    let vector = position_difference(structure, atom, aux_atom);
-                    let r2 = dot(vector, vector);
-                    let (_, sr) = overlap_grad_cgto(&aux, ao, r2, &vector, basis.intcut);
-                    let (sq, srq) = overlap_grad_cgto(&aux, ao_q, r2, &vector, basis.intcut);
-                    let sqq = overlap_cgto(&aux, ao_qq, r2, &vector, basis.intcut);
                     let ao_end = block.ao_offset + block.values.ncols();
                     let block_ps = ps.slice(s![block.ao_offset..ao_end, ..]).reversed_axes();
                     let weight = &block_ps * (2.0 * level);
                     energy += (&block.values * &block_ps).sum();
-                    descriptor_gradient[atom] += (&weight * &sq).sum();
-                    descriptor_second[atom] += (&weight * &sqq).sum();
-                    for (x, &dq) in descriptors.first.row(atom).iter().enumerate() {
-                        first
-                            .slice_mut(s![x, block.ao_offset..ao_end, ..])
-                            .scaled_add(dq, &sq.t());
-                    }
-                    if atom == aux_atom {
-                        continue;
-                    }
-                    let rr = multipole_curvature(&aux, ao, vector, basis.intcut)
-                        .map_err(|message| Error::InvalidInput(message.into()))?;
-                    for a in 0..3 {
-                        let x = 3 * atom + a;
-                        let u = 3 * aux_atom + a;
-                        first
-                            .slice_mut(s![x, block.ao_offset..ao_end, ..])
-                            .scaled_add(1.0, &sr[a].t());
-                        first
-                            .slice_mut(s![u, block.ao_offset..ao_end, ..])
-                            .scaled_add(-1.0, &sr[a].t());
-                        let rq = (&weight * &srq[a]).sum();
-                        mixed[[atom, x]] += rq;
-                        mixed[[atom, u]] -= rq;
-                        for b in 0..3 {
-                            let y = 3 * atom + b;
-                            let v = 3 * aux_atom + b;
-                            let second = (&weight * &rr.slice(s![a, b, 0, .., ..])).sum();
-                            term.hessian[[x, y]] += second;
-                            term.hessian[[u, v]] += second;
-                            term.hessian[[x, v]] -= second;
-                            term.hessian[[u, y]] -= second;
+                    for image in images {
+                        let vector =
+                            periodic::translated_difference(structure, atom, aux_atom, image);
+                        let r2 = dot(vector, vector);
+                        if acp_cgto_pair_fully_screened(&aux, ao, r2, basis.intcut) {
+                            continue;
+                        }
+                        let (_, sr) = overlap_grad_cgto(&aux, ao, r2, &vector, basis.intcut);
+                        let (sq, srq) = overlap_grad_cgto(&aux, ao_q, r2, &vector, basis.intcut);
+                        let sqq = overlap_cgto(&aux, ao_qq, r2, &vector, basis.intcut);
+                        descriptor_gradient[atom] += (&weight * &sq).sum();
+                        descriptor_second[atom] += (&weight * &sqq).sum();
+                        for (x, &dq) in descriptors.first.row(atom).iter().enumerate() {
+                            first
+                                .slice_mut(s![x, block.ao_offset..ao_end, ..])
+                                .scaled_add(dq, &sq.t());
+                        }
+                        if atom == aux_atom {
+                            continue;
+                        }
+                        let rr = multipole_curvature(&aux, ao, vector, basis.intcut)
+                            .map_err(|message| Error::InvalidInput(message.into()))?;
+                        for a in 0..3 {
+                            let x = 3 * atom + a;
+                            let u = 3 * aux_atom + a;
+                            first
+                                .slice_mut(s![x, block.ao_offset..ao_end, ..])
+                                .scaled_add(1.0, &sr[a].t());
+                            first
+                                .slice_mut(s![u, block.ao_offset..ao_end, ..])
+                                .scaled_add(-1.0, &sr[a].t());
+                            let rq = (&weight * &srq[a]).sum();
+                            mixed[[atom, x]] += rq;
+                            mixed[[atom, u]] -= rq;
+                            for b in 0..3 {
+                                let y = 3 * atom + b;
+                                let v = 3 * aux_atom + b;
+                                let second = (&weight * &rr.slice(s![a, b, 0, .., ..])).sum();
+                                term.hessian[[x, y]] += second;
+                                term.hessian[[u, v]] += second;
+                                term.hessian[[x, v]] -= second;
+                                term.hessian[[u, y]] -= second;
+                            }
                         }
                     }
                 }
