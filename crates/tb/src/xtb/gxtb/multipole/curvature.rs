@@ -1,5 +1,7 @@
+use super::periodic_higher::HigherRankCurvature;
 use super::*;
 use crate::basis::BasisSet;
+use crate::coulomb::multipole::{for_each_periodic_multipole_curvature, MultipoleKernelDerivative};
 use crate::electronic::ElectronicState;
 use crate::integral::multipole_grad::{multipole_curvature, multipole_grad_cgto_gxtb_ordered};
 use crate::periodic_pair::PeriodicPairList;
@@ -15,7 +17,7 @@ const MOMENTS: usize = 9;
 impl Electrostatics {
     /// Differentiate SI Eqs. 116 and 117 and the released H1 field term.
     /// Both terms use the same fixed-density directed AO moment derivatives.
-    pub(crate) fn molecular_multipole_curvatures(
+    pub(crate) fn multipole_curvatures(
         &self,
         structure: &Structure,
         basis: &BasisSet,
@@ -63,98 +65,122 @@ impl Electrostatics {
             ]
         };
         let sources: Vec<_> = (0..n).map(source).collect();
-        for (i, &left) in sources.iter().enumerate() {
-            for (j, &right) in sources.iter().enumerate().skip(i + 1) {
-                let pair = self.pair_geometry_with_translation(structure, i, j, [0.0; 3])?;
-                let params = self.damping;
-                let damp = [
-                    (pair.damping.f3, params.k3, params.k3s),
-                    (pair.damping.f5, params.k5, params.k5s),
-                    (pair.damping.f7, params.k7, params.k7s),
-                    (pair.damping.f9, params.k9, params.k9s),
-                ]
-                .map(|(value, k, ks)| {
-                    let first = aes_damping_distance_derivative(
-                        k,
-                        ks,
-                        pair.distance,
-                        pair.reference_distance,
-                    );
-                    let second = -2.0 * ks * ks * (pair.distance - pair.reference_distance) * first;
-                    [value, first, second]
-                });
-
-                let source_index = |local| {
-                    let local = local - 3;
-                    if local < SOURCES {
-                        SOURCES * i + local
-                    } else {
-                        SOURCES * j + local - SOURCES
+        let mut add_pair = |i: usize,
+                            j: usize,
+                            ranks: &dyn Fn(
+            usize,
+            usize,
+            [AesMoment<HyperDual>; 2],
+        ) -> [HyperDual; 5]| {
+            let factor = if i == j { 0.5 } else { 1.0 };
+            let source_index = |local| {
+                let local = local - 3;
+                if local < SOURCES {
+                    SOURCES * i + local
+                } else {
+                    SOURCES * j + local - SOURCES
+                }
+            };
+            for x in 0..3 + 2 * SOURCES {
+                for y in 0..=x {
+                    if i == j && y < 3 && (x != 0 || y != 0) {
+                        continue;
                     }
-                };
-                for x in 0..3 + 2 * SOURCES {
-                    for y in 0..=x {
-                        let seed = |value, k| HyperDual {
-                            value,
-                            x: Real::from(k == x),
-                            y: Real::from(k == y),
-                            xy: 0.0,
-                        };
-                        let vector = std::array::from_fn(|a| seed(pair.vec[a], a));
-                        let r2 = dot3(vector, vector);
-                        let r = r2.sqrt();
-                        let moment = |values: [Real; SOURCES], offset| AesMoment {
-                            charge: seed(values[0], offset),
-                            dipole: std::array::from_fn(|a| seed(values[a + 1], offset + a + 1)),
-                            quadrupole: std::array::from_fn(|a| {
-                                seed(values[a + 4], offset + a + 4)
-                            }),
-                            scale: seed(values[10], offset + 10),
-                        };
-                        let ranks = aes_pair_rank_energy(
-                            vector,
-                            r2,
-                            r,
-                            damp.map(|[v, f, h]| r.compose(v, f, h)),
-                            [moment(left, 3), moment(right, 3 + SOURCES)],
-                        );
-                        let e = ranks
-                            .into_iter()
-                            .zip(weights)
-                            .fold(HyperDual::default(), |e, (v, w)| e + v * w);
-                        if x == 0 && y == 0 {
-                            term.energy += e.value;
+                    let seed = |value, k| HyperDual {
+                        value,
+                        x: Real::from(k == x),
+                        y: Real::from(k == y),
+                        xy: 0.0,
+                    };
+                    let moment = |values: [Real; SOURCES], offset| AesMoment {
+                        charge: seed(values[0], offset),
+                        dipole: std::array::from_fn(|a| seed(values[a + 1], offset + a + 1)),
+                        quadrupole: std::array::from_fn(|a| seed(values[a + 4], offset + a + 4)),
+                        scale: seed(values[10], offset + 10),
+                    };
+                    let e = ranks(
+                        x,
+                        y,
+                        [moment(sources[i], 3), moment(sources[j], 3 + SOURCES)],
+                    )
+                    .into_iter()
+                    .zip(weights)
+                    .fold(HyperDual::default(), |e, (v, w)| e + v * (w * factor));
+                    if x == 0 && y == 0 {
+                        term.energy += e.value;
+                    }
+                    if x < 3 {
+                        if i == j {
+                            continue;
                         }
-                        if x < 3 {
-                            if x == y {
-                                term.gradient[3 * i + x] -= e.x;
-                                term.gradient[3 * j + x] += e.x;
-                            }
-                            for (a, sa) in [(i, -1.0), (j, 1.0)] {
-                                for (b, sb) in [(i, -1.0), (j, 1.0)] {
-                                    term.hessian[[3 * a + x, 3 * b + y]] += e.xy * sa * sb;
-                                    if x != y {
-                                        term.hessian[[3 * b + y, 3 * a + x]] += e.xy * sa * sb;
-                                    }
+                        if x == y {
+                            term.gradient[3 * i + x] -= e.x;
+                            term.gradient[3 * j + x] += e.x;
+                        }
+                        for (a, sa) in [(i, -1.0), (j, 1.0)] {
+                            for (b, sb) in [(i, -1.0), (j, 1.0)] {
+                                term.hessian[[3 * a + x, 3 * b + y]] += e.xy * sa * sb;
+                                if x != y {
+                                    term.hessian[[3 * b + y, 3 * a + x]] += e.xy * sa * sb;
                                 }
                             }
-                        } else if y < 3 {
-                            let a = source_index(x);
-                            source_cartesian[[a, 3 * i + y]] -= e.xy;
-                            source_cartesian[[a, 3 * j + y]] += e.xy;
+                        }
+                    } else if y < 3 {
+                        let a = source_index(x);
+                        source_cartesian[[a, 3 * i + y]] -= e.xy;
+                        source_cartesian[[a, 3 * j + y]] += e.xy;
+                    } else {
+                        let a = source_index(x);
+                        let b = source_index(y);
+                        source_hessian[[a, b]] += e.xy;
+                        if x == y {
+                            source_gradient[a] += e.x;
                         } else {
-                            let a = source_index(x);
-                            let b = source_index(y);
-                            source_hessian[[a, b]] += e.xy;
-                            if x == y {
-                                source_gradient[a] += e.x;
-                            } else {
-                                source_hessian[[b, a]] += e.xy;
-                            }
+                            source_hessian[[b, a]] += e.xy;
                         }
                     }
                 }
             }
+        };
+        let params = self.damping;
+        if structure.periodic == PeriodicBoundary::None {
+            for i in 0..n {
+                for j in i + 1..n {
+                    let pair = self.pair_geometry_with_translation(structure, i, j, [0.0; 3])?;
+                    let damp = [
+                        (pair.damping.f3, params.k3, params.k3s),
+                        (pair.damping.f5, params.k5, params.k5s),
+                        (pair.damping.f7, params.k7, params.k7s),
+                        (pair.damping.f9, params.k9, params.k9s),
+                    ]
+                    .map(|(v, k, ks)| {
+                        damping_curvature(v, k, ks, pair.distance, pair.reference_distance)
+                    });
+                    add_pair(i, j, &|x, y, moments| {
+                        let vector = std::array::from_fn(|a| HyperDual {
+                            value: pair.vec[a],
+                            x: Real::from(a == x),
+                            y: Real::from(a == y),
+                            xy: 0.0,
+                        });
+                        let r2 = dot3(vector, vector);
+                        let r = r2.sqrt();
+                        aes_pair_rank_energy(
+                            vector,
+                            r2,
+                            r,
+                            damp.map(|[v, f, h]| r.compose(v, f, h)),
+                            moments,
+                        )
+                    });
+                }
+            }
+        } else {
+            self.for_each_periodic_pair_curvature(structure, |i, j, lower, higher| {
+                add_pair(i, j, &|x, y, moments| {
+                    periodic_pair_ranks(lower, higher, x, y, moments)
+                });
+            })?;
         }
 
         let field = gxtb_h0_anisotropy_field(structure)?;
@@ -206,13 +232,113 @@ impl Electrostatics {
                 .chain(term.hessian.iter())
                 .any(|x| !x.is_finite())
         {
-            return Err(Error::Numerical(
-                "nonfinite molecular g-xTB AES curvature".into(),
-            ));
+            return Err(Error::Numerical("nonfinite g-xTB AES curvature".into()));
         }
         let h1 = anisotropy_curvature(structure, field, dipoles, &moments_first, h1_second)?;
         Ok(([term, h1], cn_adjoint))
     }
+
+    fn for_each_periodic_pair_curvature(
+        &self,
+        structure: &Structure,
+        mut emit: impl FnMut(usize, usize, &[MultipoleKernelDerivative; 6], &HigherRankCurvature),
+    ) -> Result<()> {
+        if self.periodic_convention != GxtbAesPeriodicConvention::Variational {
+            return Err(Error::UnsupportedProperty(
+                "AES curvature requires variational periodic electrostatics".into(),
+            ));
+        }
+        let images = self.higher_rank_images(structure)?;
+        let (c3, c5) = self.periodic_ewald_asymptotes();
+        let params = self.damping;
+        for_each_periodic_multipole_curvature(
+            structure,
+            &self.reference_distances,
+            [c3, c5],
+            |r, reference| {
+                let damping = params.damping_values(r, reference);
+                [
+                    damping_curvature(damping.f3, params.k3, params.k3s, r, reference),
+                    damping_curvature(damping.f5, params.k5, params.k5s, r, reference),
+                ]
+            },
+            |i, j, lower| {
+                let higher = self.higher_rank_pair_curvature(structure, i, j, &images)?;
+                emit(i, j, lower, &higher);
+                Ok(())
+            },
+        )
+    }
+}
+
+pub(super) fn damping_curvature(
+    value: Real,
+    k: Real,
+    ks: Real,
+    distance: Real,
+    reference: Real,
+) -> [Real; 3] {
+    let first = aes_damping_distance_derivative(k, ks, distance, reference);
+    [
+        value,
+        first,
+        -2.0 * ks * ks * (distance - reference) * first,
+    ]
+}
+
+fn periodic_pair_ranks(
+    lower: &[MultipoleKernelDerivative; 6],
+    higher: &HigherRankCurvature,
+    x: usize,
+    y: usize,
+    [left, right]: [AesMoment<HyperDual>; 2],
+) -> [HyperDual; 5] {
+    let index = if x < 3 {
+        x * (x + 1) / 2 + y
+    } else if y < 3 {
+        y * (y + 3) / 2
+    } else {
+        0
+    };
+    let select = |jet: HyperDual| {
+        if x < 3 {
+            jet
+        } else if y < 3 {
+            HyperDual {
+                value: jet.value,
+                x: 0.0,
+                y: jet.x,
+                xy: 0.0,
+            }
+        } else {
+            HyperDual::constant(jet.value)
+        }
+    };
+    let sdq = &lower[index];
+    let (dq, qq) = &higher[index];
+    let li = left.dipole.map(|m| left.scale * m);
+    let rj = right.dipole.map(|m| right.scale * m);
+    let mut ranks = [HyperDual::default(); 5];
+    for a in 0..3 {
+        ranks[0] = ranks[0] + select(sdq.sd[a]) * (right.charge * li[a] - left.charge * rj[a]);
+        for b in 0..3 {
+            ranks[1] = ranks[1] + select(sdq.dd[a][b]) * li[a] * rj[b];
+        }
+        for b in 0..6 {
+            ranks[3] = ranks[3]
+                + select(dq[6 * a + b])
+                    * (li[a] * right.quadrupole[b] - rj[a] * left.quadrupole[b]);
+        }
+    }
+    for a in 0..6 {
+        ranks[2] = ranks[2]
+            + select(sdq.sq[a])
+                * (left.charge * right.quadrupole[a] + right.charge * left.quadrupole[a]);
+        for b in 0..6 {
+            ranks[4] = ranks[4] + select(qq[6 * a + b]) * left.quadrupole[a] * right.quadrupole[b];
+        }
+    }
+    ranks
 }
 
 fn anisotropy_curvature(
@@ -408,6 +534,103 @@ mod tests {
     use mctc::io::{Element, Lattice};
     use mctc::lattice::lattice_array;
     use nalgebra::Matrix3;
+
+    #[test]
+    fn periodic_aes_curvature_preserves_each_rank_and_its_analytical_gradient() {
+        let structure = Structure::new(
+            vec![Element::O, Element::C],
+            vec![[0.15, 0.25, 0.35].into(), [2.7, 1.1, 0.6].into()],
+        )
+        .unwrap()
+        .with_lattice(
+            Lattice::new(Matrix3::new(7.1, 0.4, 0.2, 0.0, 8.2, 0.3, 0.0, 0.0, 9.3)),
+            PeriodicBoundary::Bulk,
+        );
+        let aes =
+            Electrostatics::from_gxtb_tables_with_coordination_numbers(&structure, &[1.1, 2.3])
+                .unwrap()
+                .with_periodic_higher_rank_cutoff(15.0, 4.0)
+                .unwrap();
+        let charges = [-0.42, 0.42];
+        let dipoles = Array2::from_shape_fn((3, 2), |(a, i)| 0.18 - 0.11 * (a + 2 * i) as Real);
+        let quadrupoles = Array2::from_shape_fn((6, 2), |(a, i)| 0.23 - 0.09 * (a + 3 * i) as Real);
+        let moment = |atom: usize, scale_derivative: bool| AesMoment {
+            charge: HyperDual::constant(charges[atom]),
+            dipole: dipole_at(&dipoles, atom).map(HyperDual::constant),
+            quadrupole: quadrupole_at(&quadrupoles, atom).map(HyperDual::constant),
+            scale: HyperDual {
+                value: aes.dipole_response_scale[atom],
+                x: Real::from(scale_derivative),
+                y: 0.0,
+                xy: 0.0,
+            },
+        };
+        let expected_energy = aes
+            .variational_energy_terms(&structure, &charges, &dipoles, &quadrupoles)
+            .unwrap();
+        let expected = aes
+            .periodic_rank_gradient_sigma_and_scale_adjoints(
+                &structure,
+                &charges,
+                &dipoles,
+                &quadrupoles,
+            )
+            .unwrap();
+        let mut energy = [0.0; 5];
+        let mut gradient = [[[0.0; 3]; 2]; 5];
+        let mut scale = [[0.0; 2]; 5];
+        aes.for_each_periodic_pair_curvature(&structure, |i, j, lower, higher| {
+            let weight = if i == j { 0.5 } else { 1.0 };
+            for a in 0..3 {
+                let ranks =
+                    periodic_pair_ranks(lower, higher, a, a, [moment(i, false), moment(j, false)]);
+                for (rank, value) in ranks.into_iter().enumerate() {
+                    if a == 0 {
+                        energy[rank] += weight * value.value;
+                    }
+                    gradient[rank][i][a] -= weight * value.x;
+                    gradient[rank][j][a] += weight * value.x;
+                    if i != j {
+                        assert!(value.xy.is_finite());
+                    }
+                }
+            }
+            for (atom, moments) in [
+                (i, [moment(i, true), moment(j, false)]),
+                (j, [moment(i, false), moment(j, true)]),
+            ] {
+                let ranks = periodic_pair_ranks(lower, higher, 3, 3, moments);
+                for (rank, value) in ranks.into_iter().enumerate() {
+                    scale[rank][atom] += weight * value.x;
+                }
+            }
+        })
+        .unwrap();
+        let expected_energy = [
+            expected_energy.charge_dipole,
+            expected_energy.dipole_dipole,
+            expected_energy.charge_quadrupole,
+            expected_energy.dipole_quadrupole,
+            expected_energy.quadrupole_quadrupole,
+        ];
+        for rank in 0..5 {
+            assert!(expected_energy[rank].abs() > 1.0e-7);
+            assert!(
+                (energy[rank] - expected_energy[rank]).abs() < 1.0e-13,
+                "rank {rank}"
+            );
+            for i in 0..2 {
+                assert!((scale[rank][i] - expected.scale_adjoint[rank][i]).abs() < 1.0e-13);
+                for a in 0..3 {
+                    let error = (gradient[rank][i][a] - expected.gradient[rank][[i, a]]).abs();
+                    assert!(
+                        error < 1.0e-13,
+                        "rank {rank}, atom {i}, axis {a}, error {error}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn periodic_h1_curvature_matches_the_analytical_field_and_integral_gradient() {

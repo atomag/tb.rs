@@ -6,6 +6,8 @@
 //! A quintic radial window has its derivative included in forces and strain.
 //! Radius convergence is a separate numerical gate; no infinite-tail claim is made.
 use super::*;
+use crate::coulomb::multipole::CARTESIAN_PAIRS;
+use mctc::hyperdual::{GeometryScalar, HyperDual};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct HigherRankPair {
@@ -502,32 +504,47 @@ mod image_tests {
 // Linear basis for symmetric quadrupoles in (xx,xy,yy,xz,yz,zz) order.
 // E_DQ = s_i mu_i^T B Q_j - s_j mu_j^T B Q_i; E_QQ = Q_i^T A Q_j.
 fn bare_tensors(pair: AesPair) -> ([Real; 18], [Real; 36]) {
-    let r = pair.vec;
-    let r2 = pair.r2;
-    let r5 = pair.distance * r2 * r2;
+    higher_rank_tensors(
+        pair.vec,
+        pair.r2,
+        pair.distance,
+        pair.damping.f7,
+        pair.damping.f9,
+    )
+}
+
+fn higher_rank_tensors<T: GeometryScalar>(
+    r: [T; 3],
+    r2: T,
+    distance: T,
+    f7: T,
+    f9: T,
+) -> ([T; 18], [T; 36]) {
+    let r5 = distance * r2 * r2;
     let r7 = r5 * r2;
     let r9 = r7 * r2;
+    let zero = T::constant(0.0);
     let v = [
-        [r[0], 0.0, 0.0],
-        [r[1], r[0], 0.0],
-        [0.0, r[1], 0.0],
-        [r[2], 0.0, r[0]],
-        [0.0, r[2], r[1]],
-        [0.0, 0.0, r[2]],
+        [r[0], zero, zero],
+        [r[1], r[0], zero],
+        [zero, r[1], zero],
+        [r[2], zero, r[0]],
+        [zero, r[2], r[1]],
+        [zero, zero, r[2]],
     ];
     let u = [
         r[0] * r[0],
-        2.0 * r[0] * r[1],
+        r[0] * 2.0 * r[1],
         r[1] * r[1],
-        2.0 * r[0] * r[2],
-        2.0 * r[1] * r[2],
+        r[0] * 2.0 * r[2],
+        r[1] * 2.0 * r[2],
         r[2] * r[2],
     ];
-    let mut dq = [0.0; 18];
-    let mut qq = [0.0; 36];
+    let mut dq = [zero; 18];
+    let mut qq = [zero; 36];
     for a in 0..3 {
         for b in 0..6 {
-            dq[6 * a + b] = pair.damping.f7 * (5.0 * r[a] * u[b] - 2.0 * r2 * v[b][a]) / r7;
+            dq[6 * a + b] = f7 * (r[a] * 5.0 * u[b] - r2 * 2.0 * v[b][a]) / r7;
         }
     }
     for a in 0..6 {
@@ -541,10 +558,77 @@ fn bare_tensors(pair: AesPair) -> ([Real; 18], [Real; 36]) {
             } else {
                 0.0
             };
-            qq[6 * a + b] = pair.damping.f9
-                * (35.0 * u[a] * u[b] - 20.0 * r2 * dot3(v[a], v[b]) + 3.0 * r2 * r2 * trace)
-                / (3.0 * r9);
+            qq[6 * a + b] = f9
+                * (u[a] * 35.0 * u[b] - r2 * 20.0 * dot3(v[a], v[b]) + r2 * 3.0 * r2 * trace)
+                / (r9 * 3.0);
         }
     }
     (dq, qq)
+}
+
+pub(super) type HigherRankCurvature = [([HyperDual; 18], [HyperDual; 36]); 6];
+
+impl Electrostatics {
+    /// Sum the damped DQ and QQ tensor derivatives before contracting the sources.
+    pub(super) fn higher_rank_pair_curvature(
+        &self,
+        structure: &Structure,
+        i: usize,
+        j: usize,
+        images: &[[Real; 3]],
+    ) -> Result<HigherRankCurvature> {
+        let mut curvature = [([HyperDual::default(); 18], [HyperDual::default(); 36]); 6];
+        let [cutoff, width] = self.higher_rank_cutoff;
+        let extent = if i == j { 1 } else { 6 };
+        let active = Real::from(i != j);
+        for &image in images {
+            if i == j && image.iter().all(|v| v.abs() <= 1.0e-14) {
+                continue;
+            }
+            let pair = self.pair_geometry_with_translation(structure, i, j, image)?;
+            let r = pair.distance;
+            if r >= cutoff {
+                continue;
+            }
+            let (w, dw) = window(r, self.higher_rank_cutoff);
+            let x = (cutoff - r) / width;
+            let ddw = if r > cutoff - width {
+                60.0 * x * (1.0 - x) * (1.0 - 2.0 * x) / (width * width)
+            } else {
+                0.0
+            };
+            let damping = [
+                (pair.damping.f7, self.damping.k7, self.damping.k7s),
+                (pair.damping.f9, self.damping.k9, self.damping.k9s),
+            ]
+            .map(|(value, k, ks)| {
+                let [value, first, second] =
+                    super::curvature::damping_curvature(value, k, ks, r, pair.reference_distance);
+                [
+                    w * value,
+                    w * first + dw * value,
+                    w * second + 2.0 * dw * first + ddw * value,
+                ]
+            });
+            for (&(a, b), (dq, qq)) in CARTESIAN_PAIRS.iter().zip(&mut curvature[..extent]) {
+                let vector = std::array::from_fn(|c| HyperDual {
+                    value: pair.vec[c],
+                    x: active * Real::from(a == c),
+                    y: active * Real::from(b == c),
+                    xy: 0.0,
+                });
+                let r2 = dot3(vector, vector);
+                let radius = r2.sqrt();
+                let [f7, f9] = damping.map(|[v, f, h]| radius.compose(v, f, h));
+                let (d, q) = higher_rank_tensors(vector, r2, radius, f7, f9);
+                for (target, v) in dq.iter_mut().zip(d) {
+                    *target = *target + v;
+                }
+                for (target, v) in qq.iter_mut().zip(q) {
+                    *target = *target + v;
+                }
+            }
+        }
+        Ok(curvature)
+    }
 }

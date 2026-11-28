@@ -14,6 +14,7 @@ pub(crate) use tblite_impl::{
 #[cfg(all(feature = "webgpu", test))]
 pub(crate) use tblite_impl::periodic_multipole_geometry_f32_with_convention;
 pub(crate) use tblite_impl::{
+    for_each_periodic_multipole_curvature, MultipoleKernelDerivative, CARTESIAN_PAIRS,
     build_periodic_multipole_matrices_with_damping,
     periodic_multipole_gradient_sigma_with_pair_damping,
     periodic_multipole_rank_derivatives_with_pair_damping,
@@ -928,6 +929,8 @@ mod tblite_impl {
         Variational,
         UnscaledFirstDipoleNoTrace,
     }
+
+    include!("multipole_curvature.rs");
 
     /// Build the three-matrix periodic Ewald operator with a caller-owned pair
     /// damping law and explicit long-range limits.

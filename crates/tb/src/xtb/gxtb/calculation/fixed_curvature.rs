@@ -228,7 +228,7 @@ impl GxtbCalculation {
         )?;
         let cn = prepared.state.coordination_numbers().internal();
         let aes = Electrostatics::from_gxtb_tables_with_coordination_numbers(structure, cn)?;
-        let ([mut aes, h1], aes_cn) = aes.molecular_multipole_curvatures(
+        let ([mut aes, h1], aes_cn) = aes.multipole_curvatures(
             structure,
             &prepared.acp_basis,
             density.view(),
