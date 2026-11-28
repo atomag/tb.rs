@@ -233,12 +233,21 @@ impl QvszpShellDescriptor {
         };
         let norm = overlap_cgto(&first, &first, 0., &[0.; 3], 1e12)[[0, 0]];
         let factor = 2. * state.normalization_derivative / state.normalization;
-        let coefficients: Vec<_> = first.coefficients.iter().zip(&shell.coefficients)
-            .map(|(d, v)| factor * d - norm * v).collect();
+        let coefficients: Vec<_> = first
+            .coefficients
+            .iter()
+            .zip(&shell.coefficients)
+            .map(|(d, v)| factor * d - norm * v)
+            .collect();
         if coefficients.iter().any(|v| !v.is_finite()) {
-            return Err(Error::Numerical("nonfinite q-vSZP coefficient curvature".into()));
+            return Err(Error::Numerical(
+                "nonfinite q-vSZP coefficient curvature".into(),
+            ));
         }
-        let second = Cgto { coefficients, ..shell.clone() };
+        let second = Cgto {
+            coefficients,
+            ..shell.clone()
+        };
         Ok([shell, first, second])
     }
 

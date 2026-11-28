@@ -311,26 +311,38 @@ pub fn reduced_pair_alpha(alpha_i: Real, alpha_j: Real) -> Real {
 /// scaled effective nuclear charges.
 pub fn repulsion_pair_kernel(distance: Real, pair: GxtbRepulsionPair) -> Real {
     assert!(distance > 0.0, "g-xTB repulsion distance must be positive");
-    repulsion_kernel_at(distance,pair.alpha,GxtbRepulsionPairParameters {
-        r_offset: pair.r_offset, inverse: pair.inverse, damping: pair.damping,
-    })
+    repulsion_kernel_at(
+        distance,
+        pair.alpha,
+        GxtbRepulsionPairParameters {
+            r_offset: pair.r_offset,
+            inverse: pair.inverse,
+            damping: pair.damping,
+        },
+    )
 }
 
 /// Evaluate the released pair kernel on a distance and reduced exponent.
 /// Nuclear response supplies both derivatives of the CN-dependent exponent.
 pub fn repulsion_kernel_at<S: mctc::hyperdual::GeometryScalar>(
-    distance: S, alpha: S, pair: GxtbRepulsionPairParameters,
+    distance: S,
+    alpha: S,
+    pair: GxtbRepulsionPairParameters,
 ) -> S {
     let rinv = distance.recip();
     let scaled_rinv = rinv * pair.inverse.scale;
     let shifted = distance + S::constant(pair.r_offset);
     let squared = scaled_rinv * scaled_rinv;
-    let inverse_kernel = S::constant(1.) + rinv * pair.inverse.first_order
+    let inverse_kernel = S::constant(1.)
+        + rinv * pair.inverse.first_order
         + squared * pair.inverse.second_order
         + (scaled_rinv * pair.inverse.third_order) * squared
         + (squared * pair.inverse.fourth_order) * squared;
     let damping = (-alpha * shifted.powf(pair.damping.primary_exponent)).exp()
-        + (-(alpha * pair.damping.secondary_alpha_scale * shifted.powf(pair.damping.secondary_exponent))).exp()
+        + (-(alpha
+            * pair.damping.secondary_alpha_scale
+            * shifted.powf(pair.damping.secondary_exponent)))
+        .exp()
             * pair.damping.secondary_weight;
 
     inverse_kernel * damping
@@ -1204,13 +1216,12 @@ pub fn repulsion_charge_potential_response(
 #[cfg(test)]
 mod tests {
     use super::{
-        coordination_dependent_alpha, reduced_pair_alpha, repulsion_kernel_at,
-        repulsion_charge_potential, repulsion_energy, repulsion_energy_atomwise,
-        repulsion_gradient_sigma, repulsion_pair_kernel, repulsion_pair_kernel_derivatives,
-        scaled_effective_charges, update_repulsion_cache, GxtbRepulsionCache,
-        GxtbRepulsionChargeLaw, GxtbRepulsionDamping, GxtbRepulsionInverseKernel,
-        GxtbRepulsionPair, GxtbRepulsionPairParameters, GxtbRepulsionParameters,
-        GXTB_REPULSION_LINEAR_QUADRATIC_SCALE,
+        coordination_dependent_alpha, reduced_pair_alpha, repulsion_charge_potential,
+        repulsion_energy, repulsion_energy_atomwise, repulsion_gradient_sigma, repulsion_kernel_at,
+        repulsion_pair_kernel, repulsion_pair_kernel_derivatives, scaled_effective_charges,
+        update_repulsion_cache, GxtbRepulsionCache, GxtbRepulsionChargeLaw, GxtbRepulsionDamping,
+        GxtbRepulsionInverseKernel, GxtbRepulsionPair, GxtbRepulsionPairParameters,
+        GxtbRepulsionParameters, GXTB_REPULSION_LINEAR_QUADRATIC_SCALE,
     };
     use mctc::env::Real;
     use ndarray::{array, Array2, Array3};
@@ -1662,8 +1673,14 @@ mod tests {
     fn repulsion_pair_kernel_tangents_match_analytical_derivatives() {
         use mctc::hyperdual::HyperDual;
         let parameters = sample_pair_parameters();
-        let r = HyperDual { x: 1., ..HyperDual::constant(1.43) };
-        let alpha = HyperDual { y: 1., ..HyperDual::constant(0.81) };
+        let r = HyperDual {
+            x: 1.,
+            ..HyperDual::constant(1.43)
+        };
+        let alpha = HyperDual {
+            y: 1.,
+            ..HyperDual::constant(0.81)
+        };
         let kernel = repulsion_kernel_at(r, alpha, parameters);
         let pair = GxtbRepulsionPair {
             alpha: alpha.value,

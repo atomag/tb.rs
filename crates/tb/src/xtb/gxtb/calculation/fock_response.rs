@@ -842,55 +842,6 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "timing report: caffeine CPU Fock JVP and CPKS"]
-    fn caffeine_timing() {
-        use crate::xtb::gxtb::orbital_response::*;
-        // PubChem CID 2519 3D conformer (Angstrom), same file as the stda caffeine example.
-        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../stda/tests/fixtures/optical/caffeine.xyz")).unwrap();
-        let mut elements = Vec::new();
-        let mut pos = Vec::new();
-        let b = 1.0 / 0.529177210903;
-        for line in text.lines() {
-            let t: Vec<&str> = line.split_whitespace().collect();
-            if t.len() != 4 { continue; }
-            let (Ok(el), Ok(x), Ok(y), Ok(z)) = (Element::from_symbol(t[0]), t[1].parse::<f64>(), t[2].parse::<f64>(), t[3].parse::<f64>()) else { continue };
-            elements.push(el);
-            pos.push(Point3::new(x * b, y * b, z * b));
-        }
-        println!("CAFFEINE atoms={}", elements.len());
-        let s = Structure::new(elements, pos).unwrap();
-        let mut calc = Gxtb::default().prepare(s).unwrap();
-        let options = ScfOptions { energy_tolerance: 1e-12, density_tolerance: 1e-10, max_iter: 300, ..Default::default() };
-        let t = std::time::Instant::now();
-        assert!(calc.energy(&options).unwrap().convergence.converged);
-        println!("CAFFEINE scf_s={:.2}", t.elapsed().as_secs_f64());
-        let p = calc.state().unwrap().unwrap().density[0].clone();
-        let mut op = calc.fock_response(&p, &options).unwrap();
-        let n = p.nrows();
-        let sm = op.overlap().unwrap();
-        let f0 = op.fock().unwrap();
-        let nocc = op.n_occupied().unwrap();
-        let d = symmetric_direction(n, 1, 0.1);
-        let _ = op.apply(&d).unwrap();
-        let t = std::time::Instant::now();
-        let reps = 3;
-        for _ in 0..reps { let _ = op.apply(&d).unwrap(); }
-        println!("CAFFEINE nao={n} nocc={nocc} jvp_s={:.3}", t.elapsed().as_secs_f64() / reps as f64);
-        let mut fx = symmetric_direction(n, 7, 0.05);
-        fx = fx * 1.0;
-        let jac = calc.fock_response(&p, &options).unwrap();
-        let mut resp = ClosedShellOrbitalResponse::new(jac, &f0, &sm, nocc).unwrap();
-        let t = std::time::Instant::now();
-        let deriv = resp.derivative(&fx, None, &CpksOptions { degenerate_policy: DegeneratePolicy::Flag, ..Default::default() }).unwrap();
-        println!("CAFFEINE cpks_s={:.3} iters={} residual={:.1e} jvps={}", t.elapsed().as_secs_f64(), deriv.iterations, deriv.residual, resp.jacobian_products());
-        let phi_c = symmetric_direction(n, 9, 1.0);
-        let phi_e = ndarray::Array1::zeros(n);
-        let t = std::time::Instant::now();
-        let adj = resp.adjoint(&phi_c, &phi_e, &CpksOptions { degenerate_policy: DegeneratePolicy::Flag, ..Default::default() }).unwrap();
-        println!("CAFFEINE zvector_s={:.3} iters={} residual={:.1e}", t.elapsed().as_secs_f64(), adj.iterations, adj.residual);
-    }
-
     #[cfg(feature = "webgpu")]
     #[test]
     fn webgpu_analytical_polarizability_and_dipole_derivatives_match_cpu() {

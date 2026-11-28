@@ -546,22 +546,29 @@ impl GxtbCalculation {
         let execution = self.method.execution();
         geometry == mctc::io::PeriodicBoundary::None
             && execution.scf.resolve_for_geometry(nao, geometry) == IterationPolicy::CpuF64
-            && execution.one_electron.resolve_for_geometry(nao, geometry) == OneElectronPolicy::CpuF64
+            && execution.one_electron.resolve_for_geometry(nao, geometry)
+                == OneElectronPolicy::CpuF64
     }
 
     pub(super) fn nuclear_metric_response(
         &self,
         weights: &Array2<Real>,
-    ) -> Result<(crate::xtb::qvszp::MolecularMetricResponse,
-        std::collections::BTreeMap<&'static str, super::orbital_response::NuclearEnergyTerm>)> {
+    ) -> Result<(
+        crate::xtb::qvszp::MolecularMetricResponse,
+        std::collections::BTreeMap<&'static str, super::orbital_response::NuclearEnergyTerm>,
+    )> {
         use crate::multicharge::eeqbc2025::Eeqbc2025SolveInput;
-        use crate::xtb::qvszp::{molecular_descriptor_response, metric_and_populations};
+        use crate::xtb::qvszp::{metric_and_populations, molecular_descriptor_response};
         let structure = self.system.prepared_structure();
         let model = self.method.model_for_structure(structure)?;
         if model.eeqbc_fragment_spec().is_some() {
-            return Err(Error::UnsupportedProperty("fragment-constrained EEQBC basis curvature".into()));
+            return Err(Error::UnsupportedProperty(
+                "fragment-constrained EEQBC basis curvature".into(),
+            ));
         }
-        let prepared = self.system.prepared_components(structure, super::ResponseLevel::Energy)?
+        let prepared = self
+            .system
+            .prepared_components(structure, super::ResponseLevel::Energy)?
             .ok_or_else(|| Error::InvalidInput("missing molecular g-xTB geometry".into()))?;
         let input = Eeqbc2025SolveInput {
             positions: prepared.state.positions(),
@@ -569,17 +576,40 @@ impl GxtbCalculation {
             external_potential: None,
             total_charge: structure.total_charge,
         };
-        let charge = model.eeqbc2025().molecular_charge_response(input, model.eeqbc2025_parameters())?;
+        let charge = model
+            .eeqbc2025()
+            .molecular_charge_response(input, model.eeqbc2025_parameters())?;
         let [normal, _] = molecular_descriptor_response(structure, &charge)?;
-        let wfn = self.state()?.ok_or_else(|| Error::InvalidInput("missing nuclear response density".into()))?;
+        let wfn = self
+            .state()?
+            .ok_or_else(|| Error::InvalidInput("missing nuclear response density".into()))?;
         let channels = match wfn.density.as_slice() {
             [p] => std::borrow::Cow::Borrowed(std::slice::from_ref(p)),
-            [pa,pb] => std::borrow::Cow::Owned(vec![pa+pb,pa-pb]),
-            _ => return Err(Error::InvalidInput("invalid nuclear response density channels".into())),
+            [pa, pb] => std::borrow::Cow::Owned(vec![pa + pb, pa - pb]),
+            _ => {
+                return Err(Error::InvalidInput(
+                    "invalid nuclear response density channels".into(),
+                ))
+            }
         };
-        let (metric,shell_second) = metric_and_populations(structure,&prepared.acp_basis,&normal,false,weights,&channels)?;
-        let terms = fixed_curvature::charge_energy_terms(&model,structure,&prepared,wfn,&channels,&metric.first,&shell_second)?;
-        Ok((metric,terms))
+        let (metric, shell_second) = metric_and_populations(
+            structure,
+            &prepared.acp_basis,
+            &normal,
+            false,
+            weights,
+            &channels,
+        )?;
+        let terms = fixed_curvature::charge_energy_terms(
+            &model,
+            structure,
+            &prepared,
+            wfn,
+            &channels,
+            &metric.first,
+            &shell_second,
+        )?;
+        Ok((metric, terms))
     }
 
     /// Evaluate the sealed stationary root without changing its SCF state.

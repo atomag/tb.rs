@@ -17,9 +17,9 @@
 //! tables recovered from the binary; it keeps the same matrix equations but
 //! changes the fitted table, `kcnrad`, `kbc`, and the vdW-radius scaling.
 
+mod curvature;
 #[path = "eeqbc_fragment.rs"]
 pub mod fragment;
-mod curvature;
 pub use curvature::MolecularChargeResponse;
 
 use crate::error::{Error, Result};
