@@ -82,7 +82,7 @@ fn internal_cn_radial_derivatives(r: Real, rc: Real) -> [Real; 3] {
 }
 
 impl GxtbCalculation {
-    pub(in crate::xtb::gxtb) fn add_acp_and_aes_curvature(
+    pub(in crate::xtb::gxtb) fn add_normal_basis_curvatures(
         &self,
         moving_basis: &MolecularBasisDerivatives,
         charges: &AtomicChargeDerivatives,
@@ -126,7 +126,7 @@ impl GxtbCalculation {
         )?;
         let cn = prepared.state.coordination_numbers().internal();
         let aes = Electrostatics::from_gxtb_tables_with_coordination_numbers(structure, cn)?;
-        let (mut aes, aes_cn) = aes.molecular_curvature(
+        let ([mut aes, h1], aes_cn) = aes.molecular_multipole_curvatures(
             structure,
             &prepared.acp_basis,
             density.view(),
@@ -166,6 +166,7 @@ impl GxtbCalculation {
         }
         terms.insert("acp", acp);
         terms.insert("aes", aes);
+        terms.insert("h1_static", h1);
         Ok(())
     }
 

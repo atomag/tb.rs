@@ -203,6 +203,72 @@ pub fn gxtb_h0_anisotropy_field(structure: &Structure) -> Result<Array2<Real>> {
     Ok(field)
 }
 
+/// Differentiate the released H0 anisotropy vector field. The first
+/// derivative has field components in rows and nuclear coordinates in columns.
+pub(crate) fn gxtb_h0_anisotropy_field_curvature(
+    structure: &Structure,
+    adjoint: ArrayView2<'_, Real>,
+) -> Result<(Array2<Real>, Array2<Real>)> {
+    let n = structure.natoms;
+    let mut first = Array2::zeros((3 * n, 3 * n));
+    let mut second = Array2::zeros((3 * n, 3 * n));
+    let cutoff2 = GXTB_H0_ANISOTROPY_CUTOFF.powi(2);
+    let k = GXTB_H0_ANISOTROPY_STEEPNESS;
+    let translations =
+        crate::xtb::gxtb::gxtb_lattice_translations(structure, GXTB_H0_ANISOTROPY_CUTOFF)
+            .map_err(|e| Error::InvalidInput(e.to_string()))?;
+    for (i, &ei) in structure.elements.iter().enumerate() {
+        for (j, &ej) in structure.elements[..i].iter().enumerate() {
+            let zi = usize::from(ei.atomic_number());
+            let zj = usize::from(ej.atomic_number());
+            let scale = gxtb_h0_anisotropy_pair_scale(zi, zj)?;
+            let reference = gxtb_h0_anisotropy_reference_distance(zi, zj)?;
+            let adjoint_delta = &adjoint.row(j) - &adjoint.row(i);
+            for translation in translations.rows() {
+                let mut v = structure.positions[i] - structure.positions[j];
+                for a in 0..3 {
+                    v[a] -= translation[a];
+                }
+                let r2 = v.norm_squared();
+                if r2 == cutoff2 || r2 == Real::EPSILON {
+                    return Err(Error::InvalidInput(
+                        "H0 anisotropy curvature at a radial cutoff".into(),
+                    ));
+                }
+                if r2 > cutoff2 || r2 < Real::EPSILON {
+                    continue;
+                }
+                let r = r2.sqrt();
+                let unit = v / r;
+                let t = k * (r - reference);
+                let g = 0.5 * scale * (1.0 + libm::erf(-t));
+                let g1 = -scale * k / std::f64::consts::PI.sqrt() * (-t * t).exp();
+                let g2 = -2.0 * k * t * g1;
+                let dot: Real = adjoint_delta.iter().zip(v.iter()).map(|(a, b)| a * b).sum();
+                let tangent = g1 / r;
+                for a in 0..3 {
+                    for b in 0..3 {
+                        let identity = Real::from(a == b);
+                        let uv = unit[a] * unit[b];
+                        let d = g * identity + g1 * r * uv;
+                        let h = dot * ((g2 - tangent) * uv + tangent * identity)
+                            + g1 * (adjoint_delta[a] * unit[b] + adjoint_delta[b] * unit[a]);
+                        first[[3 * i + a, 3 * i + b]] -= d;
+                        first[[3 * j + a, 3 * j + b]] -= d;
+                        first[[3 * i + a, 3 * j + b]] += d;
+                        first[[3 * j + a, 3 * i + b]] += d;
+                        second[[3 * i + a, 3 * i + b]] += h;
+                        second[[3 * j + a, 3 * j + b]] += h;
+                        second[[3 * i + a, 3 * j + b]] -= h;
+                        second[[3 * j + a, 3 * i + b]] -= h;
+                    }
+                }
+            }
+        }
+    }
+    Ok((first, second))
+}
+
 fn h0_ao_atom_map(basis: &BasisSet, natoms: usize) -> Result<Vec<usize>> {
     let nao = basis.nao();
     let mut ao_atom = vec![usize::MAX; nao];
