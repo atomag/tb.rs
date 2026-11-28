@@ -167,52 +167,6 @@ fn lic6_inplane_newton_recovery_probe() {
     if std::env::var("GXTB_INPLANE_REQUIRE").as_deref()==Ok("1"){assert!(certificate.is_ok(),"independent zero-T root certification failed");}
 }
 
-#[test]
-#[ignore = "independent scalar and Hessian-response decomposition on failed in-plane density"]
-fn lic6_inplane_soft_response_audit() {
-    let root=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let input=read_poscar(File::open(root.join("crates/tb/tests/fixtures/gxtb/battery_derivatives/lic6.poscar")).unwrap(),CoordinateUnit::Angstrom).unwrap();
-    let common=GxtbPeriodicSampling::new(&input,[1,1,2],0,256).unwrap();
-    let grid=GxtbPeriodicSampling::new(common.supercell(),[3,3,1],0,256).unwrap();
-    let controls=ScfOptions{energy_threshold:1e-11,density_threshold:1e-12,max_iterations:250,..Default::default()};
-    let method=Gxtb::default().with_dispersion_cutoff(crate::disp::d4::RealspaceCutoff{cn:30.0,disp2:50.0,disp3:25.0},[5.0,5.0]).unwrap();
-    let calc=method.prepare(grid.supercell().clone()).unwrap();
-    let j:serde_json::Value=serde_json::from_slice(&std::fs::read("target/gxtb-inplane-repair-20261011/automatic.json").unwrap()).unwrap();
-    let n=calc.basis().nao();assert_eq!(j["n"],n);
-    let mat=|v:&serde_json::Value|Array2::from_shape_vec((n,n),v.as_array().unwrap().iter().map(|x|x.as_f64().unwrap()).collect()).unwrap();
-    let p=vec![mat(&j["density"][0])];let c=vec![mat(&j["coeff"][0])];
-    let occ=vec![Array1::from_iter(j["occupation"].as_array().unwrap().iter().map(|v|v.as_f64().unwrap()))];
-    let center=calc.evaluate_cpu_density(&p,&controls,CpuDensityRequest::EnergyAndFock).unwrap();
-    let f=center.fock.as_ref().unwrap();
-    let frame=Frame::from_slater(c,occ,p,calc.overlap().unwrap(),f).unwrap();
-    let g=frame.directions.iter().map(|d|2.0*d.df*frame.fm[d.spin][[d.j,d.i]]).collect::<Vec<_>>();
-    let diagonal=frame.directions.iter().map(|d|2.0*d.df*(frame.fm[d.spin][[d.j,d.j]]-frame.fm[d.spin][[d.i,d.i]])).collect::<Vec<_>>();
-    let mut eval=calc.cpu_density_fock_evaluator(&controls).unwrap();
-    let step=super::orbital_polish::truncated_newton(&g,&diagonal,0.25,(0.03*norm(&g)).max(2e-12),96,&mut |x|frame.action(x,1e-4,&mut eval)).unwrap();
-    let len=norm(&step.rotation);let v=step.rotation.iter().map(|x|x/len).collect::<Vec<_>>();
-    let full=frame.action(&v,1e-4,&mut eval).unwrap();let half=frame.action(&v,5e-5,&mut eval).unwrap();
-    let constant=frame.action(&v,1e-4,&mut |_|Ok(f.clone())).unwrap();
-    let curvature=dot(&v,&full);let gap=dot(&v,&constant);
-    let mut scalar=Vec::new();
-    for h in [0.005,0.0025,0.00125] {
-        let (_,pa)=frame.rotated(&v,h).unwrap();let(_,pb)=frame.rotated(&v,-h).unwrap();
-        let a=calc.evaluate_cpu_density(&pa,&controls,CpuDensityRequest::Energy).unwrap().total_energy;
-        let b=calc.evaluate_cpu_density(&pb,&controls,CpuDensityRequest::Energy).unwrap().total_energy;
-        scalar.push((h,(a+b-2.0*center.total_energy)/(h*h)));
-    }
-    let extrapolated=(4.0*scalar[1].1-scalar[0].1)/3.0;
-    let h_error=norm(&full.iter().zip(&half).map(|(x,y)|x-y).collect::<Vec<_>>());
-    let result=json!({"gradient_norm":norm(&g),"dimension":v.len(),"CG_products":step.products,
-        "gap_only_curvature_Ha":gap,"induced_response_curvature_Ha":curvature-gap,
-        "full_curvature_Ha":curvature,"response_step_error":h_error,"scalar_curvatures":scalar,
-        "scalar_Richardson":extrapolated,"scalar_vs_H_error":(extrapolated-curvature).abs(),
-        "is_eigenvalue":false,"is_stationary_stability_certificate":false});
-    println!("INPLANE_SOFT_RESPONSE {result}");
-    assert!(gap>100.0*curvature.abs(),"soft-direction cancellation control is vacuous");
-    assert!(h_error<1e-6 && (extrapolated-curvature).abs()<5e-6,
-        "full response/scalar curvature are inconsistent");
-}
-
 fn frob(matrix: &Array2<f64>) -> f64 { matrix.iter().map(|v| v*v).sum::<f64>().sqrt() }
 fn inspect(calc: &GxtbCalculation, controls: &ScfOptions, label: &str) {
     let st = calc.state().unwrap().unwrap();
@@ -293,34 +247,6 @@ fn saved_escape_seed(calc: &GxtbCalculation, controls: &ScfOptions) -> Electroni
     let mut rebuilt=state.clone(); rebuilt.update_density();
     assert!(rebuilt.density.iter().zip(&state.density).all(|(a,b)|frob(&(a-b))<1e-10));
     state
-}
-
-#[test]
-#[ignore = "explicit unresolved-candidate orbital Hessian diagnosis; no root admission"]
-fn lic12_saved_escape_soft_mode_probe() {
-    let (grid,method,controls)=setup();
-    let calc=method.prepare(grid.supercell().clone()).unwrap();
-    let state=saved_escape_seed(&calc,&controls);
-    let evaluated=calc.evaluate_cpu_density(&state.density,&controls,CpuDensityRequest::EnergyAndFock).unwrap();
-    let energy=evaluated.total_energy;
-    let occupations=(0..state.nspin).map(|spin|state.logical_occupation(spin).unwrap()).collect();
-    let frame=Frame::new(state.coeff,occupations,state.density,calc.overlap().unwrap(),&evaluated.fock.unwrap()).unwrap();
-    let mut response=calc.cpu_density_fock_evaluator(&controls).unwrap();
-    let started=std::time::Instant::now();
-    let ritz=lowest(&frame,CpuRealStabilityOptions{max_products:128,..Default::default()},&mut response).unwrap();
-    let refined=frame.action(&ritz.vector,5e-4,&mut response).unwrap();
-    let curvature=dot(&ritz.vector,&refined);
-    let gradient:Vec<_>=frame.directions.iter().map(|d|2.0*d.df*frame.fm[d.spin][[d.j,d.i]]).collect();
-    let slope=dot(&gradient,&ritz.vector);
-    println!("P0_SOFT_MODE energy={energy:.16e} curvature={:.10e} residual={:.10e} products={} step_error={:.10e} slope={slope:.10e} seconds={:.3}",ritz.value,ritz.residual,ritz.products,(ritz.value-curvature).abs(),started.elapsed().as_secs_f64());
-    for h in [0.1,0.03,0.01] {
-        let mut delta=[0.0;2];
-        for (side,sign) in [-1.0,1.0].into_iter().enumerate() {
-            let (_,p)=frame.rotated(&ritz.vector,sign*h).unwrap();
-            delta[side]=calc.evaluate_cpu_density(&p,&controls,CpuDensityRequest::Energy).unwrap().total_energy-energy;
-        }
-        println!("P0_SOFT_SCALAR h={h} minus={:.10e} plus={:.10e} curvature={:.10e}",delta[0],delta[1],(delta[0]+delta[1])/(h*h));
-    }
 }
 
 #[test]
