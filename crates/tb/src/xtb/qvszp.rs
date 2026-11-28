@@ -21,13 +21,15 @@ use mctc::io::Structure;
 use ndarray::{Array1, Array2, Array3, ArrayView2};
 
 mod curvature;
-pub use curvature::{molecular_descriptor_response, MolecularDescriptorResponse};
+pub use curvature::{
+    descriptor_response, molecular_descriptor_response, MolecularDescriptorResponse,
+};
 mod metric;
+pub use metric::{cartesian_metric_response, MolecularMetricResponse};
 pub(crate) use metric::{
     metric_and_populations, molecular_metric_curvature, molecular_shell_derivatives,
     AtomicChargeDerivatives, MolecularBasisDerivatives,
 };
-pub use metric::{molecular_metric_response, MolecularMetricResponse};
 
 /// Closed/source q-vSZP guarded square-root shift for the CN term.
 pub const QVSZP_EFFECTIVE_CHARGE_CN_SQRT_EPS: Real = 1.0e-12;
@@ -1189,6 +1191,14 @@ pub fn qvszp_coordination_numbers_with_derivatives(
     structure: &Structure,
     translations: ArrayView2<'_, Real>,
 ) -> Result<(Array1<Real>, Array3<Real>, Array3<Real>)> {
+    qvszp_coordination_response(structure, translations, None)
+}
+
+fn qvszp_coordination_response(
+    structure: &Structure,
+    translations: ArrayView2<'_, Real>,
+    mut curvature: Option<&mut Array3<Real>>,
+) -> Result<(Array1<Real>, Array3<Real>, Array3<Real>)> {
     const KN: Real = -3.75;
     const EPS: Real = 1.0e-12;
 
@@ -1258,6 +1268,11 @@ pub fn qvszp_coordination_numbers_with_derivatives(
                     pi.z - pj.z - translation[2],
                 ];
                 let r2 = vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2];
+                if curvature.is_some() && iat != jat && r2 <= EPS {
+                    return Err(Error::InvalidInput(
+                        "coincident q-vSZP descriptor centers".into(),
+                    ));
+                }
                 if r2 < EPS {
                     continue;
                 }
@@ -1289,6 +1304,27 @@ pub fn qvszp_coordination_numbers_with_derivatives(
                         dcnd_l[[row, col, iat]] += contribution;
                         if iat != jat {
                             dcnd_l[[row, col, jat]] += contribution;
+                        }
+                    }
+                }
+                if iat != jat {
+                    if let Some(second) = curvature.as_deref_mut() {
+                        let transverse = radial_derivative / distance;
+                        let longitudinal =
+                            -2.0 * KN * KN * argument * radial_derivative / covalent_radius;
+                        for a in 0..3 {
+                            for b in 0..3 {
+                                let h = (longitudinal - transverse) * vector[a] * vector[b] / r2
+                                    + transverse * Real::from(a == b);
+                                for atom in [iat, jat] {
+                                    let i = 3 * iat;
+                                    let j = 3 * jat;
+                                    second[[atom, i + a, i + b]] += h;
+                                    second[[atom, j + a, j + b]] += h;
+                                    second[[atom, i + a, j + b]] -= h;
+                                    second[[atom, j + a, i + b]] -= h;
+                                }
+                            }
                         }
                     }
                 }

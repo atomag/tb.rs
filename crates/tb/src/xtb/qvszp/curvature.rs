@@ -1,4 +1,4 @@
-//! Molecular derivatives of the normal and H0 q-vSZP basis descriptors.
+//! Cartesian derivatives of the normal and H0 q-vSZP basis descriptors.
 
 use super::*;
 use crate::multicharge::eeqbc2025::CartesianChargeResponse;
@@ -20,61 +20,34 @@ pub fn molecular_descriptor_response(
     structure: &Structure,
     charge: &CartesianChargeResponse,
 ) -> Result<[MolecularDescriptorResponse; 2]> {
-    let n = structure.natoms;
-    let d = 3 * n;
-    if structure.periodic != PeriodicBoundary::None
-        || charge.charges.len() != n
-        || charge.first.dim() != (n, d)
-        || charge.second.dim() != (n, d, d)
-    {
+    if structure.periodic != PeriodicBoundary::None {
         return Err(Error::InvalidInput(
             "invalid molecular q-vSZP descriptor response input".into(),
         ));
     }
-    let (cn, cn_first, _) =
-        qvszp_coordination_numbers_with_derivatives(structure, Array2::zeros((1, 3)).view())?;
+    descriptor_response(structure, Array2::zeros((1, 3)).view(), charge)
+}
+
+/// Differentiate the normal and H0 parameters at fixed lattice.
+///
+/// Use the image support of the prepared q-vSZP CN. Both charge sources are
+/// the pre-SCF EEQBC solution for the same geometry.
+pub fn descriptor_response(
+    structure: &Structure,
+    translations: ArrayView2<'_, Real>,
+    charge: &CartesianChargeResponse,
+) -> Result<[MolecularDescriptorResponse; 2]> {
+    let n = structure.natoms;
+    let d = 3 * n;
+    if charge.charges.len() != n || charge.first.dim() != (n, d) || charge.second.dim() != (n, d, d)
+    {
+        return Err(Error::InvalidInput(
+            "invalid q-vSZP descriptor response dimensions".into(),
+        ));
+    }
     let mut cn_second = Array3::<Real>::zeros((n, d, d));
-    let mut radii = Vec::with_capacity(n);
-    for element in &structure.elements {
-        radii.push(
-            qvszp_coordination_covalent_radius(element.atomic_number() as usize)
-                .ok_or_else(|| Error::InvalidInput("missing q-vSZP covalent radius".into()))?,
-        );
-    }
-    // The radial CN is 0.5 * (1 + erf(k * (r - rc))). Its Cartesian
-    // Hessian has a longitudinal eigenvalue f'' and transverse eigenvalue f'/r.
-    for i in 0..n {
-        for j in 0..i {
-            let v = structure.positions[i] - structure.positions[j];
-            let r = v.norm();
-            if r * r <= 1e-12 {
-                return Err(Error::InvalidInput(
-                    "coincident q-vSZP descriptor centers".into(),
-                ));
-            }
-            let rc = radii[i] + radii[j];
-            let k = -3.75 / rc;
-            let t = k * (r - rc);
-            let first = k * (-t * t).exp() / std::f64::consts::PI.sqrt();
-            let transverse = first / r;
-            let radial = -2. * k * t * first;
-            let unit = v / r;
-            for a in 0..3 {
-                for b in 0..3 {
-                    let h =
-                        (radial - transverse) * unit[a] * unit[b] + transverse * Real::from(a == b);
-                    for target in [j, i] {
-                        for (left, sign_l) in [(j, -1.), (i, 1.)] {
-                            for (right, sign_r) in [(j, -1.), (i, 1.)] {
-                                cn_second[[target, 3 * left + a, 3 * right + b]] +=
-                                    sign_l * sign_r * h;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let (cn, cn_first, _) =
+        qvszp_coordination_response(structure, translations, Some(&mut cn_second))?;
     let params = gxtb_qvszp_effective_charge_parameters();
     let mut result = std::array::from_fn(|_| MolecularDescriptorResponse {
         effective: Array1::zeros(n),

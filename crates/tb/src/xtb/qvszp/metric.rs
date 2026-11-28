@@ -1,11 +1,11 @@
-//! Molecular AO overlap derivatives with moving q-vSZP contractions.
+//! Cartesian AO overlap derivatives with moving q-vSZP contractions.
 
 use super::*;
 use crate::integral::multipole_grad::multipole_curvature;
 use crate::integral::overlap::{
     overlap_grad_and_both_coefficient_derivatives_cgto_gxtb_ordered, overlap_grad_cgto_gxtb_ordered,
 };
-use mctc::io::PeriodicBoundary;
+use crate::periodic_pair::PeriodicPairList;
 use ndarray::s;
 use std::borrow::Cow;
 
@@ -28,10 +28,10 @@ pub(crate) struct AtomicChargeDerivatives {
     pub second: Array3<Real>,
 }
 
-/// Differentiate the AO metric of a molecular normal or H0 q-vSZP basis.
+/// Differentiate the Gamma AO metric of a normal or H0 q-vSZP basis.
 /// Each shell pair depends on five scalars: three separations and two charges.
 /// Contract the AO weights before transforming the curvature to nuclear coordinates.
-pub fn molecular_metric_response(
+pub fn cartesian_metric_response(
     structure: &Structure,
     basis: &BasisSet,
     descriptor: &MolecularDescriptorResponse,
@@ -84,8 +84,7 @@ fn metric_derivatives(
 ) -> Result<(MolecularMetricResponse, Vec<Array3<Real>>)> {
     let n = structure.natoms;
     let d = 3 * n;
-    if structure.periodic != PeriodicBoundary::None
-        || structure.elements.len() != n
+    if structure.elements.len() != n
         || structure.positions.len() != n
         || descriptor.effective.len() != n
         || descriptor.first.dim() != (n, d)
@@ -98,12 +97,14 @@ fn metric_derivatives(
             .any(|p| p.dim() != weights.dim() || p.iter().any(|v| !v.is_finite()))
     {
         return Err(Error::InvalidInput(
-            "invalid molecular AO metric response input".into(),
+            "invalid AO metric response input".into(),
         ));
     }
     let shells = match prepared_shells {
         Some(shells) => Cow::Borrowed(shells),
-        None => Cow::Owned(molecular_shell_derivatives(structure, basis, descriptor, h0)?),
+        None => Cow::Owned(molecular_shell_derivatives(
+            structure, basis, descriptor, h0,
+        )?),
     };
     let mut first = if prepared_shells.is_some() {
         Vec::new()
@@ -111,7 +112,9 @@ fn metric_derivatives(
         vec![Array2::zeros(weights.dim()); d]
     };
     let mut weighted_second = Array2::zeros((d, d));
-    let cutoff2 = basis.realspace_cutoff(None).powi(2);
+    let cutoff = basis.realspace_cutoff(None);
+    let cutoff2 = cutoff * cutoff;
+    let pairs = PeriodicPairList::new(structure, cutoff)?;
     let mut source = Array2::zeros((5, d));
     let mut charge_weight = Array1::<Real>::zeros(n);
     let mut shell_second = vec![Array3::zeros((basis.nsh, d, d)); density.len()];
@@ -119,129 +122,136 @@ fn metric_derivatives(
         first: Array2::zeros((n, d)),
         second: Array3::zeros((n, d, d)),
     });
-    for ket in 0..basis.nsh {
-        let i = basis.sh2at[ket];
-        let ii = basis.iao_sh[ket];
-        let [ci, ci_q, ci_qq] = &shells[ket];
-        for bra in 0..=ket {
-            let j = basis.sh2at[bra];
-            let jj = basis.iao_sh[bra];
-            let [cj, cj_q, cj_qq] = &shells[bra];
-            let delta = structure.positions[i] - structure.positions[j];
-            let r2 = delta.norm_squared();
-            if r2 == cutoff2 {
-                return Err(Error::InvalidInput(
-                    "AO metric curvature is undefined at the pair cutoff".into(),
-                ));
-            }
-            if r2 > cutoff2 {
-                continue;
-            }
-            let v = delta.into();
-            let (_, ds, dbra, dket) =
-                overlap_grad_and_both_coefficient_derivatives_cgto_gxtb_ordered(
-                    cj,
-                    ci,
-                    cj_q,
-                    ci_q,
-                    r2,
-                    &v,
-                    basis.intcut,
-                )?;
-            let pair_shape = dbra.dim();
-            let total_density = density
-                .first()
-                .map(|p| p.slice(s![jj..jj + pair_shape.0, ii..ii + pair_shape.1]));
-            let w = Array2::from_shape_fn(pair_shape, |(a, b)| {
-                weights[[jj + a, ii + b]]
-                    + if bra == ket {
-                        0.
-                    } else {
-                        weights[[ii + b, jj + a]]
-                    }
-            });
-            source.fill(0.);
-            for a in 0..3 {
-                source[[a, 3 * i + a]] += 1.;
-                source[[a, 3 * j + a]] -= 1.;
-            }
-            source.row_mut(3).assign(&descriptor.first.row(j));
-            source.row_mut(4).assign(&descriptor.first.row(i));
-            charge_weight[j] += (&w * &dbra).sum();
-            charge_weight[i] += (&w * &dket).sum();
-            for (x, block) in first.iter_mut().enumerate() {
-                let mut population = 0.0;
-                for ((a, b), &db) in dbra.indexed_iter() {
-                    let val = ds[x % 3][[a, b]] * source[[x % 3, x]]
-                        + db * source[[3, x]]
-                        + dket[[a, b]] * source[[4, x]];
-                    block[[jj + a, ii + b]] = val;
-                    if bra != ket {
-                        block[[ii + b, jj + a]] = val;
-                    }
-                    if let Some(p) = total_density.as_ref() {
-                        population += p[[a, b]] * val;
-                    }
-                }
-                if let Some(charges) = charge_derivatives.as_mut() {
-                    charges.first[[i, x]] -= population;
-                    if bra != ket {
-                        charges.first[[j, x]] -= population;
-                    }
-                }
-            }
-            let mut local = ndarray::Array4::zeros((5, 5, pair_shape.0, pair_shape.1));
-            if i != j {
-                let h = multipole_curvature(cj, ci, v, basis.intcut)
-                    .map_err(|e| Error::InvalidInput(e.into()))?;
-                for a in 0..3 {
-                    for b in 0..3 {
-                        local
-                            .slice_mut(s![a, b, .., ..])
-                            .assign(&h.slice(s![a, b, 0, .., ..]));
-                    }
-                }
-                for (slot, left, right) in [(3, cj_q, ci), (4, cj, ci_q)] {
-                    let (_, mixed) =
-                        overlap_grad_cgto_gxtb_ordered(left, right, r2, &v, basis.intcut);
-                    for a in 0..3 {
-                        local.slice_mut(s![a, slot, .., ..]).assign(&mixed[a]);
-                        local.slice_mut(s![slot, a, .., ..]).assign(&mixed[a]);
-                    }
-                }
-            }
-            for (a, b, left, right) in [(3, 3, cj_qq, ci), (4, 4, cj, ci_qq), (3, 4, cj_q, ci_q)] {
-                let val = overlap_cgto(left, right, r2, &v, basis.intcut);
-                local.slice_mut(s![a, b, .., ..]).assign(&val);
-                local.slice_mut(s![b, a, .., ..]).assign(&val);
-            }
-            let project = |weight: ndarray::ArrayView2<'_, f64>| {
-                let contracted = Array2::from_shape_fn((5, 5), |(a, b)| {
-                    local
-                        .slice(s![a, b, .., ..])
-                        .iter()
-                        .zip(&weight)
-                        .map(|(&v, &w)| v * w)
-                        .sum::<f64>()
-                });
-                source.t().dot(&contracted.dot(&source))
+    for pair in pairs.pairs() {
+        let i = pair.iat;
+        let j = pair.jat;
+        let v = pair.displacement(structure);
+        let r2 = v.iter().map(|a| a * a).sum::<Real>();
+        if r2 == cutoff2 {
+            return Err(Error::InvalidInput(
+                "AO metric curvature is undefined at the pair cutoff".into(),
+            ));
+        }
+        let central = pair.is_central_self();
+        for ket in basis.ish_at[i]..basis.ish_at[i] + basis.nsh_at[i] {
+            let ii = basis.iao_sh[ket];
+            let [ci, ci_q, ci_qq] = &shells[ket];
+            let end = if central {
+                ket + 1
+            } else {
+                basis.ish_at[j] + basis.nsh_at[j]
             };
-            weighted_second += &project(w.view());
-            for (p, second) in density.iter().zip(&mut shell_second) {
-                let weight = p.slice(s![jj..jj + pair_shape.0, ii..ii + pair_shape.1]);
-                let mut h = project(weight);
-                h.scaled_add(
-                    (&weight * &dbra).sum(),
-                    &descriptor.second.slice(s![j, .., ..]),
-                );
-                h.scaled_add(
-                    (&weight * &dket).sum(),
-                    &descriptor.second.slice(s![i, .., ..]),
-                );
-                second.slice_mut(s![ket, .., ..]).scaled_add(-1., &h);
-                // The physical AO density is symmetric.
-                if ket != bra {
-                    second.slice_mut(s![bra, .., ..]).scaled_add(-1., &h);
+            for bra in basis.ish_at[j]..end {
+                let jj = basis.iao_sh[bra];
+                let [cj, cj_q, cj_qq] = &shells[bra];
+                let mirror = i != j || (central && bra != ket);
+                let (_, ds, dbra, dket) =
+                    overlap_grad_and_both_coefficient_derivatives_cgto_gxtb_ordered(
+                        cj,
+                        ci,
+                        cj_q,
+                        ci_q,
+                        r2,
+                        &v,
+                        basis.intcut,
+                    )?;
+                let pair_shape = dbra.dim();
+                let total_density = density
+                    .first()
+                    .map(|p| p.slice(s![jj..jj + pair_shape.0, ii..ii + pair_shape.1]));
+                let w = Array2::from_shape_fn(pair_shape, |(a, b)| {
+                    weights[[jj + a, ii + b]]
+                        + if mirror {
+                            weights[[ii + b, jj + a]]
+                        } else {
+                            0.
+                        }
+                });
+                source.fill(0.);
+                for a in 0..3 {
+                    source[[a, 3 * i + a]] += 1.;
+                    source[[a, 3 * j + a]] -= 1.;
+                }
+                source.row_mut(3).assign(&descriptor.first.row(j));
+                source.row_mut(4).assign(&descriptor.first.row(i));
+                charge_weight[j] += (&w * &dbra).sum();
+                charge_weight[i] += (&w * &dket).sum();
+                for (x, block) in first.iter_mut().enumerate() {
+                    let mut population = 0.0;
+                    for ((a, b), &db) in dbra.indexed_iter() {
+                        let val = ds[x % 3][[a, b]] * source[[x % 3, x]]
+                            + db * source[[3, x]]
+                            + dket[[a, b]] * source[[4, x]];
+                        block[[jj + a, ii + b]] += val;
+                        if mirror {
+                            block[[ii + b, jj + a]] += val;
+                        }
+                        if let Some(p) = total_density.as_ref() {
+                            population += p[[a, b]] * val;
+                        }
+                    }
+                    if let Some(charges) = charge_derivatives.as_mut() {
+                        charges.first[[i, x]] -= population;
+                        if mirror {
+                            charges.first[[j, x]] -= population;
+                        }
+                    }
+                }
+                let mut local = ndarray::Array4::zeros((5, 5, pair_shape.0, pair_shape.1));
+                if i != j {
+                    let h = multipole_curvature(cj, ci, v, basis.intcut)
+                        .map_err(|e| Error::InvalidInput(e.into()))?;
+                    for a in 0..3 {
+                        for b in 0..3 {
+                            local
+                                .slice_mut(s![a, b, .., ..])
+                                .assign(&h.slice(s![a, b, 0, .., ..]));
+                        }
+                    }
+                    for (slot, left, right) in [(3, cj_q, ci), (4, cj, ci_q)] {
+                        let (_, mixed) =
+                            overlap_grad_cgto_gxtb_ordered(left, right, r2, &v, basis.intcut);
+                        for a in 0..3 {
+                            local.slice_mut(s![a, slot, .., ..]).assign(&mixed[a]);
+                            local.slice_mut(s![slot, a, .., ..]).assign(&mixed[a]);
+                        }
+                    }
+                }
+                for (a, b, left, right) in
+                    [(3, 3, cj_qq, ci), (4, 4, cj, ci_qq), (3, 4, cj_q, ci_q)]
+                {
+                    let val = overlap_cgto(left, right, r2, &v, basis.intcut);
+                    local.slice_mut(s![a, b, .., ..]).assign(&val);
+                    local.slice_mut(s![b, a, .., ..]).assign(&val);
+                }
+                let project = |weight: ndarray::ArrayView2<'_, f64>| {
+                    let contracted = Array2::from_shape_fn((5, 5), |(a, b)| {
+                        local
+                            .slice(s![a, b, .., ..])
+                            .iter()
+                            .zip(&weight)
+                            .map(|(&v, &w)| v * w)
+                            .sum::<f64>()
+                    });
+                    source.t().dot(&contracted.dot(&source))
+                };
+                weighted_second += &project(w.view());
+                for (p, second) in density.iter().zip(&mut shell_second) {
+                    let weight = p.slice(s![jj..jj + pair_shape.0, ii..ii + pair_shape.1]);
+                    let mut h = project(weight);
+                    h.scaled_add(
+                        (&weight * &dbra).sum(),
+                        &descriptor.second.slice(s![j, .., ..]),
+                    );
+                    h.scaled_add(
+                        (&weight * &dket).sum(),
+                        &descriptor.second.slice(s![i, .., ..]),
+                    );
+                    second.slice_mut(s![ket, .., ..]).scaled_add(-1., &h);
+                    // The physical AO density is symmetric.
+                    if mirror {
+                        second.slice_mut(s![bra, .., ..]).scaled_add(-1., &h);
+                    }
                 }
             }
         }
