@@ -63,7 +63,7 @@ use mctc::env::Real;
 use ndarray::{s, Array1, Array2};
 
 mod nuclear;
-pub use nuclear::NuclearOrbitalResponse;
+pub use nuclear::{NuclearEnergyTerm, NuclearOrbitalResponse};
 
 /// Fock Jacobian-vector product `dF/dP . dP` for a fixed reference density.
 pub trait FockJacobian {

@@ -4,7 +4,7 @@
 //! The pair and atomic parameters follow EEQBC SI equations 30 through 42.
 
 use super::*;
-use crate::hyperdual::HyperDual;
+use mctc::hyperdual::HyperDual;
 
 /// Derivatives of the pre-SCF EEQBC charges with respect to atom-major xyz coordinates.
 pub struct MolecularChargeResponse {

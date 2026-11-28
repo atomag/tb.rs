@@ -3186,23 +3186,22 @@ fn chain_shell_tb_cn_sigma(
     }
 }
 
-fn gxtb_tb3_offsite_tau(lhs_hardness: Real, rhs_hardness: Real, distance: Real) -> Real {
-    let inverse_average = 0.5 * (lhs_hardness.recip() + rhs_hardness.recip());
+pub(super) fn gxtb_tb3_offsite_tau<S: mctc::hyperdual::GeometryScalar>(
+    lhs_hardness: S, rhs_hardness: S, distance: S,
+) -> S {
+    let inverse_average = (lhs_hardness.recip() + rhs_hardness.recip()) * 0.5;
     let scaled_distance = inverse_average * distance;
-    (GXTB_TB3_CONSTRUCTOR_RANGE * inverse_average * distance
-        - 0.5
-            * GXTB_TB3_KERNEL_STRENGTH
-            * GXTB_TB3_CONSTRUCTOR_RANGE
-            * inverse_average
+    (inverse_average * GXTB_TB3_CONSTRUCTOR_RANGE * distance
+        - inverse_average * (0.5 * GXTB_TB3_KERNEL_STRENGTH * GXTB_TB3_CONSTRUCTOR_RANGE)
             * inverse_average
             * distance
             * distance)
-        * (-GXTB_TB3_KERNEL_STRENGTH * scaled_distance).exp()
+        * (scaled_distance * -GXTB_TB3_KERNEL_STRENGTH).exp()
 }
 
-fn gxtb_tb3_onsite_tau(lhs_hardness: Real, rhs_hardness: Real) -> Real {
-    let inverse_average = 0.5 * (lhs_hardness.recip() + rhs_hardness.recip());
-    -GXTB_TB3_SCREENING_EXPONENT / (inverse_average * inverse_average)
+pub(super) fn gxtb_tb3_onsite_tau<S: mctc::hyperdual::GeometryScalar>(lhs_hardness: S, rhs_hardness: S) -> S {
+    let inverse_average = (lhs_hardness.recip() + rhs_hardness.recip()) * 0.5;
+    S::constant(-GXTB_TB3_SCREENING_EXPONENT) / (inverse_average * inverse_average)
 }
 
 fn validate_gxtb_shell_tb_inputs(

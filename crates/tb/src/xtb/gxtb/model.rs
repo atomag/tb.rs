@@ -89,8 +89,8 @@ const REPULSION_SECOND_ORDER_LIGHT: Real = 0.012098131381864387;
 const REPULSION_SECOND_ORDER_HEAVY: Real = 0.008544252691968662;
 const REPULSION_THIRD_ORDER: Real = 0.011095539524126988;
 const REPULSION_FOURTH_ORDER: Real = 0.011607795128002491;
-const INTERNAL_CN_KCN: Real = 2.068;
-const INTERNAL_CN_CUTOFF: Real = 25.0;
+pub(super) const INTERNAL_CN_KCN: Real = 2.068;
+pub(super) const INTERNAL_CN_CUTOFF: Real = 25.0;
 const INTERNAL_CN_EPSILON: Real = 1.0e-12;
 pub(crate) const D4S_REV_CN_CUTOFF: Real = 30.0;
 const D4S_REV_CN_RADIUS_SCALE: Real = 4.0 / 3.0;
@@ -1027,12 +1027,12 @@ pub(crate) fn gxtb_internal_coordination_derivative_bundle(
 }
 
 #[inline]
-fn gxtb_internal_erf_count(distance: Real, covalent_radius: Real) -> Real {
+pub(super) fn gxtb_internal_erf_count(distance: Real, covalent_radius: Real) -> Real {
     0.5 * (1.0 + libm::erf(-INTERNAL_CN_KCN * (distance - covalent_radius) / covalent_radius))
 }
 
 #[inline]
-fn gxtb_internal_erf_count_derivative(distance: Real, covalent_radius: Real) -> Real {
+pub(super) fn gxtb_internal_erf_count_derivative(distance: Real, covalent_radius: Real) -> Real {
     let argument = -INTERNAL_CN_KCN * (distance - covalent_radius) / covalent_radius;
     -INTERNAL_CN_KCN / (core::f64::consts::PI.sqrt() * covalent_radius)
         * libm::exp(-(argument * argument))

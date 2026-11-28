@@ -7,6 +7,7 @@
 #![deny(missing_docs)]
 
 mod density;
+mod fixed_curvature;
 mod fock_response;
 mod restart;
 #[cfg(test)]
@@ -551,9 +552,10 @@ impl GxtbCalculation {
     pub(super) fn nuclear_metric_response(
         &self,
         weights: &Array2<Real>,
-    ) -> Result<crate::xtb::qvszp::MolecularMetricResponse> {
+    ) -> Result<(crate::xtb::qvszp::MolecularMetricResponse,
+        std::collections::BTreeMap<&'static str, super::orbital_response::NuclearEnergyTerm>)> {
         use crate::multicharge::eeqbc2025::Eeqbc2025SolveInput;
-        use crate::xtb::qvszp::{molecular_descriptor_response, molecular_metric_response};
+        use crate::xtb::qvszp::{molecular_descriptor_response, metric_and_populations};
         let structure = self.system.prepared_structure();
         let model = self.method.model_for_structure(structure)?;
         if model.eeqbc_fragment_spec().is_some() {
@@ -569,7 +571,15 @@ impl GxtbCalculation {
         };
         let charge = model.eeqbc2025().molecular_charge_response(input, model.eeqbc2025_parameters())?;
         let [normal, _] = molecular_descriptor_response(structure, &charge)?;
-        molecular_metric_response(structure, &prepared.acp_basis, &normal, false, weights)
+        let wfn = self.state()?.ok_or_else(|| Error::InvalidInput("missing nuclear response density".into()))?;
+        let channels = match wfn.density.as_slice() {
+            [p] => std::borrow::Cow::Borrowed(std::slice::from_ref(p)),
+            [pa,pb] => std::borrow::Cow::Owned(vec![pa+pb,pa-pb]),
+            _ => return Err(Error::InvalidInput("invalid nuclear response density channels".into())),
+        };
+        let (metric,shell_second) = metric_and_populations(structure,&prepared.acp_basis,&normal,false,weights,&channels)?;
+        let terms = fixed_curvature::charge_energy_terms(&model,structure,&prepared,wfn,&channels,&metric.first,&shell_second)?;
+        Ok((metric,terms))
     }
 
     /// Evaluate the sealed stationary root without changing its SCF state.

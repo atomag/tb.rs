@@ -14,6 +14,18 @@ use crate::xtb::gxtb::{GxtbCalculation, GxtbFockResponse, GxtbUnrestrictedFockRe
 use crate::xtb::qvszp::MolecularMetricResponse;
 use crate::xtb::ScfOptions;
 use ndarray::{s, Array1, Array2};
+use std::collections::BTreeMap;
+
+/// Energy and Cartesian derivatives of one fixed-density energy component.
+#[derive(Debug)]
+pub struct NuclearEnergyTerm {
+    /// Energy in Hartree.
+    pub energy: f64,
+    /// Atom-major gradient in Hartree/Bohr.
+    pub gradient: Array1<f64>,
+    /// Atom-major Hessian in Hartree/Bohr².
+    pub hessian: Array2<f64>,
+}
 
 /// Electronic relaxation and dipole derivatives for the same nuclear perturbations.
 #[derive(Debug)]
@@ -24,6 +36,8 @@ pub struct NuclearOrbitalResponse {
     /// Metric terms in the fixed-occupied-span Hessian, in Hartree/Bohr².
     /// The total also needs the energy curvature at fixed AO densities.
     pub metric: Array2<f64>,
+    /// Available explicit energy components at fixed AO densities.
+    pub fixed_density_terms: BTreeMap<&'static str, NuclearEnergyTerm>,
     /// Total dipole derivatives in e. Rows follow atom-major xyz order.
     pub dipole_derivatives: Array2<f64>,
     /// Largest absolute residual of the nuclear orbital equations in Hartree.
@@ -111,10 +125,13 @@ fn nuclear_response<const N: usize>(
             &(&spin.occupied * &spin.energies).dot(&spin.occupied.t()),
         );
     }
-    let MolecularMetricResponse {
-        first,
-        weighted_second,
-    } = calculation.nuclear_metric_response(&energy_density)?;
+    let (
+        MolecularMetricResponse {
+            first,
+            weighted_second,
+        },
+        fixed_density_terms,
+    ) = calculation.nuclear_metric_response(&energy_density)?;
     let zero = Matrix::zeros((nao, nao));
     let mut weights: [Matrix; N] = std::array::from_fn(|_| Matrix::zeros((nao, nao)));
     let mut row = 0;
@@ -219,6 +236,7 @@ fn nuclear_response<const N: usize>(
     Ok(NuclearOrbitalResponse {
         relaxation,
         metric,
+        fixed_density_terms,
         dipole_derivatives: dipole,
         residual_max,
     })
@@ -254,6 +272,27 @@ impl GxtbCalculation {
                 .is_some_and(|field| field != [0.; 3])
         {
             return Err(Error::UnsupportedProperty("nuclear orbital response requires molecular CPU f64 at zero field and zero electronic temperature".into()));
+        }
+        // The released UO2Cl2 spdf pole fixture has different derivatives
+        // along the two transverse axes for the same scaled s–p overlap.
+        let basis = self.basis();
+        let positions = &self.structure().positions;
+        for (i, &shells) in basis.nsh_at.iter().enumerate() {
+            if shells < 4 {
+                continue;
+            }
+            for (j, point) in positions.iter().enumerate() {
+                if j == i {
+                    continue;
+                }
+                let r = positions[i] - point;
+                if r.z.abs() == r.norm() {
+                    return Err(Error::UnsupportedProperty(
+                        "the released g-xTB f-shell axial gradient violates rotational covariance"
+                            .into(),
+                    ));
+                }
+            }
         }
         let energy = self.energy(options)?;
         if !energy.convergence.converged || !energy.total.is_finite() {

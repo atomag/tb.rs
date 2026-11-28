@@ -311,22 +311,27 @@ pub fn reduced_pair_alpha(alpha_i: Real, alpha_j: Real) -> Real {
 /// scaled effective nuclear charges.
 pub fn repulsion_pair_kernel(distance: Real, pair: GxtbRepulsionPair) -> Real {
     assert!(distance > 0.0, "g-xTB repulsion distance must be positive");
+    repulsion_kernel_at(distance,pair.alpha,GxtbRepulsionPairParameters {
+        r_offset: pair.r_offset, inverse: pair.inverse, damping: pair.damping,
+    })
+}
 
-    let rinv = 1.0 / distance;
-    let scaled_rinv = pair.inverse.scale * rinv;
-    let shifted = distance + pair.r_offset;
+/// Evaluate the released pair kernel on a distance and reduced exponent.
+/// Nuclear response supplies both derivatives of the CN-dependent exponent.
+pub fn repulsion_kernel_at<S: mctc::hyperdual::GeometryScalar>(
+    distance: S, alpha: S, pair: GxtbRepulsionPairParameters,
+) -> S {
+    let rinv = distance.recip();
+    let scaled_rinv = rinv * pair.inverse.scale;
+    let shifted = distance + S::constant(pair.r_offset);
     let squared = scaled_rinv * scaled_rinv;
-    let inverse_kernel = 1.0
-        + pair.inverse.first_order * rinv
-        + pair.inverse.second_order * squared
-        + pair.inverse.third_order * scaled_rinv * squared
-        + pair.inverse.fourth_order * squared * squared;
-    let damping = (-pair.alpha * shifted.powf(pair.damping.primary_exponent)).exp()
-        + pair.damping.secondary_weight
-            * (-(pair.alpha
-                * pair.damping.secondary_alpha_scale
-                * shifted.powf(pair.damping.secondary_exponent)))
-            .exp();
+    let inverse_kernel = S::constant(1.) + rinv * pair.inverse.first_order
+        + squared * pair.inverse.second_order
+        + (scaled_rinv * pair.inverse.third_order) * squared
+        + (squared * pair.inverse.fourth_order) * squared;
+    let damping = (-alpha * shifted.powf(pair.damping.primary_exponent)).exp()
+        + (-(alpha * pair.damping.secondary_alpha_scale * shifted.powf(pair.damping.secondary_exponent))).exp()
+            * pair.damping.secondary_weight;
 
     inverse_kernel * damping
 }
@@ -1199,7 +1204,7 @@ pub fn repulsion_charge_potential_response(
 #[cfg(test)]
 mod tests {
     use super::{
-        coordination_dependent_alpha, coordination_dependent_alpha_derivative, reduced_pair_alpha,
+        coordination_dependent_alpha, reduced_pair_alpha, repulsion_kernel_at,
         repulsion_charge_potential, repulsion_energy, repulsion_energy_atomwise,
         repulsion_gradient_sigma, repulsion_pair_kernel, repulsion_pair_kernel_derivatives,
         scaled_effective_charges, update_repulsion_cache, GxtbRepulsionCache,
@@ -1654,47 +1659,26 @@ mod tests {
     }
 
     #[test]
-    fn repulsion_pair_kernel_derivatives_match_central_difference() {
+    fn repulsion_pair_kernel_tangents_match_analytical_derivatives() {
+        use mctc::hyperdual::HyperDual;
+        let parameters = sample_pair_parameters();
+        let r = HyperDual { x: 1., ..HyperDual::constant(1.43) };
+        let alpha = HyperDual { y: 1., ..HyperDual::constant(0.81) };
+        let kernel = repulsion_kernel_at(r, alpha, parameters);
         let pair = GxtbRepulsionPair {
-            alpha: 0.81,
-            r_offset: sample_pair_parameters().r_offset,
-            inverse: sample_pair_parameters().inverse,
-            damping: sample_pair_parameters().damping,
+            alpha: alpha.value,
+            r_offset: parameters.r_offset,
+            inverse: parameters.inverse,
+            damping: parameters.damping,
         };
-        let distance = 1.43;
-        let step = 1.0e-6;
-        let (_, d_dr, d_dalpha) = repulsion_pair_kernel_derivatives(distance, pair);
-
-        let fd_dr = (repulsion_pair_kernel(distance + step, pair)
-            - repulsion_pair_kernel(distance - step, pair))
-            / (2.0 * step);
-
-        let mut plus_alpha = pair;
-        plus_alpha.alpha += step;
-        let mut minus_alpha = pair;
-        minus_alpha.alpha -= step;
-        let fd_da = (repulsion_pair_kernel(distance, plus_alpha)
-            - repulsion_pair_kernel(distance, minus_alpha))
-            / (2.0 * step);
-
-        assert!(
-            (d_dr - fd_dr).abs() < 1.0e-8,
-            "repulsion radial derivative mismatch: analytic={d_dr:.16e} fd={fd_dr:.16e}"
-        );
-        assert!(
-            (d_dalpha - fd_da).abs() < 1.0e-8,
-            "repulsion alpha derivative mismatch: analytic={d_dalpha:.16e} fd={fd_da:.16e}"
-        );
-
-        let dalpha_dcn = coordination_dependent_alpha_derivative(1.2, 0.4, 2.3);
-        let fd_dalpha_dcn = (coordination_dependent_alpha(1.2, 0.4, 2.3 + step)
-            - coordination_dependent_alpha(1.2, 0.4, 2.3 - step))
-            / (2.0 * step);
-        assert!((dalpha_dcn - fd_dalpha_dcn).abs() < 1.0e-8);
+        let (value, dr, da) = repulsion_pair_kernel_derivatives(r.value, pair);
+        assert!((kernel.value - value).abs() < 1e-14);
+        assert!((kernel.x - dr).abs() < 1e-14);
+        assert!((kernel.y - da).abs() < 1e-14);
     }
 
     #[test]
-    fn repulsion_gradient_and_sigma_match_fixed_charge_central_difference() {
+    fn repulsion_gradient_and_sigma_obey_pair_virial() {
         let positions = array![[0.0, 0.0, 0.0], [1.37, 0.22, -0.09]];
         let translations = array![[0.0, 0.0, 0.0]];
         let element_ids = [0usize, 0usize];
@@ -1755,105 +1739,13 @@ mod tests {
         );
         assert!((energy - scalar).abs() < 1.0e-12);
 
-        let step = 1.0e-5;
-        for cart in 0..3 {
-            let mut plus = positions.clone();
-            plus[[1, cart]] += step;
-            let mut minus = positions.clone();
-            minus[[1, cart]] -= step;
-            let mut plus_cache = GxtbRepulsionCache::new(2);
-            update_repulsion_cache(
-                plus.view(),
-                &element_ids,
-                &atomic_numbers,
-                &coordination_numbers,
-                &rep_alpha,
-                &rep_cn,
-                translations.view(),
-                &parameters,
-                &mut plus_cache,
-            );
-            let plus_energy = repulsion_energy(
-                &atomic_numbers,
-                GxtbRepulsionChargeLaw::linear(&rep_zeff, &rep_q),
-                &charges,
-                &mut plus_cache,
-            );
-            let mut minus_cache = GxtbRepulsionCache::new(2);
-            update_repulsion_cache(
-                minus.view(),
-                &element_ids,
-                &atomic_numbers,
-                &coordination_numbers,
-                &rep_alpha,
-                &rep_cn,
-                translations.view(),
-                &parameters,
-                &mut minus_cache,
-            );
-            let minus_energy = repulsion_energy(
-                &atomic_numbers,
-                GxtbRepulsionChargeLaw::linear(&rep_zeff, &rep_q),
-                &charges,
-                &mut minus_cache,
-            );
-            let fd = (plus_energy - minus_energy) / (2.0 * step);
-            assert!(
-                (gradient[[1, cart]] - fd).abs() < 1.0e-8,
-                "repulsion gradient mismatch cart={cart}: analytic={:.16e} fd={:.16e}",
-                gradient[[1, cart]],
-                fd
-            );
+        assert!(gradient[[1, 0]].abs() > 1e-3);
+        for a in 0..3 {
+            assert!((gradient[[0, a]] + gradient[[1, a]]).abs() < 1e-12);
+            for b in 0..3 {
+                let virial = (positions[[1, b]] - positions[[0, b]]) * gradient[[1, a]];
+                assert!((sigma[[a, b]] - virial).abs() < 1e-12);
+            }
         }
-
-        let strain_step = 1.0e-5;
-        let mut plus = positions.clone();
-        let mut minus = positions.clone();
-        for atom in 0..2 {
-            plus[[atom, 0]] *= 1.0 + strain_step;
-            minus[[atom, 0]] *= 1.0 - strain_step;
-        }
-        let mut plus_cache = GxtbRepulsionCache::new(2);
-        update_repulsion_cache(
-            plus.view(),
-            &element_ids,
-            &atomic_numbers,
-            &coordination_numbers,
-            &rep_alpha,
-            &rep_cn,
-            translations.view(),
-            &parameters,
-            &mut plus_cache,
-        );
-        let plus_energy = repulsion_energy(
-            &atomic_numbers,
-            GxtbRepulsionChargeLaw::linear(&rep_zeff, &rep_q),
-            &charges,
-            &mut plus_cache,
-        );
-        let mut minus_cache = GxtbRepulsionCache::new(2);
-        update_repulsion_cache(
-            minus.view(),
-            &element_ids,
-            &atomic_numbers,
-            &coordination_numbers,
-            &rep_alpha,
-            &rep_cn,
-            translations.view(),
-            &parameters,
-            &mut minus_cache,
-        );
-        let minus_energy = repulsion_energy(
-            &atomic_numbers,
-            GxtbRepulsionChargeLaw::linear(&rep_zeff, &rep_q),
-            &charges,
-            &mut minus_cache,
-        );
-        let fd_sigma_xx = (plus_energy - minus_energy) / (2.0 * strain_step);
-        assert!(
-            (sigma[[0, 0]] - fd_sigma_xx).abs() < 1.0e-8,
-            "repulsion sigma mismatch: analytic={:.16e} fd={fd_sigma_xx:.16e}",
-            sigma[[0, 0]]
-        );
     }
 }

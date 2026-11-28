@@ -25,6 +25,19 @@ pub fn molecular_metric_response(
     h0: bool,
     weights: &Array2<Real>,
 ) -> Result<MolecularMetricResponse> {
+    Ok(metric_and_populations(structure, basis, descriptor, h0, weights, &[])?.0)
+}
+
+/// The extra contractions give the second derivatives of shell charges at
+/// fixed AO density. Each column shell owns its Mulliken charge contribution.
+pub(crate) fn metric_and_populations(
+    structure: &Structure,
+    basis: &BasisSet,
+    descriptor: &MolecularDescriptorResponse,
+    h0: bool,
+    weights: &Array2<Real>,
+    density: &[Array2<Real>],
+) -> Result<(MolecularMetricResponse, Vec<Array3<Real>>)> {
     let n = structure.natoms;
     let d = 3 * n;
     if structure.periodic != PeriodicBoundary::None
@@ -36,6 +49,9 @@ pub fn molecular_metric_response(
         || weights.dim() != (basis.nao, basis.nao)
         || weights.iter().any(|v| !v.is_finite())
         || basis.nsh_at.len() != n
+        || density
+            .iter()
+            .any(|p| p.dim() != weights.dim() || p.iter().any(|v| !v.is_finite()))
     {
         return Err(Error::InvalidInput(
             "invalid molecular AO metric response input".into(),
@@ -80,6 +96,7 @@ pub fn molecular_metric_response(
     let cutoff2 = basis.realspace_cutoff(None).powi(2);
     let mut source = Array2::zeros((5, d));
     let mut charge_weight = Array1::<Real>::zeros(n);
+    let mut shell_second = vec![Array3::zeros((basis.nsh, d, d)); density.len()];
     for ket in 0..basis.nsh {
         let i = basis.sh2at[ket];
         let ii = basis.iao_sh[ket];
@@ -138,29 +155,60 @@ pub fn molecular_metric_response(
                     }
                 }
             }
-            let mut local = Array2::zeros((5, 5));
+            let mut local = ndarray::Array4::zeros((5, 5, pair_shape.0, pair_shape.1));
             if i != j {
                 let h = multipole_curvature(cj, ci, v, basis.intcut)
                     .map_err(|e| Error::InvalidInput(e.into()))?;
                 for a in 0..3 {
                     for b in 0..3 {
-                        local[[a, b]] = (&w * &h.slice(s![a, b, 0, .., ..])).sum();
+                        local
+                            .slice_mut(s![a, b, .., ..])
+                            .assign(&h.slice(s![a, b, 0, .., ..]));
                     }
                 }
                 for (slot, left, right) in [(3, cj_q, ci), (4, cj, ci_q)] {
                     let (_, mixed) =
                         overlap_grad_cgto_gxtb_ordered(left, right, r2, &v, basis.intcut);
                     for a in 0..3 {
-                        local[[a, slot]] = (&w * &mixed[a]).sum();
-                        local[[slot, a]] = local[[a, slot]];
+                        local.slice_mut(s![a, slot, .., ..]).assign(&mixed[a]);
+                        local.slice_mut(s![slot, a, .., ..]).assign(&mixed[a]);
                     }
                 }
             }
             for (a, b, left, right) in [(3, 3, cj_qq, ci), (4, 4, cj, ci_qq), (3, 4, cj_q, ci_q)] {
-                local[[a, b]] = (&w * &overlap_cgto(left, right, r2, &v, basis.intcut)).sum();
-                local[[b, a]] = local[[a, b]];
+                let val = overlap_cgto(left, right, r2, &v, basis.intcut);
+                local.slice_mut(s![a, b, .., ..]).assign(&val);
+                local.slice_mut(s![b, a, .., ..]).assign(&val);
             }
-            weighted_second += &source.t().dot(&local.dot(&source));
+            let project = |weight: ndarray::ArrayView2<'_, f64>| {
+                let contracted = Array2::from_shape_fn((5, 5), |(a, b)| {
+                    local
+                        .slice(s![a, b, .., ..])
+                        .iter()
+                        .zip(&weight)
+                        .map(|(&v, &w)| v * w)
+                        .sum::<f64>()
+                });
+                source.t().dot(&contracted.dot(&source))
+            };
+            weighted_second += &project(w.view());
+            for (p, second) in density.iter().zip(&mut shell_second) {
+                let weight = p.slice(s![jj..jj + pair_shape.0, ii..ii + pair_shape.1]);
+                let mut h = project(weight);
+                h.scaled_add(
+                    (&weight * &dbra).sum(),
+                    &descriptor.second.slice(s![j, .., ..]),
+                );
+                h.scaled_add(
+                    (&weight * &dket).sum(),
+                    &descriptor.second.slice(s![i, .., ..]),
+                );
+                second.slice_mut(s![ket, .., ..]).scaled_add(-1., &h);
+                // The physical AO density is symmetric.
+                if ket != bra {
+                    second.slice_mut(s![bra, .., ..]).scaled_add(-1., &h);
+                }
+            }
         }
     }
     for (i, &w) in charge_weight.iter().enumerate() {
@@ -173,8 +221,11 @@ pub fn molecular_metric_response(
     {
         return Err(Error::Numerical("nonfinite AO metric response".into()));
     }
-    Ok(MolecularMetricResponse {
-        first,
-        weighted_second,
-    })
+    Ok((
+        MolecularMetricResponse {
+            first,
+            weighted_second,
+        },
+        shell_second,
+    ))
 }

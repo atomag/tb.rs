@@ -1,0 +1,277 @@
+//! Fixed-AO-density molecular charge energy curvature. The derivatives act on
+//! the same moving AO metric as the occupied-space and CP-SCF contributions.
+
+use super::*;
+use crate::repulsion::gxtb::{
+    repulsion_kernel_at, GxtbRepulsionChargeLaw, GxtbRepulsionPairParameters,
+};
+use crate::xtb::gxtb::{
+    charge::*,
+    model::{
+        gxtb_internal_erf_count, gxtb_internal_erf_count_derivative, INTERNAL_CN_CUTOFF,
+        INTERNAL_CN_KCN,
+    },
+    orbital_response::NuclearEnergyTerm,
+    spin::Polarization,
+    Model, PreparedSystem,
+};
+use crate::xtb::gxtb_xtb_param_data::{CN_RCOV, TB4_KSHELL_GLOBAL};
+use mctc::hyperdual::HyperDual as Jet;
+use ndarray::{Array1, Array3};
+use std::collections::BTreeMap;
+
+struct Pair {
+    i: usize,
+    j: usize,
+    unit: [f64; 3],
+    distance: f64,
+    count: [f64; 3],
+    repulsion: Option<GxtbRepulsionPairParameters>,
+}
+
+impl Pair {
+    fn distance_response(&self, x: usize, y: usize) -> Jet {
+        let sign = |a| f64::from(a == self.i) - f64::from(a == self.j);
+        let dx = sign(x / 3) * self.unit[x % 3];
+        let dy = sign(y / 3) * self.unit[y % 3];
+        Jet {
+            value: self.distance,
+            x: dx,
+            y: dy,
+            xy: (sign(x / 3) * sign(y / 3) * f64::from(x % 3 == y % 3) - dx * dy) / self.distance,
+        }
+    }
+}
+
+struct Shell {
+    atom: usize,
+    hardness: [f64; 3],
+    chemical_potential: [f64; 3],
+    reference_charge: f64,
+    cubic: f64,
+    quartic: f64,
+}
+
+// Both local shell parameters are affine in sqrt(CN + epsilon).
+fn cn_derivatives(value: Option<f64>, slope: Option<f64>, cn: f64, eps: f64) -> Result<[f64; 3]> {
+    let (v, f) = value
+        .zip(slope)
+        .ok_or_else(|| Error::InvalidInput("missing shell charge parameters".into()))?;
+    Ok([v, f, -0.5 * f / (cn + eps)])
+}
+
+const TERMS: [&str; 6] = [
+    "tb1",
+    "tb2",
+    "tb3",
+    "tb4",
+    "spin",
+    "current_charge_repulsion",
+];
+
+/// Differentiate the released scalar kernels. Reference populations are constant.
+/// At fixed AO density, the shell charge derivatives come entirely from S(R).
+pub(super) fn charge_energy_terms(
+    model: &Model,
+    structure: &Structure,
+    prepared: &PreparedSystem,
+    state: &ElectronicState,
+    density: &[Array2<f64>],
+    metric_first: &[Array2<f64>],
+    shell_second: &[Array3<f64>],
+) -> Result<BTreeMap<&'static str, NuclearEnergyTerm>> {
+    let basis = &prepared.acp_basis;
+    let n = structure.natoms;
+    let d = n * 3;
+    let cn0 = prepared.state.coordination_numbers().internal();
+    let mut pairs = Vec::with_capacity(n * (n - 1) / 2);
+    let rep = model.repulsion();
+    let numbers = model.atomic_numbers();
+    let types = model.element_ids();
+    for i in 0..n {
+        for j in 0..i {
+            let delta = structure.positions[i] - structure.positions[j];
+            let r = delta.norm();
+            if r * r <= 1e-12 || r == INTERNAL_CN_CUTOFF || r == rep.parameters.cutoff {
+                return Err(Error::InvalidInput(
+                    "undefined molecular charge curvature at a cutoff or coincident centers".into(),
+                ));
+            }
+            let rc = CN_RCOV[numbers[i] - 1] + CN_RCOV[numbers[j] - 1];
+            let count = if r < INTERNAL_CN_CUTOFF {
+                let f = gxtb_internal_erf_count_derivative(r, rc);
+                [
+                    gxtb_internal_erf_count(r, rc),
+                    f,
+                    -2. * (INTERNAL_CN_KCN / rc).powi(2) * (r - rc) * f,
+                ]
+            } else {
+                [0.; 3]
+            };
+            pairs.push(Pair {
+                i,
+                j,
+                unit: (delta / r).into(),
+                distance: r,
+                count,
+                repulsion: (r < rep.parameters.cutoff)
+                    .then(|| rep.parameters.pairs[[types[j], types[i]]]),
+            });
+        }
+    }
+    let shells = (0..basis.nsh)
+        .map(|s| {
+            let i = basis.sh2at[s];
+            let l = s - basis.ish_at[i];
+            let z = numbers[i];
+            let cn = cn0[i];
+            Ok(Shell {
+                atom: i,
+                hardness: cn_derivatives(
+                    gxtb_tb2_shell_hardness(z, l, cn),
+                    gxtb_tb2_shell_hardness_cn_derivative(z, l, cn),
+                    cn,
+                    GXTB_TB2_CN_SQRT_EPS,
+                )?,
+                chemical_potential: cn_derivatives(
+                    gxtb_tb1_onsite_chemical_potential(z, l, cn),
+                    gxtb_tb1_onsite_chemical_potential_cn_derivative(z, l, cn),
+                    cn,
+                    GXTB_TB1_CN_SQRT_EPS,
+                )?,
+                reference_charge: gxtb_tb1_reference_shell_charge(z, l)
+                    .ok_or_else(|| Error::InvalidInput("missing shell reference charge".into()))?,
+                cubic: gxtb_tb3_shell_hubbard_derivative(z, l)
+                    .ok_or_else(|| Error::InvalidInput("missing cubic shell coefficient".into()))?,
+                quartic: GXTB_TB4_GLOBAL_SECOND_DERIVATIVE * TB4_KSHELL_GLOBAL[l],
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let spin = Polarization::from_gxtb_tables(structure, basis)?;
+    let qfirst = density
+        .iter()
+        .map(|p| {
+            let mut out = Array2::zeros((basis.nsh, d));
+            for (x, sx) in metric_first.iter().enumerate() {
+                for ((mu, nu), &v) in sx.indexed_iter() {
+                    out[[basis.ao2sh[nu], x]] -= p[[mu, nu]] * v;
+                }
+            }
+            out
+        })
+        .collect::<Vec<_>>();
+    let charge_law = GxtbRepulsionChargeLaw::linear(&rep.element.rep_zeff, &rep.element.rep_q);
+    let mut result = TERMS.map(|_| NuclearEnergyTerm {
+        energy: 0.,
+        gradient: Array1::zeros(d),
+        hessian: Array2::zeros((d, d)),
+    });
+    let mut distance = vec![Jet::default(); n * n];
+    let compose = |v: Jet, f: [f64; 3]| v.compose(f[0], f[1], f[2]);
+    for x in 0..d {
+        for y in 0..=x {
+            let mut cn = vec![Jet::default(); n];
+            for p in &pairs {
+                let r = p.distance_response(x, y);
+                distance[p.i * n + p.j] = r;
+                distance[p.j * n + p.i] = r;
+                let count = compose(r, p.count);
+                cn[p.i] = cn[p.i] + count;
+                cn[p.j] = cn[p.j] + count;
+            }
+            let shell_charge = |channel: usize, s: usize| Jet {
+                value: state.qsh[channel][s],
+                x: qfirst[channel][[s, x]],
+                y: qfirst[channel][[s, y]],
+                xy: shell_second[channel][[s, x, y]],
+            };
+            let q: Vec<_> = (0..basis.nsh).map(|s| shell_charge(0, s)).collect();
+            let mut qat = vec![Jet::default(); n];
+            let mut u = Vec::with_capacity(basis.nsh);
+            for (s, shell) in shells.iter().enumerate() {
+                qat[shell.atom] = qat[shell.atom] + q[s];
+                u.push(compose(cn[shell.atom], shell.hardness));
+            }
+            let discont: Vec<_> = qat
+                .iter()
+                .map(|a| {
+                    a.compose(
+                        gxtb_tb1_discontinuity_switch(a.value),
+                        gxtb_tb1_discontinuity_derivative(a.value),
+                        gxtb_tb1_discontinuity_second_derivative(a.value),
+                    )
+                })
+                .collect();
+            let mut energies = [Jet::default(); 6];
+            for (s, sh) in shells.iter().enumerate() {
+                let i = sh.atom;
+                energies[0] =
+                    energies[0] + compose(cn[i], sh.chemical_potential) * discont[i] * q[s];
+                let qi2 = q[s] * q[s];
+                energies[3] = energies[3] + qi2 * qi2 * (sh.quartic / 24.);
+                for t in 0..=s {
+                    let j = shells[t].atom;
+                    let h = (u[s].recip() + u[t].recip()) * 0.5;
+                    let r = distance[i * n + j];
+                    let (gam, tau) = if i == j {
+                        (h.recip(), gxtb_tb3_onsite_tau(u[s], u[t]))
+                    } else {
+                        let g = (r + h * (r * -GXTB_TB2_SCREENING_KX).exp()).recip();
+                        // The released TB2 writer owns the offsite reference charge.
+                        energies[1] = energies[1]
+                            + g * (q[s] * shells[t].reference_charge + q[t] * sh.reference_charge);
+                        (g, gxtb_tb3_offsite_tau(u[s], u[t], r))
+                    };
+                    let multiplicity = if s == t { 0.5 } else { 1. };
+                    energies[1] = energies[1] + q[s] * q[t] * gam * multiplicity;
+                    energies[2] = energies[2]
+                        + q[s]
+                            * q[t]
+                            * tau
+                            * (q[s] * sh.cubic + q[t] * shells[t].cubic)
+                            * (multiplicity / 3.);
+                    if density.len() == 2 && i == j {
+                        let w =
+                            spin.atom_wll(i).unwrap()[[s - basis.ish_at[i], t - basis.ish_at[i]]];
+                        energies[4] = energies[4]
+                            + shell_charge(1, s) * shell_charge(1, t) * (multiplicity * w);
+                    }
+                }
+            }
+            let mut alpha = Vec::with_capacity(n);
+            let mut zeff = Vec::with_capacity(n);
+            for i in 0..n {
+                let z = numbers[i] - 1;
+                let shift = (cn[i] + Jet::constant(1e-12)).sqrt() - Jet::constant(1e-6);
+                alpha.push(
+                    (Jet::constant(1.) + shift * rep.element.rep_cn[z]) * rep.element.rep_alpha[z],
+                );
+                let v = qat[i].value;
+                zeff.push(qat[i].compose(
+                    charge_law.scaled_effective_charge(z, v),
+                    charge_law.scaled_effective_charge_derivative(z, v),
+                    charge_law.scaled_effective_charge_second_derivative(z),
+                ));
+            }
+            for p in &pairs {
+                if let Some(param) = p.repulsion {
+                    let a = alpha[p.i] * alpha[p.j] / (alpha[p.i] + alpha[p.j]);
+                    let g = repulsion_kernel_at(distance[p.i * n + p.j], a, param);
+                    energies[5] = energies[5] + zeff[p.i] * zeff[p.j] * g;
+                }
+            }
+            for (target, e) in result.iter_mut().zip(energies) {
+                if !e.value.is_finite() || !e.x.is_finite() || !e.xy.is_finite() {
+                    return Err(Error::Numerical(
+                        "nonfinite fixed-density charge curvature".into(),
+                    ));
+                }
+                target.energy = e.value;
+                target.gradient[x] = e.x;
+                target.hessian[[x, y]] = e.xy;
+                target.hessian[[y, x]] = e.xy;
+            }
+        }
+    }
+    Ok(TERMS.into_iter().zip(result).collect())
+}
