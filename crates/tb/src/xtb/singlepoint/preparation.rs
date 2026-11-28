@@ -421,3 +421,47 @@ pub(super) fn debug_exit_in_runtime_stage(stage: &str) {
         std::process::exit(0);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mctc::io::{Element, Lattice};
+    use nalgebra::Matrix3;
+
+    #[test]
+    fn gamma_derivative_preparation_retains_the_image_traversal() {
+        let structure = Structure::new(
+            vec![Element::H; 2],
+            vec![[0.0; 3].into(), [1.4, 0.2, 0.1].into()],
+        )
+        .unwrap()
+        .with_lattice(
+            Lattice::new(Matrix3::identity() * 10.0),
+            PeriodicBoundary::Bulk,
+        );
+        let calc = gxtb::GxtbSystem::new(&structure, ResponseLevel::Gradient).unwrap();
+        let mut runtime = build_singlepoint_runtime(
+            &structure,
+            &calc,
+            true,
+            ScfOptions::default().integral_cutoff,
+        )
+        .unwrap();
+        runtime.retain_geometry = true;
+        prepare_singlepoint_runtime(
+            &mut runtime,
+            &structure,
+            &calc,
+            true,
+            ScfOptions::default().integral_cutoff,
+            &gxtb::scf::ExecutionPolicy::default(),
+            &gxtb::scf::AdapterSelector::default(),
+        )
+        .unwrap();
+        assert_eq!(runtime.preparations, 1);
+        let context = runtime.derivative_context.as_ref().unwrap();
+        assert!(context
+            .isolated_pair_matching_vector(&structure, &calc.basis, 0, 0, [10.0, 0.0, 0.0])
+            .is_ok());
+    }
+}
