@@ -1,4 +1,4 @@
-//! Convergence diagnostics for the independent periodic response energy oracle.
+//! Analytical checks of the periodic response terms.
 use super::*;
 
 #[test]

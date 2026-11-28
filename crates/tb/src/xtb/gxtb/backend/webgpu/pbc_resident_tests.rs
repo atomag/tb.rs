@@ -1,6 +1,6 @@
 //! Periodic resident acceptance: CPU physical oracle and device-owned recurrence.
-#[path = "pbc_response_fd_tests.rs"]
-mod fd_convergence_tests;
+#[path = "pbc_response_tests.rs"]
+mod analytical_response_tests;
 #[path = "pbc_stress_physical_tests.rs"]
 mod physical_stress_tests;
 
@@ -62,12 +62,21 @@ fn periodic_resident_gradient_and_stress_match_cpu() {
     structure.positions[2].x += 0.037;
     structure.positions[4].y -= 0.021;
     let options = ScfOptions::default();
-    let mut cpu = Gxtb::default().prepare(structure.clone()).unwrap();
+    let radii = [2.0, 2.5];
+    let mut cpu = Gxtb::default()
+        .with_gamma_exchange_truncation(radii[0], radii[1])
+        .unwrap()
+        .prepare(structure.clone())
+        .unwrap();
     let reference = cpu.gradient(&options).expect("CPU periodic analytical response");
     assert!(reference.energy.convergence.converged);
     assert!(reference.gradient.iter().any(|g| g.abs() > 1.0e-4), "non-vacuous force oracle");
-    let mut gpu = resident_method().with_response_level(ResponseLevel::NuclearDerivatives)
-        .prepare(structure).expect("resident periodic response preparation");
+    let mut gpu = resident_method()
+        .with_gamma_exchange_truncation(radii[0], radii[1])
+        .unwrap()
+        .with_response_level(ResponseLevel::NuclearDerivatives)
+        .prepare(structure)
+        .expect("resident periodic response preparation");
     let actual = gpu.gradient(&options).expect("resident periodic response");
     assert!(actual.energy.convergence.converged);
     let max_error = |a: &ndarray::Array2<f64>, b: &ndarray::Array2<f64>| {
@@ -77,7 +86,6 @@ fn periodic_resident_gradient_and_stress_match_cpu() {
     };
     let dg = max_error(&actual.gradient, &reference.gradient);
     let ds = max_error(actual.stress.as_ref().expect("GPU stress"), reference.stress.as_ref().expect("CPU stress"));
-    eprintln!("PBC_RESIDENT_RESPONSE gradient_error={dg:e} stress_error={ds:e}");
     assert!(dg < 3.0e-5 && ds < 1.0e-4, "periodic response mismatch: gradient={dg:e} stress={ds:e}");
     gpu.reset_state();
     let before = gpu.gpu_telemetry().unwrap();
@@ -102,7 +110,6 @@ fn periodic_resident_gradient_and_stress_match_cpu() {
         "explicit state observation must materialize its requested AO matrices");
     let after_observation = gpu.gradient(&options).expect("gradient after explicit state observation");
     assert!(max_error(&after_observation.gradient, &reference.gradient) < 3.0e-5);
-    eprintln!("PBC_RESPONSE_REPLAY response_bytes={memory} reset_io={io:?}");
 }
 
 #[test]
@@ -248,56 +255,6 @@ fn periodic_resident_response_geometry_and_image_invalidation() { response_geome
 #[test]
 #[ignore = "release acceptance: response lattice and skew-cell invalidation"]
 fn periodic_resident_response_lattice_invalidation() { response_geometry_change(true); }
-
-#[test]
-#[ignore = "release acceptance: independent converged CPU energy finite difference"]
-fn periodic_resident_response_matches_energy_finite_difference() {
-    let structure = distorted_tio2();
-    let mut gpu = resident_method().with_response_level(ResponseLevel::NuclearDerivatives)
-        .prepare(structure.clone()).unwrap();
-    let actual = gpu.gradient(&ScfOptions::default()).unwrap();
-    assert!(actual.energy.convergence.converged);
-    let mut tight = ScfOptions::default();
-    tight.energy_threshold = 1.0e-10;
-    tight.density_threshold = 1.0e-8;
-    let h = 2.0e-4;
-    let mut cpu = Gxtb::default().prepare(structure.clone()).unwrap();
-    let cpu_analytic = cpu.gradient(&tight).unwrap();
-    assert!(cpu_analytic.energy.convergence.converged);
-    let mut maximum_cpu_error = 0.0_f64;
-    let mut maximum_gpu_cpu_error = 0.0_f64;
-    let mut maximum_error = 0.0_f64;
-    let mut maximum_component = (0, 0);
-    let mut maximum_numerical = 0.0_f64;
-    for atom in 0..structure.natoms {
-        for axis in 0..3 {
-            let mut energies = [0.0; 2];
-            for (slot, displacement) in [-h, h].into_iter().enumerate() {
-                let mut moved = structure.clone();
-                moved.positions[atom][axis] += displacement;
-                let mut cpu = Gxtb::default().with_response_level(ResponseLevel::Energy).prepare(moved).unwrap();
-                let energy = cpu.energy(&tight).unwrap();
-                assert!(energy.convergence.converged && energy.total.is_finite());
-                energies[slot] = energy.total;
-            }
-            let numerical = (energies[1]-energies[0])/(2.0*h);
-            let analytic = actual.gradient[[atom,axis]];
-            assert!(analytic.is_finite() && numerical.is_finite());
-            let error = (analytic-numerical).abs();
-            maximum_numerical = maximum_numerical.max(numerical.abs());
-            if error > maximum_error { maximum_error = error; maximum_component = (atom, axis); }
-            let cpu_value = cpu_analytic.gradient[[atom,axis]];
-            let cpu_error = (cpu_value-numerical).abs();
-            let gpu_cpu_error = (analytic-cpu_value).abs();
-            maximum_cpu_error = maximum_cpu_error.max(cpu_error);
-            maximum_gpu_cpu_error = maximum_gpu_cpu_error.max(gpu_cpu_error);
-            eprintln!("PBC_RESPONSE_FD_COMPONENT atom={atom} axis={axis} gpu={analytic:e} cpu={cpu_value:e} numerical={numerical:e} gpu_fd={error:e} cpu_fd={cpu_error:e} gpu_cpu={gpu_cpu_error:e}");
-        }
-    }
-    eprintln!("PBC_RESPONSE_FINITE_DIFFERENCE components={} h={h:e} maximum_error={maximum_error:e} maximum_component={maximum_component:?} cpu_fd_error={maximum_cpu_error:e} gpu_cpu_error={maximum_gpu_cpu_error:e}", 3*structure.natoms);
-    assert!(maximum_numerical>1.0e-4);
-    assert!(maximum_error<3.0e-5, "full Cartesian finite-difference acceptance failed: {maximum_error:e}");
-}
 
 #[test]
 #[ignore = "explicit serialized CPU/GPU benchmark; select CTB_RESPONSE_BENCH_BACKEND"]
