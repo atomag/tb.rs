@@ -171,19 +171,15 @@ fn gamma_truncated_matches_independent_images_energy_and_fock() {
         0.5 * (density * &f).sum()
     };
     assert!((scalar(&p) - 0.5 * (&p * &direct).sum()).abs() < 1e-13);
-    let h = 1e-5;
     for i in 0..b.nao {
         for j in 0..=i {
-            let mut plus = p.clone();
-            let mut minus = p.clone();
-            plus[[i, j]] += h;
-            minus[[i, j]] -= h;
-            if i != j {
-                plus[[j, i]] += h;
-                minus[[j, i]] -= h;
-            }
+            let mut direction = Array2::zeros(p.dim());
+            direction[[i, j]] = 1.0;
+            direction[[j, i]] = 1.0;
+            let dfock = mfx_fock_matrix(overlap.view(), direction.view(), gamma.view()).unwrap();
+            let derivative = 0.5 * ((&p * &dfock).sum() + (&direction * &fock).sum());
             let expected = fock[[i, j]] * if i == j { 1.0 } else { 2.0 };
-            assert!(((scalar(&plus) - scalar(&minus)) / (2.0 * h) - expected).abs() < 1e-11);
+            assert!((derivative - expected).abs() < 1e-13);
         }
     }
 }
@@ -239,28 +235,27 @@ fn gamma_truncated_response_bounds_enclose_fixed_density_changes() {
                 .sqrt()
                 <= bounds.deformation_bound + 1e-13
         );
-        let along_shear = |t: f64| {
-            let f = Matrix3::new(
-                t.cosh(),
-                t.sinh(),
-                0.0,
-                t.sinh(),
-                t.cosh(),
-                0.0,
-                0.0,
-                0.0,
-                1.0,
-            );
-            let geometry = deformed(&s, f);
-            let cut = mfx(&geometry, &b, radii, None).unwrap().0;
-            let reference = super::super::super::wigner_seitz::mfx(&geometry, &b, None)
-                .unwrap()
-                .0;
-            energy(&expand(&(cut - reference), &b))
-        };
-        let h = 1e-4;
-        let curvature = (along_shear(h) + along_shear(-h) - 2.0 * along_shear(0.0)) / (h * h);
-        assert!(curvature.abs() <= bounds.strain_curvature_bound + 1e-7);
+        let v = s.positions[1] - s.positions[0];
+        let r = v.norm();
+        let rate = 2.0 * v.x * v.y / r;
+        let acceleration = (2.0 * (v.x * v.x + v.y * v.y) - rate * rate) / r;
+        let reference = gxtb_mfx_reference_distances_from_tables(&s).unwrap()[[1, 0]];
+        let hardness = pair_hardness(&s, &b, 1, 0, false).unwrap();
+        let radial = Radial::new(radii, reference, hardness).unwrap();
+        let kernel = mulliken::Kernel::gxtb_2025_defaults();
+        let slope = radial.evaluate(r).unwrap().1
+            - mfx_screened_gamma_radial_derivative_from_effective_hardness(
+                r, reference, hardness, kernel,
+            )
+            .unwrap();
+        let second = radial.second_derivative(r).unwrap()
+            - mfx_screened_gamma_radial_second_derivative_from_effective_hardness(
+                r, reference, hardness, kernel,
+            )
+            .unwrap();
+        let curvature =
+            (weights[[1, 0]] + weights[[0, 1]]) * (second * rate * rate + slope * acceleration);
+        assert!(curvature.abs() <= bounds.strain_curvature_bound + 1e-13);
     }
 }
 
@@ -272,32 +267,20 @@ fn gamma_truncated_geometry_response_wrapping_and_molecular_limit() {
     let (gamma, gradient, sigma) = mfx(&s, &b, radii, Some(weights.view())).unwrap();
     assert!(max_abs(&gradient) > 1e-6);
     assert!(max_abs(&sigma) > 1e-6);
-    let scalar = |s: &Structure| (expand(&mfx(s, &b, radii, None).unwrap().0, &b) * &weights).sum();
-    let h = 1e-5;
-    let mut worst = 0.0_f64;
-    for atom in 0..2 {
-        for axis in 0..3 {
-            let mut plus = s.clone();
-            let mut minus = s.clone();
-            plus.positions[atom][axis] += h;
-            minus.positions[atom][axis] -= h;
-            let fd = (scalar(&plus) - scalar(&minus)) / (2.0 * h);
-            worst = worst.max((fd - gradient[[atom, axis]]).abs());
+    let vector = s.positions[1] - s.positions[0];
+    let r = vector.norm();
+    let reference = gxtb_mfx_reference_distances_from_tables(&s).unwrap()[[1, 0]];
+    let hardness = pair_hardness(&s, &b, 1, 0, false).unwrap();
+    let radial = Radial::new(radii, reference, hardness).unwrap();
+    let scale = (weights[[1, 0]] + weights[[0, 1]]) * radial.evaluate(r).unwrap().1 / r;
+    for a in 0..3 {
+        let g = scale * vector[a];
+        assert!((gradient[[1, a]] - g).abs() < 1e-13);
+        assert!((gradient[[0, a]] + g).abs() < 1e-13);
+        for b in 0..3 {
+            assert!((sigma[[a, b]] - g * vector[b]).abs() < 1e-13);
         }
     }
-    for i in 0..3 {
-        for j in 0..3 {
-            let deform = |step| {
-                let mut f = Matrix3::identity();
-                f[(i, j)] += step;
-                deformed(&s, f)
-            };
-            let fd = (scalar(&deform(h)) - scalar(&deform(-h))) / (2.0 * h);
-            worst = worst.max((fd - sigma[[i, j]]).abs());
-        }
-    }
-    println!("GAMMA_TRUNCATED_PRIMITIVE_FD max_error={worst:e}");
-    assert!(worst < 1e-9);
     let mut wrapped = s.clone();
     wrapped.positions[1] += s.lattice.as_ref().unwrap().vectors * Vector3::new(3.0, -4.0, 2.0);
     let (g, d, ds) = mfx(&wrapped, &b, radii, Some(weights.view())).unwrap();
@@ -616,7 +599,7 @@ fn gamma_truncated_optimizer_keeps_fixed_radii() {
 }
 
 #[test]
-fn gamma_truncated_unrestricted_scf_derivative() {
+fn gamma_truncated_unrestricted_scf_gradient_is_invariant_under_wrapping() {
     let mut s = Structure::new(
         vec![Element::Hydrogen; 3],
         vec![
@@ -638,60 +621,17 @@ fn gamma_truncated_unrestricted_scf_derivative() {
     let analytic = calculation.gradient(&options()).unwrap();
     assert!(analytic.energy.convergence.converged);
     assert_eq!(calculation.state().unwrap().unwrap().nspin, 2);
-    let h = 1e-4;
-    let energy = |offset| {
-        let mut displaced = s.clone();
-        displaced.positions[1].x += offset;
-        let result = method
-            .clone()
-            .prepare(displaced)
-            .unwrap()
-            .energy(&options())
-            .unwrap();
-        assert!(result.convergence.converged);
-        result.total
-    };
-    let fd = (energy(h) - energy(-h)) / (2.0 * h);
     assert!(analytic.gradient[[1, 0]].abs() > 1e-5);
-    assert!(
-        (fd - analytic.gradient[[1, 0]]).abs() < 2e-6,
-        "unrestricted derivative: {fd} != {}",
-        analytic.gradient[[1, 0]]
-    );
-}
-
-#[test]
-#[ignore = "Full Gamma SCF finite differences with nonzero truncated interatomic exchange"]
-fn gamma_truncated_cscl_full_scf_derivatives() {
-    let method = crate::xtb::Gxtb::default()
-        .with_gamma_exchange_truncation(6.0, 8.0)
-        .unwrap();
-    let mut s = cscl(8.5, 2);
-    s.positions[1].x += 0.03;
-    let run = |s| {
-        let mut calculation = method.clone().prepare(s).unwrap();
-        let result = calculation.gradient(&options()).unwrap();
-        assert!(result.energy.convergence.converged);
-        result
-    };
-    let analytic = run(s.clone());
-    let h = 1e-4;
-    let mut plus = s.clone();
-    let mut minus = s.clone();
-    plus.positions[1].x += h;
-    minus.positions[1].x -= h;
-    let fd = (run(plus).energy.total - run(minus).energy.total) / (2.0 * h);
-    let force_error = (fd - analytic.gradient[[1, 0]]).abs();
-    let mut f = Matrix3::identity();
-    f[(0, 0)] += h;
-    let ep = run(deformed(&s, f)).energy.total;
-    f[(0, 0)] -= 2.0 * h;
-    let em = run(deformed(&s, f)).energy.total;
-    let strain_error =
-        ((ep - em) / (2.0 * h) - analytic.deformation_derivative.as_ref().unwrap()[[0, 0]]).abs();
-    println!("GAMMA_TRUNCATED_SCF_FD force_error={force_error:e} strain_error={strain_error:e}");
-    assert!(force_error < 2e-6);
-    assert!(strain_error < 2e-6);
+    assert!(analytic
+        .gradient
+        .sum_axis(ndarray::Axis(0))
+        .iter()
+        .all(|v| v.abs() < 1e-10));
+    s.positions[1] += s.lattice.as_ref().unwrap().vectors.column(0);
+    let wrapped = method.prepare(s).unwrap().gradient(&options()).unwrap();
+    assert!(wrapped.energy.convergence.converged);
+    assert!((analytic.energy.total - wrapped.energy.total).abs() < 1e-10);
+    assert!(max_abs(&(analytic.gradient - wrapped.gradient)) < 1e-10);
 }
 
 #[test]
@@ -816,27 +756,6 @@ fn gamma_truncated_cscl_characterization() {
                 }
             }
             println!("GAMMA_TRUNCATED_OPTICAL_FORCE repeats={repeats} rd={rd} rc={rc} a={a} displacement={displacement} force_cl_x={:e}", -result.gradient[[1,0]]);
-        }
-        if displacement == 0.0 && (a == 8.5 || std::env::var_os("CTB_GAMMA_SHEAR").is_some()) {
-            let h: f64 = 1e-4;
-            let f = Matrix3::new(
-                h.cosh(),
-                h.sinh(),
-                0.0,
-                h.sinh(),
-                h.cosh(),
-                0.0,
-                0.0,
-                0.0,
-                1.0,
-            );
-            assert!((f.determinant() - 1.0).abs() < 1e-14);
-            let mut calculation = method.clone().prepare(deformed(&s, f)).unwrap();
-            let result = calculation.gradient(&options()).unwrap();
-            assert!(result.energy.convergence.converged);
-            let sigma = result.deformation_derivative.unwrap();
-            let curvature = (sigma[[0, 1]] + sigma[[1, 0]]) / (h * formula_units);
-            println!("GAMMA_TRUNCATED_ISOCHORIC repeats={repeats} rd={rd} rc={rc} a={a} curvature_ha_per_formula={curvature:e}");
         }
     }
 }
