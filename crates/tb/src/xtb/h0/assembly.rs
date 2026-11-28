@@ -2049,3 +2049,5 @@ impl CoreHamiltonian {
         }
     }
 }
+
+include!("eht_curvature.rs");

@@ -1,7 +1,8 @@
-//! Fixed-AO-density molecular charge energy curvature. The derivatives act on
+//! Fixed-AO-density molecular energy curvature. The derivatives act on
 //! the same moving AO metric as the occupied-space and CP-SCF contributions.
 
 use super::*;
+use crate::multicharge::eeqbc2025::Eeqbc2025SolveInput;
 use crate::repulsion::gxtb::{
     repulsion_kernel_at, GxtbRepulsionChargeLaw, GxtbRepulsionPairParameters,
 };
@@ -9,6 +10,7 @@ use crate::xtb::acp::{AcpModel, AcpParameters};
 use crate::xtb::gxtb::{
     charge::*,
     model::{
+        gxtb_h0_shell_selfenergy_from_internal_cn,
         gxtb_internal_coordination_numbers_with_derivatives, gxtb_internal_erf_count,
         gxtb_internal_erf_count_derivative, INTERNAL_CN_CUTOFF, INTERNAL_CN_KCN,
     },
@@ -18,7 +20,11 @@ use crate::xtb::gxtb::{
     Model, PreparedSystem,
 };
 use crate::xtb::gxtb_xtb_param_data::{CN_RCOV, TB4_KSHELL_GLOBAL};
-use crate::xtb::qvszp::{AtomicChargeDerivatives, MolecularBasisDerivatives};
+use crate::xtb::h0::gxtb_eht_molecular_curvature;
+use crate::xtb::qvszp::{
+    molecular_descriptor_response, molecular_shell_derivatives, AtomicChargeDerivatives,
+    MolecularBasisDerivatives,
+};
 use mctc::hyperdual::HyperDual as Jet;
 use ndarray::{Array1, Array3};
 use std::collections::BTreeMap;
@@ -82,7 +88,7 @@ fn internal_cn_radial_derivatives(r: Real, rc: Real) -> [Real; 3] {
 }
 
 impl GxtbCalculation {
-    pub(in crate::xtb::gxtb) fn add_normal_basis_curvatures(
+    pub(in crate::xtb::gxtb) fn add_basis_curvatures(
         &self,
         moving_basis: &MolecularBasisDerivatives,
         charges: &AtomicChargeDerivatives,
@@ -124,6 +130,34 @@ impl GxtbCalculation {
             moving_basis,
             derivatives,
         )?;
+        let model = self.method.model_for_structure(structure)?;
+        let eeqbc = model.eeqbc2025().molecular_charge_response(
+            Eeqbc2025SolveInput {
+                positions: prepared.state.positions(),
+                translations: prepared.state.translations(),
+                external_potential: None,
+                total_charge: structure.total_charge,
+            },
+            model.eeqbc2025_parameters(),
+        )?;
+        let [_, h0_descriptors] = molecular_descriptor_response(structure, &eeqbc)?;
+        let h0_basis = &prepared.h0_basis;
+        let h0_basis_response = MolecularBasisDerivatives {
+            shells: molecular_shell_derivatives(structure, h0_basis, &h0_descriptors, true)?,
+            descriptors: h0_descriptors,
+        };
+        let h0 = CoreHamiltonian::new_gxtb(structure, h0_basis)?;
+        let levels =
+            gxtb_h0_shell_selfenergy_from_internal_cn(&h0, h0_basis, structure, &prepared.state)?;
+        let (mut eht, eht_cn) = gxtb_eht_molecular_curvature(
+            &h0,
+            structure,
+            h0_basis,
+            &h0_basis_response,
+            density.view(),
+            derivatives,
+            &levels,
+        )?;
         let cn = prepared.state.coordination_numbers().internal();
         let aes = Electrostatics::from_gxtb_tables_with_coordination_numbers(structure, cn)?;
         let ([mut aes, h1], aes_cn) = aes.molecular_multipole_curvatures(
@@ -148,7 +182,11 @@ impl GxtbCalculation {
                 let [_, first, second] = internal_cn_radial_derivatives(r, rc);
                 let unit = vector / r;
                 let tangent = first / r;
-                for (term, gradient) in [(&mut acp, &acp_cn), (&mut aes, &aes_cn)] {
+                for (term, gradient) in [
+                    (&mut acp, &acp_cn),
+                    (&mut aes, &aes_cn),
+                    (&mut eht, &eht_cn),
+                ] {
                     let weight = gradient[i] + gradient[j];
                     for a in 0..3 {
                         for b in 0..3 {
@@ -167,6 +205,7 @@ impl GxtbCalculation {
         terms.insert("acp", acp);
         terms.insert("aes", aes);
         terms.insert("h1_static", h1);
+        terms.insert("eht", eht);
         Ok(())
     }
 

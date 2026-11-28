@@ -69,40 +69,7 @@ pub(crate) fn metric_and_populations(
             "invalid molecular AO metric response input".into(),
         ));
     }
-    let table = gxtb_qvszp_basis_table();
-    let mut shells = Vec::with_capacity(basis.nsh);
-    for (i, element) in structure.elements.iter().enumerate() {
-        let z = element.atomic_number() as usize;
-        let descriptors = if h0 {
-            table.gxtb_h0_element_shell_descriptors(z)?
-        } else {
-            table.gxtb_element_shell_descriptors(z)?
-        };
-        if descriptors.len() != basis.nsh_at[i] {
-            return Err(Error::InvalidInput(
-                "q-vSZP metric shell count mismatch".into(),
-            ));
-        }
-        for (local, desc) in descriptors.iter().enumerate() {
-            let response = desc.normalized_charge_response(descriptor.effective[i])?;
-            let sh = basis.ish_at[i] + local;
-            let live = &basis.cgtos[local * basis.nsh_id.len() + basis.sh2type[sh]][0];
-            if response[0].angular != live.angular
-                || response[0].exponents != live.exponents
-                || response[0].coefficients.len() != live.coefficients.len()
-                || response[0]
-                    .coefficients
-                    .iter()
-                    .zip(&live.coefficients)
-                    .any(|(v, w)| (v - w).abs() > 1e-12)
-            {
-                return Err(Error::InvalidInput(
-                    "q-vSZP descriptors differ from the active AO basis".into(),
-                ));
-            }
-            shells.push(response);
-        }
-    }
+    let shells = molecular_shell_derivatives(structure, basis, descriptor, h0)?;
     let mut first = vec![Array2::zeros(weights.dim()); d];
     let mut weighted_second = Array2::zeros((d, d));
     let cutoff2 = basis.realspace_cutoff(None).powi(2);
@@ -270,4 +237,52 @@ pub(crate) fn metric_and_populations(
         },
         shell_second,
     ))
+}
+
+pub(crate) fn molecular_shell_derivatives(
+    structure: &Structure,
+    basis: &BasisSet,
+    descriptor: &MolecularDescriptorResponse,
+    h0: bool,
+) -> Result<Vec<[Cgto; 3]>> {
+    if descriptor.effective.len() != structure.natoms || basis.nsh_at.len() != structure.natoms {
+        return Err(Error::InvalidInput(
+            "invalid molecular shell derivatives".into(),
+        ));
+    }
+    let table = gxtb_qvszp_basis_table();
+    let mut shells = Vec::with_capacity(basis.nsh);
+    for (i, element) in structure.elements.iter().enumerate() {
+        let z = element.atomic_number() as usize;
+        let descriptors = if h0 {
+            table.gxtb_h0_element_shell_descriptors(z)?
+        } else {
+            table.gxtb_element_shell_descriptors(z)?
+        };
+        if descriptors.len() != basis.nsh_at[i] {
+            return Err(Error::InvalidInput(
+                "q-vSZP metric shell count mismatch".into(),
+            ));
+        }
+        for (local, desc) in descriptors.iter().enumerate() {
+            let response = desc.normalized_charge_response(descriptor.effective[i])?;
+            let sh = basis.ish_at[i] + local;
+            let live = &basis.cgtos[local * basis.nsh_id.len() + basis.sh2type[sh]][0];
+            if response[0].angular != live.angular
+                || response[0].exponents != live.exponents
+                || response[0].coefficients.len() != live.coefficients.len()
+                || response[0]
+                    .coefficients
+                    .iter()
+                    .zip(&live.coefficients)
+                    .any(|(v, w)| (v - w).abs() > 1e-12)
+            {
+                return Err(Error::InvalidInput(
+                    "q-vSZP descriptors differ from the active AO basis".into(),
+                ));
+            }
+            shells.push(response);
+        }
+    }
+    Ok(shells)
 }

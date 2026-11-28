@@ -144,7 +144,7 @@ fn nuclear_response<const N: usize>(
     )?;
     let basis = basis_derivatives
         .ok_or_else(|| Error::InvalidInput("missing molecular q-vSZP basis derivatives".into()))?;
-    calculation.add_normal_basis_curvatures(&basis, &charges, &mut fixed_density_terms)?;
+    calculation.add_basis_curvatures(&basis, &charges, &mut fixed_density_terms)?;
     let zero = Matrix::zeros((nao, nao));
     let mut weights: [Matrix; N] = std::array::from_fn(|_| Matrix::zeros((nao, nao)));
     let mut row = 0;
