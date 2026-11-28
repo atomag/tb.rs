@@ -1,9 +1,7 @@
-use mctc::io::Structure;
-use nalgebra::Matrix3;
+use mctc::io::{Element, Lattice, PeriodicBoundary, Structure};
+use nalgebra::{Matrix3, Point3};
 use ndarray::{s, Array1, Array2, Array3, ArrayViewMut1};
-use std::collections::hash_map::DefaultHasher;
 use std::f64::consts::PI;
-use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use crate::basis::BasisSet;
@@ -41,11 +39,54 @@ pub struct ShellCoulombCache {
 
 #[derive(Debug, Clone)]
 struct ShellPeriodicGeometry {
-    signature: u64,
+    positions: Vec<Point3<f64>>,
+    lattice: Lattice,
+    periodic: PeriodicBoundary,
     alpha: f64,
     dtrans: Array2<f64>,
     rtrans: Array2<f64>,
     ws: WignerSeitzCell,
+    derivatives: Option<ScreenedPairDerivatives>,
+}
+
+#[derive(Debug, Clone)]
+struct ShellPairDerivative {
+    shells: [usize; 2],
+    cartesian: [f64; 3],
+    strain: [[f64; 3]; 3],
+}
+
+#[derive(Debug, Clone)]
+struct ScreenedPairDerivatives {
+    hardness: Array2<f64>,
+    elements: Vec<Element>,
+    atom_types: Option<Vec<usize>>,
+    shell_counts: Vec<usize>,
+    first_shells: Vec<usize>,
+    exponent: f64,
+    cutoff: f64,
+    screening: Option<f64>,
+    pairs: Vec<ShellPairDerivative>,
+}
+
+impl ScreenedPairDerivatives {
+    fn matches(
+        &self,
+        model: &EffectiveCoulomb,
+        structure: &Structure,
+        basis: &BasisSet,
+        hardness: &Array2<f64>,
+    ) -> bool {
+        let charge = &model.charge;
+        self.hardness == *hardness
+            && self.elements == structure.elements
+            && self.atom_types == charge.atom_types
+            && self.shell_counts == basis.nsh_at
+            && self.first_shells == basis.ish_at
+            && self.exponent == charge.gexp
+            && self.cutoff == charge.rcut
+            && self.screening == charge.hubbard_screening
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -390,38 +431,92 @@ impl ShellCoulombCache {
         let mut gradient = Array2::zeros((structure.natoms, 3));
         let mut sigma = Array2::zeros((3, 3));
         let summed = left + right;
-        self.for_each_periodic_pair_derivative(
-            model,
-            structure,
-            basis,
-            exclude_same_atom_blocks,
-            |s, t, d_g, d_s| {
-                let kept = |q: &Array1<f64>| {
-                    let magnitude = if s == t {
-                        q[s].abs()
-                    } else {
-                        (q[s] * q[t]).abs()
-                    };
-                    f64::from(magnitude >= EWD_TOL)
+        let mut contract = |s: usize, t: usize, d_g: [f64; 3], d_s: [[f64; 3]; 3]| {
+            let kept = |q: &Array1<f64>| {
+                let magnitude = if s == t {
+                    q[s].abs()
+                } else {
+                    (q[s] * q[t]).abs()
                 };
-                let sum_kept = kept(&summed);
-                let weight = (sum_kept * (left[s] * right[t] + right[s] * left[t])
-                    + (sum_kept - kept(left)) * left[s] * left[t]
-                    + (sum_kept - kept(right)) * right[s] * right[t])
-                    * if s == t { 0.5 } else { 1.0 };
-                let (i, j) = (basis.sh2at[s], basis.sh2at[t]);
-                for a in 0..3 {
-                    if i != j {
-                        gradient[[i, a]] += weight * d_g[a];
-                        gradient[[j, a]] -= weight * d_g[a];
-                    }
-                    for b in 0..3 {
-                        sigma[[a, b]] += weight * d_s[a][b];
-                    }
+                f64::from(magnitude >= EWD_TOL)
+            };
+            let sum_kept = kept(&summed);
+            let weight = (sum_kept * (left[s] * right[t] + right[s] * left[t])
+                + (sum_kept - kept(left)) * left[s] * left[t]
+                + (sum_kept - kept(right)) * right[s] * right[t])
+                * if s == t { 0.5 } else { 1.0 };
+            let (i, j) = (basis.sh2at[s], basis.sh2at[t]);
+            for a in 0..3 {
+                if i != j {
+                    gradient[[i, a]] += weight * d_g[a];
+                    gradient[[j, a]] -= weight * d_g[a];
                 }
-                Ok(())
-            },
-        )?;
+                for b in 0..3 {
+                    sigma[[a, b]] += weight * d_s[a][b];
+                }
+            }
+            Ok(())
+        };
+        let geometry = self.periodic_geometry_mut(structure)?.ok_or_else(|| {
+            Error::InvalidInput("shell response requires a periodic lattice".into())
+        })?;
+        if let Some(hardness) = &model.charge.shell_hardness {
+            // The nuclear response changes the shell weights for each orbital pair.
+            // The Ewald derivatives only depend on the prepared geometry and hardness.
+            if geometry
+                .derivatives
+                .as_ref()
+                .is_none_or(|data| !data.matches(model, structure, basis, hardness))
+            {
+                let mut pairs = Vec::new();
+                Self::for_each_periodic_pair_derivative(
+                    geometry,
+                    model,
+                    structure,
+                    basis,
+                    false,
+                    |s, t, cartesian, strain| {
+                        pairs.push(ShellPairDerivative {
+                            shells: [s, t],
+                            cartesian,
+                            strain,
+                        });
+                        Ok(())
+                    },
+                )?;
+                geometry.derivatives = Some(ScreenedPairDerivatives {
+                    hardness: hardness.clone(),
+                    elements: structure.elements.clone(),
+                    atom_types: model.charge.atom_types.clone(),
+                    shell_counts: basis.nsh_at.clone(),
+                    first_shells: basis.ish_at.clone(),
+                    exponent: model.charge.gexp,
+                    cutoff: model.charge.rcut,
+                    screening: model.charge.hubbard_screening,
+                    pairs,
+                });
+            }
+            for pair in &geometry
+                .derivatives
+                .as_ref()
+                .expect("prepared Ewald derivatives")
+                .pairs
+            {
+                let [s, t] = pair.shells;
+                if !exclude_same_atom_blocks || basis.sh2at[s] != basis.sh2at[t] {
+                    contract(s, t, pair.cartesian, pair.strain)?;
+                }
+            }
+        } else {
+            Self::for_each_periodic_pair_derivative(
+                geometry,
+                model,
+                structure,
+                basis,
+                exclude_same_atom_blocks,
+                contract,
+            )?;
+        }
         Ok((gradient, sigma))
     }
 
@@ -474,13 +569,21 @@ impl ShellCoulombCache {
         basis: &BasisSet,
         mut emit: impl FnMut(usize, usize, [f64; 3]) -> crate::error::Result<()>,
     ) -> crate::error::Result<()> {
-        self.for_each_periodic_pair_derivative(model, structure, basis, true, |s, t, d_g, _| {
-            emit(s, t, d_g)
-        })
+        let geometry = self.periodic_geometry(structure)?.ok_or_else(|| {
+            Error::InvalidInput("shell response requires a periodic lattice".into())
+        })?;
+        Self::for_each_periodic_pair_derivative(
+            geometry,
+            model,
+            structure,
+            basis,
+            true,
+            |s, t, d_g, _| emit(s, t, d_g),
+        )
     }
 
     fn for_each_periodic_pair_derivative(
-        &mut self,
+        geometry: &ShellPeriodicGeometry,
         model: &EffectiveCoulomb,
         structure: &Structure,
         basis: &BasisSet,
@@ -492,9 +595,6 @@ impl ShellCoulombCache {
             "effective Coulomb response has no Hubbard tensor",
         )?;
         let atom_types = model.charge.atom_types.as_deref();
-        let geometry = self.periodic_geometry(structure)?.ok_or_else(|| {
-            Error::InvalidInput("shell response requires a periodic lattice".into())
-        })?;
         let volume = structure
             .lattice
             .as_ref()
@@ -624,22 +724,31 @@ impl ShellCoulombCache {
         &mut self,
         structure: &Structure,
     ) -> crate::error::Result<Option<&ShellPeriodicGeometry>> {
+        Ok(self
+            .periodic_geometry_mut(structure)?
+            .map(|geometry| &*geometry))
+    }
+
+    fn periodic_geometry_mut(
+        &mut self,
+        structure: &Structure,
+    ) -> crate::error::Result<Option<&mut ShellPeriodicGeometry>> {
         if structure.periodic == mctc::io::PeriodicBoundary::None {
             self.periodic_geometry = None;
             return Ok(None);
         }
 
-        let signature = shell_periodic_signature(structure);
-        let rebuild = self
-            .periodic_geometry
-            .as_ref()
-            .map(|geometry| geometry.signature != signature)
-            .unwrap_or(true);
+        let rebuild = self.periodic_geometry.as_ref().is_none_or(|geometry| {
+            geometry.ws.nat != structure.natoms
+                || geometry.periodic != structure.periodic
+                || geometry.positions != structure.positions
+                || Some(&geometry.lattice) != structure.lattice.as_ref()
+        });
         if rebuild {
             self.periodic_geometry =
                 build_shell_periodic_geometry_with_convergence(structure, self.ewald_convergence)?;
         }
-        Ok(self.periodic_geometry.as_ref())
+        Ok(self.periodic_geometry.as_mut())
     }
 }
 
@@ -2670,15 +2779,11 @@ fn build_shell_periodic_geometry_with_convergence(
         return Ok(None);
     }
 
-    let lattice = structure
-        .lattice
-        .as_ref()
-        .ok_or_else(|| {
-            Error::InvalidInput("periodic shell Coulomb requires a lattice".to_string())
-        })?
-        .vectors;
-    let lattice_arr = matrix3_to_array2(&lattice);
-    let volume = lattice.determinant().abs();
+    let lattice = structure.lattice.as_ref().ok_or_else(|| {
+        Error::InvalidInput("periodic shell Coulomb requires a lattice".to_string())
+    })?;
+    let lattice_arr = matrix3_to_array2(&lattice.vectors);
+    let volume = lattice.vectors.determinant().abs();
     if volume <= EWD_TOL {
         return Err(Error::InvalidInput(
             "periodic shell Coulomb lattice has zero volume".to_string(),
@@ -2700,7 +2805,7 @@ fn build_shell_periodic_geometry_with_convergence(
                     "failed to build direct lattice translations: {err}"
                 ))
             })?;
-    let inv = lattice.try_inverse().ok_or_else(|| {
+    let inv = lattice.vectors.try_inverse().ok_or_else(|| {
         Error::InvalidInput("periodic shell Coulomb requires an invertible lattice".to_string())
     })?;
     let rec = (2.0 * PI) * inv.transpose();
@@ -2725,40 +2830,15 @@ fn build_shell_periodic_geometry_with_convergence(
     })?;
 
     Ok(Some(ShellPeriodicGeometry {
-        signature: shell_periodic_signature(structure),
+        positions: structure.positions.clone(),
+        lattice: lattice.clone(),
+        periodic: structure.periodic,
         alpha,
         dtrans,
         rtrans,
         ws,
+        derivatives: None,
     }))
-}
-
-fn shell_periodic_signature(structure: &Structure) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    structure.natoms.hash(&mut hasher);
-    match structure.periodic {
-        mctc::io::PeriodicBoundary::None => 0_u8,
-        mctc::io::PeriodicBoundary::Chain => 1_u8,
-        mctc::io::PeriodicBoundary::Slab => 2_u8,
-        mctc::io::PeriodicBoundary::Bulk => 3_u8,
-    }
-    .hash(&mut hasher);
-    for element in &structure.elements {
-        element.atomic_number().hash(&mut hasher);
-    }
-    for position in &structure.positions {
-        position.x.to_bits().hash(&mut hasher);
-        position.y.to_bits().hash(&mut hasher);
-        position.z.to_bits().hash(&mut hasher);
-    }
-    if let Some(lattice) = structure.lattice.as_ref() {
-        for row in 0..3 {
-            for col in 0..3 {
-                lattice.vectors[(row, col)].to_bits().hash(&mut hasher);
-            }
-        }
-    }
-    hasher.finish()
 }
 
 fn search_alpha_3d(lattice: &Array2<f64>, volume: f64) -> Option<f64> {
@@ -3464,6 +3544,54 @@ mod tests {
     }
 
     #[test]
+    fn screened_shell_derivatives_follow_geometry_and_hardness() {
+        use crate::xtb::gxtb::charge::SecondOrder;
+
+        let structure = Structure::new(
+            vec![Element::Hydrogen; 2],
+            vec![Point3::origin(), Point3::new(1.8, 0.3, -0.2)],
+        )
+        .unwrap()
+        .with_lattice(
+            Lattice::new(Matrix3::identity() * 8.0),
+            PeriodicBoundary::Bulk,
+        );
+        let basis = BasisSet::new_gfn2(&structure).unwrap();
+        let model = SecondOrder::from_gxtb_tables(&structure, &basis, &[0.4, 0.6]).unwrap();
+        let coulomb = model.effective_coulomb();
+        let mut changed = coulomb.clone();
+        changed.charge.shell_hardness.as_mut().unwrap()[[0, 1]] *= 1.2;
+        let mut moved = structure.clone();
+        moved.positions[1].y += 0.7;
+
+        let mut cache = ShellCoulombCache::new_gxtb(coulomb, &structure, &basis).unwrap();
+        let left = ndarray::array![0.23, -0.35];
+        let right = ndarray::array![-0.13, 0.18];
+        for (structure, model, response_scale) in [
+            (&structure, coulomb, 1.0),
+            (&structure, coulomb, -0.5),
+            (&structure, &changed, 1.0),
+            (&moved, &changed, 1.0),
+        ] {
+            let right = &right * response_scale;
+            let mut quadratic = |q| cache.fixed_charge_gradient_sigma(model, structure, &basis, q);
+            let (lg, ls) = quadratic(&left).unwrap();
+            let (rg, rs) = quadratic(&right).unwrap();
+            let (sg, ss) = quadratic(&(&left + &right)).unwrap();
+            let (gradient, strain) = cache
+                .bilinear_fixed_charge_gradient_sigma(
+                    model, structure, &basis, &left, &right, false,
+                )
+                .unwrap();
+            assert!(gradient.iter().any(|v| v.abs() > 1.0e-6));
+            assert!((gradient - (sg - lg - rg))
+                .iter()
+                .all(|v| v.abs() < 1.0e-13));
+            assert!((strain - (ss - ls - rs)).iter().all(|v| v.abs() < 1.0e-13));
+        }
+    }
+
+    #[test]
     fn test_periodic_shell_geometry_cache_reuses_for_same_structure() {
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
@@ -3479,17 +3607,16 @@ mod tests {
         let mut cache = ShellCoulombCache::new(&calc.coulomb, &structure, &basis).unwrap();
 
         let first = cache.periodic_geometry(&structure).unwrap().unwrap();
-        let first_signature = first.signature;
         let first_dtrans_ptr = first.dtrans.as_ptr();
         let first_rtrans_ptr = first.rtrans.as_ptr();
 
         let second = cache.periodic_geometry(&structure).unwrap().unwrap();
-        assert_eq!(second.signature, first_signature);
         assert_eq!(second.dtrans.as_ptr(), first_dtrans_ptr);
         assert_eq!(second.rtrans.as_ptr(), first_rtrans_ptr);
 
         let strained = strain_structure_xx(&structure, 1.0e-3);
         let strained_geometry = cache.periodic_geometry(&strained).unwrap().unwrap();
-        assert_ne!(strained_geometry.signature, first_signature);
+        assert_eq!(strained_geometry.positions, strained.positions);
+        assert_eq!(Some(&strained_geometry.lattice), strained.lattice.as_ref());
     }
 }
