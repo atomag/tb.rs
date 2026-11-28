@@ -3,8 +3,7 @@
 //! For independent electronic coordinates x, E_x(R, x*) = 0 gives
 //! A U = -B and H = C + B^T U, where A = E_xx, B = E_xR and C = E_RR.
 //! The response operator is the same for every nuclear right-hand side.
-//! This module solves the supplied blocks; it does not generate derivatives or
-//! turn numerical derivative blocks into an analytical Hessian.
+//! Supply analytical derivatives for all three blocks.
 //!
 //! Reference: PySCF `pyscf/hessian/rhf.py::solve_mo1/gen_vind/hess_elec`
 //! and `pyscf/scf/cphf.py`, revision
