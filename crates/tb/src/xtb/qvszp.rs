@@ -23,7 +23,7 @@ use ndarray::{Array1, Array2, Array3, ArrayView2};
 mod curvature;
 pub use curvature::{molecular_descriptor_response, MolecularDescriptorResponse};
 mod metric;
-pub(crate) use metric::{metric_and_populations, MolecularBasisDerivatives};
+pub(crate) use metric::{metric_and_populations, AtomicChargeDerivatives, MolecularBasisDerivatives};
 pub use metric::{molecular_metric_response, MolecularMetricResponse};
 
 /// Closed/source q-vSZP guarded square-root shift for the CN term.

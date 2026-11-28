@@ -12,12 +12,13 @@ use crate::xtb::gxtb::{
         gxtb_internal_coordination_numbers_with_derivatives, gxtb_internal_erf_count,
         gxtb_internal_erf_count_derivative, INTERNAL_CN_CUTOFF, INTERNAL_CN_KCN,
     },
+    multipole::Electrostatics,
     orbital_response::NuclearEnergyTerm,
     spin::Polarization,
     Model, PreparedSystem,
 };
 use crate::xtb::gxtb_xtb_param_data::{CN_RCOV, TB4_KSHELL_GLOBAL};
-use crate::xtb::qvszp::MolecularBasisDerivatives;
+use crate::xtb::qvszp::{AtomicChargeDerivatives, MolecularBasisDerivatives};
 use mctc::hyperdual::HyperDual as Jet;
 use ndarray::{Array1, Array3};
 use std::collections::BTreeMap;
@@ -81,10 +82,12 @@ fn internal_cn_radial_derivatives(r: Real, rc: Real) -> [Real; 3] {
 }
 
 impl GxtbCalculation {
-    pub(in crate::xtb::gxtb) fn acp_nuclear_curvature(
+    pub(in crate::xtb::gxtb) fn add_acp_and_aes_curvature(
         &self,
         moving_basis: &MolecularBasisDerivatives,
-    ) -> Result<NuclearEnergyTerm> {
+        charges: &AtomicChargeDerivatives,
+        terms: &mut BTreeMap<&'static str, NuclearEnergyTerm>,
+    ) -> Result<()> {
         let structure = self.system.prepared_structure();
         let prepared = self
             .system
@@ -113,12 +116,24 @@ impl GxtbCalculation {
             )?;
             cn_first.view()
         };
-        let (mut term, coordination_gradient) = acp.fixed_density_curvature(
+        let (mut acp, acp_cn) = acp.fixed_density_curvature(
             structure,
             &prepared.acp_basis,
             source,
             density.view(),
             moving_basis,
+            derivatives,
+        )?;
+        let cn = prepared.state.coordination_numbers().internal();
+        let aes = Electrostatics::from_gxtb_tables_with_coordination_numbers(structure, cn)?;
+        let (mut aes, aes_cn) = aes.molecular_curvature(
+            structure,
+            &prepared.acp_basis,
+            density.view(),
+            state,
+            moving_basis,
+            charges,
+            cn,
             derivatives,
         )?;
         for (i, &zi) in structure.elements.iter().enumerate() {
@@ -131,23 +146,27 @@ impl GxtbCalculation {
                 let rc = CN_RCOV[zi.atomic_number() as usize - 1]
                     + CN_RCOV[zj.atomic_number() as usize - 1];
                 let [_, first, second] = internal_cn_radial_derivatives(r, rc);
-                let weight = coordination_gradient[i] + coordination_gradient[j];
                 let unit = vector / r;
                 let tangent = first / r;
-                for a in 0..3 {
-                    for b in 0..3 {
-                        let v = weight
-                            * ((second - tangent) * unit[a] * unit[b]
-                                + tangent * Real::from(a == b));
-                        term.hessian[[3 * i + a, 3 * i + b]] += v;
-                        term.hessian[[3 * j + a, 3 * j + b]] += v;
-                        term.hessian[[3 * i + a, 3 * j + b]] -= v;
-                        term.hessian[[3 * j + a, 3 * i + b]] -= v;
+                for (term, gradient) in [(&mut acp, &acp_cn), (&mut aes, &aes_cn)] {
+                    let weight = gradient[i] + gradient[j];
+                    for a in 0..3 {
+                        for b in 0..3 {
+                            let v = weight
+                                * ((second - tangent) * unit[a] * unit[b]
+                                    + tangent * Real::from(a == b));
+                            term.hessian[[3 * i + a, 3 * i + b]] += v;
+                            term.hessian[[3 * j + a, 3 * j + b]] += v;
+                            term.hessian[[3 * i + a, 3 * j + b]] -= v;
+                            term.hessian[[3 * j + a, 3 * i + b]] -= v;
+                        }
                     }
                 }
             }
         }
-        Ok(term)
+        terms.insert("acp", acp);
+        terms.insert("aes", aes);
+        Ok(())
     }
 
     pub(in crate::xtb::gxtb) fn add_dispersion_curvature(

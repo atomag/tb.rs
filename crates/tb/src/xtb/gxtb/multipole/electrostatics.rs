@@ -14,6 +14,9 @@
 #[path = "resident_response.rs"]
 mod resident_response;
 
+#[path = "curvature.rs"]
+mod curvature;
+
 #[path = "periodic_higher.rs"]
 mod periodic_higher;
 
@@ -1868,39 +1871,32 @@ fn aes_pair_energy_terms(
     dipole_response_i: Real,
     dipole_response_j: Real,
 ) -> EnergyTerms {
-    let r = pair.distance;
-    let r3 = r * pair.r2;
-    let r5 = r3 * pair.r2;
-    let r7 = r5 * pair.r2;
-    let r9 = r7 * pair.r2;
-    let r_mui = dot3(pair.vec, mui);
-    let r_muj = dot3(pair.vec, muj);
-    let ti_rr = quadrupole_scalar(theta_i, pair.vec);
-    let tj_rr = quadrupole_scalar(theta_j, pair.vec);
-    let ti_r = quadrupole_vector_contract(theta_i, pair.vec);
-    let tj_r = quadrupole_vector_contract(theta_j, pair.vec);
-    let ti_muj = dot3(ti_r, muj);
-    let tj_mui = dot3(tj_r, mui);
-    let ti_tj_rr = dot3(ti_r, tj_r);
-    let ti_tj_trace = quadrupole_trace_product(theta_i, theta_j);
-
-    let charge_dipole =
-        pair.damping.f3 * (dipole_response_i * qj * r_mui - dipole_response_j * qi * r_muj) / r3;
-    let dipole_dipole = pair.damping.f5
-        * dipole_response_i
-        * dipole_response_j
-        * (pair.r2 * dot3(mui, muj) - 3.0 * r_mui * r_muj)
-        / r5;
-    let charge_quadrupole = pair.damping.f5 * (qj * ti_rr + qi * tj_rr) / r5;
-    let dq_i = 5.0 * ti_rr * r_muj - 2.0 * ti_muj * pair.r2;
-    let dq_j = 5.0 * r_mui * tj_rr - 2.0 * tj_mui * pair.r2;
-    let dipole_quadrupole =
-        -pair.damping.f7 * (dipole_response_j * dq_i - dipole_response_i * dq_j) / r7;
-    let quadrupole_quadrupole = pair.damping.f9
-        * (35.0 * ti_rr * tj_rr - 20.0 * ti_tj_rr * pair.r2
-            + 3.0 * ti_tj_trace * pair.r2 * pair.r2)
-        / (3.0 * r9);
-
+    let [charge_dipole, dipole_dipole, charge_quadrupole, dipole_quadrupole, quadrupole_quadrupole] =
+        aes_pair_rank_energy(
+            pair.vec,
+            pair.r2,
+            pair.distance,
+            [
+                pair.damping.f3,
+                pair.damping.f5,
+                pair.damping.f7,
+                pair.damping.f9,
+            ],
+            [
+                AesMoment {
+                    charge: qi,
+                    dipole: mui,
+                    quadrupole: theta_i,
+                    scale: dipole_response_i,
+                },
+                AesMoment {
+                    charge: qj,
+                    dipole: muj,
+                    quadrupole: theta_j,
+                    scale: dipole_response_j,
+                },
+            ],
+        );
     EnergyTerms {
         charge_dipole,
         dipole_dipole,
@@ -1908,6 +1904,75 @@ fn aes_pair_energy_terms(
         dipole_quadrupole,
         quadrupole_quadrupole,
     }
+}
+
+struct AesMoment<T> {
+    charge: T,
+    dipole: [T; 3],
+    quadrupole: [T; 6],
+    scale: T,
+}
+
+// SI Eq. 116. Quadrupoles use (xx, xy, yy, xz, yz, zz).
+fn aes_pair_rank_energy<T>(
+    rvec: [T; 3],
+    r2: T,
+    r: T,
+    [f3, f5, f7, f9]: [T; 4],
+    [left, right]: [AesMoment<T>; 2],
+) -> [T; 5]
+where
+    T: Copy
+        + Add<Output = T>
+        + Sub<Output = T>
+        + Mul<Output = T>
+        + Mul<Real, Output = T>
+        + Div<Output = T>
+        + Neg<Output = T>,
+{
+    let AesMoment {
+        charge: qi,
+        dipole: mui,
+        quadrupole: ti,
+        scale: si,
+    } = left;
+    let AesMoment {
+        charge: qj,
+        dipole: muj,
+        quadrupole: tj,
+        scale: sj,
+    } = right;
+    let r3 = r * r2;
+    let r5 = r3 * r2;
+    let r7 = r5 * r2;
+    let r9 = r7 * r2;
+    let r_mui = dot3(rvec, mui);
+    let r_muj = dot3(rvec, muj);
+    let ti_r = quadrupole_vector_contract(ti, rvec);
+    let tj_r = quadrupole_vector_contract(tj, rvec);
+    let ti_rr = dot3(rvec, ti_r);
+    let tj_rr = dot3(rvec, tj_r);
+    let ti_muj = dot3(ti_r, muj);
+    let tj_mui = dot3(tj_r, mui);
+    let ti_tj_rr = dot3(ti_r, tj_r);
+    let ti_tj_trace = quadrupole_trace_product(ti, tj);
+    let r4 = r2 * r2;
+
+    let charge_dipole = f3 * (si * qj * r_mui - sj * qi * r_muj) / r3;
+    let dipole_dipole = f5 * si * sj * (r2 * dot3(mui, muj) - r_mui * 3.0 * r_muj) / r5;
+    let charge_quadrupole = f5 * (qj * ti_rr + qi * tj_rr) / r5;
+    let dq_i = ti_rr * 5.0 * r_muj - ti_muj * 2.0 * r2;
+    let dq_j = r_mui * 5.0 * tj_rr - tj_mui * 2.0 * r2;
+    let dipole_quadrupole = -f7 * (sj * dq_i - si * dq_j) / r7;
+    let quadrupole_quadrupole =
+        f9 * (ti_rr * 35.0 * tj_rr - ti_tj_rr * 20.0 * r2 + ti_tj_trace * 3.0 * r4) / (r9 * 3.0);
+    [
+        charge_dipole,
+        dipole_dipole,
+        charge_quadrupole,
+        dipole_quadrupole,
+        quadrupole_quadrupole,
+    ]
 }
 
 fn aes_pair_vector_gradient(
@@ -1997,12 +2062,8 @@ fn aes_pair_rank_dual_energies(
         Dual3::variable(pair.vec[1], 1),
         Dual3::variable(pair.vec[2], 2),
     ];
-    let r2 = dot3_dual_dual(rvec, rvec);
+    let r2 = dot3(rvec, rvec);
     let r = r2.sqrt();
-    let r3 = r * r2;
-    let r5 = r3 * r2;
-    let r7 = r5 * r2;
-    let r9 = r7 * r2;
 
     let f3 = aes_damping_value_dual(
         damping.k3,
@@ -2033,36 +2094,30 @@ fn aes_pair_rank_dual_energies(
         pair.damping.f9,
     );
 
-    let r_mui = dot3_dual_real(rvec, mui);
-    let r_muj = dot3_dual_real(rvec, muj);
-    let ti_rr = quadrupole_scalar_dual(theta_i, rvec);
-    let tj_rr = quadrupole_scalar_dual(theta_j, rvec);
-    let ti_r = quadrupole_vector_contract_dual(theta_i, rvec);
-    let tj_r = quadrupole_vector_contract_dual(theta_j, rvec);
-    let ti_muj = dot3_dual_real(ti_r, muj);
-    let tj_mui = dot3_dual_real(tj_r, mui);
-    let ti_tj_rr = dot3_dual_dual(ti_r, tj_r);
-    let ti_tj_trace = quadrupole_trace_product(theta_i, theta_j);
-    let r4 = r2 * r2;
-
-    let charge_dipole = f3 * (dipole_response_i * qj * r_mui - dipole_response_j * qi * r_muj) / r3;
-    let dipole_dipole =
-        f5 * dipole_response_i * dipole_response_j * (r2 * dot3(mui, muj) - 3.0 * r_mui * r_muj)
-            / r5;
-    let charge_quadrupole = f5 * (qj * ti_rr + qi * tj_rr) / r5;
-    let dq_i = 5.0 * ti_rr * r_muj - 2.0 * ti_muj * r2;
-    let dq_j = 5.0 * r_mui * tj_rr - 2.0 * tj_mui * r2;
-    let dipole_quadrupole = -f7 * (dipole_response_j * dq_i - dipole_response_i * dq_j) / r7;
-    let quadrupole_quadrupole =
-        f9 * (35.0 * ti_rr * tj_rr - 20.0 * ti_tj_rr * r2 + 3.0 * ti_tj_trace * r4) / (3.0 * r9);
-
-    [
-        charge_dipole,
-        dipole_dipole,
-        charge_quadrupole,
-        dipole_quadrupole,
-        quadrupole_quadrupole,
-    ]
+    let c = |value| Dual3 {
+        value,
+        ..Dual3::default()
+    };
+    aes_pair_rank_energy(
+        rvec,
+        r2,
+        r,
+        [f3, f5, f7, f9],
+        [
+            AesMoment {
+                charge: c(qi),
+                dipole: mui.map(c),
+                quadrupole: theta_i.map(c),
+                scale: c(dipole_response_i),
+            },
+            AesMoment {
+                charge: c(qj),
+                dipole: muj.map(c),
+                quadrupole: theta_j.map(c),
+                scale: c(dipole_response_j),
+            },
+        ],
+    )
 }
 
 fn aes_damping_value_dual(
@@ -2081,27 +2136,6 @@ fn aes_damping_value_dual(
         value: value_at_reference_pair,
         derivative: value.derivative,
     }
-}
-
-fn dot3_dual_real(lhs: [Dual3; 3], rhs: [Real; 3]) -> Dual3 {
-    lhs[0] * rhs[0] + lhs[1] * rhs[1] + lhs[2] * rhs[2]
-}
-
-fn dot3_dual_dual(lhs: [Dual3; 3], rhs: [Dual3; 3]) -> Dual3 {
-    lhs[0] * rhs[0] + lhs[1] * rhs[1] + lhs[2] * rhs[2]
-}
-
-fn quadrupole_vector_contract_dual(q: [Real; 6], v: [Dual3; 3]) -> [Dual3; 3] {
-    [
-        q[0] * v[0] + q[1] * v[1] + q[3] * v[2],
-        q[1] * v[0] + q[2] * v[1] + q[4] * v[2],
-        q[3] * v[0] + q[4] * v[1] + q[5] * v[2],
-    ]
-}
-
-fn quadrupole_scalar_dual(q: [Real; 6], v: [Dual3; 3]) -> Dual3 {
-    let qv = quadrupole_vector_contract_dual(q, v);
-    dot3_dual_dual(v, qv)
 }
 
 fn position_at(structure: &Structure, iat: usize) -> [Real; 3] {
@@ -2469,7 +2503,10 @@ fn quadrupole_at(quadrupoles: &Array2<Real>, atom: usize) -> [Real; 6] {
     ]
 }
 
-fn quadrupole_vector_contract(q: [Real; 6], v: [Real; 3]) -> [Real; 3] {
+fn quadrupole_vector_contract<T>(q: [T; 6], v: [T; 3]) -> [T; 3]
+where
+    T: Copy + Add<Output = T> + Mul<Output = T>,
+{
     [
         q[0] * v[0] + q[1] * v[1] + q[3] * v[2],
         q[1] * v[0] + q[2] * v[1] + q[4] * v[2],
@@ -2504,11 +2541,14 @@ fn quadrupole_vector_dot_shape(v: [Real; 3], w: [Real; 3]) -> [Real; 6] {
     ]
 }
 
-fn quadrupole_trace_product(lhs: [Real; 6], rhs: [Real; 6]) -> Real {
+fn quadrupole_trace_product<T>(lhs: [T; 6], rhs: [T; 6]) -> T
+where
+    T: Copy + Add<Output = T> + Mul<Output = T> + Mul<Real, Output = T>,
+{
     lhs[0] * rhs[0]
         + lhs[2] * rhs[2]
         + lhs[5] * rhs[5]
-        + 2.0 * (lhs[1] * rhs[1] + lhs[3] * rhs[3] + lhs[4] * rhs[4])
+        + (lhs[1] * rhs[1] + lhs[3] * rhs[3] + lhs[4] * rhs[4]) * 2.0
 }
 
 fn quadrupole_trace_shape(other: [Real; 6]) -> [Real; 6] {
@@ -2522,7 +2562,10 @@ fn quadrupole_trace_shape(other: [Real; 6]) -> [Real; 6] {
     ]
 }
 
-fn dot3(lhs: [Real; 3], rhs: [Real; 3]) -> Real {
+fn dot3<T>(lhs: [T; 3], rhs: [T; 3]) -> T
+where
+    T: Copy + Add<Output = T> + Mul<Output = T>,
+{
     lhs[0] * rhs[0] + lhs[1] * rhs[1] + lhs[2] * rhs[2]
 }
 

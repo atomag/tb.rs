@@ -1,0 +1,335 @@
+use super::*;
+use crate::basis::BasisSet;
+use crate::electronic::ElectronicState;
+use crate::integral::multipole_grad::{multipole_curvature, multipole_grad_cgto_gxtb_ordered};
+use crate::xtb::gxtb::orbital_response::NuclearEnergyTerm;
+use crate::xtb::qvszp::{AtomicChargeDerivatives, MolecularBasisDerivatives};
+use mctc::hyperdual::HyperDual;
+use ndarray::{s, ArrayView2, ArrayView3};
+
+const SOURCES: usize = 11;
+const MOMENTS: usize = 9;
+
+impl Electrostatics {
+    /// Differentiate SI Eqs. 116 and 117 at fixed AO densities.
+    pub(crate) fn molecular_curvature(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        density: ArrayView2<'_, Real>,
+        state: &ElectronicState,
+        moving_basis: &MolecularBasisDerivatives,
+        charge: &AtomicChargeDerivatives,
+        cn: &[Real],
+        cn_first: ArrayView3<'_, Real>,
+    ) -> Result<(NuclearEnergyTerm, Array1<Real>)> {
+        let n = structure.natoms;
+        let d = 3 * n;
+        let extent = SOURCES * n;
+        let mut term = NuclearEnergyTerm {
+            energy: 0.0,
+            gradient: Array1::zeros(d),
+            hessian: Array2::zeros((d, d)),
+        };
+        let mut source_gradient = Array1::zeros(extent);
+        let mut source_hessian = Array2::zeros((extent, extent));
+        let mut source_cartesian = Array2::zeros((extent, d));
+        let weights = self.energy_weights;
+        let weights = [
+            weights.charge_dipole,
+            weights.dipole_dipole,
+            weights.charge_quadrupole,
+            weights.dipole_quadrupole,
+            weights.quadrupole_quadrupole,
+        ];
+        let source = |atom| {
+            let dp = dipole_at(&state.dpat[0], atom);
+            let qp = quadrupole_at(&state.qpat[0], atom);
+            [
+                state.qat[0][atom],
+                dp[0],
+                dp[1],
+                dp[2],
+                qp[0],
+                qp[1],
+                qp[2],
+                qp[3],
+                qp[4],
+                qp[5],
+                self.dipole_response_scale[atom],
+            ]
+        };
+        let sources: Vec<_> = (0..n).map(source).collect();
+        for (i, &left) in sources.iter().enumerate() {
+            for (j, &right) in sources.iter().enumerate().skip(i + 1) {
+                let pair = self.pair_geometry_with_translation(structure, i, j, [0.0; 3])?;
+                let params = self.damping;
+                let damp = [
+                    (pair.damping.f3, params.k3, params.k3s),
+                    (pair.damping.f5, params.k5, params.k5s),
+                    (pair.damping.f7, params.k7, params.k7s),
+                    (pair.damping.f9, params.k9, params.k9s),
+                ]
+                .map(|(value, k, ks)| {
+                    let first = aes_damping_distance_derivative(
+                        k,
+                        ks,
+                        pair.distance,
+                        pair.reference_distance,
+                    );
+                    let second = -2.0 * ks * ks * (pair.distance - pair.reference_distance) * first;
+                    [value, first, second]
+                });
+
+                let source_index = |local| {
+                    let local = local - 3;
+                    if local < SOURCES {
+                        SOURCES * i + local
+                    } else {
+                        SOURCES * j + local - SOURCES
+                    }
+                };
+                for x in 0..3 + 2 * SOURCES {
+                    for y in 0..=x {
+                        let seed = |value, k| HyperDual {
+                            value,
+                            x: Real::from(k == x),
+                            y: Real::from(k == y),
+                            xy: 0.0,
+                        };
+                        let vector = std::array::from_fn(|a| seed(pair.vec[a], a));
+                        let r2 = dot3(vector, vector);
+                        let r = r2.sqrt();
+                        let moment = |values: [Real; SOURCES], offset| AesMoment {
+                            charge: seed(values[0], offset),
+                            dipole: std::array::from_fn(|a| seed(values[a + 1], offset + a + 1)),
+                            quadrupole: std::array::from_fn(|a| {
+                                seed(values[a + 4], offset + a + 4)
+                            }),
+                            scale: seed(values[10], offset + 10),
+                        };
+                        let ranks = aes_pair_rank_energy(
+                            vector,
+                            r2,
+                            r,
+                            damp.map(|[v, f, h]| r.compose(v, f, h)),
+                            [moment(left, 3), moment(right, 3 + SOURCES)],
+                        );
+                        let e = ranks
+                            .into_iter()
+                            .zip(weights)
+                            .fold(HyperDual::default(), |e, (v, w)| e + v * w);
+                        if x == 0 && y == 0 {
+                            term.energy += e.value;
+                        }
+                        if x < 3 {
+                            if x == y {
+                                term.gradient[3 * i + x] -= e.x;
+                                term.gradient[3 * j + x] += e.x;
+                            }
+                            for (a, sa) in [(i, -1.0), (j, 1.0)] {
+                                for (b, sb) in [(i, -1.0), (j, 1.0)] {
+                                    term.hessian[[3 * a + x, 3 * b + y]] += e.xy * sa * sb;
+                                    if x != y {
+                                        term.hessian[[3 * b + y, 3 * a + x]] += e.xy * sa * sb;
+                                    }
+                                }
+                            }
+                        } else if y < 3 {
+                            let a = source_index(x);
+                            source_cartesian[[a, 3 * i + y]] -= e.xy;
+                            source_cartesian[[a, 3 * j + y]] += e.xy;
+                        } else {
+                            let a = source_index(x);
+                            let b = source_index(y);
+                            source_hessian[[a, b]] += e.xy;
+                            if x == y {
+                                source_gradient[a] += e.x;
+                            } else {
+                                source_hessian[[b, a]] += e.xy;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let (moments_first, moments_second) = contracted_multipole_response(
+            structure,
+            basis,
+            density,
+            moving_basis,
+            &source_gradient,
+        )?;
+        term.hessian += &moments_second;
+        let mut jacobian = Array2::zeros((extent, d));
+        let scale_cn = gxtb_aes_dipole_response_scale_cn_derivatives(structure, cn)?;
+        let mut cn_adjoint = Array1::zeros(n);
+        for i in 0..n {
+            let offset = SOURCES * i;
+            jacobian.row_mut(offset).assign(&charge.first.row(i));
+            jacobian
+                .slice_mut(s![offset + 1..offset + 10, ..])
+                .assign(&moments_first.slice(s![MOMENTS * i..MOMENTS * (i + 1), ..]));
+            term.hessian
+                .scaled_add(source_gradient[offset], &charge.second.slice(s![i, .., ..]));
+            let grad = source_gradient[offset + 10];
+            cn_adjoint[i] = grad * scale_cn[i];
+            let second = -0.5 * cn_adjoint[i] / (cn[i] + GXTB_AES_CN_SQRT_EPSILON);
+            let cn_x = Array1::from_shape_fn(d, |x| cn_first[[x % 3, x / 3, i]]);
+            jacobian.row_mut(offset + 10).assign(&(&cn_x * scale_cn[i]));
+            for x in 0..d {
+                for y in 0..d {
+                    term.hessian[[x, y]] += second * cn_x[x] * cn_x[y];
+                }
+            }
+        }
+        term.gradient += &jacobian.t().dot(&source_gradient);
+        term.hessian += &jacobian.t().dot(&source_hessian.dot(&jacobian));
+        let mixed = jacobian.t().dot(&source_cartesian);
+        term.hessian += &mixed;
+        term.hessian += &mixed.t();
+        if !term.energy.is_finite()
+            || term
+                .gradient
+                .iter()
+                .chain(term.hessian.iter())
+                .any(|x| !x.is_finite())
+        {
+            return Err(Error::Numerical(
+                "nonfinite molecular g-xTB AES curvature".into(),
+            ));
+        }
+        Ok((term, cn_adjoint))
+    }
+}
+
+/// The Mulliken source is the negative density contraction of the moments
+/// measured at its own center. Contract the second derivative with the AES
+/// potential before applying the q-vSZP descriptor Jacobian.
+fn contracted_multipole_response(
+    structure: &Structure,
+    basis: &BasisSet,
+    density: ArrayView2<'_, Real>,
+    moving: &MolecularBasisDerivatives,
+    gradient: &Array1<Real>,
+) -> Result<(Array2<Real>, Array2<Real>)> {
+    let n = structure.natoms;
+    let d = 3 * n;
+    let mut jacobian = Array2::zeros((MOMENTS * n, d));
+    let mut hessian = Array2::zeros((d, d));
+    let mut descriptor_gradient = Array1::zeros(n);
+    let mut descriptor_hessian = Array2::zeros((n, n));
+    let mut mixed = Array2::zeros((n, d));
+    let cutoff2 = basis.realspace_cutoff(None).powi(2);
+    let descriptors = &moving.descriptors;
+    let shell = &moving.shells;
+    for (bra, [l, lq, lqq]) in shell.iter().enumerate() {
+        let i = basis.sh2at[bra];
+        let row = basis.iao_sh[bra];
+        let moment_weight = gradient.slice(s![SOURCES * i + 1..SOURCES * i + 10]);
+        for (ket, [r, rq, rqq]) in shell.iter().enumerate() {
+            let j = basis.sh2at[ket];
+            let col = basis.iao_sh[ket];
+            let delta = structure.positions[j] - structure.positions[i];
+            let r2 = delta.norm_squared();
+            if r2 > cutoff2 {
+                continue;
+            }
+            let delta = delta.into();
+            let p = density.slice(s![
+                row..row + basis.nao_sh[bra],
+                col..col + basis.nao_sh[ket]
+            ]);
+            let component = |m: usize| {
+                if m < 3 {
+                    m
+                } else {
+                    3 + FORTRAN_TO_INTERNAL_QPAT_INDEX[m - 3]
+                }
+            };
+            let contract = |dip: &[Array2<Real>; 3], quad: &[Array2<Real>; 6]| {
+                std::array::from_fn::<_, MOMENTS, _>(|m| {
+                    let c = component(m);
+                    let integral = if m < 3 { &dip[c] } else { &quad[c - 3] };
+                    -(&p * integral).sum()
+                })
+            };
+            let integrals = |l, r| multipole_grad_cgto_gxtb_ordered(l, r, r2, &delta, basis.intcut);
+            let mut add_descriptor_derivative = |value: [Real; MOMENTS], atom| {
+                let mut adjoint = 0.0;
+                for (m, v) in value.into_iter().enumerate() {
+                    jacobian
+                        .row_mut(MOMENTS * i + m)
+                        .scaled_add(v, &descriptors.first.row(atom));
+                    adjoint += moment_weight[m] * v;
+                }
+                descriptor_gradient[atom] += adjoint;
+            };
+            for (atom, left, right) in [(i, lq, r), (j, l, rq)] {
+                let (_, da, qa, _, _, dr, _, qr) = integrals(left, right);
+                add_descriptor_derivative(contract(&da, &qa), atom);
+                if i != j {
+                    for a in 0..3 {
+                        let v = contract(&dr[a], &qr[a]);
+                        let v = v
+                            .into_iter()
+                            .zip(&moment_weight)
+                            .map(|(v, w)| v * w)
+                            .sum::<Real>();
+                        mixed[[atom, 3 * j + a]] += v;
+                        mixed[[atom, 3 * i + a]] -= v;
+                    }
+                }
+            }
+            for (a, b, left, right, cross) in [
+                (i, i, lqq, r, false),
+                (j, j, l, rqq, false),
+                (i, j, lq, rq, true),
+            ] {
+                let (_, da, qa, ..) = integrals(left, right);
+                let v = contract(&da, &qa)
+                    .into_iter()
+                    .zip(&moment_weight)
+                    .map(|(v, w)| v * w)
+                    .sum::<Real>();
+                descriptor_hessian[[a, b]] += v;
+                if cross {
+                    descriptor_hessian[[b, a]] += v;
+                }
+            }
+            if i != j {
+                let (_, _, _, _, _, dr, _, qr) = integrals(l, r);
+                let rr = multipole_curvature(l, r, delta, basis.intcut)
+                    .map_err(|message| Error::InvalidInput(message.into()))?;
+                for a in 0..3 {
+                    for (m, v) in contract(&dr[a], &qr[a]).into_iter().enumerate() {
+                        jacobian[[MOMENTS * i + m, 3 * j + a]] += v;
+                        jacobian[[MOMENTS * i + m, 3 * i + a]] -= v;
+                    }
+                    for b in 0..3 {
+                        let mut v = 0.0;
+                        for (m, &w) in moment_weight.iter().enumerate() {
+                            v -= w * (&p * &rr.slice(s![a, b, 1 + component(m), .., ..])).sum();
+                        }
+                        hessian[[3 * i + a, 3 * i + b]] += v;
+                        hessian[[3 * j + a, 3 * j + b]] += v;
+                        hessian[[3 * i + a, 3 * j + b]] -= v;
+                        hessian[[3 * j + a, 3 * i + b]] -= v;
+                    }
+                }
+            }
+        }
+    }
+    hessian += &descriptors
+        .first
+        .t()
+        .dot(&descriptor_hessian.dot(&descriptors.first));
+    let mixed = descriptors.first.t().dot(&mixed);
+    hessian += &mixed;
+    hessian += &mixed.t();
+    for (i, &v) in descriptor_gradient.iter().enumerate() {
+        hessian.scaled_add(v, &descriptors.second.slice(s![i, .., ..]));
+    }
+    Ok((jacobian, hessian))
+}
