@@ -452,7 +452,7 @@ fn doubled_lic12_orbital_derivative_gate() {
             let mut response=ScfAoSigmaResponse::new_with_method_hooks(
                 wfn,&h0,false,true,&s,&basis,&geometry.integrals.overlap,geometry.integrals,
                 geometry.sparse_kernel_cache,geometry.mulliken_projection_cache,
-                None,None,&hooks,runtime.cn,None,None,None,true,gxtb.dispersion.as_ref(),None,
+                None,None,&hooks,runtime.cn,None,None,None,true,gxtb.dispersion.as_ref(),
                 gxtb.dense_fock.as_mut().map(|f|f.as_mut() as &mut dyn DenseFockContribution),
                 0.0,None).unwrap();
             let rf=response.response_focks(&problem,direction.view()).unwrap();
@@ -1751,7 +1751,7 @@ fn doubled_lic12_saved_micro_step_gate() {
             let mut response=ScfAoSigmaResponse::new_with_method_hooks(
                 &state,&h0,false,true,&s,&basis,&geometry.integrals.overlap,geometry.integrals,
                 geometry.sparse_kernel_cache,geometry.mulliken_projection_cache,
-                None,None,&hooks,runtime.cn,None,None,None,true,gxtb.dispersion.as_ref(),None,
+                None,None,&hooks,runtime.cn,None,None,None,true,gxtb.dispersion.as_ref(),
                 gxtb.dense_fock.as_mut().map(|f|f.as_mut() as &mut dyn DenseFockContribution),
                 0.0,None).unwrap();
             let result=TrahOrbitalController::new(settings).solve(&problem,Some(&mut response)).unwrap().unwrap();
