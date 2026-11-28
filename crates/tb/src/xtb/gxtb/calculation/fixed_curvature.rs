@@ -33,7 +33,6 @@ struct Pair {
     j: usize,
     unit: [f64; 3],
     distance: f64,
-    count: [f64; 3],
 }
 
 impl Pair {
@@ -67,7 +66,7 @@ fn cn_derivatives(value: Option<f64>, slope: Option<f64>, cn: f64, eps: f64) -> 
     Ok([v, f, -0.5 * f / (cn + eps)])
 }
 
-const TERMS: [&str; 5] = ["tb1", "tb2", "tb3", "tb4", "spin"];
+const TERMS: [&str; 4] = ["tb1", "tb3", "tb4", "spin"];
 
 fn internal_cn_radial_derivatives(r: Real, rc: Real) -> [Real; 3] {
     let first = gxtb_internal_erf_count_derivative(r, rc);
@@ -82,6 +81,37 @@ fn add_internal_cn_curvature(
     structure: &Structure,
     translations: ArrayView2<'_, Real>,
     terms: &mut [(&mut Array2<Real>, &Array1<Real>)],
+) -> Result<()> {
+    internal_cn_pair_curvature(structure, translations, |i, j, block| {
+        for (hessian, adjoint) in terms.iter_mut() {
+            let weight = adjoint[i] + adjoint[j];
+            add_pair_curvature(hessian.view_mut(), i, j, block, weight);
+        }
+    })
+}
+
+fn add_pair_curvature(
+    mut hessian: ndarray::ArrayViewMut2<'_, Real>,
+    i: usize,
+    j: usize,
+    block: [[Real; 3]; 3],
+    weight: Real,
+) {
+    for a in 0..3 {
+        for b in 0..3 {
+            let v = weight * block[a][b];
+            hessian[[3 * i + a, 3 * i + b]] += v;
+            hessian[[3 * j + a, 3 * j + b]] += v;
+            hessian[[3 * i + a, 3 * j + b]] -= v;
+            hessian[[3 * j + a, 3 * i + b]] -= v;
+        }
+    }
+}
+
+fn internal_cn_pair_curvature(
+    structure: &Structure,
+    translations: ArrayView2<'_, Real>,
+    mut emit: impl FnMut(usize, usize, [[Real; 3]; 3]),
 ) -> Result<()> {
     let central = Array2::zeros((1, 3));
     let translations = if translations.nrows() == 0 {
@@ -110,20 +140,12 @@ fn add_internal_cn_curvature(
                 let [_, first, second] = internal_cn_radial_derivatives(r, rc);
                 let unit = vector / r;
                 let tangent = first / r;
-                for (hessian, gradient) in terms.iter_mut() {
-                    let weight = gradient[i] + gradient[j];
-                    for a in 0..3 {
-                        for b in 0..3 {
-                            let v = weight
-                                * ((second - tangent) * unit[a] * unit[b]
-                                    + tangent * Real::from(a == b));
-                            hessian[[3 * i + a, 3 * i + b]] += v;
-                            hessian[[3 * j + a, 3 * j + b]] += v;
-                            hessian[[3 * i + a, 3 * j + b]] -= v;
-                            hessian[[3 * j + a, 3 * i + b]] -= v;
-                        }
-                    }
-                }
+                let block = std::array::from_fn(|a| {
+                    std::array::from_fn(|b| {
+                        (second - tangent) * unit[a] * unit[b] + tangent * Real::from(a == b)
+                    })
+                });
+                emit(i, j, block);
             }
         }
     }
@@ -329,23 +351,16 @@ pub(super) fn charge_energy_terms(
         for j in 0..i {
             let delta = structure.positions[i] - structure.positions[j];
             let r = delta.norm();
-            if r * r <= 1e-12 || r == INTERNAL_CN_CUTOFF {
+            if r * r <= 1e-12 {
                 return Err(Error::InvalidInput(
-                    "undefined molecular charge curvature at a cutoff or coincident centers".into(),
+                    "undefined charge curvature at coincident centers".into(),
                 ));
             }
-            let rc = CN_RCOV[numbers[i] - 1] + CN_RCOV[numbers[j] - 1];
-            let count = if r < INTERNAL_CN_CUTOFF {
-                internal_cn_radial_derivatives(r, rc)
-            } else {
-                [0.; 3]
-            };
             pairs.push(Pair {
                 i,
                 j,
                 unit: (delta / r).into(),
                 distance: r,
-                count,
             });
         }
     }
@@ -390,6 +405,37 @@ pub(super) fn charge_energy_terms(
             out
         })
         .collect::<Vec<_>>();
+    let second_order = SecondOrder::from_gxtb_tables(structure, basis, cn0)?;
+    let screened = ScreenedCoulombCache::new(&second_order, structure, basis)?;
+    let translations = prepared.state.translations();
+    let (_, cn_gradient, _) =
+        gxtb_internal_coordination_numbers_with_derivatives(structure, translations)?;
+    let cn_first = Array2::from_shape_fn((n, d), |(i, x)| cn_gradient[[x % 3, x / 3, i]]);
+    let mut cn_second = Array3::zeros((n, d, d));
+    internal_cn_pair_curvature(structure, translations, |i, j, block| {
+        for atom in [i, j] {
+            add_pair_curvature(
+                cn_second.index_axis_mut(ndarray::Axis(0), atom),
+                i,
+                j,
+                block,
+                1.0,
+            );
+        }
+    })?;
+    let reference = Array1::from_iter(shells.iter().map(|shell| shell.reference_charge));
+    let screened_term = screened.cartesian_curvature(
+        &second_order,
+        structure,
+        basis,
+        cn0,
+        cn_first.view(),
+        cn_second.view(),
+        state.qsh[0].view(),
+        qfirst[0].view(),
+        shell_second[0].view(),
+        reference.view(),
+    )?;
     let mut result = TERMS.map(|_| NuclearEnergyTerm {
         energy: 0.,
         gradient: Array1::zeros(d),
@@ -399,14 +445,20 @@ pub(super) fn charge_energy_terms(
     let compose = |v: Jet, f: [f64; 3]| v.compose(f[0], f[1], f[2]);
     for x in 0..d {
         for y in 0..=x {
-            let mut cn = vec![Jet::default(); n];
+            let cn: Vec<_> = cn0
+                .iter()
+                .enumerate()
+                .map(|(i, &value)| Jet {
+                    value,
+                    x: cn_first[[i, x]],
+                    y: cn_first[[i, y]],
+                    xy: cn_second[[i, x, y]],
+                })
+                .collect();
             for p in &pairs {
                 let r = p.distance_response(x, y);
                 distance[p.i * n + p.j] = r;
                 distance[p.j * n + p.i] = r;
-                let count = compose(r, p.count);
-                cn[p.i] = cn[p.i] + count;
-                cn[p.j] = cn[p.j] + count;
             }
             let shell_charge = |channel: usize, s: usize| Jet {
                 value: state.qsh[channel][s],
@@ -437,23 +489,17 @@ pub(super) fn charge_energy_terms(
                 energies[0] =
                     energies[0] + compose(cn[i], sh.chemical_potential) * discont[i] * q[s];
                 let qi2 = q[s] * q[s];
-                energies[3] = energies[3] + qi2 * qi2 * (sh.quartic / 24.);
+                energies[2] = energies[2] + qi2 * qi2 * (sh.quartic / 24.);
                 for t in 0..=s {
                     let j = shells[t].atom;
-                    let h = (u[s].recip() + u[t].recip()) * 0.5;
                     let r = distance[i * n + j];
-                    let (gam, tau) = if i == j {
-                        (h.recip(), gxtb_tb3_onsite_tau(u[s], u[t]))
+                    let tau = if i == j {
+                        gxtb_tb3_onsite_tau(u[s], u[t])
                     } else {
-                        let g = (r + h * (r * -GXTB_TB2_SCREENING_KX).exp()).recip();
-                        // The released TB2 writer owns the offsite reference charge.
-                        energies[1] = energies[1]
-                            + g * (q[s] * shells[t].reference_charge + q[t] * sh.reference_charge);
-                        (g, gxtb_tb3_offsite_tau(u[s], u[t], r))
+                        gxtb_tb3_offsite_tau(u[s], u[t], r)
                     };
                     let multiplicity = if s == t { 0.5 } else { 1. };
-                    energies[1] = energies[1] + q[s] * q[t] * gam * multiplicity;
-                    energies[2] = energies[2]
+                    energies[1] = energies[1]
                         + q[s]
                             * q[t]
                             * tau
@@ -462,7 +508,7 @@ pub(super) fn charge_energy_terms(
                     if density.len() == 2 && i == j {
                         let w =
                             spin.atom_wll(i).unwrap()[[s - basis.ish_at[i], t - basis.ish_at[i]]];
-                        energies[4] = energies[4]
+                        energies[3] = energies[3]
                             + shell_charge(1, s) * shell_charge(1, t) * (multiplicity * w);
                     }
                 }
@@ -480,5 +526,7 @@ pub(super) fn charge_energy_terms(
             }
         }
     }
-    Ok(TERMS.into_iter().zip(result).collect())
+    let mut terms: BTreeMap<_, _> = TERMS.into_iter().zip(result).collect();
+    terms.insert("tb2", screened_term);
+    Ok(terms)
 }

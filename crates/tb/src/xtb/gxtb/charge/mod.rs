@@ -212,6 +212,8 @@ pub struct ScreenedCoulombCache {
     inner: ShellCoulombCache,
 }
 
+mod curvature;
+
 impl ScreenedCoulombCache {
     pub fn new(model: &SecondOrder, structure: &Structure, basis: &BasisSet) -> Result<Self> {
         Ok(Self {

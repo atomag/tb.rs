@@ -22,6 +22,9 @@ const GXTB_EWALD_CONVERGENCE: f64 = 1.0e-12;
 #[cfg(test)]
 #[path = "shell_ewald_tests.rs"]
 mod ewald_support_tests;
+#[path = "shell_curvature.rs"]
+mod curvature;
+pub(crate) use curvature::ShellPairCurvature;
 const SHELL_COULOMB_GRADIENT_MIN_WORK_PER_THREAD: usize = 150_000;
 
 /// Shared shell-resolved Coulomb cache for the SCF effective Coulomb path.
