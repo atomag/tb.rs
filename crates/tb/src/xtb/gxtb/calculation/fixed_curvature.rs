@@ -70,20 +70,35 @@ const TERMS: [&str; 6] = [
 ];
 
 impl GxtbCalculation {
-    pub(in crate::xtb::gxtb) fn atm_nuclear_curvature(&self) -> Result<Option<NuclearEnergyTerm>> {
-        self.system
-            .dispersion
-            .scf_d4()
-            .map(|dispersion| {
-                let (energy, gradient, hessian) =
-                    dispersion.atm_nuclear_curvature(self.system.prepared_structure())?;
-                Ok(NuclearEnergyTerm {
+    pub(in crate::xtb::gxtb) fn add_dispersion_curvature(
+        &self,
+        first: &Array2<Real>,
+        second: &Array3<Real>,
+        terms: &mut BTreeMap<&'static str, NuclearEnergyTerm>,
+    ) -> Result<()> {
+        let Some(dispersion) = self.system.dispersion.scf_d4() else {
+            return Ok(());
+        };
+        let state = self
+            .state()?
+            .ok_or_else(|| Error::InvalidInput("missing g-xTB dispersion charge state".into()))?;
+        let values = dispersion.rev_nuclear_curvature(
+            self.system.prepared_structure(),
+            &state.qat[0],
+            first,
+            second,
+        )?;
+        for (label, (energy, gradient, hessian)) in ["d4_pair", "d4_atm"].into_iter().zip(values) {
+            terms.insert(
+                label,
+                NuclearEnergyTerm {
                     energy,
                     gradient,
                     hessian,
-                })
-            })
-            .transpose()
+                },
+            );
+        }
+        Ok(())
     }
 }
 

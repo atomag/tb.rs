@@ -156,6 +156,19 @@ pub(super) fn c6_cn_curvature(
     Ok(pairs)
 }
 
+// SI Eqs. 167 and 175. Reference denominators belong to ReferenceWeights.
+pub(super) fn charge_scale_derivatives<const SECOND: bool>(
+    [a, b, c, d]: [Real; 4],
+    charge: Real,
+) -> [Real; 3] {
+    let arg = c * charge + d;
+    let tanh = arg.tanh();
+    let sech = 1.0 / arg.cosh();
+    let first = b * c * sech * sech;
+    let second = if SECOND { -2.0 * c * tanh * first } else { 0.0 };
+    [a + b * tanh, first, second]
+}
+
 impl RevD4Factors {
     pub(super) fn build(
         owner: &D4Dispersion,
@@ -213,11 +226,10 @@ impl RevD4Factors {
         assert_eq!(q.len(), self.parameters.len());
         let mut values = Vec::with_capacity(q.len());
         let mut derivatives = Vec::with_capacity(q.len());
-        for (&q, &[a, b, c, d]) in q.iter().zip(&self.parameters) {
-            let arg = c * q + d;
-            values.push(a + b * arg.tanh());
-            let sech = 1.0 / arg.cosh();
-            derivatives.push(b * c * sech * sech);
+        for (&q, &parameters) in q.iter().zip(&self.parameters) {
+            let [value, derivative, _] = charge_scale_derivatives::<false>(parameters, q);
+            values.push(value);
+            derivatives.push(derivative);
         }
         (values, derivatives)
     }
@@ -354,13 +366,7 @@ fn pair_kernel(
             continue;
         }
         let kernel = if let Some(p) = owner.screened_pair.as_ref() {
-            let distance = r2.sqrt();
-            let shift = p.a1 * reference + p.a2;
-            let screen = 0.5 * (1.0 + libm::erf(-p.beta * (distance - p.rs * reference)));
-            let r = distance + shift * screen;
-            let inverse2 = 1.0 / (r * r);
-            let inverse6 = inverse2 * inverse2 * inverse2;
-            p.s6 * inverse6 + p.s8 * rrij * (inverse6 * inverse2)
+            curvature::screened_pair_kernel(r2.sqrt(), rrij, p, libm::erf)
         } else {
             let p = &owner.damping;
             let r0 = p.a1 * reference + p.a2;

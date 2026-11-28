@@ -13,6 +13,12 @@ pub struct MolecularMetricResponse {
     pub first: Vec<Array2<Real>>,
     /// Contraction of the AO weights with each second overlap derivative.
     pub weighted_second: Array2<Real>,
+    pub(crate) charge_derivatives: Option<AtomicChargeDerivatives>,
+}
+
+pub(crate) struct AtomicChargeDerivatives {
+    pub first: Array2<Real>,
+    pub second: Array3<Real>,
 }
 
 /// Differentiate the AO metric of a molecular normal or H0 q-vSZP basis.
@@ -97,6 +103,10 @@ pub(crate) fn metric_and_populations(
     let mut source = Array2::zeros((5, d));
     let mut charge_weight = Array1::<Real>::zeros(n);
     let mut shell_second = vec![Array3::zeros((basis.nsh, d, d)); density.len()];
+    let mut charge_derivatives = density.first().map(|_| AtomicChargeDerivatives {
+        first: Array2::zeros((n, d)),
+        second: Array3::zeros((n, d, d)),
+    });
     for ket in 0..basis.nsh {
         let i = basis.sh2at[ket];
         let ii = basis.iao_sh[ket];
@@ -127,6 +137,9 @@ pub(crate) fn metric_and_populations(
                     basis.intcut,
                 )?;
             let pair_shape = dbra.dim();
+            let total_density = density
+                .first()
+                .map(|p| p.slice(s![jj..jj + pair_shape.0, ii..ii + pair_shape.1]));
             let w = Array2::from_shape_fn(pair_shape, |(a, b)| {
                 weights[[jj + a, ii + b]]
                     + if bra == ket {
@@ -145,6 +158,7 @@ pub(crate) fn metric_and_populations(
             charge_weight[j] += (&w * &dbra).sum();
             charge_weight[i] += (&w * &dket).sum();
             for (x, block) in first.iter_mut().enumerate() {
+                let mut population = 0.0;
                 for ((a, b), &db) in dbra.indexed_iter() {
                     let val = ds[x % 3][[a, b]] * source[[x % 3, x]]
                         + db * source[[3, x]]
@@ -152,6 +166,15 @@ pub(crate) fn metric_and_populations(
                     block[[jj + a, ii + b]] = val;
                     if bra != ket {
                         block[[ii + b, jj + a]] = val;
+                    }
+                    if let Some(p) = total_density.as_ref() {
+                        population += p[[a, b]] * val;
+                    }
+                }
+                if let Some(charges) = charge_derivatives.as_mut() {
+                    charges.first[[i, x]] -= population;
+                    if bra != ket {
+                        charges.first[[j, x]] -= population;
                     }
                 }
             }
@@ -214,6 +237,14 @@ pub(crate) fn metric_and_populations(
     for (i, &w) in charge_weight.iter().enumerate() {
         weighted_second.scaled_add(w, &descriptor.second.slice(s![i, .., ..]));
     }
+    if let (Some(charges), Some(shells)) = (charge_derivatives.as_mut(), shell_second.first()) {
+        for (s, &i) in basis.sh2at.iter().enumerate() {
+            charges
+                .second
+                .slice_mut(s![i, .., ..])
+                .scaled_add(1.0, &shells.slice(s![s, .., ..]));
+        }
+    }
     if weighted_second
         .iter()
         .chain(first.iter().flatten())
@@ -225,6 +256,7 @@ pub(crate) fn metric_and_populations(
         MolecularMetricResponse {
             first,
             weighted_second,
+            charge_derivatives,
         },
         shell_second,
     ))
