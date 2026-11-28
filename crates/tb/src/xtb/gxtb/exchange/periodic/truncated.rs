@@ -56,7 +56,7 @@ pub(crate) fn boundary_polynomial(radii:Truncation, reference:f64, hardness:f64)
     Ok(Radial::new(radii,reference,hardness)?.polynomial)
 }
 
-struct Radial {
+pub(in crate::xtb::gxtb::exchange) struct Radial {
     radii: Truncation,
     reference: f64,
     hardness: f64,
@@ -64,7 +64,11 @@ struct Radial {
 }
 
 impl Radial {
-    fn new(radii: Truncation, reference: f64, hardness: f64) -> Result<Self> {
+    pub(in crate::xtb::gxtb::exchange) fn new(
+        radii: Truncation,
+        reference: f64,
+        hardness: f64,
+    ) -> Result<Self> {
         let k = mulliken::Kernel::gxtb_2025_defaults();
         let width = radii.cutoff - radii.damping;
         let value =
@@ -119,7 +123,7 @@ impl Radial {
         })
     }
 
-    fn evaluate(&self, r: f64) -> Result<(f64, f64)> {
+    pub(in crate::xtb::gxtb::exchange) fn evaluate(&self, r: f64) -> Result<(f64, f64)> {
         if !r.is_finite() || r < 0.0 {
             return Err(Error::InvalidInput(
                 "Gamma exchange distance is invalid".into(),
@@ -149,7 +153,7 @@ impl Radial {
         ))
     }
 
-    fn second_derivative(&self, r: f64) -> Result<f64> {
+    pub(in crate::xtb::gxtb::exchange) fn second_derivative(&self, r: f64) -> Result<f64> {
         if !r.is_finite() || r < 0.0 {
             return Err(Error::InvalidInput(
                 "Gamma exchange distance is invalid".into(),
@@ -349,6 +353,31 @@ pub(crate) fn supported_pairs(
     Ok(pairs)
 }
 
+pub(in crate::xtb::gxtb::exchange) fn for_each_supported_pair(
+    structure: &Structure,
+    radii: Truncation,
+    mut emit: impl FnMut(usize, usize, Vector3<f64>, f64, f64) -> Result<()>,
+) -> Result<()> {
+    let cell = Cell::new(structure, radii)?;
+    let references = gxtb_mfx_reference_distances_from_tables(structure)?;
+    for i in 0..structure.natoms {
+        for j in 0..=i {
+            let delta = structure.positions[i] - structure.positions[j];
+            let Some(vector) = cell.supported_image(delta, radii.cutoff)? else {
+                continue;
+            };
+            let r = vector.norm();
+            if i != j && r < 1.0e-12 {
+                return Err(Error::InvalidInput(
+                    "Gamma exchange has overlapping periodic atoms".into(),
+                ));
+            }
+            emit(i, j, vector, r, references[[i, j]])?;
+        }
+    }
+    Ok(())
+}
+
 /// Sum supported images and contract the matching geometry derivative.
 /// This candidate requires independent physical acceptance before default use.
 pub fn mfx(
@@ -357,7 +386,6 @@ pub fn mfx(
     radii: Truncation,
     adjoint: Option<ArrayView2<'_, f64>>,
 ) -> Result<(Array2<f64>, Array2<f64>, Array2<f64>)> {
-    let cell = Cell::new(structure, radii)?;
     if basis.nsh_at.len() != structure.natoms || basis.ish_at.len() != structure.natoms {
         return Err(Error::InvalidInput(
             "Gamma exchange structure/basis extent mismatch".into(),
@@ -377,55 +405,40 @@ pub fn mfx(
     } else {
         None
     };
-    let refs = gxtb_mfx_reference_distances_from_tables(structure)?;
     let mut gamma = Array2::zeros((basis.nsh, basis.nsh));
     let mut gradient = Array2::zeros((structure.natoms, 3));
     let mut sigma = Array2::zeros((3, 3));
-    for ia in 0..structure.natoms {
-        for ja in 0..=ia {
-            let Some(v) = cell.supported_image(
-                structure.positions[ia] - structure.positions[ja],
-                radii.cutoff,
-            )?
-            else {
-                continue;
-            };
-            let r = v.norm();
-            if ia != ja && r < 1e-12 {
-                return Err(Error::InvalidInput(
-                    "Gamma exchange has overlapping periodic atoms".into(),
-                ));
-            }
-            let mut radial = 0.0;
-            for il in 0..basis.nsh_at[ia] {
-                let ish = basis.ish_at[ia] + il;
-                for jl in 0..basis.nsh_at[ja] {
-                    let jsh = basis.ish_at[ja] + jl;
-                    if jsh > ish {
-                        continue;
-                    }
-                    let hard = pair_hardness(structure, basis, ish, jsh, ia == ja)?;
-                    let kernel = Radial::new(radii, refs[[ia, ja]], hard)?;
-                    let (value, derivative) = kernel.evaluate(r)?;
-                    gamma[[ish, jsh]] = value;
-                    gamma[[jsh, ish]] = value;
-                    if let Some(w) = &weights {
-                        if ia != ja {
-                            let weight = w[[ish, jsh]] + w[[jsh, ish]];
-                            radial += weight * derivative / r;
-                        }
-                    }
+    for_each_supported_pair(structure, radii, |ia, ja, v, r, reference| {
+        let mut radial = 0.0;
+        for il in 0..basis.nsh_at[ia] {
+            let ish = basis.ish_at[ia] + il;
+            for jl in 0..basis.nsh_at[ja] {
+                let jsh = basis.ish_at[ja] + jl;
+                if jsh > ish {
+                    continue;
                 }
-            }
-            for a in 0..3 {
-                gradient[[ia, a]] += radial * v[a];
-                gradient[[ja, a]] -= radial * v[a];
-                for b in 0..3 {
-                    sigma[[a, b]] += radial * v[a] * v[b];
+                let hard = pair_hardness(structure, basis, ish, jsh, ia == ja)?;
+                let kernel = Radial::new(radii, reference, hard)?;
+                let (value, derivative) = kernel.evaluate(r)?;
+                gamma[[ish, jsh]] = value;
+                gamma[[jsh, ish]] = value;
+                if let Some(w) = &weights {
+                    if ia != ja {
+                        let weight = w[[ish, jsh]] + w[[jsh, ish]];
+                        radial += weight * derivative / r;
+                    }
                 }
             }
         }
-    }
+        for a in 0..3 {
+            gradient[[ia, a]] += radial * v[a];
+            gradient[[ja, a]] -= radial * v[a];
+            for b in 0..3 {
+                sigma[[a, b]] += radial * v[a] * v[b];
+            }
+        }
+        Ok(())
+    })?;
     if gamma
         .iter()
         .chain(gradient.iter())

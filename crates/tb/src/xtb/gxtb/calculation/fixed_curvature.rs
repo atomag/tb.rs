@@ -180,7 +180,7 @@ impl GxtbCalculation {
             basis,
             &prepared.state,
         )?;
-        let exchange = exchange.molecular_curvature(
+        let exchange = exchange.fixed_density_curvature(
             DenseFockInput {
                 structure,
                 basis,

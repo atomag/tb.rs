@@ -28,46 +28,51 @@ fn expand(shell: &Array2<f64>, b: &BasisSet) -> Array2<f64> {
 
 #[test]
 fn gamma_truncated_radial_curvature_and_c2_boundaries() {
+    use mctc::hyperdual::HyperDual;
+
     let k = mulliken::Kernel::gxtb_2025_defaults();
+    let seed = |value| HyperDual {
+        value,
+        x: 1.0,
+        y: 1.0,
+        xy: 0.0,
+    };
+    let kernel = |distance: HyperDual, reference: f64, hardness: f64| {
+        let beta = k.screening_intercept + k.screening_reference_distance_slope * reference;
+        let numerator = HyperDual::constant(k.fock_exchange_fraction)
+            + (distance * k.range_separation).erf() * (1.0 - k.fock_exchange_fraction);
+        numerator / (distance + (distance * -beta).exp() * hardness.recip())
+    };
     for hard in [0.02, 0.2, 1.4] {
         for r0 in [2.0, 5.0] {
             for r in [0.01, 0.3, 2.0, 8.0, 20.0] {
-                let h = 1e-5;
-                let d = |x| {
-                    mfx_screened_gamma_radial_derivative_from_effective_hardness(x, r0, hard, k)
-                        .unwrap()
-                };
-                let fd = (d(r + h) - d(r - h)) / (2.0 * h);
+                let reference = kernel(seed(r), r0, hard);
                 let analytic = mfx_screened_gamma_radial_second_derivative_from_effective_hardness(
                     r, r0, hard, k,
                 )
                 .unwrap();
-                assert!(
-                    (fd - analytic).abs() < 2e-9,
-                    "curvature r={r}: {fd} != {analytic}"
-                );
+                assert!((reference.xy - analytic).abs() < 1.0e-13);
             }
         }
     }
     let radii = Truncation::new(2.0, 5.0).unwrap();
     let radial = Radial::new(radii, 3.0, 0.4).unwrap();
-    for boundary in [radii.damping, radii.cutoff] {
-        let h = 1e-5;
-        let left = radial.evaluate(boundary - h).unwrap();
-        let center = radial.evaluate(boundary).unwrap();
-        let right = radial.evaluate(boundary + h).unwrap();
-        let expected = if boundary == radii.cutoff {
-            0.0
-        } else {
-            mfx_screened_gamma_radial_second_derivative_from_effective_hardness(
-                boundary, 3.0, 0.4, k,
-            )
-            .unwrap()
-        };
-        assert!((left.0 - right.0).abs() < 2e-6);
-        assert!((left.1 - right.1).abs() < 2e-6);
-        assert!(((center.1 - left.1) / h - expected).abs() < 2e-6);
-        assert!(((right.1 - center.1) / h - expected).abs() < 2e-6);
+    let width = radii.cutoff - radii.damping;
+    let boundary = kernel(seed(radii.damping), 3.0, 0.4);
+    let one = HyperDual::constant(1.0);
+    for r in [radii.damping, 3.3, radii.cutoff] {
+        let t = (seed(r) - HyperDual::constant(radii.damping)) * width.recip();
+        let t2 = t * t;
+        let t3 = t2 * t;
+        let t4 = t3 * t;
+        let t5 = t4 * t;
+        let expected = (one - t3 * 10.0 + t4 * 15.0 - t5 * 6.0) * boundary.value
+            + (t - t3 * 6.0 + t4 * 8.0 - t5 * 3.0) * (width * boundary.x)
+            + (t2 - t3 * 3.0 + t4 * 3.0 - t5) * (0.5 * width * width * boundary.xy);
+        let (value, first) = radial.evaluate(r).unwrap();
+        assert!((value - expected.value).abs() < 1.0e-14);
+        assert!((first - expected.x).abs() < 1.0e-14);
+        assert!((radial.second_derivative(r).unwrap() - expected.xy).abs() < 1.0e-14);
     }
     assert_eq!(radial.evaluate(5.0).unwrap(), (0.0, 0.0));
     assert_eq!(radial.evaluate(7.0).unwrap(), (0.0, 0.0));
@@ -429,9 +434,9 @@ fn deformed(s: &Structure, f: Matrix3<f64>) -> Structure {
 
 fn options() -> crate::xtb::ScfOptions {
     crate::xtb::ScfOptions {
-        max_iterations: 250,
-        energy_threshold: 1e-10,
-        density_threshold: 1e-8,
+        max_iter: 250,
+        energy_tolerance: 1e-10,
+        density_tolerance: 1e-8,
         electronic_temperature: crate::xtb::ElectronicTemperature::Explicit(0.0),
         temperature_anneal: None,
         ..Default::default()

@@ -1,24 +1,28 @@
 use super::super::kernel::handoff::gxtb_get_kfock_scalar_response_from_prepared_products;
+use super::super::periodic::truncated::{for_each_supported_pair, Radial, Truncation};
 use super::*;
 use crate::xtb::gxtb::orbital_response::NuclearEnergyTerm;
 use crate::xtb::qvszp::{molecular_metric_curvature, MolecularBasisDerivatives};
+use nalgebra::Vector3;
 
 impl Fock {
-    /// Differentiate the released finite get_kfock scalar at fixed AO density.
+    /// Differentiate the released get_kfock scalar at fixed AO density.
     /// With frozen fields, the staged products are quadratic in S. The
     /// scalar is linear in gamma, BO damping, and the affine get_gons fields.
-    pub(crate) fn molecular_curvature(
+    pub(crate) fn fixed_density_curvature(
         &mut self,
         input: DenseFockInput<'_>,
         moving: &MolecularBasisDerivatives,
         overlap_first: &[Array2<Real>],
     ) -> Result<NuclearEnergyTerm> {
-        if input.structure.periodic != PeriodicBoundary::None
-            || !self.uses_combined_exchange_topology()
+        if !matches!(
+            input.structure.periodic,
+            PeriodicBoundary::None | PeriodicBoundary::Bulk
+        ) || !self.uses_combined_exchange_topology()
             || self.local_response.is_some()
         {
             return Err(Error::UnsupportedProperty(
-                "molecular curvature requires the released combined exchange without local corrections"
+                "curvature requires the released combined exchange without local corrections"
                     .into(),
             ));
         }
@@ -61,7 +65,13 @@ impl Fock {
         let mut hessian =
             molecular_metric_curvature(input.structure, basis, moving, &overlap_adjoint)?;
         let explicit = kfock_explicit_source_adjoints_for_compact_input(input, scale, &prepared)?;
-        let pairs = radial_curvature(input, &explicit, &mut gradient, &mut hessian)?;
+        let pairs = radial_curvature(
+            input,
+            kfock.gamma_exchange_truncation,
+            &explicit,
+            &mut gradient,
+            &mut hessian,
+        )?;
         let table = kfock
             .parameter_table
             .as_ref()
@@ -111,7 +121,7 @@ impl Fock {
                     local,
                     fields,
                     rotational.view(),
-                    PeriodicBoundary::None,
+                    input.structure.periodic,
                     &blocks,
                 )?;
                 first += &blocks.product(sx.view(), spin.density_hadamard_source.view())?;
@@ -187,7 +197,7 @@ impl Fock {
                 .any(|x| !x.is_finite())
         {
             return Err(Error::Numerical(
-                "nonfinite molecular combined exchange curvature".into(),
+                "nonfinite combined exchange curvature".into(),
             ));
         }
         Ok(NuclearEnergyTerm {
@@ -212,77 +222,239 @@ struct RadialPair {
 
 fn radial_curvature(
     input: DenseFockInput<'_>,
+    radii: Option<Truncation>,
     explicit: &GxtbKfockExplicitSourceAdjoints,
     gradient: &mut Array1<Real>,
     hessian: &mut Array2<Real>,
 ) -> Result<Vec<RadialPair>> {
     let basis = input.basis;
     let nat = input.structure.natoms;
-    let setup = MolecularExchangeParameters::new(input)?;
-    let kernel = mulliken::Kernel::gxtb_2025_defaults();
     let mut pairs = Vec::new();
-    for i in 1..nat {
-        for j in 0..i {
-            let vector = input.structure.positions[i] - input.structure.positions[j];
-            let distance = vector.norm();
-            if distance <= 1.0e-12 {
-                return Err(Error::InvalidInput(
-                    "coincident centers in molecular exchange curvature".into(),
-                ));
+    let mut add_pair = |i: usize,
+                        j: usize,
+                        unit: Vector3<Real>,
+                        distance: Real,
+                        [bo_first, bo_second]: [Real; 2],
+                        gamma: &dyn Fn(usize, usize) -> Result<[Real; 2]>| {
+        let bo_weight =
+            explicit.atom_bond_order_damping[[i, j]] + explicit.atom_bond_order_damping[[j, i]];
+        let mut radial_first = bo_weight * bo_first;
+        let mut radial_second = bo_weight * bo_second;
+        let mut gamma_first = Array2::zeros((basis.nsh_at[i], basis.nsh_at[j]));
+        for ((a, b), first) in gamma_first.indexed_iter_mut() {
+            let (a, b) = (basis.ish_at[i] + a, basis.ish_at[j] + b);
+            let [slope, second] = gamma(a, b)?;
+            *first = slope;
+            let a = basis.iao_sh[a]..basis.iao_sh[a] + basis.nao_sh[a];
+            let b = basis.iao_sh[b]..basis.iao_sh[b] + basis.nao_sh[b];
+            let weight = explicit.gamma.slice(s![a.clone(), b.clone()]).sum()
+                + explicit.gamma.slice(s![b, a]).sum();
+            radial_first += weight * *first;
+            radial_second += weight * second;
+        }
+        let transverse = radial_first / distance;
+        for a in 0..3 {
+            gradient[3 * i + a] += radial_first * unit[a];
+            gradient[3 * j + a] -= radial_first * unit[a];
+            for b in 0..3 {
+                let value = transverse * Real::from(a == b)
+                    + (radial_second - transverse) * unit[a] * unit[b];
+                hessian[[3 * i + a, 3 * i + b]] += value;
+                hessian[[3 * j + a, 3 * j + b]] += value;
+                hessian[[3 * i + a, 3 * j + b]] -= value;
+                hessian[[3 * j + a, 3 * i + b]] -= value;
             }
-            let unit: [Real; 3] = (vector / distance).into();
-            let [bo_first, bo_second] = gxtb_bocorr_damping_radial_derivatives(
-                nat,
-                i,
-                j,
-                distance,
-                setup.reference_distances.view(),
-                setup.pair_strength.view(),
-                setup.pair_radius.view(),
-            )?;
-            let bo_weight =
-                explicit.atom_bond_order_damping[[i, j]] + explicit.atom_bond_order_damping[[j, i]];
-            let mut radial_first = bo_weight * bo_first;
-            let mut radial_second = bo_weight * bo_second;
-            let mut gamma_first = Array2::zeros((basis.nsh_at[i], basis.nsh_at[j]));
-            for ((a, b), first) in gamma_first.indexed_iter_mut() {
-                let (a, b) = (basis.ish_at[i] + a, basis.ish_at[j] + b);
-                let hardness = setup.effective_hardness(basis, a, b)?;
-                let reference = setup.reference_distances[[i, j]];
-                *first = mfx_screened_gamma_radial_derivative_from_effective_hardness(
-                    distance, reference, hardness, kernel,
-                )?;
-                let second = mfx_screened_gamma_radial_second_derivative_from_effective_hardness(
-                    distance, reference, hardness, kernel,
-                )?;
-                let a = basis.iao_sh[a]..basis.iao_sh[a] + basis.nao_sh[a];
-                let b = basis.iao_sh[b]..basis.iao_sh[b] + basis.nao_sh[b];
-                let weight = explicit.gamma.slice(s![a.clone(), b.clone()]).sum()
-                    + explicit.gamma.slice(s![b, a]).sum();
-                radial_first += weight * *first;
-                radial_second += weight * second;
-            }
-            let transverse = radial_first / distance;
-            for a in 0..3 {
-                gradient[3 * i + a] += radial_first * unit[a];
-                gradient[3 * j + a] -= radial_first * unit[a];
-                for b in 0..3 {
-                    let value = transverse * Real::from(a == b)
-                        + (radial_second - transverse) * unit[a] * unit[b];
-                    hessian[[3 * i + a, 3 * i + b]] += value;
-                    hessian[[3 * j + a, 3 * j + b]] += value;
-                    hessian[[3 * i + a, 3 * j + b]] -= value;
-                    hessian[[3 * j + a, 3 * i + b]] -= value;
+        }
+        pairs.push(RadialPair {
+            i,
+            j,
+            unit: unit.into(),
+            gamma_first,
+            bo_first,
+        });
+        Ok(())
+    };
+    if input.structure.periodic == PeriodicBoundary::Bulk {
+        let radii = radii.ok_or_else(|| {
+            Error::UnsupportedProperty("Gamma exchange curvature requires fixed radii".into())
+        })?;
+        for_each_supported_pair(
+            input.structure,
+            radii,
+            |i, j, vector, distance, reference| {
+                if i == j {
+                    return Ok(());
                 }
+                // The Gamma BO matrix is zero in the released periodic dispatch.
+                add_pair(i, j, vector / distance, distance, [0.0; 2], &|a, b| {
+                    let hardness = periodic::pair_hardness(input.structure, basis, a, b, false)?;
+                    let radial = Radial::new(radii, reference, hardness)?;
+                    Ok([
+                        radial.evaluate(distance)?.1,
+                        radial.second_derivative(distance)?,
+                    ])
+                })
+            },
+        )?;
+    } else {
+        let setup = MolecularExchangeParameters::new(input)?;
+        let kernel = mulliken::Kernel::gxtb_2025_defaults();
+        for i in 1..nat {
+            for j in 0..i {
+                let vector = input.structure.positions[i] - input.structure.positions[j];
+                let distance = vector.norm();
+                if distance <= 1.0e-12 {
+                    return Err(Error::InvalidInput(
+                        "coincident centers in molecular exchange curvature".into(),
+                    ));
+                }
+                let bo = gxtb_bocorr_damping_radial_derivatives(
+                    nat,
+                    i,
+                    j,
+                    distance,
+                    setup.reference_distances.view(),
+                    setup.pair_strength.view(),
+                    setup.pair_radius.view(),
+                )?;
+                add_pair(i, j, vector / distance, distance, bo, &|a, b| {
+                    let hardness = setup.effective_hardness(basis, a, b)?;
+                    let reference = setup.reference_distances[[i, j]];
+                    Ok([
+                        mfx_screened_gamma_radial_derivative_from_effective_hardness(
+                            distance, reference, hardness, kernel,
+                        )?,
+                        mfx_screened_gamma_radial_second_derivative_from_effective_hardness(
+                            distance, reference, hardness, kernel,
+                        )?,
+                    ])
+                })?;
             }
-            pairs.push(RadialPair {
-                i,
-                j,
-                unit,
-                gamma_first,
-                bo_first,
-            });
         }
     }
     Ok(pairs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::multicharge::eeqbc2025::Eeqbc2025PeriodicSolveInput;
+    use crate::xtb::gxtb::Model;
+    use crate::xtb::qvszp::{descriptor_response, metric_and_populations};
+    use mctc::io::{Element, Lattice};
+    use mctc::lattice::lattice_array;
+    use nalgebra::{Matrix3, Point3};
+
+    #[test]
+    fn gamma_exchange_curvature_matches_the_scalar_and_analytical_gradient() {
+        let mut structure = Structure::new(
+            vec![Element::O, Element::H],
+            vec![Point3::new(0.1, 0.3, 0.2), Point3::new(3.3, 1.5, 0.7)],
+        )
+        .unwrap()
+        .with_lattice(
+            Lattice::new(Matrix3::new(10.0, 0.4, 0.2, 0.0, 11.2, 0.3, 0.0, 0.0, 12.3)),
+            PeriodicBoundary::Bulk,
+        );
+        structure.positions[1] -= structure.lattice.as_ref().unwrap().vectors.column(0);
+        let mut model = Model::from_gxtb_tables(&structure).unwrap();
+        model.set_gamma_exchange_truncation(Some(Truncation::new(2.0, 4.5).unwrap()));
+        let prepared = model
+            .prepare_periodic_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+            .unwrap();
+        let basis = &prepared.acp_basis;
+        let lattice = lattice_array(structure.lattice.as_ref().unwrap());
+        let descriptor_charge = model
+            .eeqbc2025()
+            .periodic_cartesian_charge_response(
+                Eeqbc2025PeriodicSolveInput {
+                    positions: prepared.state.positions(),
+                    lattice: lattice.view(),
+                    periodic: [true; 3],
+                    external_potential: None,
+                    total_charge: 0.0,
+                },
+                model.eeqbc2025_parameters(),
+            )
+            .unwrap();
+        let [descriptors, _] = descriptor_response(
+            &structure,
+            prepared.state.translations(),
+            &descriptor_charge,
+        )
+        .unwrap();
+        let overlap = &prepared.scf_integrals.overlap;
+        let density = [Array2::from_shape_fn(overlap.dim(), |(i, j)| {
+            (1.0 + i.abs_diff(j) as Real).recip() * 0.27
+        })];
+        let (metric, _) = metric_and_populations(
+            &structure,
+            basis,
+            &descriptors,
+            false,
+            &Array2::zeros((basis.nao, basis.nao)),
+            &density,
+        )
+        .unwrap();
+        let moving = metric.basis_derivatives.unwrap();
+        let mut exchange = model
+            .mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(
+                &structure,
+                basis,
+                &prepared.state,
+            )
+            .unwrap();
+        let state = model
+            .fixed_density_wavefunction_from_density_channels(
+                &structure,
+                basis,
+                &prepared.scf_integrals,
+                &density,
+            )
+            .unwrap();
+        let input = DenseFockInput {
+            structure: &structure,
+            basis,
+            overlap,
+            density: &density,
+            nspin: 1,
+            charge_shell_charges: Some(state.qsh[0].view()),
+        };
+        let term = exchange
+            .fixed_density_curvature(input, &moving, &metric.first)
+            .unwrap();
+        let scalar = exchange.energy(input).unwrap();
+        let split = exchange
+            .kfock_derivative_split_for_density_with_shell_charges(
+                &structure,
+                basis,
+                overlap,
+                &density,
+                1,
+                input.charge_shell_charges,
+            )
+            .unwrap();
+        exchange
+            .add_fock(input, &mut [Array2::zeros(overlap.dim())])
+            .unwrap();
+        let shell_adjoint = exchange.last_shell_potential_handoff.as_ref().unwrap();
+        assert!((term.energy - scalar).abs() < 1.0e-13);
+        assert!(term.hessian.iter().any(|h| h.abs() > 1.0e-6));
+        assert!(split.explicit_mulliken_bocorr_gradient[[1, 0]].abs() > 1.0e-7);
+        for (x, ds) in metric.first.iter().enumerate() {
+            let mut expected = split.explicit_mulliken_bocorr_gradient[[x / 3, x % 3]];
+            for ((mu, nu), &value) in ds.indexed_iter() {
+                expected -= value
+                    * (split.overlap_handoff_adjoint[[mu, nu]]
+                        + density[0][[mu, nu]] * shell_adjoint[basis.ao2sh[nu]]);
+            }
+            assert!((term.gradient[x] - expected).abs() < 1.0e-12);
+            for y in 0..6 {
+                assert!((term.hessian[[x, y]] - term.hessian[[y, x]]).abs() < 1.0e-12);
+            }
+            for axis in 0..3 {
+                assert!((term.hessian[[x, axis]] + term.hessian[[x, 3 + axis]]).abs() < 1.0e-12);
+            }
+        }
+    }
 }
