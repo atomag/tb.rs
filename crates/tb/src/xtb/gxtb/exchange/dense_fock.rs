@@ -3,6 +3,8 @@ use crate::xtb::gxtb;
 
 #[path = "curvature.rs"]
 mod curvature;
+#[path = "../scf/exchange_response.rs"]
+pub(crate) mod exchange_response;
 
 /// Named scalar pieces of the g-xTB exchange boundary.
 #[derive(Debug, Clone, Copy, PartialEq)]

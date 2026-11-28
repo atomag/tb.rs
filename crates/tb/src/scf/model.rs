@@ -9,12 +9,13 @@
 use crate::basis::BasisSet;
 use crate::coulomb::multipole::MultipoleInputScratch;
 use crate::electronic::ElectronicState;
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
 use crate::scf::execution::ScfExecutionHooks;
 use crate::scf::potential::ScfPotentialScratch;
 use mctc::env::Real;
 use mctc::io::Structure;
-use ndarray::Array1;
+use ndarray::{Array1, Array2};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct ScfMethodEnergy {
@@ -79,6 +80,40 @@ pub(crate) trait ScfMethodHooks: ScfExecutionHooks {
         _atom_buffer: &mut Array1<Real>,
     ) -> Result<()> {
         Ok(())
+    }
+
+    /// Add the method potential tangent at the input state.
+    ///
+    /// The response state contains signed changes with reference populations removed.
+    fn add_density_potential_response(
+        &mut self,
+        _input: ScfMethodInput<'_>,
+        _response: &ElectronicState,
+        _potential: &mut ScfPotentialScratch,
+        _multipole_input: &mut MultipoleInputScratch,
+        _atom_buffer: &mut Array1<Real>,
+    ) -> Result<()> {
+        if self.has_shell_charge_state() || self.has_anisotropic_state() {
+            return Err(Error::UnsupportedProperty(
+                "SCF method potential has no analytical density response".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Add the dense AO Fock tangent at fixed geometry.
+    ///
+    /// Preserve the accepted Fock state and its generation cache.
+    fn add_dense_fock_response(
+        &mut self,
+        _contribution: &mut dyn DenseFockContribution,
+        _base: DenseFockInput<'_>,
+        _tangent: DenseFockInput<'_>,
+        _fock: &mut [Array2<Real>],
+    ) -> Result<()> {
+        Err(Error::UnsupportedProperty(
+            "dense SCF Fock contribution has no analytical density response".into(),
+        ))
     }
 
     /// Whether `add_potential` deferred host SCC potential storage during SCF

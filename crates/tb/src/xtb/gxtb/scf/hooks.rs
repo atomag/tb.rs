@@ -15,6 +15,9 @@ use crate::scf::execution::{PendingScfFockChannels, ScfExecutionFockInput, ScfEx
 use crate::scf::model::{ScfMethodEnergy, ScfMethodHooks, ScfMethodInput, ScfMethodResponseInput};
 use crate::scf::runtime::prepare_disp_vat_buffer;
 
+#[path = "density_response.rs"]
+mod density_response;
+
 /// Borrowed g-xTB method state used by the production SCF loop.
 pub(crate) struct GxtbScfHooks<'a> {
     aes: &'a Electrostatics,
@@ -83,81 +86,6 @@ impl<'a> GxtbScfHooks<'a> {
     pub(crate) fn without_repulsion(mut self) -> Self {
         self.include_repulsion = false;
         self
-    }
-}
-
-impl GxtbScfHooks<'_> {
-    /// Exact Jacobian-vector product of the g-xTB SCC potential (restricted or
-    /// unrestricted charge + magnetization channels) along the charge/moment
-    /// change carried by `response`.
-    ///
-    /// `input.wavefunction` supplies the base charges. AES and collinear spin
-    /// polarization are homogeneous and quadratic in the atomic moments and
-    /// shell magnetizations respectively, so their tangents are the same linear
-    /// potential maps applied to `response`. The shell-TB and repulsion
-    /// tangents use their analytic second derivatives on the charge channel.
-    pub(crate) fn add_potential_response(
-        &mut self,
-        input: ScfMethodInput<'_>,
-        response: &crate::electronic::ElectronicState,
-        potential: &mut crate::scf::potential::ScfPotentialScratch,
-        multipole_input: &mut crate::coulomb::multipole::MultipoleInputScratch,
-        atom_buffer: &mut ndarray::Array1<Real>,
-    ) -> Result<()> {
-        let nspin = input.wavefunction.nspin.max(1);
-        if (nspin != 1 && nspin != 2) || response.nspin.max(1) != nspin {
-            return Err(Error::InvalidInput(
-                "g-xTB analytic potential response requires matching nspin in {1, 2}"
-                    .to_string(),
-            ));
-        }
-        let nat = input.structure.natoms;
-        if nat > 0 {
-            let moments = multipole_input.prepare(response, nat, 0)?;
-            self.aes.accumulate_potential_into(
-                input.structure,
-                moments.charges.as_ref(),
-                moments.dipoles,
-                moments.quadrupoles_fortran,
-                potential,
-                0,
-            )?;
-        }
-        self.shell_charge.add_potential_response_into(
-            input.basis,
-            input.wavefunction,
-            response,
-            potential,
-        )?;
-        if nspin == 2 {
-            self.spin.add_potential_into(response, potential)?;
-        }
-        if self.include_repulsion {
-            if let Some(prepared) = self.pre_scf {
-                let charges = input.wavefunction.qat[0].as_slice().ok_or_else(|| {
-                    Error::InvalidInput("g-xTB repulsion response needs contiguous charges".into())
-                })?;
-                let dq = response.qat[0].as_slice().ok_or_else(|| {
-                    Error::InvalidInput("g-xTB repulsion response needs contiguous charge change".into())
-                })?;
-                prepare_disp_vat_buffer(atom_buffer, nat);
-                let buffer = atom_buffer.as_slice_mut().ok_or_else(|| {
-                    Error::InvalidInput("g-xTB repulsion response scratch is not contiguous".into())
-                })?;
-                self.model
-                    .repulsion_charge_potential_response_from_pre_scf_state_with_charges(
-                        &prepared.state,
-                        charges,
-                        dq,
-                        self.model_cache,
-                        buffer,
-                    )?;
-                for (iat, value) in buffer.iter().copied().enumerate().take(nat) {
-                    potential.vat[[iat, 0]] += value;
-                }
-            }
-        }
-        Ok(())
     }
 }
 
@@ -811,6 +739,8 @@ impl ScfMethodHooks for GxtbScfHooks<'_> {
 impl ScfExecutionHooks for OwnedGxtbScfHooks {}
 
 impl ScfMethodHooks for OwnedGxtbScfHooks {
+    density_response::density_response_methods!();
+
     fn supports_returned_state_fock_check(&self) -> bool {
         true
     }

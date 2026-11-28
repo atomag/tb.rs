@@ -301,8 +301,9 @@ fn dense_fock_reborrow<'a>(
 }
 
 struct ScfAoSigmaResponse<'a> {
-    base_wfn: &'a ElectronicState,
-    hamiltonian: &'a CoreHamiltonian,
+    base_wfn: ElectronicState,
+    response_wfn: ElectronicState,
+    use_generic_shell_coulomb: bool,
     gfn2_model: bool,
     gxtb_fock_storage: bool,
     structure: &'a Structure,
@@ -311,7 +312,6 @@ struct ScfAoSigmaResponse<'a> {
     integrals: &'a crate::electronic::integrals::HamiltonianIntegrals,
     sparse_cache: &'a crate::electronic::integrals::SparseIntegralKernelCache,
     projection_cache: &'a crate::electronic::integrals::MullikenProjectionCache,
-    coulomb: Option<&'a EffectiveCoulomb>,
     local_shell_coulomb_cache: Option<ShellCoulombCache>,
     spin_polarization: Option<&'a SpinPolarization>,
     method_hooks: Box<dyn ScfMethodHooks>,
@@ -321,9 +321,7 @@ struct ScfAoSigmaResponse<'a> {
     interactions: Option<&'a InteractionList>,
     include_stabilizers: bool,
     dispersion: Option<&'a D4Dispersion>,
-    external_electric_field: Option<[f64; 3]>,
     local_dispersion_cache: Option<ContainerCache>,
-    local_interaction_cache: Option<ContainerCache>,
     dense_fock: Option<&'a mut dyn DenseFockContribution>,
     scratch: ScfScratch,
     zero_h0: Array2<f64>,
@@ -353,13 +351,19 @@ impl<'a> ScfAoSigmaResponse<'a> {
         interactions: Option<&'a InteractionList>,
         include_stabilizers: bool,
         dispersion: Option<&'a D4Dispersion>,
-        external_electric_field: Option<[f64; 3]>,
+        _external_electric_field: Option<[f64; 3]>,
         dense_fock: Option<&'a mut dyn DenseFockContribution>,
         temperature: f64,
         timing: Option<&'a mut ScfTimingSummary>,
     ) -> Result<Self> {
         let nao = overlap.nrows();
         let nspin = base_wfn.nspin.max(1);
+        let mut base_wfn = base_wfn.clone();
+        base_wfn.refresh_mulliken_channels_from_integrals_precomputed(
+            integrals,
+            sparse_cache,
+            projection_cache,
+        );
         let method_hooks = method_hooks.fork_for_response(ScfMethodResponseInput {
             structure,
             basis,
@@ -380,9 +384,15 @@ impl<'a> ScfAoSigmaResponse<'a> {
             None
         };
 
+        let mut response_wfn = base_wfn.clone();
+        response_wfn.n0sh.fill(0.0);
         Ok(Self {
             base_wfn,
-            hamiltonian,
+            response_wfn,
+            use_generic_shell_coulomb:
+                crate::scf::coulomb_boundary::uses_generic_shell_coulomb_for_structure(
+                    hamiltonian, structure,
+                ),
             gfn2_model,
             gxtb_fock_storage,
             structure,
@@ -391,7 +401,6 @@ impl<'a> ScfAoSigmaResponse<'a> {
             integrals,
             sparse_cache,
             projection_cache,
-            coulomb,
             local_shell_coulomb_cache,
             spin_polarization,
             method_hooks,
@@ -401,9 +410,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
             interactions,
             include_stabilizers,
             dispersion,
-            external_electric_field,
             local_dispersion_cache,
-            local_interaction_cache: interactions.map(|_| ContainerCache::new()),
             dense_fock,
             scratch: ScfScratch::new(structure, basis, nao, nspin),
             zero_h0: Array2::<f64>::zeros((nao, nao)),
@@ -437,7 +444,6 @@ impl<'a> ScfAoSigmaResponse<'a> {
         interactions: Option<&'a InteractionList>,
         include_stabilizers: bool,
         dispersion: Option<&'a D4Dispersion>,
-        external_electric_field: Option<[f64; 3]>,
         dense_fock: Option<&'a mut dyn DenseFockContribution>,
         temperature: f64,
         timing: Option<&'a mut ScfTimingSummary>,
@@ -496,7 +502,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
                 interactions,
                 include_stabilizers,
                 dispersion,
-                external_electric_field,
+                None,
                 dense_fock,
                 temperature,
                 timing,
@@ -523,7 +529,7 @@ impl<'a> ScfAoSigmaResponse<'a> {
                 interactions,
                 include_stabilizers,
                 dispersion,
-                external_electric_field,
+                None,
                 dense_fock,
                 temperature,
                 timing,
@@ -531,213 +537,58 @@ impl<'a> ScfAoSigmaResponse<'a> {
         }
     }
 
-    fn response_wavefunction(
-        &self,
-        problem: &OrbitalRotationProblem,
-        density_response: &[Array2<f64>],
-    ) -> Result<ElectronicState> {
-        let nspin = problem.nspin();
-        if self.base_wfn.density.len() < nspin || density_response.len() < nspin {
-            return Err(Error::InvalidInput(format!(
-                "TRAH AO sigma needs {nspin} density channels, got base={} response={}",
-                self.base_wfn.density.len(),
-                density_response.len()
-            )));
-        }
-        let mut response_wfn = self.base_wfn.clone();
-        response_wfn.nspin = nspin;
-        for (spin, delta) in density_response.iter().enumerate().take(nspin) {
-            let base = self.base_wfn.density.get(spin).ok_or_else(|| {
-                Error::InvalidInput(format!("missing base density channel {spin}"))
-            })?;
-            if base.dim() != delta.dim() {
-                return Err(Error::InvalidInput(format!(
-                    "TRAH AO sigma density channel {spin} shape mismatch: base {:?}, response {:?}",
-                    base.dim(),
-                    delta.dim()
-                )));
-            }
-            response_wfn.density[spin] = delta.clone();
-        }
-        response_wfn.refresh_mulliken_channels_from_integrals_precomputed(
-            self.integrals,
-            self.sparse_cache,
-            self.projection_cache,
-        );
-        remove_static_reference_charges_from_response(&mut response_wfn);
-        Ok(response_wfn)
-    }
-
-    fn shifted_wavefunction(
-        &self,
-        problem: &OrbitalRotationProblem,
-        density_response: &[Array2<f64>],
-        scale: f64,
-    ) -> Result<ElectronicState> {
-        let nspin = problem.nspin();
-        if self.base_wfn.density.len() < nspin || density_response.len() < nspin {
-            return Err(Error::InvalidInput(format!(
-                "TRAH AO sigma needs {nspin} density channels, got base={} response={}",
-                self.base_wfn.density.len(),
-                density_response.len()
-            )));
-        }
-        let mut response_wfn = self.base_wfn.clone();
-        response_wfn.nspin = nspin;
-        for (spin, delta) in density_response.iter().enumerate().take(nspin) {
-            let base = self.base_wfn.density.get(spin).ok_or_else(|| {
-                Error::InvalidInput(format!("missing base density channel {spin}"))
-            })?;
-            if base.dim() != delta.dim() {
-                return Err(Error::InvalidInput(format!(
-                    "TRAH AO sigma density channel {spin} shape mismatch: base {:?}, response {:?}",
-                    base.dim(),
-                    delta.dim()
-                )));
-            }
-            let mut density = base.clone();
-            density.scaled_add(scale, delta);
-            response_wfn.density[spin] = density;
-        }
-        response_wfn.refresh_mulliken_channels_from_integrals_precomputed(
-            self.integrals,
-            self.sparse_cache,
-            self.projection_cache,
-        );
-        Ok(response_wfn)
-    }
-
-    fn build_density_dependent_focks(
+    fn response_focks_for_density_response(
         &mut self,
-        response_wfn: &ElectronicState,
-        nspin: usize,
+        problem: &OrbitalRotationProblem,
+        density_response: &[Array2<f64>],
     ) -> Result<Vec<Array2<f64>>> {
-        #[cfg(test)]
-        increment_trah_ao_sigma_fd_fock_builds();
-        let started = Instant::now();
-        let nao = self.overlap.nrows();
-        let shell_cache = self.local_shell_coulomb_cache.as_mut();
-        update_scc_potential_for_fock_with_method_hooks(
-            self.hamiltonian,
-            response_wfn,
-            self.structure,
-            self.basis,
-            self.coulomb,
-            shell_cache,
-            self.spin_polarization,
-            self.method_hooks.as_mut(),
-            self.cn,
-            self.third_order,
-            self.multipole,
-            self.interactions,
-            self.include_stabilizers,
-            self.dispersion,
-            self.external_electric_field,
-            self.local_dispersion_cache.as_mut(),
-            self.local_interaction_cache.as_mut(),
-            &mut self.scratch,
-        )?;
-
-        let mut response_focks = vec![Array2::<f64>::zeros((nao, nao)); nspin.max(1)];
-        build_ao_fock_channels_from_scratch(
-            &mut response_focks,
-            nspin,
-            self.gxtb_fock_storage,
-            &self.zero_h0,
-            self.overlap,
-            &self.scratch.scc_potential,
-            self.basis,
-            self.integrals,
-            self.sparse_cache,
-        )?;
-        for fock in &mut response_focks {
-            symmetrize_fock_storage(fock);
-        }
-        if let Some(contribution) = self.dense_fock.as_deref_mut() {
-            let active_nspin = nspin.max(1);
-            if response_focks.len() != active_nspin {
-                return Err(Error::InvalidInput(format!(
-                    "TRAH response Fock channel mismatch: got {}, expected {active_nspin}",
-                    response_focks.len()
-                )));
-            }
-            add_dense_fock_contribution_to_channels(
-                contribution,
-                self.structure,
-                self.basis,
-                self.overlap,
-                &response_wfn.density,
-                active_nspin,
-                response_wfn.qsh.first().map(|charges| charges.view()),
-                None,
-                &mut response_focks[..active_nspin],
-            )?;
-        }
-        if let Some(stats) = self.timing.as_deref_mut() {
-            stats.trah_sigma_fock_time += started.elapsed();
-            stats.trah_sigma_fock_builds += 1;
-        }
-        Ok(response_focks)
-    }
-
-    fn finite_difference_response_focks(
-        &mut self,
-        problem: &OrbitalRotationProblem,
-        density_response: &[Array2<f64>],
-        scale: f64,
-    ) -> Result<Vec<Array2<f64>>> {
-        let plus_wfn = self.shifted_wavefunction(problem, density_response, scale)?;
-        let minus_wfn = self.shifted_wavefunction(problem, density_response, -scale)?;
-        let plus_focks = self.build_density_dependent_focks(&plus_wfn, problem.nspin())?;
-        let minus_focks = self.build_density_dependent_focks(&minus_wfn, problem.nspin())?;
-        let denom = 2.0 * scale;
-        Ok(plus_focks
-            .into_iter()
-            .zip(minus_focks)
-            .map(|(mut plus, minus)| {
-                plus -= &minus;
-                plus.mapv_inplace(|value| value / denom);
-                plus
-            })
-            .collect())
-    }
-
-    fn density_response_max_abs(density_response: &[Array2<f64>]) -> Result<f64> {
-        let mut max_abs = 0.0_f64;
-        for density in density_response {
-            for value in density {
-                if !value.is_finite() {
-                    return Err(Error::Numerical(
-                        "TRAH AO sigma density response contains a non-finite value".to_string(),
-                    ));
-                }
-                max_abs = max_abs.max(value.abs());
-            }
-        }
-        Ok(max_abs)
-    }
-
-    fn analytic_gfn2_response_focks(
-        &mut self,
-        problem: &OrbitalRotationProblem,
-        density_response: &[Array2<f64>],
-    ) -> Result<Option<Vec<Array2<f64>>>> {
-        if self.has_uncovered_analytic_response_terms() {
-            return Ok(None);
-        }
-        if !self.gfn2_model
-            || problem.nspin() > 2
-            || self.method_hooks.has_shell_charge_state()
-            || self.method_hooks.has_anisotropic_state()
+        let nspin = problem.nspin();
+        if nspin != self.base_wfn.nspin.max(1)
+            || !(1..=2).contains(&nspin)
+            || density_response.len() != nspin
+            || density_response
+                .iter()
+                .any(|d| d.dim() != self.overlap.dim())
         {
-            return Ok(None);
+            return Err(Error::InvalidInput(
+                "TRAH density response must match the base spin and AO layout".into(),
+            ));
         }
-        let (Some(third_order), Some(multipole)) = (self.third_order, self.multipole) else {
-            return Ok(None);
-        };
+        let nao = self.overlap.nrows();
+        let mut response_focks = vec![Array2::zeros((nao, nao)); nspin];
+        let mut active = false;
+        for &value in density_response.iter().flatten() {
+            if !value.is_finite() {
+                return Err(Error::Numerical(
+                    "TRAH AO sigma density response contains a non-finite value".into(),
+                ));
+            }
+            active |= value != 0.0;
+        }
+        if !active {
+            return Ok(response_focks);
+        }
+        if let Some(term) = self.interactions.into_iter().flatten().find(|term| {
+            self.include_stabilizers
+                || term.role() != crate::container::InteractionRole::ScfStabilizer
+        }) {
+            return Err(Error::UnsupportedProperty(format!(
+                "TRAH interaction {} has no analytical density response",
+                term.label()
+            )));
+        }
+
         let started = Instant::now();
         // H0 and the applied electric field are constant in the density response.
-        let response_wfn = self.response_wavefunction(problem, density_response)?;
+        let response_wfn = &mut self.response_wfn;
+        for (target, change) in response_wfn.density.iter_mut().zip(density_response) {
+            target.assign(change);
+        }
+        response_wfn.refresh_mulliken_channels_from_integrals_precomputed(
+            self.integrals,
+            self.sparse_cache,
+            self.projection_cache,
+        );
         self.scratch
             .ensure_scc_potential(self.structure, self.basis, problem.nspin());
         let ScfScratch {
@@ -749,47 +600,68 @@ impl<'a> ScfAoSigmaResponse<'a> {
         scc_potential.reset();
         if let Some(shell_cache) = self.local_shell_coulomb_cache.as_mut() {
             let qsh = response_wfn.qsh.first().ok_or_else(|| {
-                Error::InvalidInput("GFN2 analytic response needs a shell-charge channel".into())
+                Error::InvalidInput("TRAH response needs a shell-charge channel".into())
             })?;
             shell_cache.accumulate_potential_into(qsh, scc_potential.vsh.column_mut(0))?;
-        } else {
+        } else if self.use_generic_shell_coulomb {
             let vsh = crate::xtb::gfn2::charge::shell::potential(
                 self.structure,
                 self.basis,
-                &response_wfn,
+                response_wfn,
             );
             scc_potential.vsh.column_mut(0).assign(&vsh);
         }
-        add_third_order_response_potential(
-            third_order,
-            self.base_wfn,
-            &response_wfn,
-            self.structure,
-            scc_potential,
-        );
-        crate::scf::scc_potential::add_gfn2_multipole_potential_terms(
-            &response_wfn,
-            self.structure,
-            self.cn,
-            multipole,
+        if self.gfn2_model {
+            let third_order = self.third_order.ok_or_else(|| {
+                Error::InvalidInput(
+                    "TRAH requires the prepared GFN2 third-order interaction".into(),
+                )
+            })?;
+            let multipole = self.multipole.ok_or_else(|| {
+                Error::InvalidInput("TRAH requires the prepared GFN2 multipole model".into())
+            })?;
+            add_third_order_response_potential(
+                third_order,
+                &self.base_wfn,
+                response_wfn,
+                self.structure,
+                scc_potential,
+            );
+            crate::scf::scc_potential::add_gfn2_multipole_potential_terms(
+                response_wfn,
+                self.structure,
+                self.cn,
+                multipole,
+                scc_potential,
+                multipole_input,
+            )?;
+        }
+        if let Some(interaction) = self.spin_polarization {
+            interaction.add_potential(self.structure, response_wfn, scc_potential);
+        }
+        self.method_hooks.add_density_potential_response(
+            crate::scf::model::ScfMethodInput {
+                structure: self.structure,
+                basis: self.basis,
+                wavefunction: &self.base_wfn,
+            },
+            response_wfn,
             scc_potential,
             multipole_input,
+            disp_vat,
         )?;
-        if let Some(interaction) = self.spin_polarization {
-            interaction.add_potential(self.structure, &response_wfn, scc_potential);
-        }
         if let Some(dispersion) = self.dispersion {
             let dcache = self.local_dispersion_cache.as_mut().ok_or_else(|| {
                 Error::InvalidInput(
-                    "GFN2 analytic D4 response requires a prepared dispersion cache".to_string(),
+                    "TRAH D4 response requires a prepared dispersion cache".to_string(),
                 )
             })?;
             prepare_disp_vat_buffer(disp_vat, self.structure.natoms);
             dispersion.accumulate_scf_potential_response(
                 self.structure,
                 dcache,
-                self.base_wfn,
-                &response_wfn,
+                &self.base_wfn,
+                response_wfn,
                 disp_vat,
             )?;
             for (iat, v) in disp_vat
@@ -803,8 +675,6 @@ impl<'a> ScfAoSigmaResponse<'a> {
         }
         prepare_shell_potential_for_fock(scc_potential, self.basis, self.structure);
 
-        let nao = self.overlap.nrows();
-        let mut response_focks = vec![Array2::<f64>::zeros((nao, nao)); problem.nspin().max(1)];
         build_ao_fock_channels_from_scratch(
             &mut response_focks,
             problem.nspin(),
@@ -819,45 +689,32 @@ impl<'a> ScfAoSigmaResponse<'a> {
         for fock in &mut response_focks {
             symmetrize_fock_storage(fock);
         }
+        if let Some(contribution) = self.dense_fock.as_deref_mut() {
+            let base = DenseFockInput {
+                structure: self.structure,
+                basis: self.basis,
+                overlap: self.overlap,
+                density: &self.base_wfn.density,
+                nspin,
+                charge_shell_charges: self.base_wfn.qsh.first().map(|q| q.view()),
+            };
+            let tangent = DenseFockInput {
+                density: &response_wfn.density,
+                charge_shell_charges: response_wfn.qsh.first().map(|q| q.view()),
+                ..base
+            };
+            self.method_hooks.add_dense_fock_response(
+                contribution,
+                base,
+                tangent,
+                &mut response_focks,
+            )?;
+        }
         if let Some(stats) = self.timing.as_deref_mut() {
             stats.trah_sigma_fock_time += started.elapsed();
             stats.trah_sigma_fock_builds += 1;
         }
-        Ok(Some(response_focks))
-    }
-
-    fn has_uncovered_analytic_response_terms(&self) -> bool {
-        self.interactions
-            .map(|interactions| {
-                interactions.into_iter().any(|term| {
-                    self.include_stabilizers
-                        || term.role() != crate::container::InteractionRole::ScfStabilizer
-                })
-            })
-            .unwrap_or(false)
-            || self.dense_fock.is_some()
-    }
-
-    fn response_focks_for_density_response(
-        &mut self,
-        problem: &OrbitalRotationProblem,
-        density_response: &[Array2<f64>],
-    ) -> Result<Vec<Array2<f64>>> {
-        let max_abs = Self::density_response_max_abs(density_response)?;
-        if max_abs == 0.0 {
-            let nao = self.overlap.nrows();
-            return Ok(vec![
-                Array2::<f64>::zeros((nao, nao));
-                problem.nspin().max(1)
-            ]);
-        }
-        if let Some(response_focks) =
-            self.analytic_gfn2_response_focks(problem, density_response)?
-        {
-            return Ok(response_focks);
-        }
-        let scale = TRAH_AO_SIGMA_FD_STEP / max_abs.max(1.0);
-        self.finite_difference_response_focks(problem, density_response, scale)
+        Ok(response_focks)
     }
 
     fn record_sigma_call(&mut self, started: Instant) {
@@ -865,43 +722,6 @@ impl<'a> ScfAoSigmaResponse<'a> {
             stats.trah_sigma_calls += 1;
             stats.trah_sigma_time += started.elapsed();
         }
-    }
-}
-
-fn remove_static_reference_charges_from_response(wfn: &mut ElectronicState) {
-    let nref = wfn.n0sh.len();
-    assert_eq!(
-        wfn.qsh.len(),
-        wfn.nspin.max(1),
-        "response shell-charge channel count mismatch"
-    );
-    assert_eq!(
-        wfn.qat.len(),
-        wfn.nspin.max(1),
-        "response atom-charge channel count mismatch"
-    );
-    assert_eq!(
-        wfn.shell_to_atom.len(),
-        nref,
-        "response shell-to-atom map length mismatch"
-    );
-    let qsh = &mut wfn.qsh[0];
-    let qat = &mut wfn.qat[0];
-    assert_eq!(
-        qsh.len(),
-        nref,
-        "response shell-charge length does not match reference populations"
-    );
-    for ish in 0..nref {
-        let reference = wfn.n0sh[ish];
-        qsh[ish] -= reference;
-        let iat = wfn.shell_to_atom[ish];
-        assert!(
-            iat < qat.len(),
-            "response shell-to-atom index {iat} is out of range for {} atoms",
-            qat.len()
-        );
-        qat[iat] -= reference;
     }
 }
 

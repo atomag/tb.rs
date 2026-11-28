@@ -117,8 +117,8 @@ fn gxtb_optimizers_virtual_frame() {
         assert_eq!(basis.nao(), 104, "exercise profitable occupied-only range");
         let mut settings = ScfSettings::default();
         settings.convergence.max_iter = 3;
-        settings.convergence.energy = 1e-10;
-        settings.convergence.density = 1e-8;
+        settings.convergence.energy_tolerance = 1e-10;
+        settings.convergence.density_tolerance = 1e-8;
         settings.temperature = 0.0;
         settings.execution.range_i_enabled = true;
         settings.trah.enabled = trah;
@@ -1153,19 +1153,15 @@ fn deterministic_sigma_probe_step(problem: &OrbitalRotationProblem) -> Array1<f6
     step
 }
 
-fn assert_gfn2_pbc_sigma_uses_analytic_response(
-    label: &str,
-    filename: &str,
-    num_unpaired: usize,
-) {
+fn assert_gfn2_pbc_sigma_uses_analytic_response(label: &str, filename: &str, num_unpaired: usize) {
     let mut structure = read_periodic_parity_structure_for_scf_driver(filename);
     structure.num_unpaired = num_unpaired;
     let (basis, h0, coulomb_model, mut prepared) = prepare_gfn2_trace_state(&structure);
     let spin_polarization = SpinPolarization::new(&structure, &basis);
     let mut settings = ScfSettings::default();
     settings.convergence.max_iter = 1;
-    settings.convergence.energy = -1.0;
-    settings.convergence.density = -1.0;
+    settings.convergence.energy_tolerance = -1.0;
+    settings.convergence.density_tolerance = -1.0;
     settings.collect_macrocycle_traces = true;
 
     let result = run_prepared_coulomb_scf(
@@ -1241,8 +1237,6 @@ fn assert_gfn2_pbc_sigma_uses_analytic_response(
         !problem.layout.is_empty(),
         "{label} should expose occupied-virtual TRAH pairs"
     );
-    let step = deterministic_sigma_probe_step(&problem);
-    reset_trah_ao_sigma_fd_fock_builds();
     let mut ao_response = ScfAoSigmaResponse::new(
         &result.wavefunction,
         &h0,
@@ -1267,28 +1261,47 @@ fn assert_gfn2_pbc_sigma_uses_analytic_response(
         false,
         None,
         None,
-        None,
         0.0,
         None,
     )
     .unwrap_or_else(|err| panic!("construct {label} AO sigma response: {err}"));
-    let density_response = problem
-        .density_response(step.view())
-        .unwrap_or_else(|err| panic!("build {label} density response: {err}"));
+    let nao = basis.nao();
+    let [first, second] = [0, 1].map(|seed| {
+        (0..nspin)
+            .map(|spin| Array2::from_shape_fn((nao, nao), |(mu, nu)| {
+                let phase = 1 + mu.min(nu) * (seed + 2) + mu.max(nu) * 17 + 3 * spin;
+                0.02 * (phase as f64).cos()
+            }))
+            .collect::<Vec<_>>()
+    });
+    assert_trah_response_linearity_and_reciprocity(&problem, &mut ao_response, &first, &second);
+}
+
+fn assert_trah_response_linearity_and_reciprocity(
+    problem: &OrbitalRotationProblem,
+    response: &mut ScfAoSigmaResponse<'_>,
+    first: &[Array2<f64>],
+    second: &[Array2<f64>],
+) {
+    let mixed: Vec<_> = first.iter().zip(second).map(|(u, v)| u * 0.3 - v * 0.7).collect();
+    let [first_fock, second_fock, mixed_fock] = [first, second, &mixed].map(|direction| {
+        response.response_focks_for_density_response(problem, direction).unwrap()
+    });
+    let mut first_second = 0.0;
+    let mut second_first = 0.0;
+    let mut norm = 0.0;
+    for spin in 0..problem.nspin() {
+        let linear = &first_fock[spin] * 0.3 - &second_fock[spin] * 0.7;
+        assert!(max_abs_matrix_diff(&linear, &mixed_fock[spin]) < 1e-10);
+        assert!(max_abs_matrix_diff(&first_fock[spin], &first_fock[spin].t().to_owned()) < 1e-12);
+        first_second += (&first[spin] * &second_fock[spin]).sum();
+        second_first += (&second[spin] * &first_fock[spin]).sum();
+        norm += (&first_fock[spin] * &first_fock[spin]).sum();
+    }
+    assert!(norm > 1e-12);
     assert!(
-        ao_response
-            .analytic_gfn2_response_focks(&problem, &density_response)
-            .unwrap_or_else(|err| panic!("build {label} analytic response Focks: {err}"))
-            .is_some(),
-        "{label} GFN2 PBC TRAH AO sigma should have an analytic response path"
-    );
-    ao_response
-        .response_focks(&problem, step.view())
-        .unwrap_or_else(|err| panic!("build {label} AO response Focks: {err}"));
-    assert_eq!(
-        trah_ao_sigma_fd_fock_builds(),
-        0,
-        "{label} GFN2 PBC TRAH AO sigma should use the analytic response path"
+        (first_second - second_first).abs() < 1e-10,
+        "TRAH reciprocity: {first_second:e} versus {second_first:e}"
     );
 }
 
@@ -2486,8 +2499,8 @@ fn scf_info_orbital_gradient_uses_commutator_error() {
     let geometry = geometry.as_problem();
     let mut settings = ScfSettings::default();
     settings.convergence.max_iter = 2;
-    settings.convergence.energy = -1.0;
-    settings.convergence.density = -1.0;
+    settings.convergence.energy_tolerance = -1.0;
+    settings.convergence.density_tolerance = -1.0;
     settings.collect_info = true;
     settings.collect_macrocycle_traces = true;
 
@@ -2726,8 +2739,8 @@ fn gxtb_restricted_cycle2_fock_does_not_reuse_stale_mo_triangle() {
     let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
     let mut settings = ScfSettings::default();
     settings.convergence.max_iter = 2;
-    settings.convergence.energy = -1.0;
-    settings.convergence.density = -1.0;
+    settings.convergence.energy_tolerance = -1.0;
+    settings.convergence.density_tolerance = -1.0;
     settings.collect_info = false;
     settings.collect_macrocycle_traces = true;
 
@@ -3183,8 +3196,8 @@ fn gxtb_exhausted_scf_retains_terminal_residuals_with_and_without_info() {
         let collected = terminal.clone();
         let mut settings = ScfSettings::default();
         settings.convergence.max_iter = 2;
-        settings.convergence.energy = 1e-30;
-        settings.convergence.density = 1e-30;
+        settings.convergence.energy_tolerance = 1e-30;
+        settings.convergence.density_tolerance = 1e-30;
         settings.collect_info = collect_info;
         settings.progress_callback = Some(crate::scf::ScfProgressCallback::new(move |row| {
             *collected.lock().unwrap() = Some(row);
@@ -3221,8 +3234,8 @@ fn gxtb_explicit_level_shift_is_after_diis_and_before_eigensolve() {
 
     let mut settings = ScfSettings::default();
     settings.convergence.max_iter = 4;
-    settings.convergence.energy = -1.0;
-    settings.convergence.density = -1.0;
+    settings.convergence.energy_tolerance = -1.0;
+    settings.convergence.density_tolerance = -1.0;
     settings.collect_info = false;
     settings.collect_macrocycle_traces = true;
     settings.level_shift = Some(0.20);
@@ -3809,8 +3822,8 @@ fn gfn2_water_trah_builds_ao_basis_sigma_response() {
 
     let mut settings = ScfSettings::default();
     settings.convergence.max_iter = 2;
-    settings.convergence.energy = -1.0;
-    settings.convergence.density = -1.0;
+    settings.convergence.energy_tolerance = -1.0;
+    settings.convergence.density_tolerance = -1.0;
     settings.collect_info = true;
     settings.trah.enabled = true;
     settings.trah.trust_radius = 0.05;
@@ -3842,9 +3855,8 @@ fn gfn2_water_trah_builds_ao_basis_sigma_response() {
 }
 
 #[test]
-fn gfn2_water_trah_uses_analytic_sigma_without_finite_difference_fock_builds() {
+fn gfn2_water_trah_preserves_the_trust_region_step_records() {
     reset_trah_ao_sigma_response_calls();
-    reset_trah_ao_sigma_fd_fock_builds();
     let structure = water_structure_for_gfn2_trace();
     let basis = BasisSet::new_gfn2(&structure).unwrap();
     let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
@@ -3856,8 +3868,8 @@ fn gfn2_water_trah_uses_analytic_sigma_without_finite_difference_fock_builds() {
 
     let mut settings = ScfSettings::default();
     settings.convergence.max_iter = 2;
-    settings.convergence.energy = -1.0;
-    settings.convergence.density = -1.0;
+    settings.convergence.energy_tolerance = -1.0;
+    settings.convergence.density_tolerance = -1.0;
     settings.collect_info = true;
     settings.trah.enabled = true;
     settings.trah.trust_radius = 0.05;
@@ -3885,18 +3897,12 @@ fn gfn2_water_trah_uses_analytic_sigma_without_finite_difference_fock_builds() {
         trah_ao_sigma_response_calls() > 0,
         "GFN2 TRAH should build AO-basis sigma response vectors"
     );
-    assert_eq!(
-        trah_ao_sigma_fd_fock_builds(),
-        0,
-        "GFN2 TRAH AO sigma should use the analytic response path, not finite-difference Fock rebuilds"
-    );
     assert!(result.energy.is_finite());
 }
 
 #[test]
 fn gfn2_water_trah_uses_analytic_sigma_with_empty_interactions_and_d4_dispersion() {
     reset_trah_ao_sigma_response_calls();
-    reset_trah_ao_sigma_fd_fock_builds();
     let structure = water_structure_for_gfn2_trace();
     let basis = BasisSet::new_gfn2(&structure).unwrap();
     let h0 = CoreHamiltonian::new_gfn2(&structure, &basis).unwrap();
@@ -3915,8 +3921,8 @@ fn gfn2_water_trah_uses_analytic_sigma_with_empty_interactions_and_d4_dispersion
 
     let mut settings = ScfSettings::default();
     settings.convergence.max_iter = 2;
-    settings.convergence.energy = -1.0;
-    settings.convergence.density = -1.0;
+    settings.convergence.energy_tolerance = -1.0;
+    settings.convergence.density_tolerance = -1.0;
     settings.collect_info = true;
     settings.trah.enabled = true;
     settings.trah.trust_radius = 0.05;
@@ -3944,11 +3950,6 @@ fn gfn2_water_trah_uses_analytic_sigma_with_empty_interactions_and_d4_dispersion
         trah_ao_sigma_response_calls() > 0,
         "GFN2 TRAH should build AO-basis sigma response vectors"
     );
-    assert_eq!(
-        trah_ao_sigma_fd_fock_builds(),
-        0,
-        "empty interactions plus GFN2 D4 must stay on the analytic AO sigma path"
-    );
     assert!(result.energy.is_finite());
 }
 
@@ -3960,8 +3961,8 @@ fn gfn2_trah_ao_sigma_zero_step_cancels_constant_potential_terms() {
 
     let mut settings = ScfSettings::default();
     settings.convergence.max_iter = 1;
-    settings.convergence.energy = -1.0;
-    settings.convergence.density = -1.0;
+    settings.convergence.energy_tolerance = -1.0;
+    settings.convergence.density_tolerance = -1.0;
     settings.collect_macrocycle_traces = true;
 
     let result = scf_iterate(&structure, &basis, &h0, &settings)
@@ -4015,7 +4016,6 @@ fn gfn2_trah_ao_sigma_zero_step_cancels_constant_potential_terms() {
         false,
         None,
         None,
-        None,
         0.0,
         None,
     )
@@ -4035,7 +4035,7 @@ fn gfn2_trah_ao_sigma_zero_step_cancels_constant_potential_terms() {
 }
 
 #[test]
-fn trah_ao_sigma_includes_active_dense_fock_response() {
+fn trah_ao_sigma_rejects_dense_fock_without_analytical_response() {
     let structure = Structure::new(
         vec![Element::Hydrogen, Element::Hydrogen],
         vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
@@ -4092,35 +4092,6 @@ fn trah_ao_sigma_includes_active_dense_fock_response() {
         density_response_norm > 0.0,
         "dense Fock sigma regression needs a nonzero density response"
     );
-    let mut baseline_response = ScfAoSigmaResponse::new(
-        &base_wfn,
-        &h0,
-        true,
-        false,
-        &structure,
-        &basis,
-        &geometry.integrals.overlap,
-        &geometry.integrals,
-        &geometry.sparse_kernel_cache,
-        &geometry.mulliken_projection_cache,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(prepared.third_order()),
-        Some(prepared.multipole()),
-        None,
-        false,
-        None,
-        None,
-        None,
-        0.0,
-        None,
-    )
-    .expect("construct baseline AO sigma response");
     let calls = Rc::new(RefCell::new(0usize));
     let mut dense = LinearDensityDenseFock {
         scale: 0.25,
@@ -4149,40 +4120,16 @@ fn trah_ao_sigma_includes_active_dense_fock_response() {
         None,
         false,
         None,
-        None,
         Some(&mut dense),
         0.0,
         None,
     )
     .expect("construct dense AO sigma response");
-    assert!(
-        dense_response.has_uncovered_analytic_response_terms(),
-        "active dense Fock must disable the base analytic shortcut"
-    );
-
-    let baseline_focks = baseline_response
+    let error = dense_response
         .response_focks(&problem, step.view())
-        .expect("build baseline response Focks");
-    let dense_focks = dense_response
-        .response_focks(&problem, step.view())
-        .expect("build dense response Focks");
-
-    assert!(
-        *calls.borrow() > 0,
-        "AO sigma response must call the active dense Fock contribution"
-    );
-    for ((dense_fock, baseline_fock), density) in dense_focks
-        .iter()
-        .zip(baseline_focks.iter())
-        .zip(density_response.iter())
-    {
-        let expected = density.mapv(|value| 0.25 * value);
-        let actual = dense_fock - baseline_fock;
-        assert!(
-            max_abs_matrix_diff(&actual, &expected) < 1.0e-7,
-            "dense Fock derivative must participate in AO sigma"
-        );
-    }
+        .expect_err("dense Fock must supply an analytical tangent");
+    assert!(matches!(error, Error::UnsupportedProperty(_)));
+    assert_eq!(*calls.borrow(), 0);
 }
 
 #[test]
@@ -4195,8 +4142,8 @@ fn gxtb_water_trah_builds_ao_basis_sigma_response() {
 
     let mut settings = ScfSettings::default();
     settings.convergence.max_iter = 2;
-    settings.convergence.energy = -1.0;
-    settings.convergence.density = -1.0;
+    settings.convergence.energy_tolerance = -1.0;
+    settings.convergence.density_tolerance = -1.0;
     settings.collect_info = true;
     settings.trah.enabled = true;
     settings.trah.trust_radius = 0.05;
@@ -4227,53 +4174,84 @@ fn gxtb_water_trah_builds_ao_basis_sigma_response() {
 }
 
 #[test]
-fn gxtb_trah_ao_sigma_zero_step_cancels_constant_potential_terms() {
+fn gxtb_warm_restart_trah_uses_the_analytical_sigma() {
     let structure = water_structure_for_gxtb_trace();
-    let (basis, h0, mut prepared) = prepare_gxtb_trace_state(&structure);
+    let mut calculation = crate::xtb::Gxtb::default()
+        .prepare(structure.clone())
+        .unwrap();
+    let mut options = crate::xtb::ScfOptions::default();
+    assert!(calculation.energy(&options).unwrap().convergence.converged);
 
-    let mut settings = ScfSettings::default();
-    settings.convergence.max_iter = 1;
-    settings.convergence.energy = -1.0;
-    settings.convergence.density = -1.0;
-    settings.collect_macrocycle_traces = true;
+    let mut next = structure;
+    next.positions[1].y += 0.25;
+    calculation
+        .replace_structure(next, crate::xtb::StateReuse::Preserve)
+        .unwrap();
+    options.trah.enabled = true;
+    options.trah.randomize = false;
+    options.trah.max_reduced_dimension = 6;
+    options.max_iter = 10;
+    reset_trah_ao_sigma_response_calls();
+    let energy = calculation.energy(&options).unwrap();
+    assert!(energy.total.is_finite());
+    assert!(trah_ao_sigma_response_calls() > 0);
+}
 
-    let result = run_prepared_coulomb_scf(
-        &structure,
-        &basis,
-        &h0,
-        None,
-        None,
-        &mut settings,
-        &mut prepared,
-        None,
-        None,
-        None,
-        None,
-    )
-    .expect("run one-cycle g-xTB water response baseline");
-    let trace = result
-        .info
-        .macrocycle_traces
-        .last()
-        .expect("one-cycle trace should be recorded");
-    let nspin = result.wavefunction.nspin.max(1);
-    let occupations: Vec<Array1<f64>> = (0..nspin)
-        .map(|spin| {
-            result
-                .wavefunction
-                .logical_occupation(spin)
-                .expect("logical occupations should be available")
-        })
+#[test]
+fn gxtb_trah_restricted_and_unrestricted_response_is_linear_and_reciprocal() {
+    let water = water_structure_for_gxtb_trace();
+    let mut cation = water.clone();
+    cation.total_charge = 1.0;
+    cation.num_unpaired = 1;
+    check_native_gxtb_trah_response(water);
+    check_native_gxtb_trah_response(cation);
+}
+
+#[test]
+fn gxtb_periodic_trah_response_is_linear_and_reciprocal() {
+    let water = water_structure_for_gxtb_trace().with_lattice(
+        Lattice::new(nalgebra::Matrix3::from_diagonal_element(16.0)),
+        PeriodicBoundary::Bulk,
+    );
+    check_native_gxtb_trah_response(water);
+}
+
+fn check_native_gxtb_trah_response(structure: Structure) {
+    let (basis, h0, prepared) = prepare_gxtb_trace_state(&structure);
+    let mut method = crate::xtb::Gxtb::default();
+    let expected_spins = if structure.num_unpaired == 0 { 1 } else { 2 };
+    if expected_spins == 2 {
+        method = method.with_spin_polarization();
+    }
+    let truncation = if structure.periodic == PeriodicBoundary::None {
+        None
+    } else {
+        method = method.with_gamma_exchange_truncation(3.0, 4.0).unwrap();
+        Some(gxtb::GammaExchangeTruncation::new(3.0, 4.0).unwrap())
+    };
+    let mut calculation = method.prepare(structure.clone()).unwrap();
+    let energy = calculation
+        .energy(&crate::xtb::ScfOptions::default())
+        .unwrap();
+    assert!(energy.convergence.converged);
+    let wavefunction = calculation.state().unwrap().unwrap();
+    let nspin = wavefunction.nspin;
+    assert_eq!(nspin, expected_spins);
+    let occupations: Vec<_> = (0..nspin)
+        .map(|spin| wavefunction.logical_occupation(spin).unwrap())
         .collect();
+    // The AO density response uses the orbital chart. The base Fock does not
+    // enter the identity checked here.
+    let focks = vec![Array2::zeros((basis.nao(), basis.nao())); nspin];
     let problem = OrbitalRotationProblem::build(
-        &trace.solved_fock,
-        &result.wavefunction.coeff,
-        &result.wavefunction.emo,
+        &focks,
+        &wavefunction.coeff,
+        &wavefunction.emo,
         &occupations,
         nspin,
-        1.0e-6,
+        1e-6,
     )
-    .expect("build orbital response problem");
+    .unwrap();
 
     let cn = prepared.cn();
     let geometry = prepared
@@ -4288,8 +4266,13 @@ fn gxtb_trah_ao_sigma_zero_step_cancels_constant_potential_terms() {
     let gxtb_spin_polarization = Some(&gxtb.spin_polarization);
     let gxtb_pre_scf_components = gxtb.pre_scf_components.as_deref();
     let gxtb_model = Some(&gxtb.model);
+    let mut exchange = crate::xtb::gxtb::exchange::dense_fock::Fock::
+        from_gxtb_tables_with_gxtb_production_defaults_and_truncation(
+            &structure, &basis, truncation,
+        ).unwrap();
+    let dispersion = D4Dispersion::from_gxtb(&structure);
     let mut ao_response = ScfAoSigmaResponse::new(
-        &result.wavefunction,
+        wavefunction,
         &h0,
         false,
         true,
@@ -4310,14 +4293,20 @@ fn gxtb_trah_ao_sigma_zero_step_cancels_constant_potential_terms() {
         multipole,
         None,
         false,
-        None,
-        None,
-        None,
+        Some(&dispersion),
+        Some(&mut exchange),
         0.0,
         None,
     )
     .expect("construct reusable TRAH AO sigma response");
 
+    assert!(problem.layout.len() > 1);
+    let first_step = deterministic_sigma_probe_step(&problem);
+    let mut second_step = Array1::zeros(problem.layout.len());
+    second_step[1] = 1.0;
+    let first = problem.density_response(first_step.view()).unwrap();
+    let second = problem.density_response(second_step.view()).unwrap();
+    assert_trah_response_linearity_and_reciprocity(&problem, &mut ao_response, &first, &second);
     let zero_step = Array1::<f64>::zeros(problem.layout.len());
     let response_focks = ao_response
         .response_focks(&problem, zero_step.view())
@@ -4368,8 +4357,8 @@ fn gxtb_fe3o4_pbc_autotrah_orbital_update_smoke() {
 
     let mut settings = ScfSettings::default();
     settings.convergence.max_iter = 3;
-    settings.convergence.energy = -1.0;
-    settings.convergence.density = -1.0;
+    settings.convergence.energy_tolerance = -1.0;
+    settings.convergence.density_tolerance = -1.0;
     settings.collect_info = true;
     settings.kdiis.enabled = true;
     settings.kdiis.start_iteration = 2;

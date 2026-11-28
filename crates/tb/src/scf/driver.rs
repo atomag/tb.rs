@@ -88,6 +88,7 @@ use std::time::Duration;
 #[cfg(test)]
 thread_local! {
     static TRAH_AO_SIGMA_RESPONSE_CALLS: Cell<usize> = const { Cell::new(0) };
+    #[cfg(feature = "diagnostic-tests")]
     static TRAH_AO_SIGMA_FD_FOCK_BUILDS: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -106,22 +107,16 @@ fn increment_trah_ao_sigma_response_calls() {
     TRAH_AO_SIGMA_RESPONSE_CALLS.with(|counter| counter.set(counter.get() + 1));
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "diagnostic-tests"))]
 fn reset_trah_ao_sigma_fd_fock_builds() {
     TRAH_AO_SIGMA_FD_FOCK_BUILDS.with(|counter| counter.set(0));
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "diagnostic-tests"))]
 fn trah_ao_sigma_fd_fock_builds() -> usize {
     TRAH_AO_SIGMA_FD_FOCK_BUILDS.with(Cell::get)
 }
 
-#[cfg(test)]
-fn increment_trah_ao_sigma_fd_fock_builds() {
-    TRAH_AO_SIGMA_FD_FOCK_BUILDS.with(|counter| counter.set(counter.get() + 1));
-}
-
-const TRAH_AO_SIGMA_FD_STEP: f64 = 1.0e-4;
 const TRAH_ACCEPT_MIN_RATIO: f64 = 0.10;
 const TRAH_POOR_MODEL_RATIO: f64 = 0.25;
 const TRAH_GOOD_MODEL_RATIO: f64 = 0.75;
