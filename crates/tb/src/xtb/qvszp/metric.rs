@@ -7,6 +7,7 @@ use crate::integral::overlap::{
 };
 use mctc::io::PeriodicBoundary;
 use ndarray::s;
+use std::borrow::Cow;
 
 pub struct MolecularMetricResponse {
     /// AO overlap derivative matrices in atom-major nuclear coordinate order.
@@ -50,6 +51,37 @@ pub(crate) fn metric_and_populations(
     weights: &Array2<Real>,
     density: &[Array2<Real>],
 ) -> Result<(MolecularMetricResponse, Vec<Array3<Real>>)> {
+    metric_derivatives(structure, basis, descriptor, h0, weights, density, None)
+}
+
+pub(crate) fn molecular_metric_curvature(
+    structure: &Structure,
+    basis: &BasisSet,
+    moving: &MolecularBasisDerivatives,
+    weights: &Array2<Real>,
+) -> Result<Array2<Real>> {
+    Ok(metric_derivatives(
+        structure,
+        basis,
+        &moving.descriptors,
+        false,
+        weights,
+        &[],
+        Some(&moving.shells),
+    )?
+    .0
+    .weighted_second)
+}
+
+fn metric_derivatives(
+    structure: &Structure,
+    basis: &BasisSet,
+    descriptor: &MolecularDescriptorResponse,
+    h0: bool,
+    weights: &Array2<Real>,
+    density: &[Array2<Real>],
+    prepared_shells: Option<&[[Cgto; 3]]>,
+) -> Result<(MolecularMetricResponse, Vec<Array3<Real>>)> {
     let n = structure.natoms;
     let d = 3 * n;
     if structure.periodic != PeriodicBoundary::None
@@ -69,8 +101,15 @@ pub(crate) fn metric_and_populations(
             "invalid molecular AO metric response input".into(),
         ));
     }
-    let shells = molecular_shell_derivatives(structure, basis, descriptor, h0)?;
-    let mut first = vec![Array2::zeros(weights.dim()); d];
+    let shells = match prepared_shells {
+        Some(shells) => Cow::Borrowed(shells),
+        None => Cow::Owned(molecular_shell_derivatives(structure, basis, descriptor, h0)?),
+    };
+    let mut first = if prepared_shells.is_some() {
+        Vec::new()
+    } else {
+        vec![Array2::zeros(weights.dim()); d]
+    };
     let mut weighted_second = Array2::zeros((d, d));
     let cutoff2 = basis.realspace_cutoff(None).powi(2);
     let mut source = Array2::zeros((5, d));
@@ -232,7 +271,7 @@ pub(crate) fn metric_and_populations(
             charge_derivatives,
             basis_derivatives: density.first().map(|_| MolecularBasisDerivatives {
                 descriptors: descriptor.clone(),
-                shells,
+                shells: shells.into_owned(),
             }),
         },
         shell_second,

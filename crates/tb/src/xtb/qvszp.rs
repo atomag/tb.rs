@@ -24,8 +24,8 @@ mod curvature;
 pub use curvature::{molecular_descriptor_response, MolecularDescriptorResponse};
 mod metric;
 pub(crate) use metric::{
-    metric_and_populations, molecular_shell_derivatives, AtomicChargeDerivatives,
-    MolecularBasisDerivatives,
+    metric_and_populations, molecular_metric_curvature, molecular_shell_derivatives,
+    AtomicChargeDerivatives, MolecularBasisDerivatives,
 };
 pub use metric::{molecular_metric_response, MolecularMetricResponse};
 

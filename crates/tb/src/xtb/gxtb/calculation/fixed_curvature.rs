@@ -6,6 +6,7 @@ use crate::multicharge::eeqbc2025::Eeqbc2025SolveInput;
 use crate::repulsion::gxtb::{
     repulsion_kernel_at, GxtbRepulsionChargeLaw, GxtbRepulsionPairParameters,
 };
+use crate::scf::dense_fock::DenseFockInput;
 use crate::xtb::acp::{AcpModel, AcpParameters};
 use crate::xtb::gxtb::{
     charge::*,
@@ -92,6 +93,7 @@ impl GxtbCalculation {
         &self,
         moving_basis: &MolecularBasisDerivatives,
         charges: &AtomicChargeDerivatives,
+        overlap_first: &[Array2<Real>],
         terms: &mut BTreeMap<&'static str, NuclearEnergyTerm>,
     ) -> Result<()> {
         let structure = self.system.prepared_structure();
@@ -131,6 +133,25 @@ impl GxtbCalculation {
             derivatives,
         )?;
         let model = self.method.model_for_structure(structure)?;
+        let basis = &prepared.acp_basis;
+        let mut exchange = model.mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(
+            structure,
+            basis,
+            &prepared.state,
+        )?;
+        let exchange = exchange.molecular_curvature(
+            DenseFockInput {
+                structure,
+                basis,
+                overlap: self.overlap()?,
+                density: &state.density,
+                nspin: state.density.len(),
+                charge_shell_charges: Some(state.qsh[0].view()),
+            },
+            moving_basis,
+            overlap_first,
+        )?;
+        terms.insert("combined_exchange", exchange);
         let eeqbc = model.eeqbc2025().molecular_charge_response(
             Eeqbc2025SolveInput {
                 positions: prepared.state.positions(),

@@ -1,6 +1,9 @@
 use super::*;
 use crate::xtb::gxtb;
 
+#[path = "curvature.rs"]
+mod curvature;
+
 /// Named scalar pieces of the g-xTB exchange boundary.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Energy {
@@ -2265,7 +2268,7 @@ fn gxtb_kfock_invariant_product_source_directional_derivative(
     density: ArrayView2<'_, Real>,
     density_derivative: Option<ArrayView2<'_, Real>>,
     parameter_table: &GxtbParameterTable,
-    parameter_table_derivative: &GxtbParameterTable,
+    gamma_derivative: ArrayView2<'_, Real>,
     fields: &GxtbOnsiteExchangeCache,
     rotational_shell_scales: ArrayView1<'_, Real>,
     cache_derivatives: Option<&GxtbKfockLiveCacheDirectionalDerivatives>,
@@ -2284,7 +2287,7 @@ fn gxtb_kfock_invariant_product_source_directional_derivative(
         &mut derivative,
         density,
         basis,
-        parameter_table_derivative.density.view(),
+        gamma_derivative,
         1.0,
     )?;
     if let Some(density_derivative) = density_derivative {
@@ -2342,7 +2345,7 @@ fn gxtb_kfock_overlap_density_source_directional_derivative(
     density_overlap_derivative: ArrayView2<'_, Real>,
     atom_bond_order_damping_derivative: ArrayView2<'_, Real>,
     parameter_table: &GxtbParameterTable,
-    parameter_table_derivative: &GxtbParameterTable,
+    gamma_derivative: ArrayView2<'_, Real>,
     local_correction_scale_fields: &GxtbKfockLocalCorrectionScales,
     fields: &GxtbOnsiteExchangeCache,
     rotational_shell_scales: ArrayView1<'_, Real>,
@@ -2361,7 +2364,7 @@ fn gxtb_kfock_overlap_density_source_directional_derivative(
         &mut derivative,
         overlap_density.view(),
         basis,
-        parameter_table_derivative.density.view(),
+        gamma_derivative,
         1.0,
     )?;
     gxtb_atom_hadamard_add(
@@ -2534,7 +2537,7 @@ pub(crate) fn live_qsh_kfock_directional_fock_derivative(
         density,
         None,
         &density_evaluation.parameter_table,
-        &parameter_table_derivative,
+        parameter_table_derivative.density.view(),
         fields,
         rotational_shell_scales,
         cache_derivatives.as_ref(),
@@ -2553,7 +2556,7 @@ pub(crate) fn live_qsh_kfock_directional_fock_derivative(
         source_stage_derivative.density_overlap_workspace.view(),
         atom_bond_order_damping_derivative,
         &density_evaluation.parameter_table,
-        &parameter_table_derivative,
+        parameter_table_derivative.density.view(),
         &density_evaluation
             .onsite_ri_bo_sources
             .local_correction_scales,
@@ -2583,7 +2586,7 @@ pub(crate) fn live_qsh_kfock_directional_fock_derivative(
             sandwiched_density_source,
             Some(sandwiched_density_source_derivative.view()),
             &density_evaluation.parameter_table,
-            &parameter_table_derivative,
+            parameter_table_derivative.density.view(),
             fields,
             rotational_shell_scales,
             cache_derivatives.as_ref(),
@@ -2943,6 +2946,22 @@ impl GxtbKfockGradientIntermediates {
     }
 }
 
+fn kfock_onsite_overlap_column(
+    basis: &BasisSet,
+    source: ArrayView2<'_, Real>,
+    lambda: ArrayView3<'_, Real>,
+) -> Result<Array1<Real>> {
+    let source = gxtb_get_kfock_density_overlap_diagonal_source(source)?;
+    let mut column = Array1::zeros(basis.nao);
+    gxtb_onsite_fx_onecenter_shell_tensor_symv(
+        column.as_slice_mut().expect("owned column is contiguous"),
+        source.as_slice().expect("owned diagonal is contiguous"),
+        basis,
+        lambda,
+    )?;
+    Ok(column)
+}
+
 fn kfock_gradient_intermediates_for_input(
     kfock: &mut GxtbKfockDenseFock,
     input: DenseFockInput<'_>,
@@ -2973,7 +2992,6 @@ fn kfock_gradient_intermediates_for_input(
             "compact KFOCK gradient replay is missing cluster-1 scale fields".to_string(),
         )
     })?;
-    let nao = input.basis.nao();
     let eval_channel = |density: ArrayView2<'_, Real>,
                         exact_blocks: Arc<GxtbExactAoBlocks>|
      -> Result<GxtbKfockGradientIntermediates> {
@@ -2994,30 +3012,14 @@ fn kfock_gradient_intermediates_for_input(
             exact_blocks.product(overlap_density, input.overlap.view())?
         } * 0.5;
 
-        let density_diagonal_source =
-            gxtb_get_kfock_density_overlap_diagonal_source(density.view())?;
-        let density_overlap_diagonal_source =
-            gxtb_get_kfock_density_overlap_diagonal_source(density_overlap.view())?;
-        let mut onsite_fx_density_column = Array1::<Real>::zeros(nao);
-        let mut onsite_fx_density_overlap_diagonal = Array1::<Real>::zeros(nao);
-        gxtb_onsite_fx_onecenter_shell_tensor_symv(
-            onsite_fx_density_column
-                .as_slice_mut()
-                .expect("owned KFOCK gradient vector is contiguous"),
-            density_diagonal_source
-                .as_slice()
-                .expect("owned KFOCK gradient source is contiguous"),
+        let onsite_fx_density_column = kfock_onsite_overlap_column(
             input.basis,
+            density.view(),
             live_cache_fields.charge_scaled_lambda.view(),
         )?;
-        gxtb_onsite_fx_onecenter_shell_tensor_symv(
-            onsite_fx_density_overlap_diagonal
-                .as_slice_mut()
-                .expect("owned KFOCK gradient vector is contiguous"),
-            density_overlap_diagonal_source
-                .as_slice()
-                .expect("owned KFOCK gradient source is contiguous"),
+        let onsite_fx_density_overlap_diagonal = kfock_onsite_overlap_column(
             input.basis,
+            density_overlap.view(),
             live_cache_fields.charge_scaled_lambda.view(),
         )?;
 
@@ -3084,6 +3086,32 @@ fn kfock_gradient_intermediates_for_input(
     }
 }
 
+fn kfock_lower_overlap_handoff(
+    blocks: &GxtbExactAoBlocks,
+    density: ArrayView2<'_, Real>,
+    density_overlap: ArrayView2<'_, Real>,
+    first_destination: ArrayView2<'_, Real>,
+    onsite_fx_density_column: ArrayView1<'_, Real>,
+    onsite_fx_density_overlap_diagonal: ArrayView1<'_, Real>,
+    scale: Real,
+) -> Result<Array2<Real>> {
+    let mut destination = Array2::zeros(density.dim());
+    blocks.scaled_column_daxpy(
+        &mut destination,
+        density,
+        onsite_fx_density_overlap_diagonal,
+        0.5,
+    )?;
+    blocks.scaled_column_daxpy(
+        &mut destination,
+        density_overlap,
+        onsite_fx_density_column,
+        0.5,
+    )?;
+    destination += &blocks.product(density, first_destination)?;
+    Ok((&destination + &destination.t()) * scale)
+}
+
 fn kfock_overlap_handoff_adjoint_for_compact_input(
     input: DenseFockInput<'_>,
     scale: Real,
@@ -3116,25 +3144,15 @@ fn kfock_overlap_handoff_adjoint_for_compact_input(
             density_evaluation.density_hadamard_source.view(),
         )?;
 
-        let mut daxpy_seed = Array2::<Real>::zeros((nao, nao));
-        density_evaluation.exact_blocks.scaled_column_daxpy(
-            &mut daxpy_seed,
+        kfock_lower_overlap_handoff(
+            &density_evaluation.exact_blocks,
             density.view(),
-            density_evaluation.onsite_fx_density_overlap_diagonal.view(),
-            0.5,
-        )?;
-        density_evaluation.exact_blocks.scaled_column_daxpy(
-            &mut daxpy_seed,
             density_evaluation.density_overlap.view(),
+            first_dsymm_destination.view(),
             density_evaluation.onsite_fx_density_column.view(),
-            0.5,
-        )?;
-        let second_dsymm_destination = daxpy_seed
-            + density_evaluation
-                .exact_blocks
-                .product(density.view(), first_dsymm_destination.view())?;
-        Ok((&second_dsymm_destination + &second_dsymm_destination.t())
-            * (0.25 * spin_scale * scale))
+            density_evaluation.onsite_fx_density_overlap_diagonal.view(),
+            0.25 * spin_scale * scale,
+        )
     };
     if input.nspin == 2 {
         let (res0, res1) = crate::parallel::join_pair(|| eval_channel(0), || eval_channel(1));
@@ -3228,6 +3246,58 @@ struct GxtbKfockExplicitSourceAdjoints {
     atom_bond_order_damping: Array2<Real>,
 }
 
+struct MolecularExchangeParameters {
+    reference_distances: Array2<Real>,
+    pair_strength: Array2<Real>,
+    pair_radius: Array2<Real>,
+    shell_hubbard: Vec<Real>,
+    average_exponent: Vec<Real>,
+}
+
+impl MolecularExchangeParameters {
+    fn new(input: DenseFockInput<'_>) -> Result<Self> {
+        let reference_distances = gxtb_mfx_reference_distances_from_tables(input.structure)?;
+        let atom_parameters = gxtb_mfx_atom_parameters_from_tables(input.structure)?;
+        let pair_strength = gxtb_bocorr_pair_strength_from_atom_parameters(&atom_parameters)?;
+        let pair_radius = gxtb_bocorr_pair_radius_from_atom_parameters(&atom_parameters)?;
+        let mut shell_hubbard = Vec::with_capacity(input.basis.nsh);
+        let mut average_exponent = Vec::with_capacity(input.basis.nsh);
+        for (shell, &atom) in input.basis.sh2at.iter().enumerate() {
+            let local = shell - input.basis.ish_at[atom];
+            let z = input.structure.elements[atom].atomic_number() as usize;
+            shell_hubbard.push(gxtb_mfx_shell_hardness(z, local).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "missing g-xTB MFX shell hardness for Z={z}, local shell {local}"
+                ))
+            })?);
+            average_exponent.push(gxtb_mfx_average_exponent(z, local).ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "missing g-xTB MFX averaging exponent for Z={z}, local shell {local}"
+                ))
+            })?);
+        }
+        Ok(Self {
+            reference_distances,
+            pair_strength,
+            pair_radius,
+            shell_hubbard,
+            average_exponent,
+        })
+    }
+
+    fn effective_hardness(&self, basis: &BasisSet, i: usize, j: usize) -> Result<Real> {
+        let xi = mfx_pair_average_exponent(self.average_exponent[i], self.average_exponent[j])?;
+        gxtb_mfx_effective_pair_hardness(
+            self.shell_hubbard[i],
+            self.shell_hubbard[j],
+            xi,
+            i - basis.ish_at[basis.sh2at[i]],
+            j - basis.ish_at[basis.sh2at[j]],
+            false,
+        )
+    }
+}
+
 /// Contract the pairwise MFX gamma derivative directly with its AO adjoint.
 ///
 /// `mfx_gamma_derivative_pair_matrices` materializes three full `nao x nao`
@@ -3241,10 +3311,7 @@ fn mfx_gamma_derivative_pair_contraction(
     jat: usize,
     distance: Real,
     vector: &[Real; 3],
-    reference_distance: Real,
-    shell_hubbard: &[Real],
-    average_exponent: &[Real],
-    parameters: gxtb::exchange::mulliken::Kernel,
+    parameters: &MolecularExchangeParameters,
 ) -> Result<[Real; 3]> {
     let nao = basis.nao();
     if adjoint.dim() != (basis.nao(), basis.nao()) || distance <= 0.0 {
@@ -3260,24 +3327,14 @@ fn mfx_gamma_derivative_pair_contraction(
         let high_shell = high_shell_start + local_high;
         for local_low in 0..basis.nsh_at[jat] {
             let low_shell = low_shell_start + local_low;
-            let xi = mfx_pair_average_exponent(
-                average_exponent[high_shell],
-                average_exponent[low_shell],
-            )?;
-            let effective_hardness = gxtb_mfx_effective_pair_hardness(
-                shell_hubbard[high_shell],
-                shell_hubbard[low_shell],
-                xi,
-                local_high,
-                local_low,
-                false,
-            )?;
+            let effective_hardness =
+                parameters.effective_hardness(basis, high_shell, low_shell)?;
             radial[[local_high, local_low]] =
                 mfx_screened_gamma_radial_derivative_from_effective_hardness(
                     distance,
-                    reference_distance,
+                    parameters.reference_distances[[iat, jat]],
                     effective_hardness,
-                    parameters,
+                    gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults(),
                 )?;
         }
     }
@@ -3456,30 +3513,7 @@ fn kfock_explicit_adjoint_gradient_sigma_from_source_adjoints(
     let nat = input.structure.natoms;
     let mut gradient = Array2::<Real>::zeros((nat, 3));
     let mut sigma = Array2::<Real>::zeros((3, 3));
-    let gradient_parameters = gxtb::exchange::mulliken::Kernel::gxtb_2025_defaults();
-    let reference_distances = gxtb_mfx_reference_distances_from_tables(input.structure)?;
-    let atom_parameters = gxtb_mfx_atom_parameters_from_tables(input.structure)?;
-    let pair_strength = gxtb_bocorr_pair_strength_from_atom_parameters(&atom_parameters)?;
-    let pair_radius = gxtb_bocorr_pair_radius_from_atom_parameters(&atom_parameters)?;
-    let mut shell_hubbard = vec![0.0; input.basis.nsh];
-    let mut average_exponent = vec![0.0; input.basis.nsh];
-    for ish in 0..input.basis.nsh {
-        let atom = input.basis.sh2at[ish];
-        let local_shell = ish - input.basis.ish_at[atom];
-        let atomic_number = input.structure.elements[atom].atomic_number() as usize;
-        shell_hubbard[ish] =
-            gxtb_mfx_shell_hardness(atomic_number, local_shell).ok_or_else(|| {
-                Error::InvalidInput(format!(
-                    "missing g-xTB MFX shell hardness for Z={atomic_number}, local shell {local_shell}"
-                ))
-            })?;
-        average_exponent[ish] =
-            gxtb_mfx_average_exponent(atomic_number, local_shell).ok_or_else(|| {
-                Error::InvalidInput(format!(
-                    "missing g-xTB MFX averaging exponent for Z={atomic_number}, local shell {local_shell}"
-                ))
-            })?;
-    }
+    let parameters = MolecularExchangeParameters::new(input)?;
     let mut gamma_source_time = std::time::Duration::ZERO;
     let mut bocorr_source_time = std::time::Duration::ZERO;
     let mut contraction_time = std::time::Duration::ZERO;
@@ -3503,10 +3537,7 @@ fn kfock_explicit_adjoint_gradient_sigma_from_source_adjoints(
                 low,
                 distance,
                 &vector,
-                reference_distances[[high, low]],
-                &shell_hubbard,
-                &average_exponent,
-                gradient_parameters,
+                &parameters,
             )?;
             if let Some(started) = started {
                 gamma_source_time += started.elapsed();
@@ -3518,9 +3549,9 @@ fn kfock_explicit_adjoint_gradient_sigma_from_source_adjoints(
                 low,
                 distance,
                 &vector,
-                reference_distances.view(),
-                pair_strength.view(),
-                pair_radius.view(),
+                parameters.reference_distances.view(),
+                parameters.pair_strength.view(),
+                parameters.pair_radius.view(),
             )?;
             if let Some(started) = started {
                 bocorr_source_time += started.elapsed();
@@ -4070,6 +4101,27 @@ fn gxtb_bocorr_damping_derivative_pair_values_from_prepared(
     pair_strength: ArrayView2<'_, Real>,
     pair_radius: ArrayView2<'_, Real>,
 ) -> Result<[Real; 3]> {
+    let [radial, _] = gxtb_bocorr_damping_radial_derivatives(
+        nat,
+        iat,
+        jat,
+        distance,
+        damping_widths,
+        pair_strength,
+        pair_radius,
+    )?;
+    Ok(vector.map(|value| radial * value / distance))
+}
+
+fn gxtb_bocorr_damping_radial_derivatives(
+    nat: usize,
+    iat: usize,
+    jat: usize,
+    distance: Real,
+    damping_widths: ArrayView2<'_, Real>,
+    pair_strength: ArrayView2<'_, Real>,
+    pair_radius: ArrayView2<'_, Real>,
+) -> Result<[Real; 2]> {
     if iat >= nat || jat >= nat || distance <= 0.0 {
         return Err(Error::InvalidInput(format!(
             "g-xTB prepared BO derivative pair is invalid: iat={iat}, jat={jat}, distance={distance}"
@@ -4097,9 +4149,10 @@ fn gxtb_bocorr_damping_derivative_pair_values_from_prepared(
     let radial_derivative =
         -pair_strength[[iat, jat]] * GXTB_BOCORR_DAMPING_STEEPNESS * (-argument * argument).exp()
             / (std::f64::consts::PI.sqrt() * width);
-    Ok(std::array::from_fn(|direction| {
-        radial_derivative * vector[direction] / distance
-    }))
+    Ok([
+        radial_derivative,
+        2.0 * argument * GXTB_BOCORR_DAMPING_STEEPNESS / width * radial_derivative,
+    ])
 }
 
 fn gxtb_exchange_cgto_for_shell(basis: &BasisSet, atom: usize, shell: usize) -> Result<&Cgto> {
