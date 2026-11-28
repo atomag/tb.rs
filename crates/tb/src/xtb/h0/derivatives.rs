@@ -2321,6 +2321,8 @@ fn gxtb_diatomic_scaled_overlap_block_with_raw_gradient_and_basis_derivatives(
 
     let mut scaled_doverlap = block_doverlap;
     let transform_vec = *rvec;
+    // Only s, p, and d shells have diatomic scale factors. A larger frame
+    // changes the released transverse pole convention for the scaled blocks.
     diat_trafo_grad_tblite_source(
         &mut block_overlap,
         &mut scaled_doverlap,
@@ -2328,8 +2330,8 @@ fn gxtb_diatomic_scaled_overlap_block_with_raw_gradient_and_basis_derivatives(
         h0.get_diatomic_scale(type_j, type_i, BondType::Sigma),
         h0.get_diatomic_scale(type_j, type_i, BondType::Pi),
         h0.get_diatomic_scale(type_j, type_i, BondType::Delta),
-        nsh_j,
-        nsh_i,
+        nsh_j.min(3),
+        nsh_i.min(3),
     );
     for block in [&mut derivative_i_block, &mut derivative_j_block] {
         if let Some(block) = block.as_mut() {

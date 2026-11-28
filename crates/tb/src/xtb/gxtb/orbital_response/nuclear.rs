@@ -286,27 +286,6 @@ impl GxtbCalculation {
         {
             return Err(Error::UnsupportedProperty("nuclear orbital response requires molecular CPU f64 at zero field and zero electronic temperature".into()));
         }
-        // The released UO2Cl2 spdf pole fixture has different derivatives
-        // along the two transverse axes for the same scaled s–p overlap.
-        let basis = self.basis();
-        let positions = &self.structure().positions;
-        for (i, &shells) in basis.nsh_at.iter().enumerate() {
-            if shells < 4 {
-                continue;
-            }
-            for (j, point) in positions.iter().enumerate() {
-                if j == i {
-                    continue;
-                }
-                let r = positions[i] - point;
-                if r.z.abs() == r.norm() {
-                    return Err(Error::UnsupportedProperty(
-                        "the released g-xTB f-shell axial gradient violates rotational covariance"
-                            .into(),
-                    ));
-                }
-            }
-        }
         let energy = self.energy(options)?;
         if !energy.convergence.converged || !energy.total.is_finite() {
             return Err(Error::Convergence(
