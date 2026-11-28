@@ -1,5 +1,6 @@
-//! Independent energy finite differences for the direct TB shader owners.
+//! Analytical scalar energy references for the direct TB shaders.
 use super::*;
+use mctc::hyperdual::HyperDual as Jet;
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct TbParams {
@@ -200,27 +201,31 @@ impl<'a> TbHarness<'a> {
             .unwrap()
     }
 }
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a.into_iter().zip(b).map(|(a, b)| a * b).sum()
+fn dot(a: [Jet; 3], b: [Jet; 3]) -> Jet {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+fn cross(a: [Jet; 3], b: [Jet; 3]) -> [Jet; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
 }
-fn translate(cell: [[f64; 3]; 3], image: [i32; 4]) -> [f64; 3] {
-    std::array::from_fn(|c| (0..3).map(|a| cell[a][c] * f64::from(image[a])).sum())
+fn translate(cell: [[Jet; 3]; 3], image: [i32; 4]) -> [Jet; 3] {
+    std::array::from_fn(|c| {
+        cell[0][c] * f64::from(image[0])
+            + cell[1][c] * f64::from(image[1])
+            + cell[2][c] * f64::from(image[2])
+    })
 }
 fn tb_energy(
     f: &TbFixture,
     t: [u32; 4],
     kind: u32,
-    cell: [[f64; 3]; 3],
-    displacement: [f64; 3],
-    cn: [f64; 2],
-) -> f64 {
+    cell: [[Jet; 3]; 3],
+    displacement: [Jet; 3],
+    cn: [Jet; 2],
+) -> Jet {
     let si = f.shells[t[0] as usize];
     let sj = f.shells[t[1] as usize];
     let i = si.owner[0] as usize;
@@ -229,6 +234,10 @@ fn tb_energy(
     let qj = f64::from(sj.charge[0]);
     let p = f.params.values.map(f64::from);
     let switches = f.params.switches.map(f64::from);
+    let one = Jet::constant(1.0);
+    let shell_scaling = |cn: Jet, scale: f32| {
+        one + ((cn + Jet::constant(p[3])).sqrt() - Jet::constant(switches[3])) * f64::from(scale)
+    };
     if kind == 2 {
         let q = f64::from(f.atoms[i].descriptor[1]);
         let gate = 1.0
@@ -236,47 +245,44 @@ fn tb_energy(
                 * switches[0]
                 * (libm::erf((q - switches[1]) * switches[2])
                     + libm::erf((q + switches[1]) * switches[2]));
-        return qi
-            * gate
-            * f64::from(si.charge[2])
-            * (1.0 + f64::from(si.charge[3]) * ((cn[0] + p[3]).sqrt() - switches[3]));
+        return shell_scaling(cn[0], si.charge[3]) * (qi * gate * f64::from(si.charge[2]));
     }
-    let ui = f64::from(si.hardness[0])
-        * (1.0 + f64::from(si.hardness[1]) * ((cn[0] + p[3]).sqrt() - switches[3]));
-    let uj = f64::from(sj.hardness[0])
-        * (1.0 + f64::from(sj.hardness[1]) * ((cn[1] + p[3]).sqrt() - switches[3]));
-    let h = 0.5 * (1.0 / ui + 1.0 / uj);
-    let gamma = 1.0 / h;
+    let ui = shell_scaling(cn[0], si.hardness[1]) * f64::from(si.hardness[0]);
+    let uj = shell_scaling(cn[1], sj.hardness[1]) * f64::from(sj.hardness[0]);
+    let h = (ui.recip() + uj.recip()) * 0.5;
+    let gamma = h.recip();
     if kind == 1 {
         let k = f64::from(1.3_f32);
         let c = f64::from(2.3_f32);
         let self_k = f64::from(0.2093327496_f32);
-        let mut tau = 0.0;
+        let mut tau = Jet::default();
         for image in
             &f.images[f.params.tb3[0] as usize..(f.params.tb3[0] + f.params.tb3[1]) as usize]
         {
             let translation = translate(cell, *image);
             let v = std::array::from_fn(|c| displacement[c] - translation[c]);
             let r2 = dot(v, v);
-            if r2 <= 1e-24 {
+            if r2.value <= 1e-24 {
                 if i == j {
-                    tau -= self_k / (h * h);
+                    tau = tau - gamma * gamma * self_k;
                 }
             } else {
                 let hr = h * r2.sqrt();
-                tau += (c * hr - 0.5 * k * c * hr * hr) * (-k * hr).exp();
+                tau = tau + (hr - hr * hr * (0.5 * k)) * (hr * -k).exp() * c;
             }
         }
-        return f64::from(si.hardness[2]) * qi * qi * qj / 3.0 * tau;
+        return tau * (f64::from(si.hardness[2]) * qi * qi * qj / 3.0);
     }
     let volume = dot(cell[0], cross(cell[1], cell[2]));
+    let inverse_volume = volume.recip();
     let recip = [
         cross(cell[1], cell[2]),
         cross(cell[2], cell[0]),
         cross(cell[0], cell[1]),
     ]
-    .map(|v| v.map(|x| 2.0 * std::f64::consts::PI / volume * x));
-    let mut kernel = 0.0;
+    .map(|v| v.map(|x| x * inverse_volume * std::f64::consts::TAU));
+    let mut kernel = Jet::default();
+    let image_weight = f64::from(t[3]).recip();
     for ws in &f.images[t[2] as usize..(t[2] + t[3]) as usize] {
         let shift = translate(cell, *ws);
         let rij = std::array::from_fn::<_, 3, _>(|c| displacement[c] - shift[c]);
@@ -286,37 +292,42 @@ fn tb_energy(
             let shift = translate(cell, *image);
             let v = std::array::from_fn(|c| rij[c] + shift[c]);
             let r2 = dot(v, v);
-            if r2 < 1.4901161193847656e-8_f64.powi(2) {
+            if r2.value < 1.4901161193847656e-8_f64.powi(2) {
                 continue;
             }
             let r = r2.sqrt();
-            let x = r - p[1] + 1.0;
-            let cutoff = if x <= 0.0 {
-                1.0
-            } else if x >= 1.0 {
-                0.0
+            let x = r + Jet::constant(1.0 - p[1]);
+            let cutoff = if x.value <= 0.0 {
+                one
+            } else if x.value >= 1.0 {
+                Jet::default()
             } else {
-                1.0 - 10.0 * x.powi(3) + 15.0 * x.powi(4) - 6.0 * x.powi(5)
+                one + x * x * x * (Jet::constant(-10.0) + x * (Jet::constant(15.0) - x * 6.0))
             };
-            kernel += (cutoff / (r + (-p[2] * r).exp() / gamma) + (1.0 - cutoff) / r
-                - libm::erf(p[0] * r) / r)
-                / f64::from(t[3]);
+            kernel = kernel
+                + (cutoff / (r + (r * -p[2]).exp() * h) + (one - cutoff - (r * p[0]).erf()) / r)
+                    * image_weight;
         }
         for image in
             &f.images[f.params.ewald[2] as usize..(f.params.ewald[2] + f.params.ewald[3]) as usize]
         {
             let g = translate(recip, *image);
             let g2 = dot(g, g);
-            if g2 < 1.4901161193847656e-8 {
+            if g2.value < 1.4901161193847656e-8 {
                 continue;
             }
-            kernel += dot(rij, g).cos() * 4.0 * std::f64::consts::PI / volume.abs()
-                * (-0.25 * g2 / (p[0] * p[0])).exp()
-                / g2
-                / f64::from(t[3]);
+            let phase = dot(rij, g);
+            let (sine, cosine) = phase.value.sin_cos();
+            kernel = kernel
+                + phase.compose(cosine, -sine, -cosine)
+                    * (g2 * (-0.25 / (p[0] * p[0]))).exp()
+                    * inverse_volume
+                    / g2
+                    * (4.0 * std::f64::consts::PI * volume.value.signum() * image_weight);
         }
         if i == j {
-            kernel += (gamma - 2.0 * p[0] / std::f64::consts::PI.sqrt()) / f64::from(t[3]);
+            kernel = kernel
+                + (gamma - Jet::constant(std::f64::consts::FRAC_2_SQRT_PI * p[0])) * image_weight;
         }
     }
     // SI Eq. 86 excludes the central onsite pair. The complete image
@@ -324,8 +335,8 @@ fn tb_energy(
     let pair_weight = if t[0] == t[1] { 0.5 } else { 1.0 };
     let reference = pair_weight
         * (qi * f64::from(sj.charge[1]) + qj * f64::from(si.charge[1]));
-    let onsite = if i == j { gamma } else { 0.0 };
-    pair_weight * qi * qj * kernel + reference * (kernel - onsite)
+    let onsite = if i == j { gamma } else { Jet::default() };
+    kernel * (pair_weight * qi * qj) + (kernel - onsite) * reference
 }
 fn expected(f: &TbFixture, t: [u32; 4], kind: u32) -> [f64; 32] {
     let i = f.shells[t[0] as usize].owner[0] as usize;
@@ -336,53 +347,40 @@ fn expected(f: &TbFixture, t: [u32; 4], kind: u32) -> [f64; 32] {
         } else {
             f64::from(f.atoms[i].position[c]) - f64::from(f.atoms[j].position[c])
         }
-    });
+    })
+    .map(Jet::constant);
     let cell = f
         .params
         .cell
-        .map(|v| [f64::from(v[0]), f64::from(v[1]), f64::from(v[2])]);
+        .map(|v| std::array::from_fn(|c| Jet::constant(f64::from(v[c]))));
     let cn = [
         f64::from(f.atoms[i].descriptor[0]),
         f64::from(f.atoms[j].descriptor[0]),
-    ];
+    ]
+    .map(Jet::constant);
     let mut out = [0.0; 32];
-    let h = 2e-5;
-    out[3] = tb_energy(f, t, kind, cell, r, cn);
+    out[3] = tb_energy(f, t, kind, cell, r, cn).value;
     for axis in 0..3 {
         if i != j {
-            let mut plus = r;
-            let mut minus = r;
-            plus[axis] += h;
-            minus[axis] -= h;
-            out[axis] = (tb_energy(f, t, kind, cell, plus, cn)
-                - tb_energy(f, t, kind, cell, minus, cn))
-                / (2.0 * h);
+            let mut position = r;
+            position[axis].x = 1.0;
+            out[axis] = tb_energy(f, t, kind, cell, position, cn).x;
             out[4 + axis] = -out[axis];
         }
         for other in 0..3 {
-            let mut plus_cell = cell;
-            let mut minus_cell = cell;
-            let mut plus_r = r;
-            let mut minus_r = r;
-            plus_r[axis] += h * r[other];
-            minus_r[axis] -= h * r[other];
-            for column in 0..3 {
-                plus_cell[column][axis] += h * cell[column][other];
-                minus_cell[column][axis] -= h * cell[column][other];
+            let mut strain_cell = cell;
+            let mut strain_r = r;
+            strain_r[axis].x = r[other].value;
+            for vector in &mut strain_cell {
+                vector[axis].x = vector[other].value;
             }
-            out[12 + 4 * axis + other] = (tb_energy(f, t, kind, plus_cell, plus_r, cn)
-                - tb_energy(f, t, kind, minus_cell, minus_r, cn))
-                / (2.0 * h);
+            out[12 + 4 * axis + other] = tb_energy(f, t, kind, strain_cell, strain_r, cn).x;
         }
     }
     for endpoint in 0..2 {
-        let mut plus = cn;
-        let mut minus = cn;
-        plus[endpoint] += h;
-        minus[endpoint] -= h;
-        out[24 + endpoint] = (tb_energy(f, t, kind, cell, r, plus)
-            - tb_energy(f, t, kind, cell, r, minus))
-            / (2.0 * h);
+        let mut coordination = cn;
+        coordination[endpoint].x = 1.0;
+        out[24 + endpoint] = tb_energy(f, t, kind, cell, r, coordination).x;
     }
     out
 }
@@ -399,9 +397,9 @@ fn check_tb(kind: u32) {
     assert_eq!(status, 0);
     check_records(
         if kind == 0 {
-            "tb12_ewald_energy_fd"
+            "tb12_ewald"
         } else {
-            "tb3_energy_fd"
+            "tb3"
         },
         &actual,
         &reference,
@@ -437,18 +435,15 @@ fn direct_wgsl_tb1_onsite_matches_sqrt_cn_and_half_weighted_gate() {
     let graph = TbHarness::new(&context, &f, 2);
     let (actual, status) = graph.run();
     assert_eq!(status, 0);
-    let mut maximum = 0.0_f64;
     for (record, &t) in actual.iter().zip(&f.tasks) {
         let reference = expected(&f, t, 2);
         for c in 0..32 {
             let error = (f64::from(record[c]) - reference[c]).abs();
-            maximum = maximum.max(error);
             assert!(error < 3e-8 + 4e-6 * reference[c].abs());
         }
     }
     assert!(actual.iter().take(67).any(|v| v[24].abs() > 1e-4));
     assert_eq!(actual[67], [123.25; 32]);
-    eprintln!("DIRECT_WGSL tb1_onsite records=67 max_abs_error={maximum:e}");
 }
 #[test]
 fn direct_wgsl_tb_rejects_invalid_geometry_ws_and_recovers_without_reallocation() {
