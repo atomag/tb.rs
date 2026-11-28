@@ -354,10 +354,8 @@ impl ShellCoulombCache {
     ///
     /// `D(left, right) = D(left + right) - D(left) - D(right) = F(l, r) + F(r, l)`,
     ///
-    /// and for one shell pair `(i in A, j in B)` both halves carry the same
-    /// symmetric weight `w_ij = l_i r_j + l_j r_i`.  The molecular kernel can
-    /// therefore accumulate the whole form in a single sweep; the three-sweep
-    /// polarization is kept for the periodic Ewald kernel.
+    /// Contract the polarized shell weights in one sweep of the geometry kernel.
+    /// The periodic weights retain the screening of the quadratic derivative.
     ///
     /// When `exclude_same_atom_blocks` is set, every atom-diagonal shell block
     /// `A_AA` is removed explicitly, including translated self images. This
@@ -389,107 +387,40 @@ impl ShellCoulombCache {
             return bilinear_shell_coulomb_gradient_sigma_0d(model, structure, basis, left, right);
         }
 
-        let combine = |lhs: &mut Array2<f64>, rhs: &Array2<f64>, scale: f64| {
-            for (dst, src) in lhs.iter_mut().zip(rhs.iter()) {
-                *dst += scale * src;
-            }
-        };
-        let quadratic_difference = |cache: &mut ShellCoulombCache,
-                                    lhs: &Array1<f64>,
-                                    rhs: &Array1<f64>,
-                                    restrict_atom: Option<usize>|
-         -> crate::error::Result<(Array2<f64>, Array2<f64>)> {
-            let mut sum = lhs.clone();
-            sum += rhs;
-            let (mut gradient, mut sigma) = cache.restricted_fixed_charge_gradient_sigma(
-                model,
-                structure,
-                basis,
-                &sum,
-                restrict_atom,
-            )?;
-            let (gradient_lhs, sigma_lhs) = cache.restricted_fixed_charge_gradient_sigma(
-                model,
-                structure,
-                basis,
-                lhs,
-                restrict_atom,
-            )?;
-            let (gradient_rhs, sigma_rhs) = cache.restricted_fixed_charge_gradient_sigma(
-                model,
-                structure,
-                basis,
-                rhs,
-                restrict_atom,
-            )?;
-            combine(&mut gradient, &gradient_lhs, -1.0);
-            combine(&mut gradient, &gradient_rhs, -1.0);
-            combine(&mut sigma, &sigma_lhs, -1.0);
-            combine(&mut sigma, &sigma_rhs, -1.0);
-            Ok((gradient, sigma))
-        };
-
-        let (mut gradient, mut sigma) = quadratic_difference(self, left, right, None)?;
-        if !exclude_same_atom_blocks {
-            return Ok((gradient, sigma));
-        }
-
-        // Subtract the bilinear contribution of each folded atom-diagonal
-        // shell block.  The vectors are sparse, so the identity selects only
-        // A_AA while retaining the exact Ewald/direct-space implementation.
-        //
-        // Because both vectors vanish outside atom `iat`, every interatomic
-        // term of the periodic kernel multiplies an exact zero and is skipped
-        // by the `|q_i q_j| < EWD_TOL` guard, so restricting the sweep to that
-        // atom's own self-image block reproduces the full sweep bit for bit at
-        // O(1) instead of O(natoms^2) work per atom.
-        let mut left_atom = Array1::zeros(basis.nsh);
-        let mut right_atom = Array1::zeros(basis.nsh);
-        for iat in 0..structure.natoms {
-            left_atom.fill(0.0);
-            right_atom.fill(0.0);
-            let start = basis.ish_at[iat];
-            let end = start + basis.nsh_at[iat];
-            for ish in start..end {
-                left_atom[ish] = left[ish];
-                right_atom[ish] = right[ish];
-            }
-            let (same_gradient, same_sigma) =
-                quadratic_difference(self, &left_atom, &right_atom, Some(iat))?;
-            combine(&mut gradient, &same_gradient, -1.0);
-            combine(&mut sigma, &same_sigma, -1.0);
-        }
-        Ok((gradient, sigma))
-    }
-
-    /// [`Self::fixed_charge_gradient_sigma`] restricted to the self-image
-    /// block of a single atom.  Only meaningful for periodic systems.
-    fn restricted_fixed_charge_gradient_sigma(
-        &mut self,
-        model: &EffectiveCoulomb,
-        structure: &Structure,
-        basis: &BasisSet,
-        qsh: &Array1<f64>,
-        restrict_atom: Option<usize>,
-    ) -> crate::error::Result<(Array2<f64>, Array2<f64>)> {
-        if restrict_atom.is_none() {
-            return self.fixed_charge_gradient_sigma(model, structure, basis, qsh);
-        }
         let mut gradient = Array2::zeros((structure.natoms, 3));
         let mut sigma = Array2::zeros((3, 3));
-        let mut dadr = Array3::zeros((3, structure.natoms, basis.nsh));
-        let mut dad_l = Array3::zeros((3, 3, basis.nsh));
-        shell_coulomb_gradient_sigma_into_core(
+        let summed = left + right;
+        self.for_each_periodic_pair_derivative(
             model,
             structure,
             basis,
-            qsh,
-            Some(self),
-            restrict_atom,
-            &mut dadr,
-            &mut dad_l,
-            &mut gradient,
-            &mut sigma,
+            exclude_same_atom_blocks,
+            |s, t, d_g, d_s| {
+                let kept = |q: &Array1<f64>| {
+                    let magnitude = if s == t {
+                        q[s].abs()
+                    } else {
+                        (q[s] * q[t]).abs()
+                    };
+                    f64::from(magnitude >= EWD_TOL)
+                };
+                let sum_kept = kept(&summed);
+                let weight = (sum_kept * (left[s] * right[t] + right[s] * left[t])
+                    + (sum_kept - kept(left)) * left[s] * left[t]
+                    + (sum_kept - kept(right)) * right[s] * right[t])
+                    * if s == t { 0.5 } else { 1.0 };
+                let (i, j) = (basis.sh2at[s], basis.sh2at[t]);
+                for a in 0..3 {
+                    if i != j {
+                        gradient[[i, a]] += weight * d_g[a];
+                        gradient[[j, a]] -= weight * d_g[a];
+                    }
+                    for b in 0..3 {
+                        sigma[[a, b]] += weight * d_s[a][b];
+                    }
+                }
+                Ok(())
+            },
         )?;
         Ok((gradient, sigma))
     }
@@ -543,53 +474,74 @@ impl ShellCoulombCache {
         basis: &BasisSet,
         mut emit: impl FnMut(usize, usize, [f64; 3]) -> crate::error::Result<()>,
     ) -> crate::error::Result<()> {
+        self.for_each_periodic_pair_derivative(model, structure, basis, true, |s, t, d_g, _| {
+            emit(s, t, d_g)
+        })
+    }
+
+    fn for_each_periodic_pair_derivative(
+        &mut self,
+        model: &EffectiveCoulomb,
+        structure: &Structure,
+        basis: &BasisSet,
+        exclude_same_atom_blocks: bool,
+        mut emit: impl FnMut(usize, usize, [f64; 3], [[f64; 3]; 3]) -> crate::error::Result<()>,
+    ) -> crate::error::Result<()> {
         let hubbard = ShellHubbardSource::from_charge_with_message(
             &model.charge,
             "effective Coulomb response has no Hubbard tensor",
         )?;
         let atom_types = model.charge.atom_types.as_deref();
         let geometry = self.periodic_geometry(structure)?.ok_or_else(|| {
-            Error::InvalidInput("resident shell response requires a periodic lattice".into())
+            Error::InvalidInput("shell response requires a periodic lattice".into())
         })?;
         let volume = structure
             .lattice
             .as_ref()
             .ok_or_else(|| {
-                Error::InvalidInput("resident shell response requires a lattice".into())
+                Error::InvalidInput("shell response requires a lattice".into())
             })?
             .vectors
             .determinant()
             .abs();
         if !volume.is_finite() || volume <= EWD_TOL {
             return Err(Error::InvalidInput(
-                "resident shell response lattice has invalid volume".into(),
+                "shell response lattice has invalid volume".into(),
             ));
         }
         let ws = &geometry.ws;
+        let mut pair = Vec::new();
         for iat in 0..structure.natoms {
-            for jat in 0..iat {
+            for jat in 0..iat + usize::from(!exclude_same_atom_blocks) {
                 let nimg = ws.nimg[[iat, jat]];
                 if nimg == 0 {
                     continue;
                 }
                 let ni = basis.nsh_at[iat];
                 let nj = basis.nsh_at[jat];
-                let mut pair = vec![[0.0; 3]; ni * nj];
+                pair.clear();
+                pair.resize(ni * nj, ([0.0; 3], [[0.0; 3]; 3]));
+                let weight = 1.0 / nimg as f64;
+                let shell_columns = |li| if iat == jat { li + 1 } else { nj };
                 for img in 0..nimg {
                     let tr = ws.tridx[[img, iat, jat]];
-                    let vec = [
-                        structure.positions[iat].x - structure.positions[jat].x - ws.trans[[0, tr]],
-                        structure.positions[iat].y - structure.positions[jat].y - ws.trans[[1, tr]],
-                        structure.positions[iat].z - structure.positions[jat].z - ws.trans[[2, tr]],
-                    ];
-                    let (reciprocal, _) =
+                    let vec = std::array::from_fn(|a| {
+                        if iat == jat {
+                            ws.trans[[a, tr]]
+                        } else {
+                            structure.positions[iat][a]
+                                - structure.positions[jat][a]
+                                - ws.trans[[a, tr]]
+                        }
+                    });
+                    let (reciprocal, reciprocal_strain) =
                         damat_rec_3d(vec, volume, geometry.alpha, &geometry.rtrans);
                     for li in 0..ni {
-                        for lj in 0..nj {
+                        for lj in 0..shell_columns(li) {
                             let gamma = shell_pair_hubbard(
                                 hubbard, atom_types, basis, structure, iat, jat, li, lj,
                             );
-                            let (direct, _) = damat_dir_3d(
+                            let (direct, direct_strain) = damat_dir_3d(
                                 vec,
                                 gamma,
                                 model.charge.gexp,
@@ -598,26 +550,30 @@ impl ShellCoulombCache {
                                 geometry.alpha,
                                 &geometry.dtrans,
                             );
-                            for axis in 0..3 {
-                                pair[li * nj + lj][axis] +=
-                                    (direct[axis] + reciprocal[axis]) / nimg as f64;
+                            let (d_g, d_s) = &mut pair[li * nj + lj];
+                            for a in 0..3 {
+                                d_g[a] += weight * (direct[a] + reciprocal[a]);
+                                for b in 0..3 {
+                                    d_s[a][b] += weight
+                                        * (direct_strain[a][b] + reciprocal_strain[a][b]);
+                                }
                             }
                         }
                     }
                 }
                 for li in 0..ni {
-                    for lj in 0..nj {
+                    for lj in 0..shell_columns(li) {
+                        let (d_g, d_s) = pair[li * nj + lj];
                         emit(
                             basis.ish_at[iat] + li,
                             basis.ish_at[jat] + lj,
-                            pair[li * nj + lj],
+                            d_g,
+                            d_s,
                         )?;
                     }
                 }
             }
         }
-        // Folded same-atom images have zero Cartesian response. Their CN
-        // response is retained by gamma_derivative_matrix, not dropped here.
         Ok(())
     }
 
@@ -780,16 +736,11 @@ pub(crate) fn shell_coulomb_gradient_sigma_into_with_cache_and_scratch(
     sigma: &mut Array2<f64>,
 ) -> crate::error::Result<()> {
     shell_coulomb_gradient_sigma_into_core(
-        model, structure, basis, qsh, cache, None, dadr, dad_l, gradient, sigma,
+        model, structure, basis, qsh, cache, dadr, dad_l, gradient, sigma,
     )
 }
 
 /// Shared body of the fixed-charge derivative.
-///
-/// `restrict_atom` limits the periodic accumulation to the self-image block of
-/// a single atom.  It is only used by the atom-diagonal correction of
-/// [`ShellCoulombCache::bilinear_fixed_charge_gradient_sigma`], where every
-/// other term is known to be multiplied by an exactly vanishing shell charge.
 #[allow(clippy::too_many_arguments)]
 fn shell_coulomb_gradient_sigma_into_core(
     model: &EffectiveCoulomb,
@@ -797,7 +748,6 @@ fn shell_coulomb_gradient_sigma_into_core(
     basis: &BasisSet,
     qsh: &Array1<f64>,
     mut cache: Option<&mut ShellCoulombCache>,
-    restrict_atom: Option<usize>,
     dadr: &mut Array3<f64>,
     dad_l: &mut Array3<f64>,
     gradient: &mut Array2<f64>,
@@ -813,7 +763,6 @@ fn shell_coulomb_gradient_sigma_into_core(
         )));
     }
     if structure.periodic == mctc::io::PeriodicBoundary::None
-        && restrict_atom.is_none()
         && !debug_shell_deriv_tensors_enabled()
     {
         // Release tensors retained by an earlier diagnostic or periodic call.
@@ -852,11 +801,10 @@ fn shell_coulomb_gradient_sigma_into_core(
             atom_types,
             qsh,
             periodic_geometry,
-            restrict_atom,
             dadr,
             dad_l,
         )?;
-    } else if restrict_atom.is_none() {
+    } else {
         accumulate_shell_coulomb_derivs_0d(
             structure,
             basis,
@@ -1423,7 +1371,6 @@ fn accumulate_shell_coulomb_derivs_3d<'a>(
     atom_types: Option<&[usize]>,
     qsh: &Array1<f64>,
     periodic_geometry: Option<&ShellPeriodicGeometry>,
-    restrict_atom: Option<usize>,
     dadr: &mut Array3<f64>,
     dad_l: &mut Array3<f64>,
 ) -> crate::error::Result<()> {
@@ -1474,32 +1421,11 @@ fn accumulate_shell_coulomb_derivs_3d<'a>(
     let mut pair_dir_sigma = [[0.0_f64; 3]; 3];
     let mut pair_rec_sigma = [[0.0_f64; 3]; 3];
 
-    // `restrict_atom` selects the self-image block of one atom; the caller has
-    // already established that every other term vanishes exactly.
-    let atom_range = match restrict_atom {
-        Some(atom) if atom < structure.natoms => atom..atom + 1,
-        Some(atom) => {
-            return Err(Error::InvalidInput(format!(
-                "shell Coulomb restricted atom {atom} is outside {} atoms",
-                structure.natoms
-            )));
-        }
-        None => 0..structure.natoms,
-    };
-    // Every interatomic term of a single-atom block carries a factor
-    // `q_i q_j` with one charge exactly zero and is dropped by the tolerance
-    // guard below, so the offsite pair loop can be skipped outright.
-    let offsite_pairs = if restrict_atom.is_some() {
-        0..0
-    } else {
-        0..structure.natoms
-    };
-
-    for iat in atom_range {
+    for iat in 0..structure.natoms {
         let ii = basis.ish_at[iat];
         let nsh_i = basis.nsh_at[iat];
 
-        for jat in offsite_pairs.start..offsite_pairs.end.min(iat) {
+        for jat in 0..iat {
             let jj = basis.ish_at[jat];
             let nsh_j = basis.nsh_at[jat];
             let nimg = ws.nimg[[iat, jat]];
@@ -3470,6 +3396,71 @@ mod tests {
             strained.periodic = PeriodicBoundary::Bulk;
         }
         strained
+    }
+
+    #[test]
+    fn periodic_bilinear_derivatives_match_quadratic_polarization() {
+        let structure = Structure::new(
+            vec![Element::Oxygen, Element::Hydrogen],
+            vec![Point3::origin(), Point3::new(1.5, 0.2, -0.1)],
+        )
+        .unwrap()
+        .with_lattice(
+            mctc::io::Lattice::new(Matrix3::new(8.0, 0.3, 0.0, 0.0, 8.5, 0.2, 0.0, 0.0, 9.0)),
+            PeriodicBoundary::Bulk,
+        );
+        let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
+        let basis = &calc.basis;
+        let model = &calc.coulomb;
+        let mut cache = ShellCoulombCache::new(model, &structure, basis).unwrap();
+        let left = Array1::from_shape_fn(basis.nsh, |i| 0.11 * (i + 1) as f64);
+        let right =
+            Array1::from_shape_fn(
+                basis.nsh,
+                |i| {
+                    if i == 0 {
+                        1.0e-8
+                    } else {
+                        -0.07 * i as f64
+                    }
+                },
+            );
+
+        let mut polarized = |left: &Array1<f64>, right: &Array1<f64>| {
+            let mut quadratic = |q: &Array1<f64>| {
+                cache
+                    .fixed_charge_gradient_sigma(model, &structure, basis, q)
+                    .unwrap()
+            };
+            let (lg, ls) = quadratic(left);
+            let (rg, rs) = quadratic(right);
+            let (sg, ss) = quadratic(&(left + right));
+            (sg - lg - rg, ss - ls - rs)
+        };
+        let (gradient, stress) = polarized(&left, &right);
+        let mut onsite = Array2::zeros((3, 3));
+        for atom in 0..structure.natoms {
+            let project = |q: &Array1<f64>| {
+                Array1::from_shape_fn(basis.nsh, |s| q[s] * f64::from(basis.sh2at[s] == atom))
+            };
+            onsite += &polarized(&project(&left), &project(&right)).1;
+        }
+        assert!(gradient.iter().any(|v| v.abs() > 1.0e-5));
+        assert!(onsite.iter().any(|v| v.abs() > 1.0e-5));
+        for (exclude_self, expected) in [(false, stress.clone()), (true, stress - onsite)] {
+            let (g, s) = cache
+                .bilinear_fixed_charge_gradient_sigma(
+                    model,
+                    &structure,
+                    basis,
+                    &left,
+                    &right,
+                    exclude_self,
+                )
+                .unwrap();
+            assert!((&g - &gradient).iter().all(|v| v.abs() < 1.0e-13));
+            assert!((&s - &expected).iter().all(|v| v.abs() < 1.0e-13));
+        }
     }
 
     #[test]
