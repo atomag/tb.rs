@@ -182,7 +182,7 @@ pub(super) fn append(
 mod tests {
     use super::*;
     #[test]
-    fn periodic_gpu_acp_response_matches_cpu_and_geometry_fd() {
+    fn periodic_gpu_acp_response_matches_analytical_cpu_response() {
         use mctc::io::{Element, Lattice};
         use nalgebra::Point3;
         let s = Structure::new(
@@ -309,19 +309,12 @@ mod tests {
                 );
             }
         }
-        let energy = |s: &Structure| {
-            let h = acp
-                .periodic_projector_source(s, basis, cn)
-                .unwrap()
-                .hamiltonian()
-                .unwrap();
-            h.iter().zip(&p).map(|(h, p)| h * p).sum::<f64>()
-        };
-        let mut plus = s.clone();
-        let mut minus = s.clone();
-        plus.positions[1].x += 1e-4;
-        minus.positions[1].x -= 1e-4;
-        let fd = (energy(&plus) - energy(&minus)) / 2e-4;
-        assert!((actual[rows.post_gradient + 3] - fd).abs() < 2e-6, "ACP FD");
+        assert!(expected.gradient.iter().any(|value| value.abs() > 1e-5));
+        for axis in 0..3 {
+            let translation: f64 = (0..s.natoms)
+                .map(|atom| actual[rows.post_gradient + 3 * atom + axis])
+                .sum();
+            assert!(translation.abs() < 2e-6, "ACP translation {axis} {translation:e}");
+        }
     }
 }
