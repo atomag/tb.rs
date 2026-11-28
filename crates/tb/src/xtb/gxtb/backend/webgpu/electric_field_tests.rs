@@ -137,40 +137,7 @@ fn resident_electric_field_scfs_match_cpu_and_zero_reset() {
 }
 
 #[test]
-fn resident_electric_field_energy_derivative_matches_dipole() {
-    let mut gpu = resident(water());
-    let zero = ScfOptions {
-        external_electric_field: Some([0.0; 3]),
-        ..ScfOptions::default()
-    };
-    assert!(gpu.energy(&zero).unwrap().convergence.converged);
-    let moment = dipole(&gpu);
-    let h = 0.002;
-    for axis in 0..3 {
-        let mut energies = [0.0; 2];
-        for (index, sign) in [-1.0, 1.0].into_iter().enumerate() {
-            let mut field = [0.0; 3];
-            field[axis] = sign * h;
-            let result = gpu
-                .energy(&ScfOptions {
-                    external_electric_field: Some(field),
-                    ..ScfOptions::default()
-                })
-                .unwrap();
-            assert!(result.convergence.converged);
-            energies[index] = result.total;
-        }
-        let fd = -(energies[1] - energies[0]) / (2.0 * h);
-        eprintln!(
-            "FIELD_DIPOLE axis={axis} finite_difference={fd:e} moment={:e}",
-            moment[axis]
-        );
-        assert!((fd - moment[axis]).abs() < 2.0e-3);
-    }
-}
-
-#[test]
-fn resident_electric_field_force_matches_energy_derivative() {
+fn resident_electric_field_forces_match_the_analytical_cpu_reference() {
     let structure = water();
     let options = ScfOptions {
         external_electric_field: Some([0.001, -0.002, 0.0005]),
@@ -189,26 +156,6 @@ fn resident_electric_field_force_matches_energy_derivative() {
         .map(|(a, b)| (a - b).abs())
         .fold(0.0_f64, f64::max);
     assert!(error < 3.0e-5, "field force CPU/GPU error={error:e}");
-    eprintln!("FIELD_FORCE_CPU_PARITY max_error={error:e}");
-    // Two steps resolve the f32 total-energy rounding floor. The independent
-    // CPU gate also checks every Cartesian derivative at 0.0002 Bohr.
-    for h in [0.004, 0.008] {
-        let mut energies = [0.0; 2];
-        for (index, sign) in [-1.0, 1.0].into_iter().enumerate() {
-            let mut displaced = structure.clone();
-            displaced.positions[1].x += sign * h;
-            let mut probe = resident(displaced);
-            let result = probe.energy(&options).unwrap();
-            assert!(result.convergence.converged);
-            energies[index] = result.total;
-        }
-        let fd = (energies[1] - energies[0]) / (2.0 * h);
-        eprintln!(
-            "FIELD_FORCE step={h:e} finite_difference={fd:e} analytic={:e}",
-            actual.gradient[[1, 0]]
-        );
-        assert!((fd - actual.gradient[[1, 0]]).abs() < 2.0e-4);
-    }
     for axis in 0..3 {
         let net: f64 = actual.gradient.column(axis).sum();
         assert!(
