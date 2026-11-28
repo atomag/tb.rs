@@ -42,6 +42,17 @@ pub struct NuclearOrbitalResponse {
     pub residual_max: f64,
 }
 
+impl NuclearOrbitalResponse {
+    /// Assemble the Cartesian Hessian and return its molecular dipole derivatives.
+    pub fn into_derivatives(self) -> (Array2<f64>, Array2<f64>) {
+        let mut hessian = self.metric + self.relaxation;
+        for term in self.fixed_density_terms.values() {
+            hessian += &term.hessian;
+        }
+        (hessian, self.dipole_derivatives)
+    }
+}
+
 type Matrix = Array2<f64>;
 
 struct DipoleResponse {
@@ -464,16 +475,15 @@ impl GxtbCalculation {
     ) -> Result<NuclearOrbitalResponse> {
         let kt = self.temperature(options.electronic_temperature)?;
         let molecular = self.structure().periodic == PeriodicBoundary::None;
-        if !(self.cpu_nuclear_response() || self.supports_gamma_nuclear_response())
-            || self.has_interactions()
-            || self.has_solvation()
-            || options
-                .external_electric_field
-                .is_some_and(|field| field != [0.; 3])
-        {
-            return Err(Error::UnsupportedProperty(
-                "nuclear orbital response requires CPU f64 molecular or bulk Gamma g-xTB at zero field without auxiliary interactions".into(),
-            ));
+        if !self.supports_nuclear_hessian(options) {
+            let method = if molecular {
+                "molecular g-xTB"
+            } else {
+                "periodic g-xTB"
+            };
+            return Err(Error::UnsupportedProperty(format!(
+                "analytical Hessian not available for {method} with this configuration"
+            )));
         }
         let energy = self.energy(options)?;
         if !energy.convergence.converged || !energy.total.is_finite() {

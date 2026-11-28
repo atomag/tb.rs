@@ -133,7 +133,18 @@ fn internal_cn_pair_curvature(
 }
 
 impl GxtbCalculation {
-    pub(in crate::xtb::gxtb) fn supports_gamma_nuclear_response(&self) -> bool {
+    /// Report support for the analytical Hessian at the configured geometry.
+    pub fn supports_nuclear_hessian(&self, options: &ScfOptions) -> bool {
+        (self.cpu_nuclear_response() || self.supports_gamma_nuclear_response())
+            && !self.has_interactions()
+            && !self.has_solvation()
+            && self.system.dispersion.scf_d4().is_some()
+            && options
+                .external_electric_field
+                .is_none_or(|field| field == [0.; 3])
+    }
+
+    fn supports_gamma_nuclear_response(&self) -> bool {
         use crate::xtb::gxtb::scf::{IterationPolicy, OneElectronPolicy};
         let structure = self.structure();
         let nao = self.basis().nao();

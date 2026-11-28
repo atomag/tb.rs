@@ -93,7 +93,9 @@ impl XtbCalculation {
     pub fn nuclear_hessian(&mut self, options: &ScfOptions) -> Result<Array2<Real>> {
         match self {
             Self::Gfn2(calculation) => calculation.nuclear_hessian(options),
-            Self::Gxtb(calculation) => calculation.nuclear_hessian(options),
+            Self::Gxtb(calculation) => {
+                Ok(calculation.nuclear_orbital_response(options)?.into_derivatives().0)
+            }
         }
     }
 
