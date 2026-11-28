@@ -19,7 +19,7 @@ use crate::xtb::gxtb::{
     Model, PreparedSystem,
 };
 use crate::xtb::gxtb_xtb_param_data::{CN_RCOV, TB4_KSHELL_GLOBAL};
-use crate::xtb::h0::gxtb_eht_molecular_curvature;
+use crate::xtb::h0::gxtb_eht_cartesian_curvature;
 use crate::xtb::qvszp::{
     molecular_descriptor_response, molecular_shell_derivatives, AtomicChargeDerivatives,
     MolecularBasisDerivatives,
@@ -211,7 +211,12 @@ impl GxtbCalculation {
         let h0 = CoreHamiltonian::new_gxtb(structure, h0_basis)?;
         let levels =
             gxtb_h0_shell_selfenergy_from_internal_cn(&h0, h0_basis, structure, &prepared.state)?;
-        let (mut eht, eht_cn) = gxtb_eht_molecular_curvature(
+        let integral_cutoff = if structure.periodic == mctc::io::PeriodicBoundary::None {
+            h0_basis.realspace_cutoff(None)
+        } else {
+            basis.realspace_cutoff(None)
+        };
+        let (mut eht, eht_cn) = gxtb_eht_cartesian_curvature(
             &h0,
             structure,
             h0_basis,
@@ -219,6 +224,7 @@ impl GxtbCalculation {
             density.view(),
             derivatives,
             &levels,
+            integral_cutoff,
         )?;
         let cn = prepared.state.coordination_numbers().internal();
         let aes = Electrostatics::from_gxtb_tables_with_coordination_numbers(structure, cn)?;

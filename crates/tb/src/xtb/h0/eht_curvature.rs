@@ -9,7 +9,7 @@ mod eht_curvature {
     /// Differentiate SI Eqs. 65–67 with the released shell polynomial and
     /// diatomic scales. Contract each pair before applying the Cartesian
     /// Jacobians of the internal CNs and H0 q-vSZP effective charges.
-    pub(crate) fn gxtb_eht_molecular_curvature(
+    pub(crate) fn gxtb_eht_cartesian_curvature(
         h0: &CoreHamiltonian,
         structure: &Structure,
         basis: &BasisSet,
@@ -17,11 +17,13 @@ mod eht_curvature {
         density: ArrayView2<'_, Real>,
         cn_first: ArrayView3<'_, Real>,
         selfenergy: &[Real],
+        realspace_cutoff: Real,
     ) -> Result<(NuclearEnergyTerm, Array1<Real>)> {
         let n = structure.natoms;
         let d = 3 * n;
         let extent = d + 2 * n;
-        let cutoff2 = basis.realspace_cutoff(None).powi(2);
+        let cutoff2 = realspace_cutoff.powi(2);
+        let pairs = PeriodicPairList::new(structure, realspace_cutoff)?;
         let mut energy = 0.0;
         let mut first = Array1::zeros(extent);
         let mut second = Array2::zeros((extent, extent));
@@ -43,8 +45,12 @@ mod eht_curvature {
                 energy += trace * selfenergy[s];
                 first[d + i] -= trace * h0.kcn[[s - start_i, ty_i]];
             }
-            for j in 0..i {
-                let displacement = structure.positions[i] - structure.positions[j];
+            for pair in pairs.pairs_for_atom(i) {
+                if pair.is_central_self() {
+                    continue;
+                }
+                let j = pair.jat;
+                let displacement = Vector3::from(pair.displacement(structure));
                 let r2 = displacement.norm_squared();
                 if r2 == cutoff2 || r2 == Real::EPSILON {
                     return Err(Error::InvalidInput(
@@ -90,7 +96,8 @@ mod eht_curvature {
                                 + r * linear * h0.get_shpoly4(ty, l)
                         };
                         let slots = |x: usize| match x {
-                            0..=2 => [(3 * i + x, 1.0), (3 * j + x, -1.0)],
+                            0..=2 if i != j => [(3 * i + x, 1.0), (3 * j + x, -1.0)],
+                            0..=2 => [(0, 0.0); 2],
                             3 => [(d + n + j, 1.0), (0, 0.0)],
                             4 => [(d + n + i, 1.0), (0, 0.0)],
                             5 => [(d + j, 1.0), (0, 0.0)],
@@ -120,7 +127,7 @@ mod eht_curvature {
                                     * hcn
                                     * poly(ty_i, li, r)
                                     * poly(ty_j, lj, r)
-                                    * (2.0 * hscale);
+                                    * (pair.multiplicity * hscale);
                                 if x == 0 {
                                     energy += e.value;
                                 }
@@ -158,7 +165,7 @@ mod eht_curvature {
                 .chain(hessian.iter())
                 .any(|x| !x.is_finite())
         {
-            return Err(Error::Numerical("nonfinite molecular EHT curvature".into()));
+            return Err(Error::Numerical("nonfinite EHT curvature".into()));
         }
         Ok((
             NuclearEnergyTerm {
@@ -339,6 +346,150 @@ mod eht_curvature {
     mod tests {
         use super::*;
 
+        #[test]
+        fn periodic_eht_curvature_matches_the_analytical_gradient() {
+            use crate::multicharge::eeqbc2025::Eeqbc2025PeriodicSolveInput;
+            use crate::xtb::gxtb::model::{
+                gxtb_h0_shell_selfenergy_from_internal_cn,
+                gxtb_internal_coordination_numbers_with_derivatives,
+            };
+            use crate::xtb::gxtb::Model;
+            use crate::xtb::qvszp::{descriptor_response, molecular_shell_derivatives};
+            use mctc::io::{Element, Lattice, PeriodicBoundary};
+            use mctc::lattice::lattice_array;
+
+            let structure = Structure::new(
+                vec![Element::O, Element::H, Element::H],
+                vec![
+                    [0.2, 0.3, 0.0].into(),
+                    [1.5, 0.1, 1.2].into(),
+                    [-1.0, 0.4, 1.1].into(),
+                ],
+            )
+            .unwrap()
+            .with_lattice(
+                Lattice::new(Matrix3::new(7.1, 0.2, 0.3, 0.0, 8.1, 0.4, 0.0, 0.0, 8.8)),
+                PeriodicBoundary::Bulk,
+            );
+            let model = Model::from_gxtb_tables(&structure).unwrap();
+            let prepared = model
+                .prepare_periodic_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
+                .unwrap();
+            let basis = &prepared.h0_basis;
+            let state = &prepared.state;
+            let lattice = lattice_array(structure.lattice.as_ref().unwrap());
+            let charge = model
+                .eeqbc2025()
+                .periodic_cartesian_charge_response(
+                    Eeqbc2025PeriodicSolveInput {
+                        positions: state.positions(),
+                        lattice: lattice.view(),
+                        periodic: [true; 3],
+                        external_potential: None,
+                        total_charge: 0.0,
+                    },
+                    model.eeqbc2025_parameters(),
+                )
+                .unwrap();
+            let [_, descriptors] =
+                descriptor_response(&structure, state.translations(), &charge).unwrap();
+            let shells =
+                molecular_shell_derivatives(&structure, basis, &descriptors, true).unwrap();
+            let moving = MolecularBasisDerivatives {
+                descriptors,
+                shells,
+            };
+            let h0 = CoreHamiltonian::new_gxtb(&structure, basis).unwrap();
+            let cutoff = prepared.acp_basis.realspace_cutoff(None);
+            let levels =
+                gxtb_h0_shell_selfenergy_from_internal_cn(&h0, basis, &structure, state).unwrap();
+            let dsedcn = (0..basis.nsh)
+                .map(|s| {
+                    let atom = basis.sh2at[s];
+                    -h0.kcn[[s - basis.ish_at[atom], basis.atom_types[atom]]]
+                })
+                .collect::<Vec<_>>();
+            let (_, cn_first, _) = gxtb_internal_coordination_numbers_with_derivatives(
+                &structure,
+                state.translations(),
+            )
+            .unwrap();
+            let density =
+                Array2::from_shape_fn((basis.nao, basis.nao), |(i, j)| (i + j + 1) as Real * 0.07);
+            let (term, cn_adjoint) = gxtb_eht_cartesian_curvature(
+                &h0,
+                &structure,
+                basis,
+                &moving,
+                density.view(),
+                cn_first.view(),
+                &levels,
+                cutoff,
+            )
+            .unwrap();
+            let context =
+                build_hamiltonian_derivative_context_with_cutoff(&structure, basis, cutoff)
+                    .unwrap();
+            let weight = HamiltonianMatrixInput::materialized(&density);
+            let reference = h0
+                .gxtb_fixed_density_eht_derivative_components(
+                    &structure, &context, basis, weight, &levels, &dsedcn,
+                )
+                .unwrap();
+            let coefficients = (0..structure.natoms)
+                .map(|atom| {
+                    let start = basis.ish_at[atom];
+                    moving.shells[start..start + basis.nsh_at[atom]]
+                        .iter()
+                        .map(|shell| shell[1].clone())
+                        .collect()
+                })
+                .collect::<Vec<Vec<_>>>();
+            let coefficient_adjoint = gxtb_eht_image_basis_response(
+                &h0,
+                &structure,
+                basis,
+                &context,
+                weight,
+                &levels,
+                &coefficients,
+            )
+            .unwrap();
+            let energy = (&density * &prepared.one_electron.h_eht).sum();
+            assert!((term.energy - energy).abs() < 1.0e-12);
+            let mut isolated = structure.clone();
+            isolated.periodic = PeriodicBoundary::None;
+            isolated.lattice = None;
+            let no_images = h0
+                .build_gxtb_hamiltonian_only_at_cutoff(&isolated, basis, &levels, cutoff)
+                .unwrap();
+            assert!((energy - (&density * &no_images).sum()).abs() > 1.0e-5);
+            assert!((&cn_adjoint - &reference.cn_shell_energy_d_edcn)
+                .iter()
+                .all(|v| v.abs() < 1.0e-12));
+            assert!(term.hessian.iter().any(|v| v.abs() > 1.0e-5));
+            for x in 0..9 {
+                let a = x % 3;
+                let i = x / 3;
+                let expected = reference.scaled_overlap.gradient[[i, a]]
+                    + reference.shell_distance_polynomial.gradient[[i, a]]
+                    + (0..3)
+                        .map(|j| {
+                            reference.cn_shell_energy_d_edcn[j] * cn_first[[a, i, j]]
+                                + coefficient_adjoint[j] * moving.descriptors.first[[j, x]]
+                        })
+                        .sum::<Real>();
+                assert!((term.gradient[x] - expected).abs() < 1.0e-11);
+                for b in 0..3 {
+                    let translation: Real = (0..3).map(|j| term.hessian[[x, 3 * j + b]]).sum();
+                    assert!(translation.abs() < 1.0e-12);
+                }
+                for y in 0..x {
+                    assert!((term.hessian[[x, y]] - term.hessian[[y, x]]).abs() < 1.0e-12);
+                }
+            }
+        }
+
         fn primitive(l: usize, exponent: Real) -> Cgto {
             Cgto {
                 angular: l,
@@ -445,4 +596,4 @@ mod eht_curvature {
         }
     }
 }
-pub(crate) use self::eht_curvature::gxtb_eht_molecular_curvature;
+pub(crate) use self::eht_curvature::gxtb_eht_cartesian_curvature;
