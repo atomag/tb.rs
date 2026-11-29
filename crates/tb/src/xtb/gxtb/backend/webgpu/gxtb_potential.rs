@@ -58,6 +58,7 @@ pub(super) struct PotentialPass {
 }
 
 pub(super) struct GxtbPotentialResident {
+    pub(super) quadratic_charge_kernel: Option<ndarray::Array2<mctc::env::Real>>,
     pub(super) signature: u64,
     pub(super) shell_count: usize,
     pub(super) atom_count: usize,
@@ -198,6 +199,24 @@ fn resident_pass(
 }
 
 impl WebGpuContext {
+    pub(crate) fn gxtb_potential_quadratic_matches(
+        &self, kernel: Option<&ndarray::Array2<mctc::env::Real>>,
+    ) -> bool {
+        self.gxtb_potential.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref().is_some_and(|resident| resident.quadratic_charge_kernel.as_ref() == kernel)
+    }
+
+    pub(crate) fn retain_gxtb_potential_quadratic(
+        &self, kernel: Option<&ndarray::Array2<mctc::env::Real>>,
+    ) -> Result<()> {
+        let mut resident = self.gxtb_potential.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let resident = resident.as_mut().ok_or_else(|| Error::InvalidInput(
+            "quadratic charge descriptor requires a prepared resident potential".into(),
+        ))?;
+        resident.quadratic_charge_kernel = kernel.cloned();
+        Ok(())
+    }
+
     pub(crate) fn gxtb_potential_resident_matches(
         &self,
         signature: u64,
@@ -241,6 +260,7 @@ impl WebGpuContext {
         damping: GxtbAesDampingF32,
         weights: GxtbAesWeightsF32,
     ) -> Result<()> {
+        self.invalidate_gxtb_resident_potential_graph();
         self.clear_gxtb_fused_potential_fock_resident();
         self.clear_gxtb_resident_density_fock();
         let shell_count = shell_to_atom.len();
@@ -725,6 +745,7 @@ impl WebGpuContext {
             .gxtb_potential
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(GxtbPotentialResident {
+            quadratic_charge_kernel: None,
             signature,
             shell_count,
             atom_count,

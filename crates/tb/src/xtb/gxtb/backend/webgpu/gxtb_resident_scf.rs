@@ -3131,6 +3131,21 @@ impl WebGpuContext {
         })
     }
 
+    /// Potential replacement changes storage buffers captured by the SCF graph.
+    /// Preserve the accepted device density, then rebuild its bind groups on the
+    /// next run. Algebra storage can be reused without retaining stale operators.
+    pub(super) fn invalidate_gxtb_resident_potential_graph(&self) {
+        let previous = self.gxtb_resident_scf.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(previous) = previous {
+            *self.gxtb_restart_density.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((
+                    previous.density().clone(), previous.final_density_beta().cloned(),
+                ));
+            previous.retain_algebra(self);
+        }
+    }
+
     /// Submit the full device-controlled budget and terminal state together.
     /// Fast tiers below 16 sweeps retry once at 16 sweeps when the device
     /// residual explicitly reports sweep-budget exhaustion.

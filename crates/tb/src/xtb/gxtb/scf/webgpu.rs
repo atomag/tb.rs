@@ -111,6 +111,20 @@ pub(crate) fn ensure_potential_resident(
     input: ScfMethodInput<'_>,
     one:Option<&crate::scf::f32_native::GxtbOneElectronResident>,
 ) -> Result<bool> {
+    ensure_potential_resident_with_quadratic(context, aes, shell_tb, spin, input, one, None)
+}
+
+/// Lift E = 1/2 Q^T G Q to the existing resident shell-charge quadratic.
+/// Q_A = sum_{s on A} q_s, so this changes neither its energy nor AO potential.
+pub(crate) fn ensure_potential_resident_with_quadratic(
+    context: &WebGpuContext,
+    aes: &Electrostatics,
+    shell_tb: &mut Expansion,
+    spin: &Polarization,
+    input: ScfMethodInput<'_>,
+    one:Option<&crate::scf::f32_native::GxtbOneElectronResident>,
+    quadratic: Option<&Array2<f64>>,
+) -> Result<bool> {
     let periodic = input.structure.periodic == mctc::io::PeriodicBoundary::Bulk;
     if !periodic {
         ensure_finite_structure(input)?;
@@ -118,6 +132,13 @@ pub(crate) fn ensure_potential_resident(
     let third_active = true;
     let spin_active = input.wavefunction.nspin > 1 && input.wavefunction.qsh.len() > 1;
     let nat = input.structure.natoms;
+    if let Some(kernel) = quadratic {
+        if periodic || kernel.dim() != (nat, nat) || kernel.iter().any(|x| !x.is_finite()) {
+            return Err(Error::InvalidInput(
+                "resident atomic charge quadratics require a finite molecule and a finite (natoms,natoms) kernel".into(),
+            ));
+        }
+    }
     let signature = hash_structure_and_slice(
         input.structure,
         shell_tb
@@ -137,7 +158,7 @@ pub(crate) fn ensure_potential_resident(
         nat,
         third_active,
         spin_active,
-    ) {
+    ) && context.gxtb_potential_quadratic_matches(quadratic) {
         return Ok(spin_active);
     }
 
@@ -158,7 +179,7 @@ pub(crate) fn ensure_potential_resident(
             })
             .collect::<Vec<_>>()
     });
-    let (offsite, second_kernel, periodic_tb_static) = if periodic {
+    let (offsite, mut second_kernel, periodic_tb_static) = if periodic {
         let shell_hardness = periodic_shell_hardness
             .as_deref()
             .expect("periodic shell hardness was prepared");
@@ -191,6 +212,20 @@ pub(crate) fn ensure_potential_resident(
             None,
         )
     };
+    if let Some(kernel) = quadratic {
+        let base = shell_tb.second_order_cache().amat();
+        let nsh = input.basis.nsh;
+        for row in 0..nsh {
+            let atom_row = input.basis.sh2at[row];
+            for col in 0..nsh {
+                let value = (base[[row,col]] + kernel[[atom_row,input.basis.sh2at[col]]]) as f32;
+                if !value.is_finite() {
+                    return Err(Error::InvalidInput("resident quadratic kernel exceeds finite f32 range".into()));
+                }
+                second_kernel[row*nsh+col] = value;
+            }
+        }
+    }
     let third_gamma = third_active.then(|| {
         f32_vec(
             shell_tb
@@ -271,6 +306,7 @@ pub(crate) fn ensure_potential_resident(
         damping_f32,
         weights_f32,
     )?;
+    context.retain_gxtb_potential_quadratic(quadratic)?;
     if let Some(tb)=periodic_tb_static {
         context.install_periodic_potential(
             input.structure,

@@ -58,8 +58,8 @@ pub struct GxtbFockResponse<'a> {
 impl GxtbCalculation {
     /// Build the analytic Fock Jacobian operator at the restricted AO density `density`.
     ///
-    /// Scope: closed shell, molecule or 3D periodic Gamma point, with no auxiliary
-    /// interactions. The prepared geometry supplies the same periodic integrals and
+    /// Scope: closed shell, molecule or 3D periodic Gamma point, with supported
+    /// quadratic charge interactions. The geometry supplies the same integrals and
     /// lattice-summed potential kernels as the Fock.
     pub fn fock_response(
         &self,
@@ -68,7 +68,7 @@ impl GxtbCalculation {
     ) -> Result<GxtbFockResponse<'_>> {
         self.require_gamma_state()?;
         let structure = self.system.prepared_structure();
-        if self.has_interactions()
+        if !self.system.interactions.supports_quadratic_charge()
             || self.system.dispersion.scf_d4().is_none()
             || !matches!(
                 structure.periodic,
@@ -76,7 +76,7 @@ impl GxtbCalculation {
             )
         {
             return Err(Error::InvalidInput(
-                "analytic Fock response requires molecular or 3D periodic Gamma-point g-xTB without auxiliary interactions"
+                "analytic Fock response requires molecular or 3D periodic Gamma-point g-xTB with supported quadratic charge interactions"
                     .into(),
             ));
         }
@@ -104,6 +104,7 @@ impl GxtbCalculation {
             return Err(Error::InvalidInput("analytic Fock response is closed-shell only".into()));
         }
         let mut resp_options = self.options(options);
+        resp_options.include_stabilizers = false;
         resp_options.gxtb_execution = crate::xtb::gxtb::scf::ExecutionPolicy::cpu_reference();
         #[allow(unused_mut)]
         let mut runtime = SinglepointExecutionRuntime::for_session();
@@ -326,7 +327,7 @@ impl GxtbCalculation {
     ) -> Result<GxtbUnrestrictedFockResponse<'_>> {
         self.require_gamma_state()?;
         let structure = self.system.prepared_structure();
-        if self.has_interactions()
+        if !self.system.interactions.supports_quadratic_charge()
             || self.system.dispersion.scf_d4().is_none()
             || !matches!(
                 structure.periodic,
@@ -334,7 +335,7 @@ impl GxtbCalculation {
             )
         {
             return Err(Error::InvalidInput(
-                "analytic unrestricted Fock response requires molecular or 3D periodic Gamma-point g-xTB without auxiliary interactions"
+                "analytic unrestricted Fock response requires molecular or 3D periodic Gamma-point g-xTB with supported quadratic charge interactions"
                     .into(),
             ));
         }
@@ -370,6 +371,7 @@ impl GxtbCalculation {
             ));
         }
         let mut resp_options = self.options(options);
+        resp_options.include_stabilizers = false;
         resp_options.gxtb_execution = crate::xtb::gxtb::scf::ExecutionPolicy::cpu_reference();
         #[allow(unused_mut)]
         let mut runtime = SinglepointExecutionRuntime::for_session();

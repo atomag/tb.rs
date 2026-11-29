@@ -2957,7 +2957,7 @@ pub(crate) fn run_prepared_coulomb_scf(
                         spin_polarization.is_some(),
                         settings,
                         coulomb.is_some(),
-                        interactions.is_some(),
+                        interactions.is_some_and(|terms| !terms.supports_quadratic_charge_for_scf(settings.include_stabilizers)),
                         dispersion.is_some(),
                         runtime.dense_fock.is_some(),
                         #[cfg(feature = "webgpu")]

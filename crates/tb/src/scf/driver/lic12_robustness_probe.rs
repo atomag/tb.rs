@@ -287,10 +287,9 @@ fn doubled_lic12_native_level_shift_continuation() {
     }
     drop(trace);
     let binary = std::env::current_exe().unwrap();
-    use sha2::{Digest, Sha256};
     let mut report = json!({"shift_hartree":shift,"temperature":0.0,
         "max_attempt_iterations":250,"public_native_first8_max_difference":parity,
-        "binary_sha256":format!("{:x}",Sha256::digest(fs::read(binary).unwrap()))});
+        "binary_path":binary});
     let final_result = if shift == 0.0 {
         lic12_native_probe_stage(&s, None, None, 250)
     } else {

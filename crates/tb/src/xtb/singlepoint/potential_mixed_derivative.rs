@@ -31,6 +31,32 @@
 //        * base_shell_potential_handoff = r_sh(P_0)                                   (lowered with D_F)
 //        * qsh_for_qvszp = dq_sh, base_qsh_for_qvszp = q_0.
 
+/// Exact explicit mixed term from a molecular quadratic charge interaction.
+fn quadratic_interaction_mixed_component(
+    mol: &Structure,
+    geometry_response: Option<&Array2<Real>>,
+    delta_charge: &Array1<Real>,
+) -> Result<GxtbCartesianDerivativeComponent> {
+    let mut gradient = Array2::zeros((mol.natoms, 3));
+    let mut sigma = Array2::zeros((3, 3));
+    if let Some(response) = geometry_response {
+        if response.dim() != (3 * mol.natoms, mol.natoms) {
+            return Err(Error::InvalidInput("invalid quadratic charge geometry response".into()));
+        }
+        let mixed = response.dot(delta_charge);
+        for atom in 0..mol.natoms {
+            for axis in 0..3 {
+                let value = mixed[3 * atom + axis];
+                gradient[[atom, axis]] = value;
+                for direction in 0..3 {
+                    sigma[[axis, direction]] += value * mol.positions[atom][direction];
+                }
+            }
+        }
+    }
+    Ok(GxtbCartesianDerivativeComponent { gradient, sigma })
+}
+
 /// Per-component fixed-charge nuclear gradient and virial mixed derivatives
 /// `(d^2 E_comp / dq dR) . dq` for the g-xTB SCC potential sector.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,7 +89,9 @@ pub struct GxtbPotentialSectorMixedDerivative {
     pub route_b_repulsion: GxtbCartesianDerivativeComponent,
     /// Self-consistent D4S-rev dispersion mixed derivative `(d^2 E_{D4} / dq dR) . dq`.
     pub dispersion: GxtbCartesianDerivativeComponent,
-    /// Total explicit potential-sector mixed derivative (`tb1 + tb2 + tb3 + tb4 + aes + route_b_repulsion + dispersion`).
+    /// Explicit fixed-charge geometry response of physical quadratic interactions.
+    pub interaction: GxtbCartesianDerivativeComponent,
+    /// Sum of all explicit potential-sector mixed derivative components.
     pub total: GxtbCartesianDerivativeComponent,
 }
 
@@ -634,6 +662,17 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_with_runtime(
         &accuracy.gxtb_adapter,
     )?;
     calc.dispersion.update(mol, &mut runtime.dispersion_cache)?;
+    let interaction_kernel = prepare_quadratic_interaction_kernel(mol, calc, runtime)?;
+    let interaction_geometry = if interaction_kernel.is_some() {
+        Some(calc.interactions
+            .quadratic_charge_geometry_response(mol, &mut runtime.interaction_cache, wfn)?
+            .ok_or_else(|| Error::InvalidInput(
+                "quadratic charge interaction has no analytic geometry response".into(),
+            ))?)
+    } else {
+        None
+    };
+
 
     let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
     let result = (|| -> Result<GxtbPotentialAndExchangeMixedDerivative> {
@@ -787,6 +826,14 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_with_runtime(
                 response_scratch.scc_potential.vat[[iat, 0]] += v;
             }
         }
+        if let Some(kernel) = &interaction_kernel {
+            let base = kernel.dot(qat_0);
+            let response = kernel.dot(dq_at);
+            for atom in 0..mol.natoms {
+                base_scratch.scc_potential.vat[[atom, 0]] += base[atom];
+                response_scratch.scc_potential.vat[[atom, 0]] += response[atom];
+            }
+        }
         crate::scf::fock::prepare_shell_potential_for_fock(
             &mut base_scratch.scc_potential,
             &calc.basis,
@@ -856,6 +903,9 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_with_runtime(
             sigma: disp_sigma,
         };
 
+        let interaction = quadratic_interaction_mixed_component(
+            mol, interaction_geometry.as_ref(), dq_at,
+        )?;
         let mut potential_total_gradient = Array2::<Real>::zeros((mol.natoms, 3));
         let mut potential_total_sigma = Array2::<Real>::zeros((3, 3));
         for owner in [
@@ -866,6 +916,7 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_with_runtime(
             &tb_aes.aes,
             &route_b_repulsion,
             &dispersion,
+            &interaction,
         ] {
             potential_total_gradient += &owner.gradient;
             potential_total_sigma += &owner.sigma;
@@ -885,6 +936,7 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_with_runtime(
             aes: tb_aes.aes,
             route_b_repulsion,
             dispersion,
+            interaction,
             total: GxtbCartesianDerivativeComponent {
                 gradient: potential_total_gradient,
                 sigma: potential_total_sigma,
@@ -1190,6 +1242,17 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_unrestricted_with
         &accuracy.gxtb_adapter,
     )?;
     calc.dispersion.update(mol, &mut runtime.dispersion_cache)?;
+    let interaction_kernel = prepare_quadratic_interaction_kernel(mol, calc, runtime)?;
+    let interaction_geometry = if interaction_kernel.is_some() {
+        Some(calc.interactions
+            .quadratic_charge_geometry_response(mol, &mut runtime.interaction_cache, wfn)?
+            .ok_or_else(|| Error::InvalidInput(
+                "quadratic charge interaction has no analytic geometry response".into(),
+            ))?)
+    } else {
+        None
+    };
+
 
     let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
     let result = (|| -> Result<GxtbPotentialAndExchangeMixedDerivative> {
@@ -1341,6 +1404,14 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_unrestricted_with
                 response_scratch.scc_potential.vat[[iat, 0]] += v;
             }
         }
+        if let Some(kernel) = &interaction_kernel {
+            let base = kernel.dot(qat_0);
+            let response = kernel.dot(dq_at);
+            for atom in 0..mol.natoms {
+                base_scratch.scc_potential.vat[[atom, 0]] += base[atom];
+                response_scratch.scc_potential.vat[[atom, 0]] += response[atom];
+            }
+        }
         crate::scf::fock::prepare_shell_potential_for_fock(
             &mut base_scratch.scc_potential,
             &calc.basis,
@@ -1406,6 +1477,9 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_unrestricted_with
             sigma: disp_sigma,
         };
 
+        let interaction = quadratic_interaction_mixed_component(
+            mol, interaction_geometry.as_ref(), dq_at,
+        )?;
         let mut potential_total_gradient = Array2::<Real>::zeros((mol.natoms, 3));
         let mut potential_total_sigma = Array2::<Real>::zeros((3, 3));
         for owner in [
@@ -1416,6 +1490,7 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_unrestricted_with
             &tb_aes.aes,
             &route_b_repulsion,
             &dispersion,
+            &interaction,
         ] {
             potential_total_gradient += &owner.gradient;
             potential_total_sigma += &owner.sigma;
@@ -1435,6 +1510,7 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_unrestricted_with
             aes: tb_aes.aes,
             route_b_repulsion,
             dispersion,
+            interaction,
             total: GxtbCartesianDerivativeComponent {
                 gradient: potential_total_gradient,
                 sigma: potential_total_sigma,

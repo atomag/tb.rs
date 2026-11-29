@@ -183,15 +183,34 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         icache,
     } = input;
     if coulomb.is_some()
-        || interactions.is_some()
+        || interactions.is_some_and(|terms| !terms.supports_quadratic_charge_for_scf(settings.include_stabilizers))
         || dispersion.is_some()
-        || icache.is_some() && interactions.is_some()
     {
         return Err(Error::InvalidInput(
             "resident g-xTB SCF received a host-only Coulomb, interaction, or external dispersion owner"
                 .to_string(),
         ));
     }
+
+    // Geometry preparation happens once before the resident recurrence.
+    // The interaction matrix then joins the existing GPU TB2 quadratic;
+    // no interaction callback or host transfer occurs inside an SCF cycle.
+    let mut owned_interaction_cache = ContainerCache::new();
+    let interaction_cache = icache.unwrap_or(&mut owned_interaction_cache);
+    let (quadratic_charge_kernel, interaction_classical_energy) = if let Some(terms) = interactions {
+        terms.update(structure, interaction_cache)?;
+        let kernel = terms.quadratic_charge_kernel_for_scf(
+            structure, interaction_cache, settings.include_stabilizers,
+        )?.ok_or_else(|| Error::InvalidInput(
+            "resident interaction lacks its declared quadratic charge kernel".into(),
+        ))?;
+        let classical = terms.get_engrad_nonsc(
+            &crate::context::Context::default(), structure, interaction_cache, None, None,
+        )?;
+        (Some(kernel), classical)
+    } else {
+        (None, 0.0)
+    };
 
     let convergence_spec = crate::scf::convergence::ScfConvergenceSpec::from_criteria_with(
         &settings.convergence,
@@ -388,7 +407,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
     let reference_shell = checked_f32_vec(wfn.n0sh.iter().copied(), "shell reference")?;
     let reference_atom = checked_f32_vec(wfn.n0at.iter().copied(), "atom reference")?;
 
-    crate::xtb::gxtb::scf::webgpu::ensure_potential_resident(
+    crate::xtb::gxtb::scf::webgpu::ensure_potential_resident_with_quadratic(
         context,
         aes,
         shell_tb_runtime,
@@ -399,6 +418,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             wavefunction: &wfn,
         },
         prepared.device_one_electron.as_ref(),
+        quadratic_charge_kernel.as_ref(),
     )?;
     let initial_density = if restart_device_state {
         Vec::new()
@@ -636,6 +656,16 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             }
         }
     }
+    // The resident shell buffer is already prepared for Fock assembly: it
+    // includes the atomic scalar field, including GQ from the lifted kernel.
+    // Host finalization copies this vsh directly into vao for Pulay/q-vSZP;
+    // preserve it and restore GQ only in the separate atomic channel.
+    if let Some(kernel) = quadratic_charge_kernel.as_ref() {
+        let solvent_potential = kernel.dot(&wfn.qat[0]);
+        for (atom, &value) in solvent_potential.iter().enumerate() {
+            final_potential.vat[[atom, 0]] += value;
+        }
+    }
     let energy = resident.device_energy;
 
     #[cfg(feature = "runtime-diagnostics")]
@@ -728,12 +758,12 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             coordination_numbers,
             None,
             None,
-            None,
+            interactions,
             include_stabilizers,
             dispersion_ref,
             None,
             dcache.as_deref_mut(),
-            None,
+            Some(&mut *interaction_cache),
             &mut final_scratch,
         )?;
         crate::scf::energy::compute_scf_energy_with_method_hooks(
@@ -749,12 +779,12 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             &mut hooks,
             coordination_numbers,
             None,
-            None,
+            interactions,
             include_stabilizers,
             0.0,
             dispersion_ref,
             dcache.as_deref_mut(),
-            None,
+            Some(&mut *interaction_cache),
             &mut final_scratch.multipole_input,
             None,
             None,
@@ -766,8 +796,8 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         let mut reference = super::build_raw_focks_for_wavefunction_with_method_hooks(
             &wfn, hamiltonian, false, true, structure, basis, h0_matrix, overlap, integrals,
             &geometry.sparse_kernel_cache, coulomb, None, None, &mut hooks,
-            coordination_numbers, None, None, None, include_stabilizers,
-            dispersion_ref, None, dcache.as_deref_mut(), None,
+            coordination_numbers, None, None, interactions, include_stabilizers,
+            dispersion_ref, None, dcache.as_deref_mut(), Some(&mut *interaction_cache),
         )?;
         drop(hooks);
         let reference_base = reference.focks[0].clone();
@@ -834,8 +864,17 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             &shell_charge, &atomic_charge, &shell_to_atom_f32, &onsite_f32, &offsite_f32,
             crate::scf::f32_native::GxtbFirstOrderSwitchF32::default(),
         )?;
-        let second_kernel_f32 = shell_tb_runtime.second_order_cache().amat()
-            .iter().map(|&value| value as f32).collect::<Vec<_>>();
+        let second_base = shell_tb_runtime.second_order_cache().amat();
+        let second_kernel_f32 = (0..basis.nsh).flat_map(|row| {
+            let second_base = &second_base;
+            let quadratic = quadratic_charge_kernel.as_ref();
+            (0..basis.nsh).map(move |col| {
+                let solvent = quadratic.map_or(0.0, |g| g[[basis.sh2at[row], basis.sh2at[col]]]);
+                (second_base[[row, col]] + solvent) as f32
+            })
+        }).collect::<Vec<_>>();
+        let solvent_energy = quadratic_charge_kernel.as_ref()
+            .map_or(0.0, |g| 0.5 * wfn.qat[0].dot(&g.dot(&wfn.qat[0])));
         let native_tb2 = crate::scf::f32_native::gxtb_second_order_energy_potential_f32(
             &shell_charge, &second_kernel_f32,
         )?;
@@ -863,7 +902,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
             host_shell_tb.first_order_onsite, host_shell_tb.first_order_offsite,
             host_shell_tb.second_order, host_shell_tb.third_order,
             host_shell_tb.fourth_order, host_shell_tb.total);
-        eprintln!("RESIDENT_SHELL_TB_NATIVE_F32 first={:.12} second={:.12}",
+        eprintln!("RESIDENT_SHELL_TB_NATIVE_F32 first={:.12} second_with_solvent={:.12} cpu_solvent={solvent_energy:.12}",
             native_tb1.energy, native_tb2.energy);
         // scf/hooks.rs::gxtb_energy already includes charge-dependent repulsion.
         // The classical resident graph adds only atomic increments and D4 ATM.
@@ -874,7 +913,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         } else {
             0.0
         };
-        let host_classical = prepared.atomic_increment_energy + host_atm;
+        let host_classical = prepared.atomic_increment_energy + host_atm + interaction_classical_energy;
         let mut host_h0 = 0.0;
         for row in 0..n { for col in 0..n {
             host_h0 += wfn.density[0][[row, col]] * h0_matrix[[col, row]];
@@ -885,7 +924,8 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         eprintln!("RESIDENT_ENERGY_TERMS cpu_h0={host_h0:.12} device_h0={device_h0:.12} cpu_interaction={:.12} device_terms={terms:?}", energy - host_h0);
         eprintln!(
             "RESIDENT_ENERGY cpu_scf={energy:.12} device_scf={:.12} cpu_classical={host_classical:.12} device_classical={:.12} cpu_total={:.12} device_total={:.12}",
-            resident.device_energy, resident.classical_energy, energy + host_classical, resident.total_energy,
+            resident.device_energy, resident.classical_energy + interaction_classical_energy,
+            energy + host_classical, resident.total_energy + interaction_classical_energy,
         );
         let shell_error = wfn.qsh[0].iter().zip(&resident.mulliken.shell)
             .map(|(&q,g)| (q-f64::from(g[0])).abs()).fold(0.0_f64,f64::max);
@@ -1004,8 +1044,8 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         status,
         iterations: resident.cycles,
         energy,
-        classical_energy: Some(resident.classical_energy),
-        total_energy: Some(resident.total_energy),
+        classical_energy: Some(resident.classical_energy + interaction_classical_energy),
+        total_energy: Some(resident.total_energy + interaction_classical_energy),
         wavefunction: wfn.into_inner(),
         final_potential,
         delta_e,

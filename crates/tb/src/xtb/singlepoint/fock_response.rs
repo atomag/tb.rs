@@ -10,6 +10,25 @@
 //     the production Fock.
 //   * Dense exchange: see `exchange_jacobian_vector` below.
 
+/// Geometry-only physical charge kernel shared by analytic response workspaces.
+/// Stabilizers are absent from the physical energy and its response.
+fn prepare_quadratic_interaction_kernel(
+    mol: &Structure,
+    calc: &impl PreparedXtbSystem,
+    runtime: &mut SinglepointExecutionRuntime,
+) -> Result<Option<Array2<Real>>> {
+    if !calc.has_interactions() {
+        return Ok(None);
+    }
+    calc.interactions.update(mol, &mut runtime.interaction_cache)?;
+    calc.interactions
+        .quadratic_charge_kernel(mol, &mut runtime.interaction_cache)?
+        .map(Some)
+        .ok_or_else(|| Error::InvalidInput(
+            "analytic g-xTB response requires quadratic physical charge interactions".into(),
+        ))
+}
+
 /// Linear charge/moment change produced by a density change `dP`.
 ///
 /// The Mulliken map is affine: `q(P) = q_ref - pop(P)` and `dpat/qpat` are linear.
@@ -144,6 +163,11 @@ pub(crate) fn xtb_gxtb_fock_jvp_with_runtime(
         &accuracy.gxtb_execution,
         &accuracy.gxtb_adapter,
     )?;
+    let interaction_kernel = if sectors.potential {
+        prepare_quadratic_interaction_kernel(mol, calc, runtime)?
+    } else {
+        None
+    };
     let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
     let result = (|| -> Result<Array2<Real>> {
         let prepared = runtime.scf.runtime_view_mut()?;
@@ -206,6 +230,12 @@ pub(crate) fn xtb_gxtb_fock_jvp_with_runtime(
                 )?;
                 for (iat, v) in scratch.disp_vat.iter().copied().enumerate().take(mol.natoms) {
                     scratch.scc_potential.vat[[iat, 0]] += v;
+                }
+            }
+            if let Some(kernel) = &interaction_kernel {
+                let potential = kernel.dot(&response.qat[0]);
+                for (atom, value) in potential.iter().copied().enumerate() {
+                    scratch.scc_potential.vat[[atom, 0]] += value;
                 }
             }
             crate::scf::fock::prepare_shell_potential_for_fock(
@@ -349,6 +379,11 @@ pub(crate) fn xtb_gxtb_fock_jvp_unrestricted_with_runtime(
         &accuracy.gxtb_execution,
         &accuracy.gxtb_adapter,
     )?;
+    let interaction_kernel = if sectors.potential {
+        prepare_quadratic_interaction_kernel(mol, calc, runtime)?
+    } else {
+        None
+    };
     let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
     let result = (|| -> Result<[Array2<Real>; 2]> {
         let prepared = runtime.scf.runtime_view_mut()?;
@@ -414,6 +449,12 @@ pub(crate) fn xtb_gxtb_fock_jvp_unrestricted_with_runtime(
                 )?;
                 for (iat, v) in scratch.disp_vat.iter().copied().enumerate().take(mol.natoms) {
                     scratch.scc_potential.vat[[iat, 0]] += v;
+                }
+            }
+            if let Some(kernel) = &interaction_kernel {
+                let potential = kernel.dot(&response.qat[0]);
+                for (atom, value) in potential.iter().copied().enumerate() {
+                    scratch.scc_potential.vat[[atom, 0]] += value;
                 }
             }
             crate::scf::fock::prepare_shell_potential_for_fock(

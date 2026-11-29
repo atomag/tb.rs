@@ -36,6 +36,24 @@ pub struct GxtbCpuDensityEvaluation {
 }
 
 impl GxtbCalculation {
+    /// Condense physical auxiliary charge interactions once per scalar workspace.
+    fn quadratic_density_charge_kernel(&self) -> Result<(Option<Array2<Real>>, Real)> {
+        if !self.has_interactions() {
+            return Ok((None, 0.0));
+        }
+        let structure = self.system.prepared_structure();
+        let mut cache = crate::container::ContainerCache::new();
+        self.system.interactions.update(structure, &mut cache)?;
+        let kernel = self.system.interactions.quadratic_charge_kernel(structure, &mut cache)?
+            .ok_or_else(|| Error::InvalidInput(
+                "CPU density objective requires quadratic physical charge interactions".into(),
+            ))?;
+        let classical = self.system.interactions.get_engrad_nonsc(
+            &crate::context::Context::default(), structure, &mut cache, None, None,
+        )?;
+        Ok((Some(kernel), classical))
+    }
+
     /// Immutable component geometry shared by scalar workspaces and the audit ledger.
     /// Geometry replacement clears `density_components`; electronic trials never do.
     pub(super) fn density_component_geometry(
@@ -85,8 +103,8 @@ impl GxtbCalculation {
         let execution = self.method.execution();
         if execution.one_electron.resolve_for_geometry(0, structure.periodic) != OneElectronPolicy::CpuF64
             || execution.scf.resolve_for_geometry(0, structure.periodic) != IterationPolicy::CpuF64
-            || self.has_interactions() {
-            return Err(Error::InvalidInput("scalar workspace requires native CPU g-xTB".into()));
+            || !self.system.interactions.supports_quadratic_charge() {
+            return Err(Error::InvalidInput("scalar workspace requires native CPU g-xTB with supported quadratic charge interactions".into()));
         }
         let dispersion = self.system.dispersion.scf_d4().ok_or_else(||
             Error::InvalidInput("scalar workspace requires native revD4".into()))?;
@@ -105,6 +123,7 @@ impl GxtbCalculation {
         let mut d4_cache = ContainerCache::new();
         dispersion.update(&d4_structure, &mut d4_cache)?;
         let d4_atm = dispersion.non_scf_energy(&d4_structure, &mut d4_cache)?;
+        let (interaction_kernel, interaction_classical) = self.quadratic_density_charge_kernel()?;
         let n = prepared.acp_basis.nao();
         let mut total_density = Array2::<Real>::zeros((n,n));
         Ok(move |density: &[Array2<Real>]| {
@@ -147,14 +166,20 @@ impl GxtbCalculation {
             let d4_pair=dispersion.scf_energy(&d4_structure,&mut d4_cache,&state)?;
             // Preserve the audit ledger's summation order as well as its owners.
             let electronic=one.e_eht+one.e_h1_anisotropy+one.e_acp+e1+e2+espin+eaes+e3+e4+emfx+eofx+combined;
-            let total_energy=electronic+repulsion+(d4_pair+d4_atm)+prepared.atomic_increment_energy;
-            let energy_terms=BTreeMap::from([
+            let interaction_energy = interaction_kernel.as_ref()
+                .map_or(0.0, |kernel| 0.5 * qat.dot(&kernel.dot(qat)));
+            let total_energy=electronic+repulsion+(d4_pair+d4_atm)+prepared.atomic_increment_energy+interaction_energy+interaction_classical;
+            let mut energy_terms=BTreeMap::from([
                 ("eht",one.e_eht),("h1_static",one.e_h1_anisotropy),("acp",one.e_acp),
                 ("tb1",e1),("tb2",e2),("tb3",e3),("tb4",e4),("aes",eaes),("spin",espin),
                 ("mfx",emfx),("ofx",eofx),("combined_exchange",combined),
                 ("current_charge_repulsion",repulsion),("d4_pair",d4_pair),("d4_atm",d4_atm),
                 ("atomic_increment",prepared.atomic_increment_energy),
             ]);
+            if interaction_kernel.is_some() {
+                energy_terms.insert("quadratic_charge_interaction", interaction_energy);
+                energy_terms.insert("classical_interaction", interaction_classical);
+            }
             if !total_energy.is_finite() || energy_terms.values().any(|v|!v.is_finite()) {
                 return Err(Error::Numerical("nonfinite scalar workspace energy".into()));
             }
@@ -170,13 +195,14 @@ impl GxtbCalculation {
         let execution=self.method.execution();
         if execution.one_electron.resolve_for_geometry(0,structure.periodic)!=OneElectronPolicy::CpuF64
             || execution.scf.resolve_for_geometry(0,structure.periodic)!=IterationPolicy::CpuF64
-            || self.has_interactions() || self.system.dispersion.scf_d4().is_none() {
+            || !self.system.interactions.supports_quadratic_charge() || self.system.dispersion.scf_d4().is_none() {
             return Err(Error::InvalidInput("response Fock workspace requires native CPU g-xTB".into()));
         }
         let model=self.method.model_for_structure(structure)?;
         let prepared=self.system.prepared_components(structure,super::super::ResponseLevel::Energy)?
             .ok_or_else(|| Error::InvalidInput("response workspace has no prepared geometry".into()))?;
-        let options=self.options(options);
+        let mut options=self.options(options);
+        options.include_stabilizers = false;
         let n=self.basis().nao();
         let mut runtime=SinglepointExecutionRuntime::for_session();
         Ok(move |density:&[Array2<Real>]| {
@@ -207,8 +233,8 @@ impl GxtbCalculation {
     /// Fock retain distinct implementations for derivative cross-validation.
     /// The retained SCF state, convergence and root work remain unchanged.
     ///
-    /// Scope is the native-revD4 g-xTB Hamiltonian without auxiliary interactions.
-    /// Disabled/replaced dispersion, solvation, added interactions and non-CPU
+    /// Scope is the native-revD4 g-xTB Hamiltonian with supported quadratic charge
+    /// interactions. Other interaction forms, replaced dispersion, and non-CPU
     /// policies return errors. This is a fixed-density internal-energy API;
     /// it supplies no entropy, SCF solution or physical model certification.
     pub fn evaluate_cpu_density(
@@ -230,9 +256,9 @@ impl GxtbCalculation {
                 "fixed-density objective requires an explicit CPU-f64 calculation".into(),
             ));
         }
-        if self.has_interactions() {
+        if !self.system.interactions.supports_quadratic_charge() {
             return Err(Error::InvalidInput(
-                "fixed-density objective has no scalar owner for auxiliary interactions".into(),
+                "fixed-density objective requires quadratic physical charge interactions".into(),
             ));
         }
         let n = self.basis().nao();
@@ -288,7 +314,10 @@ impl GxtbCalculation {
             charges,
             &mut model.new_cache(),
         )?;
-        let energy_terms = BTreeMap::from([
+        let (interaction_kernel, interaction_classical) = self.quadratic_density_charge_kernel()?;
+        let interaction_energy = interaction_kernel.as_ref()
+            .map_or(0.0, |kernel| 0.5 * state.qat[0].dot(&kernel.dot(&state.qat[0])));
+        let mut energy_terms = BTreeMap::from([
             ("eht", terms.eeht.energy),
             ("h1_static", terms.eh1_static.energy),
             ("acp", terms.eacp.energy),
@@ -309,14 +338,22 @@ impl GxtbCalculation {
         let total_energy = terms.total_energy
             + repulsion
             + dispersion.total_energy
-            + prepared.atomic_increment_energy;
+            + prepared.atomic_increment_energy
+            + interaction_energy
+            + interaction_classical;
+        if interaction_kernel.is_some() {
+            energy_terms.insert("quadratic_charge_interaction", interaction_energy);
+            energy_terms.insert("classical_interaction", interaction_classical);
+        }
         if !total_energy.is_finite() || !energy_terms.values().all(|x| x.is_finite()) {
             return Err(Error::Numerical(
                 "nonfinite complete CPU density energy".into(),
             ));
         }
         let fock = if request == CpuDensityRequest::EnergyAndFock {
-            let ledger = self.fixed_density_full_ledger(&state, options)?;
+            let mut physical_options = options.clone();
+            physical_options.include_stabilizers = false;
+            let ledger = self.fixed_density_full_ledger(&state, &physical_options)?;
             let fock = ledger
                 .matrices
                 .hamiltonian

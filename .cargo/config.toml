@@ -7,8 +7,22 @@ replace-with = "vendored-sources"
 [source.vendored-sources]
 directory = "vendor"
 
-# Use the dependency copies that QC supplies for its algebra stack.
+# Fast lean one-core release build:
+# CARGO_BUILD_JOBS=1 cargo build --locked --offline --release -p tb --bin tb
+#
+# Runtime-only vendor mode:
+# scripts/runtime_vendor.sh
+# cargo build --locked --offline --config 'source.vendored-sources.directory="vendor-runtime"' --release -p tb --bin tb
+
 [patch.crates-io]
+"naga-30.0.1" = { package = "naga", path = "../.tb-deps/vendor/naga-30.0.1" }
+"naga-types-30.0.1" = { package = "naga-types", path = "../.tb-deps/vendor/naga-types-30.0.1" }
+"wgpu-30.0.1" = { package = "wgpu", path = "../.tb-deps/vendor/wgpu-30.0.1" }
+"wgpu-core-30.0.1" = { package = "wgpu-core", path = "../.tb-deps/vendor/wgpu-core-30.0.1" }
+"wgpu-core-deps-apple-30.0.1" = { package = "wgpu-core-deps-apple", path = "../.tb-deps/vendor/wgpu-core-deps-apple-30.0.1" }
+"wgpu-hal-30.0.1" = { package = "wgpu-hal", path = "../.tb-deps/vendor/wgpu-hal-30.0.1" }
+"wgpu-naga-bridge-30.0.1" = { package = "wgpu-naga-bridge", path = "../.tb-deps/vendor/wgpu-naga-bridge-30.0.1" }
+"wgpu-types-30.0.1" = { package = "wgpu-types", path = "../.tb-deps/vendor/wgpu-types-30.0.1" }
 "aho-corasick-1.1.5" = { package = "aho-corasick", path = "../.tb-deps/vendor/aho-corasick-1.1.5" }
 "atomic-wait-1.1.0" = { package = "atomic-wait", path = "../.tb-deps/vendor/atomic-wait-1.1.0" }
 "crossbeam-0.8.5" = { package = "crossbeam", path = "../.tb-deps/vendor/crossbeam-0.8.5" }
@@ -94,10 +108,3 @@ directory = "vendor"
 "windows_x86_64_gnu-0.42.2" = { package = "windows_x86_64_gnu", path = "../.tb-deps/vendor/windows_x86_64_gnu-0.42.2" }
 "windows_x86_64_gnullvm-0.42.2" = { package = "windows_x86_64_gnullvm", path = "../.tb-deps/vendor/windows_x86_64_gnullvm-0.42.2" }
 "windows_x86_64_msvc-0.42.2" = { package = "windows_x86_64_msvc", path = "../.tb-deps/vendor/windows_x86_64_msvc-0.42.2" }
-
-# Fast lean one-core release build:
-# CARGO_BUILD_JOBS=1 cargo build --locked --offline --release -p tb --bin tb
-#
-# Runtime-only vendor mode:
-# scripts/runtime_vendor.sh
-# cargo build --locked --offline --config 'source.vendored-sources.directory="vendor-runtime"' --release -p tb --bin tb

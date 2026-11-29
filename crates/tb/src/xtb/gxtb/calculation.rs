@@ -402,7 +402,7 @@ impl GxtbCalculation {
         let mut caps = self.system.capabilities();
         if self.periodic.is_none()
             && self.system.structure.periodic == mctc::io::PeriodicBoundary::None
-            && !self.has_interactions()
+            && self.system.interactions.supports_quadratic_charge()
             && self.system.dispersion.scf_d4().is_some()
         {
             caps.molecular_polarizability = true;

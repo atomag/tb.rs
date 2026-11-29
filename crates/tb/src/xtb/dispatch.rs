@@ -113,6 +113,14 @@ impl XtbCalculation {
     ) -> Result<PropertyResult> {
         match self {
             Self::Gfn2(calculation) => calculation.property(request, options),
+            Self::Gxtb(calculation)
+                if matches!(request, PropertyRequest::DipoleDerivatives)
+                    && calculation.structure().periodic == mctc::io::PeriodicBoundary::None
+                    && calculation.supports_nuclear_hessian(options) =>
+            {
+                let (_, derivatives) = calculation.nuclear_dipole_derivatives(options)?;
+                Ok(PropertyResult::DipoleDerivatives(derivatives))
+            }
             Self::Gxtb(calculation) => calculation.property(request, options),
         }
     }

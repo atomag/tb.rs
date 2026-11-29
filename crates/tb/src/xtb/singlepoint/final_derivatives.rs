@@ -3,6 +3,10 @@
 fn resident_periodic_response_requested(
     mol: &Structure, calc: &impl PreparedXtbSystem, accuracy: &ScfOptions,
 ) -> Result<bool> {
+    // Finite molecules use the molecular derivative context, including after resident SCF.
+    if mol.periodic == PeriodicBoundary::None {
+        return Ok(false);
+    }
     let resident = calc.h0.is_gxtb() && accuracy.gxtb_execution.scf
         .resolve_for_geometry(calc.basis.nao(), mol.periodic).uses_resident_scf();
     if resident && (!cfg!(feature = "webgpu") || mol.periodic != PeriodicBoundary::Bulk

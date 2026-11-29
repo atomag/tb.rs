@@ -35,7 +35,6 @@ use mctc::env::{Error, Real, Result};
 use mctc::io::{Element, Structure};
 use mctc::lattice::lattice_translations_for_cutoff;
 use ndarray::{Array1, Array2, Array3, Array4, ArrayView1, ArrayView2};
-use sha2::{Digest, Sha256};
 use std::mem::size_of;
 use std::ops::Range;
 use std::time::Duration;
@@ -55,7 +54,7 @@ include!("h0/integrals.rs");
 /// Core Hamiltonian containing TB parameters
 ///
 /// Reference: tblite/src/tblite/xtb/h0.f90 (tb_hamiltonian type)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CoreHamiltonian {
     /// Internal method tag for behavior that differs by xTB flavor.
     method: CoreMethod,
@@ -123,67 +122,6 @@ pub struct CoreHamiltonian {
 pub(crate) enum CoreMethod {
     Gfn2,
     Gxtb,
-}
-
-impl CoreHamiltonian {
-    /// Compact bit-exact provenance digest for prepared-graph validation.
-    ///
-    /// The digest covers every field that can affect H0 construction, including
-    /// array shapes and exact IEEE-754 payload bits. Retaining only the digest
-    /// avoids keeping a second full Hamiltonian parameter graph solely to detect
-    /// mutation of the public calculator model.
-    pub(crate) fn provenance_digest(&self) -> [u8; 32] {
-        let mut hasher = Sha256::new();
-        hasher.update(b"tb.rs/CoreHamiltonian/provenance/v1");
-
-        let method_tag = match self.method {
-            CoreMethod::Gfn2 => 0_u8,
-            CoreMethod::Gxtb => 3_u8,
-        };
-        hasher.update([method_tag]);
-        update_digest_usize(&mut hasher, self.ntyp);
-        update_digest_usize(&mut hasher, self.mshell);
-
-        hasher.update(b"element_map");
-        update_digest_usize(&mut hasher, self.element_map.len());
-        for element in &self.element_map {
-            update_digest_usize(&mut hasher, usize::from(element.atomic_number()));
-        }
-
-        macro_rules! digest_real_array {
-            ($label:literal, $array:expr) => {{
-                hasher.update($label.as_bytes());
-                update_digest_usize(&mut hasher, $array.ndim());
-                for &extent in $array.shape() {
-                    update_digest_usize(&mut hasher, extent);
-                }
-                for &value in $array.iter() {
-                    hasher.update(value.to_bits().to_le_bytes());
-                }
-            }};
-        }
-
-        digest_real_array!("selfenergy", self.selfenergy);
-        digest_real_array!("kcn", self.kcn);
-        digest_real_array!("kcn_en", self.kcn_en);
-        digest_real_array!("kq1", self.kq1);
-        digest_real_array!("kq2", self.kq2);
-        digest_real_array!("hscale", self.hscale);
-        digest_real_array!("shpoly", self.shpoly);
-        digest_real_array!("shpoly2", self.shpoly2);
-        digest_real_array!("shpoly4", self.shpoly4);
-        digest_real_array!("rad", self.rad);
-        digest_real_array!("refocc", self.refocc);
-        digest_real_array!("ksig", self.ksig);
-        digest_real_array!("kpi", self.kpi);
-        digest_real_array!("kdel", self.kdel);
-
-        hasher.finalize().into()
-    }
-}
-
-fn update_digest_usize(hasher: &mut Sha256, value: usize) {
-    hasher.update(value.to_le_bytes());
 }
 
 include!("h0/parameters.rs");

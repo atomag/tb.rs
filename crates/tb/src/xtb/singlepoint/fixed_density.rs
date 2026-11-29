@@ -697,6 +697,9 @@ fn xtb_gxtb_fixed_density_ledger_impl(
         &accuracy.gxtb_adapter,
     )?;
 
+    if include_classical_dynamic_hooks && calc.has_interactions() {
+        calc.interactions.update(mol, &mut runtime.interaction_cache)?;
+    }
     fixed_density_ledger_in_runtime(mol, calc, wfn, &accuracy, include_classical_dynamic_hooks, &mut runtime)
 }
 
@@ -708,6 +711,9 @@ pub(crate) fn xtb_gxtb_fixed_density_focks_with_runtime(
 )->Result<Vec<Array2<Real>>> {
     prepare_singlepoint_runtime(runtime,mol,calc,false,accuracy.integral_cutoff,
         &accuracy.gxtb_execution,&accuracy.gxtb_adapter)?;
+    if calc.has_interactions() {
+        calc.interactions.update(mol, &mut runtime.interaction_cache)?;
+    }
     let ledger=fixed_density_ledger_in_runtime(mol,calc,wfn,accuracy,true,runtime)?;
     ledger.matrices.hamiltonian.ok_or_else(|| Error::Numerical("missing response Fock".into()))
 }

@@ -37,7 +37,7 @@ pub(crate) struct GxtbSystem {
     // Exact coordinates used by the prepared graph. Reapplying the periodic
     // inverse/forward lattice transform can change the last floating-point bit.
     prepared_structure: Structure,
-    h0_digest: [u8; 32],
+    prepared_h0: CoreHamiltonian,
     #[cfg(feature = "webgpu")]
     host_overlap: std::sync::OnceLock<ndarray::Array2<Real>>,
 }
@@ -81,7 +81,7 @@ impl GxtbSystem {
         } else {
             None
         };
-        let h0_digest = h0.provenance_digest();
+        let prepared_h0 = h0.clone();
         Ok(Self {
             common: XtbCommon {
                 basis,
@@ -97,7 +97,7 @@ impl GxtbSystem {
             prepared,
             structure: structure.clone(),
             prepared_structure: canonical_structure,
-            h0_digest,
+            prepared_h0,
             #[cfg(feature = "webgpu")]
             host_overlap: std::sync::OnceLock::new(),
         })
@@ -202,7 +202,7 @@ impl GxtbSystem {
                 "g-xTB basis changed after preparation".to_string(),
             ));
         }
-        if self.h0_digest != self.h0.provenance_digest() {
+        if self.prepared_h0 != self.h0 {
             return Err(Error::InvalidInput(
                 "g-xTB Hamiltonian parameters changed after preparation".to_string(),
             ));

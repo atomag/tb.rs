@@ -523,7 +523,9 @@ pub struct ScfResult {
     pub total_energy: Option<f64>,
     /// Final wavefunction
     pub wavefunction: ElectronicState,
-    /// Finalized density-dependent SCC channels used to build the final-cycle Fock matrix
+    /// Finalized density-dependent SCC channels used to build the final-cycle Fock matrix.
+    /// `vsh` already includes the atom-local `vat` contribution. Derivative
+    /// finalization copies this prepared `vsh` directly into the AO potential.
     pub final_potential: ScfPotentialScratch,
     /// Energy change in final iteration
     pub delta_e: f64,

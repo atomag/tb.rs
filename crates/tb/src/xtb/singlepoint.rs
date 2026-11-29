@@ -7319,8 +7319,7 @@ mod runtime_guard_tests {
             .prepare_finite_pre_scf_components_with_gxtb_defaults(&structure, 0.0)
             .expect("prepare finite g-xTB components");
         let basis = components.acp_basis.clone();
-        let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
-        let _h0_digest = h0.provenance_digest();
+        let _h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
         let calc = crate::xtb::gxtb::GxtbSystem::new(
             &structure,
             crate::xtb::gxtb::ResponseLevel::Gradient,
@@ -7486,8 +7485,7 @@ mod runtime_guard_tests {
             "test must exercise a non-zero prepared repulsion component"
         );
         let basis = components.acp_basis.clone();
-        let h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
-        let _h0_digest = h0.provenance_digest();
+        let _h0 = CoreHamiltonian::new_gxtb(&structure, &basis).unwrap();
         let calc = crate::xtb::gxtb::GxtbSystem::new(
             &structure,
             crate::xtb::gxtb::ResponseLevel::Gradient,
