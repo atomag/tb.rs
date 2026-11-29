@@ -40,7 +40,8 @@ impl DenseFockStateGeneration {
 /// Implementations add directly to the per-spin AO Fock matrices before the
 /// generalized eigensolve and provide the matching energy term for the same
 /// wavefunction state.
-pub(crate) trait DenseFockContribution: Any {
+/// A worker owns each contribution and its retained matrices.
+pub(crate) trait DenseFockContribution: Any + Send {
     fn as_any_mut(&mut self) -> &mut dyn Any;
     /// Select the compact periodic exchange algebra only when the SCF driver
     /// has actually constructed the Reynolds translation-sector solver.

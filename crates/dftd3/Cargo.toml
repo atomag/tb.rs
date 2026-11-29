@@ -21,6 +21,10 @@ pollster = { workspace = true, optional = true }
 
 [features]
 webgpu = ["dep:bytemuck", "dep:wgpu", "dep:pollster"]
+precompiled-shaders = ["webgpu", "wgpu/spirv", "dep:naga"]
+
+[build-dependencies]
+naga = { workspace = true, features = ["spv-out"], optional = true }
 
 [dev-dependencies]
 naga.workspace = true

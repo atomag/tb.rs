@@ -27,9 +27,10 @@ impl Default for ConvergenceCriteria {
 /// Method-resolved convergence parameters shared by host and resident executors.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScfConvergenceSpec {
-    pub max_cycles: usize,
-    pub energy_threshold: f64,
-    pub density_threshold: f64,
+    pub max_iter: usize,
+    /// Energy convergence tolerance, in Hartree.
+    pub energy_tolerance: f64,
+    pub density_tolerance: f64,
 }
 
 impl ScfConvergenceSpec {

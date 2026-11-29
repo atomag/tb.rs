@@ -69,10 +69,16 @@ impl PeriodicPipelines {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
+        #[cfg(not(feature = "precompiled-shaders"))]
         let source = format!("{WGSL}\n{PERIODIC_WGSL}");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("periodic D3 f32 WGSL"),
+            #[cfg(not(feature = "precompiled-shaders"))]
             source: wgpu::ShaderSource::Wgsl(source.into()),
+            #[cfg(feature = "precompiled-shaders")]
+            source: wgpu::ShaderSource::SpirV(wgpu::util::make_spirv_raw(include_bytes!(
+                concat!(env!("OUT_DIR"), "/periodic.spv")
+            ))),
         });
         let pipelines = PERIODIC_ENTRIES
             .iter()

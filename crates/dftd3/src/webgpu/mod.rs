@@ -243,7 +243,12 @@ impl GpuD3Context {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("D3 f32 WGSL"),
+            #[cfg(not(feature = "precompiled-shaders"))]
             source: wgpu::ShaderSource::Wgsl(WGSL.into()),
+            #[cfg(feature = "precompiled-shaders")]
+            source: wgpu::ShaderSource::SpirV(wgpu::util::make_spirv_raw(include_bytes!(
+                concat!(env!("OUT_DIR"), "/molecular.spv")
+            ))),
         });
         let pipelines = ENTRIES
             .iter()

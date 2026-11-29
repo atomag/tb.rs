@@ -528,15 +528,8 @@ impl GxtbCalculation {
     }
 
     /// Request the analytical g-xTB nuclear Hessian in Hartree/Bohr².
-    pub fn nuclear_hessian(&mut self, _options: &ScfOptions) -> Result<Array2<Real>> {
-        let method = if self.system.structure.periodic == mctc::io::PeriodicBoundary::None {
-            "molecular g-xTB"
-        } else {
-            "periodic g-xTB"
-        };
-        Err(Error::UnsupportedProperty(format!(
-            "analytical Hessian not available for {method}"
-        )))
+    pub fn nuclear_hessian(&mut self, options: &ScfOptions) -> Result<Array2<Real>> {
+        Ok(self.nuclear_orbital_response(options)?.into_derivatives().0)
     }
 
     pub(super) fn cpu_nuclear_response(&self) -> bool {

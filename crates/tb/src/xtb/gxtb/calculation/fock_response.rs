@@ -680,6 +680,11 @@ impl GxtbCalculation {
     /// with shape `(3 * natoms, 3)` in atomic units ($e$), supporting both closed-shell
     /// (`nspin == 1`) and spin-unrestricted (`nspin == 2`) references.
     pub fn analytical_dipole_derivatives(&mut self, options: &ScfOptions) -> Result<Array2<Real>> {
+        if self.structure().periodic == mctc::io::PeriodicBoundary::None
+            && self.supports_nuclear_hessian(options)
+        {
+            return self.nuclear_dipole_derivatives(options).map(|(_, dipole)| dipole);
+        }
         Ok(self
             .compute_analytical_polarizability_and_dipole_derivatives(options, true)?
             .1
