@@ -410,8 +410,8 @@ mod tests {
         structure.num_unpaired = 1;
         let options = ScfOptions {
             electronic_temperature: ElectronicTemperature::Explicit(0.0),
-            energy_threshold: 1e-12,
-            density_threshold: 1e-10,
+            energy_tolerance: 1e-12,
+            density_tolerance: 1e-10,
             ..Default::default()
         };
         let result = PairCompletedWgxtb::screened_energy(structure, &options).unwrap();
@@ -428,8 +428,8 @@ mod tests {
         structure.num_unpaired = 1;
         let options = ScfOptions {
             electronic_temperature: ElectronicTemperature::Explicit(0.0),
-            energy_threshold: 1e-12,
-            density_threshold: 1e-10,
+            energy_tolerance: 1e-12,
+            density_tolerance: 1e-10,
             ..Default::default()
         };
         let result = PairCompletedWgxtb::energy(structure, &options).unwrap();

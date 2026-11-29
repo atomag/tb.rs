@@ -42,7 +42,7 @@ fn resident_scalar_diagnostics() {
     gpu.replace_structure(structure, StateReuse::Preserve).unwrap();
     assert!(gpu.resident_scf_diagnostics().unwrap().is_none());
     gpu.energy(&options).unwrap();
-    let invalid = ScfOptions { max_iterations:0, ..options };
+    let invalid = ScfOptions { max_iter:0, ..options };
     assert!(gpu.energy(&invalid).is_err());
     assert!(gpu.resident_scf_diagnostics().unwrap().is_none());
 }
@@ -59,7 +59,7 @@ fn resident_state_contract_probe() {
         atomli_lithium_structure(0.0)
     };
     let options = if case.ends_with("tight") {
-        ScfOptions {energy_threshold:1e-10,density_threshold:1e-8,..ScfOptions::default()}
+        ScfOptions {energy_tolerance:1e-10,density_tolerance:1e-8,..ScfOptions::default()}
     } else { ScfOptions::default() };
     let mut gpu = resident_method().prepare(structure).unwrap();
     let result = gpu.energy(&options);
@@ -79,7 +79,7 @@ fn periodic_resident_d4_cutoff() {
     let policy = |method: Gxtb| method.with_dispersion_cutoff(
         RealspaceCutoff { cn: 30.0, disp2: 8.0, disp3: 8.0 }, [3.0, 3.0]
     ).unwrap();
-    let options = ScfOptions { energy_threshold: 1e-10, density_threshold: 1e-8, ..ScfOptions::default() };
+    let options = ScfOptions { energy_tolerance: 1e-10, density_tolerance: 1e-8, ..ScfOptions::default() };
     let mut gpu = policy(resident_method().with_response_level(ResponseLevel::NuclearDerivatives))
         .prepare(original.clone()).unwrap();
     let mut maximum_sigma = 0.0_f64;
@@ -162,8 +162,8 @@ fn periodic_resident_lic12_stress() {
 
 fn check_physical_stress(label: &str, structure: Structure, zero_force: bool) {
     let options = ScfOptions {
-        energy_threshold: 1.0e-10,
-        density_threshold: 1.0e-8,
+        energy_tolerance: 1.0e-10,
+        density_tolerance: 1.0e-8,
         ..ScfOptions::default()
     };
     let mut cpu = cpu_method().prepare(structure.clone()).unwrap();
@@ -283,7 +283,7 @@ fn periodic_resident_atomli_components() {
             ("gpu_default", resident_method(), ScfOptions::default()),
             ("cpu_default", cpu_method(), ScfOptions::default()),
             ("cpu_tight", cpu_method(), ScfOptions {
-                energy_threshold: 1e-10, density_threshold: 1e-8, ..ScfOptions::default()
+                energy_tolerance: 1e-10, density_tolerance: 1e-8, ..ScfOptions::default()
             }),
         ] {
             let mut calculation = method.with_response_level(ResponseLevel::NuclearDerivatives)
@@ -345,7 +345,7 @@ fn periodic_resident_lithium_trace() {
     let sigma = actual.deformation_derivative.as_ref().unwrap();
     let trace = sigma[[0,0]] + sigma[[1,1]] + sigma[[2,2]];
     let tight = ScfOptions {
-        energy_threshold: 1e-10, density_threshold: 1e-8, ..ScfOptions::default()
+        energy_tolerance: 1e-10, density_tolerance: 1e-8, ..ScfOptions::default()
     };
     let cpu_result = cpu_method()
         .prepare(public_lithium_structure(1.0))
@@ -365,8 +365,8 @@ fn periodic_resident_lithium_trace() {
 #[test]
 fn periodic_lithium_tight_compression() {
     let tight = ScfOptions {
-        energy_threshold: 1e-10,
-        density_threshold: 1e-8,
+        energy_tolerance: 1e-10,
+        density_tolerance: 1e-8,
         ..ScfOptions::default()
     };
     let compressed = cpu_method()

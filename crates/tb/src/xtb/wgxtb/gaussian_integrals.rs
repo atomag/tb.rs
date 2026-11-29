@@ -342,29 +342,6 @@ impl AoGridEvaluation {
         evaluate_compact_grid_chunk(&self.shells, &self.coords[start..end], tile);
     }
 
-    /// Accumulate the exact analytical AO-center and grid-host nuclear gradient of the MGGA+VV10
-    /// grid potential `delta_u` (`4 * (end - start) * nao`) for `coords[start..end]`.
-    #[allow(dead_code)]
-    pub(crate) fn accumulate_xc_nuclear_gradient_chunk(
-        &self,
-        start: usize,
-        end: usize,
-        ao2atom: &[usize],
-        host_atoms: &[usize],
-        delta_u: &[f64],
-        grad: &mut Array2<f64>,
-    ) {
-        accumulate_grid_xc_nuclear_gradient(
-            &self.shells,
-            ao2atom,
-            self.nao,
-            &self.coords[start..end],
-            host_atoms,
-            delta_u,
-            grad,
-        );
-    }
-
     /// Accumulate both the explicit AO-center / grid-host nuclear gradient `grad` (`(natoms, 3)`)
     /// and the q-vSZP basis-parameter sensitivity `de_dq` (`natoms`) for `coords[start..end]`.
     pub(crate) fn accumulate_xc_nuclear_and_param_gradient_chunk(
@@ -2177,153 +2154,6 @@ fn evaluate_compact_grid_chunk(
     }
 }
 
-/// Accumulate the exact analytical AO-center and grid-host nuclear gradient of the MGGA+VV10
-/// grid potential `delta_u` (`4 * coords.len() * nao`) into `grad` (`(natoms, 3)`).
-fn accumulate_grid_xc_nuclear_gradient(
-    shells: &[ShellSpec],
-    ao2atom: &[usize],
-    nao: usize,
-    coords: &[[f64; 3]],
-    host_atoms: &[usize],
-    delta_u: &[f64],
-    grad: &mut Array2<f64>,
-) {
-    if coords.is_empty() || nao == 0 || shells.is_empty() {
-        return;
-    }
-    let mut lo = coords[0];
-    let mut hi = coords[0];
-    for pt in &coords[1..] {
-        for d in 0..3 {
-            if pt[d] < lo[d] {
-                lo[d] = pt[d];
-            }
-            if pt[d] > hi[d] {
-                hi[d] = pt[d];
-            }
-        }
-    }
-    let mut active_vec = Vec::with_capacity(shells.len());
-    for (sh_idx, sh) in shells.iter().enumerate() {
-        let min_exp = sh
-            .exponents
-            .iter()
-            .copied()
-            .fold(f64::INFINITY, f64::min);
-        let mut box_r2 = 0.0;
-        for d in 0..3 {
-            let c = sh.center[d];
-            let delta = if c < lo[d] {
-                lo[d] - c
-            } else if c > hi[d] {
-                c - hi[d]
-            } else {
-                0.0
-            };
-            box_r2 += delta * delta;
-        }
-        if min_exp * box_r2 <= 36.0 {
-            active_vec.push((sh_idx, min_exp));
-        }
-    }
-    if active_vec.is_empty() {
-        return;
-    }
-    for (g, (&pt, &host_atom)) in coords.iter().zip(host_atoms).enumerate() {
-        let vg_base = 4 * g * nao;
-        for &(sh_idx, min_exp) in &active_vec {
-            let sh = &shells[sh_idx];
-            let atom = ao2atom[sh.ao_offset];
-            if atom == host_atom {
-                continue;
-            }
-            let dx = pt[0] - sh.center[0];
-            let dy = pt[1] - sh.center[1];
-            let dz = pt[2] - sh.center[2];
-            let r2 = dx * dx + dy * dy + dz * dz;
-            if min_exp * r2 > 36.0 {
-                continue;
-            }
-            let mut rad = 0.0;
-            let mut grad_r2 = 0.0;
-            let mut hess_r2 = 0.0;
-            for (&alpha, &coeff) in sh.exponents.iter().zip(&sh.coefficients) {
-                let ar2 = alpha * r2;
-                if ar2 > 36.0 {
-                    continue;
-                }
-                let e = coeff * (-ar2).exp();
-                rad += e;
-                grad_r2 -= 2.0 * alpha * e;
-                hess_r2 += 4.0 * alpha * alpha * e;
-            }
-            if rad == 0.0 && grad_r2 == 0.0 {
-                continue;
-            }
-            let dx2 = dx * dx;
-            let dy2 = dy * dy;
-            let dz2 = dz * dz;
-            let pow_x = [1.0, dx, dx2, dx2 * dx];
-            let pow_y = [1.0, dy, dy2, dy2 * dy];
-            let pow_z = [1.0, dz, dz2, dz2 * dz];
-            let dpow_x = [0.0, 1.0, 2.0 * dx, 3.0 * dx2];
-            let dpow_y = [0.0, 1.0, 2.0 * dy, 3.0 * dy2];
-            let dpow_z = [0.0, 1.0, 2.0 * dz, 3.0 * dz2];
-            let d2pow_x = [0.0, 0.0, 2.0, 6.0 * dx];
-            let d2pow_y = [0.0, 0.0, 2.0, 6.0 * dy];
-            let d2pow_z = [0.0, 0.0, 2.0, 6.0 * dz];
-            for (comp_idx, &[lx, ly, lz]) in sh.components.iter().enumerate() {
-                let ao = sh.ao_offset + comp_idx;
-                let u0 = delta_u[vg_base + ao];
-                let ux = delta_u[vg_base + nao + ao];
-                let uy = delta_u[vg_base + 2 * nao + ao];
-                let uz = delta_u[vg_base + 3 * nao + ao];
-                if u0 == 0.0 && ux == 0.0 && uy == 0.0 && uz == 0.0 {
-                    continue;
-                }
-                let px = pow_x[lx];
-                let py = pow_y[ly];
-                let pz = pow_z[lz];
-                let dpx = dpow_x[lx];
-                let dpy = dpow_y[ly];
-                let dpz = dpow_z[lz];
-                let poly = px * py * pz;
-                let poly_x = dpx * py * pz;
-                let poly_y = px * dpy * pz;
-                let poly_z = px * py * dpz;
-
-                let gx = poly_x * rad + poly * dx * grad_r2;
-                let gy = poly_y * rad + poly * dy * grad_r2;
-                let gz = poly_z * rad + poly * dz * grad_r2;
-
-                let poly_xx = d2pow_x[lx] * py * pz;
-                let poly_yy = px * d2pow_y[ly] * pz;
-                let poly_zz = px * py * d2pow_z[lz];
-                let poly_xy = dpx * dpy * pz;
-                let poly_xz = dpx * py * dpz;
-                let poly_yz = px * dpy * dpz;
-
-                let hxx = poly_xx * rad + (2.0 * poly_x * dx + poly) * grad_r2 + poly * dx2 * hess_r2;
-                let hyy = poly_yy * rad + (2.0 * poly_y * dy + poly) * grad_r2 + poly * dy2 * hess_r2;
-                let hzz = poly_zz * rad + (2.0 * poly_z * dz + poly) * grad_r2 + poly * dz2 * hess_r2;
-                let hxy = poly_xy * rad + (poly_x * dy + poly_y * dx) * grad_r2 + poly * dx * dy * hess_r2;
-                let hxz = poly_xz * rad + (poly_x * dz + poly_z * dx) * grad_r2 + poly * dx * dz * hess_r2;
-                let hyz = poly_yz * rad + (poly_y * dz + poly_z * dy) * grad_r2 + poly * dy * dz * hess_r2;
-
-                let fx = u0 * gx + ux * hxx + uy * hxy + uz * hxz;
-                let fy = u0 * gy + ux * hxy + uy * hyy + uz * hyz;
-                let fz = u0 * gz + ux * hxz + uy * hyz + uz * hzz;
-                grad[[atom, 0]] -= fx;
-                grad[[atom, 1]] -= fy;
-                grad[[atom, 2]] -= fz;
-                grad[[host_atom, 0]] += fx;
-                grad[[host_atom, 1]] += fy;
-                grad[[host_atom, 2]] += fz;
-            }
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn accumulate_grid_xc_nuclear_and_param_gradient(
     shells: &[ShellSpec],
@@ -2774,42 +2604,6 @@ fn eri_schwarz_cutoff(heavy: bool) -> f64 {
 }
 
 impl EnlargedGaussianBasis {
-    /// Construct the enlarged Gaussian AO shells, 1e integrals (`overlap`, `hcore`, `dipoles`),
-    /// and native/external subspace embeddings (`embedding`, `external`) without 2e ERI assembly.
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn one_electron_from_basis(
-        raw_structure: &mctc::Structure,
-        basis: &crate::basis::BasisSet,
-        native_overlap: Option<&Array2<f64>>,
-        radial_scales: &[f64],
-        max_z: u8,
-        omega: Option<f64>,
-    ) -> Result<(
-        Vec<ShellSpec>,
-        crate::basis::BasisSet,
-        Array2<f64>,
-        Array2<f64>,
-        Array2<f64>,
-        Array2<f64>,
-        Array2<f64>,
-        Array2<f64>,
-        [Array2<f64>; 3],
-        Array2<f64>,
-        Array2<f64>,
-        Vec<usize>,
-        Vec<f64>,
-    )> {
-        Self::one_electron_from_basis_with_external_shift(
-            raw_structure,
-            basis,
-            native_overlap,
-            radial_scales,
-            max_z,
-            omega,
-            true,
-        )
-    }
-
     /// Construct the same Gaussian spaces with an explicit external-projector
     /// shift policy. The experimental unshifted model retains the physical core
     /// and all overlap orthogonalization; it omits only the added Q-space shift.
@@ -3862,13 +3656,14 @@ impl EnlargedGaussianBasis {
             external,
             ao2atom,
             valence_charges,
-        ) = Self::one_electron_from_basis(
+        ) = Self::one_electron_from_basis_with_external_shift(
             raw_structure,
             native.basis(),
             Some(native_overlap),
             radial_scales,
             max_z,
             omega,
+            true,
         )?;
         let n = overlap.nrows();
         let nsh = shells.len();
@@ -3985,18 +3780,6 @@ impl EnlargedGaussianBasis {
             ao2atom,
             valence_charges,
         })
-    }
-
-    /// Construct the enlarged Gaussian AO basis, 1e integrals, and range-separated
-    /// RI-J / RI-K / active-space RI-CCSD(T) operators without allocating any
-    /// $O(N^4)$ 4-center `eri` or `g_kernel` tensor.
-    pub(crate) fn from_native_ri(
-        native: &GxtbCalculation,
-        radial_scales: &[f64],
-        max_z: u8,
-        omega: Option<f64>,
-    ) -> Result<Self> {
-        Self::from_native_ri_with_external_shift(native, radial_scales, max_z, omega, true)
     }
 
     /// Construct the RI operators with the selected external-projector shift.

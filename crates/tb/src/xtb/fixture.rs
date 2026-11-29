@@ -250,11 +250,11 @@ pub fn write_singlepoint_parity_text<W: Write>(
         compute_gradient: request.compute_gradient,
         initial_guess: Some(map_initial_guess(request.guess)),
         eigensolver: request.solver,
-        max_iterations: request
+        max_iter: request
             .max_iterations
-            .unwrap_or(ScfOptions::default().max_iterations),
-        energy_threshold: 1.0e-6 * request.accuracy.unwrap_or(1.0),
-        density_threshold: 2.0e-5 * request.accuracy.unwrap_or(1.0),
+            .unwrap_or(ScfOptions::default().max_iter),
+        energy_tolerance: 1.0e-6 * request.accuracy.unwrap_or(1.0),
+        density_tolerance: 2.0e-5 * request.accuracy.unwrap_or(1.0),
         integral_cutoff: request
             .accuracy
             .unwrap_or(ScfOptions::default().integral_cutoff),
@@ -307,11 +307,11 @@ pub fn generate_singlepoint_fixture(
         compute_gradient: request.compute_gradient,
         initial_guess: Some(map_initial_guess(request.guess)),
         eigensolver: request.solver,
-        max_iterations: request
+        max_iter: request
             .max_iterations
-            .unwrap_or(ScfOptions::default().max_iterations),
-        energy_threshold: 1.0e-6 * request.accuracy.unwrap_or(1.0),
-        density_threshold: 2.0e-5 * request.accuracy.unwrap_or(1.0),
+            .unwrap_or(ScfOptions::default().max_iter),
+        energy_tolerance: 1.0e-6 * request.accuracy.unwrap_or(1.0),
+        density_tolerance: 2.0e-5 * request.accuracy.unwrap_or(1.0),
         integral_cutoff: request
             .accuracy
             .unwrap_or(ScfOptions::default().integral_cutoff),

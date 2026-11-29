@@ -2849,10 +2849,11 @@ mod tests {
     #[test]
     fn production_released_exchange_retains_no_inactive_paper_matrices() {
         let (structure, _model, basis) = water_prescf_basis_for_binary_kfock_fixture();
-        let contribution = gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_production_defaults(
-            &structure, &basis,
-        )
-        .expect("build compact production exchange");
+        let contribution =
+            gxtb::exchange::Fock::from_gxtb_tables_with_gxtb_production_defaults_and_truncation(
+                &structure, &basis, None,
+            )
+            .expect("build compact production exchange");
 
         assert_eq!(
             contribution.exchange_owner().unwrap(),

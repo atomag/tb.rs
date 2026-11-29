@@ -1920,7 +1920,6 @@ dependencies = [
  "bytemuck",
  "dftd3",
  "dftd4",
- "hdf5-lite",
  "integral",
  "libm",
  "mctc",

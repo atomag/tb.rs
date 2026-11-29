@@ -7051,9 +7051,9 @@ mod runtime_guard_tests {
             &mut wfn,
             ScfOptions {
                 compute_gradient: true,
-                max_iterations: 400,
-                energy_threshold: 1.0e-8,
-                density_threshold: 1.0e-6,
+                max_iter: 400,
+                energy_tolerance: 1.0e-8,
+                density_tolerance: 1.0e-6,
                 ..ScfOptions::default()
             },
         )
@@ -7422,9 +7422,9 @@ mod runtime_guard_tests {
             &calc,
             &mut wfn,
             &ScfOptions {
-                max_iterations: 80,
-                energy_threshold: 1.0e-7,
-                density_threshold: 1.0e-5,
+                max_iter: 80,
+                energy_tolerance: 1.0e-7,
+                density_tolerance: 1.0e-5,
                 ..ScfOptions::default()
             },
             &mut runtime,
@@ -7566,9 +7566,9 @@ mod runtime_guard_tests {
                 &mut wfn,
                 ScfOptions {
                     compute_gradient: true,
-                    max_iterations: 120,
-                    energy_threshold: 1.0e-7,
-                    density_threshold: 1.0e-5,
+                    max_iter: 120,
+                    energy_tolerance: 1.0e-7,
+                    density_tolerance: 1.0e-5,
                     ..ScfOptions::default()
                 },
                 &mut runtime,
@@ -7684,9 +7684,9 @@ mod runtime_guard_tests {
         )
         .unwrap();
         let accuracy = ScfOptions {
-            max_iterations: 200,
-            energy_threshold: 1.0e-10,
-            density_threshold: 1.0e-8,
+            max_iter: 200,
+            energy_tolerance: 1.0e-10,
+            density_tolerance: 1.0e-8,
             ..ScfOptions::default()
         };
         let calc = crate::xtb::gxtb::GxtbSystem::new(
@@ -7765,11 +7765,12 @@ mod runtime_guard_tests {
             GxtbQvszpNormalAdjointSource::RuntimeFinalPotential {
                 potential: &final_potential,
                 derivative_context: &derivative_context,
-                exchange_shell_potential: &exchange.shell_potential_handoff,
-                shell_charges: charge_qsh.view(),
+                exchange_shell_potential: Some(exchange.shell_potential_handoff.view()),
+                shell_charges: Some(charge_qsh.view()),
                 prepared_finite_acp_basis_response: None,
                 prepared_normal_derivative_cgtos: None,
                 prepared_h0_basis_response: None,
+                include_core_hamiltonian: true,
             },
         )
         .expect("construct recovered runtime q-vSZP adjoints");
@@ -7858,9 +7859,9 @@ mod runtime_guard_tests {
         )
         .unwrap();
         let accuracy = ScfOptions {
-            max_iterations: 200,
-            energy_threshold: 1.0e-10,
-            density_threshold: 1.0e-8,
+            max_iter: 200,
+            energy_tolerance: 1.0e-10,
+            density_tolerance: 1.0e-8,
             ..ScfOptions::default()
         };
         let calc = crate::xtb::gxtb::GxtbSystem::new(
@@ -8095,9 +8096,9 @@ mod runtime_guard_tests {
     fn periodic_kcl_default_paper_tb2_avoids_charge_disproportionation() {
         let structure = rocksalt_structure(Element::Potassium, Element::Chlorine, 6.29, None);
         let accuracy = ScfOptions {
-            max_iterations: 400,
-            energy_threshold: 1.0e-12,
-            density_threshold: 1.0e-10,
+            max_iter: 400,
+            energy_tolerance: 1.0e-12,
+            density_tolerance: 1.0e-10,
             ..ScfOptions::default()
         };
         let calc = crate::xtb::gxtb::GxtbSystem::new(
@@ -8149,9 +8150,9 @@ mod runtime_guard_tests {
             &calculator,
             &mut wavefunction,
             ScfOptions {
-                max_iterations: 400,
-                energy_threshold: 1.0e-12,
-                density_threshold: 1.0e-10,
+                max_iter: 400,
+                energy_tolerance: 1.0e-12,
+                density_tolerance: 1.0e-10,
                 compute_gradient: true,
                 ..ScfOptions::default()
             },
@@ -8205,9 +8206,9 @@ mod runtime_guard_tests {
     fn periodic_nacl_relaxed_gradient_all_components_audit() {
         let structure = displaced_nacl_rocksalt_structure();
         let accuracy = ScfOptions {
-            max_iterations: 400,
-            energy_threshold: 1.0e-12,
-            density_threshold: 1.0e-10,
+            max_iter: 400,
+            energy_tolerance: 1.0e-12,
+            density_tolerance: 1.0e-10,
             ..ScfOptions::default()
         };
         let calc = crate::xtb::gxtb::GxtbSystem::new(
@@ -8645,7 +8646,7 @@ mod tests {
             &calc,
             &mut wfn,
             ScfOptions {
-                max_iterations: 40,
+                max_iter: 40,
                 temperature_anneal: Some(ScfTemperatureAnneal::new(0.002, 1, 1).unwrap()),
                 scf_progress: Some(ScfProgressCallback::new(move |progress| {
                     callback_seen.lock().unwrap().push(progress.max_iterations);
@@ -8689,7 +8690,7 @@ mod tests {
             &calc,
             &mut wfn,
             ScfOptions {
-                max_iterations: 40,
+                max_iter: 40,
                 electronic_temperature: ElectronicTemperature::Explicit(target),
                 temperature_anneal: Some(ScfTemperatureAnneal::new(0.002, 1, 1).unwrap()),
                 scf_progress: Some(ScfProgressCallback::new(move |progress| {
@@ -8714,8 +8715,8 @@ mod tests {
     fn scf_accuracy_for_temperature_loosens_only_bootstrap_stages() {
         let accuracy = ScfOptions {
             temperature_anneal: Some(ScfTemperatureAnneal::auto()),
-            energy_threshold: 1.0e-8,
-            density_threshold: 1.0e-7,
+            energy_tolerance: 1.0e-8,
+            density_tolerance: 1.0e-7,
             compute_gradient: true,
             ..ScfOptions::default()
         };
@@ -8726,15 +8727,15 @@ mod tests {
             bootstrap.electronic_temperature,
             ElectronicTemperature::Explicit(0.004)
         );
-        assert_eq!(bootstrap.max_iterations, 17);
+        assert_eq!(bootstrap.max_iter, 17);
         assert!(!bootstrap.compute_gradient);
         assert!(bootstrap.include_stabilizers);
         assert_eq!(
-            bootstrap.energy_threshold,
+            bootstrap.energy_tolerance,
             SCF_ANNEAL_BOOTSTRAP_ENERGY_THRESHOLD
         );
         assert_eq!(
-            bootstrap.density_threshold,
+            bootstrap.density_tolerance,
             SCF_ANNEAL_BOOTSTRAP_DENSITY_THRESHOLD
         );
 
@@ -8744,11 +8745,11 @@ mod tests {
             final_stage.electronic_temperature,
             ElectronicTemperature::Explicit(0.001)
         );
-        assert_eq!(final_stage.max_iterations, 23);
+        assert_eq!(final_stage.max_iter, 23);
         assert!(final_stage.compute_gradient);
         assert!(!final_stage.include_stabilizers);
-        assert_eq!(final_stage.energy_threshold, accuracy.energy_threshold);
-        assert_eq!(final_stage.density_threshold, accuracy.density_threshold);
+        assert_eq!(final_stage.energy_tolerance, accuracy.energy_tolerance);
+        assert_eq!(final_stage.density_tolerance, accuracy.density_tolerance);
     }
 
     fn two_water_structure(distance_bohr: Real) -> Structure {
@@ -8830,7 +8831,7 @@ mod tests {
                 // AutoTRAH promotion starts at iteration five; six cycles are
                 // sufficient to prove entry and accepted-step wiring without
                 // turning this integration check into a convergence benchmark.
-                max_iterations: 6,
+                max_iter: 6,
                 execution: ScfExecutionPolicy {
                     allow_wip_trah_auto_promotion: true,
                     ..ScfExecutionPolicy::default()
@@ -8930,7 +8931,7 @@ mod tests {
             &calc,
             &mut wfn,
             ScfOptions {
-                max_iterations: 1,
+                max_iter: 1,
                 initial_magnetic_moments: Some(vec![1.0, -1.0]),
                 ..ScfOptions::default()
             },
@@ -9194,9 +9195,9 @@ mod tests {
         let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         let accuracy = ScfOptions {
             compute_gradient: true,
-            energy_threshold: 1.0e-8,
-            density_threshold: 1.0e-7,
-            max_iterations: 300,
+            energy_tolerance: 1.0e-8,
+            density_tolerance: 1.0e-7,
+            max_iter: 300,
             ..ScfOptions::default()
         };
 
@@ -9306,7 +9307,7 @@ mod tests {
             .with_spin_polarization(&structure);
         let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         let accuracy = ScfOptions {
-            max_iterations: 3,
+            max_iter: 3,
             ..ScfOptions::default()
         };
 

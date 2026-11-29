@@ -467,7 +467,7 @@ fn production_webgpu_method_potential_matches_cpu_on_real_fixtures() {
             &calculator,
             &mut wavefunction,
             ScfOptions {
-                max_iterations: 400,
+                max_iter: 400,
                 ..ScfOptions::default()
             },
         )
@@ -599,7 +599,7 @@ fn production_required_webgpu_policy_matches_cpu_on_real_fixtures() {
             .unwrap_or_else(|error| panic!("construct GPU {} wavefunction: {error}", case.name));
 
         let cpu_settings = ScfOptions {
-            max_iterations: 400,
+            max_iter: 400,
             ..ScfOptions::default()
         };
         let mut gpu_settings = cpu_settings.clone();
@@ -667,7 +667,7 @@ fn production_fused_hybrid_matches_webgpu_bridge_on_closed_and_open_shell_fixtur
             .unwrap_or_else(|error| panic!("construct fused {} wavefunction: {error}", case.name));
 
         let base = ScfOptions {
-            max_iterations: 400,
+            max_iter: 400,
             ..ScfOptions::default()
         };
         let mut legacy_settings = base.clone();
@@ -766,7 +766,7 @@ fn production_required_webgpu_analytical_gradients_match_cpu() {
             });
         let cpu_settings = ScfOptions {
             compute_gradient: true,
-            max_iterations: 400,
+            max_iter: 400,
             ..ScfOptions::default()
         };
         let mut gpu_settings = cpu_settings.clone();
@@ -1034,8 +1034,8 @@ fn molecular_caffeine_cpu_default_force_requires_physical_stationarity() {
         electronic_temperature: crate::ElectronicTemperature::Explicit(0.0),
         ..ScfOptions::default()
     };
-    let reference_options = ScfOptions { energy_threshold: 1e-10,
-        density_threshold: 1e-8, ..options.clone() };
+    let reference_options = ScfOptions { energy_tolerance: 1e-10,
+        density_tolerance: 1e-8, ..options.clone() };
     let reference = crate::Gxtb::default().prepare(structure.clone()).unwrap()
         .gradient(&reference_options).unwrap();
     let actual = crate::Gxtb::default().prepare(structure).unwrap().gradient(&options).unwrap();
@@ -1105,7 +1105,7 @@ fn accuracy_audit_external_geometry_component_errors() {
         &calculator,
         &mut wavefunction,
         ScfOptions {
-            max_iterations: 400,
+            max_iter: 400,
             ..ScfOptions::default()
         },
     )

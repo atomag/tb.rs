@@ -415,9 +415,9 @@ mod tests {
     fn periodic_cartesian_gradient_matches_total_energy_finite_difference() {
         let structure = periodic_tio2();
         let options = ScfOptions {
-            energy_threshold: 1.0e-10,
-            density_threshold: 1.0e-8,
-            max_iterations: 250,
+            energy_tolerance: 1.0e-10,
+            density_tolerance: 1.0e-8,
+            max_iter: 250,
             ..ScfOptions::default()
         };
 
@@ -457,9 +457,9 @@ mod tests {
     fn periodic_stress_matches_total_energy_isotropic_strain_derivative() {
         let structure = periodic_tio2();
         let options = ScfOptions {
-            energy_threshold: 1.0e-10,
-            density_threshold: 1.0e-8,
-            max_iterations: 250,
+            energy_tolerance: 1.0e-10,
+            density_tolerance: 1.0e-8,
+            max_iter: 250,
             ..ScfOptions::default()
         };
 

@@ -10,8 +10,8 @@ const THR2: Real = 1.490_116_119_384_765_6e-7;
 
 fn accuracy(compute_gradient: bool) -> ScfOptions {
     ScfOptions {
-        energy_threshold: 1.0e-6 * ACC,
-        density_threshold: 2.0e-5 * ACC,
+        energy_tolerance: 1.0e-6 * ACC,
+        density_tolerance: 2.0e-5 * ACC,
         compute_gradient,
         ..ScfOptions::default()
     }

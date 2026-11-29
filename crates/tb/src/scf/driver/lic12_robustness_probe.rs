@@ -148,8 +148,8 @@ fn lic12_native_probe_stage_with_gradient(
         .unwrap();
     let mut settings = ScfSettings::default();
     settings.convergence.max_iter = cycles;
-    settings.convergence.energy = 1e-10;
-    settings.convergence.density = 1e-8;
+    settings.convergence.energy_tolerance = 1e-10;
+    settings.convergence.density_tolerance = 1e-8;
     settings.temperature = 0.0;
     settings.level_shift = shift;
     let spin = initial.as_ref().is_some_and(|w| w.nspin == 2)
@@ -197,8 +197,8 @@ fn lic12_native_stationarity(s: &Structure, state: &ElectronicState) -> serde_js
     use serde_json::json;
     let calc = crate::xtb::Gxtb::default().prepare(s.clone()).unwrap();
     let options = crate::xtb::ScfOptions {
-        energy_threshold: 1e-10,
-        density_threshold: 1e-8,
+        energy_tolerance: 1e-10,
+        density_tolerance: 1e-8,
         ..Default::default()
     };
     let matrices = calc
@@ -256,9 +256,9 @@ fn doubled_lic12_native_level_shift_continuation() {
     let public_trace = Arc::new(Mutex::new(Vec::new()));
     let collected = public_trace.clone();
     let options = crate::xtb::ScfOptions {
-        energy_threshold: 1e-10,
-        density_threshold: 1e-8,
-        max_iterations: 8,
+        energy_tolerance: 1e-10,
+        density_tolerance: 1e-8,
+        max_iter: 8,
         scf_progress: Some(crate::scf::ScfProgressCallback::new(move |p| {
             collected.lock().unwrap().push((p.energy, p.density_rmsd));
         })),
@@ -306,9 +306,9 @@ fn doubled_lic12_native_level_shift_continuation() {
         cert.replace_state(final_result.wavefunction.clone())
             .unwrap();
         let cert_opts = crate::xtb::ScfOptions {
-            energy_threshold: 1e-10,
-            density_threshold: 1e-8,
-            max_iterations: 32,
+            energy_tolerance: 1e-10,
+            density_tolerance: 1e-8,
+            max_iter: 32,
             ..Default::default()
         };
         let certified = cert.energy(&cert_opts).unwrap();
@@ -540,7 +540,7 @@ fn doubled_lic12_kdiis_particle_number() {
     let s=lic12_native_probe_structure();
     let mut calc=crate::xtb::Gxtb::default().prepare(s.clone()).unwrap();
     let mut options=crate::xtb::ScfOptions {
-        energy_threshold:1e-10,density_threshold:1e-8,max_iterations:250,..Default::default()
+        energy_tolerance:1e-10,density_tolerance:1e-8,max_iter:250,..Default::default()
     };
     options.kdiis.enabled=true;
     let result=calc.energy(&options).unwrap();

@@ -431,7 +431,7 @@ mod response_workspace_tests {
                     method.with_gamma_exchange_truncation(2.0, 3.0).unwrap()
                 } else { method };
                 let mut calc=method.prepare(geometry.clone()).unwrap();
-                let controls=ScfOptions{max_iterations:5,..Default::default()};
+                let controls=ScfOptions{max_iter:5,..Default::default()};
                 calc.energy(&controls).unwrap();
                 for moved in [false,true] {
                     if moved {
@@ -479,7 +479,7 @@ mod response_workspace_tests {
                 method.with_gamma_exchange_truncation(2.0, 3.0).unwrap()
             } else { method };
             let mut calc=method.prepare(structure.clone()).unwrap();
-            let controls=ScfOptions{energy_threshold:1e-10,density_threshold:1e-10,..Default::default()};
+            let controls=ScfOptions{energy_tolerance:1e-10,density_tolerance:1e-10,..Default::default()};
             assert!(calc.energy(&controls).unwrap().convergence.converged);
             let original=calc.state().unwrap().unwrap().density.clone();
             let mut response=calc.cpu_density_fock_evaluator(&controls).unwrap();

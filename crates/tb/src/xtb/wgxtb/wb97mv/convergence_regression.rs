@@ -187,9 +187,9 @@ fn verify_cached_point(calculation: &WgxtbCalculation, options: &ScfOptions) {
 fn matched_stage1_returns_its_own_full_core_gradient() {
     let options = ScfOptions {
         electronic_temperature: ElectronicTemperature::Explicit(0.0),
-        energy_threshold: 1e-12,
-        density_threshold: 1e-11,
-        max_iterations: 100,
+        energy_tolerance: 1e-12,
+        density_tolerance: 1e-11,
+        max_iter: 100,
         ..Default::default()
     };
     let mut native = crate::xtb::Gxtb::default()
@@ -222,9 +222,9 @@ fn matched_stage1_returns_its_own_full_core_gradient() {
 fn public_h2_reports_follow_cache_reset_geometry_and_field() {
     let options = ScfOptions {
         electronic_temperature: ElectronicTemperature::Explicit(0.0),
-        energy_threshold: 1e-12,
-        density_threshold: 1e-11,
-        max_iterations: 100,
+        energy_tolerance: 1e-12,
+        density_tolerance: 1e-11,
+        max_iter: 100,
         ..Default::default()
     };
     let model = WgxtbModel::default().with_orbital_convergence(1e-5, 40);

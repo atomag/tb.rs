@@ -593,14 +593,6 @@ impl Fock {
         )
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn from_gxtb_tables_with_gxtb_production_defaults(
-        structure: &Structure,
-        basis: &BasisSet,
-    ) -> Result<Self> {
-        Self::from_gxtb_tables_with_gxtb_production_defaults_and_truncation(structure, basis, None)
-    }
-
     pub(crate) fn from_gxtb_tables_with_gxtb_production_defaults_and_truncation(
         structure: &Structure,
         basis: &BasisSet,

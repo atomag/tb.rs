@@ -553,9 +553,9 @@ mod tests {
     fn cscl_shear_continuity(isochoric: bool) {
         let label = if GAMMA_LATTICE_CANDIDATE.with(|v| v.get()) { "LATTICE_CANDIDATE" } else { "DEFAULT" };
         let options = crate::xtb::ScfOptions {
-            max_iterations: 250,
-            energy_threshold: 1e-10,
-            density_threshold: 1e-8,
+            max_iter: 250,
+            energy_tolerance: 1e-10,
+            density_tolerance: 1e-8,
             electronic_temperature: crate::xtb::ElectronicTemperature::Explicit(0.0),
             temperature_anneal: None,
             ..Default::default()
@@ -617,7 +617,7 @@ mod tests {
 
     fn cscl_full_scf_continuity() {
         let label = if GAMMA_LATTICE_CANDIDATE.with(|v| v.get()) { "LATTICE_CANDIDATE" } else { "DEFAULT" };
-        let options=crate::xtb::ScfOptions{max_iterations:250,energy_threshold:1e-10,density_threshold:1e-8,
+        let options=crate::xtb::ScfOptions{max_iter:250,energy_tolerance:1e-10,density_tolerance:1e-8,
             electronic_temperature:crate::xtb::ElectronicTemperature::Explicit(0.0),temperature_anneal:None,..Default::default()};
         let structure=cscl;
         let evaluate=|s:Structure|{let mut c=legacy_calculation(s);let g=c.gradient(&options).unwrap();assert!(g.energy.convergence.converged);g};

@@ -109,10 +109,10 @@ mod tests {
     #[test]
     fn convergence_spec_applies_method_transform_once() {
         let criteria = ConvergenceCriteria {
-            energy: 2.0e-6,
-            density: 3.0e-5,
+            energy_tolerance: 2.0e-6,
+            density_tolerance: 3.0e-5,
             max_iter: 73,
-            diis_error: 1.0e-3,
+            diis_tolerance: 1.0e-3,
         };
         let mut calls = 0usize;
         let spec = ScfConvergenceSpec::from_criteria_with(&criteria, |energy, density| {
@@ -121,8 +121,8 @@ mod tests {
         });
 
         assert_eq!(calls, 1);
-        assert_eq!(spec.max_cycles, 73);
-        assert_eq!(spec.energy_threshold, 1.0e-6);
-        assert_eq!(spec.density_threshold, 6.0e-5);
+        assert_eq!(spec.max_iter, 73);
+        assert_eq!(spec.energy_tolerance, 1.0e-6);
+        assert_eq!(spec.density_tolerance, 6.0e-5);
     }
 }

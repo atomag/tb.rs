@@ -191,9 +191,9 @@ mod tests {
             method,
             structure,
             ScfOptions {
-                energy_threshold: 1e-11,
-                density_threshold: 1e-12,
-                max_iterations: 250,
+                energy_tolerance: 1e-11,
+                density_tolerance: 1e-12,
+                max_iter: 250,
                 ..ScfOptions::default()
             },
         )
@@ -273,9 +273,9 @@ mod tests {
         let mut s = search("liBcc");
         // A one-cycle primary supplies a genuine finite failed state. Its failure
         // is independent of changes to the default cold solver's convergence rate.
-        s.options.max_iterations=1;
+        s.options.max_iter=1;
         assert!(!s.solve_primary().unwrap().convergence.converged);
-        s.options.max_iterations=250;
+        s.options.max_iter=250;
         let report = s.try_thermal_candidate(0.001, 128, 250).unwrap();
         println!("THERMAL_RECOVERY report={report:?}");
         assert_eq!(report.decision, CpuRootDecision::Recovered);

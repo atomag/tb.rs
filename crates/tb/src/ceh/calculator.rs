@@ -78,10 +78,12 @@ impl CehCalculator {
     ///
     /// Reference: tblite/src/tblite/ceh/ceh.f90::new_ceh_calculator
     pub fn new(structure: &Structure) -> Result<Self> {
-        // Check element support
+        let max_element = ceh_data::CEH_MAX_ELEM
+            .min(COVALENT_RADII_FULL.len())
+            .min(PAULING_EN_FULL.len());
         for element in &structure.elements {
             let z = element.atomic_number() as usize;
-            if z == 0 || z > ceh_data::CEH_MAX_ELEM {
+            if z == 0 || z > max_element {
                 return Err(crate::error::Error::InvalidInput(format!(
                     "Element Z={} not supported by CEH",
                     z
@@ -157,7 +159,7 @@ impl CehCalculator {
                 group
             } else {
                 // For transition metals and beyond, use reference occupation from CEH data
-                let nshell = ceh_data::CEH_NSHELL.get(z - 1).copied().unwrap_or(1);
+                let nshell = ceh_data::CEH_NSHELL[z - 1];
                 let mut val = 0.0;
                 for ish in 0..nshell {
                     val += ceh_data::CEH_REFERENCE_OCC[z - 1][ish];
@@ -195,15 +197,7 @@ fn calculate_ceh_coordination_numbers(
     let rcov: Vec<Real> = structure
         .elements
         .iter()
-        .map(|e| {
-            let z = e.atomic_number() as usize;
-            if z > 0 && z <= COVALENT_RADII_FULL.len() {
-                // Apply D3 scaling factor (4/3) to match Fortran
-                COVALENT_RADII_FULL[z - 1] * 4.0 / 3.0
-            } else {
-                2.0 // Default fallback
-            }
-        })
+        .map(|e| COVALENT_RADII_FULL[e.atomic_number() as usize - 1] * 4.0 / 3.0)
         .collect();
 
     // Get electronegativities for all atoms
@@ -211,14 +205,7 @@ fn calculate_ceh_coordination_numbers(
     let en: Vec<Real> = structure
         .elements
         .iter()
-        .map(|e| {
-            let z = e.atomic_number() as usize;
-            if z > 0 && z <= PAULING_EN_FULL.len() {
-                PAULING_EN_FULL[z - 1]
-            } else {
-                1.0 // Default fallback
-            }
-        })
+        .map(|e| PAULING_EN_FULL[e.atomic_number() as usize - 1])
         .collect();
 
     // Calculate coordination numbers
@@ -342,13 +329,7 @@ fn get_atomic_hardness(structure: &Structure, basis: &BasisSet) -> Vec<Real> {
         let typ = basis.atom_types[iat];
 
         if seen.insert(z) {
-            // Get Hubbard parameter from CEH data
-            let hubbard = if z > 0 && z <= ceh_data::CEH_MAX_ELEM {
-                ceh_data::CEH_HUBBARD[z - 1]
-            } else {
-                0.5 // Default fallback
-            };
-            hardness[typ] = hubbard;
+            hardness[typ] = ceh_data::CEH_HUBBARD[z - 1];
         }
     }
 
@@ -369,14 +350,7 @@ fn get_hubbard_derivs(structure: &Structure, basis: &BasisSet) -> Vec<Vec<Real>>
         let typ = basis.atom_types[iat];
 
         if seen.insert(z) {
-            // Get Hubbard derivative from CEH data
-            let deriv = if z > 0 && z <= ceh_data::CEH_MAX_ELEM {
-                ceh_data::CEH_HUBBARD_DERIVS[z - 1]
-            } else {
-                0.0 // Default fallback
-            };
-            // Store as atom-resolved (one value per element)
-            derivs[typ] = vec![deriv];
+            derivs[typ] = vec![ceh_data::CEH_HUBBARD_DERIVS[z - 1]];
         }
     }
 

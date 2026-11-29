@@ -382,8 +382,8 @@ mod tests {
         .unwrap();
         structure.num_unpaired = 1;
         let options = ScfOptions {
-            energy_threshold: 1e-12,
-            density_threshold: 1e-10,
+            energy_tolerance: 1e-12,
+            density_tolerance: 1e-10,
             electronic_temperature: ElectronicTemperature::Explicit(0.0),
             ..Default::default()
         };
@@ -442,13 +442,14 @@ mod tests {
         .unwrap();
         let native = Gxtb::default().prepare(structure).unwrap();
         let overlap = native.overlap().unwrap();
-        let shifted = EnlargedGaussianBasis::one_electron_from_basis(
+        let shifted = EnlargedGaussianBasis::one_electron_from_basis_with_external_shift(
             native.structure(),
             native.basis(),
             Some(overlap),
             &[1.0],
             10,
             Some(0.3),
+            true,
         )
         .unwrap();
         let unshifted = EnlargedGaussianBasis::one_electron_from_basis_with_external_shift(

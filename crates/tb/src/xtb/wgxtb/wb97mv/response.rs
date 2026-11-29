@@ -6,6 +6,8 @@
 use super::*;
 use crate::xtb::wgxtb::{ccsd, deriv_integrals, gaussian_integrals, wb97mv_xc};
 
+const MAX_CLOSED_SHELL_MOLECULAR_RESPONSE_AOS: usize = 120;
+
 /// Match the periodic CC scalar's Euclidean column normalization in
 /// `evaluate_subspace_ccsd_t` and `evaluate_subspace_uccsd_t`. A zero scale records
 /// the exact forward inactive branch (`norm_sq <= 1e-12`).
@@ -926,7 +928,6 @@ impl MatchedExternalWb97mV<'_> {
         let natoms = self.physical.structure.natoms;
         let n = self.frame.nrows();
         let periodic = self.physical.structure.periodic != PeriodicBoundary::None;
-        let large_gradient = n > 120 && !periodic;
         let n0 = self.native_coeff.nrows();
         let n_mo = self.frame.ncols();
         let nocc = self.nocc;
@@ -942,6 +943,12 @@ impl MatchedExternalWb97mV<'_> {
         }
         if x.len() != self.dimension() || x.iter().any(|v| !v.is_finite()) {
             return Err(invalid("invalid chart coordinates for analytical_closed_shell_delta_nuclear_gradient"));
+        }
+
+        if !periodic && n > MAX_CLOSED_SHELL_MOLECULAR_RESPONSE_AOS {
+            return Err(Error::UnsupportedProperty(format!(
+                "analytical wgxtb closed-shell molecular gradients support up to {MAX_CLOSED_SHELL_MOLECULAR_RESPONSE_AOS} enlarged-basis AOs (requested {n})"
+            )));
         }
 
         if self
@@ -1018,63 +1025,57 @@ impl MatchedExternalWb97mV<'_> {
         let mut z_q = vec![0.0_f64; q];
         if rhs_norm > 1e-14 && q > 0 {
             let precond = &retained_state.diag_precond[p..];
-            if large_gradient {
+            let mut r_cg = rhs_zq.clone();
+            let mut z_pre: Vec<f64> = r_cg
+                .iter()
+                .zip(precond.iter())
+                .map(|(&rv, &dv)| rv / dv.max(0.25))
+                .collect();
+            let mut p_cg = z_pre.clone();
+            let mut rz_old: f64 = r_cg.iter().zip(z_pre.iter()).map(|(&a, &b)| a * b).sum();
+            let cg_tol = (1e-6 * rhs_norm).max(1e-9);
+            let max_cg_iters = 30;
+            for _iter in 0..max_cg_iters {
+                let ap = self.apply_core_hessian_qq(
+                    retained_state,
+                    &cayley_q,
+                    &full_occ,
+                    &f_1e2e_full,
+                    &m2_ext_base,
+                    &rhs1_base,
+                    &w1_base,
+                    &w2_base,
+                    &p_cg,
+                )?;
+                let p_ap: f64 = p_cg.iter().zip(ap.iter()).map(|(&a, &b)| a * b).sum();
+                if p_ap.abs() <= 1e-24 {
+                    break;
+                }
+                let alpha = rz_old / p_ap;
                 for k in 0..q {
-                    z_q[k] = rhs_zq[k] / precond[k].max(0.25);
+                    z_q[k] += alpha * p_cg[k];
+                    r_cg[k] -= alpha * ap[k];
                 }
-            } else {
-                let mut r_cg = rhs_zq.clone();
-                let mut z_pre: Vec<f64> = r_cg
-                    .iter()
-                    .zip(precond.iter())
-                    .map(|(&rv, &dv)| rv / dv.max(0.25))
-                    .collect();
-                let mut p_cg = z_pre.clone();
-                let mut rz_old: f64 = r_cg.iter().zip(z_pre.iter()).map(|(&a, &b)| a * b).sum();
-                let cg_tol = (1e-6 * rhs_norm).max(1e-9);
-                let max_cg_iters = 30;
-                for _iter in 0..max_cg_iters {
-                    let ap = self.apply_core_hessian_qq(
-                        retained_state,
-                        &cayley_q,
-                        &full_occ,
-                        &f_1e2e_full,
-                        &m2_ext_base,
-                        &rhs1_base,
-                        &w1_base,
-                        &w2_base,
-                        &p_cg,
-                    )?;
-                    let p_ap: f64 = p_cg.iter().zip(ap.iter()).map(|(&a, &b)| a * b).sum();
-                    if p_ap.abs() <= 1e-24 {
-                        break;
-                    }
-                    let alpha = rz_old / p_ap;
-                    for k in 0..q {
-                        z_q[k] += alpha * p_cg[k];
-                        r_cg[k] -= alpha * ap[k];
-                    }
-                    let res_norm = r_cg.iter().fold(0.0_f64, |acc, &v| acc.hypot(v));
-                    if res_norm <= cg_tol {
-                        break;
-                    }
-                    for k in 0..q {
-                        z_pre[k] = r_cg[k] / precond[k].max(0.25);
-                    }
-                    let rz_new: f64 = r_cg.iter().zip(z_pre.iter()).map(|(&a, &b)| a * b).sum();
-                    let beta = rz_new / rz_old;
-                    for k in 0..q {
-                        p_cg[k] = z_pre[k] + beta * p_cg[k];
-                    }
-                    rz_old = rz_new;
+                let res_norm = r_cg.iter().fold(0.0_f64, |acc, &v| acc.hypot(v));
+                if res_norm <= cg_tol {
+                    break;
                 }
-                if periodic {
-                    let residual = r_cg.iter().fold(0.0_f64, |norm, &v| norm.hypot(v));
-                    if !residual.is_finite() || residual > cg_tol {
-                        return Err(Error::Convergence(format!(
-                            "periodic wgxtb orbital adjoint residual {residual:e} exceeds {cg_tol:e}"
-                        )));
-                    }
+                for k in 0..q {
+                    z_pre[k] = r_cg[k] / precond[k].max(0.25);
+                }
+                let rz_new: f64 = r_cg.iter().zip(z_pre.iter()).map(|(&a, &b)| a * b).sum();
+                let beta = rz_new / rz_old;
+                for k in 0..q {
+                    p_cg[k] = z_pre[k] + beta * p_cg[k];
+                }
+                rz_old = rz_new;
+            }
+            if periodic {
+                let residual = r_cg.iter().fold(0.0_f64, |norm, &v| norm.hypot(v));
+                if !residual.is_finite() || residual > cg_tol {
+                    return Err(Error::Convergence(format!(
+                        "periodic wgxtb orbital adjoint residual {residual:e} exceeds {cg_tol:e}"
+                    )));
                 }
             }
         }
@@ -1111,9 +1112,7 @@ impl MatchedExternalWb97mV<'_> {
         }
 
         let zeros_ao = Array2::<f64>::zeros((n, n));
-        let (dot_fc_full_z, g_xc_z) = if large_gradient {
-            (&f_1e2e_full * &dot_c_full_z, Array2::zeros((natoms, 3)))
-        } else {
+        let (dot_fc_full_z, g_xc_z) = {
             let dot_f_1e2e_z = matrix(
                 &self
                     .physical
@@ -1209,7 +1208,7 @@ impl MatchedExternalWb97mV<'_> {
                 &retained_state.ref_occ,
                 &d_ref_occ,
                 self.ao2atom,
-                !large_gradient,
+                true,
                 strain.as_deref_mut(),
             )?
         } else {
@@ -1221,37 +1220,24 @@ impl MatchedExternalWb97mV<'_> {
         };
 
         // 6. Accumulate all orbital adjoints into c_ref_bar and q_bar
-        if large_gradient {
-            let hcore_dm = matrix(&self.physical.hcore);
-            let fc_1exc_full = &fc_full_occ + (&hcore_dm - &f_1e2e_full) * &full_occ;
-            let fc_1exc_ref =
-                &retained_state.fc_ref_occ + (&hcore_dm - &f_1e2e_ref) * &retained_state.ref_occ;
-            c_ref_bar = 4.0 * (&fc_1exc_full * cayley_q.u11.transpose() - &fc_1exc_ref);
-            q_bar = if nvir_q > 0 {
-                4.0 * (&fc_1exc_full * cayley_q.u21.transpose())
-            } else {
-                DMatrix::zeros(n, 0)
-            };
-        } else {
-            c_ref_bar += 4.0 * (&fc_full_occ * cayley_q.u11.transpose() - &retained_state.fc_ref_occ);
-            c_ref_bar += 4.0
-                * (&fc_full_occ * dot_u11_z.transpose() + &dot_fc_full_z * cayley_q.u11.transpose());
-            for i in 0..nocc {
-                let w_i = eps_occ_phys_bar[i];
-                if w_i != 0.0 {
-                    for mu in 0..n {
-                        c_ref_bar[(mu, i)] += 2.0 * w_i * retained_state.fc_ref_occ[(mu, i)];
-                    }
+        c_ref_bar += 4.0 * (&fc_full_occ * cayley_q.u11.transpose() - &retained_state.fc_ref_occ);
+        c_ref_bar += 4.0
+            * (&fc_full_occ * dot_u11_z.transpose() + &dot_fc_full_z * cayley_q.u11.transpose());
+        for i in 0..nocc {
+            let w_i = eps_occ_phys_bar[i];
+            if w_i != 0.0 {
+                for mu in 0..n {
+                    c_ref_bar[(mu, i)] += 2.0 * w_i * retained_state.fc_ref_occ[(mu, i)];
                 }
             }
-            c_ref_bar += 4.0 * (&f_1e2e_gap * &retained_state.ref_occ + dot_vxc_c_ref);
+        }
+        c_ref_bar += 4.0 * (&f_1e2e_gap * &retained_state.ref_occ + dot_vxc_c_ref);
 
-            if nvir_q > 0 {
-                q_bar += 4.0 * (&fc_full_occ * cayley_q.u21.transpose());
-                q_bar += 4.0
-                    * (&fc_full_occ * dot_u21_z.transpose()
-                        + &dot_fc_full_z * cayley_q.u21.transpose());
-            }
+        if nvir_q > 0 {
+            q_bar += 4.0 * (&fc_full_occ * cayley_q.u21.transpose());
+            q_bar += 4.0
+                * (&fc_full_occ * dot_u21_z.transpose()
+                    + &dot_fc_full_z * cayley_q.u21.transpose());
         }
 
         // 7. Pull back (c_ref_bar, c_vir_p_bar, eps_nat_bar) to native g-xTB anchor via Z-vector
@@ -1277,20 +1263,6 @@ impl MatchedExternalWb97mV<'_> {
         let (phi_c_nat, phi_eps_nat, phi_fock_opt, mut phi_overlap_opt) = if self.n_frags <= 1 {
             let mut c_deg_bar = c_loc_bar;
             pullback_canonicalize_degenerate_spin_mos(&c_deg, &anchor.emo[0], &mut c_deg_bar);
-            if large_gradient {
-                let sn = matrix(self.native.overlap()?);
-                let gamma = c_deg.transpose() * &c_deg_bar;
-                let mut gamma_sym = gamma.clone();
-                for p_idx in 0..n0 {
-                    for q_idx in 0..n0 {
-                        if (p_idx < nocc) == (q_idx < nocc) {
-                            gamma_sym[(p_idx, q_idx)] =
-                                0.5 * (gamma[(p_idx, q_idx)] + gamma[(q_idx, p_idx)]);
-                        }
-                    }
-                }
-                c_deg_bar = &sn * &c_deg * gamma_sym;
-            }
             (
                 Array2::from_shape_fn((n0, n0), |(i, j)| c_deg_bar[(i, j)]),
                 eps_nat_bar,
@@ -1380,27 +1352,15 @@ impl MatchedExternalWb97mV<'_> {
         };
 
         // 8. Fixed-MO XC increment nuclear + quadrature weight + VV10 + q_eff gradient
-        let g_xc_inc = if large_gradient {
-            self.physical.xc_nuclear_gradient_increment(
-                &full_occ,
-                &retained_state.ref_occ,
-                self.ao2atom,
-            )?
-        } else {
-            self.physical.xc_nuclear_and_param_gradient_increment(
-                &full_occ,
-                &retained_state.ref_occ,
-                self.ao2atom,
-                strain.as_deref_mut(),
-            )?
-        };
+        let g_xc_inc = self.physical.xc_nuclear_and_param_gradient_increment(
+            &full_occ,
+            &retained_state.ref_occ,
+            self.ao2atom,
+            strain.as_deref_mut(),
+        )?;
 
         // 9. Enlarged-basis 1e, external penalty, frame connection, and 2e RI nuclear gradients
-        let w_h = if large_gradient {
-            &full_density - &retained_state.ref_density
-        } else {
-            (&full_density - &retained_state.ref_density) + &p_z + &p_gap_1e2e
-        };
+        let w_h = (&full_density - &retained_state.ref_density) + &p_z + &p_gap_1e2e;
         let (trial, w_s_pen, q_bar_pen, m_q_bar_pen, grad_r_pen) =
             deriv_integrals::ext_pen_gradient_and_pullback(
                 &self.physical.structure,
@@ -1449,15 +1409,7 @@ impl MatchedExternalWb97mV<'_> {
             &cpks_opts,
         )?;
 
-        let g_1e_ri = if large_gradient {
-            deriv_integrals::one_electron_fixed_gradient(
-                &self.physical.structure,
-                &self.physical.ao_grid.shells,
-                self.ao2atom,
-                &w_h,
-                &w_s_tot,
-            )
-        } else {
+        let g_1e_ri = {
             let (eri_shells, _) = gaussian_integrals::ri_eri_shells(
                 &self.physical.structure,
                 &self.physical.ao_grid.shells,
@@ -2730,6 +2682,7 @@ impl MatchedExternalWb97mV<'_> {
     /// (in $a_0^3$) and optionally the `(3 * natoms, 3)` Cartesian nuclear dipole derivative tensor
     /// $\partial \mu_\beta / \partial R_{A,\alpha}$ (in $e$) at chart coordinates `x` for both
     /// closed-shell (`nspin == 1`) and open-shell (`nspin == 2`) references.
+    /// Closed-shell response supports up to 120 enlarged-basis AOs.
     pub fn analytical_polarizability_and_dipole_derivatives(
         &self,
         x: &[f64],
@@ -2782,6 +2735,12 @@ impl MatchedExternalWb97mV<'_> {
             let pol = crate::properties::MolecularPolarizability::from_tensor([[0.0; 3]; 3]);
             let dmu = need_dipole_derivatives.then(|| Array2::zeros((3 * natoms, 3)));
             return Ok((pol, dmu));
+        }
+
+        if n > MAX_CLOSED_SHELL_MOLECULAR_RESPONSE_AOS {
+            return Err(Error::UnsupportedProperty(format!(
+                "analytical wgxtb closed-shell polarizability and dipole derivatives support up to {MAX_CLOSED_SHELL_MOLECULAR_RESPONSE_AOS} enlarged-basis AOs (requested {n})"
+            )));
         }
 
         if self
@@ -2850,16 +2809,11 @@ impl MatchedExternalWb97mV<'_> {
         };
 
         let eri_and_dip_grad = if need_dipole_derivatives {
-            let eri_shells = if n <= 120 {
-                gaussian_integrals::ri_eri_shells(
-                    &self.physical.structure,
-                    &self.physical.ao_grid.shells,
-                    self.ao2atom,
-                )?
-                .0
-            } else {
-                Vec::new()
-            };
+            let (eri_shells, _) = gaussian_integrals::ri_eri_shells(
+                &self.physical.structure,
+                &self.physical.ao_grid.shells,
+                self.ao2atom,
+            )?;
             let neg_p = -&full_density;
             let g_dip = deriv_integrals::dipole_integral_nuclear_gradients(
                 &self.physical.structure,
@@ -2883,56 +2837,50 @@ impl MatchedExternalWb97mV<'_> {
             let mut z_q = vec![0.0_f64; q];
             if rhs_norm > 1e-14 && q > 0 {
                 let precond = &retained_state.diag_precond[p..];
-                if n > 120 {
+                let mut r_cg = rhs_zq;
+                let mut z_pre: Vec<f64> = r_cg
+                    .iter()
+                    .zip(precond.iter())
+                    .map(|(&rv, &dv)| rv / dv.max(0.25))
+                    .collect();
+                let mut p_cg = z_pre.clone();
+                let mut rz_old: f64 = r_cg.iter().zip(z_pre.iter()).map(|(&a, &b)| a * b).sum();
+                let cg_tol = (1e-6 * rhs_norm).max(1e-9);
+                let max_cg_iters = 30;
+                for _iter in 0..max_cg_iters {
+                    let ap = self.apply_core_hessian_qq(
+                        retained_state,
+                        &cayley_q,
+                        &full_occ,
+                        &f_1e2e_full,
+                        &m2_ext_base,
+                        &rhs1_base,
+                        &w1_base,
+                        &w2_base,
+                        &p_cg,
+                    )?;
+                    let p_ap: f64 = p_cg.iter().zip(ap.iter()).map(|(&a, &b)| a * b).sum();
+                    if p_ap.abs() <= 1e-24 {
+                        break;
+                    }
+                    let alpha = rz_old / p_ap;
                     for k in 0..q {
-                        z_q[k] = rhs_zq[k] / precond[k].max(0.25);
+                        z_q[k] += alpha * p_cg[k];
+                        r_cg[k] -= alpha * ap[k];
                     }
-                } else {
-                    let mut r_cg = rhs_zq;
-                    let mut z_pre: Vec<f64> = r_cg
-                        .iter()
-                        .zip(precond.iter())
-                        .map(|(&rv, &dv)| rv / dv.max(0.25))
-                        .collect();
-                    let mut p_cg = z_pre.clone();
-                    let mut rz_old: f64 = r_cg.iter().zip(z_pre.iter()).map(|(&a, &b)| a * b).sum();
-                    let cg_tol = (1e-6 * rhs_norm).max(1e-9);
-                    let max_cg_iters = 30;
-                    for _iter in 0..max_cg_iters {
-                        let ap = self.apply_core_hessian_qq(
-                            retained_state,
-                            &cayley_q,
-                            &full_occ,
-                            &f_1e2e_full,
-                            &m2_ext_base,
-                            &rhs1_base,
-                            &w1_base,
-                            &w2_base,
-                            &p_cg,
-                        )?;
-                        let p_ap: f64 = p_cg.iter().zip(ap.iter()).map(|(&a, &b)| a * b).sum();
-                        if p_ap.abs() <= 1e-24 {
-                            break;
-                        }
-                        let alpha = rz_old / p_ap;
-                        for k in 0..q {
-                            z_q[k] += alpha * p_cg[k];
-                            r_cg[k] -= alpha * ap[k];
-                        }
-                        let res_norm = r_cg.iter().fold(0.0_f64, |acc, &v| acc.hypot(v));
-                        if res_norm <= cg_tol {
-                            break;
-                        }
-                        for k in 0..q {
-                            z_pre[k] = r_cg[k] / precond[k].max(0.25);
-                        }
-                        let rz_new: f64 = r_cg.iter().zip(z_pre.iter()).map(|(&a, &b)| a * b).sum();
-                        let cg_beta = rz_new / rz_old;
-                        for k in 0..q {
-                            p_cg[k] = z_pre[k] + cg_beta * p_cg[k];
-                        }
-                        rz_old = rz_new;
+                    let res_norm = r_cg.iter().fold(0.0_f64, |acc, &v| acc.hypot(v));
+                    if res_norm <= cg_tol {
+                        break;
                     }
+                    for k in 0..q {
+                        z_pre[k] = r_cg[k] / precond[k].max(0.25);
+                    }
+                    let rz_new: f64 = r_cg.iter().zip(z_pre.iter()).map(|(&a, &b)| a * b).sum();
+                    let cg_beta = rz_new / rz_old;
+                    for k in 0..q {
+                        p_cg[k] = z_pre[k] + cg_beta * p_cg[k];
+                    }
+                    rz_old = rz_new;
                 }
             }
 
@@ -2953,24 +2901,20 @@ impl MatchedExternalWb97mV<'_> {
             }
 
             let mut p_z = Array2::<f64>::zeros((n, n));
-            if n <= 120 {
-                for mu in 0..n {
-                    for nu in 0..=mu {
-                        let mut s = 0.0;
-                        for i in 0..nocc {
-                            s += dot_c_full_z[(mu, i)] * full_occ[(nu, i)]
-                                + full_occ[(mu, i)] * dot_c_full_z[(nu, i)];
-                        }
-                        let val = 2.0 * s;
-                        p_z[[mu, nu]] = val;
-                        p_z[[nu, mu]] = val;
+            for mu in 0..n {
+                for nu in 0..=mu {
+                    let mut s = 0.0;
+                    for i in 0..nocc {
+                        s += dot_c_full_z[(mu, i)] * full_occ[(nu, i)]
+                            + full_occ[(mu, i)] * dot_c_full_z[(nu, i)];
                     }
+                    let val = 2.0 * s;
+                    p_z[[mu, nu]] = val;
+                    p_z[[nu, mu]] = val;
                 }
             }
 
-            let (dot_fc_full_z, g_xc_z) = if n > 120 {
-                (&f_1e2e_full * &dot_c_full_z, Array2::zeros((natoms, 3)))
-            } else {
+            let (dot_fc_full_z, g_xc_z) = {
                 let dot_f_1e2e_z = matrix(
                     &self
                         .physical
@@ -2996,21 +2940,14 @@ impl MatchedExternalWb97mV<'_> {
                 )
             };
 
-            let c_ref_bar = if n > 120 {
-                4.0 * (&f_fields_occ[beta] * cayley_q.u11.transpose())
-            } else {
+            let c_ref_bar =
                 4.0 * (&f_fields_occ[beta] * cayley_q.u11.transpose()
                     + &fc_full_occ * dot_u11_z.transpose()
-                    + &dot_fc_full_z * cayley_q.u11.transpose())
-            };
+                    + &dot_fc_full_z * cayley_q.u11.transpose());
             let q_bar = if nvir_q > 0 {
-                if n > 120 {
-                    4.0 * (&f_fields_occ[beta] * cayley_q.u21.transpose())
-                } else {
-                    4.0 * (&f_fields_occ[beta] * cayley_q.u21.transpose()
-                        + &fc_full_occ * dot_u21_z.transpose()
-                        + &dot_fc_full_z * cayley_q.u21.transpose())
-                }
+                4.0 * (&f_fields_occ[beta] * cayley_q.u21.transpose()
+                    + &fc_full_occ * dot_u21_z.transpose()
+                    + &dot_fc_full_z * cayley_q.u21.transpose())
             } else {
                 DMatrix::zeros(n, 0)
             };
@@ -3028,20 +2965,6 @@ impl MatchedExternalWb97mV<'_> {
             let (phi_c_nat, phi_eps_nat, phi_fock_opt, phi_overlap_opt) = if self.n_frags <= 1 {
                 let mut c_deg_bar = c_loc_bar;
                 pullback_canonicalize_degenerate_spin_mos(&c_deg, &anchor.emo[0], &mut c_deg_bar);
-                if n > 120 {
-                    let sn = matrix(self.native.overlap()?);
-                    let gamma = c_deg.transpose() * &c_deg_bar;
-                    let mut gamma_sym = gamma.clone();
-                    for p_idx in 0..n0 {
-                        for q_idx in 0..n0 {
-                            if (p_idx < nocc) == (q_idx < nocc) {
-                                gamma_sym[(p_idx, q_idx)] =
-                                    0.5 * (gamma[(p_idx, q_idx)] + gamma[(q_idx, p_idx)]);
-                            }
-                        }
-                    }
-                    c_deg_bar = &sn * &c_deg * gamma_sym;
-                }
                 (
                     Array2::from_shape_fn((n0, n0), |(i, j)| c_deg_bar[(i, j)]),
                     ndarray::Array1::zeros(n0),
@@ -3136,104 +3059,67 @@ impl MatchedExternalWb97mV<'_> {
                         -z_dot_g + (&anchor_adj.fock_density * &f_nat_fields[gamma]).sum();
                 }
 
-                if n > 120 {
-                    let (trial, _, _, _, _) =
-                        deriv_integrals::ext_pen_gradient_and_pullback(
-                            &self.physical.structure,
-                            &self.physical.ao_grid.shells,
-                            self.ao2atom,
-                            self.radial_scales,
-                            &self.physical.overlap,
-                            self.embedding,
-                            &zeros_ao,
-                            None,
-                        )?;
-                    let q_bar_arr = Array2::from_shape_fn((n, nvir_q), |(i, j)| q_bar[(i, j)]);
-                    let w_s_frame = deriv_integrals::external_frame_lagrangian_to_w_s(
-                        &self.physical.overlap,
-                        self.embedding,
-                        &trial,
-                        &q_bar_arr,
-                        None,
-                    );
-                    let g_1e_dip = deriv_integrals::one_electron_fixed_gradient(
+                let w_h = p_z.clone();
+                let (trial, w_s_pen, q_bar_pen, m_q_bar_pen, grad_r_pen) =
+                    deriv_integrals::ext_pen_gradient_and_pullback(
                         &self.physical.structure,
                         &self.physical.ao_grid.shells,
                         self.ao2atom,
-                        &zeros_ao,
-                        &w_s_frame,
-                    );
-                    for a in 0..natoms {
-                        dmu[[3 * a + beta, beta]] += self.valence_charges[a];
-                        for d in 0..3 {
-                            dmu[[3 * a + d, beta]] += g_dip_explicit[beta][[a, d]]
-                                + g_1e_dip[[a, d]]
-                                + anchor_comp.gradient[[a, d]];
-                        }
-                    }
-                } else {
-                    let w_h = p_z.clone();
-                    let (trial, w_s_pen, q_bar_pen, m_q_bar_pen, grad_r_pen) =
-                        deriv_integrals::ext_pen_gradient_and_pullback(
-                            &self.physical.structure,
-                            &self.physical.ao_grid.shells,
-                            self.ao2atom,
-                            self.radial_scales,
-                            &self.physical.overlap,
-                            self.embedding,
-                            &w_h,
-                            None,
-                        )?;
-                    let q_bar_arr = Array2::from_shape_fn((n, nvir_q), |(i, j)| {
-                        q_bar[(i, j)] + q_bar_pen[[i, j]]
-                    });
-                    let w_s_frame = deriv_integrals::external_frame_lagrangian_to_w_s(
+                        self.radial_scales,
                         &self.physical.overlap,
                         self.embedding,
-                        &trial,
-                        &q_bar_arr,
-                        Some(&m_q_bar_pen),
-                    );
-                    let w_s_tot = &w_s_pen + &w_s_frame;
-
-                    let j_pairs = vec![(full_density.clone(), p_z.clone(), 1.0)];
-                    let k_terms = vec![
-                        (&full_density + &p_z, 0.125),
-                        (&full_density - &p_z, -0.125),
-                    ];
-                    let ri_inp = deriv_integrals::RiFixedInput {
-                        structure: &self.physical.structure,
-                        eri_shells,
-                        ao2atom: self.ao2atom,
-                        n,
-                        natoms,
-                        omega: wb97mv_xc::WB97M_V_OMEGA,
-                        p_j: &zeros_ao,
-                        j_pairs: &j_pairs,
-                        k_terms: &k_terms,
-                        cc_2rdms: &[],
-                        c_sr: wb97mv_xc::WB97M_V_HF_SHORT_RANGE,
-                        c_lr_diff: wb97mv_xc::WB97M_V_HF_LONG_RANGE
-                            - wb97mv_xc::WB97M_V_HF_SHORT_RANGE,
-                    };
-                    let g_1e_ri = deriv_integrals::total_fixed_mo_1e_ri_gradient(
-                        &self.physical.structure,
-                        &self.physical.ao_grid.shells,
-                        self.ao2atom,
-                        &w_s_tot,
                         &w_h,
-                        &ri_inp,
                         None,
                     )?;
-                    for a in 0..natoms {
-                        dmu[[3 * a + beta, beta]] += self.valence_charges[a];
-                        for d in 0..3 {
-                            dmu[[3 * a + d, beta]] += g_dip_explicit[beta][[a, d]]
-                                + g_1e_ri[[a, d]]
-                                + grad_r_pen[[a, d]]
-                                + g_xc_z[[a, d]]
-                                + anchor_comp.gradient[[a, d]];
-                        }
+                let q_bar_arr = Array2::from_shape_fn((n, nvir_q), |(i, j)| {
+                    q_bar[(i, j)] + q_bar_pen[[i, j]]
+                });
+                let w_s_frame = deriv_integrals::external_frame_lagrangian_to_w_s(
+                    &self.physical.overlap,
+                    self.embedding,
+                    &trial,
+                    &q_bar_arr,
+                    Some(&m_q_bar_pen),
+                );
+                let w_s_tot = &w_s_pen + &w_s_frame;
+
+                let j_pairs = vec![(full_density.clone(), p_z.clone(), 1.0)];
+                let k_terms = vec![
+                    (&full_density + &p_z, 0.125),
+                    (&full_density - &p_z, -0.125),
+                ];
+                let ri_inp = deriv_integrals::RiFixedInput {
+                    structure: &self.physical.structure,
+                    eri_shells,
+                    ao2atom: self.ao2atom,
+                    n,
+                    natoms,
+                    omega: wb97mv_xc::WB97M_V_OMEGA,
+                    p_j: &zeros_ao,
+                    j_pairs: &j_pairs,
+                    k_terms: &k_terms,
+                    cc_2rdms: &[],
+                    c_sr: wb97mv_xc::WB97M_V_HF_SHORT_RANGE,
+                    c_lr_diff: wb97mv_xc::WB97M_V_HF_LONG_RANGE
+                        - wb97mv_xc::WB97M_V_HF_SHORT_RANGE,
+                };
+                let g_1e_ri = deriv_integrals::total_fixed_mo_1e_ri_gradient(
+                    &self.physical.structure,
+                    &self.physical.ao_grid.shells,
+                    self.ao2atom,
+                    &w_s_tot,
+                    &w_h,
+                    &ri_inp,
+                    None,
+                )?;
+                for a in 0..natoms {
+                    dmu[[3 * a + beta, beta]] += self.valence_charges[a];
+                    for d in 0..3 {
+                        dmu[[3 * a + d, beta]] += g_dip_explicit[beta][[a, d]]
+                            + g_1e_ri[[a, d]]
+                            + grad_r_pen[[a, d]]
+                            + g_xc_z[[a, d]]
+                            + anchor_comp.gradient[[a, d]];
                     }
                 }
             } else {

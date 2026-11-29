@@ -46,7 +46,7 @@ fn execution_policy() -> gxtb::scf::ExecutionPolicy {
 
 fn scf_options() -> ScfOptions {
     ScfOptions {
-        max_iterations: std::env::var("TB_GXTB_PIPELINE_BENCH_MAX_ITER")
+        max_iter: std::env::var("TB_GXTB_PIPELINE_BENCH_MAX_ITER")
             .ok()
             .and_then(|value| value.parse().ok())
             .unwrap_or(400),

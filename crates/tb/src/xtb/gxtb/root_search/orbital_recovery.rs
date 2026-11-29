@@ -324,7 +324,7 @@ mod tests {
             vec![Point3::origin(),Point3::new(3.0,0.2,0.0)]).unwrap()
     }
     fn controls() -> ScfOptions {
-        ScfOptions {energy_threshold:1e-11,density_threshold:1e-12,max_iterations:250,..Default::default()}
+        ScfOptions {energy_tolerance:1e-11,density_tolerance:1e-12,max_iter:250,..Default::default()}
     }
     fn displaced(unrestricted:bool) -> (GxtbCalculation,Gxtb,ScfOptions) {
         let method=if unrestricted {Gxtb::default().with_spin_polarization()}else{Gxtb::default()};

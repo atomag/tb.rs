@@ -40,7 +40,6 @@ directory = "vendor"
 "equator-macro-0.6.0" = { package = "equator-macro", path = "../.tb-deps/vendor/equator-macro-0.6.0" }
 "faer-0.24.4" = { package = "faer", path = "../.tb-deps/vendor/faer-0.24.4" }
 "faer-traits-0.24.0" = { package = "faer-traits", path = "../.tb-deps/vendor/faer-traits-0.24.0" }
-"fixedbitset-0.5.7" = { package = "fixedbitset", path = "../.tb-deps/vendor/fixedbitset-0.5.7" }
 "foldhash-0.1.5" = { package = "foldhash", path = "../.tb-deps/vendor/foldhash-0.1.5" }
 "gemm-0.19.0" = { package = "gemm", path = "../.tb-deps/vendor/gemm-0.19.0" }
 "gemm-c32-0.19.0" = { package = "gemm-c32", path = "../.tb-deps/vendor/gemm-c32-0.19.0" }
@@ -50,7 +49,6 @@ directory = "vendor"
 "gemm-f32-0.19.0" = { package = "gemm-f32", path = "../.tb-deps/vendor/gemm-f32-0.19.0" }
 "gemm-f64-0.19.0" = { package = "gemm-f64", path = "../.tb-deps/vendor/gemm-f64-0.19.0" }
 "generativity-1.2.1" = { package = "generativity", path = "../.tb-deps/vendor/generativity-1.2.1" }
-"generator-0.8.9" = { package = "generator", path = "../.tb-deps/vendor/generator-0.8.9" }
 "glam-0.30.10" = { package = "glam", path = "../.tb-deps/vendor/glam-0.30.10" }
 "glam-0.31.1" = { package = "glam", path = "../.tb-deps/vendor/glam-0.31.1" }
 "glam-0.32.1" = { package = "glam", path = "../.tb-deps/vendor/glam-0.32.1" }
@@ -59,7 +57,6 @@ directory = "vendor"
 "hermit-abi-0.5.3" = { package = "hermit-abi", path = "../.tb-deps/vendor/hermit-abi-0.5.3" }
 "interpol-0.2.1" = { package = "interpol", path = "../.tb-deps/vendor/interpol-0.2.1" }
 "lazy_static-1.5.1" = { package = "lazy_static", path = "../.tb-deps/vendor/lazy_static-1.5.1" }
-"loom-0.7.2" = { package = "loom", path = "../.tb-deps/vendor/loom-0.7.2" }
 "matchers-0.2.0" = { package = "matchers", path = "../.tb-deps/vendor/matchers-0.2.0" }
 "memmap2-0.9.12" = { package = "memmap2", path = "../.tb-deps/vendor/memmap2-0.9.12" }
 "nalgebra-0.35.0" = { package = "nalgebra", path = "../.tb-deps/vendor/nalgebra-0.35.0" }
@@ -79,8 +76,6 @@ directory = "vendor"
 "qd-0.8.0" = { package = "qd", path = "../.tb-deps/vendor/qd-0.8.0" }
 "raw-cpuid-11.6.0" = { package = "raw-cpuid", path = "../.tb-deps/vendor/raw-cpuid-11.6.0" }
 "reborrow-0.5.5" = { package = "reborrow", path = "../.tb-deps/vendor/reborrow-0.5.5" }
-"regex-automata-0.4.18" = { package = "regex-automata", path = "../.tb-deps/vendor/regex-automata-0.4.18" }
-"regex-syntax-0.8.11" = { package = "regex-syntax", path = "../.tb-deps/vendor/regex-syntax-0.8.11" }
 "safe_arch-1.2.0" = { package = "safe_arch", path = "../.tb-deps/vendor/safe_arch-1.2.0" }
 "same-file-1.0.6" = { package = "same-file", path = "../.tb-deps/vendor/same-file-1.0.6" }
 "scoped-tls-1.0.1" = { package = "scoped-tls", path = "../.tb-deps/vendor/scoped-tls-1.0.1" }
@@ -98,7 +93,6 @@ directory = "vendor"
 "tracing-log-0.2.0" = { package = "tracing-log", path = "../.tb-deps/vendor/tracing-log-0.2.0" }
 "tracing-subscriber-0.3.23" = { package = "tracing-subscriber", path = "../.tb-deps/vendor/tracing-subscriber-0.3.23" }
 "valuable-0.1.1" = { package = "valuable", path = "../.tb-deps/vendor/valuable-0.1.1" }
-"walkdir-2.5.0" = { package = "walkdir", path = "../.tb-deps/vendor/walkdir-2.5.0" }
 "wide-1.7.1" = { package = "wide", path = "../.tb-deps/vendor/wide-1.7.1" }
 "windows-sys-0.42.0" = { package = "windows-sys", path = "../.tb-deps/vendor/windows-sys-0.42.0" }
 "windows_aarch64_gnullvm-0.42.2" = { package = "windows_aarch64_gnullvm", path = "../.tb-deps/vendor/windows_aarch64_gnullvm-0.42.2" }

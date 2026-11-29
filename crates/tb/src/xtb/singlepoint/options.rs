@@ -35,7 +35,7 @@ pub const SCF_ANNEAL_BOOTSTRAP_ENERGY_THRESHOLD: Real = 1.0e-5;
 
 /// Loose density threshold paired with `SCF_ANNEAL_BOOTSTRAP_ENERGY_THRESHOLD`.
 ///
-/// The final stage still uses `ScfOptions::density_threshold`; this value
+/// The final stage uses `ScfOptions::density_tolerance`. This value
 /// is only for non-final bootstrap stages that are discarded except for their
 /// wavefunction.
 pub const SCF_ANNEAL_BOOTSTRAP_DENSITY_THRESHOLD: Real = 1.0e-3;
@@ -108,7 +108,7 @@ pub enum ScfTemperatureAnnealMode {
 /// target-temperature stage. For example, `stages = 1` yields
 /// `[start_temperature, target_temperature]`, while `stages = 3` yields two
 /// additional geometrically spaced intermediate temperatures before the target.
-/// The final stage always uses `ScfOptions::max_iterations`; only
+/// The final stage uses `ScfOptions::max_iter`. Only
 /// non-final stages are limited by `stage_iterations`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScfTemperatureAnneal {
@@ -258,7 +258,7 @@ impl ScfTemperatureAnneal {
         }
         let settings = if spec.eq_ignore_ascii_case("auto") {
             Self::auto()
-        } else if spec.eq_ignore_ascii_case("fallback") || spec.eq_ignore_ascii_case("adaptive") {
+        } else if spec.eq_ignore_ascii_case("fallback") {
             Self::fallback()
         } else {
             let lower = spec.to_ascii_lowercase();
@@ -266,11 +266,6 @@ impl ScfTemperatureAnneal {
                 (
                     ScfTemperatureAnnealMode::Fallback,
                     &spec["fallback:".len()..],
-                )
-            } else if lower.starts_with("adaptive:") {
-                (
-                    ScfTemperatureAnnealMode::Fallback,
-                    &spec["adaptive:".len()..],
                 )
             } else {
                 (ScfTemperatureAnnealMode::Always, spec)

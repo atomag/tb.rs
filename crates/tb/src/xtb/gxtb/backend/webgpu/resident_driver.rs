@@ -1262,7 +1262,7 @@ mod tests {
         assert!(first_scalar.readback_bytes < plane_bytes);
         let first_density = resident.state().unwrap().unwrap().density[0].clone();
         assert!(first.convergence.converged && expected.convergence.converged);
-        assert!((1..=options.max_iterations).contains(&first.convergence.iterations));
+        assert!((1..=options.max_iter).contains(&first.convergence.iterations));
         // Cross-precision rounding can shift a threshold crossing; same-backend
         // reset determinism is checked below, with the physical error gate unchanged.
         assert!((first.total - expected.total).abs() < 2.0e-5);
@@ -1279,7 +1279,7 @@ mod tests {
         // Scalar checkpoints bound queued commands independently of the maximum
         // iteration budget. Terminal matrices remain device-owned.
         let checkpoints = warm.convergence.iterations.div_ceil(8)
-            .min((options.max_iterations - 1) / 8) as u64;
+            .min((options.max_iter - 1) / 8) as u64;
         assert_eq!(telemetry.submissions, checkpoints + 1);
         assert_eq!(telemetry.hard_waits, checkpoints + 1);
         assert_eq!(telemetry.readback_calls, checkpoints + 1);
@@ -1346,14 +1346,14 @@ mod tests {
         assert_eq!(restart_io.buffer_allocations, 0);
         assert_eq!(restart_io.readback_calls, restart.convergence.iterations.div_ceil(8) as u64);
 
-        let changed_budget = ScfOptions { max_iterations: options.max_iterations - 1, ..options };
+        let changed_budget = ScfOptions { max_iter: options.max_iter - 1, ..options };
         let changed = resident.energy(&changed_budget).unwrap();
         assert!(changed.convergence.converged);
         assert!((changed.total - first.total).abs() < 2.0e-5);
         assert!(resident.state().unwrap().unwrap().density[0].iter().all(|value| value.is_finite()));
 
         for max_iterations in [15, 16, 17, 31, 32, 33, 64] {
-            let bounded = ScfOptions { max_iterations, ..changed_budget.clone() };
+            let bounded = ScfOptions { max_iter: max_iterations, ..changed_budget.clone() };
             assert!(resident.energy(&bounded).unwrap().convergence.converged);
             let before = resident.gpu_telemetry().unwrap();
             let result = resident.energy(&bounded).unwrap();
@@ -1408,7 +1408,7 @@ mod tests {
             .join("../../bench_data/caffeine2_dense.xyz");
         let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
         let options = ScfOptions {
-            max_iterations: 1,
+            max_iter: 1,
             ..ScfOptions::default()
         };
         let mut reference = Gxtb::default().prepare(structure.clone()).unwrap();

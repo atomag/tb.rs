@@ -661,13 +661,6 @@ impl GxtbCalculation {
         })
     }
 
-    /// Evaluate the analytical nuclear gradient `(natoms, 3)` in Hartree/Bohr
-    /// at the current converged SCF state without mutating the calculation session.
-    pub(crate) fn stationary_nuclear_gradient(&self, options: &ScfOptions) -> Result<Array2<Real>> {
-        let (gradient, _sigma) = self.stationary_nuclear_gradient_and_sigma(options)?;
-        Ok(gradient)
-    }
-
     /// Evaluate both the analytical nuclear gradient `(natoms, 3)` in Hartree/Bohr
     /// and the extensive affine deformation derivative `dE/dε` `(3, 3)` in Hartree
     /// at the current converged SCF state without mutating the calculation session.
@@ -738,25 +731,9 @@ impl GxtbCalculation {
         )
     }
 
-    /// Build only the q-vSZP descriptor basis for a displaced geometry without
-    /// assembling H0, ACP, or SCF integrals.
-    pub(crate) fn descriptor_basis_for_structure(&self, structure: &Structure) -> Result<BasisSet> {
-        let canon = if !matches!(structure.periodic, mctc::io::PeriodicBoundary::None) {
-            structure.central_cell_canonicalized()?
-        } else {
-            structure.clone()
-        };
-        let model = self.method.model_for_structure(&canon)?;
-        model.descriptor_basis_for_structure(&canon, canon.total_charge)
-    }
-
-    /// Prepare a new `GxtbCalculation` for a displaced structure using the same `Gxtb` method configuration.
-    pub(crate) fn prepare_for_structure(&self, structure: Structure) -> Result<Self> {
-        self.method.clone().prepare(structure)
-    }
-
     /// Prepare a new `GxtbCalculation` for a displaced structure, selecting energy-only or
     /// gradient response tables according to `need_gradient`.
+    #[cfg(all(test, feature = "webgpu"))]
     pub(crate) fn prepare_for_structure_with_response(
         &self,
         structure: Structure,

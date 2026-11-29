@@ -69,18 +69,6 @@ pub(crate) fn xtb_gxtb_stationary_derivatives(
 }
 
 /// Evaluate analytical nuclear gradient `(natoms, 3)` and virial `(3, 3)` at a converged
-/// native `g-xTB` electronic state without running SCF iterations.
-pub(crate) fn xtb_gxtb_nuclear_derivatives_at_state(
-    mol: &Structure,
-    calc: &impl PreparedXtbSystem,
-    state: &ElectronicState,
-    accuracy: &ScfOptions,
-) -> Result<(Array2<Real>, Array2<Real>)> {
-    let mut runtime = SinglepointExecutionRuntime::default();
-    xtb_gxtb_nuclear_derivatives_at_state_with_runtime(mol, calc, state, accuracy, &mut runtime)
-}
-
-/// Evaluate analytical nuclear gradient `(natoms, 3)` and virial `(3, 3)` at a converged
 /// native `g-xTB` electronic state using a caller-supplied runtime.
 pub(crate) fn xtb_gxtb_nuclear_derivatives_at_state_with_runtime(
     mol: &Structure,

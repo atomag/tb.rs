@@ -80,12 +80,6 @@ impl XtbCommon {
         self.dispersion.model_name()
     }
 
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub(crate) fn set_max_iterations(&mut self, max_iterations: usize) {
-        self.max_iter = max_iterations;
-    }
-
     pub(crate) fn has_interactions(&self) -> bool {
         !self.interactions.is_empty()
     }

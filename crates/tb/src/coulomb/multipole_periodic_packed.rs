@@ -316,9 +316,9 @@ fn phase5_periodic_force_difference_contracts_with_scf_tolerance() {
         [("default", 1e-6, 2e-5), ("tight", 1e-10, 2e-8)]
     {
         let options = ScfOptions {
-            energy_threshold,
-            density_threshold,
-            max_iterations: 400,
+            energy_tolerance: energy_threshold,
+            density_tolerance: density_threshold,
+            max_iter: 400,
             ..ScfOptions::default()
         };
         let mut outputs = Vec::new();

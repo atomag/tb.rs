@@ -2078,6 +2078,7 @@ pub(crate) fn one_electron_term_gradients(
 /// Contract a symmetric core-Hamiltonian AO weight matrix `W_h` with `dh_1e/dR` and an
 /// overlap AO weight matrix `W_S` with `dS/dR` at fixed basis exponents/contractions,
 /// returning a `(natoms, 3)` nuclear gradient in Hartree/Bohr.
+#[cfg(test)]
 pub(crate) fn one_electron_fixed_gradient(
     structure: &Structure,
     shells: &[ShellSpec],
@@ -2479,8 +2480,7 @@ fn qvszp_q_eff_and_nuclear_grad(
         1 => structure.positions[i].y,
         _ => structure.positions[i].z,
     });
-    // Match Model::descriptor_basis_for_structure: the descriptor's EEQ and
-    // q-vSZP coordination numbers share the same fixed-cell image list.
+    // Use the same fixed-cell image list for EEQ and q-vSZP coordination numbers.
     let translations = if structure.periodic == mctc::io::PeriodicBoundary::None {
         Array2::zeros((1, 3))
     } else {
@@ -4530,8 +4530,9 @@ mod tests {
         )
         .unwrap();
         let native = Gxtb::default().prepare(structure.clone()).unwrap();
-        let basis =
-            EnlargedGaussianBasis::from_native_ri(&native, &[1.0], 86, Some(WB97M_V_OMEGA)).unwrap();
+        let basis = EnlargedGaussianBasis::from_native_ri_with_external_shift(
+            &native, &[1.0], 86, Some(WB97M_V_OMEGA), true,
+        ).unwrap();
         let (eri_shells, _) = ri_eri_shells(&structure, &basis.shells, &basis.ao2atom).unwrap();
         Fix {
             structure,
@@ -4708,8 +4709,8 @@ mod tests {
         );
         let native = Gxtb::default().with_gamma_exchange_truncation(3.5, 4.5).unwrap()
             .prepare(structure.clone()).unwrap();
-        let basis = EnlargedGaussianBasis::from_native_ri(
-            &native, &[1.0], 86, Some(WB97M_V_OMEGA),
+        let basis = EnlargedGaussianBasis::from_native_ri_with_external_shift(
+            &native, &[1.0], 86, Some(WB97M_V_OMEGA), true,
         ).unwrap();
         let (eri_shells, _) = ri_eri_shells(&structure, &basis.shells, &basis.ao2atom).unwrap();
         let fx = Fix {

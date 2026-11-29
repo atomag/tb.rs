@@ -117,9 +117,9 @@ fn nh3_vv10_grid_failure_localization() {
         return;
     }
     let options = ScfOptions {
-        energy_threshold: 1e-12,
-        density_threshold: 1e-10,
-        max_iterations: 250,
+        energy_tolerance: 1e-12,
+        density_tolerance: 1e-10,
+        max_iter: 250,
         electronic_temperature: crate::xtb::ElectronicTemperature::Explicit(0.),
         ..Default::default()
     };
@@ -209,7 +209,7 @@ fn vv10_nested_angular_accuracy() {
              [-a, a, -a].into(), [-a, -a, a].into()],
     ).unwrap();
     let options = ScfOptions {
-        energy_threshold: 1e-12, density_threshold: 1e-10, max_iterations: 250,
+        energy_tolerance: 1e-12, density_tolerance: 1e-10, max_iter: 250,
         electronic_temperature: crate::xtb::ElectronicTemperature::Explicit(0.),
         ..Default::default()
     };

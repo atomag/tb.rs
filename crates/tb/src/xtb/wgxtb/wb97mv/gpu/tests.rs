@@ -69,9 +69,9 @@ fn wgxtb_gpu_cc_chain() {
         .unwrap(),
     ];
     let options = ScfOptions {
-        energy_threshold: 1e-12,
-        density_threshold: 1e-11,
-        max_iterations: 200,
+        energy_tolerance: 1e-12,
+        density_tolerance: 1e-11,
+        max_iter: 200,
         ..Default::default()
     };
     for molecule in fixtures {
@@ -192,9 +192,9 @@ fn wgxtb_gpu_physical_wb97mv() {
     )
     .unwrap();
     let options = ScfOptions {
-        energy_threshold: 1e-12,
-        density_threshold: 1e-11,
-        max_iterations: 200,
+        energy_tolerance: 1e-12,
+        density_tolerance: 1e-11,
+        max_iter: 200,
         ..Default::default()
     };
     let mut native = Gxtb::default().prepare(molecule).unwrap();
@@ -257,9 +257,9 @@ fn wgxtb_gpu_nuclear_gradient() {
     )
     .unwrap();
     let options = ScfOptions {
-        energy_threshold: 1e-12,
-        density_threshold: 1e-11,
-        max_iterations: 200,
+        energy_tolerance: 1e-12,
+        density_tolerance: 1e-11,
+        max_iter: 200,
         ..Default::default()
     };
     let mut native = Gxtb::default().prepare(molecule).unwrap();

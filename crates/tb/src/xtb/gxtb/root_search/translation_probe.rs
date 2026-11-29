@@ -21,7 +21,7 @@ fn setup(mesh:[usize;3])->(Structure,GxtbPeriodicSampling,Gxtb,ScfOptions) {
     let common=GxtbPeriodicSampling::new(&primitive,[1,1,2],0,256).unwrap();
     let grid=GxtbPeriodicSampling::new(common.supercell(),mesh,0,512).unwrap();
     let method=Gxtb::default().with_dispersion_cutoff(crate::disp::d4::RealspaceCutoff{cn:30.,disp2:50.,disp3:25.},[5.,5.]).unwrap();
-    let mut options=ScfOptions{energy_threshold:1e-11,density_threshold:1e-12,max_iterations:250,..Default::default()};
+    let mut options=ScfOptions{energy_tolerance:1e-11,density_tolerance:1e-12,max_iter:250,..Default::default()};
     options.execution.range_i_enabled=false;
     options.execution.translation_blocks=crate::scf::ScfTranslationBlockPolicy::Disabled;
     (primitive,grid,method,options)
@@ -197,7 +197,7 @@ fn symmetry_preserving_lic6_branch() {
         let j:Value=serde_json::from_slice(&raw).unwrap();assert_eq!(j["n"],n);
         assert!(max_abs(&(matrix(&j["overlap"],n)-calc.overlap().unwrap()))<1e-12);matrix(&j["fock"][0],n)
     } else {
-        let mut one=options.clone();one.max_iterations=1;let _=calc.energy(&one).unwrap();
+        let mut one=options.clone();one.max_iter=1;let _=calc.energy(&one).unwrap();
         let p=calc.state().unwrap().unwrap().density.clone();
         calc.evaluate_cpu_density(&p,&options,CpuDensityRequest::EnergyAndFock).unwrap().fock.unwrap().remove(0)
     };

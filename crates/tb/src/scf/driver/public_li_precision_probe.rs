@@ -42,7 +42,7 @@ fn public_li_gpu_frozen_density_precision_decomposition() {
         let gpu_overlap = gpu.overlap().unwrap();
         let mut cpu = crate::xtb::Gxtb::default().prepare(structure).unwrap();
         let tight = crate::xtb::ScfOptions {
-            energy_threshold: 1e-10, density_threshold: 1e-8,
+            energy_tolerance: 1e-10, density_tolerance: 1e-8,
             ..crate::xtb::ScfOptions::default()
         };
         let cpu_result = cpu.energy(&tight).unwrap();

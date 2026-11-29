@@ -226,8 +226,8 @@ fn response_geometry_change(lattice_change: bool) {
     let mut cpu = Gxtb::default().prepare(changed.clone()).unwrap();
     let expected_default = cpu.gradient(&options).unwrap();
     let mut reference_options = options.clone();
-    reference_options.energy_threshold = 1.0e-10;
-    reference_options.density_threshold = 1.0e-8;
+    reference_options.energy_tolerance = 1.0e-10;
+    reference_options.density_tolerance = 1.0e-8;
     cpu.reset_state();
     let expected = cpu.gradient(&reference_options).unwrap();
     gpu.replace_structure(changed, StateReuse::Preserve).unwrap();
@@ -282,8 +282,8 @@ fn periodic_resident_response_benchmark() {
     assert!((1..=20).contains(&samples));
     let mut options = ScfOptions::default();
     if backend == "cpu-tight" {
-        options.energy_threshold = 1.0e-8;
-        options.density_threshold = 1.0e-6;
+        options.energy_tolerance = 1.0e-8;
+        options.density_tolerance = 1.0e-6;
     }
     let method = if backend == "gpu" {
         resident_method().with_response_level(ResponseLevel::NuclearDerivatives)
@@ -355,8 +355,8 @@ fn periodic_resident_response_68_state_sensitivity() {
     structure.positions[4].y -= 0.021;
     let default = ScfOptions::default();
     let mut tight = default.clone();
-    tight.energy_threshold = 1.0e-8;
-    tight.density_threshold = 1.0e-6;
+    tight.energy_tolerance = 1.0e-8;
+    tight.density_tolerance = 1.0e-6;
 
     let mut cpu_default = Gxtb::default().prepare(structure.clone()).unwrap();
     let default_response = cpu_default.gradient(&default).unwrap();

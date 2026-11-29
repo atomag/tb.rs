@@ -19,9 +19,9 @@ fn periodic_method() -> Gxtb {
 
 fn controls() -> ScfOptions {
     ScfOptions {
-        energy_threshold: 1e-11,
-        density_threshold: 1e-12,
-        max_iterations: 250,
+        energy_tolerance: 1e-11,
+        density_tolerance: 1e-12,
+        max_iter: 250,
         electronic_temperature: ElectronicTemperature::Explicit(0.0),
         ..ScfOptions::default()
     }
@@ -37,7 +37,7 @@ fn density_distance(a: &ElectronicState, b: &ElectronicState) -> f64 {
 #[ignore = "explicit fixed-density recovery cost decomposition"]
 fn lic12_fixed_density_cost_probe() {
     let mut calc=Gxtb::default().prepare(fixture("lic12")).unwrap();
-    let mut options=controls();options.max_iterations=32;options.execution.range_i_enabled=false;
+    let mut options=controls();options.max_iter=32;options.execution.range_i_enabled=false;
     calc.energy(&options).unwrap();
     let density=calc.state().unwrap().unwrap().density.clone();
     let mut fock=calc.cpu_density_fock_evaluator(&options).unwrap();
@@ -102,7 +102,7 @@ fn lic12_primary_scf_diagnostic() {
         options.execution.range_i_enabled = false;
     }
     if let Ok(cycles) = std::env::var("CTB_LIC12_DIAGNOSTIC_CYCLES") {
-        options.max_iterations = cycles.parse().unwrap();
+        options.max_iter = cycles.parse().unwrap();
     }
     if let Ok(interval) = std::env::var("CTB_LIC12_PULAY_INTERVAL") {
         let mixing = std::env::var("CTB_LIC12_PULAY_MIXING").unwrap_or_else(|_| "1".into());
@@ -115,8 +115,8 @@ fn lic12_primary_scf_diagnostic() {
             row.orbital_gradient, row.status);
     }));
     println!("LIC12_CONTROLS range_i={} energy={:e} fock={:e} max_iter={}",
-        options.execution.range_i_enabled, options.energy_threshold,
-        options.density_threshold, options.max_iterations);
+        options.execution.range_i_enabled, options.energy_tolerance,
+        options.density_tolerance, options.max_iter);
     let mut search = GxtbCpuRootSearch::new(Gxtb::default(), original, options.clone()).unwrap();
     println!("LIC12_PRIMARY {:?}", search.solve_primary());
     let state = search.current.state().unwrap().unwrap();
@@ -154,7 +154,7 @@ fn lic12_reference_recovery() {
     let mut search = GxtbCpuRootSearch::new_coherent(periodic_method(), original.clone(), options).unwrap();
     let recovery = search.qualify_reference_with_recovery(250).unwrap().unwrap();
     println!("LIC12_NEWTON {recovery:?}");
-    assert_eq!(search.options.max_iterations,250);
+    assert_eq!(search.options.max_iter,250);
     assert_eq!(search.primary_history().len(),32);
     assert!(search.primary_history().iter().all(|r|r.energy.is_finite() && r.density_rmsd.is_finite()));
     assert!(search.primary_history().last().unwrap().density_rmsd>1e-12);
@@ -217,7 +217,7 @@ fn continuation_lic12_derivatives() {
 
 #[test]
 fn zero_recovery_preserves_state() {
-    let mut options=controls(); options.max_iterations=1;
+    let mut options=controls(); options.max_iter=1;
     let mut search=GxtbCpuRootSearch::new_coherent(periodic_method(),fixture("lic12"),options).unwrap();
     let error=search.qualify_reference_with_recovery(0).unwrap_err().to_string();
     assert!(error.contains("finite root SCF failed to converge after 1 iterations"));
@@ -341,7 +341,7 @@ fn continuation_rejection_preserves_root() {
     let certificate=search.certificate().unwrap().clone();
     let energy=search.result().unwrap().total;
     // Inject a failed derivative operation without weakening any acceptance bound.
-    search.options.max_iterations=0;
+    search.options.max_iter=0;
     assert!(search.qualified_gradient().is_err());
     assert_eq!(search.result().unwrap().total.to_bits(),energy.to_bits());
     assert_eq!(search.certificate().unwrap(),&certificate);

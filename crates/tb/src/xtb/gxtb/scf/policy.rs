@@ -193,14 +193,6 @@ impl ExecutionPolicy {
         }
     }
 
-    /// Require the legacy WebGPU potential/Fock/density bridge for explicit parity tests.
-    pub const fn legacy_webgpu_bridge_required() -> Self {
-        Self {
-            one_electron: OneElectronPolicy::WebGpuF32Required,
-            scf: IterationPolicy::WebGpuF32Required,
-        }
-    }
-
     /// Require native-f32 WebGPU preparation and the calculation-resident SCF executor.
     pub const fn resident_webgpu_required() -> Self {
         Self {

@@ -8,7 +8,7 @@ fn lic6_inplane_terminal_probe() {
     let common=GxtbPeriodicSampling::new(&input,[1,1,2],0,256).unwrap();
     let grid=GxtbPeriodicSampling::new(common.supercell(),[3,3,1],0,256).unwrap();
     let canonical=std::env::var("GXTB_INPLANE_CANONICAL").as_deref()==Ok("1");
-    let mut options=ScfOptions {energy_threshold:1e-11,density_threshold:1e-12,max_iterations:250,..Default::default()};
+    let mut options=ScfOptions {energy_tolerance:1e-11,density_tolerance:1e-12,max_iter:250,..Default::default()};
     options.execution.range_i_enabled=false;
     if canonical {options.execution.translation_blocks=crate::scf::ScfTranslationBlockPolicy::Disabled;}
     let method=Gxtb::default().with_dispersion_cutoff(
@@ -88,7 +88,7 @@ fn setup() -> (GxtbPeriodicSampling, Gxtb, ScfOptions) {
         moments[atoms[i] % input.natoms] += (pa[i*n+j]-pb[i*n+j])*overlap[j*n+i] / (nat/input.natoms) as f64;
     }}
     let options = ScfOptions {
-        energy_threshold: 1e-11, density_threshold: 1e-12, max_iterations: 250,
+        energy_tolerance: 1e-11, density_tolerance: 1e-12, max_iter: 250,
         initial_magnetic_moments: Some(grid.repeat_initial_moments(&moments).unwrap()),
         ..ScfOptions::default()
     };
@@ -104,7 +104,7 @@ fn lic6_inplane_newton_recovery_probe() {
     let input=read_poscar(File::open(root.join("crates/tb/tests/fixtures/gxtb/battery_derivatives/lic6.poscar")).unwrap(),CoordinateUnit::Angstrom).unwrap();
     let common=GxtbPeriodicSampling::new(&input,[1,1,2],0,256).unwrap();
     let grid=GxtbPeriodicSampling::new(common.supercell(),[3,3,1],0,256).unwrap();
-    let mut controls=ScfOptions{energy_threshold:1e-11,density_threshold:1e-12,max_iterations:250,..Default::default()};
+    let mut controls=ScfOptions{energy_tolerance:1e-11,density_tolerance:1e-12,max_iter:250,..Default::default()};
     controls.execution.range_i_enabled=false;
     controls.execution.translation_blocks=crate::scf::ScfTranslationBlockPolicy::Disabled;
     let method=Gxtb::default().with_dispersion_cutoff(

@@ -1502,288 +1502,6 @@ impl PhysicalWb97mV {
         Ok((total_energy, probe, [fc_a, fc_b], [f_1e2e_a, f_1e2e_b]))
     }
 
-    /// Evaluate the explicit AO-center nuclear gradient `(natoms, 3)` of the restricted
-    /// $\omega$B97M-V MGGA + VV10 XC increment $E_{\text{XC}}(C_{\text{full}}) - E_{\text{XC}}(C_{\text{ref}})$
-    /// in a single chunked grid pass.
-    #[allow(dead_code)]
-    pub(crate) fn xc_nuclear_gradient_increment(
-        &self,
-        c_full: &DMatrix<f64>,
-        c_ref: &DMatrix<f64>,
-        ao2atom: &[usize],
-    ) -> Result<Array2<f64>> {
-        let natoms = self.structure.natoms;
-        let n = self.dimension();
-        let nocc = c_full.ncols();
-        if natoms <= 1 || n == 0 || nocc == 0 {
-            return Ok(Array2::zeros((natoms, 3)));
-        }
-        let ncomb = 2 * nocc;
-        let mut c_comb = DMatrix::<f64>::zeros(n, ncomb);
-        c_comb.columns_mut(0, nocc).copy_from(c_full);
-        c_comb.columns_mut(nocc, nocc).copy_from(c_ref);
-        let c_slice = c_comb.as_slice();
-        let c_row_view = ndarray::ArrayView2::from_shape((ncomb, n), c_slice)
-            .map_err(|e| invalid(&format!("c_comb view error: {e}")))?;
-
-        const GRID_CHUNK: usize = 512;
-        let ngrids = self.ao_grid.ngrids;
-        let max_chunk = GRID_CHUNK.min(ngrids).max(1);
-        let cached_tiles = self.grid_cache.compact_tiles(&self.ao_grid);
-        let mut scratch_tile = super::gaussian_integrals::CompactAoTile::default();
-        let mut c_active_buf = vec![0.0_f64; n * ncomb];
-        let mut mo_grid = Array2::<f64>::zeros((4 * max_chunk, ncomb));
-
-        let mut rho_f = vec![0.0; ngrids];
-        let mut grad_f = vec![[0.0; 3]; ngrids];
-        let mut sigma_f = vec![0.0; ngrids];
-        let mut tau_f = vec![0.0; ngrids];
-
-        let mut rho_r = vec![0.0; ngrids];
-        let mut grad_r = vec![[0.0; 3]; ngrids];
-        let mut sigma_r = vec![0.0; ngrids];
-        let mut tau_r = vec![0.0; ngrids];
-
-        for (chunk_idx, chunk_start) in (0..ngrids).step_by(GRID_CHUNK).enumerate() {
-            let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
-            let clen = chunk_end - chunk_start;
-            let tile = if let Some(t) = cached_tiles.get(chunk_idx) {
-                t
-            } else {
-                self.ao_grid
-                    .evaluate_compact_chunk(chunk_start, chunk_end, &mut scratch_tile);
-                &scratch_tile
-            };
-            let n_active = tile.active_aos.len();
-            if n_active == 0 {
-                continue;
-            }
-            for (k, &ao) in tile.active_aos.iter().enumerate() {
-                for i in 0..ncomb {
-                    c_active_buf[k * ncomb + i] = c_slice[i * n + ao];
-                }
-            }
-            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n_active), &tile.values)
-                .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
-            let c_act_view = ndarray::ArrayView2::from_shape(
-                (n_active, ncomb),
-                &c_active_buf[..n_active * ncomb],
-            )
-            .map_err(|e| invalid(&format!("c_active view error: {e}")))?;
-            {
-                let mut mo_view = mo_grid.slice_mut(ndarray::s![..4 * clen, ..]);
-                ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_act_view, 0.0, &mut mo_view);
-            }
-            let mo_s = mo_grid.as_slice().expect("contiguous mo_grid");
-            for g_local in 0..clen {
-                let g = chunk_start + g_local;
-                let rows = &mo_s[4 * g_local * ncomb..4 * (g_local + 1) * ncomb];
-                let (mut nf, mut gfx, mut gfy, mut gfz, mut tf) = (0.0, 0.0, 0.0, 0.0, 0.0);
-                for i in 0..nocc {
-                    let psi = rows[i];
-                    let dx = rows[ncomb + i];
-                    let dy = rows[2 * ncomb + i];
-                    let dz = rows[3 * ncomb + i];
-                    nf += 2.0 * psi * psi;
-                    gfx += 4.0 * psi * dx;
-                    gfy += 4.0 * psi * dy;
-                    gfz += 4.0 * psi * dz;
-                    tf += dx * dx + dy * dy + dz * dz;
-                }
-                rho_f[g] = nf.max(0.0);
-                grad_f[g] = [gfx, gfy, gfz];
-                sigma_f[g] = (gfx * gfx + gfy * gfy + gfz * gfz).max(0.0);
-                tau_f[g] = tf.max(0.0);
-
-                let (mut nr, mut grx, mut gry, mut grz, mut tr) = (0.0, 0.0, 0.0, 0.0, 0.0);
-                for i in nocc..ncomb {
-                    let psi = rows[i];
-                    let dx = rows[ncomb + i];
-                    let dy = rows[2 * ncomb + i];
-                    let dz = rows[3 * ncomb + i];
-                    nr += 2.0 * psi * psi;
-                    grx += 4.0 * psi * dx;
-                    gry += 4.0 * psi * dy;
-                    grz += 4.0 * psi * dz;
-                    tr += dx * dx + dy * dy + dz * dz;
-                }
-                rho_r[g] = nr.max(0.0);
-                grad_r[g] = [grx, gry, grz];
-                sigma_r[g] = (grx * grx + gry * gry + grz * grz).max(0.0);
-                tau_r[g] = tr.max(0.0);
-            }
-        }
-
-        let mut sl_f =
-            evaluate_wb97mv_unpolarized(&rho_f, &sigma_f, &tau_f).map_err(|e| invalid(&e))?;
-        let vv_rho_f: Vec<_> = self.vv10_indices.iter().map(|&i| rho_f[i]).collect();
-        let vv_sig_f: Vec<_> = self.vv10_indices.iter().map(|&i| sigma_f[i]).collect();
-        let (vv_f, vv_grad_f) = self.vv10_plan.evaluate_with_coord_grad(
-            Vv10Parameters::WB97M_V,
-            1e-10,
-            &self.vv10_weights,
-            &vv_rho_f,
-            &vv_sig_f,
-        )?;
-        for (k, &idx) in self.vv10_indices.iter().enumerate() {
-            if self.vv10_weights[k] == 0.0 {
-                continue;
-            }
-            let ratio = self.vv10_weights[k] / self.grid.weights[idx];
-            sl_f.vrho[idx] += ratio * vv_f.vrho[k];
-            sl_f.vsigma[idx] += ratio * vv_f.vsigma[k];
-        }
-
-        let mut sl_r =
-            evaluate_wb97mv_unpolarized(&rho_r, &sigma_r, &tau_r).map_err(|e| invalid(&e))?;
-        let vv_rho_r: Vec<_> = self.vv10_indices.iter().map(|&i| rho_r[i]).collect();
-        let vv_sig_r: Vec<_> = self.vv10_indices.iter().map(|&i| sigma_r[i]).collect();
-        let (vv_r, vv_grad_r) = self.vv10_plan.evaluate_with_coord_grad(
-            Vv10Parameters::WB97M_V,
-            1e-10,
-            &self.vv10_weights,
-            &vv_rho_r,
-            &vv_sig_r,
-        )?;
-        for (k, &idx) in self.vv10_indices.iter().enumerate() {
-            if self.vv10_weights[k] == 0.0 {
-                continue;
-            }
-            let ratio = self.vv10_weights[k] / self.grid.weights[idx];
-            sl_r.vrho[idx] += ratio * vv_r.vrho[k];
-            sl_r.vsigma[idx] += ratio * vv_r.vsigma[k];
-        }
-
-        let mut delta_u = Array2::<f64>::zeros((4 * max_chunk, n));
-        let mut grad = Array2::<f64>::zeros((natoms, 3));
-        let vv_params = Vv10Parameters::WB97M_V;
-        let vv_beta = (3.0 / (vv_params.b * vv_params.b)).powf(0.75) / 32.0;
-        let mut d_e_dw = vec![0.0_f64; ngrids];
-        for g in 0..ngrids {
-            if rho_f[g] >= 1e-12 {
-                d_e_dw[g] += rho_f[g] * sl_f.exc[g];
-            }
-            if rho_r[g] >= 1e-12 {
-                d_e_dw[g] -= rho_r[g] * sl_r.exc[g];
-            }
-        }
-        for (k, &idx) in self.vv10_indices.iter().enumerate() {
-            let host = self.grid.atom_indices[idx];
-            for d in 0..3 {
-                grad[[host, d]] += vv_grad_f[k][d] - vv_grad_r[k][d];
-            }
-            if self.vv10_weights[k] == 0.0 || self.grid.weights[idx] == 0.0 {
-                continue;
-            }
-            let ratio = self.vv10_weights[k] / self.grid.weights[idx];
-            if vv_rho_f[k] >= vv_params.density_threshold {
-                d_e_dw[idx] += ratio * vv_rho_f[k] * (2.0 * vv_f.exc[k] - vv_beta);
-            }
-            if vv_rho_r[k] >= vv_params.density_threshold {
-                d_e_dw[idx] -= ratio * vv_rho_r[k] * (2.0 * vv_r.exc[k] - vv_beta);
-            }
-        }
-        self.grid
-            .accumulate_weight_nuclear_gradient(&self.structure, &d_e_dw, &mut grad, None)?;
-
-        for (chunk_idx, chunk_start) in (0..ngrids).step_by(GRID_CHUNK).enumerate() {
-            let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
-            let clen = chunk_end - chunk_start;
-            let tile = if let Some(t) = cached_tiles.get(chunk_idx) {
-                t
-            } else {
-                self.ao_grid
-                    .evaluate_compact_chunk(chunk_start, chunk_end, &mut scratch_tile);
-                &scratch_tile
-            };
-            let n_active = tile.active_aos.len();
-            if n_active == 0 {
-                continue;
-            }
-            for (k, &ao) in tile.active_aos.iter().enumerate() {
-                for i in 0..ncomb {
-                    c_active_buf[k * ncomb + i] = c_slice[i * n + ao];
-                }
-            }
-            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n_active), &tile.values)
-                .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
-            let c_act_view = ndarray::ArrayView2::from_shape(
-                (n_active, ncomb),
-                &c_active_buf[..n_active * ncomb],
-            )
-            .map_err(|e| invalid(&format!("c_active view error: {e}")))?;
-            {
-                let mut mo_view = mo_grid.slice_mut(ndarray::s![..4 * clen, ..]);
-                ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_act_view, 0.0, &mut mo_view);
-            }
-            {
-                let mo_s = mo_grid.as_slice_mut().expect("contiguous mo_grid");
-                for g_local in 0..clen {
-                    let g = chunk_start + g_local;
-                    let rows = &mut mo_s[4 * g_local * ncomb..4 * (g_local + 1) * ncomb];
-                    let w = self.grid.weights[g];
-                    if rho_f[g] >= 1e-12 {
-                        let af = 4.0 * w * sl_f.vrho[g];
-                        let vsf = 8.0 * w * sl_f.vsigma[g];
-                        let bfx = vsf * grad_f[g][0];
-                        let bfy = vsf * grad_f[g][1];
-                        let bfz = vsf * grad_f[g][2];
-                        let cf = 2.0 * w * sl_f.vtau[g];
-                        for i in 0..nocc {
-                            let psi = rows[i];
-                            let dx = rows[ncomb + i];
-                            let dy = rows[2 * ncomb + i];
-                            let dz = rows[3 * ncomb + i];
-                            rows[i] = af * psi + bfx * dx + bfy * dy + bfz * dz;
-                            rows[ncomb + i] = bfx * psi + cf * dx;
-                            rows[2 * ncomb + i] = bfy * psi + cf * dy;
-                            rows[3 * ncomb + i] = bfz * psi + cf * dz;
-                        }
-                    } else {
-                        for k in 0..4 {
-                            rows[k * ncomb..k * ncomb + nocc].fill(0.0);
-                        }
-                    }
-                    if rho_r[g] >= 1e-12 {
-                        let ar = -4.0 * w * sl_r.vrho[g];
-                        let vsr = -8.0 * w * sl_r.vsigma[g];
-                        let brx = vsr * grad_r[g][0];
-                        let bry = vsr * grad_r[g][1];
-                        let brz = vsr * grad_r[g][2];
-                        let cr = -2.0 * w * sl_r.vtau[g];
-                        for i in nocc..ncomb {
-                            let psi = rows[i];
-                            let dx = rows[ncomb + i];
-                            let dy = rows[2 * ncomb + i];
-                            let dz = rows[3 * ncomb + i];
-                            rows[i] = ar * psi + brx * dx + bry * dy + brz * dz;
-                            rows[ncomb + i] = brx * psi + cr * dx;
-                            rows[2 * ncomb + i] = bry * psi + cr * dy;
-                            rows[3 * ncomb + i] = brz * psi + cr * dz;
-                        }
-                    } else {
-                        for k in 0..4 {
-                            rows[k * ncomb + nocc..(k + 1) * ncomb].fill(0.0);
-                        }
-                    }
-                }
-            }
-            let mo_view = mo_grid.slice(ndarray::s![..4 * clen, ..]);
-            let mut du_view = delta_u.slice_mut(ndarray::s![..4 * clen, ..]);
-            ndarray::linalg::general_mat_mul(1.0, &mo_view, &c_row_view, 0.0, &mut du_view);
-            let du_slice = delta_u.as_slice().expect("contiguous delta_u");
-            self.ao_grid.accumulate_xc_nuclear_gradient_chunk(
-                chunk_start,
-                chunk_end,
-                ao2atom,
-                &self.grid.atom_indices[chunk_start..chunk_end],
-                &du_slice[..4 * clen * n],
-                &mut grad,
-            );
-        }
-        Ok(grad)
-    }
-
     /// Evaluate the complete fixed-MO nuclear gradient `(natoms, 3)` of the restricted
     /// $\omega$B97M-V MGGA + VV10 XC increment $E_{\text{XC}}(C_{\text{full}}) - E_{\text{XC}}(C_{\text{ref}})$
     /// including AO-center/grid-host movement, quadrature-weight nuclear derivatives,
@@ -2221,43 +1939,41 @@ impl PhysicalWb97mV {
             Vec::new()
         };
 
-        if want_nuclear_grad || n <= 120 {
-            let vv_rho: Vec<_> = self.vv10_indices.iter().map(|&i| rho[i]).collect();
-            let vv_sig: Vec<_> = self.vv10_indices.iter().map(|&i| sigma[i]).collect();
-            let vv_drho: Vec<_> = self.vv10_indices.iter().map(|&i| drho[i]).collect();
-            let vv_dsig: Vec<_> = self.vv10_indices.iter().map(|&i| dsigma[i]).collect();
-            let vv_tan = self.vv10_plan.evaluate_tangent_with_coord_grad(
-                Vv10Parameters::WB97M_V,
-                1e-10,
-                &self.vv10_weights,
-                &vv_rho,
-                &vv_sig,
-                &vv_drho,
-                &vv_dsig,
-            )?;
+        let vv_rho: Vec<_> = self.vv10_indices.iter().map(|&i| rho[i]).collect();
+        let vv_sig: Vec<_> = self.vv10_indices.iter().map(|&i| sigma[i]).collect();
+        let vv_drho: Vec<_> = self.vv10_indices.iter().map(|&i| drho[i]).collect();
+        let vv_dsig: Vec<_> = self.vv10_indices.iter().map(|&i| dsigma[i]).collect();
+        let vv_tan = self.vv10_plan.evaluate_tangent_with_coord_grad(
+            Vv10Parameters::WB97M_V,
+            1e-10,
+            &self.vv10_weights,
+            &vv_rho,
+            &vv_sig,
+            &vv_drho,
+            &vv_dsig,
+        )?;
 
-            let vv_params = Vv10Parameters::WB97M_V;
-            let vv_beta = (3.0 / (vv_params.b * vv_params.b)).powf(0.75) / 32.0;
-            for (k, &idx) in self.vv10_indices.iter().enumerate() {
-                if geometry_response {
-                    let host = self.grid.atom_indices[idx];
-                    for d in 0..3 {
-                        grad[[host, d]] += vv_tan.dot_coord_grad[k][d];
-                    }
+        let vv_params = Vv10Parameters::WB97M_V;
+        let vv_beta = (3.0 / (vv_params.b * vv_params.b)).powf(0.75) / 32.0;
+        for (k, &idx) in self.vv10_indices.iter().enumerate() {
+            if geometry_response {
+                let host = self.grid.atom_indices[idx];
+                for d in 0..3 {
+                    grad[[host, d]] += vv_tan.dot_coord_grad[k][d];
                 }
-                if self.vv10_weights[k] == 0.0 || self.grid.weights[idx] == 0.0 {
-                    continue;
-                }
-                let ratio = self.vv10_weights[k] / self.grid.weights[idx];
-                sl_tan.vrho[idx] += ratio * vv_tan.vrho[k];
-                sl_tan.vsigma[idx] += ratio * vv_tan.vsigma[k];
-                sl_tan.dot_vrho[idx] += ratio * vv_tan.dot_vrho[k];
-                sl_tan.dot_vsigma[idx] += ratio * vv_tan.dot_vsigma[k];
-                if geometry_response && vv_rho[k] >= vv_params.density_threshold {
-                    d_e_dw[idx] += ratio
-                        * (vv_drho[k] * (2.0 * vv_tan.exc[k] - vv_beta)
-                            + 2.0 * vv_rho[k] * vv_tan.dot_exc[k]);
-                }
+            }
+            if self.vv10_weights[k] == 0.0 || self.grid.weights[idx] == 0.0 {
+                continue;
+            }
+            let ratio = self.vv10_weights[k] / self.grid.weights[idx];
+            sl_tan.vrho[idx] += ratio * vv_tan.vrho[k];
+            sl_tan.vsigma[idx] += ratio * vv_tan.vsigma[k];
+            sl_tan.dot_vrho[idx] += ratio * vv_tan.dot_vrho[k];
+            sl_tan.dot_vsigma[idx] += ratio * vv_tan.dot_vsigma[k];
+            if geometry_response && vv_rho[k] >= vv_params.density_threshold {
+                d_e_dw[idx] += ratio
+                    * (vv_drho[k] * (2.0 * vv_tan.exc[k] - vv_beta)
+                        + 2.0 * vv_rho[k] * vv_tan.dot_exc[k]);
             }
         }
         if geometry_response {
@@ -2437,346 +2153,6 @@ impl PhysicalWb97mV {
             }
         }
         Ok((dot_vxc_c_occ, vxc_d_occ, grad))
-    }
-
-    /// Evaluate the explicit AO-center nuclear gradient `(natoms, 3)` of the unrestricted
-    /// $\omega$B97M-V MGGA + VV10 XC increment $E_{\text{XC}}(C_{\text{full}}) - E_{\text{XC}}(C_{\text{ref}})$
-    /// in a single chunked grid pass.
-    #[allow(dead_code)]
-    pub(crate) fn xc_nuclear_gradient_increment_polarized(
-        &self,
-        c_full: &[DMatrix<f64>; 2],
-        c_ref: &[DMatrix<f64>; 2],
-        ao2atom: &[usize],
-    ) -> Result<Array2<f64>> {
-        let natoms = self.structure.natoms;
-        let n = self.dimension();
-        let noa = c_full[0].ncols();
-        let nob = c_full[1].ncols();
-        let nocc_tot = noa + nob;
-        if natoms <= 1 || n == 0 || nocc_tot == 0 {
-            return Ok(Array2::zeros((natoms, 3)));
-        }
-        let ncomb = 2 * nocc_tot;
-        let mut c_comb = DMatrix::<f64>::zeros(n, ncomb);
-        if noa > 0 {
-            c_comb.columns_mut(0, noa).copy_from(&c_full[0]);
-            c_comb.columns_mut(nocc_tot, noa).copy_from(&c_ref[0]);
-        }
-        if nob > 0 {
-            c_comb.columns_mut(noa, nob).copy_from(&c_full[1]);
-            c_comb.columns_mut(nocc_tot + noa, nob).copy_from(&c_ref[1]);
-        }
-        let c_row_view = ndarray::ArrayView2::from_shape((ncomb, n), c_comb.as_slice())
-            .map_err(|e| invalid(&format!("c_comb view error: {e}")))?;
-
-        const GRID_CHUNK: usize = 512;
-        let ngrids = self.ao_grid.ngrids;
-        let max_chunk = GRID_CHUNK.min(ngrids).max(1);
-        let mut vg_chunk = vec![0.0; 4 * max_chunk * n];
-        let mut mo_grid = Array2::<f64>::zeros((4 * max_chunk, ncomb));
-
-        let mut rho_fa = vec![0.0; ngrids];
-        let mut rho_fb = vec![0.0; ngrids];
-        let mut grad_fa = vec![[0.0; 3]; ngrids];
-        let mut grad_fb = vec![[0.0; 3]; ngrids];
-        let mut sig_faa = vec![0.0; ngrids];
-        let mut sig_fab = vec![0.0; ngrids];
-        let mut sig_fbb = vec![0.0; ngrids];
-        let mut tau_fa = vec![0.0; ngrids];
-        let mut tau_fb = vec![0.0; ngrids];
-
-        let mut rho_ra = vec![0.0; ngrids];
-        let mut rho_rb = vec![0.0; ngrids];
-        let mut grad_ra = vec![[0.0; 3]; ngrids];
-        let mut grad_rb = vec![[0.0; 3]; ngrids];
-        let mut sig_raa = vec![0.0; ngrids];
-        let mut sig_rab = vec![0.0; ngrids];
-        let mut sig_rbb = vec![0.0; ngrids];
-        let mut tau_ra = vec![0.0; ngrids];
-        let mut tau_rb = vec![0.0; ngrids];
-
-        for chunk_start in (0..ngrids).step_by(GRID_CHUNK) {
-            let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
-            let clen = chunk_end - chunk_start;
-            self.ao_grid
-                .evaluate_chunk(chunk_start, chunk_end, &mut vg_chunk[..4 * clen * n]);
-            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n), &vg_chunk[..4 * clen * n])
-                .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
-            {
-                let mut mo_view = mo_grid.slice_mut(ndarray::s![..4 * clen, ..]);
-                ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_row_view.t(), 0.0, &mut mo_view);
-            }
-            let mo_s = mo_grid.as_slice().expect("contiguous mo_grid");
-            for g_local in 0..clen {
-                let g = chunk_start + g_local;
-                let rows = &mo_s[4 * g_local * ncomb..4 * (g_local + 1) * ncomb];
-                let eval_block = |off: usize| {
-                    let (mut na, mut gax, mut gay, mut gaz, mut ta) = (0.0, 0.0, 0.0, 0.0, 0.0);
-                    for i in off..off + noa {
-                        let psi = rows[i];
-                        let dx = rows[ncomb + i];
-                        let dy = rows[2 * ncomb + i];
-                        let dz = rows[3 * ncomb + i];
-                        na += psi * psi;
-                        gax += 2.0 * psi * dx;
-                        gay += 2.0 * psi * dy;
-                        gaz += 2.0 * psi * dz;
-                        ta += 0.5 * (dx * dx + dy * dy + dz * dz);
-                    }
-                    let (mut nb, mut gbx, mut gby, mut gbz, mut tb) = (0.0, 0.0, 0.0, 0.0, 0.0);
-                    for i in off + noa..off + nocc_tot {
-                        let psi = rows[i];
-                        let dx = rows[ncomb + i];
-                        let dy = rows[2 * ncomb + i];
-                        let dz = rows[3 * ncomb + i];
-                        nb += psi * psi;
-                        gbx += 2.0 * psi * dx;
-                        gby += 2.0 * psi * dy;
-                        gbz += 2.0 * psi * dz;
-                        tb += 0.5 * (dx * dx + dy * dy + dz * dz);
-                    }
-                    (na, nb, [gax, gay, gaz], [gbx, gby, gbz], ta, tb)
-                };
-                let (f_na, f_nb, f_ga, f_gb, f_ta, f_tb) = eval_block(0);
-                rho_fa[g] = f_na.max(0.0);
-                rho_fb[g] = f_nb.max(0.0);
-                grad_fa[g] = f_ga;
-                grad_fb[g] = f_gb;
-                sig_faa[g] = (f_ga[0] * f_ga[0] + f_ga[1] * f_ga[1] + f_ga[2] * f_ga[2]).max(0.0);
-                sig_fab[g] = f_ga[0] * f_gb[0] + f_ga[1] * f_gb[1] + f_ga[2] * f_gb[2];
-                sig_fbb[g] = (f_gb[0] * f_gb[0] + f_gb[1] * f_gb[1] + f_gb[2] * f_gb[2]).max(0.0);
-                tau_fa[g] = f_ta.max(0.0);
-                tau_fb[g] = f_tb.max(0.0);
-
-                let (r_na, r_nb, r_ga, r_gb, r_ta, r_tb) = eval_block(nocc_tot);
-                rho_ra[g] = r_na.max(0.0);
-                rho_rb[g] = r_nb.max(0.0);
-                grad_ra[g] = r_ga;
-                grad_rb[g] = r_gb;
-                sig_raa[g] = (r_ga[0] * r_ga[0] + r_ga[1] * r_ga[1] + r_ga[2] * r_ga[2]).max(0.0);
-                sig_rab[g] = r_ga[0] * r_gb[0] + r_ga[1] * r_gb[1] + r_ga[2] * r_gb[2];
-                sig_rbb[g] = (r_gb[0] * r_gb[0] + r_gb[1] * r_gb[1] + r_gb[2] * r_gb[2]).max(0.0);
-                tau_ra[g] = r_ta.max(0.0);
-                tau_rb[g] = r_tb.max(0.0);
-            }
-        }
-
-        let mut sl_f = evaluate_wb97mv_polarized(
-            &rho_fa, &rho_fb, &sig_faa, &sig_fab, &sig_fbb, &tau_fa, &tau_fb,
-        )
-        .map_err(|e| invalid(&e))?;
-        let vv_rho_f: Vec<_> = self
-            .vv10_indices
-            .iter()
-            .map(|&i| (rho_fa[i] + rho_fb[i]).max(0.0))
-            .collect();
-        let vv_sig_f: Vec<_> = self
-            .vv10_indices
-            .iter()
-            .map(|&i| (sig_faa[i] + 2.0 * sig_fab[i] + sig_fbb[i]).max(0.0))
-            .collect();
-        let (vv_f, vv_grad_f) = self.vv10_plan.evaluate_with_coord_grad(
-            Vv10Parameters::WB97M_V,
-            1e-10,
-            &self.vv10_weights,
-            &vv_rho_f,
-            &vv_sig_f,
-        )?;
-        for (k, &idx) in self.vv10_indices.iter().enumerate() {
-            if self.vv10_weights[k] == 0.0 {
-                continue;
-            }
-            let ratio = self.vv10_weights[k] / self.grid.weights[idx];
-            let dvrho = ratio * vv_f.vrho[k];
-            let dvsigma = ratio * vv_f.vsigma[k];
-            sl_f.vrho_a[idx] += dvrho;
-            sl_f.vrho_b[idx] += dvrho;
-            sl_f.vsigma_aa[idx] += dvsigma;
-            sl_f.vsigma_ab[idx] += 2.0 * dvsigma;
-            sl_f.vsigma_bb[idx] += dvsigma;
-        }
-
-        let mut sl_r = evaluate_wb97mv_polarized(
-            &rho_ra, &rho_rb, &sig_raa, &sig_rab, &sig_rbb, &tau_ra, &tau_rb,
-        )
-        .map_err(|e| invalid(&e))?;
-        let vv_rho_r: Vec<_> = self
-            .vv10_indices
-            .iter()
-            .map(|&i| (rho_ra[i] + rho_rb[i]).max(0.0))
-            .collect();
-        let vv_sig_r: Vec<_> = self
-            .vv10_indices
-            .iter()
-            .map(|&i| (sig_raa[i] + 2.0 * sig_rab[i] + sig_rbb[i]).max(0.0))
-            .collect();
-        let (vv_r, vv_grad_r) = self.vv10_plan.evaluate_with_coord_grad(
-            Vv10Parameters::WB97M_V,
-            1e-10,
-            &self.vv10_weights,
-            &vv_rho_r,
-            &vv_sig_r,
-        )?;
-        for (k, &idx) in self.vv10_indices.iter().enumerate() {
-            if self.vv10_weights[k] == 0.0 {
-                continue;
-            }
-            let ratio = self.vv10_weights[k] / self.grid.weights[idx];
-            let dvrho = ratio * vv_r.vrho[k];
-            let dvsigma = ratio * vv_r.vsigma[k];
-            sl_r.vrho_a[idx] += dvrho;
-            sl_r.vrho_b[idx] += dvrho;
-            sl_r.vsigma_aa[idx] += dvsigma;
-            sl_r.vsigma_ab[idx] += 2.0 * dvsigma;
-            sl_r.vsigma_bb[idx] += dvsigma;
-        }
-
-        let mut delta_u = Array2::<f64>::zeros((4 * max_chunk, n));
-        let mut grad = Array2::<f64>::zeros((natoms, 3));
-        let vv_params = Vv10Parameters::WB97M_V;
-        let vv_beta = (3.0 / (vv_params.b * vv_params.b)).powf(0.75) / 32.0;
-        let mut d_e_dw = vec![0.0_f64; ngrids];
-        for g in 0..ngrids {
-            let rf = rho_fa[g] + rho_fb[g];
-            if rf >= 1e-12 {
-                d_e_dw[g] += rf * sl_f.exc[g];
-            }
-            let rr = rho_ra[g] + rho_rb[g];
-            if rr >= 1e-12 {
-                d_e_dw[g] -= rr * sl_r.exc[g];
-            }
-        }
-        for (k, &idx) in self.vv10_indices.iter().enumerate() {
-            let host = self.grid.atom_indices[idx];
-            for d in 0..3 {
-                grad[[host, d]] += vv_grad_f[k][d] - vv_grad_r[k][d];
-            }
-            if self.vv10_weights[k] == 0.0 || self.grid.weights[idx] == 0.0 {
-                continue;
-            }
-            let ratio = self.vv10_weights[k] / self.grid.weights[idx];
-            if vv_rho_f[k] >= vv_params.density_threshold {
-                d_e_dw[idx] += ratio * vv_rho_f[k] * (2.0 * vv_f.exc[k] - vv_beta);
-            }
-            if vv_rho_r[k] >= vv_params.density_threshold {
-                d_e_dw[idx] -= ratio * vv_rho_r[k] * (2.0 * vv_r.exc[k] - vv_beta);
-            }
-        }
-        self.grid
-            .accumulate_weight_nuclear_gradient(&self.structure, &d_e_dw, &mut grad, None)?;
-
-        for chunk_start in (0..ngrids).step_by(GRID_CHUNK) {
-            let chunk_end = (chunk_start + GRID_CHUNK).min(ngrids);
-            let clen = chunk_end - chunk_start;
-            self.ao_grid
-                .evaluate_chunk(chunk_start, chunk_end, &mut vg_chunk[..4 * clen * n]);
-            let vg_view = ndarray::ArrayView2::from_shape((4 * clen, n), &vg_chunk[..4 * clen * n])
-                .map_err(|e| invalid(&format!("val_grad view error: {e}")))?;
-            {
-                let mut mo_view = mo_grid.slice_mut(ndarray::s![..4 * clen, ..]);
-                ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_row_view.t(), 0.0, &mut mo_view);
-            }
-            {
-                let mo_s = mo_grid.as_slice_mut().expect("contiguous mo_grid");
-                for g_local in 0..clen {
-                    let g = chunk_start + g_local;
-                    let rows = &mut mo_s[4 * g_local * ncomb..4 * (g_local + 1) * ncomb];
-                    let w = self.grid.weights[g];
-                    if rho_fa[g] + rho_fb[g] >= 1e-12 {
-                        let aa = 2.0 * w * sl_f.vrho_a[g];
-                        let ab = 2.0 * w * sl_f.vrho_b[g];
-                        let vs_aa = 4.0 * w * sl_f.vsigma_aa[g];
-                        let vs_ab = 2.0 * w * sl_f.vsigma_ab[g];
-                        let vs_bb = 4.0 * w * sl_f.vsigma_bb[g];
-                        let bax = vs_aa * grad_fa[g][0] + vs_ab * grad_fb[g][0];
-                        let bay = vs_aa * grad_fa[g][1] + vs_ab * grad_fb[g][1];
-                        let baz = vs_aa * grad_fa[g][2] + vs_ab * grad_fb[g][2];
-                        let bbx = vs_bb * grad_fb[g][0] + vs_ab * grad_fa[g][0];
-                        let bby = vs_bb * grad_fb[g][1] + vs_ab * grad_fa[g][1];
-                        let bbz = vs_bb * grad_fb[g][2] + vs_ab * grad_fa[g][2];
-                        let ca = w * sl_f.vtau_a[g];
-                        let cb = w * sl_f.vtau_b[g];
-                        for i in 0..noa {
-                            let psi = rows[i];
-                            let dx = rows[ncomb + i];
-                            let dy = rows[2 * ncomb + i];
-                            let dz = rows[3 * ncomb + i];
-                            rows[i] = aa * psi + bax * dx + bay * dy + baz * dz;
-                            rows[ncomb + i] = bax * psi + ca * dx;
-                            rows[2 * ncomb + i] = bay * psi + ca * dy;
-                            rows[3 * ncomb + i] = baz * psi + ca * dz;
-                        }
-                        for i in noa..nocc_tot {
-                            let psi = rows[i];
-                            let dx = rows[ncomb + i];
-                            let dy = rows[2 * ncomb + i];
-                            let dz = rows[3 * ncomb + i];
-                            rows[i] = ab * psi + bbx * dx + bby * dy + bbz * dz;
-                            rows[ncomb + i] = bbx * psi + cb * dx;
-                            rows[2 * ncomb + i] = bby * psi + cb * dy;
-                            rows[3 * ncomb + i] = bbz * psi + cb * dz;
-                        }
-                    } else {
-                        for k in 0..4 {
-                            rows[k * ncomb..k * ncomb + nocc_tot].fill(0.0);
-                        }
-                    }
-                    if rho_ra[g] + rho_rb[g] >= 1e-12 {
-                        let aa = -2.0 * w * sl_r.vrho_a[g];
-                        let ab = -2.0 * w * sl_r.vrho_b[g];
-                        let vs_aa = -4.0 * w * sl_r.vsigma_aa[g];
-                        let vs_ab = -2.0 * w * sl_r.vsigma_ab[g];
-                        let vs_bb = -4.0 * w * sl_r.vsigma_bb[g];
-                        let bax = vs_aa * grad_ra[g][0] + vs_ab * grad_rb[g][0];
-                        let bay = vs_aa * grad_ra[g][1] + vs_ab * grad_rb[g][1];
-                        let baz = vs_aa * grad_ra[g][2] + vs_ab * grad_rb[g][2];
-                        let bbx = vs_bb * grad_rb[g][0] + vs_ab * grad_ra[g][0];
-                        let bby = vs_bb * grad_rb[g][1] + vs_ab * grad_ra[g][1];
-                        let bbz = vs_bb * grad_rb[g][2] + vs_ab * grad_ra[g][2];
-                        let ca = -w * sl_r.vtau_a[g];
-                        let cb = -w * sl_r.vtau_b[g];
-                        for i in nocc_tot..nocc_tot + noa {
-                            let psi = rows[i];
-                            let dx = rows[ncomb + i];
-                            let dy = rows[2 * ncomb + i];
-                            let dz = rows[3 * ncomb + i];
-                            rows[i] = aa * psi + bax * dx + bay * dy + baz * dz;
-                            rows[ncomb + i] = bax * psi + ca * dx;
-                            rows[2 * ncomb + i] = bay * psi + ca * dy;
-                            rows[3 * ncomb + i] = baz * psi + ca * dz;
-                        }
-                        for i in nocc_tot + noa..ncomb {
-                            let psi = rows[i];
-                            let dx = rows[ncomb + i];
-                            let dy = rows[2 * ncomb + i];
-                            let dz = rows[3 * ncomb + i];
-                            rows[i] = ab * psi + bbx * dx + bby * dy + bbz * dz;
-                            rows[ncomb + i] = bbx * psi + cb * dx;
-                            rows[2 * ncomb + i] = bby * psi + cb * dy;
-                            rows[3 * ncomb + i] = bbz * psi + cb * dz;
-                        }
-                    } else {
-                        for k in 0..4 {
-                            rows[k * ncomb + nocc_tot..(k + 1) * ncomb].fill(0.0);
-                        }
-                    }
-                }
-            }
-            let mo_view = mo_grid.slice(ndarray::s![..4 * clen, ..]);
-            let mut du_view = delta_u.slice_mut(ndarray::s![..4 * clen, ..]);
-            ndarray::linalg::general_mat_mul(1.0, &mo_view, &c_row_view, 0.0, &mut du_view);
-            let du_slice = delta_u.as_slice().expect("contiguous delta_u");
-            self.ao_grid.accumulate_xc_nuclear_gradient_chunk(
-                chunk_start,
-                chunk_end,
-                ao2atom,
-                &self.grid.atom_indices[chunk_start..chunk_end],
-                &du_slice[..4 * clen * n],
-                &mut grad,
-            );
-        }
-        Ok(grad)
     }
 
     /// Evaluate the analytical nuclear gradient increment (including q-vSZP `q_eff` shell-exponent
@@ -3323,65 +2699,63 @@ impl PhysicalWb97mV {
             Vec::new()
         };
 
-        if want_nuclear_grad || n <= 120 {
-            let vv_rho: Vec<_> = self
-                .vv10_indices
-                .iter()
-                .map(|&i| (rho_a[i] + rho_b[i]).max(0.0))
-                .collect();
-            let vv_sig: Vec<_> = self
-                .vv10_indices
-                .iter()
-                .map(|&i| (sigma_aa[i] + 2.0 * sigma_ab[i] + sigma_bb[i]).max(0.0))
-                .collect();
-            let vv_drho: Vec<_> = self
-                .vv10_indices
-                .iter()
-                .map(|&i| drho_a[i] + drho_b[i])
-                .collect();
-            let vv_dsig: Vec<_> = self
-                .vv10_indices
-                .iter()
-                .map(|&i| dsigma_aa[i] + 2.0 * dsigma_ab[i] + dsigma_bb[i])
-                .collect();
-            let vv_tan = self.vv10_plan.evaluate_tangent_with_coord_grad(
-                Vv10Parameters::WB97M_V,
-                1e-10,
-                &self.vv10_weights,
-                &vv_rho,
-                &vv_sig,
-                &vv_drho,
-                &vv_dsig,
-            )?;
+        let vv_rho: Vec<_> = self
+            .vv10_indices
+            .iter()
+            .map(|&i| (rho_a[i] + rho_b[i]).max(0.0))
+            .collect();
+        let vv_sig: Vec<_> = self
+            .vv10_indices
+            .iter()
+            .map(|&i| (sigma_aa[i] + 2.0 * sigma_ab[i] + sigma_bb[i]).max(0.0))
+            .collect();
+        let vv_drho: Vec<_> = self
+            .vv10_indices
+            .iter()
+            .map(|&i| drho_a[i] + drho_b[i])
+            .collect();
+        let vv_dsig: Vec<_> = self
+            .vv10_indices
+            .iter()
+            .map(|&i| dsigma_aa[i] + 2.0 * dsigma_ab[i] + dsigma_bb[i])
+            .collect();
+        let vv_tan = self.vv10_plan.evaluate_tangent_with_coord_grad(
+            Vv10Parameters::WB97M_V,
+            1e-10,
+            &self.vv10_weights,
+            &vv_rho,
+            &vv_sig,
+            &vv_drho,
+            &vv_dsig,
+        )?;
 
-            let vv_params = Vv10Parameters::WB97M_V;
-            let vv_beta = (3.0 / (vv_params.b * vv_params.b)).powf(0.75) / 32.0;
-            for (k, &idx) in self.vv10_indices.iter().enumerate() {
-                if geometry_response {
-                    let host = self.grid.atom_indices[idx];
-                    for d in 0..3 {
-                        grad[[host, d]] += vv_tan.dot_coord_grad[k][d];
-                    }
+        let vv_params = Vv10Parameters::WB97M_V;
+        let vv_beta = (3.0 / (vv_params.b * vv_params.b)).powf(0.75) / 32.0;
+        for (k, &idx) in self.vv10_indices.iter().enumerate() {
+            if geometry_response {
+                let host = self.grid.atom_indices[idx];
+                for d in 0..3 {
+                    grad[[host, d]] += vv_tan.dot_coord_grad[k][d];
                 }
-                if self.vv10_weights[k] == 0.0 || self.grid.weights[idx] == 0.0 {
-                    continue;
-                }
-                let ratio = self.vv10_weights[k] / self.grid.weights[idx];
-                sl_tan.vrho_a[idx] += ratio * vv_tan.vrho[k];
-                sl_tan.vrho_b[idx] += ratio * vv_tan.vrho[k];
-                sl_tan.vsigma_aa[idx] += ratio * vv_tan.vsigma[k];
-                sl_tan.vsigma_ab[idx] += 2.0 * ratio * vv_tan.vsigma[k];
-                sl_tan.vsigma_bb[idx] += ratio * vv_tan.vsigma[k];
-                sl_tan.dot_vrho_a[idx] += ratio * vv_tan.dot_vrho[k];
-                sl_tan.dot_vrho_b[idx] += ratio * vv_tan.dot_vrho[k];
-                sl_tan.dot_vsigma_aa[idx] += ratio * vv_tan.dot_vsigma[k];
-                sl_tan.dot_vsigma_ab[idx] += 2.0 * ratio * vv_tan.dot_vsigma[k];
-                sl_tan.dot_vsigma_bb[idx] += ratio * vv_tan.dot_vsigma[k];
-                if geometry_response && vv_rho[k] >= vv_params.density_threshold {
-                    d_e_dw[idx] += ratio
-                        * (vv_drho[k] * (2.0 * vv_tan.exc[k] - vv_beta)
-                            + 2.0 * vv_rho[k] * vv_tan.dot_exc[k]);
-                }
+            }
+            if self.vv10_weights[k] == 0.0 || self.grid.weights[idx] == 0.0 {
+                continue;
+            }
+            let ratio = self.vv10_weights[k] / self.grid.weights[idx];
+            sl_tan.vrho_a[idx] += ratio * vv_tan.vrho[k];
+            sl_tan.vrho_b[idx] += ratio * vv_tan.vrho[k];
+            sl_tan.vsigma_aa[idx] += ratio * vv_tan.vsigma[k];
+            sl_tan.vsigma_ab[idx] += 2.0 * ratio * vv_tan.vsigma[k];
+            sl_tan.vsigma_bb[idx] += ratio * vv_tan.vsigma[k];
+            sl_tan.dot_vrho_a[idx] += ratio * vv_tan.dot_vrho[k];
+            sl_tan.dot_vrho_b[idx] += ratio * vv_tan.dot_vrho[k];
+            sl_tan.dot_vsigma_aa[idx] += ratio * vv_tan.dot_vsigma[k];
+            sl_tan.dot_vsigma_ab[idx] += 2.0 * ratio * vv_tan.dot_vsigma[k];
+            sl_tan.dot_vsigma_bb[idx] += ratio * vv_tan.dot_vsigma[k];
+            if geometry_response && vv_rho[k] >= vv_params.density_threshold {
+                d_e_dw[idx] += ratio
+                    * (vv_drho[k] * (2.0 * vv_tan.exc[k] - vv_beta)
+                        + 2.0 * vv_rho[k] * vv_tan.dot_exc[k]);
             }
         }
         if geometry_response {
@@ -3622,163 +2996,6 @@ impl PhysicalWb97mV {
         Ok(([dot_vxc_c_a, dot_vxc_c_b], [vxc_d_a, vxc_d_b], grad))
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_displaced_shells(
-        &self,
-        structure: Structure,
-        shells: &[super::gaussian_integrals::ShellSpec],
-    ) -> Result<Self> {
-        let n = self.dimension();
-        let grid = MolecularGrid::build(&structure, self.grid_level, true)?;
-        let ao_grid = evaluate_shells_on_grid(shells, n, &grid.coords);
-        let vv10_indices: Vec<_> = (0..grid.coords.len()).collect();
-        let vv10_weights = grid.weights.clone();
-        let vv10_plan = Vv10Plan::new(&grid.coords)?;
-        Ok(Self {
-            grid_cache: cache::GridCache::default(),
-            structure,
-            overlap: self.overlap.clone(),
-            hcore: self.hcore.clone(),
-            ri: self.ri.clone(),
-            cc_host_enabled: self.cc_host_enabled,
-            grid,
-            grid_level: self.grid_level,
-            ao_grid,
-            vv10_indices,
-            vv10_weights,
-            vv10_plan,
-            nuclear: self.nuclear,
-            valence_electrons: self.valence_electrons,
-            #[cfg(feature = "webgpu")]
-            gpu: None,
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn xc_energy_from_occ(&self, c_occ: &DMatrix<f64>) -> Result<f64> {
-        let n = self.dimension();
-        let nocc = c_occ.ncols();
-        let ngrids = self.ao_grid.ngrids;
-        if nocc == 0 || ngrids == 0 {
-            return Ok(0.0);
-        }
-        let mut vg = vec![0.0; 4 * ngrids * n];
-        self.ao_grid.evaluate_chunk(0, ngrids, &mut vg);
-        let vg_view = ndarray::ArrayView2::from_shape((4 * ngrids, n), &vg)
-            .map_err(|e| invalid(&format!("vg view: {e}")))?;
-        let c_row_view = ndarray::ArrayView2::from_shape((nocc, n), c_occ.as_slice())
-            .map_err(|e| invalid(&format!("c view: {e}")))?;
-        let mut mo_grid = Array2::<f64>::zeros((4 * ngrids, nocc));
-        ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_row_view.t(), 0.0, &mut mo_grid);
-        let mo_s = mo_grid.as_slice().unwrap();
-        let mut rho = vec![0.0; ngrids];
-        let mut sigma = vec![0.0; ngrids];
-        let mut tau = vec![0.0; ngrids];
-        for g in 0..ngrids {
-            let rows = &mo_s[4 * g * nocc..4 * (g + 1) * nocc];
-            let (mut nf, mut gfx, mut gfy, mut gfz, mut tf) = (0.0, 0.0, 0.0, 0.0, 0.0);
-            for i in 0..nocc {
-                let psi = rows[i];
-                let dx = rows[nocc + i];
-                let dy = rows[2 * nocc + i];
-                let dz = rows[3 * nocc + i];
-                nf += 2.0 * psi * psi;
-                gfx += 4.0 * psi * dx;
-                gfy += 4.0 * psi * dy;
-                gfz += 4.0 * psi * dz;
-                tf += dx * dx + dy * dy + dz * dz;
-            }
-            rho[g] = nf.max(0.0);
-            sigma[g] = (gfx * gfx + gfy * gfy + gfz * gfz).max(0.0);
-            tau[g] = tf.max(0.0);
-        }
-        let (sl, mut e_xc) = self.xc_potential(&rho, &sigma, &tau)?;
-        for g in 0..ngrids {
-            if rho[g] >= 1e-12 {
-                e_xc += self.grid.weights[g] * rho[g] * sl.exc[g];
-            }
-        }
-        Ok(e_xc)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn xc_energy_from_occ_polarized(&self, c_occ: &[DMatrix<f64>; 2]) -> Result<f64> {
-        let n = self.dimension();
-        let noa = c_occ[0].ncols();
-        let nob = c_occ[1].ncols();
-        let nocc_tot = noa + nob;
-        let ngrids = self.ao_grid.ngrids;
-        if nocc_tot == 0 || ngrids == 0 {
-            return Ok(0.0);
-        }
-        let mut c_comb = DMatrix::<f64>::zeros(n, nocc_tot);
-        if noa > 0 {
-            c_comb.columns_mut(0, noa).copy_from(&c_occ[0]);
-        }
-        if nob > 0 {
-            c_comb.columns_mut(noa, nob).copy_from(&c_occ[1]);
-        }
-        let mut vg = vec![0.0; 4 * ngrids * n];
-        self.ao_grid.evaluate_chunk(0, ngrids, &mut vg);
-        let vg_view = ndarray::ArrayView2::from_shape((4 * ngrids, n), &vg)
-            .map_err(|e| invalid(&format!("vg view: {e}")))?;
-        let c_row_view = ndarray::ArrayView2::from_shape((nocc_tot, n), c_comb.as_slice())
-            .map_err(|e| invalid(&format!("c view: {e}")))?;
-        let mut mo_grid = Array2::<f64>::zeros((4 * ngrids, nocc_tot));
-        ndarray::linalg::general_mat_mul(1.0, &vg_view, &c_row_view.t(), 0.0, &mut mo_grid);
-        let mo_s = mo_grid.as_slice().unwrap();
-        let mut rho_a = vec![0.0; ngrids];
-        let mut rho_b = vec![0.0; ngrids];
-        let mut sig_aa = vec![0.0; ngrids];
-        let mut sig_ab = vec![0.0; ngrids];
-        let mut sig_bb = vec![0.0; ngrids];
-        let mut tau_a = vec![0.0; ngrids];
-        let mut tau_b = vec![0.0; ngrids];
-        for g in 0..ngrids {
-            let rows = &mo_s[4 * g * nocc_tot..4 * (g + 1) * nocc_tot];
-            let (mut na, mut gax, mut gay, mut gaz, mut ta) = (0.0, 0.0, 0.0, 0.0, 0.0);
-            for i in 0..noa {
-                let psi = rows[i];
-                let dx = rows[nocc_tot + i];
-                let dy = rows[2 * nocc_tot + i];
-                let dz = rows[3 * nocc_tot + i];
-                na += psi * psi;
-                gax += 2.0 * psi * dx;
-                gay += 2.0 * psi * dy;
-                gaz += 2.0 * psi * dz;
-                ta += 0.5 * (dx * dx + dy * dy + dz * dz);
-            }
-            let (mut nb, mut gbx, mut gby, mut gbz, mut tb) = (0.0, 0.0, 0.0, 0.0, 0.0);
-            for i in noa..nocc_tot {
-                let psi = rows[i];
-                let dx = rows[nocc_tot + i];
-                let dy = rows[2 * nocc_tot + i];
-                let dz = rows[3 * nocc_tot + i];
-                nb += psi * psi;
-                gbx += 2.0 * psi * dx;
-                gby += 2.0 * psi * dy;
-                gbz += 2.0 * psi * dz;
-                tb += 0.5 * (dx * dx + dy * dy + dz * dz);
-            }
-            rho_a[g] = na.max(0.0);
-            rho_b[g] = nb.max(0.0);
-            sig_aa[g] = (gax * gax + gay * gay + gaz * gaz).max(0.0);
-            sig_ab[g] = gax * gbx + gay * gby + gaz * gbz;
-            sig_bb[g] = (gbx * gbx + gby * gby + gbz * gbz).max(0.0);
-            tau_a[g] = ta.max(0.0);
-            tau_b[g] = tb.max(0.0);
-        }
-        let (sl, mut e_xc) = self.xc_potential_polarized(
-            &rho_a, &rho_b, &sig_aa, &sig_ab, &sig_bb, &tau_a, &tau_b,
-        )?;
-        for g in 0..ngrids {
-            let rtot = rho_a[g] + rho_b[g];
-            if rtot >= 1e-12 {
-                e_xc += self.grid.weights[g] * rtot * sl.exc[g];
-            }
-        }
-        Ok(e_xc)
-    }
 }
 
 /// Pure-Rust enlarged Gaussian AO space and $\omega$B97M-V provider for molecules and periodic crystals ($1 \le Z \le 86$).
@@ -8266,6 +7483,7 @@ impl<'a> MatchedExternalWb97mV<'a> {
     /// $\Delta E_{\text{wgxtb}}(\mathbf{R}) = E_{\text{wgxtb}}(\mathbf{R}) - E_{\text{g-xTB}}(\mathbf{R})$
     /// uses the analytical CC and orbital response of the zero-temperature RI model.
     /// Periodic derivatives require zero retained coordinates.
+    /// Closed-shell molecular derivatives support up to 120 enlarged-basis AOs.
     /// WebGPU calculations use the host response kernels at the accepted coordinates.
     pub fn nuclear_gradient(&self, x_opt: &[f64]) -> Result<Array2<f64>> {
         let (grad, _) = self.nuclear_derivatives(x_opt, false)?;

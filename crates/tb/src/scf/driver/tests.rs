@@ -505,11 +505,11 @@ use crate::xtb::gxtb::Model;
 use mctc::io::{read_structure, CoordinateUnit, Element, Lattice, PeriodicBoundary};
 use nalgebra::{Matrix3, Point3};
 use ndarray::{array, Array1, Array2};
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 fn assert_close(label: &str, actual: f64, expected: f64, tol: f64) {
     let diff = (actual - expected).abs();
@@ -2145,7 +2145,7 @@ struct DenseProbeState {
 struct ProbeDenseFock {
     matrix: Array2<f64>,
     energy: f64,
-    state: Rc<RefCell<DenseProbeState>>,
+    state: Arc<Mutex<DenseProbeState>>,
 }
 
 impl DenseFockContribution for ProbeDenseFock {
@@ -2157,7 +2157,7 @@ impl DenseFockContribution for ProbeDenseFock {
         let channel = fock
             .first_mut()
             .ok_or_else(|| Error::InvalidInput("probe needs one Fock channel".to_string()))?;
-        let mut state = self.state.borrow_mut();
+        let mut state = self.state.lock().unwrap();
         state.fock_calls += 1;
         state.add_fock_shell_charges = input
             .charge_shell_charges
@@ -2170,7 +2170,7 @@ impl DenseFockContribution for ProbeDenseFock {
     }
 
     fn energy(&mut self, input: DenseFockInput<'_>) -> Result<f64> {
-        let mut state = self.state.borrow_mut();
+        let mut state = self.state.lock().unwrap();
         state.energy_calls += 1;
         state.energy_shell_charges = input
             .charge_shell_charges
@@ -2182,7 +2182,7 @@ impl DenseFockContribution for ProbeDenseFock {
 
 struct LinearDensityDenseFock {
     scale: f64,
-    calls: Rc<RefCell<usize>>,
+    calls: Arc<AtomicUsize>,
 }
 
 impl DenseFockContribution for LinearDensityDenseFock {
@@ -2191,7 +2191,7 @@ impl DenseFockContribution for LinearDensityDenseFock {
     }
 
     fn add_fock(&mut self, input: DenseFockInput<'_>, fock: &mut [Array2<f64>]) -> Result<()> {
-        *self.calls.borrow_mut() += 1;
+        self.calls.fetch_add(1, Ordering::Relaxed);
         let nspin = input.nspin.max(1).min(fock.len()).min(input.density.len());
         for (channel, density) in fock.iter_mut().zip(input.density.iter()).take(nspin) {
             channel.scaled_add(self.scale, density);
@@ -2247,11 +2247,11 @@ fn dense_fock_contribution_participates_in_driver_fock_and_energy() {
 
     let dense_matrix = array![[0.0, 0.037], [0.037, -0.011]];
     let dense_energy = -0.0042;
-    let dense_state = Rc::new(RefCell::new(DenseProbeState::default()));
+    let dense_state = Arc::new(Mutex::new(DenseProbeState::default()));
     let dense = ProbeDenseFock {
         matrix: dense_matrix.clone(),
         energy: dense_energy,
-        state: Rc::clone(&dense_state),
+        state: Arc::clone(&dense_state),
     };
 
     let mut prepared = PreparedSinglepointScfState::default();
@@ -2279,7 +2279,7 @@ fn dense_fock_contribution_participates_in_driver_fock_and_energy() {
     )
     .expect("run one dense-Fock SCF iteration");
 
-    let state = dense_state.borrow();
+    let state = dense_state.lock().unwrap();
     assert_eq!(state.fock_calls, 1, "dense Fock add_fock call count");
     assert_eq!(state.energy_calls, 1, "dense Fock energy call count");
     assert_eq!(
@@ -4092,10 +4092,10 @@ fn trah_ao_sigma_rejects_dense_fock_without_analytical_response() {
         density_response_norm > 0.0,
         "dense Fock sigma regression needs a nonzero density response"
     );
-    let calls = Rc::new(RefCell::new(0usize));
+    let calls = Arc::new(AtomicUsize::new(0));
     let mut dense = LinearDensityDenseFock {
         scale: 0.25,
-        calls: Rc::clone(&calls),
+        calls: Arc::clone(&calls),
     };
     let mut dense_response = ScfAoSigmaResponse::new(
         &base_wfn,
@@ -4129,7 +4129,7 @@ fn trah_ao_sigma_rejects_dense_fock_without_analytical_response() {
         .response_focks(&problem, step.view())
         .expect_err("dense Fock must supply an analytical tangent");
     assert!(matches!(error, Error::UnsupportedProperty(_)));
-    assert_eq!(*calls.borrow(), 0);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 
 #[test]

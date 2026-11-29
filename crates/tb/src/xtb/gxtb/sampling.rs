@@ -377,9 +377,9 @@ mod tests {
         );
         let grid = GxtbPeriodicSampling::new(&cell, [2, 1, 1], 0, 6).unwrap();
         let options = ScfOptions {
-            energy_threshold: 1e-11,
-            density_threshold: 1e-12,
-            max_iterations: 250,
+            energy_tolerance: 1e-11,
+            density_tolerance: 1e-12,
+            max_iter: 250,
             ..ScfOptions::default()
         };
         let method = Gxtb::default()

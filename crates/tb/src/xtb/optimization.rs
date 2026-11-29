@@ -1363,8 +1363,8 @@ mod tests {
                 &mut wfn,
                 ScfOptions {
                     compute_gradient: true,
-                    energy_threshold: 1.0e-9,
-                    density_threshold: 1.0e-7,
+                    energy_tolerance: 1.0e-9,
+                    density_tolerance: 1.0e-7,
                     ..ScfOptions::default()
                 },
             )
@@ -1392,8 +1392,8 @@ mod tests {
                 cell_max_tolerance: 1.0e-10,
                 accuracy: ScfOptions {
                     compute_gradient: true,
-                    energy_threshold: 1.0e-9,
-                    density_threshold: 1.0e-7,
+                    energy_tolerance: 1.0e-9,
+                    density_tolerance: 1.0e-7,
                     ..ScfOptions::default()
                 },
                 ..OptimizationSettings::default()

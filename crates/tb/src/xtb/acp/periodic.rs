@@ -75,16 +75,7 @@ impl AcpModel {
         Ok((projectors,source.weights))
     }
 
-    /// Bloch ACP coordinate, strain and CN-level response at fixed AO basis.
-    /// Derivatives of AO basis coefficients belong to the descriptor owner.
-    pub(crate) fn periodic_bloch_response(
-        &self,structure:&Structure,basis:&BasisSet,cn:&[Real],
-        mesh:&crate::xtb::gxtb::exchange::bloch::Mesh,
-        density:&[crate::xtb::gxtb::exchange::bloch::Matrix],
-    )->Result<AcpPeriodicResponse> {
-        self.periodic_bloch_response_with_basis(structure,basis,cn,mesh,density,None)
-    }
-
+    /// Bloch ACP coordinate, strain, coordination number, and optional AO basis response.
     pub(crate) fn periodic_bloch_response_with_basis(
         &self,structure:&Structure,basis:&BasisSet,cn:&[Real],
         mesh:&crate::xtb::gxtb::exchange::bloch::Mesh,

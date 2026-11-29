@@ -7,8 +7,8 @@ fn initialized_primary() -> GxtbCpuRootSearch {
     let structure = Structure::new(vec![Element::Lithium; 2],
         vec![Point3::origin(), Point3::new(3.2,3.2,3.2)]).unwrap()
         .with_lattice(Lattice::new(Matrix3::identity()*6.4), PeriodicBoundary::Bulk);
-    let options = ScfOptions {energy_threshold:1e-11,density_threshold:1e-12,
-        max_iterations:250,..ScfOptions::default()};
+    let options = ScfOptions {energy_tolerance:1e-11,density_tolerance:1e-12,
+        max_iter:250,..ScfOptions::default()};
     // Fixed finite-domain fixture; 2 Rc = 6 bohr is below the 6.4-bohr cell.
     let method = Gxtb::default().with_gamma_exchange_truncation(2.0, 3.0).unwrap();
     let mut search = GxtbCpuRootSearch::new_coherent(method, structure, options).unwrap();
@@ -45,8 +45,8 @@ fn explicit_spin_candidates_preserve() {
     let structure = Structure::new(vec![Element::Hydrogen; 2],
         vec![Point3::new(2.0,2.0,2.0),Point3::new(6.0,2.0,2.0)]).unwrap()
         .with_lattice(Lattice::new(Matrix3::identity()*20.0),PeriodicBoundary::Bulk);
-    let options=ScfOptions{energy_threshold:1e-11,density_threshold:1e-12,
-        max_iterations:250,..ScfOptions::default()};
+    let options=ScfOptions{energy_tolerance:1e-11,density_tolerance:1e-12,
+        max_iter:250,..ScfOptions::default()};
     // The 4-bohr H-H separation lies inside Rd, away from the switching region.
     let method=Gxtb::default().with_gamma_exchange_truncation(6.0,8.0).unwrap();
     let mut search=GxtbCpuRootSearch::new_coherent(method,structure,options).unwrap();

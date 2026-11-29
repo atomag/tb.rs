@@ -31,6 +31,28 @@ fn close(a: &[f64], b: &[f64]) {
 }
 
 #[test]
+fn wgxtb_rejects_closed_shell_molecular_responses_above_ao_limit() {
+    let (native, options) = water(0.0);
+    let state = native.state().unwrap().unwrap();
+    let space = Wb97mVExternalSpace::from_native(&native, &[1.0], 0).unwrap();
+    let mut model = MatchedExternalWb97mV::prepare_from_space(&native, &options, state, &space)
+        .unwrap();
+    let coords = vec![0.0; model.dimension()];
+    // Test the reported basis size without building large integral tables.
+    model.frame.resize_mut(121, model.frame.ncols(), 0.0);
+    assert!(matches!(
+        model.nuclear_gradient(&coords),
+        Err(Error::UnsupportedProperty(reason)) if reason.contains("requested 121")
+    ));
+    for need_dipole_derivatives in [false, true] {
+        assert!(matches!(
+            model.analytical_polarizability_and_dipole_derivatives(&coords, need_dipole_derivatives),
+            Err(Error::UnsupportedProperty(reason)) if reason.contains("requested 121")
+        ));
+    }
+}
+
+#[test]
 fn wgxtb_selected_cayley() {
     let (n, o, native, q) = (13, 3, 6, 7);
     let frame = DMatrix::from_fn(n, native + q, |i, j| ((i * 13 + j * 7 + 2) as f64).sin());

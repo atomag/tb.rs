@@ -26,16 +26,16 @@ fn cpu_gxtb_fock_robustness_probe() {
             .with_lattice(Lattice::new(cell), PeriodicBoundary::Bulk);
     }
     let mut options = crate::xtb::ScfOptions {
-        energy_threshold: 1e-10,
-        density_threshold: 1e-8,
-        max_iterations: 250,
+        energy_tolerance: 1e-10,
+        density_tolerance: 1e-8,
+        max_iter: 250,
         ..Default::default()
     };
     if let Ok(value) = std::env::var("GXTB_CPU_ENERGY_THRESHOLD") {
-        options.energy_threshold = value.parse().unwrap();
+        options.energy_tolerance = value.parse().unwrap();
     }
     if let Ok(value) = std::env::var("GXTB_CPU_RESIDUAL_THRESHOLD") {
-        options.density_threshold = value.parse().unwrap();
+        options.density_tolerance = value.parse().unwrap();
     }
     if let Ok(period) = std::env::var("GXTB_CPU_PERIOD") {
         let mixing = std::env::var("GXTB_CPU_DAMPING").unwrap_or_else(|_| "0.2".into());

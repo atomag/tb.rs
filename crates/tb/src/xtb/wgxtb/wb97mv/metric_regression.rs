@@ -25,9 +25,9 @@ fn hydrogen_pair(unrestricted: bool) -> (GxtbCalculation, ScfOptions) {
     .unwrap();
     let options = ScfOptions {
         electronic_temperature: ElectronicTemperature::Explicit(0.0),
-        energy_threshold: 1e-12,
-        density_threshold: 1e-11,
-        max_iterations: 100,
+        energy_tolerance: 1e-12,
+        density_tolerance: 1e-11,
+        max_iter: 100,
         ..Default::default()
     };
     let method = if unrestricted {

@@ -15,9 +15,9 @@ fn water() -> Structure {
 
 fn options() -> ScfOptions {
     ScfOptions {
-        energy_threshold: 1e-11,
-        density_threshold: 1e-9,
-        max_iterations: 250,
+        energy_tolerance: 1e-11,
+        density_tolerance: 1e-9,
+        max_iter: 250,
         ..Default::default()
     }
 }

@@ -6,7 +6,6 @@ use std::sync::Arc;
 use crate::container::{ContainerCache, InteractionList};
 use crate::context::Context;
 use crate::disp::d4::D4Dispersion;
-use crate::disp::DispersionCorrection;
 use crate::electronic::ElectronicState;
 use crate::error::{Error, Result};
 use crate::scf::guess::reference_electron_count;
@@ -103,16 +102,6 @@ impl GxtbSystem {
         })
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn without_dispersion(
-        structure: &Structure,
-        response_level: ResponseLevel,
-    ) -> Result<Self> {
-        let mut system = Self::new(structure, response_level)?;
-        system.common.dispersion = DispersionCorrection::None;
-        Ok(system)
-    }
-
     pub(crate) fn with_d3(
         structure: &Structure,
         response_level: ResponseLevel,
@@ -147,17 +136,6 @@ impl GxtbSystem {
 
     pub(crate) fn classical_energy(&self, structure: &Structure) -> Result<Real> {
         <Self as PreparedXtbSystem>::classical_energy(self, structure)
-    }
-
-    pub(crate) fn compute_property_with_options(
-        &self,
-        structure: &Structure,
-        request: crate::properties::PropertyRequest,
-        options: Option<&crate::xtb::singlepoint::ScfOptions>,
-    ) -> Result<crate::properties::PropertyResult> {
-        <Self as PreparedXtbSystem>::compute_property_with_options(
-            self, structure, request, options,
-        )
     }
 
     pub(crate) fn overlap(

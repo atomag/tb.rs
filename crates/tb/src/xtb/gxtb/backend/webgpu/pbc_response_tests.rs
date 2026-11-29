@@ -11,8 +11,8 @@ fn periodic_response_coordinate_owners() {
     };
     let structure = distorted_tio2();
     let mut options = ScfOptions::default();
-    options.energy_threshold = 1e-12;
-    options.density_threshold = 1e-10;
+    options.energy_tolerance = 1e-12;
+    options.density_tolerance = 1e-10;
     let mut cpu = Gxtb::default()
         .with_gamma_exchange_truncation(2.0, 2.5)
         .unwrap()
@@ -411,8 +411,8 @@ fn periodic_response_coordinate_owners() {
 fn periodic_response_duality_audit() {
     let structure = distorted_tio2();
     let mut options = ScfOptions::default();
-    options.energy_threshold = 1e-12;
-    options.density_threshold = 1e-10;
+    options.energy_tolerance = 1e-12;
+    options.density_tolerance = 1e-10;
     let mut cpu = Gxtb::default()
         .with_gamma_exchange_truncation(2.0, 2.5)
         .unwrap()
@@ -467,8 +467,8 @@ fn periodic_response_convergence_audit() {
     let mut previous_g0z: Option<f64> = None;
     for (energy_threshold, density_threshold) in [(1e-10, 1e-8), (1e-12, 1e-10), (1e-13, 1e-11)] {
         let mut options = ScfOptions::default();
-        options.energy_threshold = energy_threshold;
-        options.density_threshold = density_threshold;
+        options.energy_tolerance = energy_threshold;
+        options.density_tolerance = density_threshold;
         let mut original = Gxtb::default()
             .with_gamma_exchange_truncation(2.0, 2.5)
             .unwrap()

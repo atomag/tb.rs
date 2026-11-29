@@ -32,7 +32,6 @@ algebra.workspace = true
 integral.workspace = true
 dftd3.workspace = true
 dftd4.workspace = true
-hdf5-lite = { workspace = true, features = ["writer", "read", "checksum"] }
 ndarray.workspace = true
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
