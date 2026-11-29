@@ -850,11 +850,20 @@ impl GxtbExactAoBlocks {
         target: &mut Array2<Real>,
         worker_scale: Real,
     ) -> Result<()> {
+        self.symmetric_worker_update_with(target, worker_scale, |_, _, value| value)
+    }
+
+    pub(crate) fn symmetric_worker_update_with(
+        &self,
+        target: &mut Array2<Real>,
+        worker_scale: Real,
+        mut finish: impl FnMut(usize, usize, Real) -> Real,
+    ) -> Result<()> {
         self.validate_matrix_pair("symmetric worker", target.view(), target.view())?;
         let scales = post_cluster_scales(worker_scale)?;
         for indices in &self.blocks {
             for (local_row, &row) in indices.iter().enumerate() {
-                let diagonal = target[[row, row]] * scales.diagonal;
+                let diagonal = finish(row, row, target[[row, row]] * scales.diagonal);
                 if !diagonal.is_finite() {
                     return Err(Error::Numerical(format!(
                         "g-xTB exact AO block diagonal update ({row},{row}) is invalid: {diagonal}"
@@ -862,7 +871,7 @@ impl GxtbExactAoBlocks {
                 }
                 target[[row, row]] = diagonal;
                 for &col in &indices[..local_row] {
-                    let pair = scales.symmetric_pair * (target[[row, col]] + target[[col, row]]);
+                    let pair = finish(row, col, scales.symmetric_pair * (target[[row, col]] + target[[col, row]]));
                     if !pair.is_finite() {
                         return Err(Error::Numerical(format!(
                             "g-xTB exact AO block symmetric update ({row},{col}) is invalid: {pair}"

@@ -41,7 +41,7 @@ pub(crate) struct MetricTangents {
     nao: usize,
     descriptor: Array2<Real>,
     blocks: Vec<MetricBlock>,
-    position_blocks: Vec<Vec<usize>>,
+    incident_blocks: Vec<Vec<usize>>,
 }
 
 /// Symmetric support of an overlap matrix and its Cartesian tangent.
@@ -146,6 +146,23 @@ impl MetricProductSupport {
         Ok(())
     }
 
+    pub(crate) fn add_overlap_column_scale(
+        &self,
+        mut target: ndarray::ArrayViewMut2<'_, Real>,
+        overlap: ArrayView2<'_, Real>,
+        scales: ndarray::ArrayView1<'_, Real>,
+        prefactor: Real,
+    ) {
+        for (rows, columns) in &self.0 {
+            for cols in columns {
+                ndarray::Zip::from(target.slice_mut(s![rows.clone(), cols.clone()]))
+                    .and(overlap.slice(s![rows.clone(), cols.clone()]))
+                    .and_broadcast(scales.slice(s![cols.clone()]))
+                    .for_each(|target, &overlap, &scale| *target += prefactor * scale * overlap);
+            }
+        }
+    }
+
     pub(crate) fn left_product(
         &self,
         lhs: ArrayView2<'_, Real>,
@@ -172,15 +189,59 @@ impl MetricProductSupport {
         lhs: ArrayView2<'_, Real>,
         rhs: ArrayView2<'_, Real>,
     ) -> Result<()> {
+        let inner = 0..lhs.ncols();
+        self.add_product_on_inner(out, lhs, rhs, std::slice::from_ref(&inner))
+    }
+
+    pub(crate) fn add_product_on_inner(
+        &self,
+        out: &mut Array2<Real>,
+        lhs: ArrayView2<'_, Real>,
+        rhs: ArrayView2<'_, Real>,
+        inner: &[Range<usize>],
+    ) -> Result<()> {
         for (rows, columns) in &self.0 {
-            let left = lhs.slice(s![rows.clone(), ..]);
             for cols in columns {
-                algebra::blas::gemm_view(1.0, left, rhs.slice(s![.., cols.clone()]),
-                    1.0, out.slice_mut(s![rows.clone(), cols.clone()]))
-                    .map_err(|error| Error::Linalg(error.to_string()))?;
+                let mut target = out.slice_mut(s![rows.clone(), cols.clone()]);
+                for k in inner {
+                    algebra::blas::gemm_view(
+                        1.0, lhs.slice(s![rows.clone(), k.clone()]), rhs.slice(s![k.clone(), cols.clone()]),
+                        1.0, target.view_mut(),
+                    ).map_err(|error| Error::Linalg(error.to_string()))?;
+                }
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn row_support(&self, row: usize) -> &[Range<usize>] {
+        self.0.iter().find(|(rows, _)| rows.contains(&row)).map_or(&[], |(_, cols)| cols)
+    }
+
+    /// Multiply by a metric tangent with support on one atom's rows and columns.
+    pub(crate) fn right_atom_product(
+        &self,
+        lhs: ArrayView2<'_, Real>,
+        rhs: ArrayView2<'_, Real>,
+        atom: Range<usize>,
+    ) -> Result<Array2<Real>> {
+        let mut out = Array2::zeros((lhs.nrows(), rhs.ncols()));
+        for cols in self.row_support(atom.start) {
+            let error = |error: algebra::Error| Error::Linalg(error.to_string());
+            algebra::blas::gemm_view(
+                1.0, lhs.slice(s![.., atom.clone()]), rhs.slice(s![atom.clone(), cols.clone()]),
+                1.0, out.slice_mut(s![.., cols.clone()]),
+            ).map_err(error)?;
+            for span in [cols.start..cols.end.min(atom.start), cols.start.max(atom.end)..cols.end] {
+                if !span.is_empty() {
+                    algebra::blas::gemm_view(
+                        1.0, lhs.slice(s![.., span.clone()]), rhs.slice(s![span, atom.clone()]),
+                        1.0, out.slice_mut(s![.., atom.clone()]),
+                    ).map_err(error)?;
+                }
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -203,16 +264,34 @@ impl MetricTangents {
     }
 
     pub(crate) fn direction(&self, x: usize) -> Array2<Real> {
-        let mut out = Array2::zeros((self.nao, self.nao));
-        let (atom, axis) = (x / 3, x % 3);
-        for &index in &self.position_blocks[atom] {
-            let block = &self.blocks[index];
-            let scale = if atom == block.atoms[0] { 1.0 } else { -1.0 };
-            block.add(&mut out, &block.first[axis], scale);
-        }
+        let mut out = self.local_direction(x);
         for block in &self.blocks {
             for (slot, atom) in [block.atoms[1], block.atoms[0]].into_iter().enumerate() {
                 block.add(&mut out, &block.first[3 + slot], self.descriptor[[atom, x]]);
+            }
+        }
+        out
+    }
+
+    /// Return a tangent before the descriptor Jacobian.
+    /// Local coordinates list Cartesian positions before descriptor charges.
+    pub(crate) fn local_direction(&self, coordinate: usize) -> Array2<Real> {
+        let mut out = Array2::zeros((self.nao, self.nao));
+        let dof = self.len();
+        let atom = if coordinate < dof { coordinate / 3 } else { coordinate - dof };
+        for &index in &self.incident_blocks[atom] {
+            let block = &self.blocks[index];
+            let [i, j] = block.atoms;
+            if coordinate < dof {
+                let scale = Real::from(atom == i) - Real::from(atom == j);
+                block.add(&mut out, &block.first[coordinate % 3], scale);
+            } else {
+                if atom == j {
+                    block.add(&mut out, &block.first[3], 1.0);
+                }
+                if atom == i {
+                    block.add(&mut out, &block.first[4], 1.0);
+                }
             }
         }
         out
@@ -223,21 +302,41 @@ impl MetricTangents {
     }
 
     pub(crate) fn contract_with(&self, weight: impl Fn(usize, usize) -> Real) -> Array1<Real> {
-        let mut cartesian = Array1::zeros(self.len());
-        let mut descriptor = Array1::zeros(self.descriptor.nrows());
+        let local = self.contract_local_with(weight);
+        let dof = self.len();
+        &local.slice(s![..dof]) + &self.descriptor.t().dot(&local.slice(s![dof..]))
+    }
+
+    pub(crate) fn contract_local_with(&self, weight: impl Fn(usize, usize) -> Real) -> Array1<Real> {
+        let dof = self.len();
+        let mut local = Array1::zeros(dof + self.descriptor.nrows());
         for block in &self.blocks {
             let value = block.contract(&weight);
             let [i, j] = block.atoms;
             if i != j {
                 for axis in 0..3 {
-                    cartesian[3 * i + axis] += value[axis];
-                    cartesian[3 * j + axis] -= value[axis];
+                    local[3 * i + axis] += value[axis];
+                    local[3 * j + axis] -= value[axis];
                 }
             }
-            descriptor[j] += value[3];
-            descriptor[i] += value[4];
+            local[dof + j] += value[3];
+            local[dof + i] += value[4];
         }
-        cartesian + self.descriptor.t().dot(&descriptor)
+        local
+    }
+
+    pub(crate) fn add_local_curvature(&self, local: &Array2<Real>, target: &mut Array2<Real>) -> Result<()> {
+        let d = self.len();
+        let multiply = |left, right| algebra::blas::gemm_views(left, right)
+            .map_err(|error| Error::Linalg(error.to_string()));
+        let descriptor = self.descriptor.view();
+        *target += &local.slice(s![..d, ..d]);
+        *target += &multiply(descriptor.t(), local.slice(s![d.., ..d]))?;
+        *target += &multiply(local.slice(s![..d, d..]), descriptor)?;
+        let product = multiply(local.slice(s![d.., d..]), descriptor)?;
+        *target += &algebra::blas::gemm_views(descriptor.t(), product.view())
+            .map_err(|error| Error::Linalg(error.to_string()))?;
+        Ok(())
     }
 
     pub(crate) fn shell_charge_derivatives(
@@ -514,7 +613,7 @@ fn metric_derivatives(
         nao: basis.nao,
         descriptor: descriptor_first.clone(),
         blocks: Vec::new(),
-        position_blocks: vec![Vec::new(); n],
+        incident_blocks: vec![Vec::new(); n],
     });
     let mut curvature = OverlapCurvature::new(n);
     let cutoff = basis.realspace_cutoff(None);
@@ -605,9 +704,9 @@ fn metric_derivatives(
                 curvature.add([i, j], &contract(w.view()), 1.0);
                 if let Some(first) = &mut first {
                     let index = first.blocks.len();
+                    first.incident_blocks[i].push(index);
                     if i != j {
-                        first.position_blocks[i].push(index);
-                        first.position_blocks[j].push(index);
+                        first.incident_blocks[j].push(index);
                     }
                     let population = density.iter().map(|p| {
                         contract(p.slice(s![jj..jj + pair_shape.0, ii..ii + pair_shape.1]))

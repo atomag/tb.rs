@@ -16,7 +16,7 @@ use crate::xtb::gxtb::{GxtbCalculation, GxtbFockResponse, GxtbUnrestrictedFockRe
 use crate::xtb::qvszp::NuclearMetricResponse;
 use crate::xtb::{EnergyResult, ScfOptions};
 use mctc::io::PeriodicBoundary;
-use ndarray::{s, Array1, Array2, ArrayView1, ArrayView2, ArrayViewMut1, Axis, ShapeBuilder};
+use ndarray::{s, Array1, Array2, ArrayView1, ArrayView2, ArrayViewMut1, ArrayViewMut2, Axis, ShapeBuilder};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -81,23 +81,92 @@ struct DipoleResponse {
     derivatives: Matrix,
 }
 
+struct CartesianColumn {
+    metric: Array1<f64>,
+    metric_cross: Array1<f64>,
+    dipole: [f64; 3],
+}
+
+struct CartesianMetric<const N: usize> {
+    overlap: Matrix,
+    chart: [Matrix; N],
+    dipole: [f64; 3],
+}
+
+struct CartesianRows<'a> {
+    metric: ArrayViewMut2<'a, f64>,
+    cross: ArrayViewMut2<'a, f64>,
+    relaxation: ArrayViewMut2<'a, f64>,
+    dipole: Option<ArrayViewMut2<'a, f64>>,
+}
+
+impl<'a> CartesianRows<'a> {
+    fn split_at(self, rows: usize) -> (Self, Self) {
+        let (metric, metric_tail) = self.metric.split_at(Axis(0), rows);
+        let (cross, cross_tail) = self.cross.split_at(Axis(0), rows);
+        let (relaxation, relaxation_tail) = self.relaxation.split_at(Axis(0), rows);
+        let (dipole, dipole_tail) = self.dipole.map(|matrix| matrix.split_at(Axis(0), rows)).unzip();
+        (
+            Self { metric, cross, relaxation, dipole },
+            Self {
+                metric: metric_tail, cross: cross_tail, relaxation: relaxation_tail, dipole: dipole_tail,
+            },
+        )
+    }
+
+    fn store_geometry(&mut self, row: usize, column: CartesianColumn) {
+        self.metric.row_mut(row).scaled_add(1.0, &column.metric);
+        self.cross.row_mut(row).assign(&column.metric_cross);
+        if let Some(dipole) = &mut self.dipole {
+            for (target, value) in dipole.row_mut(row).iter_mut().zip(column.dipole) {
+                *target += value;
+            }
+        }
+    }
+
+    fn store_relaxation(
+        &mut self,
+        row: usize,
+        relaxed: Array1<f64>,
+        field_source: Option<&Matrix>,
+        amplitude: ArrayView1<'_, f64>,
+    ) {
+        self.relaxation.row_mut(row).assign(&relaxed);
+        if let (Some(dipole), Some(field)) = (&mut self.dipole, field_source) {
+            dipole.row_mut(row).scaled_add(-1.0, &field.t().dot(&amplitude));
+        }
+    }
+}
+
 struct ElectronicKernel<'a> {
     scc: NuclearPotentialResponse<'a>,
-    exchange: NuclearExchange,
-    exchange_owner: Fock,
+    exchange: &'a NuclearExchange,
+    exchange_owner: &'a Fock,
     input: DenseFockInput<'a>,
 }
 
 impl ElectronicKernel<'_> {
     fn apply<const N: usize>(&mut self, density: &[Matrix; N]) -> Result<[Matrix; N]> {
-        let mut fock = self.scc.apply(self.input.structure, density)?;
-        let exchange = self.exchange.jacobian(
-            &mut self.exchange_owner, self.input, density, self.scc.shell_charge_change(),
+        self.scc.prepare(self.input.structure, density);
+        let mut fock = self.exchange.jacobian(
+            self.exchange_owner, self.input, density, self.scc.shell_charge_change(),
         )?;
-        for (matrix, exchange) in fock.iter_mut().zip(exchange) {
-            *matrix += &exchange;
-        }
-        Ok(fock.try_into().expect("one response matrix per spin"))
+        self.scc.add_fock(&mut fock, None);
+        Ok(fock)
+    }
+
+    fn apply_and_contract<const N: usize>(
+        &mut self,
+        density: &[Matrix; N],
+        overlap_weight: &mut Matrix,
+    ) -> Result<([Matrix; N], Array1<f64>)> {
+        self.scc.prepare(self.input.structure, density);
+        let (mut fock, gradient) = self.exchange.jacobian_and_contract(
+            self.exchange_owner, self.input, density,
+            self.scc.shell_charge_change(), overlap_weight,
+        )?;
+        self.scc.add_fock(&mut fock, None);
+        Ok((fock, gradient))
     }
 
     fn apply_panel<const N: usize>(
@@ -107,17 +176,15 @@ impl ElectronicKernel<'_> {
         if let [density] = densities {
             return Ok(vec![self.apply(density)?]);
         }
-        let scc = self.scc.apply_panel(self.input.structure, densities)?;
+        let scc = self.scc.prepare_panel(self.input.structure, densities)?;
         let charges = scc.iter().map(|(_, charge)| charge.view()).collect::<Vec<_>>();
-        let exchange = self.exchange.jacobian_panel(
-            &mut self.exchange_owner, self.input, densities, &charges,
+        let mut fock = self.exchange.jacobian_panel(
+            self.exchange_owner, self.input, densities, &charges,
         )?;
-        scc.into_iter().zip(exchange).map(|((mut fock, _), exchange)| {
-            for (matrix, exchange) in fock.iter_mut().zip(exchange) {
-                *matrix += &exchange;
-            }
-            Ok(fock.try_into().expect("one response matrix per spin"))
-        }).collect()
+        for (matrix, (potential, _)) in fock.iter_mut().zip(scc) {
+            self.scc.add_fock(matrix, Some(&potential));
+        }
+        Ok(fock)
     }
 }
 
@@ -714,6 +781,7 @@ fn nuclear_response<const N: usize>(
     mut dipole: Option<DipoleResponse>,
     calculation: &GxtbCalculation,
     reference_energy: EnergyResult,
+    cache_limit: usize,
 ) -> Result<NuclearOrbitalResponse> {
     let dof = 3 * calculation.structure().natoms;
     let nao = calculation.basis().nao();
@@ -721,7 +789,7 @@ fn nuclear_response<const N: usize>(
     let pairs = response.pairs;
     // Cap the optional cache of Cartesian sources at 16 MiB.
     // Larger systems apply the transpose of the source map in AO space.
-    let mut cache = pairs.checked_mul(dof).filter(|&size| size <= RESPONSE_CACHE_ELEMENTS)
+    let cache = pairs.checked_mul(dof).filter(|&size| size <= cache_limit)
         .map(|_| Matrix::zeros((pairs, dof)));
     let mut energy_density = Matrix::zeros((nao, nao));
     for spin in &response.spins {
@@ -761,10 +829,10 @@ fn nuclear_response<const N: usize>(
     )?;
     let ranges = &response.ranges;
     let spins = &response.spins;
-    let mut electronic = ElectronicKernel {
-        scc: core.potential_response(exchange_input.structure, &potential, state),
-        exchange,
-        exchange_owner,
+    let build_kernel = || ElectronicKernel {
+        scc: core.potential_response(exchange_input.structure, &potential, N),
+        exchange: &exchange,
+        exchange_owner: &exchange_owner,
         input: exchange_input,
     };
     let field_mo: Option<[[Matrix; 3]; N]> = dipole.as_ref().map(|dipole| {
@@ -782,32 +850,33 @@ fn nuclear_response<const N: usize>(
         sources
     });
 
-    // The second metric derivative of C(S) uses the quadratic 3 X² / 8 term.
-    // Apply the transpose of the overlap tangent map to each matrix weight.
-    let mut metric = -weighted_second;
-    let mut relaxation = Matrix::zeros((dof, dof));
-    let mut residual_max = 0.0_f64;
-    let ao_elements = N.saturating_mul(nao).saturating_mul(nao).max(1);
-    let panel_width = (RESPONSE_CACHE_ELEMENTS / ao_elements).max(1).min(dof.max(1));
-    let mut panel = Matrix::zeros((pairs, if cache.is_none() { panel_width } else { 0 }).f());
-    for x in 0..dof {
+    let metric_tangent = |x| {
         let sx = first.direction(x);
         let x_mo: [Matrix; N] = std::array::from_fn(|s| spins[s].metric_chart(&sx));
-        let px_mo: [Matrix; N] = std::array::from_fn(|s| spins[s].metric_density(&x_mo[s]));
-        let px: [Matrix; N] = std::array::from_fn(|s| spins[s].metric_to_ao(&px_mo[s]));
-        let jpx = electronic.apply(&px)?;
+        let mut ir = [0.0; 3];
+        let px = std::array::from_fn(|s| {
+            let px_mo = spins[s].metric_density(&x_mo[s]);
+            if let Some(fields) = &field_mo {
+                for (value, field) in ir.iter_mut().zip(&fields[s]) {
+                    *value -= spins[s].contract_metric_density(&px_mo, field);
+                }
+            }
+            spins[s].metric_to_ao(&px_mo)
+        });
+        (CartesianMetric { overlap: sx, chart: x_mo, dipole: ir }, px)
+    };
+    let assemble = |x, tangent: CartesianMetric<N>, jpx: [Matrix; N]| -> Result<(Array1<f64>, CartesianColumn)> {
+        let CartesianMetric { overlap: sx, chart: x_mo, dipole: ir } = tangent;
         let mut weight = Matrix::zeros((nao, nao));
         let mut fock_weight = Matrix::zeros((nao, nao));
         let mut fock_x = core.direction(exchange_input.structure, &basis.descriptors.first, &potential, &sx, x)?;
-        let exchange_x = electronic.exchange.direction(
-            &mut electronic.exchange_owner, exchange_input, x, sx.view(),
-        )?;
+        let exchange_x = exchange.direction(&exchange_owner, exchange_input, x, sx.view())?;
         for (fock, exchange) in fock_x.iter_mut().zip(exchange_x) {
             *fock += &exchange;
         }
-        let mut source = Matrix::zeros((pairs, 1));
+        let mut source = Array1::zeros(pairs);
         for (s, spin) in spins.iter().enumerate() {
-            let mut column = source.slice_mut(s![ranges[s].clone(), 0]);
+            let mut column = source.slice_mut(s![ranges[s].clone()]);
             let jpx_mo = spin.metric_chart(&jpx[s]);
             let fock_mo = spin.metric_chart(&fock_x[s]);
             spin.add_perturbation(&jpx_mo, column.view_mut());
@@ -818,73 +887,133 @@ fn nuclear_response<const N: usize>(
                     * x_mo[s][[p.j, p.i]];
             }
             spin.remove_chemical_potential(column);
-            if let (Some(dipole), Some(fields)) = (&mut dipole, &field_mo) {
-                for (beta, field) in fields[s].iter().enumerate() {
-                    dipole.derivatives[[x, beta]] -= spin.contract_metric_density(&px_mo[s], field);
-                }
-            }
             let mut spin_weight = spin.metric_density(&jpx_mo);
             spin.add_metric_energy(&x_mo[s], &mut spin_weight);
             weight += &spin.metric_to_ao(&spin_weight);
             fock_weight += &spin.metric_to_ao(&spin.metric_density(&fock_mo));
         }
-        metric.row_mut(x).scaled_add(1.0, &first.contract(weight.view()));
-        let fock_cross = first.contract(fock_weight.view());
-        metric.row_mut(x).scaled_add(1.0, &fock_cross);
-        metric.column_mut(x).scaled_add(1.0, &fock_cross);
-
         if source.iter().any(|v| !v.is_finite()) {
             return Err(Error::Numerical("nonfinite nuclear response source".into()));
         }
-        if let Some(mixed) = &mut cache {
-            mixed.column_mut(x).assign(&source.column(0));
-        } else {
-            let lane = x % panel_width;
-            panel.column_mut(lane).zip_mut_with(&source.column(0), |r, &s| *r = -s);
-            if lane + 1 < panel_width && x + 1 < dof {
-                continue;
-            }
-            let rhs = panel.slice(s![.., ..=lane]).to_owned();
-            let (amplitudes, residual) = if lane == 0 {
-                response.solve(&rhs, |density| electronic.apply(density))?
-            } else {
-                response.solve_panel(&rhs, |density| electronic.apply_panel(density))?
-            };
-            residual_max = residual_max.max(residual);
-            for (offset, amplitude) in amplitudes.columns().into_iter().enumerate() {
-                let column = x - lane + offset;
-                let density = response.amplitude_density(amplitude);
-                let jvp = electronic.apply(&density)?;
-                let mut overlap_weight = Matrix::zeros((nao, nao));
-                for (s, (spin, fock)) in spins.iter().zip(&jvp).enumerate() {
-                    let mut weight = spin.metric_density(&spin.metric_chart(fock));
-                    spin.add_energy_density(amplitude.slice(s![ranges[s].clone()]), &mut weight);
-                    overlap_weight += &spin.metric_to_ao(&weight);
-                }
-                let mut row = electronic.scc.contract(&basis.descriptors.first, &mut overlap_weight)?;
-                row += &electronic.exchange.contract(
-                    &mut electronic.exchange_owner, exchange_input, &density,
-                    electronic.scc.shell_charge_change(), &mut overlap_weight,
-                )?;
-                row += &first.contract(overlap_weight.view());
-                relaxation.column_mut(column).assign(&row);
-                if let (Some(dipole), Some(field)) = (&mut dipole, &field_source) {
-                    dipole.derivatives.row_mut(column).scaled_add(-1.0, &field.t().dot(&amplitude));
-                }
-            }
+        Ok((source, CartesianColumn {
+            metric: first.contract(weight.view()),
+            metric_cross: first.contract(fock_weight.view()),
+            dipole: ir,
+        }))
+    };
+
+    let contract = |amplitude: ArrayView1<'_, f64>, electronic: &mut ElectronicKernel<'_>| {
+        let density = response.amplitude_density(amplitude);
+        let mut overlap_weight = Matrix::zeros((nao, nao));
+        let (jvp, mut row) = electronic.apply_and_contract(&density, &mut overlap_weight)?;
+        for (s, (spin, fock)) in spins.iter().zip(&jvp).enumerate() {
+            let mut weight = spin.metric_density(&spin.metric_chart(fock));
+            spin.add_energy_density(amplitude.slice(s![ranges[s].clone()]), &mut weight);
+            overlap_weight += &spin.metric_to_ao(&weight);
         }
-    }
+        row += &electronic.scc.contract(&density, &basis.descriptors.first, &mut overlap_weight)?;
+        row += &first.contract(overlap_weight.view());
+        Ok::<_, Error>(row)
+    };
+
+    let mut metric = -weighted_second;
+    let mut cross = Matrix::zeros((dof, dof));
+    let mut relaxation = Matrix::zeros((dof, dof).f());
+    let rows = CartesianRows {
+        metric: metric.view_mut(),
+        cross: cross.view_mut(),
+        relaxation: relaxation.view_mut().reversed_axes(),
+        dipole: dipole.as_mut().map(|dipole| dipole.derivatives.view_mut()),
+    };
+    let mut residual_max = 0.0_f64;
+
     if let Some(mixed) = cache {
+        let mut mixed = mixed;
+        let mut electronic = build_kernel();
+        let mut rows = rows;
+        for (x, mut target) in mixed.columns_mut().into_iter().enumerate() {
+            let (tangent, density) = metric_tangent(x);
+            let (source, column) = assemble(x, tangent, electronic.apply(&density)?)?;
+            target.assign(&source);
+            rows.store_geometry(x, column);
+        }
         for x in 0..dof {
             let rhs = -mixed.slice(s![.., x..=x]).to_owned();
             let (amplitude, residual) = response.solve(&rhs, |density| electronic.apply(density))?;
             residual_max = residual_max.max(residual);
-            relaxation.column_mut(x).assign(&mixed.t().dot(&amplitude.column(0)));
-            if let (Some(dipole), Some(field)) = (&mut dipole, &field_source) {
-                dipole.derivatives.row_mut(x).scaled_add(-1.0, &field.t().dot(&amplitude.column(0)));
+            let amplitude = amplitude.column(0);
+            rows.store_relaxation(x, mixed.t().dot(&amplitude), field_source.as_ref(), amplitude);
+        }
+    } else {
+        let ao_elements = N.saturating_mul(nao).saturating_mul(nao).max(1);
+        let panel_width = (RESPONSE_CACHE_ELEMENTS / ao_elements).max(1).min(dof.max(1));
+        let panel_count = dof.div_ceil(panel_width);
+        let workers = crate::parallel::thread_count(panel_count, panel_count, 1);
+        let run = |start: usize, mut rows: CartesianRows<'_>| -> Result<f64> {
+            let mut electronic = build_kernel();
+            let mut residual_max = 0.0_f64;
+            let count = rows.metric.nrows();
+            for row in (0..count).step_by(panel_width) {
+                let width = panel_width.min(count - row);
+                let mut rhs = Matrix::zeros((pairs, width).f());
+                let (tangents, density): (Vec<_>, Vec<_>) =
+                    (start + row..start + row + width).map(metric_tangent).unzip();
+                let applied = electronic.apply_panel(&density)?;
+                drop(density);
+                for (lane, (mut target, (tangent, jpx))) in rhs.columns_mut().into_iter()
+                    .zip(tangents.into_iter().zip(applied)).enumerate()
+                {
+                    let (source, column) = assemble(start + row + lane, tangent, jpx)?;
+                    target.zip_mut_with(&source, |r, &s| *r = -s);
+                    rows.store_geometry(row + lane, column);
+                }
+                let (amplitudes, residual) = if width == 1 {
+                    response.solve(&rhs, |density| electronic.apply(density))?
+                } else {
+                    response.solve_panel(&rhs, |density| electronic.apply_panel(density))?
+                };
+                residual_max = residual_max.max(residual);
+                for (lane, amplitude) in amplitudes.columns().into_iter().enumerate() {
+                    let relaxed = contract(amplitude, &mut electronic)?;
+                    rows.store_relaxation(row + lane, relaxed, field_source.as_ref(), amplitude);
+                }
             }
+            Ok(residual_max)
+        };
+        if workers == 1 {
+            residual_max = run(0, rows)?;
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                use std::sync::Mutex;
+                let mut rows = rows;
+                let mut start = 0;
+                let mut tasks = Vec::with_capacity(workers);
+                let mut output = Vec::with_capacity(workers);
+                for worker in 0..workers {
+                    let end = (((worker + 1) * panel_count / workers) * panel_width).min(dof);
+                    let (head, tail) = rows.split_at(end - start);
+                    tasks.push(Mutex::new(Some((start, head))));
+                    output.push(Mutex::new(Ok(0.0_f64)));
+                    rows = tail;
+                    start = end;
+                }
+                crate::parallel::parallel_for(workers, |worker| {
+                    let (start, rows) = tasks[worker].lock().expect("exclusive worker input")
+                        .take().expect("one row block per worker");
+                    *output[worker].lock().expect("exclusive worker output") = run(start, rows);
+                });
+                for result in output {
+                    residual_max = residual_max.max(result.into_inner().expect("worker completed")?);
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            unreachable!("WASM uses one CPU response worker");
         }
     }
+    // The metric contains the explicit Fock cross derivative on both axes.
+    metric += &cross;
+    metric += &cross.t();
     let dipole = dipole.map_or_else(|| Matrix::zeros((0, 3)), |d| d.derivatives);
     if relaxation
         .iter()
@@ -908,6 +1037,44 @@ fn nuclear_response<const N: usize>(
 mod tests {
     use super::*;
     use ndarray::array;
+
+    #[test]
+    fn streamed_nuclear_response_matches_cached_columns() {
+        use crate::xtb::{ElectronicTemperature, Gxtb};
+        use mctc::io::{Element, Structure};
+
+        let mut water = Structure::new(
+            vec![Element::O, Element::H, Element::H],
+            vec![[0.0, 0.0, 0.0].into(), [1.43, 0.0, 1.10].into(), [-1.43, 0.0, 1.10].into()],
+        ).unwrap();
+        water.total_charge = 1.0;
+        water.num_unpaired = 1;
+        let options = ScfOptions {
+            energy_tolerance: 1.0e-12,
+            density_tolerance: 1.0e-10,
+            electronic_temperature: ElectronicTemperature::Explicit(0.15),
+            ..Default::default()
+        };
+        let method = Gxtb::default().with_spin_polarization();
+        let mut calculation = method.prepare(water).unwrap();
+        let reference = calculation.converged_nuclear_energy(&options).unwrap();
+        let run = |limit| {
+            let NuclearReference::Unrestricted(_, spins, dipole) =
+                calculation.nuclear_reference(&options).unwrap()
+            else {
+                panic!("expected unrestricted g-xTB reference");
+            };
+            nuclear_response(spins, dipole, &calculation, reference.clone(), limit).unwrap()
+        };
+        let cached = run(RESPONSE_CACHE_ELEMENTS);
+        let streamed = run(0);
+        for (a, b) in [(&cached.relaxation, &streamed.relaxation), (&cached.metric, &streamed.metric),
+            (&cached.dipole_derivatives, &streamed.dipole_derivatives)]
+        {
+            let error = (a - b).iter().fold(0.0_f64, |norm, &value| norm.max(value.abs()));
+            assert!(error < 1.0e-8, "streamed response error {error:e}");
+        }
+    }
 
     #[test]
     fn batched_response_matches_a_direct_solve() {
@@ -1003,10 +1170,10 @@ impl GxtbCalculation {
         let energy = self.converged_nuclear_energy(options)?;
         match self.nuclear_reference(options)? {
             NuclearReference::Restricted(_, spins, dipole) => {
-                nuclear_response(spins, dipole, self, energy)
+                nuclear_response(spins, dipole, self, energy, RESPONSE_CACHE_ELEMENTS)
             }
             NuclearReference::Unrestricted(_, spins, dipole) => {
-                nuclear_response(spins, dipole, self, energy)
+                nuclear_response(spins, dipole, self, energy, RESPONSE_CACHE_ELEMENTS)
             }
         }
     }

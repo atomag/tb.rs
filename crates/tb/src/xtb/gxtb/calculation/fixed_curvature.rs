@@ -7,7 +7,8 @@ use crate::repulsion::gxtb::{repulsion_cartesian_response, GxtbRepulsionChargeLa
 use crate::electronic::integrals::{MullikenProjectionCache, SparseIntegralKernelCache};
 use crate::scf::dense_fock::DenseFockInput;
 use crate::scf::fock::{
-    build_final_fock_matrices_from_scratch_integrals_cached, prepare_shell_potential_for_fock,
+    add_scc_fock_tangent, build_final_fock_matrices_from_scratch_integrals_cached,
+    prepare_shell_potential_for_fock,
 };
 use crate::scf::potential::ScfPotentialScratch;
 use crate::xtb::acp::{AcpModel, AcpNuclearResponse, AcpParameters};
@@ -56,19 +57,17 @@ pub(in crate::xtb::gxtb) struct NuclearPotentialResponse<'a> {
     projection: MullikenProjectionCache,
     state: ElectronicState,
     scratch: ScfPotentialScratch,
-    zero: Array2<Real>,
 }
 
 impl NuclearPotentialResponse<'_> {
-    /// Apply the fixed-geometry SCC Jacobian in its shell and moment coordinates.
-    pub(in crate::xtb::gxtb) fn apply<const N: usize>(
+    /// Prepare the fixed-geometry SCC tangent in shell and moment coordinates.
+    pub(in crate::xtb::gxtb) fn prepare<const N: usize>(
         &mut self,
         structure: &Structure,
         density: &[Array2<Real>; N],
-    ) -> Result<Vec<Array2<Real>>> {
+    ) {
         let prepared = &self.core.prepared;
         let basis = &prepared.acp_basis;
-        let integrals = &prepared.scf_integrals;
         self.project_density(density);
         self.scratch.reset();
         for (channel, kernel) in self.charge.kernel.iter().enumerate() {
@@ -77,29 +76,22 @@ impl NuclearPotentialResponse<'_> {
         }
         self.core.multipole.apply_density_kernel(&self.state, &mut self.scratch);
         prepare_shell_potential_for_fock(&mut self.scratch, basis, structure);
-        build_final_fock_matrices_from_scratch_integrals_cached(
-            N, &self.zero, &integrals.overlap, &self.scratch, basis, integrals, &self.core.sparse_cache,
-        )
     }
 
     fn project_density(&mut self, density: &[Array2<Real>]) {
-        for (target, value) in self.state.density.iter_mut().zip(density) {
-            target.assign(value);
-        }
-        self.state.refresh_mulliken_channels_from_integrals_precomputed(
-            &self.core.prepared.scf_integrals, &self.core.sparse_cache, &self.projection,
+        self.state.refresh_mulliken_channels_for_density(
+            &self.core.prepared.scf_integrals, &self.core.sparse_cache, &self.projection, density,
         );
     }
 
     /// Apply the shell and moment kernels to all density sources in a panel.
-    pub(in crate::xtb::gxtb) fn apply_panel<const N: usize>(
+    pub(in crate::xtb::gxtb) fn prepare_panel<const N: usize>(
         &mut self,
         structure: &Structure,
         densities: &[[Array2<Real>; N]],
-    ) -> Result<Vec<(Vec<Array2<Real>>, Array1<Real>)>> {
+    ) -> Result<Vec<(ScfPotentialScratch, Array1<Real>)>> {
         let prepared = &self.core.prepared;
         let basis = &prepared.acp_basis;
-        let integrals = &prepared.scf_integrals;
         let moments = &self.core.multipole;
         let width = densities.len();
         let mut sources = Array2::zeros((moments.density_kernel().ncols(), width));
@@ -120,19 +112,27 @@ impl NuclearPotentialResponse<'_> {
         let shell_response = self.charge.kernel.iter().zip(&charge)
             .map(|(kernel, q)| multiply(kernel, q))
             .collect::<Result<Vec<_>>>()?;
-        (0..width).map(|column| {
-            self.scratch.reset();
+        Ok((0..width).map(|column| {
+            let mut potential = ScfPotentialScratch::new(structure, basis, N);
             for (channel, response) in shell_response.iter().enumerate() {
-                self.scratch.vsh.column_mut(channel).assign(&response.column(column));
+                potential.vsh.column_mut(channel).assign(&response.column(column));
             }
-            moments.write_density_potential(moment_response.column(column), &mut self.scratch);
-            prepare_shell_potential_for_fock(&mut self.scratch, basis, structure);
-            let fock = build_final_fock_matrices_from_scratch_integrals_cached(
-                N, &self.zero, &integrals.overlap, &self.scratch, basis, integrals,
-                &self.core.sparse_cache,
-            )?;
-            Ok((fock, charge[0].column(column).to_owned()))
-        }).collect()
+            moments.write_density_potential(moment_response.column(column), &mut potential);
+            prepare_shell_potential_for_fock(&mut potential, basis, structure);
+            (potential, charge[0].column(column).to_owned())
+        }).collect())
+    }
+
+    pub(in crate::xtb::gxtb) fn add_fock(
+        &self,
+        fock: &mut [Array2<Real>],
+        panel_potential: Option<&ScfPotentialScratch>,
+    ) {
+        let prepared = &self.core.prepared;
+        add_scc_fock_tangent(
+            fock, panel_potential.unwrap_or(&self.scratch), &prepared.acp_basis,
+            &prepared.scf_integrals,
+        );
     }
 
     pub(in crate::xtb::gxtb) fn shell_charge_change(&self) -> ArrayView1<'_, Real> {
@@ -143,11 +143,12 @@ impl NuclearPotentialResponse<'_> {
     /// Add its overlap weight to the metric part before contracting that map.
     pub(in crate::xtb::gxtb) fn contract(
         &self,
+        spin_density: &[Array2<Real>],
         normal_first: &Array2<Real>,
         overlap_weight: &mut Array2<Real>,
     ) -> Result<Array1<Real>> {
         let basis = &self.core.prepared.acp_basis;
-        let density = match self.state.density.as_slice() {
+        let density = match spin_density {
             [p] => std::borrow::Cow::Borrowed(p),
             [pa, pb] => std::borrow::Cow::Owned(pa + pb),
             _ => unreachable!("one or two nuclear response spin channels"),
@@ -169,7 +170,7 @@ impl NuclearPotentialResponse<'_> {
         for ((i, j), weight) in overlap_weight.indexed_iter_mut() {
             let (a, b) = (basis.ao2sh[i], basis.ao2sh[j]);
             *weight -= 0.5 * density[[i, j]] * (self.charge.base[0][a] + self.charge.base[0][b]);
-            if let [pa, pb] = self.state.density.as_slice() {
+            if let [pa, pb] = spin_density {
                 *weight -= 0.5 * (pa[[i, j]] - pb[[i, j]])
                     * (self.charge.base[1][a] + self.charge.base[1][b]);
             }
@@ -183,18 +184,25 @@ impl NuclearBasisTangents {
         &'a self,
         structure: &Structure,
         charge: &'a NuclearChargePotentials,
-        reference: &ElectronicState,
+        nspin: usize,
     ) -> NuclearPotentialResponse<'a> {
         let basis = &self.prepared.acp_basis;
-        let mut state = reference.clone();
-        state.n0sh.fill(0.0);
+        let nat = structure.natoms;
+        let mut state = ElectronicState::default();
+        state.nspin = nspin;
+        state.n0at.resize(nat, 0.0);
+        state.n0sh.clear();
+        state.qat = vec![Array1::zeros(nat); nspin];
+        state.qsh = vec![Array1::zeros(basis.nsh); nspin];
+        state.dpat = vec![Array2::zeros((3, nat)); nspin];
+        state.qpat = vec![Array2::zeros((6, nat)); nspin];
+        state.shell_to_atom.clone_from(&basis.sh2at);
         NuclearPotentialResponse {
             core: self,
             charge,
             projection: MullikenProjectionCache::from_basis(basis, basis.nsh, structure.natoms),
             state,
-            scratch: ScfPotentialScratch::new(structure, basis, reference.nspin),
-            zero: Array2::zeros(self.prepared.scf_integrals.overlap.dim()),
+            scratch: ScfPotentialScratch::new(structure, basis, nspin),
         }
     }
 

@@ -1,7 +1,6 @@
-use super::super::kernel::dense_fock::KfockResponseSources;
-use super::super::kernel::handoff::{
-    gxtb_get_kfock_scalar_response_from_prepared_products, kfock_shell_potential_tangent,
-};
+use super::super::kernel::dense_fock::{KfockCacheSources, KfockResponseSources, KfockResponseWeights};
+use super::super::kernel::handoff::gxtb_get_kfock_scalar_response_from_prepared_products;
+use super::super::kernel::source_stage::gxtb_kfock_onsite_fx_input_vectors;
 use super::super::periodic::truncated::{for_each_supported_pair, Radial, Truncation};
 use super::*;
 use crate::xtb::gxtb::orbital_response::NuclearEnergyTerm;
@@ -11,36 +10,101 @@ use crate::xtb::qvszp::{
 use nalgebra::Vector3;
 
 pub(crate) struct NuclearExchange {
-    density: Vec<GxtbKfockDensityEvaluation>,
+    density: Vec<NuclearSpinExchange>,
     shell_potential: Array1<Real>,
     radial: Vec<RadialPair>,
     atom_pairs: Vec<Vec<usize>>,
     overlap_support: MetricProductSupport,
     reference_overlap_support: Option<MetricProductSupport>,
+    response_weights: KfockResponseWeights,
     shell_charge_tangent: Array2<Real>,
     overlap_sources: Vec<Array2<Real>>,
     adjoint_scale: Real,
 }
 
+struct NuclearSpinExchange {
+    ps: Array2<Real>,
+    sp: Option<Array2<Real>>,
+    half_sps: Array2<Real>,
+    invariant: Array2<Real>,
+    accumulator: Array2<Real>,
+    onsite_inputs: GxtbKfockOnsiteFxInputVectors,
+    onsite_density_column: Array1<Real>,
+    onsite_ps_diagonal: Array1<Real>,
+}
+
+impl NuclearSpinExchange {
+    fn overlap_density(&self) -> ArrayView2<'_, Real> {
+        self.sp.as_ref().map_or_else(|| self.ps.t(), |sp| sp.view())
+    }
+
+    fn directional_reference<'a>(&'a self, kfock: &'a GxtbKfockDenseFock) -> KfockDirectionalReference<'a> {
+        KfockDirectionalReference {
+            ps: self.ps.view(),
+            sp: self.overlap_density(),
+            half_sps: self.half_sps.view(),
+            invariant: self.invariant.view(),
+            accumulator: self.accumulator.view(),
+            onsite_inputs: &self.onsite_inputs,
+            onsite_density_column: self.onsite_density_column.view(),
+            onsite_ps_diagonal: self.onsite_ps_diagonal.view(),
+            one_based_column: 1,
+            parameter_table: kfock.parameter_table.as_ref().expect("prepared exchange table"),
+            local: kfock.local_correction_scales.as_ref().expect("prepared exchange damping"),
+            fields: kfock.live_cache_fields.as_ref(),
+            rotational: kfock.live_rotational_shell_scales.as_ref().map(|scales| scales.view()),
+        }
+    }
+}
+
+struct ExchangeAdjoint<'a> {
+    gradient: Array1<Real>,
+    overlap_weight: &'a mut Array2<Real>,
+}
+
+type ExchangeSources = (KfockCacheSources, Arc<GxtbExactAoBlocks>);
+
 impl NuclearExchange {
     /// Differentiate the fixed-geometry cache with the reference fields intact.
     pub(crate) fn jacobian<const N: usize>(
         &self,
-        owner: &mut Fock,
+        owner: &Fock,
         input: DenseFockInput<'_>,
         density: &[Array2<Real>; N],
         charge: ArrayView1<'_, Real>,
     ) -> Result<[Array2<Real>; N]> {
-        self.jacobian_with_products(owner, input, density, charge, std::array::from_fn(|_| None))
+        self.jacobian_with_products(
+            owner, input, density, charge, std::array::from_fn(|_| None), None,
+        )
+    }
+
+    /// Apply the Jacobian and the Cartesian transpose to one density tangent.
+    pub(crate) fn jacobian_and_contract<const N: usize>(
+        &self,
+        owner: &Fock,
+        input: DenseFockInput<'_>,
+        density: &[Array2<Real>; N],
+        charge: ArrayView1<'_, Real>,
+        overlap_weight: &mut Array2<Real>,
+    ) -> Result<([Array2<Real>; N], Array1<Real>)> {
+        let mut adjoint = ExchangeAdjoint {
+            gradient: Array1::zeros(3 * input.structure.natoms),
+            overlap_weight,
+        };
+        let fock = self.jacobian_with_products(
+            owner, input, density, charge, std::array::from_fn(|_| None), Some(&mut adjoint),
+        )?;
+        Ok((fock, adjoint.gradient))
     }
 
     pub(crate) fn jacobian_panel<const N: usize>(
         &self,
-        owner: &mut Fock,
+        owner: &Fock,
         input: DenseFockInput<'_>,
         density: &[[Array2<Real>; N]],
         charge: &[ArrayView1<'_, Real>],
     ) -> Result<Vec<[Array2<Real>; N]>> {
+        // Dense overlaps already use one full GEMM per product.
         let Some(support) = &self.reference_overlap_support else {
             return density.iter().zip(charge)
                 .map(|(p, &q)| self.jacobian(owner, input, p, q)).collect();
@@ -66,75 +130,158 @@ impl NuclearExchange {
                     &half.slice(s![rows, ..]) * 0.5));
             }
         }
+        let kfock = owner.kfock().expect("prepared combined exchange");
         let mut products = products.map(Vec::into_iter);
-        density.iter().zip(charge).map(|(p, &q)| {
+        let mut sources = Vec::with_capacity(width);
+        for (p, &q) in density.iter().zip(charge) {
             let products = std::array::from_fn(|spin| products[spin].next());
-            self.jacobian_with_products(owner, input, p, q, products)
+            sources.push(self.prepare_jacobian_sources(kfock, input, p, q, products, None)?);
+        }
+        // For symmetric S, S B = (Bᵀ S)ᵀ. Stack the transposes so each
+        // supported overlap tile can serve every lane in one GEMM.
+        let mut lowered = Array2::zeros(stacked.dim());
+        for spin in 0..N {
+            for (lane, channel) in sources.iter_mut().enumerate() {
+                let invariant = channel[spin].0.invariant.take().expect("full exchange source");
+                stacked.slice_mut(s![lane * nao..(lane + 1) * nao, ..]).assign(&invariant.t());
+            }
+            lowered.fill(0.0);
+            support.add_right_product(&mut lowered, stacked.view(), input.overlap.view(), 0.5)?;
+            for (lane, channel) in sources.iter_mut().enumerate() {
+                let rows = lane * nao..(lane + 1) * nao;
+                channel[spin].0.accumulator.scaled_add(1.0, &lowered.slice(s![rows.clone(), ..]).t());
+                stacked.slice_mut(s![rows, ..]).assign(&channel[spin].0.accumulator);
+            }
+            lowered.fill(0.0);
+            support.add_right_product(&mut lowered, stacked.view(), input.overlap.view(), 1.0)?;
+            for (lane, channel) in sources.iter_mut().enumerate() {
+                let rows = lane * nao..(lane + 1) * nao;
+                channel[spin].0.sandwich.scaled_add(1.0, &lowered.slice(s![rows, ..]));
+            }
+        }
+        sources.into_iter().map(|channel| {
+            let handoff = Self::shell_handoff(&channel, input.basis.nsh);
+            let mut fock = std::array::from_fn(|_| Array2::default((0, 0)));
+            for ((sources, blocks), target) in channel.into_iter().zip(&mut fock) {
+                *target = sources.finish(
+                    input.overlap.view(), input.basis, N, &blocks, Some(support), Some(handoff.view()),
+                )?.0;
+            }
+            Ok(fock)
         }).collect()
     }
 
     fn jacobian_with_products<const N: usize>(
         &self,
-        owner: &mut Fock,
+        owner: &Fock,
         input: DenseFockInput<'_>,
         density: &[Array2<Real>; N],
         charge: ArrayView1<'_, Real>,
         products: [Option<(Array2<Real>, Array2<Real>)>; N],
+        mut adjoint: Option<&mut ExchangeAdjoint<'_>>,
     ) -> Result<[Array2<Real>; N]> {
         let basis = input.basis;
-        let kfock = owner.kfock_mut().expect("prepared combined exchange");
-        let fields = kfock.live_cache_fields.as_ref().ok_or_else(|| {
-            Error::InvalidInput("missing live exchange response fields".into())
-        })?;
-        let fields_x = prepare_gxtb_kfock_live_cache_directional_derivatives(basis, fields, charge)?;
-        let rotational = fields_x.rotational_shell_scales.as_slice().expect("owned shell scales");
-        let mut handoff = Array1::zeros(basis.nsh);
+        let kfock = owner.kfock().expect("prepared combined exchange");
+        let sources = self.prepare_jacobian_sources(
+            kfock, input, density, charge, products, adjoint.as_deref_mut(),
+        )?;
+        let handoff = Self::shell_handoff(&sources, basis.nsh);
         let mut fock = std::array::from_fn(|_| Array2::default((0, 0)));
-        for (s, (((reference, prepared), tangent), products)) in input.density.iter()
-            .zip(&self.density).zip(density).zip(products).enumerate()
-        {
-            let families = &prepared.onsite_ri_bo_sources.source_families;
-            let sp = families.overlap_density_source.view();
-            let sps = families.half_overlap_density_overlap_source.view();
-            let blocks = kfock.exact_blocks_for_density(tangent.view(), input.overlap.view())?;
-            let response = KfockResponseSources {
-                reference: [reference.view(), sp, sps],
-                onsite: &prepared.source_stage.onsite_fx_inputs,
-                lambda: fields_x.lambda_cache.view(),
-                rotational,
-                overlap_support: self.reference_overlap_support.as_ref(),
-                tangent_products: products,
-            };
-            let (cache, scalar) = kfock.production_cache_with_reference(
-                input.structure, basis, input.overlap.view(), tangent.view(), N, Some(&blocks),
-                Some(response),
-            )?;
-            handoff += &scalar;
-            fock[s] = cache;
+        for (((sources, blocks), tangent), target) in sources.into_iter().zip(density).zip(&mut fock) {
+            *target = kfock.lower_cache_sources(
+                basis, input.overlap.view(), tangent.view(), N, &blocks,
+                self.reference_overlap_support.as_ref(), sources, Some(handoff.view()),
+            )?.0;
         }
-        for matrix in &mut fock {
-            for mu in 0..basis.nao {
-                for nu in mu..basis.nao {
-                    let weight = handoff[basis.ao2sh[mu]] + handoff[basis.ao2sh[nu]];
-                    let value = matrix[[mu, nu]] - 0.5 * input.overlap[[mu, nu]] * weight;
-                    matrix[[mu, nu]] = value;
-                    matrix[[nu, mu]] = value;
+        if let Some(adjoint) = adjoint {
+            for ((i, j), weight) in adjoint.overlap_weight.indexed_iter_mut() {
+                let shell = basis.ao2sh[j];
+                for (p, dp) in input.density.iter().zip(density) {
+                    *weight -= dp[[j, i]] * self.shell_potential[shell] + p[[j, i]] * handoff[shell];
                 }
             }
         }
         Ok(fock)
     }
 
+    fn prepare_jacobian_sources<const N: usize>(
+        &self,
+        kfock: &GxtbKfockDenseFock,
+        input: DenseFockInput<'_>,
+        density: &[Array2<Real>; N],
+        charge: ArrayView1<'_, Real>,
+        products: [Option<(Array2<Real>, Array2<Real>)>; N],
+        mut adjoint: Option<&mut ExchangeAdjoint<'_>>,
+    ) -> Result<Vec<ExchangeSources>> {
+        let basis = input.basis;
+        let fields = kfock.live_cache_fields.as_ref().ok_or_else(|| {
+            Error::InvalidInput("missing live exchange response fields".into())
+        })?;
+        let fields_x = prepare_gxtb_kfock_live_cache_directional_derivatives(basis, fields, charge)?;
+        let rotational = fields_x.rotational_shell_scales.as_slice().expect("owned shell scales");
+        let mut output = Vec::with_capacity(N);
+        for (s, (((reference, prepared), tangent), products)) in input.density.iter()
+            .zip(&self.density).zip(density).zip(products).enumerate()
+        {
+            let sp = prepared.overlap_density();
+            let sps = prepared.half_sps.view();
+            let blocks = kfock.exact_response_blocks(tangent.view(), input.overlap.view())?;
+            let products = if let Some(adjoint) = adjoint.as_deref_mut() {
+                let (ps, half) = if let Some(products) = products {
+                    products
+                } else if let Some(support) = &self.reference_overlap_support {
+                    let ps = support.right_product(tangent.view(), input.overlap.view())?;
+                    let half = support.right_product(ps.t(), input.overlap.view())? * 0.5;
+                    (ps, half)
+                } else {
+                    let ps = blocks.product(tangent.view(), input.overlap.view())?;
+                    let half = blocks.symmetric_product(ps.t(), input.overlap.view())? * 0.5;
+                    (ps, half)
+                };
+                self.contract_spin(
+                    kfock, basis, input.structure.natoms, s, reference.view(), tangent.view(),
+                    ps.view(), half.view(), &fields_x, adjoint,
+                )?;
+                Some((ps, half))
+            } else {
+                products
+            };
+            let response = KfockResponseSources {
+                reference: [reference.view(), sp, sps],
+                onsite: &prepared.onsite_inputs,
+                lambda: fields_x.lambda_cache.view(),
+                rotational,
+                overlap_support: self.reference_overlap_support.as_ref(),
+                tangent_products: products,
+                weights: &self.response_weights,
+            };
+            let sources = kfock.prepare_cache_sources(
+                input.structure, basis, input.overlap.view(), tangent.view(), N, &blocks,
+                Some(response),
+            )?;
+            output.push((sources, blocks));
+        }
+        Ok(output)
+    }
+
+    fn shell_handoff(sources: &[ExchangeSources], nsh: usize) -> Array1<Real> {
+        let mut handoff = Array1::zeros(nsh);
+        for (sources, _) in sources {
+            handoff += &sources.scalar();
+        }
+        handoff
+    }
+
     /// Stream the full exchange Fock derivative, including its shell handoff.
     pub(crate) fn direction(
         &self,
-        owner: &mut Fock,
+        owner: &Fock,
         input: DenseFockInput<'_>,
         x: usize,
         sx: ArrayView2<'_, Real>,
     ) -> Result<Vec<Array2<Real>>> {
         let basis = input.basis;
-        let kfock = owner.kfock_mut().expect("prepared combined exchange");
+        let kfock = owner.kfock().expect("prepared combined exchange");
         let (atom, axis) = (x / 3, x % 3);
         let mut gamma = Array2::zeros((basis.nsh, basis.nsh));
         let mut bo = Array2::zeros((input.structure.natoms, input.structure.natoms));
@@ -157,7 +304,7 @@ impl NuclearExchange {
         for (p, prepared) in input.density.iter().zip(&self.density) {
             fock.push(live_qsh_kfock_directional_fock_products(
                 kfock, input, p.view(), sx, KfockGammaDerivative::Shell(gamma.view()),
-                bo.view(), true, None, Some(prepared),
+                bo.view(), true, None, prepared.directional_reference(kfock),
                 Some(KfockCartesianProducts {
                     atom,
                     metric: &self.overlap_support,
@@ -180,103 +327,75 @@ impl NuclearExchange {
 
     /// Apply the transpose of the explicit exchange Fock derivative.
     /// Differentiate the overlap and radial energy adjoints in the density direction.
-    pub(crate) fn contract<const N: usize>(
+    fn contract_spin(
         &self,
-        owner: &mut Fock,
-        input: DenseFockInput<'_>,
-        density: &[Array2<Real>; N],
-        charge: ArrayView1<'_, Real>,
-        overlap_weight: &mut Array2<Real>,
-    ) -> Result<Array1<Real>> {
-        let basis = input.basis;
-        let kfock = owner.kfock_mut().expect("prepared combined exchange");
-        let blocks = density.iter().map(|p| {
-            kfock.exact_blocks_for_density(p.view(), input.overlap.view())
-        }).collect::<Result<Vec<_>>>()?;
+        kfock: &GxtbKfockDenseFock,
+        basis: &BasisSet,
+        natoms: usize,
+        spin: usize,
+        p: ArrayView2<'_, Real>,
+        dp: ArrayView2<'_, Real>,
+        ps_x: ArrayView2<'_, Real>,
+        half_x: ArrayView2<'_, Real>,
+        fields_x: &GxtbKfockLiveCacheDirectionalDerivatives,
+        adjoint: &mut ExchangeAdjoint<'_>,
+    ) -> Result<()> {
         let fields = kfock.live_cache_fields.as_ref().expect("prepared exchange fields");
         let table = kfock.parameter_table.as_ref().expect("prepared exchange table");
         let local = kfock.local_correction_scales.as_ref().expect("prepared exchange damping");
         let rotational = kfock.live_rotational_shell_scales.as_ref().expect("prepared exchange scales");
-        let fields_x = prepare_gxtb_kfock_live_cache_directional_derivatives(basis, fields, charge)?;
-        let spin_scale = gxtb_get_kfock_spin_scale(N)?;
         let zero_gamma = Array2::zeros((basis.nsh, basis.nsh));
-        let zero_bo = Array2::zeros((input.structure.natoms, input.structure.natoms));
-        let mut gradient = Array1::zeros(3 * input.structure.natoms);
-        let mut handoff = Array1::zeros(basis.nsh);
-        for s in 0..N {
-            let p = input.density[s].view();
-            let dp = density[s].view();
-            let prepared = &self.density[s];
-            let ref_sources = &prepared.onsite_ri_bo_sources.source_families;
-            let sp = ref_sources.overlap_density_source.view();
-            let half = ref_sources.half_overlap_density_overlap_source.view();
-            let (ps_x, half_x) = if let Some(support) = &self.reference_overlap_support {
-                let ps_x = support.right_product(dp, input.overlap.view())?;
-                let half_x = support.right_product(ps_x.t(), input.overlap.view())? * 0.5;
-                (ps_x, half_x)
-            } else {
-                let ps_x = blocks[s].product(dp, input.overlap.view())?;
-                let half_x = blocks[s].symmetric_product(ps_x.t(), input.overlap.view())? * 0.5;
-                (ps_x, half_x)
-            };
-            let first = gxtb_kfock_overlap_density_source_directional_derivative(
-                basis, sp, sp.t(), ps_x.t(), ps_x.view(), zero_bo.view(), table, zero_gamma.view(),
-                local, fields, rotational.view(), Some(&fields_x),
-            )?;
-            let invariant = gxtb_kfock_invariant_product_source_directional_derivative(
-                basis, p, Some(dp), table, zero_gamma.view(), fields, rotational.view(), Some(&fields_x),
-            )?;
-            let mut live = self.overlap_support.product(p, first.view())?;
-            self.overlap_support.add_product(&mut live, sp.t(), invariant.view())?;
-            let vectors = &prepared.source_stage.onsite_fx_vectors;
-            let onsite_p = kfock_onsite_overlap_column(basis, dp, fields.charge_scaled_lambda.view())?
-                + kfock_onsite_overlap_column(basis, p, fields_x.lambda_cache.view())?;
-            let onsite_ps = kfock_onsite_overlap_column(
-                basis, ps_x.view(), fields.charge_scaled_lambda.view(),
-            )? + kfock_onsite_overlap_column(basis, sp.t(), fields_x.lambda_cache.view())?;
-            *overlap_weight += &metric_overlap_handoff(
-                &self.overlap_support, dp, ps_x.view(), self.overlap_sources[s].view(),
-                vectors.onsite_fx_density_column.view(),
-                vectors.onsite_fx_density_overlap_diagonal.view(), self.adjoint_scale,
-            )?;
-            *overlap_weight += &add_metric_overlap_columns(
-                live, p, sp.t(), onsite_p.view(),
-                onsite_ps.view(), self.adjoint_scale,
-            );
-            handoff += &kfock_shell_potential_tangent(
-                basis, [p, sp, half], Some(dp), ps_x.t(), half_x.view(), fields, spin_scale,
-            )?;
+        let zero_bo = Array2::zeros((natoms, natoms));
+        let prepared = &self.density[spin];
+        let sp = prepared.overlap_density();
+        let half = prepared.half_sps.view();
+        let first = gxtb_kfock_overlap_density_source_directional_derivative(
+            basis, sp, sp.t(), ps_x.t(), ps_x, zero_bo.view(), table, zero_gamma.view(),
+            local, fields, rotational.view(), Some(fields_x),
+        )?;
+        let invariant = gxtb_kfock_invariant_product_source_directional_derivative(
+            basis, p, Some(dp), table, zero_gamma.view(), fields, rotational.view(), Some(fields_x),
+        )?;
+        let mut live = self.overlap_support.product(p, first.view())?;
+        self.overlap_support.add_product(&mut live, sp.t(), invariant.view())?;
+        let onsite_p = kfock_onsite_overlap_column(basis, dp, fields.charge_scaled_lambda.view())?
+            + kfock_onsite_overlap_column(basis, p, fields_x.lambda_cache.view())?;
+        let onsite_ps = kfock_onsite_overlap_column(
+            basis, ps_x, fields.charge_scaled_lambda.view(),
+        )? + kfock_onsite_overlap_column(basis, sp.t(), fields_x.lambda_cache.view())?;
+        *adjoint.overlap_weight += &metric_overlap_handoff(
+            &self.overlap_support, dp, ps_x, self.overlap_sources[spin].view(),
+            prepared.onsite_density_column.view(),
+            prepared.onsite_ps_diagonal.view(), self.adjoint_scale,
+        )?;
+        *adjoint.overlap_weight += &add_metric_overlap_columns(
+            live, p, sp.t(), onsite_p.view(),
+            onsite_ps.view(), self.adjoint_scale,
+        );
 
-            for pair in &self.radial {
-                let mut radial = 0.0;
-                for ((a, b), &gamma) in pair.gamma_first.indexed_iter() {
-                    let a = basis.ish_at[pair.i] + a;
-                    let b = basis.ish_at[pair.j] + b;
-                    let a = basis.iao_sh[a]..basis.iao_sh[a] + basis.nao_sh[a];
-                    let b = basis.iao_sh[b]..basis.iao_sh[b] + basis.nao_sh[b];
-                    for i in a {
-                        for j in b.clone() {
-                            let mixed = ps_x[[i, j]] * sp[[i, j]] + sp[[j, i]] * ps_x[[j, i]];
-                            let sandwich = dp[[i, j]] * half[[i, j]] + p[[i, j]] * half_x[[i, j]];
-                            radial += (2.0 * gamma - 8.0 * pair.bo_first) * mixed
-                                + 4.0 * gamma * sandwich;
-                        }
+        for pair in &self.radial {
+            let mut radial = 0.0;
+            for ((a, b), &gamma) in pair.gamma_first.indexed_iter() {
+                let a = basis.ish_at[pair.i] + a;
+                let b = basis.ish_at[pair.j] + b;
+                let a = basis.iao_sh[a]..basis.iao_sh[a] + basis.nao_sh[a];
+                let b = basis.iao_sh[b]..basis.iao_sh[b] + basis.nao_sh[b];
+                for i in a {
+                    for j in b.clone() {
+                        let mixed = ps_x[[i, j]] * sp[[i, j]] + sp[[j, i]] * ps_x[[j, i]];
+                        let sandwich = dp[[i, j]] * half[[i, j]] + p[[i, j]] * half_x[[i, j]];
+                        radial += (2.0 * gamma - 8.0 * pair.bo_first) * mixed
+                            + 4.0 * gamma * sandwich;
                     }
                 }
-                for (a, &unit) in pair.unit.iter().enumerate() {
-                    let value = self.adjoint_scale * radial * unit;
-                    gradient[3 * pair.i + a] += value;
-                    gradient[3 * pair.j + a] -= value;
-                }
+            }
+            for (a, &unit) in pair.unit.iter().enumerate() {
+                let value = self.adjoint_scale * radial * unit;
+                adjoint.gradient[3 * pair.i + a] += value;
+                adjoint.gradient[3 * pair.j + a] -= value;
             }
         }
-        for ((i, j), weight) in overlap_weight.indexed_iter_mut() {
-            let shell = basis.ao2sh[j];
-            for (p, dp) in input.density.iter().zip(density) {
-                *weight -= dp[[j, i]] * self.shell_potential[shell] + p[[j, i]] * handoff[shell];
-            }
-        }
-        Ok(gradient)
+        Ok(())
     }
 }
 
@@ -319,10 +438,17 @@ impl Fock {
         let metric_support = overlap_first.product_support(basis);
         let mut overlap_adjoint = Array2::zeros(input.overlap.dim());
         let mut overlap_sources = Vec::with_capacity(input.nspin);
+        let mut accumulators = Vec::with_capacity(input.nspin);
         let mut shell_adjoint = Array1::zeros(basis.nsh);
         for (density, spin) in input.density.iter().zip(&prepared) {
-            let source = &spin.overlap_density_hadamard_source
-                + &spin.exact_blocks.product(input.overlap.view(), spin.density_hadamard_source.view())?;
+            let product = spin.exact_blocks.product(input.overlap.view(), spin.density_hadamard_source.view())?;
+            let source = &spin.overlap_density_hadamard_source + &product;
+            let mut accumulator = spin.overlap_density_hadamard_source.clone();
+            accumulator.scaled_add(0.5, &product);
+            gxtb_kfock_add_symmetric_onsite_source(
+                &mut accumulator, input.overlap.view(), spin.onsite_fx_density_column.view(),
+            )?;
+            accumulators.push(accumulator);
             overlap_adjoint += &kfock_lower_overlap_handoff(
                 &spin.exact_blocks, density.view(), spin.density_overlap.view(), source.view(),
                 spin.onsite_fx_density_column.view(), spin.onsite_fx_density_overlap_diagonal.view(),
@@ -358,25 +484,47 @@ impl Fock {
             atom_pairs[pair.i].push(index);
             atom_pairs[pair.j].push(index);
         }
-        let table = kfock
-            .parameter_table
-            .as_ref()
-            .expect("prepared exchange table");
-        let local = kfock
-            .local_correction_scales
-            .as_ref()
-            .expect("prepared exchange damping");
-        let rotational = kfock
-            .live_rotational_shell_scales
-            .as_ref()
-            .expect("prepared rotational exchange");
+        let response_weights = kfock.response_weights(input.structure, basis)?;
         let shell_charge_tangent = input.density.iter().take(input.nspin)
             .map(|p| overlap_first.shell_charge_derivatives(p.view(), basis.nsh))
             .reduce(|total, spin| total + spin)
             .expect("at least one exchange density channel");
+        // The held-field term is quadratic in S. In local coordinates each
+        // tangent touches one atom and its overlap neighbors.
+        let extent = dof + input.structure.natoms;
+        let mut held = Array2::zeros((extent, extent));
+        for coordinate in 0..extent {
+            let atom = if coordinate < dof { coordinate / 3 } else { coordinate - dof };
+            let (first_ao, last_ao) = active_atom_ao_range(basis, atom)?;
+            let aos = first_ao..last_ao;
+            let mut inner = metric_support.row_support(first_ao).to_vec();
+            if !inner.iter().any(|span| span.contains(&first_ao)) {
+                let index = inner.partition_point(|span| span.end <= first_ao);
+                inner.insert(index, aos.clone());
+            }
+            let sx = overlap_first.local_direction(coordinate);
+            for (density, spin) in input.density.iter().zip(&prepared) {
+                let p = density.view();
+                let ps_x = metric_support.right_atom_product(p, sx.view(), aos.clone())?;
+                let first = response_weights.overlap_source(ps_x.t(), ps_x.view());
+                let mut weight = Array2::zeros(input.overlap.dim());
+                metric_support.add_product_on_inner(&mut weight, p, first.view(), &inner)?;
+                metric_support.add_product_on_inner(
+                    &mut weight, ps_x.view(), spin.density_hadamard_source.view(), &inner,
+                )?;
+                let onsite = kfock_onsite_overlap_column(
+                    basis, ps_x.view(), fields.charge_scaled_lambda.view(),
+                )?;
+                let tangent = overlap_first.contract_local_with(overlap_handoff_weight(
+                    weight.view(), p, ps_x.view(), spin.onsite_fx_density_column.view(),
+                    onsite.view(), adjoint_scale,
+                ));
+                held.column_mut(coordinate).scaled_add(1.0, &tangent);
+            }
+        }
+        overlap_first.add_local_curvature(&held, &mut hessian)?;
         let mut mixed = Array2::<Real>::zeros((dof, dof));
         for x in 0..dof {
-            let sx = overlap_first.direction(x);
             let atom = x / 3;
             let start = basis.ish_at[atom];
             let stop = start + basis.nsh_at[atom];
@@ -400,40 +548,6 @@ impl Fock {
             )?;
             for (density, spin) in input.density.iter().zip(&prepared) {
                 let density = density.view();
-                // A Cartesian tangent can couple the exact blocks at the reference.
-                let blocks = spin.exact_blocks.merged_with_joint_support(density, sx.view())?;
-                let ps_x = metric_support.right_product(density, sx.view())?;
-                let first = gxtb_kfock_overlap_density_source_from_prepared_fields_in_blocks(
-                    basis,
-                    ps_x.t(),
-                    ps_x.view(),
-                    table,
-                    local,
-                    fields,
-                    rotational.view(),
-                    input.structure.periodic,
-                    &blocks,
-                )?;
-                // Use P(S' I) = (P S')I and compute only the metric blocks.
-                let mut held = metric_support.product(density, first.view())?;
-                metric_support.add_product(
-                    &mut held, ps_x.view(), spin.density_hadamard_source.view(),
-                )?;
-                let onsite = kfock_onsite_overlap_column(
-                    basis,
-                    ps_x.view(),
-                    fields.charge_scaled_lambda.view(),
-                )?;
-                let held = contract_overlap_handoff(
-                    overlap_first,
-                    held.view(),
-                    density,
-                    ps_x.view(),
-                    spin.onsite_fx_density_column.view(),
-                    onsite.view(),
-                    adjoint_scale,
-                );
-
                 let (first, product) = radial_source_tangents(
                     basis, start..stop, density, spin.overlap_density(),
                     gamma_x.view(), bo_x.view(), &fields_x,
@@ -452,16 +566,14 @@ impl Fock {
                     spin.density_overlap.view(),
                     fields_x.lambda_cache.view(),
                 )?;
-                let live = contract_overlap_handoff(
-                    overlap_first,
+                let live = overlap_first.contract_with(overlap_handoff_weight(
                     live.view(),
                     density,
                     spin.density_overlap.view(),
                     onsite_p.view(),
                     onsite_ps.view(),
                     adjoint_scale,
-                );
-                hessian.column_mut(x).scaled_add(1.0, &held);
+                ));
                 mixed.column_mut(x).scaled_add(1.0, &live);
             }
         }
@@ -476,13 +588,34 @@ impl Fock {
                 "nonfinite combined exchange curvature".into(),
             ));
         }
+        // Retain the fixed reference products used by both directions.
+        // The nuclear response does not need the full exchange replay.
+        let density = prepared.into_iter().zip(accumulators).zip(input.density).map(
+            |((spin, accumulator), density)| {
+                let product = &spin.density_overlap * input.overlap;
+                let onsite_inputs = gxtb_kfock_onsite_fx_input_vectors(
+                    density.view(), 1, spin.density_overlap.view(), product.view(),
+                )?;
+                Ok(NuclearSpinExchange {
+                    ps: spin.density_overlap,
+                    sp: spin.overlap_density_owned,
+                    half_sps: spin.half_overlap_density_overlap,
+                    invariant: spin.density_hadamard_source,
+                    accumulator,
+                    onsite_inputs,
+                    onsite_density_column: spin.onsite_fx_density_column,
+                    onsite_ps_diagonal: spin.onsite_fx_density_overlap_diagonal,
+                })
+            },
+        ).collect::<Result<Vec<_>>>()?;
         let response = NuclearExchange {
-            density: kfock_density_evaluations_for_input(kfock, input)?,
+            density,
             shell_potential: shell_adjoint,
             radial: pairs,
             atom_pairs,
             overlap_support: metric_support,
             reference_overlap_support: MetricProductSupport::from_overlap(basis, input.overlap.view()),
+            response_weights,
             shell_charge_tangent,
             overlap_sources,
             adjoint_scale,
@@ -492,21 +625,20 @@ impl Fock {
 }
 
 /// Evaluate the symmetrized weight at the overlap tangent blocks.
-fn contract_overlap_handoff(
-    metric: &MetricTangents,
-    destination: ArrayView2<'_, Real>,
-    density: ArrayView2<'_, Real>,
-    density_overlap: ArrayView2<'_, Real>,
-    onsite_density: ArrayView1<'_, Real>,
-    onsite_density_overlap: ArrayView1<'_, Real>,
+fn overlap_handoff_weight<'a>(
+    destination: ArrayView2<'a, Real>,
+    density: ArrayView2<'a, Real>,
+    density_overlap: ArrayView2<'a, Real>,
+    onsite_density: ArrayView1<'a, Real>,
+    onsite_density_overlap: ArrayView1<'a, Real>,
     scale: Real,
-) -> Array1<Real> {
-    let entry = |i, j| {
+) -> impl Fn(usize, usize) -> Real + 'a {
+    let entry = move |i, j| {
         destination[[i, j]]
             + 0.5 * density[[i, j]] * onsite_density_overlap[j]
             + 0.5 * density_overlap[[i, j]] * onsite_density[j]
     };
-    metric.contract_with(|i, j| scale * (entry(i, j) + entry(j, i)))
+    move |i, j| scale * (entry(i, j) + entry(j, i))
 }
 
 fn radial_source_tangents(

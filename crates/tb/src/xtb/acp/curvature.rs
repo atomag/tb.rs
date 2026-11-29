@@ -6,7 +6,8 @@ use ndarray::s;
 use std::ops::Range;
 
 pub(crate) struct AcpNuclearResponse {
-    nao: usize,
+    ao_atoms: Vec<usize>,
+    ao_motion: [Array2<Real>; 4],
     blocks: Vec<AcpNuclearBlock>,
     groups: Vec<AcpNuclearGroup>,
 }
@@ -15,10 +16,40 @@ struct AcpNuclearGroup {
     atom: usize,
     blocks: Range<usize>,
     aos: Vec<usize>,
+    ao_span: Option<Range<usize>>,
     offsets: Vec<usize>,
     overlap: Array2<Real>,
     level: Real,
     level_cn: Real,
+}
+
+impl AcpNuclearGroup {
+    fn add_product(&self, target: &mut Array2<Real>, product: ArrayView2<'_, Real>, scale: Real) {
+        if let Some(span) = &self.ao_span {
+            target.slice_mut(s![span.clone(), span.clone()]).scaled_add(scale, &product);
+            return;
+        }
+        for (row, &i) in product.rows().into_iter().zip(&self.aos) {
+            let mut target = target.row_mut(i);
+            for (&value, &j) in row.iter().zip(&self.aos) {
+                target[j] += scale * value;
+            }
+        }
+    }
+
+    fn project_weight(&self, weight: ArrayView2<'_, Real>) -> Result<Array2<Real>> {
+        let gathered;
+        let support = if let Some(span) = &self.ao_span {
+            weight.slice_move(s![span.clone(), span.clone()])
+        } else {
+            gathered = Array2::from_shape_fn((self.aos.len(), self.aos.len()), |(i, j)| {
+                weight[[self.aos[i], self.aos[j]]]
+            });
+            gathered.view()
+        };
+        algebra::blas::gemm_views(support, self.overlap.view())
+            .map_err(|error| Error::Numerical(error.to_string()))
+    }
 }
 
 struct AcpNuclearBlock {
@@ -47,33 +78,58 @@ impl AcpNuclearBlock {
 }
 
 impl AcpNuclearResponse {
+    /// Each row of the first factor moves with the AO on that row.
+    /// Sum the projector products before applying the Cartesian map.
+    fn prepare_ao_motion(&mut self) -> Result<()> {
+        for group in &self.groups {
+            let mut derivative = Array2::zeros(group.overlap.dim());
+            let mut product = Array2::zeros((group.aos.len(), group.aos.len()));
+            for (axis, target) in self.ao_motion.iter_mut().enumerate() {
+                for (block, &offset) in self.blocks[group.blocks.clone()].iter().zip(&group.offsets) {
+                    let block = block.derivatives()[axis];
+                    derivative.slice_mut(s![offset..offset + block.ncols(), ..]).assign(&block.t());
+                }
+                algebra::blas::gemm_view(1.0, derivative.view(), group.overlap.t(), 0.0, product.view_mut())
+                    .map_err(|error| Error::Numerical(error.to_string()))?;
+                group.add_product(target, product.view(), group.level);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn direction(
         &self,
         x: usize,
         descriptor: &Array2<Real>,
         cn_first: &Array2<Real>,
     ) -> Result<Array2<Real>> {
-        let mut fock = Array2::zeros((self.nao, self.nao));
+        let (atom, axis) = (x / 3, x % 3);
+        let q = &self.ao_motion[3];
+        let r = &self.ao_motion[axis];
+        let n = self.ao_atoms.len();
+        let mut fock = Array2::from_shape_fn((n, n), |(i, j)| {
+            let (a, b) = (self.ao_atoms[i], self.ao_atoms[j]);
+            descriptor[[a, x]] * q[[i, j]] + descriptor[[b, x]] * q[[j, i]]
+                + Real::from(a == atom) * r[[i, j]] + Real::from(b == atom) * r[[j, i]]
+        });
         for group in &self.groups {
             let scale = 0.5 * group.level_cn * cn_first[[group.atom, x]];
+            let moves = group.atom == atom;
+            if scale == 0.0 && !moves {
+                continue;
+            }
             let mut derivative = &group.overlap * scale;
-            for (block, &offset) in self.blocks[group.blocks.clone()].iter().zip(&group.offsets) {
-                let mut tile = derivative.slice_mut(s![offset..offset + block.descriptor.ncols(), ..]);
-                let sign = Real::from(block.ao_atom == x / 3) - Real::from(group.atom == x / 3);
-                if sign != 0.0 {
-                    tile.scaled_add(sign * group.level, &block.relative[x % 3].t());
+            if moves {
+                for (block, &offset) in self.blocks[group.blocks.clone()].iter().zip(&group.offsets) {
+                    let block = &block.relative[axis];
+                    derivative.slice_mut(s![offset..offset + block.ncols(), ..])
+                        .scaled_add(-group.level, &block.t());
                 }
-                tile.scaled_add(
-                    group.level * descriptor[[block.ao_atom, x]], &block.descriptor.t(),
-                );
             }
-            let mut one_side = Array2::zeros((group.aos.len(), group.aos.len()));
-            crate::blas::gemm_into(derivative.view(), group.overlap.t(), one_side.view_mut())
+            let one_side = algebra::blas::gemm_views(derivative.view(), group.overlap.t())
                 .map_err(|error| Error::Numerical(error.to_string()))?;
-            for ((i, j), &value) in one_side.indexed_iter() {
-                fock[[group.aos[i], group.aos[j]]] += value;
-                fock[[group.aos[j], group.aos[i]]] += value;
-            }
+            group.add_product(&mut fock, one_side.view(), 1.0);
+            group.add_product(&mut fock, one_side.t(), 1.0);
         }
         Ok(fock)
     }
@@ -88,25 +144,26 @@ impl AcpNuclearResponse {
         let mut gradient = Array1::zeros(d);
         let mut descriptor_weight = Array1::zeros(descriptor.nrows());
         let mut cn_weight = Array1::zeros(cn_first.nrows());
+        for (i, &atom) in self.ao_atoms.iter().enumerate() {
+            let row = weight.row(i);
+            for axis in 0..3 {
+                gradient[3 * atom + axis] += 2.0 * row.dot(&self.ao_motion[axis].row(i));
+            }
+            descriptor_weight[atom] += 2.0 * row.dot(&self.ao_motion[3].row(i));
+        }
         for group in &self.groups {
-            let support = Array2::from_shape_fn((group.aos.len(), group.aos.len()), |(i, j)| {
-                weight[[group.aos[i], group.aos[j]]]
-            });
-            let mut projected = Array2::zeros(group.overlap.dim());
-            crate::blas::gemm_into(support.view(), group.overlap.view(), projected.view_mut())
-                .map_err(|error| Error::Numerical(error.to_string()))?;
-            cn_weight[group.atom] += group.level_cn * (&projected * &group.overlap).sum();
+            let projected = group.project_weight(weight)?;
+            cn_weight[group.atom] += group.level_cn * projected.iter().zip(&group.overlap)
+                .map(|(&value, &overlap)| value * overlap).sum::<Real>();
             for (block, &offset) in self.blocks[group.blocks.clone()].iter().zip(&group.offsets) {
                 let block_weight = projected
                     .slice(s![offset..offset + block.descriptor.ncols(), ..])
                     .reversed_axes();
                 for (a, derivative) in block.relative.iter().enumerate() {
-                    let value = 2.0 * group.level * (&block_weight * derivative).sum();
-                    gradient[3 * block.ao_atom + a] += value;
+                    let value = 2.0 * group.level * block_weight.iter().zip(derivative)
+                        .map(|(&weight, &derivative)| weight * derivative).sum::<Real>();
                     gradient[3 * group.atom + a] -= value;
                 }
-                descriptor_weight[block.ao_atom] +=
-                    2.0 * group.level * (&block_weight * &block.descriptor).sum();
             }
         }
         gradient += &descriptor.t().dot(&descriptor_weight);
@@ -183,7 +240,8 @@ impl AcpModel {
         let mut cn_mixed = Array2::zeros((n, extent));
         let mut projector_gradient = Array1::zeros(extent);
         let mut tangents = AcpNuclearResponse {
-            nao: basis.nao,
+            ao_atoms: basis.ao2at.to_vec(),
+            ao_motion: std::array::from_fn(|_| Array2::zeros((basis.nao, basis.nao))),
             blocks: Vec::with_capacity(source.overlap_blocks.len()),
             groups: Vec::new(),
         };
@@ -291,11 +349,14 @@ impl AcpModel {
                     tangents.blocks.push(tangent);
                 }
                 if block_start < tangents.blocks.len() {
+                    let start = aos[0];
+                    let ao_span = aos.iter().enumerate().all(|(i, &ao)| ao == start + i)
+                        .then_some(start..start + aos.len());
                     let group = AcpNuclearGroup {
                         atom: aux_atom, blocks: block_start..tangents.blocks.len(),
                         overlap: Array2::from_shape_vec((aos.len(), m), overlap_values)
                             .expect("one row per supported AO"),
-                        aos, offsets, level, level_cn,
+                        aos, ao_span, offsets, level, level_cn,
                     };
                     add_projector_tangent_curvature(
                         &tangents.blocks[group.blocks.clone()], &group, density, d, &mut tangent_hessian,
@@ -342,6 +403,7 @@ impl AcpModel {
                 "nonfinite fixed-density ACP curvature".into(),
             ));
         }
+        tangents.prepare_ao_motion()?;
         Ok((term, cn_gradient, tangents))
     }
 }

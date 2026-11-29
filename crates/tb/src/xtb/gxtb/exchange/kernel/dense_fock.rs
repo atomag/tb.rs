@@ -44,6 +44,29 @@ pub(crate) struct KfockResponseSources<'a> {
     pub(crate) rotational: &'a [Real],
     pub(crate) overlap_support: Option<&'a MetricProductSupport>,
     pub(crate) tangent_products: Option<(Array2<Real>, Array2<Real>)>,
+    pub(crate) weights: &'a KfockResponseWeights,
+}
+
+/// Fixed-reference Hadamard maps for the three exchange clusters.
+pub(crate) struct KfockResponseWeights {
+    overlap_density: Array2<Real>,
+    density_overlap: Array2<Real>,
+    invariant: Array2<Real>,
+}
+
+impl KfockResponseWeights {
+    pub(crate) fn overlap_source(
+        &self,
+        overlap_density: ArrayView2<'_, Real>,
+        density_overlap: ArrayView2<'_, Real>,
+    ) -> Array2<Real> {
+        let mut source = &self.overlap_density * &overlap_density;
+        ndarray::Zip::from(&mut source)
+            .and(&self.density_overlap)
+            .and(density_overlap)
+            .for_each(|target, &weight, &value| *target += weight * value);
+        source
+    }
 }
 
 impl KfockResponseSources<'_> {
@@ -58,6 +81,87 @@ impl KfockResponseSources<'_> {
             target, lambda_source, basis, self.lambda.view(), 0.5,
         )?;
         gxtb_onsite_ri_hadamard_add(target, rotational_source, basis, self.rotational, -2.0)
+    }
+}
+
+pub(crate) struct KfockCacheSources {
+    pub(crate) accumulator: Array2<Real>,
+    pub(crate) invariant: Option<Array2<Real>>,
+    pub(crate) sandwich: Array2<Real>,
+    row_scale: Array1<Real>,
+    diagonal: Array1<Real>,
+    scalar: Array1<Real>,
+    timing: Option<KfockCacheTiming>,
+}
+
+struct KfockCacheTiming {
+    started: crate::time::Instant,
+    lowering: crate::time::Instant,
+    symmetric: bool,
+    products: f64,
+    onsite: f64,
+    invariant: f64,
+    cluster1: f64,
+    cluster2: f64,
+}
+
+impl KfockCacheSources {
+    pub(crate) fn scalar(&self) -> ArrayView1<'_, Real> {
+        self.scalar.view()
+    }
+
+    /// Finish the cache after all overlap products are in the sandwich.
+    pub(crate) fn finish(
+        mut self,
+        overlap: ArrayView2<'_, Real>,
+        basis: &BasisSet,
+        nspin: usize,
+        blocks: &GxtbExactAoBlocks,
+        support: Option<&MetricProductSupport>,
+        handoff: Option<ArrayView1<'_, Real>>,
+    ) -> Result<(Array2<Real>, Array1<Real>)> {
+        if let Some(support) = support {
+            support.add_overlap_column_scale(
+                self.sandwich.view_mut().reversed_axes(), overlap.t(), self.row_scale.view(), 0.5,
+            );
+        } else {
+            blocks.scaled_row_daxpy(&mut self.sandwich, overlap, self.row_scale.view(), 0.5)?;
+        }
+        let scatter_indices = gxtb_kfock_default_ao_cache_scatter_indices(basis.nao)?;
+        let target_len = self.sandwich.len();
+        let target_slice = self.sandwich.as_slice_memory_order_mut().ok_or_else(|| {
+            Error::InvalidInput(
+                "compact g-xTB post-cluster3 cache must be contiguous".to_string(),
+            )
+        })?;
+        let scatter = ArrayViewMut1::from_shape((target_len,), target_slice).map_err(|error| {
+            Error::InvalidInput(format!("compact g-xTB post-cluster3 scatter view failed: {error}"))
+        })?;
+        gxtb_kfock_add_diagonal_scatter(scatter, self.diagonal.view(), &scatter_indices)?;
+        let spin_scale = gxtb_get_kfock_spin_scale(nspin)?;
+        if let Some(handoff) = handoff {
+            blocks.symmetric_worker_update_with(&mut self.sandwich, spin_scale, |mu, nu, value| {
+                let weight = handoff[basis.ao2sh[mu]] + handoff[basis.ao2sh[nu]];
+                value - 0.5 * overlap[[nu, mu]] * weight
+            })?;
+        } else {
+            blocks.symmetric_worker_update(&mut self.sandwich, spin_scale)?;
+        }
+        if let Some(timing) = self.timing {
+            eprintln!(
+                "DBG_GXTB_KFOCK_CACHE nao={} eliminated_products={} products_ms={:.6} onsite_ms={:.6} product_source_ms={:.6} cluster1_ms={:.6} cluster2_ms={:.6} lowering_ms={:.6} total_ms={:.6}",
+                basis.nao,
+                usize::from(timing.symmetric),
+                timing.products,
+                timing.onsite,
+                timing.invariant,
+                timing.cluster1,
+                timing.cluster2,
+                timing.lowering.elapsed().as_secs_f64() * 1.0e3,
+                timing.started.elapsed().as_secs_f64() * 1.0e3,
+            );
+        }
+        Ok((self.sandwich, self.scalar))
     }
 }
 
@@ -1066,7 +1170,18 @@ impl GxtbKfockDenseFock {
         density: ArrayView2<'_, Real>,
         overlap: ArrayView2<'_, Real>,
     ) -> Result<Arc<GxtbExactAoBlocks>> {
-        let blocks = match self.exact_ao_support.as_ref() {
+        let blocks = self.exact_response_blocks(density, overlap)?;
+        self.exact_ao_support = Some(Arc::clone(&blocks));
+        Ok(blocks)
+    }
+
+    /// Reuse the reference partition and include any additional tangent support.
+    pub(crate) fn exact_response_blocks(
+        &self,
+        density: ArrayView2<'_, Real>,
+        overlap: ArrayView2<'_, Real>,
+    ) -> Result<Arc<GxtbExactAoBlocks>> {
+        Ok(match self.exact_ao_support.as_ref() {
             // A connected support graph cannot grow any further. Retain the
             // same allocation across every later energy/Fock/gradient owner.
             Some(existing) if existing.blocks.len() <= 1 => Arc::clone(existing),
@@ -1079,9 +1194,33 @@ impl GxtbKfockDenseFock {
                 }
             }
             None => Arc::new(GxtbExactAoBlocks::from_joint_support(density, overlap)?),
+        })
+    }
+
+    pub(crate) fn response_weights(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+    ) -> Result<KfockResponseWeights> {
+        let ones = Array2::ones((basis.nao, basis.nao));
+        let zeros = Array2::zeros(ones.dim());
+        let blocks = GxtbExactAoBlocks::from_joint_support(ones.view(), ones.view())?;
+        let table = self.parameter_table.as_ref().expect("prepared exchange table");
+        let fields = self.live_cache_fields.as_ref().expect("prepared exchange fields");
+        let local = self.local_correction_scales.as_ref().expect("prepared exchange damping");
+        let rotational = self.live_rotational_shell_scales.as_ref().expect("prepared exchange scales");
+        let source = |sp, ps| {
+            gxtb_kfock_overlap_density_source_from_prepared_fields_in_blocks(
+                basis, sp, ps, table, local, fields, rotational.view(), structure.periodic, &blocks,
+            )
         };
-        self.exact_ao_support = Some(Arc::clone(&blocks));
-        Ok(blocks)
+        Ok(KfockResponseWeights {
+            overlap_density: source(ones.view(), zeros.view())?,
+            density_overlap: source(zeros.view(), ones.view())?,
+            invariant: gxtb_kfock_invariant_product_source_from_prepared_fields_in_blocks(
+                basis, ones.view(), table, fields, rotational.view(), &blocks,
+            )?,
+        })
     }
 
     /// Semantic source policy used by the one-center exchange tensor.
@@ -1848,10 +1987,8 @@ impl GxtbKfockDenseFock {
         density: ArrayView2<'_, Real>,
         nspin: usize,
         exact_blocks: Option<&GxtbExactAoBlocks>,
-        mut response: Option<KfockResponseSources<'_>>,
+        response: Option<KfockResponseSources<'_>>,
     ) -> Result<(Array2<Real>, Array1<Real>)> {
-        let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_KFOCK_TIMING").is_some();
-        let total_started = crate::time::Instant::now();
         // Bulk uses the full MFX contractions below, which do not require translation symmetry.
         // Preserve the full replay for nonsymmetric diagnostic inputs and other periodic geometries.
         let canonical_bulk = structure.periodic == PeriodicBoundary::Bulk
@@ -1886,6 +2023,40 @@ impl GxtbKfockDenseFock {
             };
             return Ok((cache, scalar_response));
         }
+        let owned_blocks;
+        let blocks = match exact_blocks {
+            Some(blocks) => blocks,
+            None => {
+                owned_blocks = GxtbExactAoBlocks::from_joint_support(density, overlap)?;
+                &owned_blocks
+            }
+        };
+        let support = response.as_ref().and_then(|response| response.overlap_support);
+        #[cfg(feature = "runtime-diagnostics")]
+        let compare = response.is_none() && structure.periodic != PeriodicBoundary::None
+            && diagnostic_env_var_os!("TB_DEBUG_GXTB_PBC_COMPACT_COMPARE").is_some();
+        let sources = self.prepare_cache_sources(structure, basis, overlap, density, nspin, blocks, response)?;
+        let (cache, scalar) = self.lower_cache_sources(basis, overlap, density, nspin, blocks, support, sources, None)?;
+        #[cfg(feature = "runtime-diagnostics")]
+        if compare {
+            self.compare_compact_cache(structure, basis, overlap, density, nspin, blocks, &cache, &scalar)?;
+        }
+        Ok((cache, scalar))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_cache_sources(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        overlap: ArrayView2<'_, Real>,
+        density: ArrayView2<'_, Real>,
+        nspin: usize,
+        blocks: &GxtbExactAoBlocks,
+        mut response: Option<KfockResponseSources<'_>>,
+    ) -> Result<KfockCacheSources> {
+        let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_KFOCK_TIMING").is_some();
+        let total_started = crate::time::Instant::now();
         let nao = basis.nao();
         validate_ofx_matrix_inputs(
             basis,
@@ -1908,16 +2079,13 @@ impl GxtbKfockDenseFock {
         // pure-Rust GEMM is the same upper-triangle DSYMM product used by the
         // diagnostic replay, without materializing a second symmetric matrix.
         let products_started = crate::time::Instant::now();
-        let owned_blocks;
-        let blocks = match exact_blocks {
-            Some(blocks) => blocks,
-            None => {
-                owned_blocks = GxtbExactAoBlocks::from_joint_support(density, overlap)?;
-                &owned_blocks
-            }
-        };
         let reuse_symmetric_reverse =
             blocks.can_reuse_symmetric_reverse_product(density, overlap)?;
+        if response.is_some() && !reuse_symmetric_reverse {
+            return Err(Error::InvalidInput(
+                "exchange tangent requires symmetric density and overlap".into(),
+            ));
+        }
         let support = response.as_ref().and_then(|r| r.overlap_support);
         let (prepared_ps, prepared_half) = response.as_mut()
             .and_then(|r| r.tangent_products.take()).unzip();
@@ -1953,7 +2121,12 @@ impl GxtbKfockDenseFock {
             // which case the original full product is semantically required.
             blocks.product(overlap_density, overlap)? * 0.5
         };
-        let product_row_sum_source = blocks.hadamard_column_sum(density_overlap.view(), overlap)?;
+        let product_row_sum_source = if response.is_some() {
+            // The overlap-weighted column sum of PS is the diagonal of SPS.
+            &half_overlap_density_overlap.diag() * 2.0
+        } else {
+            blocks.hadamard_column_sum(density_overlap.view(), overlap)?
+        };
         let products_elapsed = products_started.elapsed();
         let onsite_started = crate::time::Instant::now();
         let density_diagonal_source = gxtb_get_kfock_density_overlap_diagonal_source(density)?;
@@ -2022,7 +2195,9 @@ impl GxtbKfockDenseFock {
         // matrix support; zero BO alone does not select the compact branch.
         let periodic_compact = !matches!(structure.periodic, PeriodicBoundary::None | PeriodicBoundary::Bulk);
         let overlap_density_term_started = crate::time::Instant::now();
-        let mut overlap_density_terms =
+        let mut overlap_density_terms = if let Some(response) = &response {
+            response.weights.overlap_source(overlap_density, density_overlap.view())
+        } else {
             gxtb_kfock_overlap_density_source_from_prepared_fields_in_blocks(
                 basis,
                 overlap_density.view(),
@@ -2033,7 +2208,8 @@ impl GxtbKfockDenseFock {
                 rotational_shell_scales.view(),
                 structure.periodic,
                 blocks,
-            )?;
+            )?
+        };
         if let Some(response) = &response {
             let sp = response.reference[1];
             response.add_onsite(&mut overlap_density_terms, basis, sp.t(), sp)?;
@@ -2049,18 +2225,23 @@ impl GxtbKfockDenseFock {
             None
         } else {
             let mut source = density_overlap;
-            gxtb_kfock_write_invariant_source_in_blocks(
-                &mut source,
-                basis,
-                parameter_table,
-                live_cache_fields,
-                rotational_shell_scales.view(),
-                blocks,
-                |mu, nu, _| density[[mu, nu]],
-            )?;
             if let Some(response) = &response {
+                ndarray::Zip::from(&mut source)
+                    .and(&response.weights.invariant)
+                    .and(density)
+                    .for_each(|target, &weight, &value| *target = weight * value);
                 let p = response.reference[0];
                 response.add_onsite(&mut source, basis, p, p)?;
+            } else {
+                gxtb_kfock_write_invariant_source_in_blocks(
+                    &mut source,
+                    basis,
+                    parameter_table,
+                    live_cache_fields,
+                    rotational_shell_scales.view(),
+                    blocks,
+                    |mu, nu, _| density[[mu, nu]],
+                )?;
             }
             Some(source)
         };
@@ -2075,6 +2256,8 @@ impl GxtbKfockDenseFock {
                 live_cache_fields,
                 rotational_shell_scales.view(),
             )?;
+        } else if let Some(response) = &response {
+            half_overlap_density_overlap *= &response.weights.invariant;
         } else {
             validate_ofx_matrix_inputs(
                 basis,
@@ -2102,135 +2285,136 @@ impl GxtbKfockDenseFock {
         // final DGEMM accumulates that product into retained cluster 2.
         let lowering_started = crate::time::Instant::now();
         let mut source_accumulator = overlap_density_terms;
-        blocks.scaled_column_daxpy(
-            &mut source_accumulator,
-            overlap,
-            onsite_fx_density_column.view(),
-            0.25,
-        )?;
-        let mut final_cache = if periodic_compact {
+        if let Some(support) = support {
+            support.add_overlap_column_scale(
+                source_accumulator.view_mut(), overlap, onsite_fx_density_column.view(), 0.25,
+            );
+        } else {
+            blocks.scaled_column_daxpy(
+                &mut source_accumulator, overlap, onsite_fx_density_column.view(), 0.25,
+            )?;
+        }
+        Ok(KfockCacheSources {
+            accumulator: source_accumulator,
+            invariant: product_source,
+            sandwich: half_overlap_density_overlap,
+            row_scale: onsite_fx_density_overlap_diagonal,
+            diagonal: onsite_fx_product_row_sum,
+            scalar: scalar_response,
+            timing: collect_timing.then(|| KfockCacheTiming {
+                started: total_started,
+                lowering: lowering_started,
+                symmetric: reuse_symmetric_reverse,
+                products: products_elapsed.as_secs_f64() * 1.0e3,
+                onsite: onsite_elapsed.as_secs_f64() * 1.0e3,
+                invariant: product_source_elapsed.as_secs_f64() * 1.0e3,
+                cluster1: overlap_density_term_elapsed.as_secs_f64() * 1.0e3,
+                cluster2: sandwiched_density_term_elapsed.as_secs_f64() * 1.0e3,
+            }),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn lower_cache_sources(
+        &self,
+        basis: &BasisSet,
+        overlap: ArrayView2<'_, Real>,
+        density: ArrayView2<'_, Real>,
+        nspin: usize,
+        blocks: &GxtbExactAoBlocks,
+        support: Option<&MetricProductSupport>,
+        mut sources: KfockCacheSources,
+        handoff: Option<ArrayView1<'_, Real>>,
+    ) -> Result<(Array2<Real>, Array1<Real>)> {
+        if let Some(invariant) = sources.invariant.take() {
+            if let Some(support) = support {
+                support.add_left_product(&mut sources.accumulator, overlap, invariant.view(), 0.5)?;
+                support.add_right_product(
+                    &mut sources.sandwich, sources.accumulator.view(), overlap, 1.0,
+                )?;
+            } else {
+                sources.accumulator += &(blocks.product(overlap, invariant.view())? * 0.5);
+                sources.sandwich += &blocks.product(sources.accumulator.view(), overlap)?;
+            }
+        } else {
             // B_local is exact atom-block support.  Evaluate S*B_local as
             // small right-side block products instead of materializing B and
             // issuing another full cubic GEMM.
             gxtb_kfock_accumulate_overlap_local_product_source(
-                &mut source_accumulator,
+                &mut sources.accumulator,
                 overlap,
                 basis,
                 density,
-                live_cache_fields,
-                rotational_shell_scales.view(),
+                self.live_cache_fields.as_ref().expect("prepared onsite fields"),
+                self.live_rotational_shell_scales.as_ref().expect("prepared rotational fields").view(),
                 0.5,
             )?;
-            let mut final_cache = half_overlap_density_overlap;
-            blocks.add_scaled_product(&mut final_cache, source_accumulator.view(), overlap, 1.0)?;
-            final_cache
-        } else if let Some(support) = support {
-            let product_source = product_source.as_ref().expect("full exchange product source");
-            support.add_left_product(&mut source_accumulator, overlap, product_source.view(), 0.5)?;
-            support.add_right_product(
-                &mut half_overlap_density_overlap, source_accumulator.view(), overlap, 1.0,
+            blocks.add_scaled_product(
+                &mut sources.sandwich, sources.accumulator.view(), overlap, 1.0,
             )?;
-            half_overlap_density_overlap
-        } else {
-            let product_source = product_source
-                .as_ref()
-                .expect("finite compact KFOCK product source");
-            source_accumulator += &(blocks.product(overlap, product_source.view())? * 0.5);
-            half_overlap_density_overlap + blocks.product(source_accumulator.view(), overlap)?
-        };
-        blocks.scaled_row_daxpy(
-            &mut final_cache,
+        }
+        sources.finish(overlap, basis, nspin, blocks, support, handoff)
+    }
+
+    #[cfg(feature = "runtime-diagnostics")]
+    #[allow(clippy::too_many_arguments)]
+    fn compare_compact_cache(
+        &self,
+        structure: &Structure,
+        basis: &BasisSet,
+        overlap: ArrayView2<'_, Real>,
+        density: ArrayView2<'_, Real>,
+        nspin: usize,
+        blocks: &GxtbExactAoBlocks,
+        final_cache: &Array2<Real>,
+        scalar_response: &Array1<Real>,
+    ) -> Result<()> {
+        let reference =
+            self.fock_matrix_for_density_with_nspin(structure, basis, overlap, density, nspin)?;
+        let reference_scalar = gxtb_kfock_shell_charge_response_with_blocks(
+            basis,
+            density,
             overlap,
-            onsite_fx_density_overlap_diagonal.view(),
-            0.5,
+            self.live_cache_fields.as_ref().expect("prepared onsite fields"),
+            gxtb_get_kfock_spin_scale(nspin)?,
+            Some(blocks),
         )?;
-        let scatter_indices = gxtb_kfock_default_ao_cache_scatter_indices(nao)?;
-        {
-            let target_len = final_cache.len();
-            let target_slice = final_cache.as_slice_memory_order_mut().ok_or_else(|| {
-                Error::InvalidInput(
-                    "compact g-xTB post-cluster3 cache must be contiguous".to_string(),
-                )
-            })?;
-            let scatter_target =
-                ArrayViewMut1::from_shape((target_len,), target_slice).map_err(|err| {
-                    Error::InvalidInput(format!(
-                        "compact g-xTB post-cluster3 scatter view failed: {err}"
-                    ))
-                })?;
-            gxtb_kfock_add_diagonal_scatter(
-                scatter_target,
-                onsite_fx_product_row_sum.view(),
-                &scatter_indices,
-            )?;
-        }
-        blocks.symmetric_worker_update(&mut final_cache, gxtb_get_kfock_spin_scale(nspin)?)?;
-        let lowering_elapsed = lowering_started.elapsed();
-        if collect_timing {
-            eprintln!(
-            "DBG_GXTB_KFOCK_CACHE nao={} eliminated_products={} products_ms={:.6} onsite_ms={:.6} product_source_ms={:.6} cluster1_ms={:.6} cluster2_ms={:.6} lowering_ms={:.6} total_ms={:.6}",
-                nao,
-                usize::from(reuse_symmetric_reverse),
-                products_elapsed.as_secs_f64() * 1.0e3,
-                onsite_elapsed.as_secs_f64() * 1.0e3,
-                product_source_elapsed.as_secs_f64() * 1.0e3,
-                overlap_density_term_elapsed.as_secs_f64() * 1.0e3,
-                sandwiched_density_term_elapsed.as_secs_f64() * 1.0e3,
-                lowering_elapsed.as_secs_f64() * 1.0e3,
-                total_started.elapsed().as_secs_f64() * 1.0e3,
-            );
-        }
-        #[cfg(feature = "runtime-diagnostics")]
-        if response.is_none() && structure.periodic != PeriodicBoundary::None
-            && diagnostic_env_var_os!("TB_DEBUG_GXTB_PBC_COMPACT_COMPARE").is_some()
-        {
-            let reference =
-                self.fock_matrix_for_density_with_nspin(structure, basis, overlap, density, nspin)?;
-            let reference_scalar = gxtb_kfock_shell_charge_response_with_blocks(
-                basis,
-                density,
-                overlap,
-                live_cache_fields,
-                gxtb_get_kfock_spin_scale(nspin)?,
-                Some(blocks),
-            )?;
-            let cache_max_abs = final_cache
-                .iter()
-                .zip(reference.iter())
-                .map(|(compact, full)| (compact - full).abs())
-                .fold(0.0_f64, f64::max);
-            let cache_fro_reference = reference
-                .iter()
-                .map(|value| value * value)
-                .sum::<f64>()
-                .sqrt();
-            let cache_fro_error = final_cache
-                .iter()
-                .zip(reference.iter())
-                .map(|(compact, full)| {
-                    let delta = compact - full;
-                    delta * delta
-                })
-                .sum::<f64>()
-                .sqrt();
-            let scalar_max_abs = scalar_response
-                .iter()
-                .zip(reference_scalar.iter())
-                .map(|(compact, full)| (compact - full).abs())
-                .fold(0.0_f64, f64::max);
-            eprintln!(
-                "DBG_GXTB_PBC_COMPACT_COMPARE nao={} cache_max_abs={:.16e}                  cache_rel_fro={:.16e} scalar_max_abs={:.16e}",
-                nao,
-                cache_max_abs,
-                if cache_fro_reference > 0.0 {
-                    cache_fro_error / cache_fro_reference
-                } else {
-                    cache_fro_error
-                },
-                scalar_max_abs,
-            );
-        }
-        Ok((final_cache, scalar_response))
+        let cache_max_abs = final_cache
+            .iter()
+            .zip(reference.iter())
+            .map(|(compact, full)| (compact - full).abs())
+            .fold(0.0_f64, f64::max);
+        let cache_fro_reference = reference
+            .iter()
+            .map(|value| value * value)
+            .sum::<f64>()
+            .sqrt();
+        let cache_fro_error = final_cache
+            .iter()
+            .zip(reference.iter())
+            .map(|(compact, full)| {
+                let delta = compact - full;
+                delta * delta
+            })
+            .sum::<f64>()
+            .sqrt();
+        let scalar_max_abs = scalar_response
+            .iter()
+            .zip(reference_scalar.iter())
+            .map(|(compact, full)| (compact - full).abs())
+            .fold(0.0_f64, f64::max);
+        eprintln!(
+            "DBG_GXTB_PBC_COMPACT_COMPARE nao={} cache_max_abs={:.16e}                  cache_rel_fro={:.16e} scalar_max_abs={:.16e}",
+            basis.nao,
+            cache_max_abs,
+            if cache_fro_reference > 0.0 {
+                cache_fro_error / cache_fro_reference
+            } else {
+                cache_fro_error
+            },
+            scalar_max_abs,
+        );
+        Ok(())
     }
 
     /// Replay one restricted spin channel of the recovered finite dense `get_kfock` AO cache.

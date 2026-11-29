@@ -656,14 +656,28 @@ pub(crate) fn build_restricted_fock_upper_from_scratch_integrals_cached(
     _sparse_cache: &SparseIntegralKernelCache,
 ) {
     assign_upper_from(fock, h0);
+    apply_restricted_scc_upper(
+        overlap, potential, basis, ispin, scale, integrals,
+        |mu, nu, shift| fock[[mu, nu]] += shift,
+    );
+}
 
+fn apply_restricted_scc_upper(
+    overlap: &Array2<f64>,
+    potential: &ScfPotentialScratch,
+    basis: &BasisSet,
+    ispin: usize,
+    scale: f64,
+    integrals: &HamiltonianIntegrals,
+    mut apply_shift: impl FnMut(usize, usize, f64),
+) {
     apply_sparse_overlap_shifts_upper(
         overlap,
         integrals,
         |col_shell, row_shell, mu, nu, overlap_value| {
             let shell_scale =
                 0.5 * (potential.vsh[[col_shell, ispin]] + potential.vsh[[row_shell, ispin]]);
-            fock[[mu, nu]] -= scale * overlap_value * shell_scale;
+            apply_shift(mu, nu, -scale * overlap_value * shell_scale);
         },
     );
 
@@ -673,7 +687,7 @@ pub(crate) fn build_restricted_fock_upper_from_scratch_integrals_cached(
         integrals,
         potential,
         |mu, nu, dip_shift, quad_shift| {
-            fock[[mu, nu]] -= scale * (dip_shift + quad_shift);
+            apply_shift(mu, nu, -scale * (dip_shift + quad_shift));
         },
     );
 }
@@ -789,6 +803,24 @@ fn apply_prepared_density_dependent_potential_dual_channel_from_scratch_integral
         )));
     }
 
+    apply_dual_scc_shifts(
+        overlap, potential, basis, integrals, [charge_scale, magnet_scale],
+        |mu, nu, charge, magnet| {
+            charge_fock[[mu, nu]] += charge;
+            magnet_fock[[mu, nu]] += magnet;
+        },
+    );
+    Ok(())
+}
+
+fn apply_dual_scc_shifts(
+    overlap: &Array2<f64>,
+    potential: &ScfPotentialScratch,
+    basis: &BasisSet,
+    integrals: &HamiltonianIntegrals,
+    [charge_scale, magnet_scale]: [f64; 2],
+    mut apply_shift: impl FnMut(usize, usize, f64, f64),
+) {
     apply_sparse_overlap_shifts(
         overlap,
         integrals,
@@ -797,8 +829,10 @@ fn apply_prepared_density_dependent_potential_dual_channel_from_scratch_integral
                 0.5 * (potential.vsh[[col_shell, 0]] + potential.vsh[[row_shell, 0]]);
             let magnet_shell_scale =
                 0.5 * (potential.vsh[[col_shell, 1]] + potential.vsh[[row_shell, 1]]);
-            charge_fock[[mu, nu]] -= charge_scale * overlap_value * charge_shell_scale;
-            magnet_fock[[mu, nu]] -= magnet_scale * overlap_value * magnet_shell_scale;
+            apply_shift(
+                mu, nu, -charge_scale * overlap_value * charge_shell_scale,
+                -magnet_scale * overlap_value * magnet_shell_scale,
+            );
         },
     );
 
@@ -970,13 +1004,43 @@ fn apply_prepared_density_dependent_potential_dual_channel_from_scratch_integral
                             }
                         }
                     }
-                    charge_fock[[mu, nu]] -= charge_scale * (dip_shift_charge + quad_shift_charge);
-                    magnet_fock[[mu, nu]] -= magnet_scale * (dip_shift_magnet + quad_shift_magnet);
+                    apply_shift(
+                        mu, nu, -charge_scale * (dip_shift_charge + quad_shift_charge),
+                        -magnet_scale * (dip_shift_magnet + quad_shift_magnet),
+                    );
                 }
             }
         }
     }
-    Ok(())
+}
+
+/// Add the SCC tangent to the exchange Fock matrix for each spin.
+pub(crate) fn add_scc_fock_tangent(
+    fock: &mut [Array2<f64>],
+    potential: &ScfPotentialScratch,
+    basis: &BasisSet,
+    integrals: &HamiltonianIntegrals,
+) {
+    let overlap = &integrals.overlap;
+    match fock {
+        [matrix] => apply_restricted_scc_upper(
+            overlap, potential, basis, 0, 1.0, integrals,
+            |mu, nu, shift| {
+                matrix[[mu, nu]] += shift;
+                if mu != nu {
+                    matrix[[nu, mu]] += shift;
+                }
+            },
+        ),
+        [up, down] => apply_dual_scc_shifts(
+            overlap, potential, basis, integrals, [1.0, 1.0],
+            |mu, nu, charge, magnet| {
+                up[[mu, nu]] += charge + magnet;
+                down[[mu, nu]] += charge - magnet;
+            },
+        ),
+        _ => unreachable!("one or two nuclear response spin channels"),
+    }
 }
 
 /// Build unrestricted Fock matrices from SCC channels stored in
