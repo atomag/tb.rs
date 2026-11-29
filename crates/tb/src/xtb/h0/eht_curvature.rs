@@ -1,6 +1,7 @@
 mod eht_curvature {
     use super::*;
     use crate::xtb::gxtb::orbital_response::NuclearEnergyTerm;
+    use crate::xtb::gxtb::response::nuclear::LocalFockTangents;
     use crate::xtb::qvszp::MolecularBasisDerivatives;
     use mctc::hyperdual::HyperDual;
     use nalgebra::{Matrix3, Vector3};
@@ -18,7 +19,7 @@ mod eht_curvature {
         cn_first: ArrayView3<'_, Real>,
         selfenergy: &[Real],
         realspace_cutoff: Real,
-    ) -> Result<(NuclearEnergyTerm, Array1<Real>)> {
+    ) -> Result<(NuclearEnergyTerm, Array1<Real>, LocalFockTangents<5>)> {
         let n = structure.natoms;
         let d = 3 * n;
         let extent = d + 2 * n;
@@ -27,6 +28,7 @@ mod eht_curvature {
         let mut energy = 0.0;
         let mut first = Array1::zeros(extent);
         let mut second = Array2::zeros((extent, extent));
+        let mut tangents = LocalFockTangents::new(basis);
         let shell = &moving.shells;
         let rot = [0, 1, 2].map(rotation_generators);
         for i in 0..n {
@@ -43,7 +45,11 @@ mod eht_curvature {
                     .diag()
                     .sum();
                 energy += trace * selfenergy[s];
-                first[d + i] -= trace * h0.kcn[[s - start_i, ty_i]];
+                let level_cn = -h0.kcn[[s - start_i, ty_i]];
+                first[d + i] += trace * level_cn;
+                for ao in start..start + basis.nao_sh[s] {
+                    tangents.add_diagonal(i, 3, ao, level_cn);
+                }
             }
             for pair in pairs.pairs_for_atom(i) {
                 if pair.is_central_self() {
@@ -71,6 +77,11 @@ mod eht_curvature {
                     let jj = basis.iao_sh[sj];
                     let lj = sj - start_j;
                     for si in start_i..start_i + basis.nsh_at[i] {
+                        if crate::integral::overlap::cgto_pair_screened(
+                            &shell[sj][0], &shell[si][0], r2, basis.intcut,
+                        ) {
+                            continue;
+                        }
                         let ii = basis.iao_sh[si];
                         let li = si - start_i;
                         let p =
@@ -95,6 +106,20 @@ mod eht_curvature {
                                 + linear * h0.get_shpoly2(ty, l)
                                 + r * linear * h0.get_shpoly4(ty, l)
                         };
+                        let radial = HyperDual { value: distance, x: 1.0, ..HyperDual::default() };
+                        let scale = poly(ty_i, li, radial) * poly(ty_j, lj, radial) * hscale;
+                        if i != j {
+                            for a in 0..3 {
+                                let mut block = &overlap.blocks[a] * (base * scale.value);
+                                block.scaled_add(base * scale.x * unit[a], &overlap.block);
+                                tangents.add(i, a, jj, ii, block.view(), 1.0);
+                                tangents.add(j, a, jj, ii, block.view(), -1.0);
+                            }
+                        }
+                        for (atom, cn, q) in [(i, dsei, 4), (j, dsej, 3)] {
+                            tangents.add(atom, 3, jj, ii, overlap.block.view(), 0.5 * cn * scale.value);
+                            tangents.add(atom, 4, jj, ii, overlap.blocks[q].view(), base * scale.value);
+                        }
                         let slots = |x: usize| match x {
                             0..=2 if i != j => [(3 * i + x, 1.0), (3 * j + x, -1.0)],
                             0..=2 => [(0, 0.0); 2],
@@ -155,9 +180,8 @@ mod eht_curvature {
             i => moving.descriptors.first[[i - d - n, x]],
         });
         let mut hessian = jacobian.t().dot(&second.dot(&jacobian));
-        for (i, &adjoint) in first.slice(s![d + n..]).iter().enumerate() {
-            hessian.scaled_add(adjoint, &moving.descriptors.second.slice(s![i, .., ..]));
-        }
+        moving.descriptors.add_curvature(first.slice(s![d + n..]), &mut hessian)
+            .map_err(|error| Error::Numerical(error.to_string()))?;
         let gradient = jacobian.t().dot(&first);
         if !energy.is_finite()
             || gradient
@@ -174,6 +198,7 @@ mod eht_curvature {
                 hessian,
             },
             first.slice(s![d..d + n]).to_owned(),
+            tangents,
         ))
     }
 
@@ -182,6 +207,8 @@ mod eht_curvature {
         value: Real,
         first: [Real; 5],
         second: [[Real; 5]; 5],
+        block: Array2<Real>,
+        blocks: [Array2<Real>; 5],
     }
 
     impl ScaledOverlapCurvature {
@@ -233,8 +260,7 @@ mod eht_curvature {
         let (s, ds) = gradient(bra, ket);
         let (bq, dbq) = gradient(bra_q, ket);
         let (kq, dkq) = gradient(bra, ket_q);
-        let dd = crate::integral::multipole_grad::multipole_curvature(bra, ket, vector, cutoff)
-            .map_err(|e| Error::InvalidInput(e.into()))?;
+        let dd = crate::integral::overlap::overlap_curvature_cgto(bra, ket, vector, cutoff)?;
         let mut out = ScaledOverlapCurvature::default();
         for (a, b, l, k) in [
             (3, 3, bra_qq, ket),
@@ -260,9 +286,12 @@ mod eht_curvature {
                     out.second[b][a] = v;
                 }
                 for b in 0..3 {
-                    out.second[a][b] = measure(&dd.slice(s![a, b, 0, .., ..]).to_owned());
+                    out.second[a][b] = measure(&dd[a][b]);
                 }
             }
+            let [x, y, z] = ds;
+            out.blocks = [x, y, z, bq, kq];
+            out.block = s;
             return Ok(out);
         }
         let radial = |blocks: &[Array2<Real>; 3]| {
@@ -277,7 +306,7 @@ mod eht_curvature {
         let mut srr = Array2::zeros(s.dim());
         for a in 0..3 {
             for b in 0..3 {
-                srr.scaled_add(unit[a] * unit[b], &dd.slice(s![a, b, 0, .., ..]));
+                srr.scaled_add(unit[a] * unit[b], &dd[a][b]);
             }
         }
         let srr = scale(srr);
@@ -313,6 +342,9 @@ mod eht_curvature {
                 out.second[a][b] = measure(&dd);
             }
         }
+        let [x, y, z] = tangent;
+        out.blocks = [x, y, z, bq, kq];
+        out.block = s;
         Ok(out)
     }
 
@@ -394,9 +426,9 @@ mod eht_curvature {
             let [_, descriptors] =
                 descriptor_response(&structure, state.translations(), &charge).unwrap();
             let shells =
-                molecular_shell_derivatives(&structure, basis, &descriptors, true).unwrap();
+                molecular_shell_derivatives(&structure, basis, &descriptors.effective, true).unwrap();
             let moving = MolecularBasisDerivatives {
-                descriptors,
+                descriptors: descriptors.into(),
                 shells,
             };
             let h0 = CoreHamiltonian::new_gxtb(&structure, basis).unwrap();
@@ -416,7 +448,7 @@ mod eht_curvature {
             .unwrap();
             let density =
                 Array2::from_shape_fn((basis.nao, basis.nao), |(i, j)| (i + j + 1) as Real * 0.07);
-            let (term, cn_adjoint) = gxtb_eht_cartesian_curvature(
+            let (term, cn_adjoint, _) = gxtb_eht_cartesian_curvature(
                 &h0,
                 &structure,
                 basis,

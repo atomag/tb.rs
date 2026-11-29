@@ -284,55 +284,61 @@ impl<J: FockJacobian> ClosedShellOrbitalResponse<J> {
         let precond = Array2::from_shape_fn(rhs.raw_dim(), |(a, i)| {
             1.0 / (self.eps[no + a] - self.eps[i]).max(1e-3)
         });
-        solve_cp_response(rhs, &precond, options, |x| self.apply_a(x))
+        solve_cp_response(rhs, options, |x| &precond * x, |x| self.apply_a(x))
     }
 }
 
 fn solve_cp_response(
     rhs: &Array2<Real>,
-    precond: &Array2<Real>,
     options: &CpksOptions,
+    precondition: impl Fn(&Array2<Real>) -> Array2<Real>,
     mut apply: impl FnMut(&Array2<Real>) -> Result<Array2<Real>>,
 ) -> Result<(Array2<Real>, usize, Real)> {
     let max_norm = |m: &Array2<Real>| m.iter().fold(0.0_f64, |acc, v| acc.max(v.abs()));
-    let mut x = precond * rhs;
+    let mut x = precondition(rhs);
     let ax = apply(&x)?;
     let mut r = rhs - &ax;
     let mut residual = max_norm(&r);
     if residual < options.tolerance {
         return Ok((x, 0, residual));
     }
-    let mut z = precond * &r;
+    let mut z = precondition(&r);
     let mut p = z.clone();
-    let mut rz = (&r * &z).sum();
+    let mut rz = response_dot(&r, &z);
     for iteration in 1..=options.max_iterations {
         let ap = apply(&p)?;
-        let curvature = (&p * &ap).sum();
-        if !(curvature > 1e-16) || !curvature.is_finite() || !rz.is_finite() || rz.abs() <= 1e-30 {
-            return solve_cp_gmres(rhs, precond, x, r, iteration - 1, options, apply);
-        }
+        let curvature = response_dot(&p, &ap);
         let alpha = rz / curvature;
-        x = x + &p * alpha;
-        r = r - &ap * alpha;
+        // The residual and direction shrink together. A fixed curvature floor
+        // would switch away from CG even for a positive definite operator.
+        if curvature <= 0.0 || !curvature.is_finite() || !alpha.is_finite() || alpha <= 0.0 {
+            return solve_cp_gmres(rhs, precondition, x, r, iteration - 1, options, apply);
+        }
+        x.scaled_add(alpha, &p);
+        r.scaled_add(-alpha, &ap);
         residual = max_norm(&r);
         if residual < options.tolerance {
             return Ok((x, iteration, residual));
         }
-        z = precond * &r;
-        let rz_new = (&r * &z).sum();
+        z = precondition(&r);
+        let rz_new = response_dot(&r, &z);
         if !rz_new.is_finite() || rz_new <= 0.0 {
-            return solve_cp_gmres(rhs, precond, x, r, iteration, options, apply);
+            return solve_cp_gmres(rhs, precondition, x, r, iteration, options, apply);
         }
         let beta = rz_new / rz;
         rz = rz_new;
-        p = &z + &p * beta;
+        ndarray::Zip::from(&mut p).and(&z).for_each(|p, &z| *p = z + beta * *p);
     }
-    solve_cp_gmres(rhs, precond, x, r, options.max_iterations, options, apply)
+    solve_cp_gmres(rhs, precondition, x, r, options.max_iterations, options, apply)
+}
+
+fn response_dot(a: &Array2<Real>, b: &Array2<Real>) -> Real {
+    ndarray::Zip::from(a).and(b).fold(0.0, |sum, &a, &b| sum + a * b)
 }
 
 fn solve_cp_gmres(
     rhs: &Array2<Real>,
-    precond: &Array2<Real>,
+    precondition: impl Fn(&Array2<Real>) -> Array2<Real>,
     mut x: Array2<Real>,
     mut r: Array2<Real>,
     mut total_iters: usize,
@@ -340,7 +346,6 @@ fn solve_cp_gmres(
     mut apply: impl FnMut(&Array2<Real>) -> Result<Array2<Real>>,
 ) -> Result<(Array2<Real>, usize, Real)> {
     let max_norm = |m: &Array2<Real>| m.iter().fold(0.0_f64, |acc, v| acc.max(v.abs()));
-    let dot = |a: &Array2<Real>, b: &Array2<Real>| -> Real { (a * b).sum() };
     let dim = rhs.len();
     if dim == 0 {
         return Ok((x, total_iters, 0.0));
@@ -351,7 +356,7 @@ fn solve_cp_gmres(
         if residual < options.tolerance {
             return Ok((x, total_iters, residual));
         }
-        let r_norm = dot(&r, &r).sqrt();
+        let r_norm = response_dot(&r, &r).sqrt();
         if !r_norm.is_finite() {
             return Err(Error::Numerical("CPKS residual is non-finite".into()));
         }
@@ -359,7 +364,6 @@ fn solve_cp_gmres(
             return Ok((x, total_iters, residual));
         }
         let mut v_basis: Vec<Array2<Real>> = Vec::with_capacity(m_max + 1);
-        let mut z_basis: Vec<Array2<Real>> = Vec::with_capacity(m_max);
         v_basis.push(&r * (1.0 / r_norm));
         let mut h_mat = vec![vec![0.0_f64; m_max]; m_max + 1];
         let mut cs = vec![0.0_f64; m_max];
@@ -369,19 +373,17 @@ fn solve_cp_gmres(
         let mut k_used = 0usize;
 
         for j in 0..m_max {
-            let z_j = precond * &v_basis[j];
+            let z_j = precondition(&v_basis[j]);
             let mut w = apply(&z_j)?;
             total_iters += 1;
-            z_basis.push(z_j);
-            for pass in 0..2 {
+            for _ in 0..2 {
                 for i in 0..=j {
-                    let hij = dot(&w, &v_basis[i]);
+                    let hij = response_dot(&w, &v_basis[i]);
                     h_mat[i][j] += hij;
-                    w = w - &v_basis[i] * hij;
+                    w.scaled_add(-hij, &v_basis[i]);
                 }
-                let _ = pass;
             }
-            let h_next = dot(&w, &w).sqrt();
+            let h_next = response_dot(&w, &w).sqrt();
             h_mat[j + 1][j] = h_next;
             if h_next > 1e-15 {
                 v_basis.push(&w * (1.0 / h_next));
@@ -426,9 +428,11 @@ fn solve_cp_gmres(
             }
             y[i] = sum / h_mat[i][i];
         }
-        for (j, &yj) in y.iter().enumerate() {
-            x = x + &z_basis[j] * yj;
+        let mut update = Array2::zeros(rhs.dim());
+        for (v, &yj) in v_basis.iter().zip(&y) {
+            update.scaled_add(yj, v);
         }
+        x += &precondition(&update);
         let ax = apply(&x)?;
         r = rhs - &ax;
         residual = max_norm(&r);

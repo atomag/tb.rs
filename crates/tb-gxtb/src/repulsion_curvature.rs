@@ -1,7 +1,7 @@
 use super::*;
 use mctc::env::{Error, Result};
 use mctc::hyperdual::HyperDual;
-use ndarray::s;
+use ndarray::{s, ArrayView1};
 
 pub struct GxtbRepulsionCurvature {
     pub energy: Real,
@@ -30,6 +30,41 @@ pub fn repulsion_cartesian_curvature(
     parameters: &GxtbRepulsionParameters,
 ) -> Result<GxtbRepulsionCurvature> {
     let n = positions.nrows();
+    if charge_second.dim() != (n, 3 * n, 3 * n) {
+        return Err(Error::InvalidInput("invalid repulsion charge curvature dimensions".into()));
+    }
+    let (curvature, _, _, _) = repulsion_cartesian_response(
+        positions, translations, element_ids, atomic_numbers, coordination, coordination_first,
+        charges, charge_first, rep_alpha, rep_cn, charge_law, parameters,
+        |weights, hessian| {
+            for (&weight, response) in weights.iter().zip(charge_second.outer_iter()) {
+                hessian.scaled_add(weight, &response);
+            }
+            Ok(())
+        },
+    )?;
+    Ok(curvature)
+}
+
+/// Return repulsion curvature, atomic charge potentials, and their derivatives
+/// with respect to Cartesian coordinates and atomic charges.
+#[allow(clippy::too_many_arguments)]
+pub fn repulsion_cartesian_response(
+    positions: ArrayView2<'_, Real>,
+    translations: ArrayView2<'_, Real>,
+    element_ids: &[usize],
+    atomic_numbers: &[usize],
+    coordination: &[Real],
+    coordination_first: ArrayView3<'_, Real>,
+    charges: &[Real],
+    charge_first: ArrayView2<'_, Real>,
+    rep_alpha: &[Real],
+    rep_cn: &[Real],
+    charge_law: GxtbRepulsionChargeLaw<'_>,
+    parameters: &GxtbRepulsionParameters,
+    charge_curvature: impl FnOnce(ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
+) -> Result<(GxtbRepulsionCurvature, Array1<Real>, Array2<Real>, Array2<Real>)> {
+    let n = positions.nrows();
     let dof = 3 * n;
     if positions.ncols() != 3
         || translations.ncols() != 3
@@ -39,7 +74,6 @@ pub fn repulsion_cartesian_curvature(
         || coordination_first.dim() != (3, n, n)
         || charges.len() != n
         || charge_first.dim() != (n, dof)
-        || charge_second.dim() != (n, dof, dof)
     {
         return Err(Error::InvalidInput(
             "invalid dimensions for g-xTB repulsion curvature".into(),
@@ -158,10 +192,10 @@ pub fn repulsion_cartesian_curvature(
         i => charge_first[[i - dof - n, x]],
     });
     let gradient = jacobian.t().dot(&first);
-    let mut hessian = jacobian.t().dot(&second.dot(&jacobian));
-    for (i, response) in charge_second.outer_iter().enumerate() {
-        hessian.scaled_add(first[dof + n + i], &response);
-    }
+    let mixed = second.dot(&jacobian);
+    let mut hessian = jacobian.t().dot(&mixed);
+    let potential = first.slice(s![dof + n..]).to_owned();
+    charge_curvature(potential.view(), &mut hessian)?;
     if !energy.is_finite()
         || gradient
             .iter()
@@ -172,10 +206,15 @@ pub fn repulsion_cartesian_curvature(
             "nonfinite g-xTB repulsion curvature".into(),
         ));
     }
-    Ok(GxtbRepulsionCurvature {
-        energy,
-        gradient,
-        hessian,
-        coordination_adjoint: first.slice(s![dof..dof + n]).to_owned(),
-    })
+    Ok((
+        GxtbRepulsionCurvature {
+            energy,
+            gradient,
+            hessian,
+            coordination_adjoint: first.slice(s![dof..dof + n]).to_owned(),
+        },
+        potential,
+        mixed.slice(s![dof + n.., ..]).to_owned(),
+        second.slice(s![dof + n.., dof + n..]).to_owned(),
+    ))
 }

@@ -1,6 +1,7 @@
 use super::*;
 use mctc::hyperdual::{GeometryScalar, HyperDual};
 use nalgebra::Vector3;
+use ndarray::{s, ArrayView1};
 
 pub(super) fn screened_distance<T: GeometryScalar>(
     distance: T,
@@ -184,10 +185,11 @@ impl CartesianCurvature {
         jacobian: ArrayView2<'_, Real>,
         cn: &DispersionGeometry,
         model: &RevD4Model,
-        charge_second: Option<ndarray::ArrayView3<'_, Real>>,
-    ) -> Result<EnergyCurvature> {
+        charge_curvature: impl FnOnce(ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
+    ) -> Result<(EnergyCurvature, Array2<Real>, Array2<Real>)> {
         self.gradient += &jacobian.t().dot(&self.descriptor_gradient);
-        self.hessian += &jacobian.t().dot(&self.descriptor_hessian.dot(&jacobian));
+        let potential = self.descriptor_hessian.dot(&jacobian);
+        self.hessian += &jacobian.t().dot(&potential);
         let mixed = jacobian.t().dot(&self.cartesian_descriptor);
         self.hessian += &mixed;
         self.hessian += &mixed.t();
@@ -197,12 +199,7 @@ impl CartesianCurvature {
             let weight = self.descriptor_gradient[edge.i] + self.descriptor_gradient[edge.j];
             edge.add_radial_curvature(&mut self.hessian, first * weight, second * weight);
         }
-        if let Some(second) = charge_second {
-            for (i, hessian) in second.outer_iter().enumerate() {
-                self.hessian
-                    .scaled_add(self.descriptor_gradient[cn.species.len() + i], &hessian);
-            }
-        }
+        charge_curvature(self.descriptor_gradient.slice(s![cn.species.len()..]), &mut self.hessian)?;
         if !self.value.is_finite()
             || self
                 .gradient
@@ -212,7 +209,8 @@ impl CartesianCurvature {
         {
             return Err(Error::Numerical("nonfinite revD4 curvature".into()));
         }
-        Ok((self.value, self.gradient, self.hessian))
+        Ok(((self.value, self.gradient, self.hessian), potential + self.cartesian_descriptor,
+            self.descriptor_hessian))
     }
 }
 
@@ -227,6 +225,29 @@ impl D4Dispersion {
         charge_first: &Array2<Real>,
         charge_second: &Array3<Real>,
     ) -> Result<[EnergyCurvature; 2]> {
+        let n = structure.natoms;
+        if charge_second.dim() != (n, 3 * n, 3 * n) {
+            return Err(Error::InvalidInput("invalid revD4 charge curvature dimensions".into()));
+        }
+        let (terms, _, _, _) = self.rev_nuclear_response(
+            structure, charges, charge_first, |weights, hessian| {
+                for (&weight, response) in weights.iter().zip(charge_second.outer_iter()) {
+                    hessian.scaled_add(weight, &response);
+                }
+                Ok(())
+            },
+        )?;
+        Ok(terms)
+    }
+
+    /// Return both dispersion terms and the screened-pair charge potential response.
+    pub(crate) fn rev_nuclear_response(
+        &self,
+        structure: &Structure,
+        charges: &Array1<Real>,
+        charge_first: &Array2<Real>,
+        charge_curvature: impl FnOnce(ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
+    ) -> Result<([EnergyCurvature; 2], Array1<Real>, Array2<Real>, Array2<Real>)> {
         let (D4DispersionModel::D4SRev(model), Some(damping)) =
             (&self.model, self.screened_pair.as_ref())
         else {
@@ -238,7 +259,6 @@ impl D4Dispersion {
         let dof = 3 * n;
         if charges.len() != n
             || charge_first.dim() != (n, dof)
-            || charge_second.dim() != (n, dof, dof)
         {
             return Err(Error::InvalidInput(
                 "invalid charge response dimensions for revD4 curvature".into(),
@@ -281,11 +301,12 @@ impl D4Dispersion {
         jacobian
             .slice_mut(ndarray::s![n.., ..])
             .assign(charge_first);
-        let pair = pair.project(
+        let potential = pair.descriptor_gradient.slice(s![n..]).to_owned();
+        let (pair, potential_first, kernel) = pair.project(
             jacobian.view(),
             &geometry,
             model,
-            Some(charge_second.view()),
+            charge_curvature,
         )?;
         let atm = self.atm_curvature(
             structure,
@@ -294,8 +315,9 @@ impl D4Dispersion {
             model,
             damping,
         )?;
-        let atm = atm.project(geometry.cn_jacobian.view(), &geometry, model, None)?;
-        Ok([pair, atm])
+        let (atm, _, _) = atm.project(geometry.cn_jacobian.view(), &geometry, model, |_, _| Ok(()))?;
+        Ok(([pair, atm], potential, potential_first.slice(s![n.., ..]).to_owned(),
+            kernel.slice(s![n.., n..]).to_owned()))
     }
 
     /// Collect the ATM Hessian in local distance and CN coordinates.

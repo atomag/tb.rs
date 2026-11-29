@@ -704,17 +704,12 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_with_runtime(
                 )
             })?;
 
-        let projection_cache = crate::electronic::integrals::MullikenProjectionCache::from_basis(
-            &calc.basis,
-            calc.basis.nsh(),
-            mol.natoms,
-        );
         let response_state = gxtb_density_response_state(
             wfn,
             d_density,
             &geometry.integrals,
             &geometry.sparse_kernel_cache,
-            &projection_cache,
+            &geometry.mulliken_projection_cache,
         );
 
         let qat_0 = wfn.qat.first().ok_or_else(|| {
@@ -1284,17 +1279,12 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_unrestricted_with
                 )
             })?;
 
-        let projection_cache = crate::electronic::integrals::MullikenProjectionCache::from_basis(
-            &calc.basis,
-            calc.basis.nsh(),
-            mol.natoms,
-        );
         let response_state = gxtb_unrestricted_density_response_state(
             wfn,
             d_density,
             &geometry.integrals,
             &geometry.sparse_kernel_cache,
-            &projection_cache,
+            &geometry.mulliken_projection_cache,
         );
 
         let qat_0 = wfn.qat.first().ok_or_else(|| {

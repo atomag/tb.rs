@@ -1,8 +1,10 @@
 use super::*;
 use crate::xtb::gxtb;
+use crate::xtb::qvszp::MetricProductSupport;
 
 #[path = "curvature.rs"]
 mod curvature;
+pub(crate) use curvature::NuclearExchange;
 #[path = "../scf/exchange_response.rs"]
 pub(crate) mod exchange_response;
 
@@ -2421,6 +2423,19 @@ fn gxtb_kfock_overlap_density_source_directional_derivative(
     Ok(derivative)
 }
 
+struct KfockCartesianProducts<'a> {
+    atom: usize,
+    metric: &'a MetricProductSupport,
+    overlap: Option<&'a MetricProductSupport>,
+    shell_charge: ArrayView1<'a, Real>,
+    shell_handoff: &'a mut Array1<Real>,
+}
+
+enum KfockGammaDerivative<'a> {
+    Ao(ArrayView2<'a, Real>),
+    Shell(ArrayView2<'a, Real>),
+}
+
 pub(crate) fn live_qsh_kfock_directional_fock_derivative(
     kfock: &GxtbKfockDenseFock,
     input: DenseFockInput<'_>,
@@ -2431,6 +2446,25 @@ pub(crate) fn live_qsh_kfock_directional_fock_derivative(
     differentiate_live_shell_charges: bool,
     active_ao_range: Option<(usize, usize)>,
     prepared_density_evaluation: Option<&GxtbKfockDensityEvaluation>,
+) -> Result<Array2<Real>> {
+    live_qsh_kfock_directional_fock_products(
+        kfock, input, density, overlap_derivative, KfockGammaDerivative::Ao(gamma_derivative),
+        atom_bond_order_damping_derivative, differentiate_live_shell_charges,
+        active_ao_range, prepared_density_evaluation, None,
+    )
+}
+
+fn live_qsh_kfock_directional_fock_products(
+    kfock: &GxtbKfockDenseFock,
+    input: DenseFockInput<'_>,
+    density: ArrayView2<'_, Real>,
+    overlap_derivative: ArrayView2<'_, Real>,
+    gamma_derivative: KfockGammaDerivative<'_>,
+    atom_bond_order_damping_derivative: ArrayView2<'_, Real>,
+    differentiate_live_shell_charges: bool,
+    active_ao_range: Option<(usize, usize)>,
+    prepared_density_evaluation: Option<&GxtbKfockDensityEvaluation>,
+    mut cartesian: Option<KfockCartesianProducts<'_>>,
 ) -> Result<Array2<Real>> {
     #[cfg(feature = "gxtb-audit")]
     note_gxtb_kfock_directional_fock_replay();
@@ -2464,12 +2498,15 @@ pub(crate) fn live_qsh_kfock_directional_fock_derivative(
         &owned_fields
     };
     let cache_derivatives = if differentiate_live_shell_charges {
-        let shell_charge_derivative =
-            gxtb_kfock_charge_shell_overlap_directional_derivative(input, overlap_derivative)?;
+        let charge;
+        let shell_charge_derivative = if let Some(cartesian) = &cartesian {
+            cartesian.shell_charge
+        } else {
+            charge = gxtb_kfock_charge_shell_overlap_directional_derivative(input, overlap_derivative)?;
+            charge.view()
+        };
         Some(prepare_gxtb_kfock_live_cache_directional_derivatives(
-            input.basis,
-            fields,
-            shell_charge_derivative.view(),
+            input.basis, fields, shell_charge_derivative,
         )?)
     } else {
         None
@@ -2486,14 +2523,37 @@ pub(crate) fn live_qsh_kfock_directional_fock_derivative(
             owned_rotational_shell_scales.view()
         };
 
-    #[cfg(feature = "gxtb-audit")]
-    note_gxtb_kfock_directional_parameter_table_build();
-    let parameter_table_derivative =
-        gxtb_kfock_parameter_table_from_ao_gamma(input.basis, gamma_derivative)?;
-    let overlap_density_derivative =
-        active_atom_source_left_dot(overlap_derivative, density, active_ao_range)?;
-    let density_overlap_derivative =
-        active_atom_source_right_dot(density, overlap_derivative, active_ao_range)?;
+    let parameter_table_derivative;
+    let gamma_shell = match gamma_derivative {
+        KfockGammaDerivative::Ao(gamma) => {
+            #[cfg(feature = "gxtb-audit")]
+            note_gxtb_kfock_directional_parameter_table_build();
+            parameter_table_derivative = gxtb_kfock_parameter_table_from_ao_gamma(input.basis, gamma)?;
+            parameter_table_derivative.density.view()
+        }
+        KfockGammaDerivative::Shell(gamma) => gamma,
+    };
+    let metric = cartesian.as_ref().map(|cartesian| cartesian.metric);
+    let reference_overlap = cartesian.as_ref().and_then(|cartesian| cartesian.overlap);
+    let right_sx = |matrix| match metric {
+        Some(metric) => metric.right_product(matrix, overlap_derivative),
+        None => active_atom_source_right_dot(matrix, overlap_derivative, active_ao_range),
+    };
+    let left_sx = |matrix| match metric {
+        Some(metric) => metric.left_product(overlap_derivative, matrix),
+        None => active_atom_source_left_dot(overlap_derivative, matrix, active_ao_range),
+    };
+    let right_s = |matrix| match reference_overlap {
+        Some(support) => support.right_product(matrix, input.overlap.view()),
+        None => algebra::blas::gemm_views(matrix, input.overlap.view())
+            .map_err(|error| Error::Linalg(error.to_string())),
+    };
+    let density_overlap_derivative = right_sx(density)?;
+    let overlap_density_derivative = if metric.is_some() {
+        density_overlap_derivative.t().to_owned()
+    } else {
+        left_sx(density)?
+    };
 
     let mut source_stage_derivative = kfock_source_stage_overlap_derivative(
         input.basis,
@@ -2531,7 +2591,7 @@ pub(crate) fn live_qsh_kfock_directional_fock_derivative(
         density,
         None,
         &density_evaluation.parameter_table,
-        parameter_table_derivative.density.view(),
+        gamma_shell,
         fields,
         rotational_shell_scales,
         cache_derivatives.as_ref(),
@@ -2550,7 +2610,7 @@ pub(crate) fn live_qsh_kfock_directional_fock_derivative(
         source_stage_derivative.density_overlap_workspace.view(),
         atom_bond_order_damping_derivative,
         &density_evaluation.parameter_table,
-        parameter_table_derivative.density.view(),
+        gamma_shell,
         &density_evaluation
             .onsite_ri_bo_sources
             .local_correction_scales,
@@ -2564,23 +2624,29 @@ pub(crate) fn live_qsh_kfock_directional_fock_derivative(
         .source_families
         .half_overlap_density_overlap_source
         .view();
-    let sandwiched_density_source_derivative =
-        (active_atom_source_left_dot(
-            overlap_derivative,
-            density_evaluation
-                .source_stage
-                .density_overlap_workspace
-                .view(),
-            active_ao_range,
-        )? + active_atom_source_right_dot(overlap_density, overlap_derivative, active_ao_range)?)
-            * 0.5;
+    let sandwiched_density_source_derivative = if metric.is_some() {
+        let left = right_s(overlap_density_derivative.view())?;
+        (&left + &left.t()) * 0.5
+    } else {
+        (left_sx(density_evaluation.source_stage.density_overlap_workspace.view())?
+            + right_sx(overlap_density)?) * 0.5
+    };
+    if let Some(cartesian) = cartesian.as_mut() {
+        let handoff = super::kernel::handoff::kfock_shell_potential_overlap_tangent(
+            input.basis, density, overlap_density, sandwiched_density_source,
+            overlap_density_derivative.view(), sandwiched_density_source_derivative.view(),
+            fields, gxtb_get_kfock_spin_scale(input.nspin)?,
+        )?;
+        // The same SP and SPS tangents supply the scalar handoff.
+        *cartesian.shell_handoff += &handoff;
+    }
     let sandwiched_density_term_derivative =
         gxtb_kfock_invariant_product_source_directional_derivative(
             input.basis,
             sandwiched_density_source,
             Some(sandwiched_density_source_derivative.view()),
             &density_evaluation.parameter_table,
-            parameter_table_derivative.density.view(),
+            gamma_shell,
             fields,
             rotational_shell_scales,
             cache_derivatives.as_ref(),
@@ -2606,26 +2672,32 @@ pub(crate) fn live_qsh_kfock_directional_fock_derivative(
             .onsite_fx_density_column
             .view(),
     )?;
-    source_accumulator_derivative += &((active_atom_source_left_dot(
-        overlap_derivative,
-        density_evaluation.dense_exchange_product_source.view(),
-        active_ao_range,
-    )? + active_atom_source_right_dot(
-        input.overlap.view(),
-        product_source_derivative.view(),
-        active_ao_range,
-    )?) * 0.5);
-
-    let loop_entry_derivative = sandwiched_density_term_derivative
-        + source_accumulator_derivative.dot(input.overlap)
-        + active_atom_source_right_dot(
-            source_accumulator.view(),
-            overlap_derivative,
-            active_ao_range,
+    let left_product = left_sx(density_evaluation.dense_exchange_product_source.view())?;
+    source_accumulator_derivative.scaled_add(0.5, &left_product);
+    if let Some(cartesian) = cartesian {
+        let mut product = Array2::zeros(input.overlap.dim());
+        curvature::add_radial_source_product(
+            input.basis, cartesian.atom, input.overlap.view(),
+            product_source_derivative.view(), &mut product,
         )?;
+        source_accumulator_derivative.scaled_add(0.5, &product);
+    } else {
+        let product = active_atom_source_right_dot(
+            input.overlap.view(), product_source_derivative.view(), active_ao_range,
+        )?;
+        source_accumulator_derivative.scaled_add(0.5, &product);
+    }
+
+    let mut loop_entry_derivative = sandwiched_density_term_derivative
+        + right_s(source_accumulator_derivative.view())?
+        + right_sx(source_accumulator.view())?;
+    gxtb_kfock_add_row_scaled_overlap(
+        &mut loop_entry_derivative, input.overlap.view(),
+        source_stage_derivative.onsite_fx_vectors.onsite_fx_density_overlap_diagonal.view(), 0.5,
+    )?;
 
     let scatter_indices = gxtb_kfock_default_ao_cache_scatter_indices(input.basis.nao)?;
-    let first = gxtb_kfock_assemble_cache_sym(
+    let derivative = gxtb_kfock_assemble_cache_sym(
         loop_entry_derivative.view(),
         overlap_derivative,
         density_evaluation
@@ -2640,20 +2712,7 @@ pub(crate) fn live_qsh_kfock_directional_fock_derivative(
         &scatter_indices,
         gxtb_get_kfock_spin_scale(input.nspin)?,
     )?;
-    let zero_entry = Array2::<Real>::zeros(loop_entry_derivative.dim());
-    let zero_row_sum = Array1::<Real>::zeros(input.basis.nao);
-    let second = gxtb_kfock_assemble_cache_sym(
-        zero_entry.view(),
-        input.overlap.view(),
-        source_stage_derivative
-            .onsite_fx_vectors
-            .onsite_fx_density_overlap_diagonal
-            .view(),
-        zero_row_sum.view(),
-        &scatter_indices,
-        gxtb_get_kfock_spin_scale(input.nspin)?,
-    )?;
-    Ok(first.final_cache + second.final_cache)
+    Ok(derivative.final_cache)
 }
 
 #[cfg(all(test, feature = "gxtb-audit"))]

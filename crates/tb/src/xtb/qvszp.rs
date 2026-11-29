@@ -24,11 +24,13 @@ mod curvature;
 pub use curvature::{
     descriptor_response, molecular_descriptor_response, MolecularDescriptorResponse,
 };
+pub(crate) use curvature::{contracted_descriptor_response, NuclearDescriptorResponse};
 mod metric;
 pub use metric::{cartesian_metric_response, MolecularMetricResponse};
 pub(crate) use metric::{
     metric_and_populations, molecular_metric_curvature, molecular_shell_derivatives,
-    AtomicChargeDerivatives, MolecularBasisDerivatives,
+    AtomicChargeDerivatives, MetricProductSupport, MetricTangents, MolecularBasisDerivatives,
+    NuclearMetricResponse,
 };
 
 /// Closed/source q-vSZP guarded square-root shift for the CN term.
@@ -1197,7 +1199,7 @@ pub fn qvszp_coordination_numbers_with_derivatives(
 fn qvszp_coordination_response(
     structure: &Structure,
     translations: ArrayView2<'_, Real>,
-    mut curvature: Option<&mut Array3<Real>>,
+    mut curvature: Option<&mut dyn FnMut(usize, usize, [[Real; 3]; 3])>,
 ) -> Result<(Array1<Real>, Array3<Real>, Array3<Real>)> {
     const KN: Real = -3.75;
     const EPS: Real = 1.0e-12;
@@ -1312,20 +1314,11 @@ fn qvszp_coordination_response(
                         let transverse = radial_derivative / distance;
                         let longitudinal =
                             -2.0 * KN * KN * argument * radial_derivative / covalent_radius;
-                        for a in 0..3 {
-                            for b in 0..3 {
-                                let h = (longitudinal - transverse) * vector[a] * vector[b] / r2
-                                    + transverse * Real::from(a == b);
-                                for atom in [iat, jat] {
-                                    let i = 3 * iat;
-                                    let j = 3 * jat;
-                                    second[[atom, i + a, i + b]] += h;
-                                    second[[atom, j + a, j + b]] += h;
-                                    second[[atom, i + a, j + b]] -= h;
-                                    second[[atom, j + a, i + b]] -= h;
-                                }
-                            }
-                        }
+                        let block = std::array::from_fn(|a| std::array::from_fn(|b| {
+                            (longitudinal - transverse) * vector[a] * vector[b] / r2
+                                + transverse * Real::from(a == b)
+                        }));
+                        second(iat, jat, block);
                     }
                 }
             }

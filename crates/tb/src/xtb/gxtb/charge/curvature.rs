@@ -2,6 +2,29 @@ use super::*;
 use crate::coulomb::shell::ShellPairCurvature;
 use crate::xtb::gxtb::orbital_response::NuclearEnergyTerm;
 use mctc::hyperdual::HyperDual;
+use ndarray::s;
+
+pub(crate) struct ShellPairResponse {
+    pub term: NuclearEnergyTerm,
+    pub potential: Array1<Real>,
+    pub potential_first: Array2<Real>,
+    pub potential_kernel: Array2<Real>,
+}
+
+fn add_charge_curvature(
+    weight: ArrayView1<'_, Real>,
+    charge_second: ArrayView3<'_, Real>,
+    hessian: &mut Array2<Real>,
+) -> Result<()> {
+    let (d, _) = hessian.dim();
+    if charge_second.dim() != (weight.len(), d, d) {
+        return Err(Error::InvalidInput("invalid shell charge curvature dimensions".into()));
+    }
+    for (&value, curvature) in weight.iter().zip(charge_second.outer_iter()) {
+        hessian.scaled_add(value, &curvature);
+    }
+    Ok(())
+}
 
 impl ScreenedCoulombCache {
     /// Differentiate the quadratic shell energy and its fixed reference term.
@@ -21,6 +44,26 @@ impl ScreenedCoulombCache {
         charge_second: ArrayView3<'_, Real>,
         reference: ArrayView1<'_, Real>,
     ) -> Result<NuclearEnergyTerm> {
+        Ok(self.cartesian_response(
+            model, structure, basis, cn, cn_first, charges, charge_first, reference,
+            |weight, hessian| add_charge_curvature(weight, cn_second, hessian),
+            |weight, hessian| add_charge_curvature(weight, charge_second, hessian),
+        )?.term)
+    }
+
+    pub(crate) fn cartesian_response(
+        &self,
+        model: &SecondOrder,
+        structure: &Structure,
+        basis: &BasisSet,
+        cn: &[Real],
+        cn_first: ArrayView2<'_, Real>,
+        charges: ArrayView1<'_, Real>,
+        charge_first: ArrayView2<'_, Real>,
+        reference: ArrayView1<'_, Real>,
+        cn_curvature: impl FnOnce(ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
+        charge_curvature: impl FnOnce(ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
+    ) -> Result<ShellPairResponse> {
         validate_gxtb_shell_tb_inputs("Cartesian curvature", structure, basis, cn)?;
         if reference.len() != basis.nsh || self.amat().dim() != (basis.nsh, basis.nsh) {
             return Err(Error::InvalidInput(
@@ -36,10 +79,10 @@ impl ScreenedCoulombCache {
             basis,
             cn,
             cn_first,
-            cn_second,
             charges,
             charge_first,
-            charge_second,
+            cn_curvature,
+            charge_curvature,
             |[s, t], [i, j], [x, y], [qs, qt], h| {
                 let gamma = h.recip();
                 let kernel = pairs[s * (s + 1) / 2 + t].project(i, j, x, y, gamma);
@@ -68,6 +111,26 @@ impl ThirdOrder {
         charge_first: ArrayView2<'_, Real>,
         charge_second: ArrayView3<'_, Real>,
     ) -> Result<NuclearEnergyTerm> {
+        Ok(self.cartesian_response(
+            model, structure, basis, translations, cn, cn_first, charges, charge_first,
+            |weight, hessian| add_charge_curvature(weight, cn_second, hessian),
+            |weight, hessian| add_charge_curvature(weight, charge_second, hessian),
+        )?.term)
+    }
+
+    pub(crate) fn cartesian_response(
+        &self,
+        model: &SecondOrder,
+        structure: &Structure,
+        basis: &BasisSet,
+        translations: ArrayView2<'_, Real>,
+        cn: &[Real],
+        cn_first: ArrayView2<'_, Real>,
+        charges: ArrayView1<'_, Real>,
+        charge_first: ArrayView2<'_, Real>,
+        cn_curvature: impl FnOnce(ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
+        charge_curvature: impl FnOnce(ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
+    ) -> Result<ShellPairResponse> {
         validate_gxtb_shell_tb_inputs("Cartesian curvature", structure, basis, cn)?;
         validate_tb3_translations(translations)?;
         validate_tb3_shell_charges(self, basis, charges)?;
@@ -78,10 +141,10 @@ impl ThirdOrder {
             basis,
             cn,
             cn_first,
-            cn_second,
             charges,
             charge_first,
-            charge_second,
+            cn_curvature,
+            charge_curvature,
             |[s, t], [i, j], [x, y], [qs, qt], h| {
                 let tau = pairs[s * (s + 1) / 2 + t].project(i, j, x, y, h);
                 qs * qt
@@ -175,20 +238,18 @@ fn contract_pairs(
     basis: &BasisSet,
     cn: &[Real],
     cn_first: ArrayView2<'_, Real>,
-    cn_second: ArrayView3<'_, Real>,
     charges: ArrayView1<'_, Real>,
     charge_first: ArrayView2<'_, Real>,
-    charge_second: ArrayView3<'_, Real>,
+    cn_curvature: impl FnOnce(ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
+    charge_curvature: impl FnOnce(ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
     pair_energy: impl Fn([usize; 2], [usize; 2], [usize; 2], [HyperDual; 2], HyperDual) -> HyperDual,
-) -> Result<NuclearEnergyTerm> {
+) -> Result<ShellPairResponse> {
     let n = structure.natoms;
     let d = 3 * n;
     let ns = basis.nsh;
     if cn_first.dim() != (n, d)
-        || cn_second.dim() != (n, d, d)
         || charges.len() != ns
         || charge_first.dim() != (ns, d)
-        || charge_second.dim() != (ns, d, d)
     {
         return Err(Error::InvalidInput(
             "invalid shell Cartesian curvature dimensions".into(),
@@ -205,54 +266,85 @@ fn contract_pairs(
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let mut result = NuclearEnergyTerm {
-        energy: 0.0,
-        gradient: Array1::zeros(d),
-        hessian: Array2::zeros((d, d)),
-    };
-    let mut charge = vec![HyperDual::default(); ns];
-    let mut inverse = vec![HyperDual::default(); ns];
-    for x in 0..d {
-        for y in 0..=x {
-            for (s, &[value, first, second]) in hardness.iter().enumerate() {
-                let i = basis.sh2at[s];
-                inverse[s] = HyperDual {
-                    value: cn[i],
-                    x: cn_first[[i, x]],
-                    y: cn_first[[i, y]],
-                    xy: cn_second[[i, x, y]],
+    // Accumulate each shell pair in relative Cartesian, CN, and charge coordinates.
+    // Apply the dense Cartesian Jacobian once after the pair traversal.
+    let extent = d + n + ns;
+    let mut energy = 0.0;
+    let mut first = Array1::<Real>::zeros(extent);
+    let mut second = Array2::<Real>::zeros((extent, extent));
+    for s in 0..ns {
+        let i = basis.sh2at[s];
+        for t in 0..=s {
+            let j = basis.sh2at[t];
+            let multiplicity = if s == t { 0.5 } else { 1.0 };
+            let slots = |local| match local {
+                0..=2 => [(3 * i + local, 1.0), (3 * j + local, -1.0)],
+                3 => [(d + i, 1.0), (0, 0.0)],
+                4 => [(d + j, 1.0), (0, 0.0)],
+                5 => [(d + n + s, 1.0), (0, 0.0)],
+                _ => [(d + n + t, 1.0), (0, 0.0)],
+            };
+            for x in 0..7 {
+                for y in 0..=x {
+                    let seed = |value, slot| HyperDual {
+                        value,
+                        x: Real::from(x == slot),
+                        y: Real::from(y == slot),
+                        xy: 0.0,
+                    };
+                    let inverse = |shell, atom, slot| {
+                        let [value, first, second] = hardness[shell];
+                        seed(cn[atom], slot).compose(value, first, second).recip()
+                    };
+                    let cartesian = |slot| if slot < 3 { 3 * i + slot } else { d };
+                    let value = pair_energy(
+                        [s, t],
+                        [i, j],
+                        [cartesian(x), cartesian(y)],
+                        [seed(charges[s], 5), seed(charges[t], 6)],
+                        (inverse(s, i, 3) + inverse(t, j, 4)) * 0.5,
+                    ) * multiplicity;
+                    if x == 0 {
+                        energy += value.value;
+                    }
+                    for (a, sa) in slots(x) {
+                        if x == y {
+                            first[a] += sa * value.x;
+                        }
+                        for (b, sb) in slots(y) {
+                            let v = sa * sb * value.xy;
+                            second[[a, b]] += v;
+                            if x != y {
+                                second[[b, a]] += v;
+                            }
+                        }
+                    }
                 }
-                .compose(value, first, second)
-                .recip();
-                charge[s] = HyperDual {
-                    value: charges[s],
-                    x: charge_first[[s, x]],
-                    y: charge_first[[s, y]],
-                    xy: charge_second[[s, x, y]],
-                };
             }
-            let mut energy = HyperDual::default();
-            for s in 0..ns {
-                let i = basis.sh2at[s];
-                for t in 0..=s {
-                    let j = basis.sh2at[t];
-                    let multiplicity = if s == t { 0.5 } else { 1.0 };
-                    let h = (inverse[s] + inverse[t]) * 0.5;
-                    energy = energy
-                        + pair_energy([s, t], [i, j], [x, y], [charge[s], charge[t]], h)
-                            * multiplicity;
-                }
-            }
-            if !energy.value.is_finite() || !energy.x.is_finite() || !energy.xy.is_finite() {
-                return Err(Error::Numerical(
-                    "nonfinite shell Cartesian curvature".into(),
-                ));
-            }
-            result.energy = energy.value;
-            result.gradient[x] = energy.x;
-            result.hessian[[x, y]] = energy.xy;
-            result.hessian[[y, x]] = energy.xy;
         }
     }
-    Ok(result)
+    let jacobian = Array2::from_shape_fn((extent, d), |(a, x)| {
+        if a < d {
+            Real::from(a == x)
+        } else if a < d + n {
+            cn_first[[a - d, x]]
+        } else {
+            charge_first[[a - d - n, x]]
+        }
+    });
+    let gradient = jacobian.t().dot(&first);
+    let mixed = second.dot(&jacobian);
+    let mut hessian = jacobian.t().dot(&mixed);
+    cn_curvature(first.slice(s![d..d + n]), &mut hessian)?;
+    let potential = first.slice(s![d + n..]).to_owned();
+    charge_curvature(potential.view(), &mut hessian)?;
+    if !energy.is_finite() || gradient.iter().chain(&hessian).any(|v| !v.is_finite()) {
+        return Err(Error::Numerical("nonfinite shell Cartesian curvature".into()));
+    }
+    Ok(ShellPairResponse {
+        term: NuclearEnergyTerm { energy, gradient, hessian },
+        potential,
+        potential_first: mixed.slice(s![d + n.., ..]).to_owned(),
+        potential_kernel: second.slice(s![d + n.., d + n..]).to_owned(),
+    })
 }

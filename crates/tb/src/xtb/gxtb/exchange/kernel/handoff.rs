@@ -1,6 +1,7 @@
 use super::source_stage::*;
 use super::*;
 use crate::xtb::gxtb;
+use mctc::hyperdual::{GeometryScalar, HyperDual};
 
 /// Source fields produced by the recovered late `get_kfock` DSYMM/DGEMM segment.
 #[derive(Debug, Clone, PartialEq)]
@@ -141,6 +142,51 @@ pub(crate) fn gxtb_get_kfock_scalar_response_from_prepared_products(
     fields: &GxtbOnsiteExchangeCache,
     spin_scale: Real,
 ) -> Result<Array1<Real>> {
+    kfock_scalar_response(basis, density, sp, half_sps, fields, spin_scale,
+        |mu, nu| density[[mu, nu]], |mu, nu| sp[[mu, nu]], |mu, nu| half_sps[[mu, nu]])
+}
+
+pub(crate) fn kfock_shell_potential_overlap_tangent(
+    basis: &BasisSet,
+    density: ArrayView2<'_, Real>,
+    sp: ArrayView2<'_, Real>,
+    half_sps: ArrayView2<'_, Real>,
+    sp_x: ArrayView2<'_, Real>,
+    half_sps_x: ArrayView2<'_, Real>,
+    fields: &GxtbOnsiteExchangeCache,
+    spin_scale: Real,
+) -> Result<Array1<Real>> {
+    kfock_shell_potential_tangent(basis, [density, sp, half_sps], None, sp_x, half_sps_x, fields, spin_scale)
+}
+
+pub(crate) fn kfock_shell_potential_tangent(
+    basis: &BasisSet,
+    [density, sp, half_sps]: [ArrayView2<'_, Real>; 3],
+    density_x: Option<ArrayView2<'_, Real>>,
+    sp_x: ArrayView2<'_, Real>,
+    half_sps_x: ArrayView2<'_, Real>,
+    fields: &GxtbOnsiteExchangeCache,
+    spin_scale: Real,
+) -> Result<Array1<Real>> {
+    let seed = |value, x| HyperDual { value, x, ..HyperDual::default() };
+    Ok(kfock_scalar_response(basis, density, sp, half_sps, fields, spin_scale,
+        |mu, nu| seed(density[[mu, nu]], density_x.as_ref().map_or(0.0, |p| p[[mu, nu]])),
+        |mu, nu| seed(sp[[mu, nu]], sp_x[[mu, nu]]),
+        |mu, nu| seed(half_sps[[mu, nu]], half_sps_x[[mu, nu]]),
+    )?.mapv(|value| value.x))
+}
+
+fn kfock_scalar_response<T: GeometryScalar>(
+    basis: &BasisSet,
+    density: ArrayView2<'_, Real>,
+    sp: ArrayView2<'_, Real>,
+    half_sps: ArrayView2<'_, Real>,
+    fields: &GxtbOnsiteExchangeCache,
+    spin_scale: Real,
+    density_value: impl Fn(usize, usize) -> T,
+    sp_value: impl Fn(usize, usize) -> T,
+    half_sps_value: impl Fn(usize, usize) -> T,
+) -> Result<Array1<T>> {
     let ao_shape = (basis.nao, basis.nao);
     if density.dim() != ao_shape || sp.dim() != ao_shape || half_sps.dim() != ao_shape {
         return Err(Error::InvalidInput(format!(
@@ -161,7 +207,8 @@ pub(crate) fn gxtb_get_kfock_scalar_response_from_prepared_products(
             derivative_shape, rotational_shape, basis.nsh, basis.nsh
         )));
     }
-    let mut response = Array1::<Real>::zeros(basis.nsh);
+    let zero = T::constant(0.0);
+    let mut response = Array1::from_elem(basis.nsh, zero);
 
     for atom in 0..basis.ish_at.len() {
         let shell_start = basis.ish_at[atom];
@@ -195,59 +242,54 @@ pub(crate) fn gxtb_get_kfock_scalar_response_from_prepared_products(
                     )));
                 }
 
-                let mut sp_block_square = 0.0;
-                let mut density_half_sps = 0.0;
+                let mut sp_block_square = zero;
+                let mut density_half_sps = zero;
                 for mu in target_ao_start..target_ao_end {
                     for nu in source_ao_start..source_ao_end {
-                        sp_block_square += sp[[mu, nu]] * sp[[mu, nu]];
-                        density_half_sps += density[[mu, nu]] * half_sps[[mu, nu]];
+                        let sp = sp_value(mu, nu);
+                        sp_block_square = sp_block_square + sp * sp;
+                        density_half_sps = density_half_sps
+                            + half_sps_value(mu, nu) * density_value(mu, nu);
                     }
                 }
                 let trace_density_target = (target_ao_start..target_ao_end)
-                    .map(|mu| density[[mu, mu]])
-                    .sum::<Real>();
+                    .fold(zero, |v, mu| v + density_value(mu, mu));
                 let trace_density_source = (source_ao_start..source_ao_end)
-                    .map(|nu| density[[nu, nu]])
-                    .sum::<Real>();
+                    .fold(zero, |v, nu| v + density_value(nu, nu));
                 let trace_sp_target = (target_ao_start..target_ao_end)
-                    .map(|mu| sp[[mu, mu]])
-                    .sum::<Real>();
+                    .fold(zero, |v, mu| v + sp_value(mu, mu));
                 let trace_sp_source = (source_ao_start..source_ao_end)
-                    .map(|nu| sp[[nu, nu]])
-                    .sum::<Real>();
+                    .fold(zero, |v, nu| v + sp_value(nu, nu));
                 let trace_sps_target = (target_ao_start..target_ao_end)
-                    .map(|mu| 2.0 * half_sps[[mu, mu]])
-                    .sum::<Real>();
+                    .fold(zero, |v, mu| v + half_sps_value(mu, mu) * 2.0);
                 let trace_sps_source = (source_ao_start..source_ao_end)
-                    .map(|nu| 2.0 * half_sps[[nu, nu]])
-                    .sum::<Real>();
+                    .fold(zero, |v, nu| v + half_sps_value(nu, nu) * 2.0);
 
-                let coefficient = -spin_scale * 0.125 * sp_block_square
-                    - spin_scale
-                        * 0.0625
-                        * (trace_density_target * trace_sps_source
-                            + trace_sps_target * trace_density_source)
-                    - spin_scale * 0.125 * trace_sp_target * trace_sp_source
-                    - spin_scale * 0.25 * density_half_sps;
+                let coefficient = sp_block_square * (-spin_scale * 0.125)
+                    - (trace_sps_source * trace_density_target
+                        + trace_sps_target * trace_density_source) * (spin_scale * 0.0625)
+                    - (trace_sp_target * trace_sp_source) * (spin_scale * 0.125)
+                    - density_half_sps * (spin_scale * 0.25);
                 for differentiated_shell in shell_start..shell_start + nlocal {
-                    response[differentiated_shell] += coefficient
+                    response[differentiated_shell] = response[differentiated_shell] + coefficient
                         * fields.lambda_charge_derivative
                             [[local_target, local_source, differentiated_shell]];
                 }
             }
 
-            let mut sp_same_shell_square = 0.0;
-            let mut density_half_sps_same_shell = 0.0;
+            let mut sp_same_shell_square = zero;
+            let mut density_half_sps_same_shell = zero;
             for mu in target_ao_start..target_ao_end {
                 for nu in target_ao_start..target_ao_end {
-                    sp_same_shell_square += sp[[mu, nu]] * sp[[nu, mu]];
-                    density_half_sps_same_shell += density[[mu, nu]] * half_sps[[mu, nu]];
+                    sp_same_shell_square = sp_same_shell_square + sp_value(mu, nu) * sp_value(nu, mu);
+                    density_half_sps_same_shell = density_half_sps_same_shell
+                        + half_sps_value(mu, nu) * density_value(mu, nu);
                 }
             }
             let rotational_coefficient =
-                spin_scale * 0.5 * sp_same_shell_square + spin_scale * density_half_sps_same_shell;
+                sp_same_shell_square * (spin_scale * 0.5) + density_half_sps_same_shell * spin_scale;
             for differentiated_shell in shell_start..shell_start + nlocal {
-                response[differentiated_shell] += rotational_coefficient
+                response[differentiated_shell] = response[differentiated_shell] + rotational_coefficient
                     * fields.rotational_same_shell_charge_derivative
                         [[local_target, differentiated_shell]];
             }

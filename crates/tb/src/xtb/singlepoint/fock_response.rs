@@ -31,8 +31,8 @@ fn prepare_quadratic_interaction_kernel(
 
 /// Linear charge/moment change produced by a density change `dP`.
 ///
-/// The Mulliken map is affine: `q(P) = q_ref - pop(P)` and `dpat/qpat` are linear.
-/// The response state is `q(dP) - q(0)`, which removes the reference charges.
+/// The Mulliken map adds reference occupations to the charge channel.
+/// Set those occupations to zero to obtain the linear response.
 fn gxtb_density_response_state(
     base: &ElectronicState,
     d_density: &Array2<Real>,
@@ -42,34 +42,13 @@ fn gxtb_density_response_state(
 ) -> ElectronicState {
     let mut response = base.clone();
     response.density[0].assign(d_density);
+    response.n0sh.fill(0.0);
     response.refresh_mulliken_channels_from_integrals_precomputed(
         integrals,
         sparse_cache,
         projection_cache,
     );
-    let mut zero = base.clone();
-    zero.density[0].fill(0.0);
-    zero.refresh_mulliken_channels_from_integrals_precomputed(
-        integrals,
-        sparse_cache,
-        projection_cache,
-    );
-    for ispin in 0..response.qsh.len() {
-        let z = zero.qsh[ispin].clone();
-        response.qsh[ispin] -= &z;
-    }
-    for ispin in 0..response.qat.len() {
-        let z = zero.qat[ispin].clone();
-        response.qat[ispin] -= &z;
-    }
-    for ispin in 0..response.dpat.len() {
-        let z = zero.dpat[ispin].clone();
-        response.dpat[ispin] -= &z;
-    }
-    for ispin in 0..response.qpat.len() {
-        let z = zero.qpat[ispin].clone();
-        response.qpat[ispin] -= &z;
-    }
+    response.n0sh.clone_from(&base.n0sh);
     response
 }
 
@@ -84,35 +63,13 @@ fn gxtb_unrestricted_density_response_state(
     let mut response = base.clone();
     response.density[0].assign(&d_density[0]);
     response.density[1].assign(&d_density[1]);
+    response.n0sh.fill(0.0);
     response.refresh_mulliken_channels_from_integrals_precomputed(
         integrals,
         sparse_cache,
         projection_cache,
     );
-    let mut zero = base.clone();
-    zero.density[0].fill(0.0);
-    zero.density[1].fill(0.0);
-    zero.refresh_mulliken_channels_from_integrals_precomputed(
-        integrals,
-        sparse_cache,
-        projection_cache,
-    );
-    for ispin in 0..response.qsh.len() {
-        let z = zero.qsh[ispin].clone();
-        response.qsh[ispin] -= &z;
-    }
-    for ispin in 0..response.qat.len() {
-        let z = zero.qat[ispin].clone();
-        response.qat[ispin] -= &z;
-    }
-    for ispin in 0..response.dpat.len() {
-        let z = zero.dpat[ispin].clone();
-        response.dpat[ispin] -= &z;
-    }
-    for ispin in 0..response.qpat.len() {
-        let z = zero.qpat[ispin].clone();
-        response.qpat[ispin] -= &z;
-    }
+    response.n0sh.clone_from(&base.n0sh);
     response
 }
 
@@ -180,17 +137,12 @@ pub(crate) fn xtb_gxtb_fock_jvp_with_runtime(
             ));
         };
         let gxtb_dispersion = gxtb.dispersion.as_ref();
-        let projection_cache = crate::electronic::integrals::MullikenProjectionCache::from_basis(
-            &calc.basis,
-            calc.basis.nsh(),
-            mol.natoms,
-        );
         let response = gxtb_density_response_state(
             wfn,
             d_density,
             &geometry.integrals,
             &geometry.sparse_kernel_cache,
-            &projection_cache,
+            &geometry.mulliken_projection_cache,
         );
         let mut fock = Array2::<Real>::zeros((nao, nao));
         if sectors.potential {
@@ -396,17 +348,12 @@ pub(crate) fn xtb_gxtb_fock_jvp_unrestricted_with_runtime(
             ));
         };
         let gxtb_dispersion = gxtb.dispersion.as_ref();
-        let projection_cache = crate::electronic::integrals::MullikenProjectionCache::from_basis(
-            &calc.basis,
-            calc.basis.nsh(),
-            mol.natoms,
-        );
         let response = gxtb_unrestricted_density_response_state(
             wfn,
             d_density,
             &geometry.integrals,
             &geometry.sparse_kernel_cache,
-            &projection_cache,
+            &geometry.mulliken_projection_cache,
         );
         let mut fock = [
             Array2::<Real>::zeros((nao, nao)),

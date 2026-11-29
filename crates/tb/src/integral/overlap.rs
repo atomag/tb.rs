@@ -145,6 +145,106 @@ pub fn overlap_grad_and_both_coefficient_derivatives_cgto_gxtb_ordered(
     .map_err(Error::InvalidInput)
 }
 
+/// Overlap curvature for two fixed g-xTB contractions. The axes are
+/// separation xyz, separation xyz, and the bra and ket spherical AOs.
+pub(crate) fn overlap_curvature_cgto(
+    bra: &Cgto,
+    ket: &Cgto,
+    separation: [Real; 3],
+    cutoff: Real,
+) -> Result<[[Array2<Real>; 3]; 3]> {
+    use crate::integral::recurrence::form_product_gxtb_ordered;
+
+    if bra.angular > 3 || ket.angular > 3 {
+        return Err(Error::InvalidInput("overlap curvature requires s through f shells".into()));
+    }
+    let r2 = separation.iter().map(|r| r * r).sum::<Real>();
+    let powers = |angular, ao| std::array::from_fn::<_, 3, _>(|a| LX[a][LMAP[angular] + ao]);
+    let shape = (MLAO[bra.angular], MLAO[ket.angular]);
+    let mut cart: [[Array2<Real>; 3]; 3] =
+        std::array::from_fn(|_| std::array::from_fn(|_| Array2::zeros(shape)));
+    for (ip, &ai) in ket.exponents.iter().take(ket.nprim).enumerate() {
+        for (jp, &aj) in bra.exponents.iter().take(bra.nprim).enumerate() {
+            let sum = ai + aj;
+            let est = ai * aj * r2 / sum;
+            if est > cutoff {
+                continue;
+            }
+            let v = std::f64::consts::PI / sum;
+            let weight = ket.coefficients[ip] * bra.coefficients[jp] * (-est).exp() * v * v.sqrt();
+            let moments: [Real; 9] = std::array::from_fn(|m| overlap_1d(m, sum));
+            // Raise one power on each center for the mixed derivative.
+            // The shared recurrence preserves the released f-shell convention.
+            let axes: [[[Real; 5]; 5]; 3] = separation.map(|r| {
+                let mut table = [[0.0; 5]; 5];
+                for (i, row) in table.iter_mut().enumerate().take(ket.angular + 2) {
+                    let mut left = [0.0; 5];
+                    left[i] = 1.0;
+                    horizontal_shift(-r * aj / sum, i, &mut left);
+                    for (j, value) in row.iter_mut().enumerate().take(bra.angular + 2) {
+                        let mut right = [0.0; 5];
+                        right[j] = 1.0;
+                        horizontal_shift(r * ai / sum, j, &mut right);
+                        let mut product = [0.0; 9];
+                        form_product_gxtb_ordered(&left, &right, i, j, &mut product);
+                        *value = product.iter().zip(&moments).map(|(p, m)| p * m).sum();
+                    }
+                }
+                table
+            });
+            for j in 0..shape.0 {
+                let lj = powers(bra.angular, j);
+                for i in 0..shape.1 {
+                    let li = powers(ket.angular, i);
+                    let [base, first, second] = std::array::from_fn(|kind| {
+                        std::array::from_fn::<_, 3, _>(|a| {
+                            let (u, v) = (li[a], lj[a]);
+                            let s = &axes[a];
+                            let derivative_i = |b| {
+                                2.0 * ai * s[u + 1][b] - u as Real * s[u.saturating_sub(1)][b]
+                            };
+                            match kind {
+                                0 => s[u][v],
+                                1 => derivative_i(v),
+                                _ => v as Real * derivative_i(v.saturating_sub(1))
+                                    - 2.0 * aj * derivative_i(v + 1),
+                            }
+                        })
+                    });
+                    for a in 0..3 {
+                        for b in 0..=a {
+                            let value = if a == b {
+                                second[a] * base[(a + 1) % 3] * base[(a + 2) % 3]
+                            } else {
+                                first[a] * first[b] * base[3 - a - b]
+                            };
+                            cart[a][b][[j, i]] += weight * value;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(std::array::from_fn(|a| std::array::from_fn(|b| {
+        let mut out = Array2::zeros((MSAO[bra.angular], MSAO[ket.angular]));
+        transform0_row_major_into(
+            bra.angular, ket.angular, &cart[a.max(b)][a.min(b)],
+            out.as_slice_mut().expect("owned overlap block"),
+        );
+        out
+    })))
+}
+
+/// True when every primitive pair lies beyond the real-space integral cutoff.
+pub(crate) fn cgto_pair_screened(bra: &Cgto, ket: &Cgto, r2: Real, cutoff: Real) -> bool {
+    let minimum = |shell: &Cgto| {
+        shell.exponents.iter().take(shell.nprim).copied().fold(Real::INFINITY, Real::min)
+    };
+    let (a, b) = (minimum(bra), minimum(ket));
+    let numerator = a * b * r2;
+    numerator / (a + b) > cutoff && numerator * (a + b).recip() > cutoff
+}
+
 /// Compute overlap matrix for a molecular structure
 ///
 /// This is the high-level API for computing the full overlap matrix
@@ -270,6 +370,38 @@ pub trait Basis {
 
 #[cfg(test)]
 mod tests {
+    use super::overlap_curvature_cgto;
+
+    #[test]
+    fn overlap_curvature_matches_the_full_moment_recurrence() {
+        use crate::basis::r#type::Cgto;
+        use crate::integral::multipole_grad::multipole_curvature;
+        use ndarray::s;
+
+        let shell = |angular, exponents: Vec<f64>| Cgto {
+            angular,
+            nprim: exponents.len(),
+            exponents,
+            coefficients: vec![1.3, -0.6],
+            gamma: 0.0,
+        };
+        for l in 0..=3 {
+            for k in 0..=3 {
+                let bra = shell(l, vec![1.3, 0.44]);
+                let ket = shell(k, vec![0.36, 0.91]);
+                let delta = [0.23, -0.96, 1.77];
+                let overlap = overlap_curvature_cgto(&bra, &ket, delta, 25.0).unwrap();
+                let moments = multipole_curvature(&bra, &ket, delta, 25.0).unwrap();
+                for (a, row) in overlap.iter().enumerate() {
+                    for (b, block) in row.iter().enumerate() {
+                        for (&v, &reference) in block.iter().zip(moments.slice(s![a, b, 0, .., ..])) {
+                            assert!((v - reference).abs() < 1.0e-11);
+                        }
+                    }
+                }
+            }
+        }
+    }
     use super::*;
     use crate::basis::r#type::Cgto;
     use crate::integral::multipole_grad::{multipole_grad_cgto, multipole_grad_cgto_gxtb_ordered};

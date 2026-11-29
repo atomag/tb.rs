@@ -550,7 +550,7 @@ mod tests {
                 effective: Array1::zeros(2),
                 first: Array2::from_shape_fn((2, 6), |(i, x)| cn[i] * direction[x]),
                 second: Array3::zeros((2, 6, 6)),
-            },
+            }.into(),
             shells: shells
                 .iter()
                 .zip(&derivatives)
@@ -564,7 +564,7 @@ mod tests {
         let source = model
             .periodic_projector_source(&structure, &basis, &cn)
             .unwrap();
-        let (term, _) = model
+        let (term, _, _) = model
             .fixed_density_curvature(
                 &structure,
                 &basis,
@@ -609,7 +609,7 @@ mod tests {
         let source = model
             .periodic_projector_source(&relabeled, &basis, &cn)
             .unwrap();
-        let (relabeled, _) = model
+        let (relabeled, _, _) = model
             .fixed_density_curvature(
                 &relabeled,
                 &basis,

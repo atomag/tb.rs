@@ -21,6 +21,7 @@ mod curvature;
 #[path = "eeqbc_fragment.rs"]
 pub mod fragment;
 pub use curvature::CartesianChargeResponse;
+pub(crate) use curvature::CartesianChargeCurvature;
 
 use crate::error::{Error, Result};
 use crate::lapack;

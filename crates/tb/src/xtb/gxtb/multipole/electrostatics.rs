@@ -16,6 +16,7 @@ mod resident_response;
 
 #[path = "curvature.rs"]
 mod curvature;
+pub(crate) use curvature::MultipoleNuclearResponse;
 
 #[path = "periodic_higher.rs"]
 mod periodic_higher;

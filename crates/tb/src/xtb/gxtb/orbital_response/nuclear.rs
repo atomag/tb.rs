@@ -9,11 +9,14 @@
 use super::{generalized_eigh, solve_cp_response, CpksOptions};
 use crate::electronic::fermi_conserving::conserving_fermi_filling;
 use crate::error::{Error, Result};
+use crate::{basis::BasisSet, scf::dense_fock::DenseFockInput};
+use crate::xtb::gxtb::calculation::NuclearPotentialResponse;
+use crate::xtb::gxtb::exchange::{Fock, NuclearExchange};
 use crate::xtb::gxtb::{GxtbCalculation, GxtbFockResponse, GxtbUnrestrictedFockResponse};
-use crate::xtb::qvszp::MolecularMetricResponse;
+use crate::xtb::qvszp::NuclearMetricResponse;
 use crate::xtb::{EnergyResult, ScfOptions};
 use mctc::io::PeriodicBoundary;
-use ndarray::{s, Array1, Array2, ArrayView1, ArrayViewMut1};
+use ndarray::{s, Array1, Array2, ArrayView1, ArrayView2, ArrayViewMut1, Axis, ShapeBuilder};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -57,15 +60,70 @@ impl NuclearOrbitalResponse {
 }
 
 type Matrix = Array2<f64>;
+const RESPONSE_CACHE_ELEMENTS: usize = (16 * 1024 * 1024) / std::mem::size_of::<f64>();
+
+/// Form Cᵀ A C with the shared BLAS and the symmetry of A.
+fn congruence(matrix: &Matrix, basis: ArrayView2<'_, f64>) -> Matrix {
+    let left = algebra::blas::gemm_views(basis.t(), matrix.view())
+        .expect("compatible response matrix shapes");
+    let mut out = algebra::blas::gemm_views(left.view(), basis)
+        .expect("compatible response matrix shapes");
+    for i in 0..out.nrows() {
+        for j in 0..i {
+            out[[j, i]] = out[[i, j]];
+        }
+    }
+    out
+}
 
 struct DipoleResponse {
     fock: [Matrix; 3],
     derivatives: Matrix,
 }
 
+struct ElectronicKernel<'a> {
+    scc: NuclearPotentialResponse<'a>,
+    exchange: NuclearExchange,
+    exchange_owner: Fock,
+    input: DenseFockInput<'a>,
+}
+
+impl ElectronicKernel<'_> {
+    fn apply<const N: usize>(&mut self, density: &[Matrix; N]) -> Result<[Matrix; N]> {
+        let mut fock = self.scc.apply(self.input.structure, density)?;
+        let exchange = self.exchange.jacobian(
+            &mut self.exchange_owner, self.input, density, self.scc.shell_charge_change(),
+        )?;
+        for (matrix, exchange) in fock.iter_mut().zip(exchange) {
+            *matrix += &exchange;
+        }
+        Ok(fock.try_into().expect("one response matrix per spin"))
+    }
+
+    fn apply_panel<const N: usize>(
+        &mut self,
+        densities: &[[Matrix; N]],
+    ) -> Result<Vec<[Matrix; N]>> {
+        if let [density] = densities {
+            return Ok(vec![self.apply(density)?]);
+        }
+        let scc = self.scc.apply_panel(self.input.structure, densities)?;
+        let charges = scc.iter().map(|(_, charge)| charge.view()).collect::<Vec<_>>();
+        let exchange = self.exchange.jacobian_panel(
+            &mut self.exchange_owner, self.input, densities, &charges,
+        )?;
+        scc.into_iter().zip(exchange).map(|((mut fock, _), exchange)| {
+            for (matrix, exchange) in fock.iter_mut().zip(exchange) {
+                *matrix += &exchange;
+            }
+            Ok(fock.try_into().expect("one response matrix per spin"))
+        }).collect()
+    }
+}
+
 trait NuclearKernel<const N: usize> {
     fn jacobian(&mut self, density: &[Matrix; N]) -> Result<[Matrix; N]>;
-    fn contract(&mut self, density: &[Matrix; N], zero_metric: &Matrix) -> Result<Matrix>;
+    fn contract(&mut self, density: &[Matrix; N], metric: &Matrix) -> Result<Matrix>;
 }
 
 impl NuclearKernel<1> for GxtbFockResponse<'_> {
@@ -104,6 +162,7 @@ struct SpinOrbitals {
     occupation: Array1<f64>,
     pairs: Vec<Pair>,
     slope_sum: f64,
+    occupied_virtual_split: Option<usize>,
 }
 
 impl SpinOrbitals {
@@ -187,21 +246,165 @@ impl SpinOrbitals {
         if !slope_sum.is_finite() || pairs.iter().any(|p| !p.factor.is_finite()) {
             return Err(Error::Numerical("nonfinite Fermi response".into()));
         }
+        // The Fermi tails can underflow. Use the rectangular transform only
+        // when the retained pairs form the complete occupied-virtual block.
+        let occupied_virtual_split = pairs.first().map(|p| p.j).filter(|&split| {
+            let virtuals = n - split;
+            split > 0 && pairs.len() == split * virtuals
+                && pairs.iter().enumerate().all(|(index, pair)| {
+                    pair.i == index / virtuals && pair.j == split + index % virtuals
+                })
+        });
         Ok(Self {
             coefficients,
             energies,
             occupation,
             pairs,
             slope_sum,
+            occupied_virtual_split,
         })
     }
 
     fn to_mo(&self, matrix: &Matrix) -> Matrix {
-        self.coefficients.t().dot(matrix).dot(&self.coefficients)
+        congruence(matrix, self.coefficients.view())
     }
 
     fn to_ao(&self, matrix: &Matrix) -> Matrix {
-        self.coefficients.dot(matrix).dot(&self.coefficients.t())
+        congruence(matrix, self.coefficients.t())
+    }
+
+    // A metric weight contains at least one occupied index in each term.
+    // Keep its occupied columns and restore symmetry after the AO transform.
+    fn metric_chart(&self, matrix: &Matrix) -> Matrix {
+        let Some(split) = self.metric_split() else {
+            return self.to_mo(matrix);
+        };
+        let occupied = self.coefficients.slice(s![.., ..split]);
+        let right = algebra::blas::gemm_views(matrix.view(), occupied)
+            .expect("compatible occupied metric columns");
+        algebra::blas::gemm_views(self.coefficients.t(), right.view())
+            .expect("compatible metric transform")
+    }
+
+    fn metric_split(&self) -> Option<usize> {
+        self.occupied_virtual_split.filter(|&split| {
+            self.occupation.slice(s![split..]).iter().all(|&f| f == 0.0)
+        })
+    }
+
+    fn metric_to_ao(&self, matrix: &Matrix) -> Matrix {
+        if matrix.is_square() {
+            return self.to_ao(matrix);
+        }
+        let occupied = self.coefficients.slice(s![.., ..matrix.ncols()]);
+        let left = algebra::blas::gemm_views(self.coefficients.view(), matrix.view())
+            .expect("compatible metric chart");
+        let half = algebra::blas::gemm_views(left.view(), occupied.t())
+            .expect("compatible occupied metric columns");
+        &half + &half.t()
+    }
+
+    fn response_density_ao(&self, amplitudes: ArrayView1<'_, f64>) -> Matrix {
+        let Some(split) = self.occupied_virtual_split else {
+            return self.to_ao(&self.response_density_mo(amplitudes));
+        };
+        let occupied = self.coefficients.slice(s![.., ..split]);
+        let virtuals = self.coefficients.slice(s![.., split..]);
+        let mut block = Matrix::zeros((split, virtuals.ncols()));
+        for ((value, pair), &amplitude) in block.iter_mut().zip(&self.pairs).zip(amplitudes) {
+            *value = pair.factor * amplitude;
+        }
+        let left = algebra::blas::gemm_views(occupied, block.view())
+            .expect("compatible occupied response block");
+        let half = algebra::blas::gemm_views(left.view(), virtuals.t())
+            .expect("compatible virtual response block");
+        &half + &half.t()
+    }
+
+    fn response_density_panel(&self, amplitudes: ArrayView2<'_, f64>) -> Vec<Matrix> {
+        let Some(split) = self.occupied_virtual_split.filter(|_| amplitudes.ncols() > 1) else {
+            return amplitudes.columns().into_iter()
+                .map(|column| self.response_density_ao(column)).collect();
+        };
+        let occupied = self.coefficients.slice(s![.., ..split]);
+        let virtuals = self.coefficients.slice(s![.., split..]);
+        let nv = virtuals.ncols();
+        let a = self.coefficients.nrows();
+        let width = amplitudes.ncols();
+        let mut block = Matrix::zeros((split, nv * width));
+        for (lane, column) in amplitudes.columns().into_iter().enumerate() {
+            let tile = block.slice_mut(s![.., lane * nv..(lane + 1) * nv]);
+            for ((value, pair), &amplitude) in tile.into_iter().zip(&self.pairs).zip(column) {
+                *value = pair.factor * amplitude;
+            }
+        }
+        let left = algebra::blas::gemm_views(occupied, block.view())
+            .expect("compatible occupied panel");
+        let mut stacked = Matrix::zeros((width * a, nv));
+        for lane in 0..width {
+            stacked.slice_mut(s![lane * a..(lane + 1) * a, ..])
+                .assign(&left.slice(s![.., lane * nv..(lane + 1) * nv]));
+        }
+        let half = algebra::blas::gemm_views(stacked.view(), virtuals.t())
+            .expect("compatible virtual panel");
+        (0..width).map(|lane| {
+            let tile = half.slice(s![lane * a..(lane + 1) * a, ..]);
+            &tile + &tile.t()
+        }).collect()
+    }
+
+    fn add_ao_perturbation(&self, fock: &Matrix, mut column: ArrayViewMut1<'_, f64>) {
+        let Some(split) = self.occupied_virtual_split else {
+            self.add_perturbation(&self.to_mo(fock), column);
+            return;
+        };
+        let occupied = self.coefficients.slice(s![.., ..split]);
+        let virtuals = self.coefficients.slice(s![.., split..]);
+        let left = algebra::blas::gemm_views(virtuals.t(), fock.view())
+            .expect("compatible virtual Fock block");
+        let block = algebra::blas::gemm_views(left.view(), occupied)
+            .expect("compatible occupied Fock block");
+        for (value, pair) in column.iter_mut().zip(&self.pairs) {
+            *value += 2.0 * pair.factor * block[[pair.j - split, pair.i]];
+        }
+    }
+
+    fn metric_density(&self, matrix: &Matrix) -> Matrix {
+        let full = matrix.is_square();
+        Matrix::from_shape_fn(matrix.dim(), |(i, j)| {
+            let occupation = self.occupation[j] + if full { self.occupation[i] } else { 0.0 };
+            -0.5 * occupation * matrix[[i, j]]
+        })
+    }
+
+    fn add_metric_energy(&self, overlap: &Matrix, weight: &mut Matrix) {
+        let full = overlap.is_square();
+        for ((i, j), value) in weight.indexed_iter_mut() {
+            let (ei, ej) = (self.energies[i], self.energies[j]);
+            let right = self.occupation[j] * (0.75 * ej + 0.25 * ei);
+            let left = if full { self.occupation[i] * (0.75 * ei + 0.25 * ej) } else { 0.0 };
+            *value += overlap[[i, j]] * (right + left);
+        }
+    }
+
+    fn contract_metric_density(&self, density: &Matrix, field: &Matrix) -> f64 {
+        let field = field.slice(s![.., ..density.ncols()]);
+        let value = density.iter().zip(field).map(|(&p, &f)| p * f).sum::<f64>();
+        if density.is_square() { value } else { 2.0 * value }
+    }
+
+    fn add_energy_density(&self, amplitudes: ArrayView1<'_, f64>, weight: &mut Matrix) {
+        if weight.is_square() {
+            let density = self.response_density_mo(amplitudes);
+            for ((i, j), value) in weight.indexed_iter_mut() {
+                *value -= 0.5 * (self.energies[i] + self.energies[j]) * density[[i, j]];
+            }
+        } else {
+            for (pair, &amplitude) in self.pairs.iter().zip(amplitudes) {
+                let (i, j) = (pair.i, pair.j);
+                weight[[j, i]] -= 0.5 * (self.energies[i] + self.energies[j]) * pair.factor * amplitude;
+            }
+        }
     }
 
     fn response_density_mo(&self, amplitudes: ArrayView1<'_, f64>) -> Matrix {
@@ -230,6 +433,12 @@ impl SpinOrbitals {
     }
 
     fn add_perturbation(&self, fock: &Matrix, mut column: ArrayViewMut1<'_, f64>) {
+        if !fock.is_square() {
+            for (b, p) in column.iter_mut().zip(&self.pairs) {
+                *b += 2.0 * p.factor * fock[[p.j, p.i]];
+            }
+            return;
+        }
         for (b, p) in column.iter_mut().zip(&self.pairs) {
             *b += p.factor * fock[[p.i, p.j]];
             if p.i != p.j {
@@ -242,7 +451,8 @@ impl SpinOrbitals {
 struct Susceptibility<const N: usize> {
     spins: [SpinOrbitals; N],
     ranges: [Range<usize>; N],
-    preconditioner: Matrix,
+    pairs: usize,
+    shell_preconditioner: Option<Matrix>,
 }
 
 impl<const N: usize> Susceptibility<N> {
@@ -256,34 +466,205 @@ impl<const N: usize> Susceptibility<N> {
         Self {
             spins,
             ranges,
-            preconditioner: Matrix::ones((offset, 1)),
+            pairs: offset,
+            shell_preconditioner: None,
         }
     }
 
-    fn mo_density(&self, amplitudes: &Matrix) -> [Matrix; N] {
+    /// Invert the positive shell-charge part with the Woodbury identity.
+    /// The Krylov operator still includes the complete SCC and exchange kernel.
+    fn prepare_shell_preconditioner(
+        &mut self,
+        basis: &BasisSet,
+        overlap: &Matrix,
+        kernels: &[Matrix],
+    ) -> Result<()> {
+        let shells = N * basis.nsh;
+        if self.pairs == 0 || shells.saturating_mul(self.pairs) > RESPONSE_CACHE_ELEMENTS {
+            return Ok(());
+        }
+        let overlap_mo: [Matrix; N] =
+            std::array::from_fn(|s| overlap.dot(&self.spins[s].coefficients));
+        let shell_projection = |channel, shell, mut target: ArrayViewMut1<'_, f64>| {
+            let ao = basis.iao_sh[shell]..basis.iao_sh[shell] + basis.nao_sh[shell];
+            for (s, spin) in self.spins.iter().enumerate() {
+                let sign = if channel == 0 || s == 0 { 1.0 } else { -1.0 };
+                let sc = &overlap_mo[s];
+                let c = &spin.coefficients;
+                let mut row = target.slice_mut(s![self.ranges[s].clone()]);
+                for (value, pair) in row.iter_mut().zip(&spin.pairs) {
+                    let (i, j) = (pair.i, pair.j);
+                    let sum: f64 = ao.clone()
+                        .map(|mu| c[[mu, i]] * sc[[mu, j]] + c[[mu, j]] * sc[[mu, i]])
+                        .sum();
+                    let factor = if i == j { 0.5 } else { 1.0 };
+                    *value = -sign * factor * pair.factor * sum;
+                }
+                spin.remove_chemical_potential(row);
+            }
+        };
+        let mut projection = Matrix::zeros((shells, self.pairs));
+        for (channel, kernel) in kernels.iter().enumerate() {
+            let mut block = Matrix::zeros((basis.nsh, self.pairs));
+            for (shell, row) in block.rows_mut().into_iter().enumerate() {
+                shell_projection(channel, shell, row);
+            }
+            let (values, vectors) = crate::lapack::eigenvalues_eigenvectors(kernel)?;
+            let sqrt = values.mapv(|v| v.max(0.0).sqrt());
+            let start = channel * basis.nsh;
+            projection.slice_mut(s![start..start + basis.nsh, ..])
+                .assign(&((&vectors * &sqrt).t().dot(&block)));
+        }
+        // Q = (I + B Bᵀ)⁻¹/² B, up to an orthogonal rotation of its rows.
+        // The preconditioner is I - Qᵀ Q.
+        let mut gram = projection.dot(&projection.t());
+        gram.diag_mut().mapv_inplace(|v| v + 1.0);
+        let (values, vectors) = crate::lapack::eigenvalues_eigenvectors(&gram)?;
+        let inverse_sqrt = values.mapv(|v| v.max(1.0).sqrt().recip());
+        self.shell_preconditioner = Some((&vectors * &inverse_sqrt).t().dot(&projection));
+        Ok(())
+    }
+
+    fn mo_density(&self, amplitudes: ArrayView1<'_, f64>) -> [Matrix; N] {
         std::array::from_fn(|s| {
-            self.spins[s].response_density_mo(amplitudes.slice(s![self.ranges[s].clone(), 0]))
+            self.spins[s].response_density_mo(amplitudes.slice(s![self.ranges[s].clone()]))
         })
     }
 
-    fn ao_density(&self, density: &[Matrix; N]) -> [Matrix; N] {
-        std::array::from_fn(|s| self.spins[s].to_ao(&density[s]))
+    fn amplitude_density(&self, amplitudes: ArrayView1<'_, f64>) -> [Matrix; N] {
+        std::array::from_fn(|s| {
+            self.spins[s].response_density_ao(amplitudes.slice(s![self.ranges[s].clone()]))
+        })
     }
 
-    fn solve(&self, kernel: &mut impl NuclearKernel<N>, rhs: &Matrix) -> Result<(Matrix, f64)> {
+    fn solve(
+        &self,
+        rhs: &Matrix,
+        mut jacobian: impl FnMut(&[Matrix; N]) -> Result<[Matrix; N]>,
+    ) -> Result<(Matrix, f64)> {
         let (amplitude, _, residual) =
-            solve_cp_response(rhs, &self.preconditioner, &CpksOptions::default(), |u| {
-                let jvp = kernel.jacobian(&self.ao_density(&self.mo_density(u)))?;
+            solve_cp_response(rhs, &CpksOptions::default(), |u| self.precondition(u), |u| {
+                let density = self.amplitude_density(u.column(0));
+                let jvp = jacobian(&density)?;
                 let mut out = Matrix::zeros(u.dim());
                 for (s, spin) in self.spins.iter().enumerate() {
                     let mut column = out.slice_mut(s![self.ranges[s].clone(), 0]);
-                    spin.add_perturbation(&spin.to_mo(&jvp[s]), column.view_mut());
+                    spin.add_ao_perturbation(&jvp[s], column.view_mut());
                     spin.remove_chemical_potential(column);
                 }
                 Ok(out + u)
             })?;
         Ok((amplitude, residual))
     }
+
+    fn precondition(&self, v: &Matrix) -> Matrix {
+        match &self.shell_preconditioner {
+            Some(q) => v - &q.t().dot(&q.dot(v)),
+            None => v.clone(),
+        }
+    }
+
+    fn solve_panel(
+        &self,
+        rhs: &Matrix,
+        mut jacobian: impl FnMut(&[[Matrix; N]]) -> Result<Vec<[Matrix; N]>>,
+    ) -> Result<(Matrix, f64)> {
+        solve_response_columns(rhs, |u| self.precondition(u), |u| {
+            let mut spin_density: [std::vec::IntoIter<Matrix>; N] = std::array::from_fn(|s| {
+                self.spins[s].response_density_panel(u.slice(s![self.ranges[s].clone(), ..]))
+                    .into_iter()
+            });
+            let density = (0..u.ncols()).map(|_| {
+                std::array::from_fn(|s| spin_density[s].next().expect("one matrix per lane"))
+            }).collect::<Vec<[Matrix; N]>>();
+            let mut result = u.to_owned();
+            for (lane, jvp) in jacobian(&density)?.iter().enumerate() {
+                for (s, spin) in self.spins.iter().enumerate() {
+                    let mut projected = Array1::zeros(spin.pairs.len());
+                    spin.add_ao_perturbation(&jvp[s], projected.view_mut());
+                    spin.remove_chemical_potential(projected.view_mut());
+                    result.slice_mut(s![self.ranges[s].clone(), lane]).scaled_add(1.0, &projected);
+                }
+            }
+            Ok(result)
+        })
+    }
+}
+
+/// Advance independent CG residuals with a shared Jacobian panel.
+fn solve_response_columns(
+    rhs: &Matrix,
+    precondition: impl Fn(&Matrix) -> Matrix,
+    mut apply: impl FnMut(ArrayView2<'_, f64>) -> Result<Matrix>,
+) -> Result<(Matrix, f64)> {
+    let options = CpksOptions::default();
+    let norm = |v: ArrayView1<'_, f64>| {
+        v.iter().fold(0.0_f64, |m, &v| if v.is_finite() { m.max(v.abs()) } else { f64::INFINITY })
+    };
+    let mut solution = precondition(rhs);
+    let mut residual = rhs - &apply(solution.view())?;
+    let mut norms: Vec<_> = residual.columns().into_iter().map(norm).collect();
+    let mut active: Vec<_> = (0..rhs.ncols()).filter(|&i| norms[i] >= options.tolerance).collect();
+    let mut direction = precondition(&residual);
+    let mut rz: Vec<_> = residual.columns().into_iter().zip(direction.columns())
+        .map(|(r, z)| r.dot(&z)).collect();
+    for _ in 0..options.max_iterations {
+        if active.is_empty() {
+            break;
+        }
+        let packed;
+        let directions = if active.len() == rhs.ncols() {
+            direction.view()
+        } else {
+            packed = direction.select(Axis(1), &active);
+            packed.view()
+        };
+        let applied = apply(directions)?;
+        let mut advancing = Vec::with_capacity(active.len());
+        for (&column, ap) in active.iter().zip(applied.columns()) {
+            let p = direction.column(column);
+            let curvature = p.dot(&ap);
+            let alpha = rz[column] / curvature;
+            if curvature <= 0.0 || !alpha.is_finite() || alpha <= 0.0 {
+                continue;
+            }
+            solution.column_mut(column).scaled_add(alpha, &p);
+            residual.column_mut(column).scaled_add(-alpha, &ap);
+            norms[column] = norm(residual.column(column));
+            if norms[column] >= options.tolerance {
+                advancing.push(column);
+            }
+        }
+        active.clear();
+        if advancing.is_empty() {
+            break;
+        }
+        let z = if advancing.len() == rhs.ncols() {
+            precondition(&residual)
+        } else {
+            precondition(&residual.select(Axis(1), &advancing))
+        };
+        for (column, z) in advancing.into_iter().zip(z.columns()) {
+            let next = residual.column(column).dot(&z);
+            let beta = next / rz[column];
+            if next <= 0.0 || !beta.is_finite() {
+                continue;
+            }
+            rz[column] = next;
+            direction.column_mut(column).zip_mut_with(&z, |p, &z| *p = z + beta * *p);
+            active.push(column);
+        }
+    }
+    for (column, error) in norms.iter_mut().enumerate() {
+        if *error >= options.tolerance {
+            let rhs = rhs.slice(s![.., column..=column]).to_owned();
+            let (value, _, residual) =
+                solve_cp_response(&rhs, &options, &precondition, |v| apply(v.view()))?;
+            solution.column_mut(column).assign(&value.column(0));
+            *error = residual;
+        }
+    }
+    Ok((solution, norms.into_iter().fold(0.0, f64::max)))
 }
 
 fn dipole_adjoint<const N: usize>(
@@ -295,15 +676,15 @@ fn dipole_adjoint<const N: usize>(
     let mut derivatives = dipole.derivatives;
     let dof = derivatives.nrows();
     for (beta, field) in dipole.fock.iter().enumerate() {
-        let mut source = Matrix::zeros(response.preconditioner.dim());
+        let mut source = Matrix::zeros((response.pairs, 1));
         for (s, spin) in response.spins.iter().enumerate() {
             let mut column = source.slice_mut(s![response.ranges[s].clone(), 0]);
             spin.add_perturbation(&spin.to_mo(field), column.view_mut());
             spin.remove_chemical_potential(column);
         }
-        let (amplitude, _) = response.solve(&mut kernel, &-source)?;
-        let density_mo = response.mo_density(&amplitude);
-        let field_density = response.ao_density(&density_mo);
+        let (amplitude, _) = response.solve(&-source, |density| kernel.jacobian(density))?;
+        let density_mo = response.mo_density(amplitude.column(0));
+        let field_density = response.amplitude_density(amplitude.column(0));
         let jvp = kernel.jacobian(&field_density)?;
         let mut overlap_weight = Matrix::zeros(field.dim());
         for (s, spin) in response.spins.iter().enumerate() {
@@ -329,7 +710,6 @@ fn dipole_adjoint<const N: usize>(
 }
 
 fn nuclear_response<const N: usize>(
-    mut kernel: impl NuclearKernel<N>,
     spins: [SpinOrbitals; N],
     mut dipole: Option<DipoleResponse>,
     calculation: &GxtbCalculation,
@@ -337,126 +717,171 @@ fn nuclear_response<const N: usize>(
 ) -> Result<NuclearOrbitalResponse> {
     let dof = 3 * calculation.structure().natoms;
     let nao = calculation.basis().nao();
-    let response = Susceptibility::new(spins);
-    let ranges = &response.ranges;
-    let spins = &response.spins;
-    let mut mixed = Matrix::zeros((response.preconditioner.nrows(), dof));
+    let mut response = Susceptibility::new(spins);
+    let pairs = response.pairs;
+    // Cap the optional cache of Cartesian sources at 16 MiB.
+    // Larger systems apply the transpose of the source map in AO space.
+    let mut cache = pairs.checked_mul(dof).filter(|&size| size <= RESPONSE_CACHE_ELEMENTS)
+        .map(|_| Matrix::zeros((pairs, dof)));
     let mut energy_density = Matrix::zeros((nao, nao));
-    for spin in spins {
+    for spin in &response.spins {
         let weighted = &spin.energies * &spin.occupation;
         energy_density += &(&spin.coefficients * &weighted).dot(&spin.coefficients.t());
     }
-    let (metric, mut fixed_density_terms, h0) =
-        if calculation.structure().periodic == PeriodicBoundary::Bulk {
-            let (metric, terms, h0) = calculation.gamma_nuclear_metric_response(&energy_density)?;
-            (metric, terms, Some(h0))
-        } else {
-            let (metric, terms) = calculation.nuclear_metric_response(&energy_density)?;
-            (metric, terms, None)
-        };
-    let MolecularMetricResponse {
+    let (metric, mut fixed_density_terms, mut potential, h0) =
+        calculation.nuclear_metric_response(&energy_density)?;
+    let NuclearMetricResponse {
         first,
         weighted_second,
-        charge_derivatives,
-        basis_derivatives,
+        charge_derivatives: charges,
+        basis_derivatives: basis,
     } = metric;
-    let charges = charge_derivatives.ok_or_else(|| {
-        Error::InvalidInput("missing fixed-density atomic charge derivatives".into())
-    })?;
-    let basis = basis_derivatives
-        .ok_or_else(|| Error::InvalidInput("missing q-vSZP basis derivatives".into()))?;
     calculation.add_dispersion_curvature(
         &charges.first,
-        &charges.second,
+        &first,
+        &basis.descriptors,
+        &mut potential,
         &mut fixed_density_terms,
     )?;
-    calculation.add_basis_curvatures(&basis, &charges, &first, h0, &mut fixed_density_terms)?;
-    let zero = Matrix::zeros((nao, nao));
-    let mut weights: [Matrix; N] = std::array::from_fn(|_| Matrix::zeros((nao, nao)));
-    for (s, spin) in spins.iter().enumerate() {
-        for (row, p) in ranges[s].clone().zip(&spin.pairs) {
-            let ci = spin.coefficients.column(p.i);
-            let cj = spin.coefficients.column(p.j);
-            for ((a, b), value) in weights[s].indexed_iter_mut() {
-                *value = p.factor * ci[a] * cj[b];
-                if p.i != p.j {
-                    *value += p.factor * cj[a] * ci[b];
-                }
+    let (exchange_owner, exchange, core) =
+        calculation.add_basis_curvatures(&basis, &charges, &first, h0, &mut potential, &mut fixed_density_terms)?;
+    let state = calculation.state()?.ok_or_else(|| {
+        Error::InvalidInput("missing exchange response density".into())
+    })?;
+    let exchange_input = DenseFockInput {
+        structure: calculation.prepared_nuclear_structure(),
+        basis: calculation.basis(),
+        overlap: calculation.overlap()?,
+        density: &state.density,
+        nspin: N,
+        charge_shell_charges: Some(state.qsh[0].view()),
+    };
+    response.prepare_shell_preconditioner(
+        exchange_input.basis, exchange_input.overlap, potential.shell_kernels(),
+    )?;
+    let ranges = &response.ranges;
+    let spins = &response.spins;
+    let mut electronic = ElectronicKernel {
+        scc: core.potential_response(exchange_input.structure, &potential, state),
+        exchange,
+        exchange_owner,
+        input: exchange_input,
+    };
+    let field_mo: Option<[[Matrix; 3]; N]> = dipole.as_ref().map(|dipole| {
+        std::array::from_fn(|s| std::array::from_fn(|b| spins[s].to_mo(&dipole.fock[b])))
+    });
+    let field_source = field_mo.as_ref().map(|fields| {
+        let mut sources = Matrix::zeros((pairs, 3));
+        for (s, spin) in spins.iter().enumerate() {
+            for beta in 0..3 {
+                let mut column = sources.slice_mut(s![ranges[s].clone(), beta]);
+                spin.add_perturbation(&fields[s][beta], column.view_mut());
+                spin.remove_chemical_potential(column);
             }
-            let gradient = kernel.contract(&weights, &zero)?;
-            mixed
-                .row_mut(row)
-                .assign(&gradient.into_shape_with_order(dof)?);
         }
-        weights[s].fill(0.0);
-    }
+        sources
+    });
 
     // The second metric derivative of C(S) uses the quadratic 3 X² / 8 term.
+    // Apply the transpose of the overlap tangent map to each matrix weight.
     let mut metric = -weighted_second;
-    let mut metric_density: Vec<[Matrix; N]> = (0..dof)
-        .map(|_| std::array::from_fn(|_| Matrix::default((0, 0))))
-        .collect();
-    for (s, spin) in spins.iter().enumerate() {
-        let mut metric_mo = Matrix::zeros((dof, nao * nao));
-        let mut weighted = Matrix::zeros(metric_mo.dim());
-        for (x, sx) in first.iter().enumerate() {
-            let x_mo = spin.to_mo(sx);
-            for ((i, j), &v) in x_mo.indexed_iter() {
-                let (ei, ej) = (spin.energies[i], spin.energies[j]);
-                let (fi, fj) = (spin.occupation[i], spin.occupation[j]);
-                metric_mo[[x, i * nao + j]] = v;
-                weighted[[x, i * nao + j]] =
-                    v * (0.75 * (ei * fi + ej * fj) + 0.25 * (ei * fj + ej * fi));
-            }
-            let tangent = Matrix::from_shape_fn((nao, nao), |(i, j)| {
-                -0.5 * (spin.occupation[i] + spin.occupation[j]) * x_mo[[i, j]]
-            });
-            metric_density[x][s] = spin.to_ao(&tangent);
-            for (row, p) in ranges[s].clone().zip(&spin.pairs) {
-                let scale = if p.i == p.j { 0.5 } else { 1.0 };
-                mixed[[row, x]] -=
-                    scale * p.factor * (spin.energies[p.i] + spin.energies[p.j]) * x_mo[[p.i, p.j]];
-            }
-        }
-        metric += &weighted.dot(&metric_mo.t());
-    }
-    for (x, px) in metric_density.iter().enumerate() {
-        let jpx = kernel.jacobian(px)?;
-        let cross = kernel.contract(px, &zero)?.into_shape_with_order(dof)?;
-        metric.row_mut(x).scaled_add(1.0, &cross);
-        metric.column_mut(x).scaled_add(1.0, &cross);
-        for (s, spin) in spins.iter().enumerate() {
-            let mut column = mixed.slice_mut(s![ranges[s].clone(), x]);
-            spin.add_perturbation(&spin.to_mo(&jpx[s]), column.view_mut());
-            spin.remove_chemical_potential(column);
-            if let Some(dipole) = &mut dipole {
-                for (beta, field) in dipole.fock.iter().enumerate() {
-                    dipole.derivatives[[x, beta]] -= (&px[s] * field).sum();
-                }
-            }
-            for (y, py) in metric_density.iter().enumerate() {
-                metric[[x, y]] += (&jpx[s] * &py[s]).sum();
-            }
-        }
-    }
-
-    if mixed.iter().any(|v| !v.is_finite()) {
-        return Err(Error::Numerical("nonfinite nuclear response source".into()));
-    }
     let mut relaxation = Matrix::zeros((dof, dof));
     let mut residual_max = 0.0_f64;
+    let ao_elements = N.saturating_mul(nao).saturating_mul(nao).max(1);
+    let panel_width = (RESPONSE_CACHE_ELEMENTS / ao_elements).max(1).min(dof.max(1));
+    let mut panel = Matrix::zeros((pairs, if cache.is_none() { panel_width } else { 0 }).f());
     for x in 0..dof {
-        let rhs = -mixed.slice(s![.., x..=x]).to_owned();
-        let (amplitude, residual) = response.solve(&mut kernel, &rhs)?;
-        residual_max = residual_max.max(residual);
-        relaxation
-            .column_mut(x)
-            .assign(&mixed.t().dot(&amplitude.column(0)));
-        if let Some(dipole) = &mut dipole {
-            for p in response.ao_density(&response.mo_density(&amplitude)) {
-                for (beta, field) in dipole.fock.iter().enumerate() {
-                    dipole.derivatives[[x, beta]] -= (&p * field).sum();
+        let sx = first.direction(x);
+        let x_mo: [Matrix; N] = std::array::from_fn(|s| spins[s].metric_chart(&sx));
+        let px_mo: [Matrix; N] = std::array::from_fn(|s| spins[s].metric_density(&x_mo[s]));
+        let px: [Matrix; N] = std::array::from_fn(|s| spins[s].metric_to_ao(&px_mo[s]));
+        let jpx = electronic.apply(&px)?;
+        let mut weight = Matrix::zeros((nao, nao));
+        let mut fock_weight = Matrix::zeros((nao, nao));
+        let mut fock_x = core.direction(exchange_input.structure, &basis.descriptors.first, &potential, &sx, x)?;
+        let exchange_x = electronic.exchange.direction(
+            &mut electronic.exchange_owner, exchange_input, x, sx.view(),
+        )?;
+        for (fock, exchange) in fock_x.iter_mut().zip(exchange_x) {
+            *fock += &exchange;
+        }
+        let mut source = Matrix::zeros((pairs, 1));
+        for (s, spin) in spins.iter().enumerate() {
+            let mut column = source.slice_mut(s![ranges[s].clone(), 0]);
+            let jpx_mo = spin.metric_chart(&jpx[s]);
+            let fock_mo = spin.metric_chart(&fock_x[s]);
+            spin.add_perturbation(&jpx_mo, column.view_mut());
+            spin.add_perturbation(&fock_mo, column.view_mut());
+            for (source, p) in column.iter_mut().zip(&spin.pairs) {
+                let scale = if p.i == p.j { 0.5 } else { 1.0 };
+                *source -= scale * p.factor * (spin.energies[p.i] + spin.energies[p.j])
+                    * x_mo[s][[p.j, p.i]];
+            }
+            spin.remove_chemical_potential(column);
+            if let (Some(dipole), Some(fields)) = (&mut dipole, &field_mo) {
+                for (beta, field) in fields[s].iter().enumerate() {
+                    dipole.derivatives[[x, beta]] -= spin.contract_metric_density(&px_mo[s], field);
                 }
+            }
+            let mut spin_weight = spin.metric_density(&jpx_mo);
+            spin.add_metric_energy(&x_mo[s], &mut spin_weight);
+            weight += &spin.metric_to_ao(&spin_weight);
+            fock_weight += &spin.metric_to_ao(&spin.metric_density(&fock_mo));
+        }
+        metric.row_mut(x).scaled_add(1.0, &first.contract(weight.view()));
+        let fock_cross = first.contract(fock_weight.view());
+        metric.row_mut(x).scaled_add(1.0, &fock_cross);
+        metric.column_mut(x).scaled_add(1.0, &fock_cross);
+
+        if source.iter().any(|v| !v.is_finite()) {
+            return Err(Error::Numerical("nonfinite nuclear response source".into()));
+        }
+        if let Some(mixed) = &mut cache {
+            mixed.column_mut(x).assign(&source.column(0));
+        } else {
+            let lane = x % panel_width;
+            panel.column_mut(lane).zip_mut_with(&source.column(0), |r, &s| *r = -s);
+            if lane + 1 < panel_width && x + 1 < dof {
+                continue;
+            }
+            let rhs = panel.slice(s![.., ..=lane]).to_owned();
+            let (amplitudes, residual) = if lane == 0 {
+                response.solve(&rhs, |density| electronic.apply(density))?
+            } else {
+                response.solve_panel(&rhs, |density| electronic.apply_panel(density))?
+            };
+            residual_max = residual_max.max(residual);
+            for (offset, amplitude) in amplitudes.columns().into_iter().enumerate() {
+                let column = x - lane + offset;
+                let density = response.amplitude_density(amplitude);
+                let jvp = electronic.apply(&density)?;
+                let mut overlap_weight = Matrix::zeros((nao, nao));
+                for (s, (spin, fock)) in spins.iter().zip(&jvp).enumerate() {
+                    let mut weight = spin.metric_density(&spin.metric_chart(fock));
+                    spin.add_energy_density(amplitude.slice(s![ranges[s].clone()]), &mut weight);
+                    overlap_weight += &spin.metric_to_ao(&weight);
+                }
+                let mut row = electronic.scc.contract(&basis.descriptors.first, &mut overlap_weight)?;
+                row += &electronic.exchange.contract(
+                    &mut electronic.exchange_owner, exchange_input, &density,
+                    electronic.scc.shell_charge_change(), &mut overlap_weight,
+                )?;
+                row += &first.contract(overlap_weight.view());
+                relaxation.column_mut(column).assign(&row);
+                if let (Some(dipole), Some(field)) = (&mut dipole, &field_source) {
+                    dipole.derivatives.row_mut(column).scaled_add(-1.0, &field.t().dot(&amplitude));
+                }
+            }
+        }
+    }
+    if let Some(mixed) = cache {
+        for x in 0..dof {
+            let rhs = -mixed.slice(s![.., x..=x]).to_owned();
+            let (amplitude, residual) = response.solve(&rhs, |density| electronic.apply(density))?;
+            residual_max = residual_max.max(residual);
+            relaxation.column_mut(x).assign(&mixed.t().dot(&amplitude.column(0)));
+            if let (Some(dipole), Some(field)) = (&mut dipole, &field_source) {
+                dipole.derivatives.row_mut(x).scaled_add(-1.0, &field.t().dot(&amplitude.column(0)));
             }
         }
     }
@@ -483,6 +908,22 @@ fn nuclear_response<const N: usize>(
 mod tests {
     use super::*;
     use ndarray::array;
+
+    #[test]
+    fn batched_response_matches_a_direct_solve() {
+        let operator = array![
+            [2.0, 0.3, 0.2, 0.0],
+            [0.3, 1.5, 0.0, 0.2],
+            [0.2, 0.0, 3.0, 0.8],
+            [0.0, 0.2, 0.8, 2.5],
+        ];
+        let rhs = array![[1.0, 0.0, 0.3], [-1.0, 0.0, 0.4], [0.5, 0.0, 1.1], [0.2, 0.0, -0.5]];
+        let (actual, residual) =
+            solve_response_columns(&rhs, Matrix::clone, |v| Ok(operator.dot(&v))).unwrap();
+        assert!(residual < CpksOptions::default().tolerance);
+        let expected = algebra::lapack::solve_linear_matrix(&operator, &rhs).unwrap();
+        assert!((&actual - &expected).iter().all(|v| v.abs() < 1.0e-11));
+    }
 
     #[test]
     fn thermal_susceptibility_conserves_population_with_degenerate_orbitals() {
@@ -561,11 +1002,11 @@ impl GxtbCalculation {
     ) -> Result<NuclearOrbitalResponse> {
         let energy = self.converged_nuclear_energy(options)?;
         match self.nuclear_reference(options)? {
-            NuclearReference::Restricted(op, spins, dipole) => {
-                nuclear_response(op, spins, dipole, self, energy)
+            NuclearReference::Restricted(_, spins, dipole) => {
+                nuclear_response(spins, dipole, self, energy)
             }
-            NuclearReference::Unrestricted(op, spins, dipole) => {
-                nuclear_response(op, spins, dipole, self, energy)
+            NuclearReference::Unrestricted(_, spins, dipole) => {
+                nuclear_response(spins, dipole, self, energy)
             }
         }
     }

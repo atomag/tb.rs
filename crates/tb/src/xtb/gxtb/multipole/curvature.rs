@@ -3,16 +3,118 @@ use super::*;
 use crate::basis::BasisSet;
 use crate::coulomb::multipole::{for_each_periodic_multipole_curvature, MultipoleKernelDerivative};
 use crate::electronic::ElectronicState;
+use crate::integral::multipole::{multipole_cgto_into, MultipoleCgtoWorkspace};
 use crate::integral::multipole_grad::{multipole_curvature, multipole_grad_cgto_gxtb_ordered};
 use crate::periodic_pair::PeriodicPairList;
+use crate::scf::potential::ScfPotentialScratch;
 use crate::xtb::gxtb::orbital_response::NuclearEnergyTerm;
+use crate::xtb::gxtb::response::nuclear::LocalFockTangents;
 use crate::xtb::h0::{gxtb_h0_anisotropy_field, gxtb_h0_anisotropy_field_curvature};
 use crate::xtb::qvszp::{AtomicChargeDerivatives, MolecularBasisDerivatives};
 use mctc::hyperdual::HyperDual;
-use ndarray::{s, ArrayView2, ArrayView3};
+use ndarray::{s, ArrayView1, ArrayView2, ArrayView3, ArrayViewMut1};
 
 const SOURCES: usize = 11;
 const MOMENTS: usize = 9;
+
+pub(crate) struct MultipoleNuclearResponse {
+    pub(crate) anisotropy_integrals: LocalFockTangents<4>,
+    pub(crate) anisotropy_field: Array2<Real>,
+    pub(crate) aes_integrals: LocalFockTangents<4>,
+    pub(crate) aes_potential: Array2<Real>,
+    pub(crate) aes_base: Array1<Real>,
+    aes_kernel: Array2<Real>,
+}
+
+impl MultipoleNuclearResponse {
+    pub(crate) fn atomic_base(&self) -> ndarray::ArrayView1<'_, Real> {
+        self.aes_base.slice(s![..;SOURCES])
+    }
+
+    pub(crate) fn atomic_first(&self) -> ArrayView2<'_, Real> {
+        self.aes_potential.slice(s![..;SOURCES, ..])
+    }
+
+    pub(crate) fn write_moment_potential(&self, x: usize, potential: &mut ScfPotentialScratch) {
+        for atom in 0..potential.nat {
+            let start = SOURCES * atom + 1;
+            for a in 0..3 {
+                potential.vdp[[a, atom, 0]] = self.aes_potential[[start + a, x]]
+                    + self.anisotropy_field[[3 * atom + a, x]];
+            }
+            for (a, slot) in FORTRAN_TO_INTERNAL_QPAT_INDEX.into_iter().enumerate() {
+                potential.vqp[[slot, atom, 0]] = self.aes_potential[[start + 3 + a, x]];
+            }
+        }
+    }
+
+    pub(crate) fn contract_moment_potential(&self, response: &ElectronicState) -> Array1<Real> {
+        let mut weights = Array1::zeros(self.aes_potential.nrows());
+        let mut dipole = Array1::zeros(self.anisotropy_field.nrows());
+        for atom in 0..response.qat[0].len() {
+            let offset = SOURCES * atom;
+            // The atomic potentials are already included in the shell contraction.
+            for (a, v) in dipole_at(&response.dpat[0], atom).into_iter().enumerate() {
+                dipole[3 * atom + a] = v;
+                weights[offset + 1 + a] = v;
+            }
+            for (a, v) in quadrupole_at(&response.qpat[0], atom).into_iter().enumerate() {
+                weights[offset + 4 + a] = v;
+            }
+        }
+        self.aes_potential.t().dot(&weights) + self.anisotropy_field.t().dot(&dipole)
+    }
+
+    pub(crate) fn apply_density_kernel(
+        &self,
+        response: &ElectronicState,
+        potential: &mut ScfPotentialScratch,
+    ) {
+        let mut sources = Array1::zeros(self.aes_kernel.ncols());
+        self.write_density_sources(response, sources.view_mut());
+        let result = algebra::blas::gemv(&self.aes_kernel, &sources)
+            .expect("compatible AES response sources");
+        self.write_density_potential(result.view(), potential);
+    }
+
+    pub(crate) fn density_kernel(&self) -> &Array2<Real> {
+        &self.aes_kernel
+    }
+
+    pub(crate) fn write_density_sources(
+        &self,
+        response: &ElectronicState,
+        mut sources: ArrayViewMut1<'_, Real>,
+    ) {
+        for atom in 0..response.qat[0].len() {
+            let start = SOURCES * atom;
+            sources[start] = response.qat[0][atom];
+            for (a, v) in dipole_at(&response.dpat[0], atom).into_iter().enumerate() {
+                sources[start + 1 + a] = v;
+            }
+            for (a, v) in quadrupole_at(&response.qpat[0], atom).into_iter().enumerate() {
+                sources[start + 4 + a] = v;
+            }
+        }
+    }
+
+    pub(crate) fn write_density_potential(
+        &self,
+        result: ArrayView1<'_, Real>,
+        potential: &mut ScfPotentialScratch,
+    ) {
+        for atom in 0..potential.nat {
+            let start = SOURCES * atom;
+            potential.vat[[atom, 0]] = result[start];
+            for a in 0..3 {
+                potential.vdp[[a, atom, 0]] = result[start + 1 + a];
+            }
+            for (a, slot) in FORTRAN_TO_INTERNAL_QPAT_INDEX.into_iter().enumerate() {
+                potential.vqp[[slot, atom, 0]] = result[start + 4 + a];
+            }
+        }
+    }
+}
 
 impl Electrostatics {
     /// Differentiate SI Eqs. 116 and 117 and the released H1 field term.
@@ -25,9 +127,10 @@ impl Electrostatics {
         state: &ElectronicState,
         moving_basis: &MolecularBasisDerivatives,
         charge: &AtomicChargeDerivatives,
+        charge_curvature: impl FnOnce(ndarray::ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
         cn: &[Real],
         cn_first: ArrayView3<'_, Real>,
-    ) -> Result<([NuclearEnergyTerm; 2], Array1<Real>)> {
+    ) -> Result<([NuclearEnergyTerm; 2], Array1<Real>, MultipoleNuclearResponse)> {
         let n = structure.natoms;
         let d = 3 * n;
         let extent = SOURCES * n;
@@ -195,33 +298,34 @@ impl Electrostatics {
                 0.0
             }
         });
-        let (moments_first, [aes_second, h1_second]) =
+        let (moments_first, [aes_second, h1_second], [aes_integrals, anisotropy_integrals]) =
             contracted_multipole_response(structure, basis, density, moving_basis, &adjoints)?;
         term.hessian += &aes_second;
         let mut jacobian = Array2::zeros((extent, d));
         let scale_cn = gxtb_aes_dipole_response_scale_cn_derivatives(structure, cn)?;
         let mut cn_adjoint = Array1::zeros(n);
+        let mut cn_jacobian = Array2::zeros((n, d));
+        let mut cn_second = Array1::zeros(n);
         for i in 0..n {
             let offset = SOURCES * i;
             jacobian.row_mut(offset).assign(&charge.first.row(i));
             jacobian
                 .slice_mut(s![offset + 1..offset + 10, ..])
                 .assign(&moments_first.slice(s![MOMENTS * i..MOMENTS * (i + 1), ..]));
-            term.hessian
-                .scaled_add(source_gradient[offset], &charge.second.slice(s![i, .., ..]));
             let grad = source_gradient[offset + 10];
             cn_adjoint[i] = grad * scale_cn[i];
-            let second = -0.5 * cn_adjoint[i] / (cn[i] + GXTB_AES_CN_SQRT_EPSILON);
-            let cn_x = Array1::from_shape_fn(d, |x| cn_first[[x % 3, x / 3, i]]);
-            jacobian.row_mut(offset + 10).assign(&(&cn_x * scale_cn[i]));
-            for x in 0..d {
-                for y in 0..d {
-                    term.hessian[[x, y]] += second * cn_x[x] * cn_x[y];
-                }
+            cn_second[i] = -0.5 * cn_adjoint[i] / (cn[i] + GXTB_AES_CN_SQRT_EPSILON);
+            for (x, value) in cn_jacobian.row_mut(i).iter_mut().enumerate() {
+                *value = cn_first[[x % 3, x / 3, i]];
+                jacobian[[offset + 10, x]] = *value * scale_cn[i];
             }
         }
+        term.hessian += &cn_jacobian.t().dot(&(&cn_jacobian * &cn_second.insert_axis(ndarray::Axis(1))));
+        let atomic_weights = source_gradient.slice(s![..;SOURCES]);
+        charge_curvature(atomic_weights, &mut term.hessian)?;
         term.gradient += &jacobian.t().dot(&source_gradient);
-        term.hessian += &jacobian.t().dot(&source_hessian.dot(&jacobian));
+        let potential = source_hessian.dot(&jacobian);
+        term.hessian += &jacobian.t().dot(&potential);
         let mixed = jacobian.t().dot(&source_cartesian);
         term.hessian += &mixed;
         term.hessian += &mixed.t();
@@ -234,8 +338,17 @@ impl Electrostatics {
         {
             return Err(Error::Numerical("nonfinite g-xTB AES curvature".into()));
         }
-        let h1 = anisotropy_curvature(structure, field, dipoles, &moments_first, h1_second)?;
-        Ok(([term, h1], cn_adjoint))
+        let (h1, anisotropy_field) =
+            anisotropy_curvature(structure, field, dipoles, &moments_first, h1_second)?;
+        let response = MultipoleNuclearResponse {
+            anisotropy_integrals,
+            anisotropy_field,
+            aes_integrals,
+            aes_potential: potential + source_cartesian,
+            aes_base: source_gradient,
+            aes_kernel: source_hessian,
+        };
+        Ok(([term, h1], cn_adjoint, response))
     }
 
     fn for_each_periodic_pair_curvature(
@@ -347,7 +460,7 @@ fn anisotropy_curvature(
     dipoles: ArrayView2<'_, Real>,
     moments_first: &Array2<Real>,
     dipole_second: Array2<Real>,
-) -> Result<NuclearEnergyTerm> {
+) -> Result<(NuclearEnergyTerm, Array2<Real>)> {
     // The half sum of the two local origins gives one Mulliken dipole contraction.
     let (field_first, field_second) = gxtb_h0_anisotropy_field_curvature(structure, dipoles)?;
     let d = 3 * structure.natoms;
@@ -371,7 +484,7 @@ fn anisotropy_curvature(
     {
         return Err(Error::Numerical("nonfinite g-xTB H1 curvature".into()));
     }
-    Ok(result)
+    Ok((result, field_first))
 }
 
 /// The Mulliken source is the negative density contraction of the moments
@@ -383,14 +496,17 @@ fn contracted_multipole_response(
     density: ArrayView2<'_, Real>,
     moving: &MolecularBasisDerivatives,
     adjoints: &Array2<Real>,
-) -> Result<(Array2<Real>, [Array2<Real>; 2])> {
+) -> Result<(Array2<Real>, [Array2<Real>; 2], [LocalFockTangents<4>; 2])> {
     let n = structure.natoms;
     let d = 3 * n;
     let mut jacobian = Array2::zeros((MOMENTS * n, d));
+    let mut descriptor_jacobian = Array2::zeros((MOMENTS * n, n));
     let mut hessians = std::array::from_fn(|_| Array2::zeros((d, d)));
     let mut descriptor_gradient = Array2::zeros((2, n));
     let mut descriptor_hessian = [Array2::zeros((n, n)), Array2::zeros((n, n))];
     let mut mixed = [Array2::zeros((n, d)), Array2::zeros((n, d))];
+    let mut tangents = std::array::from_fn(|_| LocalFockTangents::new(basis));
+    let mut moments = MultipoleCgtoWorkspace::default();
     let cutoff = basis.realspace_cutoff(None);
     let cutoff2 = cutoff.powi(2);
     let descriptors = &moving.descriptors;
@@ -424,6 +540,9 @@ fn contracted_multipole_response(
                 };
                 for ket in basis.ish_at[j]..basis.ish_at[j] + basis.nsh_at[j] {
                     let [r, rq, rqq] = &shell[ket];
+                    if crate::integral::overlap::cgto_pair_screened(l, r, r2, basis.intcut) {
+                        continue;
+                    }
                     let col = basis.iao_sh[ket];
                     let p = density.slice(s![
                         row..row + basis.nao_sh[bra],
@@ -436,20 +555,36 @@ fn contracted_multipole_response(
                             3 + FORTRAN_TO_INTERNAL_QPAT_INDEX[m - 3]
                         }
                     };
-                    let contract = |dip: &[Array2<Real>; 3], quad: &[Array2<Real>; 6]| {
+                    let density_contract = |integral: ArrayView2<'_, Real>| {
+                        -ndarray::Zip::from(&p).and(integral)
+                            .fold(0.0, |sum, &weight, &value| sum + weight * value)
+                    };
+                    let contract = |dip: &[Array2<Real>; 3], quad: &[Array2<Real>; 6], transpose| {
                         std::array::from_fn::<_, MOMENTS, _>(|m| {
                             let c = component(m);
                             let integral = if m < 3 { &dip[c] } else { &quad[c - 3] };
-                            -(&p * integral).sum()
+                            density_contract(if transpose { integral.t() } else { integral.view() })
                         })
+                    };
+                    let mut emit = |atom, slot, dip: &[Array2<Real>; 3], quad: &[Array2<Real>; 6], scale| {
+                        let symmetry = if i == j { 1.0 } else { 0.5 };
+                        for (k, target) in tangents.iter_mut().enumerate() {
+                            let mut block = Array2::zeros(p.dim());
+                            for (m, &v) in moment_weights.row(k).iter().enumerate() {
+                                if v != 0.0 {
+                                    let c = component(m);
+                                    let integral = if m < 3 { &dip[c] } else { &quad[c - 3] };
+                                    block.scaled_add(-v, integral);
+                                }
+                            }
+                            target.add(atom, slot, row, col, block.view(), symmetry * scale);
+                        }
                     };
                     let integrals =
                         |l, r| multipole_grad_cgto_gxtb_ordered(l, r, r2, &delta, basis.intcut);
                     let mut add_descriptor_derivative = |value: [Real; MOMENTS], atom| {
                         for (m, v) in value.into_iter().enumerate() {
-                            jacobian
-                                .row_mut(MOMENTS * i + m)
-                                .scaled_add(v, &descriptors.first.row(atom));
+                            descriptor_jacobian[[MOMENTS * i + m, atom]] += v;
                         }
                         for (k, v) in weighted(value).into_iter().enumerate() {
                             descriptor_gradient[[k, atom]] += v;
@@ -457,11 +592,12 @@ fn contracted_multipole_response(
                     };
                     for (atom, left, right) in [(i, lq, r), (j, l, rq)] {
                         let (_, da, qa, _, _, dr, _, qr) = integrals(left, right);
-                        add_descriptor_derivative(contract(&da, &qa), atom);
+                        add_descriptor_derivative(contract(&da, &qa, false), atom);
+                        emit(atom, 3, &da, &qa, 1.0);
                         if i != j {
                             for a in 0..3 {
                                 for (k, v) in
-                                    weighted(contract(&dr[a], &qr[a])).into_iter().enumerate()
+                                    weighted(contract(&dr[a], &qr[a], false)).into_iter().enumerate()
                                 {
                                     mixed[k][[atom, 3 * j + a]] += v;
                                     mixed[k][[atom, 3 * i + a]] -= v;
@@ -474,8 +610,11 @@ fn contracted_multipole_response(
                         (j, j, l, rqq, false),
                         (i, j, lq, rq, true),
                     ] {
-                        let (_, da, qa, ..) = integrals(left, right);
-                        for (k, v) in weighted(contract(&da, &qa)).into_iter().enumerate() {
+                        // The value kernel centers moments on its second shell.
+                        multipole_cgto_into(right, left, r2, &delta.map(|v| -v), basis.intcut, &mut moments);
+                        for (k, v) in weighted(contract(&moments.dipole, &moments.quadrupole, true))
+                            .into_iter().enumerate()
+                        {
                             descriptor_hessian[k][[a, b]] += v;
                             if cross {
                                 descriptor_hessian[k][[b, a]] += v;
@@ -487,13 +626,15 @@ fn contracted_multipole_response(
                         let rr = multipole_curvature(l, r, delta, basis.intcut)
                             .map_err(|message| Error::InvalidInput(message.into()))?;
                         for a in 0..3 {
-                            for (m, v) in contract(&dr[a], &qr[a]).into_iter().enumerate() {
+                            emit(j, a, &dr[a], &qr[a], 1.0);
+                            emit(i, a, &dr[a], &qr[a], -1.0);
+                            for (m, v) in contract(&dr[a], &qr[a], false).into_iter().enumerate() {
                                 jacobian[[MOMENTS * i + m, 3 * j + a]] += v;
                                 jacobian[[MOMENTS * i + m, 3 * i + a]] -= v;
                             }
                             for b in 0..3 {
                                 let moments = std::array::from_fn(|m| {
-                                    -(&p * &rr.slice(s![a, b, 1 + component(m), .., ..])).sum()
+                                    density_contract(rr.slice(s![a, b, 1 + component(m), .., ..]))
                                 });
                                 for (hessian, v) in hessians.iter_mut().zip(weighted(moments)) {
                                     hessian[[3 * i + a, 3 * i + b]] += v;
@@ -508,6 +649,7 @@ fn contracted_multipole_response(
             }
         }
     }
+    jacobian += &descriptor_jacobian.dot(&descriptors.first);
     for (k, hessian) in hessians.iter_mut().enumerate() {
         *hessian += &descriptors
             .first
@@ -516,11 +658,9 @@ fn contracted_multipole_response(
         let mixed = descriptors.first.t().dot(&mixed[k]);
         *hessian += &mixed;
         *hessian += &mixed.t();
-        for (i, &v) in descriptor_gradient.row(k).iter().enumerate() {
-            hessian.scaled_add(v, &descriptors.second.slice(s![i, .., ..]));
-        }
+        descriptors.add_curvature(descriptor_gradient.row(k), hessian)?;
     }
-    Ok((jacobian, hessians))
+    Ok((jacobian, hessians, tangents))
 }
 
 #[cfg(test)]
@@ -668,9 +808,9 @@ mod tests {
             .unwrap();
         let [descriptors, _] =
             descriptor_response(&structure, prepared.state.translations(), &charges).unwrap();
-        let shells = molecular_shell_derivatives(&structure, basis, &descriptors, false).unwrap();
+        let shells = molecular_shell_derivatives(&structure, basis, &descriptors.effective, false).unwrap();
         let moving = MolecularBasisDerivatives {
-            descriptors,
+            descriptors: descriptors.into(),
             shells,
         };
         let density =
@@ -692,7 +832,7 @@ mod tests {
                 0.0
             }
         });
-        let (first, [_, second]) =
+        let (first, [_, second], _) =
             contracted_multipole_response(&structure, basis, density.view(), &moving, &weights)
                 .unwrap();
         let dipoles = state.dpat[0].t();
@@ -719,7 +859,7 @@ mod tests {
             image_multipole_basis_response(basis, &structure, &coefficients, weight)
                 .unwrap()
                 .dot(&moving.descriptors.first);
-        let term = anisotropy_curvature(&structure, field, dipoles, &first, second).unwrap();
+        let (term, _) = anisotropy_curvature(&structure, field, dipoles, &first, second).unwrap();
         assert!((term.energy - energy).abs() < 1.0e-13);
         assert!(term.hessian.iter().any(|x| x.abs() > 1.0e-5));
         for x in 0..9 {
