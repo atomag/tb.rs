@@ -546,6 +546,27 @@ impl Objective {
         &self.one
     }
 
+    /// Normalize an image guess to the electron count in the new overlap metric.
+    pub(crate) fn normalize_image_density(&self, density: &mut [Matrix]) -> Result<()> {
+        let population = self.one.populations.project(density)?.shell_electrons.sum();
+        let electrons = self.state.n0sh.iter().sum::<f64>() - self.structure.total_charge;
+        if electrons == 0.0 {
+            for block in density {
+                block.fill(Complex::new(0.0, 0.0));
+            }
+            return Ok(());
+        }
+        if !population.is_finite() || population <= 0.0 {
+            return Err(Error::InvalidInput(
+                "image density has no positive overlap population".into(),
+            ));
+        }
+        for block in density {
+            block.mapv_inplace(|p| p * (electrons / population));
+        }
+        Ok(())
+    }
+
     /// Joint zero-temperature SCF across the declared mesh. Uses the existing
     /// Fock-DIIS coefficient solver and current physical FPS-SPF residual.
     /// The mesh/support are fixed for the entire solve; no adaptive geometry-

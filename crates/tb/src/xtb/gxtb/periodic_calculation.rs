@@ -26,6 +26,7 @@ pub struct GxtbPeriodicCalculation {
     sampling: PeriodicSampling,
     objective: Objective,
     accepted: Option<ScfResult>,
+    image_seed: Option<Vec<super::exchange::bloch::Matrix>>,
 }
 
 impl GxtbPeriodicCalculation {
@@ -62,6 +63,7 @@ impl GxtbPeriodicCalculation {
             sampling,
             objective,
             accepted: None,
+            image_seed: None,
         })
     }
 
@@ -78,6 +80,24 @@ impl GxtbPeriodicCalculation {
     /// Drop only the accepted electronic state, retaining geometry preparation.
     pub fn reset_state(&mut self) {
         self.accepted = None;
+        self.image_seed = None;
+    }
+
+    pub(super) fn image_density(&self) -> Result<&[super::exchange::bloch::Matrix]> {
+        self.accepted
+            .as_ref()
+            .map(|state| state.density.as_slice())
+            .ok_or_else(|| Error::InvalidInput("no accepted periodic image density".into()))
+    }
+
+    pub(super) fn start_image(
+        &mut self,
+        mut density: Vec<super::exchange::bloch::Matrix>,
+    ) -> Result<()> {
+        self.objective.normalize_image_density(&mut density)?;
+        self.accepted = None;
+        self.image_seed = Some(density);
+        Ok(())
     }
 
     /// Transactionally prepare replacement geometry. A failed replacement
@@ -102,7 +122,7 @@ impl GxtbPeriodicCalculation {
         // rechecks the current physical objective and requested tolerances.
         let result = self.objective.solve_at_temperature(
             controls,
-            self.accepted.as_ref().map(|s| s.density.as_slice()),
+            self.image_seed.take().as_deref().or_else(|| self.accepted.as_ref().map(|s| s.density.as_slice())),
             kt,
         )?;
         Ok(self.accept(result))
@@ -278,6 +298,23 @@ mod tests {
             ..Default::default()
         };
         let dispatched = ordinary.gradient(&options).unwrap();
+        let seed = ordinary.image_restart().unwrap();
+        let mut moved = structure.clone();
+        moved.positions[1].x += 0.03;
+        let mut warm = crate::xtb::Gxtb::default()
+            .with_periodic_sampling(sampling)
+            .prepare(moved.clone())
+            .unwrap();
+        warm.start_image(seed, None).unwrap();
+        let restarted = warm.energy(&options).unwrap();
+        let mut cold = crate::xtb::Gxtb::default()
+            .with_periodic_sampling(sampling)
+            .prepare(moved)
+            .unwrap();
+        assert!(
+            (restarted.total - cold.energy(&options).unwrap().total).abs()
+                < controls.energy_tolerance
+        );
         assert!((dispatched.energy.total - result.energy.total).abs() < 1e-10);
         assert!(dispatched
             .gradient

@@ -85,10 +85,17 @@ impl XtbArtifactRequest {
                 }
                 CubeArtifactKind::SpinDensity => {
                     validate_density_channels(wavefunction, nao)?;
-                    if wavefunction.density.len() < 2 {
-                        return Err(Error::InvalidInput(
-                            "spin-density cube requires an unrestricted wavefunction".to_string(),
-                        ));
+                    if wavefunction.density.len() == 1 {
+                        let ([coeff], [alpha, beta]) =
+                            (wavefunction.coeff.as_slice(), wavefunction.focc.as_slice())
+                        else {
+                            return Err(Error::InvalidInput(
+                                "restricted spin density needs spatial orbitals and both occupations".into(),
+                            ));
+                        };
+                        if coeff.nrows() != nao || alpha.len() != coeff.ncols() || beta.len() != coeff.ncols() {
+                            return Err(Error::InvalidInput("invalid retained spin orbital dimensions".into()));
+                        }
                     }
                 }
                 CubeArtifactKind::Orbital { spin, orbital } => {
@@ -346,10 +353,10 @@ mod tests {
             }],
             ..XtbArtifactRequest::default()
         };
-        let error = spin_request
-            .validate(calculator.basis(), &structure, &wavefunction)
-            .unwrap_err();
-        assert!(error.to_string().contains("spin-density cube"));
+        spin_request.validate(calculator.basis(), &structure, &wavefunction).unwrap();
+        let mut missing_beta = wavefunction.clone();
+        missing_beta.focc.truncate(1);
+        assert!(spin_request.validate(calculator.basis(), &structure, &missing_beta).is_err());
 
         let orbital_request = XtbArtifactRequest {
             cubes: vec![CubeArtifactRequest {

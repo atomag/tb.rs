@@ -220,6 +220,10 @@ pub(crate) struct SinglepointExecutionRuntime {
 }
 
 impl SinglepointExecutionRuntime {
+    pub(crate) fn interaction_cache_mut(&mut self) -> &mut ContainerCache {
+        &mut self.interaction_cache
+    }
+
     /// Work owned by a concrete session with explicit geometry invalidation.
     pub(crate) fn for_session() -> Self {
         Self {

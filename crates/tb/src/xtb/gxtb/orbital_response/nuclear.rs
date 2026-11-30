@@ -10,7 +10,7 @@ use super::{generalized_eigh, solve_cp_response, CpksOptions};
 use crate::electronic::fermi_conserving::conserving_fermi_filling;
 use crate::error::{Error, Result};
 use crate::{basis::BasisSet, scf::dense_fock::DenseFockInput};
-use crate::xtb::gxtb::calculation::NuclearPotentialResponse;
+use crate::xtb::gxtb::calculation::{InteractionCurvature, NuclearPotentialResponse};
 use crate::xtb::gxtb::exchange::{Fock, NuclearExchange};
 use crate::xtb::gxtb::{GxtbCalculation, GxtbFockResponse, GxtbUnrestrictedFockResponse};
 use crate::xtb::qvszp::NuclearMetricResponse;
@@ -189,11 +189,25 @@ impl ElectronicKernel<'_> {
 }
 
 trait NuclearKernel<const N: usize> {
+    fn interactions(&mut self) -> &mut crate::container::ContainerCache;
+
+    fn with_interactions<T>(
+        &mut self, retained: &mut crate::container::ContainerCache,
+        run: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        std::mem::swap(self.interactions(),retained);
+        let result=run(self);
+        std::mem::swap(self.interactions(),retained);
+        result
+    }
+
     fn jacobian(&mut self, density: &[Matrix; N]) -> Result<[Matrix; N]>;
     fn contract(&mut self, density: &[Matrix; N], metric: &Matrix) -> Result<Matrix>;
 }
 
 impl NuclearKernel<1> for GxtbFockResponse<'_> {
+    fn interactions(&mut self) -> &mut crate::container::ContainerCache { self.runtime.interaction_cache_mut() }
+
     fn jacobian(&mut self, density: &[Matrix; 1]) -> Result<[Matrix; 1]> {
         Ok([self.apply(&density[0])?])
     }
@@ -206,6 +220,8 @@ impl NuclearKernel<1> for GxtbFockResponse<'_> {
 }
 
 impl NuclearKernel<2> for GxtbUnrestrictedFockResponse<'_> {
+    fn interactions(&mut self) -> &mut crate::container::ContainerCache { self.runtime.interaction_cache_mut() }
+
     fn jacobian(&mut self, density: &[Matrix; 2]) -> Result<[Matrix; 2]> {
         self.apply(density)
     }
@@ -735,7 +751,7 @@ fn solve_response_columns(
 }
 
 fn dipole_adjoint<const N: usize>(
-    mut kernel: impl NuclearKernel<N>,
+    kernel: &mut impl NuclearKernel<N>,
     spins: [SpinOrbitals; N],
     dipole: DipoleResponse,
 ) -> Result<Matrix> {
@@ -782,6 +798,7 @@ fn nuclear_response<const N: usize>(
     calculation: &GxtbCalculation,
     reference_energy: EnergyResult,
     cache_limit: usize,
+    interaction: Option<InteractionCurvature>,
 ) -> Result<NuclearOrbitalResponse> {
     let dof = 3 * calculation.structure().natoms;
     let nao = calculation.basis().nao();
@@ -797,7 +814,7 @@ fn nuclear_response<const N: usize>(
         energy_density += &(&spin.coefficients * &weighted).dot(&spin.coefficients.t());
     }
     let (metric, mut fixed_density_terms, mut potential, h0) =
-        calculation.nuclear_metric_response(&energy_density)?;
+        calculation.nuclear_metric_response(&energy_density, interaction)?;
     let NuclearMetricResponse {
         first,
         weighted_second,
@@ -1060,11 +1077,11 @@ mod tests {
         let reference = calculation.converged_nuclear_energy(&options).unwrap();
         let run = |limit| {
             let NuclearReference::Unrestricted(_, spins, dipole) =
-                calculation.nuclear_reference(&options).unwrap()
+                calculation.nuclear_reference(&options, &mut Default::default()).unwrap()
             else {
                 panic!("expected unrestricted g-xTB reference");
             };
-            nuclear_response(spins, dipole, &calculation, reference.clone(), limit).unwrap()
+            nuclear_response(spins, dipole, &calculation, reference.clone(), limit, None).unwrap()
         };
         let cached = run(RESPONSE_CACHE_ELEMENTS);
         let streamed = run(0);
@@ -1168,14 +1185,17 @@ impl GxtbCalculation {
         options: &ScfOptions,
     ) -> Result<NuclearOrbitalResponse> {
         let energy = self.converged_nuclear_energy(options)?;
-        match self.nuclear_reference(options)? {
-            NuclearReference::Restricted(_, spins, dipole) => {
-                nuclear_response(spins, dipole, self, energy, RESPONSE_CACHE_ELEMENTS)
+        let interaction = self.interaction_curvature()?;
+        self.with_response_interactions(|calc, cache| match calc.nuclear_reference(options, cache)? {
+            NuclearReference::Restricted(operator, spins, dipole) => {
+                drop(operator);
+                nuclear_response(spins, dipole, calc, energy, RESPONSE_CACHE_ELEMENTS, interaction)
             }
-            NuclearReference::Unrestricted(_, spins, dipole) => {
-                nuclear_response(spins, dipole, self, energy, RESPONSE_CACHE_ELEMENTS)
+            NuclearReference::Unrestricted(operator, spins, dipole) => {
+                drop(operator);
+                nuclear_response(spins, dipole, calc, energy, RESPONSE_CACHE_ELEMENTS, interaction)
             }
-        }
+        })
     }
 
     /// Return the converged SCF energy and molecular dipole derivatives in atomic units.
@@ -1190,15 +1210,13 @@ impl GxtbCalculation {
             ));
         }
         let energy = self.converged_nuclear_energy(options)?;
-        let derivatives = match self.nuclear_reference(options)? {
-            NuclearReference::Restricted(op, spins, Some(dipole)) => {
-                dipole_adjoint(op, spins, dipole)?
-            }
-            NuclearReference::Unrestricted(op, spins, Some(dipole)) => {
-                dipole_adjoint(op, spins, dipole)?
-            }
-            _ => return Err(Error::Numerical("missing molecular dipole response".into())),
-        };
+        let derivatives = self.with_response_interactions(|calc, cache| match calc.nuclear_reference(options,cache)? {
+            NuclearReference::Restricted(mut op, spins, Some(dipole)) =>
+                op.with_interactions(cache, |op| dipole_adjoint(op, spins, dipole)),
+            NuclearReference::Unrestricted(mut op, spins, Some(dipole)) =>
+                op.with_interactions(cache, |op| dipole_adjoint(op, spins, dipole)),
+            _ => Err(Error::Numerical("missing molecular dipole response".into())),
+        })?;
         Ok((energy, derivatives))
     }
 
@@ -1222,7 +1240,7 @@ impl GxtbCalculation {
         Ok(energy)
     }
 
-    fn nuclear_reference(&self, options: &ScfOptions) -> Result<NuclearReference<'_>> {
+    fn nuclear_reference(&self, options: &ScfOptions, cache:&mut crate::container::ContainerCache) -> Result<NuclearReference<'_>> {
         let kt = self.temperature(options.electronic_temperature)?;
         let molecular = self.structure().periodic == PeriodicBoundary::None;
         let state = self
@@ -1236,7 +1254,7 @@ impl GxtbCalculation {
         match state.density.as_slice() {
             [p] if state.nel[0] == state.nel[1] => {
                 let mut op = self.fock_response(p, options)?;
-                let spin = SpinOrbitals::new(&op.fock()?, &op.overlap()?, state.nel[0], 2.0, kt)?;
+                let spin = SpinOrbitals::new(&op.with_interactions(cache, |op| op.fock())?, &op.overlap()?, state.nel[0], 2.0, kt)?;
                 let dipole = if molecular {
                     let fields = op.unit_field_focks()?;
                     let charges = op.state().qat[0].clone();
@@ -1250,7 +1268,7 @@ impl GxtbCalculation {
             }
             [pa, pb] => {
                 let mut op = self.unrestricted_fock_response(&[pa.clone(), pb.clone()], options)?;
-                let (f, overlap) = (op.focks()?, op.overlap()?);
+                let (f, overlap) = (op.with_interactions(cache, |op| op.focks())?, op.overlap()?);
                 let spins = [
                     SpinOrbitals::new(&f[0], &overlap, state.nel[0], 1.0, kt)?,
                     SpinOrbitals::new(&f[1], &overlap, state.nel[1], 1.0, kt)?,

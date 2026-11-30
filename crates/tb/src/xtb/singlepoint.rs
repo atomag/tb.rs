@@ -269,6 +269,9 @@ fn summarize_solvation_interactions(
     let mut has_solvation = false;
 
     for result in results {
+        if summary.model.is_none() {
+            summary.model = result.solvation_model;
+        }
         if let Some(value) = result.solvation_energy {
             summary.energy = Some(summary.energy.unwrap_or(0.0) + value);
             has_solvation = true;

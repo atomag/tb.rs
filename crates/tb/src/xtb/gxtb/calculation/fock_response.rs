@@ -52,10 +52,20 @@ pub struct GxtbFockResponse<'a> {
     calc: &'a GxtbCalculation,
     wfn: ElectronicState,
     options: ScfOptions,
-    runtime: SinglepointExecutionRuntime,
+    pub(in crate::xtb::gxtb) runtime: SinglepointExecutionRuntime,
 }
 
 impl GxtbCalculation {
+    /// A derivative runtime borrows the accepted interaction geometry for this call.
+    pub(in crate::xtb::gxtb) fn with_response_interactions<T>(
+        &mut self, run: impl FnOnce(&Self, &mut crate::container::ContainerCache) -> Result<T>,
+    ) -> Result<T> {
+        let mut cache=std::mem::take(self.work.interaction_cache_mut());
+        let result=run(self,&mut cache);
+        *self.work.interaction_cache_mut()=cache;
+        result
+    }
+
     /// Build the analytic Fock Jacobian operator at the restricted AO density `density`.
     ///
     /// Scope: closed shell, molecule or 3D periodic Gamma point, with supported
@@ -314,7 +324,7 @@ pub struct GxtbUnrestrictedFockResponse<'a> {
     calc: &'a GxtbCalculation,
     wfn: ElectronicState,
     options: ScfOptions,
-    runtime: SinglepointExecutionRuntime,
+    pub(in crate::xtb::gxtb) runtime: SinglepointExecutionRuntime,
 }
 
 impl GxtbCalculation {

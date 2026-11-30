@@ -46,7 +46,7 @@ mod support;
 pub mod audit;
 
 pub use calculation::{
-    CpuDensityRequest, GxtbCalculation, GxtbCpuDensityEvaluation, GxtbExchangeMixedDerivative,
+    CpuDensityRequest, GxtbCalculation, GxtbImageRestart, GxtbCpuDensityEvaluation, GxtbExchangeMixedDerivative,
     GxtbFockResponse, GxtbPotentialAndExchangeMixedDerivative, GxtbPotentialSectorMixedDerivative,
     GxtbTbAesMixedDerivative, GxtbUnrestrictedFockResponse,
 };

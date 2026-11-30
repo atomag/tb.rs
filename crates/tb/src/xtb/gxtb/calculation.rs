@@ -8,12 +8,13 @@
 
 mod density;
 mod fixed_curvature;
-pub(super) use fixed_curvature::NuclearPotentialResponse;
+pub(super) use fixed_curvature::{InteractionCurvature, NuclearPotentialResponse};
 mod fock_response;
 mod restart;
 #[cfg(test)]
 mod restart_tests;
 use restart::IndependentState;
+pub use restart::GxtbImageRestart;
 pub use fock_response::{
     GxtbExchangeMixedDerivative, GxtbFockResponse, GxtbPotentialAndExchangeMixedDerivative,
     GxtbPotentialSectorMixedDerivative, GxtbTbAesMixedDerivative, GxtbUnrestrictedFockResponse,
@@ -1071,6 +1072,11 @@ impl GxtbCalculation {
     /// Borrow the prepared, geometry-adapted normal AO basis and its mapping.
     pub fn basis(&self) -> &BasisSet {
         self.system.basis()
+    }
+
+    /// Number of electrons represented by the Hamiltonian at the input charge.
+    pub fn electron_occupation(&self) -> Real {
+        crate::scf::guess::reference_electron_occupation(&self.system.h0, self.basis(), self.structure())
     }
 
     /// Borrow the normal-basis overlap, reading device storage on the first explicit query.

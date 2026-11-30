@@ -213,6 +213,11 @@ impl Gfn2Calculation {
         self.system.basis()
     }
 
+    /// Number of electrons represented by the Hamiltonian at the input charge.
+    pub fn electron_occupation(&self) -> Real {
+        crate::scf::guess::reference_electron_occupation(&self.system.h0, self.basis(), self.structure())
+    }
+
     /// Borrow the last completed SCF state; `None` precedes the first operation.
     ///
     /// Export and reset also leave this slot empty. This borrow allocates nothing.

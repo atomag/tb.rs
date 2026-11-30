@@ -51,6 +51,11 @@ pub(in crate::xtb::gxtb) struct NuclearBasisTangents {
     h0_first: Array2<Real>,
 }
 
+pub(in crate::xtb::gxtb) struct InteractionCurvature {
+    kernel: Array2<Real>,
+    explicit: crate::container::FixedChargeCurvature,
+}
+
 pub(in crate::xtb::gxtb) struct NuclearPotentialResponse<'a> {
     core: &'a NuclearBasisTangents,
     charge: &'a NuclearChargePotentials,
@@ -384,7 +389,9 @@ impl GxtbCalculation {
     /// Report support for the analytical Hessian at the configured geometry.
     pub fn supports_nuclear_hessian(&self, options: &ScfOptions) -> bool {
         (self.cpu_nuclear_response() || self.supports_gamma_nuclear_response())
-            && !self.has_interactions()
+            && (!self.has_interactions()
+                || (self.structure().periodic == PeriodicBoundary::None
+                    && self.system.interactions.supports_fixed_charge_curvature()))
             && !self.has_solvation()
             && self.system.dispersion.scf_d4().is_some()
             && options
@@ -407,9 +414,24 @@ impl GxtbCalculation {
                 == OneElectronPolicy::CpuF64
     }
 
+    pub(in crate::xtb::gxtb) fn interaction_curvature(&mut self) -> Result<Option<InteractionCurvature>> {
+        if !self.has_interactions() {
+            return Ok(None);
+        }
+        let structure = self.system.prepared_structure();
+        let state = self.state.get().ok_or_else(|| Error::Numerical("missing converged g-xTB interaction state".into()))?;
+        let interactions = &self.system.interactions;
+        let cache = self.work.interaction_cache_mut();
+        let kernel = interactions.quadratic_charge_kernel(structure, cache)?
+            .ok_or_else(|| Error::UnsupportedProperty("interaction charge kernel".into()))?;
+        let explicit = interactions.fixed_charge_curvature(structure, cache, state)?;
+        Ok(Some(InteractionCurvature { kernel, explicit }))
+    }
+
     pub(in crate::xtb::gxtb) fn nuclear_metric_response(
         &self,
         weights: &Array2<Real>,
+        interaction: Option<InteractionCurvature>,
     ) -> Result<(
         NuclearMetricResponse,
         BTreeMap<&'static str, NuclearEnergyTerm>,
@@ -477,7 +499,7 @@ impl GxtbCalculation {
             weights,
             &channels,
         )?;
-        let (terms, potential) = charge_energy_terms(
+        let (mut terms, mut potential) = charge_energy_terms(
             &model,
             structure,
             &prepared,
@@ -485,6 +507,28 @@ impl GxtbCalculation {
             &channels,
             &metric,
         )?;
+        if let Some(InteractionCurvature { kernel, explicit }) = interaction {
+            let mixed = explicit.mixed;
+            let dq = &metric.charge_derivatives.first;
+            let base = kernel.dot(&state.qat[0]);
+            let response = kernel.dot(dq);
+            // Differentiate E(R, Q(R, P)) with the AO density P held fixed.
+            let cross = mixed.dot(dq);
+            let mut curvature = explicit.hessian + dq.t().dot(&response);
+            curvature += &cross;
+            curvature += &cross.t();
+            metric.first.add_atomic_curvature(
+                &prepared.acp_basis, base.view(), &metric.basis_derivatives.descriptors,
+                &mut curvature,
+            )?;
+            potential.add_atomic(&prepared.acp_basis, base.view(), (&response + &mixed.t()).view());
+            potential.add_atomic_kernel(&prepared.acp_basis, &kernel);
+            terms.insert("interactions", NuclearEnergyTerm {
+                energy: explicit.energy,
+                gradient: explicit.gradient + dq.t().dot(&base),
+                hessian: curvature,
+            });
+        }
         Ok((metric, terms, potential, h0))
     }
 

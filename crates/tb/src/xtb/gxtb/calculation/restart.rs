@@ -3,6 +3,7 @@ use super::{ElectronicState, Error, GxtbCalculation, Result};
 #[cfg(feature = "webgpu")]
 use ndarray::{Array1, Array2};
 
+#[derive(Clone)]
 pub(super) enum IndependentState {
     Host(ElectronicState),
     #[cfg(feature = "webgpu")]
@@ -39,6 +40,7 @@ impl IndependentState {
 
 /// Linear-size metadata used by the existing resident SCF bootstrap.
 #[cfg(feature = "webgpu")]
+#[derive(Clone)]
 pub(super) struct PopulationSeed {
     kt: f64,
     nocc: f64,
@@ -148,7 +150,68 @@ fn copy_channels<D: ndarray::Dimension>(
     }
 }
 
+/// Electronic guess for another image with the same model and orbital layout.
+#[derive(Clone)]
+pub struct GxtbImageRestart(ImageDensity);
+
+#[derive(Clone)]
+enum ImageDensity {
+    Host(Vec<ndarray::Array2<f64>>),
+    #[cfg(feature = "webgpu")]
+    Gamma(IndependentState),
+    Sampled(Vec<super::super::exchange::bloch::Matrix>),
+}
+
 impl GxtbCalculation {
+    /// Copy the accepted density. Resident Gamma matrices stay on the device.
+    pub fn image_restart(&self) -> Result<GxtbImageRestart> {
+        let density = if let Some(periodic) = &self.periodic {
+            ImageDensity::Sampled(periodic.image_density()?.to_vec())
+        } else {
+            if self.last_total_energy().is_none() {
+                return Err(Error::InvalidInput(
+                    "an image restart requires a converged g-xTB state".into(),
+                ));
+            }
+            #[cfg(feature = "webgpu")]
+            if let Some(state) = self.resident_reference()? {
+                return Ok(GxtbImageRestart(ImageDensity::Gamma(state)));
+            }
+            let state = self.state()?.ok_or_else(|| Error::InvalidInput("no accepted g-xTB image state".into()))?;
+            ImageDensity::Host(state.density.clone())
+        };
+        Ok(GxtbImageRestart(density))
+    }
+
+    /// Install an image guess after preparing the target geometry.
+    pub fn start_image(&mut self, seed: GxtbImageRestart, moments: Option<&[f64]>) -> Result<()> {
+        match (seed.0, &mut self.periodic) {
+            (ImageDensity::Sampled(blocks), Some(periodic)) => periodic.start_image(blocks),
+            (ImageDensity::Host(density), None) => self.set_initial_density(&density, moments),
+            #[cfg(feature = "webgpu")]
+            (
+                ImageDensity::Gamma(IndependentState::Device {
+                    density,
+                    populations,
+                }),
+                None,
+            ) => {
+                if density.nao != self.basis().nao() {
+                    return Err(Error::InvalidInput(
+                        "image density has a different AO count".into(),
+                    ));
+                }
+                self.reset_state();
+                self.independent_reference = Some(IndependentState::Device {
+                    density,
+                    populations,
+                });
+                self.restore_independent_evaluation_state()
+            }
+            _ => Err(Error::InvalidInput("g-xTB image sampling changed".into())),
+        }
+    }
+
     /// Save one converged common SCF seed for independent geometry evaluations.
     ///
     /// A resident solve copies its density on the owning device and retains only
@@ -174,6 +237,14 @@ impl GxtbCalculation {
     /// derivative session first converges this guess before saving its common seed.
     pub(super) fn capture_independent_state(&self) -> Result<Option<IndependentState>> {
         #[cfg(feature = "webgpu")]
+        if let Some(seed) = self.resident_reference()? {
+            return Ok(Some(seed));
+        }
+        Ok(self.state()?.cloned().map(IndependentState::Host))
+    }
+
+    #[cfg(feature = "webgpu")]
+    fn resident_reference(&self) -> Result<Option<IndependentState>> {
         if let Some(context) = self.work.gxtb_preparation_context() {
             if let Some(density) = context.density_snapshot()? {
                 let pending = self
@@ -189,7 +260,7 @@ impl GxtbCalculation {
                 }));
             }
         }
-        Ok(self.state()?.cloned().map(IndependentState::Host))
+        Ok(None)
     }
 
     /// Use the common seed for the next energy or gradient evaluation.
@@ -246,12 +317,11 @@ impl GxtbCalculation {
                     density,
                     populations,
                 } => {
-                    let current = state.as_mut().ok_or_else(|| {
-                        Error::InvalidInput(
-                            "independent device restart lost its host metadata".into(),
-                        )
-                    })?;
-                    populations.restore(current)?;
+                    if let Some(current) = state.as_mut() {
+                        populations.restore(current)?;
+                    } else {
+                        state = Some(populations.initial_state(&self.system.basis, &self.system.structure));
+                    }
                     let context = self.work.gxtb_preparation_context().ok_or_else(|| {
                         Error::InvalidInput("independent g-xTB seed lost its owning device".into())
                     })?;

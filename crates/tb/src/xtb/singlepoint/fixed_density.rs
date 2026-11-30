@@ -739,8 +739,8 @@ fn fixed_density_ledger_in_runtime(
     // and external-field archaeology) unless the recovery switch below is set.
     // Keeping the old full-live source mix available is useful for binary
     // archaeology, but it is not the SI Eq. 15 electronic comparison surface.
-    let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
-    let mut interaction_cache = std::mem::take(&mut runtime.interaction_cache);
+    let dispersion_cache = &mut runtime.dispersion_cache;
+    let interaction_cache = &mut runtime.interaction_cache;
     {
         let prepared = runtime.scf.runtime_view_mut()?;
         let geometry = prepared.geometry.ok_or_else(|| {
@@ -800,12 +800,12 @@ fn fixed_density_ledger_in_runtime(
                 None
             },
             if include_classical_dynamic_hooks {
-                Some(&mut dispersion_cache)
+                Some(dispersion_cache)
             } else {
                 None
             },
             if include_classical_dynamic_hooks {
-                Some(&mut interaction_cache)
+                Some(interaction_cache)
             } else {
                 None
             },
@@ -862,8 +862,6 @@ fn fixed_density_ledger_in_runtime(
         }
 
         let overlap = geometry.integrals.overlap.clone();
-        runtime.dispersion_cache = dispersion_cache;
-        runtime.interaction_cache = interaction_cache;
         return Ok(GxtbFixedDensityElectronicLedger {
             runtime_owners,
             one_electron_hamiltonian: (*geometry.h0_matrix).clone(),
