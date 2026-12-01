@@ -14,10614 +14,9170 @@ pub const MAX_ELEM: usize = 103;
 pub const BASIS_SHELLS: usize = 318;
 pub const BASIS_PRIMITIVES: usize = 1598;
 
-/// Construct the canonical owned basis once per preparation; callers move this vector.
+static PRIMITIVES: [QvszpPrimitive; BASIS_PRIMITIVES] = [
+    QvszpPrimitive {
+        exponent: 337.00501221849999,
+        coefficient: 0.00087979514000000004,
+        charge_coefficient: 0.00052963972299999997,
+    },
+    QvszpPrimitive {
+        exponent: 53.3105310515,
+        coefficient: 0.0069174165259999996,
+        charge_coefficient: 0.0011495459629999999,
+    },
+    QvszpPrimitive {
+        exponent: 12.2082534814,
+        coefficient: 0.034245408476000001,
+        charge_coefficient: 0.016233460796,
+    },
+    QvszpPrimitive {
+        exponent: 3.4188269097999999,
+        coefficient: 0.14338644278599999,
+        charge_coefficient: 0.042006873944000003,
+    },
+    QvszpPrimitive {
+        exponent: 1.1087901257999999,
+        coefficient: 0.38671918497199997,
+        charge_coefficient: 0.19755336188799999,
+    },
+    QvszpPrimitive {
+        exponent: 0.4787177983,
+        coefficient: 0.50504610020200003,
+        charge_coefficient: 0.000287838095,
+    },
+    QvszpPrimitive {
+        exponent: 0.2121370877,
+        coefficient: 0.65185428319600003,
+        charge_coefficient: 0.00015877561199999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.069058108600000001,
+        coefficient: 0.38559260555300001,
+        charge_coefficient: -0.87113865548699998,
+    },
+    QvszpPrimitive {
+        exponent: 372.1466733263,
+        coefficient: 0.0024473519999999999,
+        charge_coefficient: 0.00014632870000000001,
+    },
+    QvszpPrimitive {
+        exponent: 57.481718077300002,
+        coefficient: 0.018450339403000001,
+        charge_coefficient: 0.00036096119999999999,
+    },
+    QvszpPrimitive {
+        exponent: 13.206965201899999,
+        coefficient: 0.090919577612999999,
+        charge_coefficient: 0.0003145523,
+    },
+    QvszpPrimitive {
+        exponent: 3.8561112751,
+        coefficient: 0.29322895164200002,
+        charge_coefficient: 0.0024513496,
+    },
+    QvszpPrimitive {
+        exponent: 1.2082156387,
+        coefficient: 0.60185998578599997,
+        charge_coefficient: 0.038616985405999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.45737864319999999,
+        coefficient: 0.63321824399100002,
+        charge_coefficient: 0.00096885470000000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.23893751569999999,
+        coefficient: 0.027348566104000001,
+        charge_coefficient: -0.43502807986199998,
+    },
+    QvszpPrimitive {
+        exponent: 0.18680217669999999,
+        coefficient: 0.37610540635400003,
+        charge_coefficient: 0.0010449000999999999,
+    },
+    QvszpPrimitive {
+        exponent: 3.4910597670999999,
+        coefficient: 0.0091601627000000001,
+        charge_coefficient: -3.0892100000000002e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.57270387339999995,
+        coefficient: -0.16927289790300001,
+        charge_coefficient: -0.128794911603,
+    },
+    QvszpPrimitive {
+        exponent: 0.14196653719999999,
+        coefficient: 0.0077909724999999999,
+        charge_coefficient: 0.15027737950299999,
+    },
+    QvszpPrimitive {
+        exponent: 0.072336256200000004,
+        coefficient: 0.40867456720799999,
+        charge_coefficient: 0.0022913849999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.030480987399999999,
+        coefficient: 0.89676483891799996,
+        charge_coefficient: -0.58409194551200005,
+    },
+    QvszpPrimitive {
+        exponent: 4.7379371605999996,
+        coefficient: 0.0021234303,
+        charge_coefficient: 0.0011614372,
+    },
+    QvszpPrimitive {
+        exponent: 1.5009129886999999,
+        coefficient: 0.035800007901999997,
+        charge_coefficient: 0.0035213134,
+    },
+    QvszpPrimitive {
+        exponent: 0.44719726920000002,
+        coefficient: 0.098451586404999999,
+        charge_coefficient: 0.067756296802999993,
+    },
+    QvszpPrimitive {
+        exponent: 0.15213930849999999,
+        coefficient: 0.376526927919,
+        charge_coefficient: -0.0011215076000000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.057782090299999998,
+        coefficient: 0.92046108454599995,
+        charge_coefficient: -0.51672366202599995,
+    },
+    QvszpPrimitive {
+        exponent: 7.2931906575000003,
+        coefficient: 0.011172459059,
+        charge_coefficient: 0.00031211124999999998,
+    },
+    QvszpPrimitive {
+        exponent: 1.2361123225999999,
+        coefficient: -0.25007949215199998,
+        charge_coefficient: -0.0011918362169999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.39996008729999999,
+        coefficient: 0.091133412464999994,
+        charge_coefficient: 0.00060860799,
+    },
+    QvszpPrimitive {
+        exponent: 0.17591263500000001,
+        coefficient: 0.61500534857599998,
+        charge_coefficient: 0.00045227278100000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.065270703599999993,
+        coefficient: 0.74194239862400002,
+        charge_coefficient: -0.29658633235999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.0190742484,
+        coefficient: 0.017889193474999999,
+        charge_coefficient: 0.000463757278,
+    },
+    QvszpPrimitive {
+        exponent: 2.7511643918000002,
+        coefficient: 0.048824209222000002,
+        charge_coefficient: 0.015881415897000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.65363350639999995,
+        coefficient: 0.207520945539,
+        charge_coefficient: 0.090891666479999994,
+    },
+    QvszpPrimitive {
+        exponent: 0.21200073350000001,
+        coefficient: 0.49730823420999998,
+        charge_coefficient: 0.064451374014999993,
+    },
+    QvszpPrimitive {
+        exponent: 0.059041562800000003,
+        coefficient: 0.84097311130800001,
+        charge_coefficient: -0.30348024148699998,
+    },
+    QvszpPrimitive {
+        exponent: 1.5440589039999999,
+        coefficient: -0.54111678322900003,
+        charge_coefficient: 0.00097856076700000003,
+    },
+    QvszpPrimitive {
+        exponent: 1.2089721882,
+        coefficient: 0.41870786096399998,
+        charge_coefficient: 0.00194153599,
+    },
+    QvszpPrimitive {
+        exponent: 0.30186699039999998,
+        coefficient: 0.52139859934999999,
+        charge_coefficient: 0.0053340156489999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.120796892,
+        coefficient: 0.47859573351500001,
+        charge_coefficient: 0.013012727740999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1132821864,
+        coefficient: 0.114521450501,
+        charge_coefficient: -0.39226522867399999,
+    },
+    QvszpPrimitive {
+        exponent: 0.077690403399999997,
+        coefficient: 0.13360694557899999,
+        charge_coefficient: 0.013061884306999999,
+    },
+    QvszpPrimitive {
+        exponent: 8.8208901865999998,
+        coefficient: 0.021257331941000001,
+        charge_coefficient: -0.00099657288099999999,
+    },
+    QvszpPrimitive {
+        exponent: 2.3070729938999999,
+        coefficient: 0.11177237232999999,
+        charge_coefficient: 0.012095620739,
+    },
+    QvszpPrimitive {
+        exponent: 0.67855353159999998,
+        coefficient: 0.44042527898799999,
+        charge_coefficient: 0.0018039596529999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.24220727119999999,
+        coefficient: 0.53152294248099996,
+        charge_coefficient: 0.0020547870060000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.083223150800000006,
+        coefficient: 0.71453761123299997,
+        charge_coefficient: -0.36012466422299999,
+    },
+    QvszpPrimitive {
+        exponent: 2.2086276291,
+        coefficient: -0.62787306407300003,
+        charge_coefficient: 0.00053471580000000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.917958949,
+        coefficient: 0.53397590856199995,
+        charge_coefficient: 0.00039019039999999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.4971530368,
+        coefficient: 0.384623901145,
+        charge_coefficient: 0.00034121720000000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.19218246729999999,
+        coefficient: 0.39398205644599998,
+        charge_coefficient: 0.0002301529,
+    },
+    QvszpPrimitive {
+        exponent: 0.1505311832,
+        coefficient: 0.031230458704,
+        charge_coefficient: -0.22861952842700001,
+    },
+    QvszpPrimitive {
+        exponent: 0.078188677299999995,
+        coefficient: 0.128500571215,
+        charge_coefficient: 0.00013446500000000001,
+    },
+    QvszpPrimitive {
+        exponent: 24.597335635699999,
+        coefficient: 0.0076955434009999997,
+        charge_coefficient: 0.00083742289999999997,
+    },
+    QvszpPrimitive {
+        exponent: 6.4881608665000003,
+        coefficient: 0.065084475407999998,
+        charge_coefficient: 0.0005178057,
+    },
+    QvszpPrimitive {
+        exponent: 2.2263586744000001,
+        coefficient: 0.218459661527,
+        charge_coefficient: 0.0032892179,
+    },
+    QvszpPrimitive {
+        exponent: 0.77689700309999998,
+        coefficient: 0.55732926637000002,
+        charge_coefficient: 0.00085614489999999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.28342472140000002,
+        coefficient: 0.53543000056699996,
+        charge_coefficient: 0.00055911929999999995,
+    },
+    QvszpPrimitive {
+        exponent: 0.098628257299999994,
+        coefficient: 0.59218153407399998,
+        charge_coefficient: -0.31538865173899999,
+    },
+    QvszpPrimitive {
+        exponent: 2.6950730960999998,
+        coefficient: -0.62959871797300004,
+        charge_coefficient: 0.00036052719999999999,
+    },
+    QvszpPrimitive {
+        exponent: 2.2494702127999999,
+        coefficient: 0.59518770766899998,
+        charge_coefficient: 0.00039309339999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.61185169579999998,
+        coefficient: 0.39775296864600002,
+        charge_coefficient: 0.00037737019999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.3037266656,
+        coefficient: 0.25696236883000001,
+        charge_coefficient: 0.0001870997,
+    },
+    QvszpPrimitive {
+        exponent: 0.1716282704,
+        coefficient: 0.137173915216,
+        charge_coefficient: 0.00037705319999999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.071549134299999997,
+        coefficient: 0.079393204309000001,
+        charge_coefficient: -0.103151024312,
+    },
+    QvszpPrimitive {
+        exponent: 27.547640172000001,
+        coefficient: 0.016512540802,
+        charge_coefficient: 0.0014424263,
+    },
+    QvszpPrimitive {
+        exponent: 7.1265662782000003,
+        coefficient: 0.11433192091200001,
+        charge_coefficient: 0.0021086744999999998,
+    },
+    QvszpPrimitive {
+        exponent: 2.3580552039999998,
+        coefficient: 0.34488164593699999,
+        charge_coefficient: 0.026814235403,
+    },
+    QvszpPrimitive {
+        exponent: 0.84504726230000005,
+        coefficient: 0.65266104996999996,
+        charge_coefficient: 0.020397089702,
+    },
+    QvszpPrimitive {
+        exponent: 0.30106305789999999,
+        coefficient: 0.61618962546599998,
+        charge_coefficient: 0.0008521879,
+    },
+    QvszpPrimitive {
+        exponent: 0.094574525800000003,
+        coefficient: 0.24911061292700001,
+        charge_coefficient: -0.349229985237,
+    },
+    QvszpPrimitive {
+        exponent: 3.4835949431,
+        coefficient: -0.61204972224999998,
+        charge_coefficient: -0.0011087352000000001,
+    },
+    QvszpPrimitive {
+        exponent: 2.8598657643999998,
+        coefficient: 0.60276991734999996,
+        charge_coefficient: 0.0038143622,
+    },
+    QvszpPrimitive {
+        exponent: 0.74068102899999999,
+        coefficient: 0.43912965893599998,
+        charge_coefficient: 0.0089804074009999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.34492691920000002,
+        coefficient: 0.215004797518,
+        charge_coefficient: 0.0012623103000000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.26197853290000001,
+        coefficient: 0.12813692721100001,
+        charge_coefficient: 0.0010086399000000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.094616350399999993,
+        coefficient: 0.081133050006999996,
+        charge_coefficient: -0.064872880105000003,
+    },
+    QvszpPrimitive {
+        exponent: 37.6414713255,
+        coefficient: 0.017675587300999999,
+        charge_coefficient: 0.0011757147,
+    },
+    QvszpPrimitive {
+        exponent: 9.7130885616999993,
+        coefficient: 0.11679928801,
+        charge_coefficient: 0.006114813801,
+    },
+    QvszpPrimitive {
+        exponent: 3.1371771476000001,
+        coefficient: 0.349787505429,
+        charge_coefficient: 0.034481943203,
+    },
+    QvszpPrimitive {
+        exponent: 1.1213805161999999,
+        coefficient: 0.61299203705100003,
+        charge_coefficient: 0.036592622202999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.39807792650000001,
+        coefficient: 0.64385953925399997,
+        charge_coefficient: 0.0012780481,
+    },
+    QvszpPrimitive {
+        exponent: 0.123047771,
+        coefficient: 0.27088716692300002,
+        charge_coefficient: -0.27130248972299997,
+    },
+    QvszpPrimitive {
+        exponent: 6.8188387931000003,
+        coefficient: -0.48315746843700003,
+        charge_coefficient: -0.0036420322,
+    },
+    QvszpPrimitive {
+        exponent: 5.1934068071999997,
+        coefficient: 0.305016210023,
+        charge_coefficient: 0.0068572925010000002,
+    },
+    QvszpPrimitive {
+        exponent: 1.3443160267000001,
+        coefficient: 0.547314390042,
+        charge_coefficient: 0.006903196401,
+    },
+    QvszpPrimitive {
+        exponent: 0.67895380849999998,
+        coefficient: 0.34205749842599997,
+        charge_coefficient: 0.0028950497,
+    },
+    QvszpPrimitive {
+        exponent: 0.42941764999999998,
+        coefficient: 0.48053296673700002,
+        charge_coefficient: 0.0032597791,
+    },
+    QvszpPrimitive {
+        exponent: 0.17402707210000001,
+        coefficient: 0.16141767691200001,
+        charge_coefficient: -0.106634637108,
+    },
+    QvszpPrimitive {
+        exponent: 54.425798806499998,
+        coefficient: 0.017153070201999999,
+        charge_coefficient: 6.2538099999999997e-05,
+    },
+    QvszpPrimitive {
+        exponent: 15.063620047600001,
+        coefficient: 0.100270653711,
+        charge_coefficient: 0.00055785660000000001,
+    },
+    QvszpPrimitive {
+        exponent: 4.8170002590000003,
+        coefficient: 0.30302508503300002,
+        charge_coefficient: 0.0020823763,
+    },
+    QvszpPrimitive {
+        exponent: 1.7248652234999999,
+        coefficient: 0.57797771666200004,
+        charge_coefficient: 0.0029238285,
+    },
+    QvszpPrimitive {
+        exponent: 0.58688197379999996,
+        coefficient: 0.67608614827299995,
+        charge_coefficient: 0.0018456843999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.19195280540000001,
+        coefficient: 0.32661390843499999,
+        charge_coefficient: -0.237884878626,
+    },
+    QvszpPrimitive {
+        exponent: 8.8923160489999997,
+        coefficient: -0.44570544584299998,
+        charge_coefficient: -0.00071304389999999999,
+    },
+    QvszpPrimitive {
+        exponent: 7.6627593978000004,
+        coefficient: 0.28759531012799999,
+        charge_coefficient: 0.0013624745,
+    },
+    QvszpPrimitive {
+        exponent: 1.7842346597000001,
+        coefficient: 0.50369228904800001,
+        charge_coefficient: 0.0011207564,
+    },
+    QvszpPrimitive {
+        exponent: 0.69917675189999995,
+        coefficient: 0.660721968163,
+        charge_coefficient: 0.0014306716000000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.30831261389999998,
+        coefficient: 0.154757712415,
+        charge_coefficient: 0.0013718808000000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.21297644269999999,
+        coefficient: 0.066529710106000006,
+        charge_coefficient: -0.050117733705,
+    },
+    QvszpPrimitive {
+        exponent: 73.494404118399999,
+        coefficient: 0.014191310702,
+        charge_coefficient: 0.00045903879999999999,
+    },
+    QvszpPrimitive {
+        exponent: 18.910216811800002,
+        coefficient: 0.10199384191499999,
+        charge_coefficient: 0.0012217304,
+    },
+    QvszpPrimitive {
+        exponent: 6.1870669766999997,
+        coefficient: 0.306260455446,
+        charge_coefficient: 0.0010442676,
+    },
+    QvszpPrimitive {
+        exponent: 2.2209903931000001,
+        coefficient: 0.58399566358800004,
+        charge_coefficient: 0.0012027279999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.75488343049999995,
+        coefficient: 0.67355267590099999,
+        charge_coefficient: 0.0012419841,
+    },
+    QvszpPrimitive {
+        exponent: 0.24488509680000001,
+        coefficient: 0.317610223448,
+        charge_coefficient: -0.116605525918,
+    },
+    QvszpPrimitive {
+        exponent: 2.1261969277000001,
+        coefficient: 0.017078161202000001,
+        charge_coefficient: 4.2725500000000003e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.54052076059999998,
+        coefficient: -0.23481909772500001,
+        charge_coefficient: 3.97206e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.073110733299999994,
+        coefficient: 0.36596836823899997,
+        charge_coefficient: 0.0014142536000000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.0267822692,
+        coefficient: 0.90035297589499996,
+        charge_coefficient: -0.76760189428100001,
+    },
+    QvszpPrimitive {
+        exponent: 0.43034617380000001,
+        coefficient: -0.098790253610000003,
+        charge_coefficient: -0.0014099993,
+    },
+    QvszpPrimitive {
+        exponent: 0.25563680919999998,
+        coefficient: 0.083165744008999995,
+        charge_coefficient: 0.00093044160000000005,
+    },
+    QvszpPrimitive {
+        exponent: 0.086096784400000001,
+        coefficient: 0.25972194462699999,
+        charge_coefficient: 0.0054038469009999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.026388207699999999,
+        coefficient: 0.95701016519899995,
+        charge_coefficient: -0.81071703058400002,
+    },
+    QvszpPrimitive {
+        exponent: 2.1907295270999998,
+        coefficient: 0.048824544333,
+        charge_coefficient: 5.3982103999999997e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.84499532420000001,
+        coefficient: -0.31305726769999997,
+        charge_coefficient: -0.0018375721749999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1238723605,
+        coefficient: 0.61488973292899995,
+        charge_coefficient: 0.002954612134,
+    },
+    QvszpPrimitive {
+        exponent: 0.050426437999999997,
+        coefficient: 0.72216475083499998,
+        charge_coefficient: -0.20356523355299999,
+    },
+    QvszpPrimitive {
+        exponent: 0.86189826160000005,
+        coefficient: -0.019383323773000002,
+        charge_coefficient: -0.039513431085000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.1733194253,
+        coefficient: 0.13170778559099999,
+        charge_coefficient: 0.27913640009500001,
+    },
+    QvszpPrimitive {
+        exponent: 0.056270131299999998,
+        coefficient: 0.99109905961699996,
+        charge_coefficient: -0.25301574721199999,
+    },
+    QvszpPrimitive {
+        exponent: 0.47719841140000002,
+        coefficient: 0.025507542633999999,
+        charge_coefficient: 0.17830405335999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1172095613,
+        coefficient: 0.99967462970099996,
+        charge_coefficient: -0.14344197955499999,
+    },
+    QvszpPrimitive {
+        exponent: 3.1961316171999998,
+        coefficient: 0.041723773802999999,
+        charge_coefficient: 0.00092062579999999995,
+    },
+    QvszpPrimitive {
+        exponent: 1.0470244669,
+        coefficient: -0.35886484902999999,
+        charge_coefficient: -0.000877636,
+    },
+    QvszpPrimitive {
+        exponent: 0.37709379879999999,
+        coefficient: 0.10654640720899999,
+        charge_coefficient: 0.00059591139999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.16320891749999999,
+        coefficient: 0.69543316055799997,
+        charge_coefficient: 0.0015292522999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.0640732091,
+        coefficient: 0.611960561751,
+        charge_coefficient: -0.21899317041800001,
+    },
+    QvszpPrimitive {
+        exponent: 0.94494874910000004,
+        coefficient: -0.123374695912,
+        charge_coefficient: 0.00052241359999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.3983949738,
+        coefficient: 0.26912202812500002,
+        charge_coefficient: 0.011302268401,
+    },
+    QvszpPrimitive {
+        exponent: 0.15273501440000001,
+        coefficient: 0.55315754865199995,
+        charge_coefficient: 0.0035424304999999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.059235482499999999,
+        coefficient: 0.77869682467300005,
+        charge_coefficient: -0.330380288631,
+    },
+    QvszpPrimitive {
+        exponent: 0.59706839980000004,
+        coefficient: 0.24589220760700001,
+        charge_coefficient: 0.0158475649,
+    },
+    QvszpPrimitive {
+        exponent: 0.1724426664,
+        coefficient: 0.96929717952700001,
+        charge_coefficient: -0.25043031080700001,
+    },
+    QvszpPrimitive {
+        exponent: 4.4809894623000002,
+        coefficient: 0.041434579403000001,
+        charge_coefficient: 0.00040843189999999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.3118331904,
+        coefficient: -0.396375103033,
+        charge_coefficient: -0.00058431870000000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.30492985020000002,
+        coefficient: 0.46068216463799999,
+        charge_coefficient: 0.0031367317,
+    },
+    QvszpPrimitive {
+        exponent: 0.20107489009999999,
+        coefficient: 0.40865999223400001,
+        charge_coefficient: 0.0023741220999999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.076953288600000003,
+        coefficient: 0.67966087665599995,
+        charge_coefficient: -0.260707011022,
+    },
+    QvszpPrimitive {
+        exponent: 1.2036915404999999,
+        coefficient: -0.10318737810799999,
+        charge_coefficient: -0.019618554302000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.48845969950000001,
+        coefficient: 0.34158063382699999,
+        charge_coefficient: 0.071697075905999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.18378010980000001,
+        coefficient: 0.73791072915900002,
+        charge_coefficient: 0.00052838329999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.065047765499999993,
+        coefficient: 0.572854947946,
+        charge_coefficient: -0.298563924624,
+    },
+    QvszpPrimitive {
+        exponent: 1.0625303375999999,
+        coefficient: 0.17800661471500001,
+        charge_coefficient: 0.12211191971,
+    },
+    QvszpPrimitive {
+        exponent: 0.2885597553,
+        coefficient: 0.98402929078199997,
+        charge_coefficient: -0.099108571108000004,
+    },
+    QvszpPrimitive {
+        exponent: 8.0175344409000004,
+        coefficient: 0.028468011200999999,
+        charge_coefficient: 0.00048821798200000002,
+    },
+    QvszpPrimitive {
+        exponent: 1.4444963516,
+        coefficient: -0.38990032693799997,
+        charge_coefficient: -0.000480183535,
+    },
+    QvszpPrimitive {
+        exponent: 0.45523630980000002,
+        coefficient: 0.46551491316900001,
+        charge_coefficient: 0.0067676303310000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.19353910860000001,
+        coefficient: 0.75536997691899999,
+        charge_coefficient: 0.001892336142,
+    },
+    QvszpPrimitive {
+        exponent: 0.067414327400000001,
+        coefficient: 0.244702617432,
+        charge_coefficient: -0.077491511489000006,
+    },
+    QvszpPrimitive {
+        exponent: 1.1707461911999999,
+        coefficient: -0.188416873539,
+        charge_coefficient: -0.0023506292890000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.77359846060000004,
+        coefficient: 0.374255048895,
+        charge_coefficient: 0.011338004807,
+    },
+    QvszpPrimitive {
+        exponent: 0.33107628160000002,
+        coefficient: 0.627429791229,
+        charge_coefficient: 0.001708663876,
+    },
+    QvszpPrimitive {
+        exponent: 0.1608853026,
+        coefficient: 0.552328820991,
+        charge_coefficient: 0.001326883165,
+    },
+    QvszpPrimitive {
+        exponent: 0.067139193700000002,
+        coefficient: 0.35453768590000001,
+        charge_coefficient: -0.37561590502600001,
+    },
+    QvszpPrimitive {
+        exponent: 1.6034741474,
+        coefficient: 0.234850176065,
+        charge_coefficient: 0.030718662003,
+    },
+    QvszpPrimitive {
+        exponent: 0.36289878910000001,
+        coefficient: 0.97203158117499999,
+        charge_coefficient: -0.042261489062000002,
+    },
+    QvszpPrimitive {
+        exponent: 7.5364413985000001,
+        coefficient: 0.040661404748,
+        charge_coefficient: 0.000611078525,
+    },
+    QvszpPrimitive {
+        exponent: 1.9294689410000001,
+        coefficient: -0.40252167079099999,
+        charge_coefficient: -0.00065250882399999995,
+    },
+    QvszpPrimitive {
+        exponent: 0.52212221130000003,
+        coefficient: 0.51211172180099995,
+        charge_coefficient: 0.029747080469000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.23052379940000001,
+        coefficient: 0.73628305737699995,
+        charge_coefficient: 0.0019610001529999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.086261504099999997,
+        coefficient: 0.17875066019499999,
+        charge_coefficient: -0.088570625306000003,
+    },
+    QvszpPrimitive {
+        exponent: 1.6434259779,
+        coefficient: -0.25662344557599998,
+        charge_coefficient: -0.0029888372580000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.1519870165999999,
+        coefficient: 0.383862853276,
+        charge_coefficient: 0.0081919371670000005,
+    },
+    QvszpPrimitive {
+        exponent: 0.42741711110000002,
+        coefficient: 0.63474860280900003,
+        charge_coefficient: 0.0029902686020000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.19412367689999999,
+        coefficient: 0.56913897044399997,
+        charge_coefficient: 0.0036224785109999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.086125908000000001,
+        coefficient: 0.244885198838,
+        charge_coefficient: -0.26602906205799998,
+    },
+    QvszpPrimitive {
+        exponent: 1.5683376734000001,
+        coefficient: 0.26502153020300001,
+        charge_coefficient: 0.024245532409999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.35888729120000001,
+        coefficient: 0.96424249467099998,
+        charge_coefficient: -0.035625980841,
+    },
+    QvszpPrimitive {
+        exponent: 16.440152486700001,
+        coefficient: 0.019128631702999999,
+        charge_coefficient: 0.00035303946500000002,
+    },
+    QvszpPrimitive {
+        exponent: 2.1283197519999999,
+        coefficient: -0.39381527836500002,
+        charge_coefficient: -0.000120653562,
+    },
+    QvszpPrimitive {
+        exponent: 0.70399223570000002,
+        coefficient: 0.48168747113900001,
+        charge_coefficient: 0.021537086949999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.29333170219999999,
+        coefficient: 0.75128645699399998,
+        charge_coefficient: 0.0014785576080000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.111220983,
+        coefficient: 0.219293095332,
+        charge_coefficient: -0.087000967344999999,
+    },
+    QvszpPrimitive {
+        exponent: 2.6783569386999999,
+        coefficient: -0.14547020847799999,
+        charge_coefficient: -0.00091817524600000002,
+    },
+    QvszpPrimitive {
+        exponent: 1.6724835438000001,
+        coefficient: 0.17023390168399999,
+        charge_coefficient: 0.0029776779549999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.65205478790000004,
+        coefficient: 0.60087846323799998,
+        charge_coefficient: 0.00080411019200000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.26166777270000002,
+        coefficient: 0.69392229869400002,
+        charge_coefficient: 0.00085434164300000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.1031425929,
+        coefficient: 0.32752977414899997,
+        charge_coefficient: -0.232406793473,
+    },
+    QvszpPrimitive {
+        exponent: 2.0726630450000001,
+        coefficient: 0.26283551916999998,
+        charge_coefficient: 0.068014652654999994,
+    },
+    QvszpPrimitive {
+        exponent: 0.47633944989999999,
+        coefficient: 0.96484065516700002,
+        charge_coefficient: -0.022894934196999998,
+    },
+    QvszpPrimitive {
+        exponent: 16.931103974399999,
+        coefficient: 0.0091546612009999993,
+        charge_coefficient: 0.00041373849999999998,
+    },
+    QvszpPrimitive {
+        exponent: 2.2930114550999998,
+        coefficient: -0.60199413385,
+        charge_coefficient: -0.0005413185,
+    },
+    QvszpPrimitive {
+        exponent: 1.7775061724000001,
+        coefficient: 0.44195912633599999,
+        charge_coefficient: 0.010559644101,
+    },
+    QvszpPrimitive {
+        exponent: 0.47352545509999999,
+        coefficient: 0.62069292375100005,
+        charge_coefficient: 0.0010584301,
+    },
+    QvszpPrimitive {
+        exponent: 0.17286441990000001,
+        coefficient: 0.23860360442,
+        charge_coefficient: -0.055072558404999999,
+    },
+    QvszpPrimitive {
+        exponent: 3.2415547019000002,
+        coefficient: -0.081645415408999999,
+        charge_coefficient: -0.00084878480000000005,
+    },
+    QvszpPrimitive {
+        exponent: 1.1204952462,
+        coefficient: 0.498064320457,
+        charge_coefficient: 0.0012454448999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.44044864620000002,
+        coefficient: 0.75567300658600001,
+        charge_coefficient: 0.0011239509,
+    },
+    QvszpPrimitive {
+        exponent: 0.234943929,
+        coefficient: 0.26548663862999999,
+        charge_coefficient: 0.0013147682000000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.1254954683,
+        coefficient: 0.322088668937,
+        charge_coefficient: -0.186297814521,
+    },
+    QvszpPrimitive {
+        exponent: 1.7670574130000001,
+        coefficient: 0.31513630680999999,
+        charge_coefficient: 0.011971618700000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.37227393469999998,
+        coefficient: 0.94904642042999998,
+        charge_coefficient: -0.012917221,
+    },
+    QvszpPrimitive {
+        exponent: 0.90962917750000005,
+        coefficient: 0.056231830302999997,
+        charge_coefficient: -0.00092056829999999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.30751535359999999,
+        coefficient: -0.34673970631599998,
+        charge_coefficient: -0.0020460108999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.045293238899999998,
+        coefficient: 0.419451181319,
+        charge_coefficient: -0.0028254185999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.020239120499999999,
+        coefficient: 0.83706048993799997,
+        charge_coefficient: -0.38891720571799998,
+    },
+    QvszpPrimitive {
+        exponent: 0.2097555495,
+        coefficient: -0.050901671301999997,
+        charge_coefficient: -0.103910592705,
+    },
+    QvszpPrimitive {
+        exponent: 0.081719586100000005,
+        coefficient: 0.239328782411,
+        charge_coefficient: 0.028646490300999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.021952229300000001,
+        coefficient: 0.969603400246,
+        charge_coefficient: -0.42436307181999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.72076398050000001,
+        coefficient: 0.26025804290900001,
+        charge_coefficient: 4.5262443e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.52183666439999998,
+        coefficient: -0.47172493946499999,
+        charge_coefficient: -0.0018120215769999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.051009637400000002,
+        coefficient: 0.84142985552899996,
+        charge_coefficient: 0.001034473855,
+    },
+    QvszpPrimitive {
+        exponent: 0.036512913899999999,
+        coefficient: 0.041678901290000001,
+        charge_coefficient: -0.126114865622,
+    },
+    QvszpPrimitive {
+        exponent: 0.34544833920000001,
+        coefficient: -0.077798271988000003,
+        charge_coefficient: -0.069874501226999994,
+    },
+    QvszpPrimitive {
+        exponent: 0.084498672299999994,
+        coefficient: 0.51188600396399997,
+        charge_coefficient: 0.102205345994,
+    },
+    QvszpPrimitive {
+        exponent: 0.0248097519,
+        coefficient: 0.85552331810500004,
+        charge_coefficient: -0.260214834166,
+    },
+    QvszpPrimitive {
+        exponent: 1.5788882621,
+        coefficient: 0.250237114052,
+        charge_coefficient: 0.021958430917000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.47573619090000002,
+        coefficient: 0.59006302410800004,
+        charge_coefficient: 0.0011878389230000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.12664914320000001,
+        coefficient: 0.76759821152200003,
+        charge_coefficient: -0.0029197625299999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.75493087569999995,
+        coefficient: 0.14919968415500001,
+        charge_coefficient: 6.4973438000000001e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.50347809030000001,
+        coefficient: -0.45929182891999998,
+        charge_coefficient: 0.00027834272,
+    },
+    QvszpPrimitive {
+        exponent: 0.094576595999999999,
+        coefficient: 0.45980340146600002,
+        charge_coefficient: 0.00074522114699999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.042532538799999998,
+        coefficient: 0.74519285919099998,
+        charge_coefficient: -0.29630078016099998,
+    },
+    QvszpPrimitive {
+        exponent: 0.013912851800000001,
+        coefficient: 0.0076749428259999999,
+        charge_coefficient: 0.00030992041400000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.51160879950000004,
+        coefficient: -0.100888250188,
+        charge_coefficient: -0.00015537568900000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.088074805500000006,
+        coefficient: 0.99489776408099995,
+        charge_coefficient: -0.27936264298199998,
+    },
+    QvszpPrimitive {
+        exponent: 25.664707751600002,
+        coefficient: 0.018194728343,
+        charge_coefficient: 2.8161175999999998e-05,
+    },
+    QvszpPrimitive {
+        exponent: 8.1697877039000009,
+        coefficient: 0.079125735784999998,
+        charge_coefficient: 5.1405810999999998e-05,
+    },
+    QvszpPrimitive {
+        exponent: 3.064905456,
+        coefficient: 0.24094621388199999,
+        charge_coefficient: 0.00091610811,
+    },
+    QvszpPrimitive {
+        exponent: 1.1321351712000001,
+        coefficient: 0.47029804568,
+        charge_coefficient: 0.001477476673,
+    },
+    QvszpPrimitive {
+        exponent: 0.38143665329999998,
+        coefficient: 0.61293377700600005,
+        charge_coefficient: 0.033689049818999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.1212300888,
+        coefficient: 0.58179457289199998,
+        charge_coefficient: -0.101750145042,
+    },
+    QvszpPrimitive {
+        exponent: 0.97144684609999998,
+        coefficient: 0.077762813048999999,
+        charge_coefficient: 0.00041682928500000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.53595925590000004,
+        coefficient: -0.387859255859,
+        charge_coefficient: -0.00072274590399999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.2243652938,
+        coefficient: 0.0091989408830000004,
+        charge_coefficient: 0.000202076803,
+    },
+    QvszpPrimitive {
+        exponent: 0.11002224789999999,
+        coefficient: 0.42205533510400001,
+        charge_coefficient: 0.0010717632810000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.0448597934,
+        coefficient: 0.81566096887700001,
+        charge_coefficient: -0.17631914507599999,
+    },
+    QvszpPrimitive {
+        exponent: 0.57393527160000002,
+        coefficient: -0.121381563975,
+        charge_coefficient: -0.0048887830010000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.12098536610000001,
+        coefficient: 0.44079799804399999,
+        charge_coefficient: 0.017551802128000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.070440935699999999,
+        coefficient: 0.88936136685099998,
+        charge_coefficient: -0.20365767918700001,
+    },
+    QvszpPrimitive {
+        exponent: 40.969682046000003,
+        coefficient: 0.013210719292,
+        charge_coefficient: 0.000132359474,
+    },
+    QvszpPrimitive {
+        exponent: 10.954448962000001,
+        coefficient: 0.093559959144999996,
+        charge_coefficient: 0.000129715218,
+    },
+    QvszpPrimitive {
+        exponent: 3.6048919924999998,
+        coefficient: 0.31124016213900002,
+        charge_coefficient: 5.6396479999999998e-06,
+    },
+    QvszpPrimitive {
+        exponent: 1.2989950285,
+        coefficient: 0.55518591427099995,
+        charge_coefficient: 0.00019911809900000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.4409608424,
+        coefficient: 0.59894191301900002,
+        charge_coefficient: 0.025496770222,
+    },
+    QvszpPrimitive {
+        exponent: 0.1434346108,
+        coefficient: 0.47669566584700002,
+        charge_coefficient: -0.027815253086,
+    },
+    QvszpPrimitive {
+        exponent: 0.90287298979999997,
+        coefficient: 0.098613893066999997,
+        charge_coefficient: 0.00093101537899999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.56984477440000003,
+        coefficient: -0.41748310508699998,
+        charge_coefficient: -0.00088776788099999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.30380128899999997,
+        coefficient: 0.024802094699,
+        charge_coefficient: 0.00026088741,
+    },
+    QvszpPrimitive {
+        exponent: 0.1134239408,
+        coefficient: 0.59516320662099997,
+        charge_coefficient: 0.0010264592309999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.0360491166,
+        coefficient: 0.67907935518899998,
+        charge_coefficient: -0.27998690598800002,
+    },
+    QvszpPrimitive {
+        exponent: 0.76316839189999996,
+        coefficient: -0.11090668785299999,
+        charge_coefficient: -0.0031944620630000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.1248613589,
+        coefficient: 0.56713804963299996,
+        charge_coefficient: 0.029605770888999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.056110557999999998,
+        coefficient: 0.81612139982300003,
+        charge_coefficient: -0.37766042224599999,
+    },
+    QvszpPrimitive {
+        exponent: 41.170394521399999,
+        coefficient: 0.018354756877999999,
+        charge_coefficient: 0.00020875083899999999,
+    },
+    QvszpPrimitive {
+        exponent: 11.7905049594,
+        coefficient: 0.10990010084100001,
+        charge_coefficient: 0.00083590276699999999,
+    },
+    QvszpPrimitive {
+        exponent: 4.0451713506000004,
+        coefficient: 0.34857934075300001,
+        charge_coefficient: 0.00065526667699999995,
+    },
+    QvszpPrimitive {
+        exponent: 1.4981538118,
+        coefficient: 0.59346059847900001,
+        charge_coefficient: 0.00041753562300000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.5275160351,
+        coefficient: 0.60130533848699996,
+        charge_coefficient: 0.024027288664000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.17977039249999999,
+        coefficient: 0.39027416247399999,
+        charge_coefficient: -0.0068312796200000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.0951382808000001,
+        coefficient: 0.0034415715080000002,
+        charge_coefficient: 0.00043053123,
+    },
+    QvszpPrimitive {
+        exponent: 0.29081028720000002,
+        coefficient: 0.12722330589700001,
+        charge_coefficient: 0.0010128571450000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.47099886619999998,
+        coefficient: -0.38790905514500001,
+        charge_coefficient: -0.00095670348199999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.1117239766,
+        coefficient: 0.55088828927,
+        charge_coefficient: 0.0015951082550000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.031047452499999999,
+        coefficient: 0.72790867813500004,
+        charge_coefficient: -0.34410856850900001,
+    },
+    QvszpPrimitive {
+        exponent: 0.77937767410000003,
+        coefficient: -0.076104032826999998,
+        charge_coefficient: -0.0061058620330000004,
+    },
+    QvszpPrimitive {
+        exponent: 0.1252213107,
+        coefficient: 0.40728061214599998,
+        charge_coefficient: 0.0017313234289999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.022820351400000001,
+        coefficient: 0.91012673796400001,
+        charge_coefficient: -0.40194743108199998,
+    },
+    QvszpPrimitive {
+        exponent: 49.631485195700002,
+        coefficient: 0.01696705557,
+        charge_coefficient: 0.00027695651700000002,
+    },
+    QvszpPrimitive {
+        exponent: 13.8226667153,
+        coefficient: 0.108075912707,
+        charge_coefficient: 0.0010072349069999999,
+    },
+    QvszpPrimitive {
+        exponent: 4.7919721935000004,
+        coefficient: 0.33767741664099998,
+        charge_coefficient: 0.00022408194399999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.8111120193000001,
+        coefficient: 0.57967101863299997,
+        charge_coefficient: 0.00024112191600000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.64616758070000002,
+        coefficient: 0.62859078109400002,
+        charge_coefficient: 0.001056631842,
+    },
+    QvszpPrimitive {
+        exponent: 0.21614660760000001,
+        coefficient: 0.37796933538299998,
+        charge_coefficient: -0.001396495041,
+    },
+    QvszpPrimitive {
+        exponent: 1.3939625508,
+        coefficient: 0.033777146207000001,
+        charge_coefficient: 0.001098722892,
+    },
+    QvszpPrimitive {
+        exponent: 0.68920945769999997,
+        coefficient: -0.32087386974900001,
+        charge_coefficient: -0.00013160464400000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.25823437199999999,
+        coefficient: 0.004188732564,
+        charge_coefficient: 0.00017526909099999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1310585591,
+        coefficient: 0.484019161882,
+        charge_coefficient: 0.001194172346,
+    },
+    QvszpPrimitive {
+        exponent: 0.0551049739,
+        coefficient: 0.813392260571,
+        charge_coefficient: -0.208596094042,
+    },
+    QvszpPrimitive {
+        exponent: 0.80338043640000001,
+        coefficient: -0.083558806757999995,
+        charge_coefficient: -0.034563227257999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.16479549469999999,
+        coefficient: 0.55575223369100002,
+        charge_coefficient: 0.0095568326179999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.046987951999999999,
+        coefficient: 0.82713806620200003,
+        charge_coefficient: -0.211181065473,
+    },
+    QvszpPrimitive {
+        exponent: 53.437438442000001,
+        coefficient: 0.018873729995000001,
+        charge_coefficient: 0.000144532991,
+    },
+    QvszpPrimitive {
+        exponent: 15.622012271899999,
+        coefficient: 0.109338755419,
+        charge_coefficient: 0.00056646975400000002,
+    },
+    QvszpPrimitive {
+        exponent: 5.5621823099999999,
+        coefficient: 0.34499049939900001,
+        charge_coefficient: 0.000626932046,
+    },
+    QvszpPrimitive {
+        exponent: 2.0908379781000002,
+        coefficient: 0.60799617467400002,
+        charge_coefficient: 5.8577949000000001e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.74050201189999998,
+        coefficient: 0.60598185997700005,
+        charge_coefficient: 0.0083431232999999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.24873584309999999,
+        coefficient: 0.36303858082099999,
+        charge_coefficient: -0.0011157021650000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.6572154176,
+        coefficient: 0.048940091290000001,
+        charge_coefficient: 0.001340051783,
+    },
+    QvszpPrimitive {
+        exponent: 0.81313492740000004,
+        coefficient: -0.305898856341,
+        charge_coefficient: -0.00046486971900000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.41257005899999999,
+        coefficient: 0.0033110528750000001,
+        charge_coefficient: 0.00041100425699999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.10431837049999999,
+        coefficient: 0.87355748570299996,
+        charge_coefficient: 0.000920220712,
+    },
+    QvszpPrimitive {
+        exponent: 0.0185408395,
+        coefficient: 0.37538928228700003,
+        charge_coefficient: -0.54466343195199995,
+    },
+    QvszpPrimitive {
+        exponent: 0.88175307660000002,
+        coefficient: -0.132830545749,
+        charge_coefficient: -0.0040216111009999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.1524026741,
+        coefficient: 0.62965580175400004,
+        charge_coefficient: 0.046096173326000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.040931193300000002,
+        coefficient: 0.76543426721899999,
+        charge_coefficient: -1.1552547005780001,
+    },
+    QvszpPrimitive {
+        exponent: 53.687331763099998,
+        coefficient: 0.022745127638999999,
+        charge_coefficient: 0.000138127384,
+    },
+    QvszpPrimitive {
+        exponent: 15.6563029879,
+        coefficient: 0.12703047384899999,
+        charge_coefficient: 0.0017329564349999999,
+    },
+    QvszpPrimitive {
+        exponent: 5.5728284406000004,
+        coefficient: 0.37484685734500001,
+        charge_coefficient: 0.00068673301599999996,
+    },
+    QvszpPrimitive {
+        exponent: 2.0953165211,
+        coefficient: 0.60083415488199998,
+        charge_coefficient: 0.00025016170100000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.74107906290000003,
+        coefficient: 0.59450065010200004,
+        charge_coefficient: 0.000628141822,
+    },
+    QvszpPrimitive {
+        exponent: 0.24568777650000001,
+        coefficient: 0.35833370867999997,
+        charge_coefficient: -0.065683380311999995,
+    },
+    QvszpPrimitive {
+        exponent: 1.497402922,
+        coefficient: 0.058922950061999997,
+        charge_coefficient: 0.000989523316,
+    },
+    QvszpPrimitive {
+        exponent: 0.83062745449999997,
+        coefficient: -0.33021132177000001,
+        charge_coefficient: -0.00049626345199999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.40523112560000002,
+        coefficient: 0.0033842491060000002,
+        charge_coefficient: 0.00041343222799999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1178195973,
+        coefficient: 0.83451795312900001,
+        charge_coefficient: 0.00097061046899999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.0280679884,
+        coefficient: 0.43710056245099999,
+        charge_coefficient: -0.64289881095900003,
+    },
+    QvszpPrimitive {
+        exponent: 0.99556202490000001,
+        coefficient: -0.089425373032999994,
+        charge_coefficient: -0.002344037265,
+    },
+    QvszpPrimitive {
+        exponent: 0.16362732969999999,
+        coefficient: 0.40624306420200001,
+        charge_coefficient: 0.0094926023260000006,
+    },
+    QvszpPrimitive {
+        exponent: 0.056876074999999998,
+        coefficient: 0.909378730478,
+        charge_coefficient: -1.416407598316,
+    },
+    QvszpPrimitive {
+        exponent: 59.742895602499999,
+        coefficient: 0.022437994387000001,
+        charge_coefficient: 0.00021584017599999999,
+    },
+    QvszpPrimitive {
+        exponent: 18.070649497400002,
+        coefficient: 0.121661442892,
+        charge_coefficient: 0.001855660672,
+    },
+    QvszpPrimitive {
+        exponent: 6.5261362709000004,
+        coefficient: 0.36487987960399998,
+        charge_coefficient: 0.00065109624499999998,
+    },
+    QvszpPrimitive {
+        exponent: 2.4801217833,
+        coefficient: 0.59629026631000004,
+        charge_coefficient: 0.00016519195,
+    },
+    QvszpPrimitive {
+        exponent: 0.89328387190000003,
+        coefficient: 0.59586938321500005,
+        charge_coefficient: 0.00032374463500000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.29629768769999998,
+        coefficient: 0.375413504861,
+        charge_coefficient: -0.054598519156000003,
+    },
+    QvszpPrimitive {
+        exponent: 1.4309510092,
+        coefficient: 0.15902614465600001,
+        charge_coefficient: 0.0035894492360000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.0216975871,
+        coefficient: -0.38985443702900002,
+        charge_coefficient: -0.00024843982899999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.29037245039999998,
+        coefficient: 0.020136072203,
+        charge_coefficient: 0.00031204774499999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.1010008891,
+        coefficient: 0.89363965029500003,
+        charge_coefficient: 0.0015311267419999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.022664864100000001,
+        coefficient: 0.154035441572,
+        charge_coefficient: -0.207020041125,
+    },
+    QvszpPrimitive {
+        exponent: 1.1393800236,
+        coefficient: -0.13527803337700001,
+        charge_coefficient: -0.0033375046640000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.16702533520000001,
+        coefficient: 0.75051741510199999,
+        charge_coefficient: 0.028488634916999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.0626721945,
+        coefficient: 0.646856601817,
+        charge_coefficient: -0.26946802925699997,
+    },
+    QvszpPrimitive {
+        exponent: 65.297976577100002,
+        coefficient: 0.023709595137000002,
+        charge_coefficient: 0.000113520026,
+    },
+    QvszpPrimitive {
+        exponent: 18.494581464700001,
+        coefficient: 0.14455918888899999,
+        charge_coefficient: 0.0026826530729999998,
+    },
+    QvszpPrimitive {
+        exponent: 6.4518992108999997,
+        coefficient: 0.41628584628100002,
+        charge_coefficient: 0.0080350412240000006,
+    },
+    QvszpPrimitive {
+        exponent: 2.3682694869000001,
+        coefficient: 0.62777138139300004,
+        charge_coefficient: 0.00042848886499999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.80917177979999999,
+        coefficient: 0.58513686390999997,
+        charge_coefficient: 0.00022860178800000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.23710721300000001,
+        coefficient: 0.262229924665,
+        charge_coefficient: -0.14247454489200001,
+    },
+    QvszpPrimitive {
+        exponent: 1.4575828443000001,
+        coefficient: 0.096039505634999994,
+        charge_coefficient: 0.00117670144,
+    },
+    QvszpPrimitive {
+        exponent: 0.93329915600000002,
+        coefficient: -0.42161826960299997,
+        charge_coefficient: -0.00022634773100000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.32947329050000002,
+        coefficient: 0.024560716327999998,
+        charge_coefficient: 0.00035855517599999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.14808673429999999,
+        coefficient: 0.70656171305299997,
+        charge_coefficient: 0.00077333587599999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.053322680499999997,
+        coefficient: 0.55962645126499999,
+        charge_coefficient: -0.24475029407599999,
+    },
+    QvszpPrimitive {
+        exponent: 0.98271710300000004,
+        coefficient: -0.13704211734300001,
+        charge_coefficient: -0.0049764378620000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.1907037405,
+        coefficient: 0.72778375162200004,
+        charge_coefficient: 0.018901985363000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.069895164900000001,
+        coefficient: 0.67197490202300003,
+        charge_coefficient: -0.40718694964899999,
+    },
+    QvszpPrimitive {
+        exponent: 68.387960854400006,
+        coefficient: 0.025404482661999999,
+        charge_coefficient: 0.000193159974,
+    },
+    QvszpPrimitive {
+        exponent: 20.462313168800002,
+        coefficient: 0.13774672134900001,
+        charge_coefficient: 0.00043750102800000002,
+    },
+    QvszpPrimitive {
+        exponent: 7.4399831937999998,
+        coefficient: 0.39082510280600002,
+        charge_coefficient: 0.00023182969,
+    },
+    QvszpPrimitive {
+        exponent: 2.8289998426,
+        coefficient: 0.60240473982099996,
+        charge_coefficient: 0.00013716171699999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.0110101064000001,
+        coefficient: 0.57667329302400006,
+        charge_coefficient: -4.5467201e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.31217796469999998,
+        coefficient: 0.36358305046900002,
+        charge_coefficient: -0.015551932944000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.8204663223999999,
+        coefficient: 0.15774245947000001,
+        charge_coefficient: 0.001313597138,
+    },
+    QvszpPrimitive {
+        exponent: 1.1327458207000001,
+        coefficient: -0.41186264340399997,
+        charge_coefficient: -0.001585886084,
+    },
+    QvszpPrimitive {
+        exponent: 0.31504600490000001,
+        coefficient: 0.017602573047000001,
+        charge_coefficient: 0.0034039287959999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.14861727720000001,
+        coefficient: 0.71883773322800004,
+        charge_coefficient: 0.0031375737790000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.051293142200000003,
+        coefficient: 0.53707442888099999,
+        charge_coefficient: -0.31000801585900001,
+    },
+    QvszpPrimitive {
+        exponent: 1.2237530210000001,
+        coefficient: -0.052446513067000003,
+        charge_coefficient: -0.0040580946470000004,
+    },
+    QvszpPrimitive {
+        exponent: 0.18364011180000001,
+        coefficient: 0.48827098612100001,
+        charge_coefficient: 0.0034360128999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.047405964799999999,
+        coefficient: 0.87111469243700002,
+        charge_coefficient: -0.59931631058299994,
+    },
+    QvszpPrimitive {
+        exponent: 3.2114592293999999,
+        coefficient: 0.18847356154,
+        charge_coefficient: 0.002169746921,
+    },
+    QvszpPrimitive {
+        exponent: 1.7437924928999999,
+        coefficient: -0.50145224301199998,
+        charge_coefficient: -0.0022007808040000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.17947099859999999,
+        coefficient: 0.23015293940699999,
+        charge_coefficient: 0.0049371627199999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.20029249869999999,
+        coefficient: 0.58054293159000003,
+        charge_coefficient: 0.001550665747,
+    },
+    QvszpPrimitive {
+        exponent: 0.067889464499999996,
+        coefficient: 0.56835103029900003,
+        charge_coefficient: -0.132549132214,
+    },
+    QvszpPrimitive {
+        exponent: 1.0870896314,
+        coefficient: -0.30486043941300001,
+        charge_coefficient: -0.0044217560880000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.80201922290000005,
+        coefficient: 0.287850227638,
+        charge_coefficient: 0.0025260487200000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.20221210009999999,
+        coefficient: 0.437819689924,
+        charge_coefficient: 0.0046813687190000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.069099298399999995,
+        coefficient: 0.79530891988300001,
+        charge_coefficient: -0.233562984354,
+    },
+    QvszpPrimitive {
+        exponent: 0.37473013389999998,
+        coefficient: 0.021088538204000001,
+        charge_coefficient: 0.11034946906900001,
+    },
+    QvszpPrimitive {
+        exponent: 0.1046058835,
+        coefficient: 0.99977761205000004,
+        charge_coefficient: -0.216276750618,
+    },
+    QvszpPrimitive {
+        exponent: 3.2267502477000001,
+        coefficient: 0.236287078722,
+        charge_coefficient: 0.0032507324759999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.9063218817000001,
+        coefficient: -0.561816015537,
+        charge_coefficient: -0.0033241630300000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.28535273179999998,
+        coefficient: 0.23296666730999999,
+        charge_coefficient: 0.0052218189369999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.19436434790000001,
+        coefficient: 0.70205491571099998,
+        charge_coefficient: 0.0049623312449999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.072104998399999995,
+        coefficient: 0.137248702882,
+        charge_coefficient: -0.091325572036999994,
+    },
+    QvszpPrimitive {
+        exponent: 0.060340095099999998,
+        coefficient: 0.25007879142599998,
+        charge_coefficient: 0.0026417558829999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.2092999756,
+        coefficient: -0.34523794980200001,
+        charge_coefficient: -0.0025567321850000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.80405678349999998,
+        coefficient: 0.32339440159100002,
+        charge_coefficient: 0.0031076566960000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.22902178710000001,
+        coefficient: 0.67185107414599998,
+        charge_coefficient: 0.0050206706639999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.079712747099999995,
+        coefficient: 0.45007706014999999,
+        charge_coefficient: 0.0047557364779999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.073709474600000005,
+        coefficient: 0.34967641203200001,
+        charge_coefficient: -0.226022481133,
+    },
+    QvszpPrimitive {
+        exponent: 0.38376338640000002,
+        coefficient: 0.28824605037099998,
+        charge_coefficient: 0.031788011464000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.13769251599999999,
+        coefficient: 0.95755637664100002,
+        charge_coefficient: -0.23959820312800001,
+    },
+    QvszpPrimitive {
+        exponent: 3.4199269206,
+        coefficient: 0.18104175281599999,
+        charge_coefficient: 0.0025276520740000002,
+    },
+    QvszpPrimitive {
+        exponent: 1.8840896804,
+        coefficient: -0.545213170819,
+        charge_coefficient: -0.0023390676359999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.36444200760000001,
+        coefficient: 0.34699625388599997,
+        charge_coefficient: 0.017547497012999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.22155504649999999,
+        coefficient: 0.68744766410799996,
+        charge_coefficient: 0.0027901574550000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.12796428770000001,
+        coefficient: 0.095179983681999994,
+        charge_coefficient: 0.002037412793,
+    },
+    QvszpPrimitive {
+        exponent: 0.070692531700000005,
+        coefficient: 0.26060806148499999,
+        charge_coefficient: -0.089368852858999995,
+    },
+    QvszpPrimitive {
+        exponent: 1.3421339764,
+        coefficient: -0.443667213236,
+        charge_coefficient: -0.0036488645970000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.96079644549999998,
+        coefficient: 0.40255101106500002,
+        charge_coefficient: 0.0061018384710000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.33348292270000002,
+        coefficient: 0.47987429433399997,
+        charge_coefficient: 0.0036031837720000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.1702027767,
+        coefficient: 0.55188841191000004,
+        charge_coefficient: 0.0024996845810000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.065975011299999997,
+        coefficient: 0.32596308046599998,
+        charge_coefficient: -0.30099383852799999,
+    },
+    QvszpPrimitive {
+        exponent: 0.28613829569999999,
+        coefficient: 0.92321010788799995,
+        charge_coefficient: 0.19592645921400001,
+    },
+    QvszpPrimitive {
+        exponent: 0.080284131499999994,
+        coefficient: 0.38429558505599998,
+        charge_coefficient: -0.33002985900999998,
+    },
+    QvszpPrimitive {
+        exponent: 3.7005359576000001,
+        coefficient: 0.23070379028499999,
+        charge_coefficient: 0.0050339512759999998,
+    },
+    QvszpPrimitive {
+        exponent: 2.1881825546,
+        coefficient: -0.58722903290600004,
+        charge_coefficient: -0.00187213875,
+    },
+    QvszpPrimitive {
+        exponent: 0.35689049229999997,
+        coefficient: 0.675423952951,
+        charge_coefficient: 0.014638837454000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.18960100999999999,
+        coefficient: 0.33887197410199998,
+        charge_coefficient: 0.0020363870250000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.12925091699999999,
+        coefficient: 0.14808520858599999,
+        charge_coefficient: 0.0026931799919999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.068755285299999996,
+        coefficient: 0.094746313949999994,
+        charge_coefficient: -0.074052878367999994,
+    },
+    QvszpPrimitive {
+        exponent: 1.4620497429999999,
+        coefficient: -0.36768889971899998,
+        charge_coefficient: -0.001784254506,
+    },
+    QvszpPrimitive {
+        exponent: 1.0300792524,
+        coefficient: 0.36964854218299997,
+        charge_coefficient: 0.0032180831880000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.36828205949999998,
+        coefficient: 0.57338550609100003,
+        charge_coefficient: 0.002345264017,
+    },
+    QvszpPrimitive {
+        exponent: 0.18510167860000001,
+        coefficient: 0.55889309680699994,
+        charge_coefficient: 0.0018702093679999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.080243306200000003,
+        coefficient: 0.29501253538299999,
+        charge_coefficient: -0.28827064923200002,
+    },
+    QvszpPrimitive {
+        exponent: 0.31539791360000002,
+        coefficient: 0.95558890318300005,
+        charge_coefficient: 0.031427879350999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1112799894,
+        coefficient: 0.29470298287199997,
+        charge_coefficient: -0.068532240859999996,
+    },
+    QvszpPrimitive {
+        exponent: 4.6018981817000002,
+        coefficient: 0.14010688443399999,
+        charge_coefficient: 0.0045456874900000003,
+    },
+    QvszpPrimitive {
+        exponent: 2.2695913082999999,
+        coefficient: -0.53075749474900003,
+        charge_coefficient: -0.00091999390499999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.42951414189999998,
+        coefficient: 0.69494803351599999,
+        charge_coefficient: 0.0026451754190000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.243440779,
+        coefficient: 0.38332362401300002,
+        charge_coefficient: 0.0040367670730000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.14234781569999999,
+        coefficient: 0.25208790864899999,
+        charge_coefficient: 0.00253455097,
+    },
+    QvszpPrimitive {
+        exponent: 0.076662777700000004,
+        coefficient: 0.072308083928000005,
+        charge_coefficient: -0.064210348397000003,
+    },
+    QvszpPrimitive {
+        exponent: 1.7679775563,
+        coefficient: -0.39877879755899998,
+        charge_coefficient: -0.0036374843750000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.3186715921000001,
+        coefficient: 0.35167293915300002,
+        charge_coefficient: 0.0070464130420000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.46875699250000002,
+        coefficient: 0.55209836952400004,
+        charge_coefficient: 0.004144496799,
+    },
+    QvszpPrimitive {
+        exponent: 0.20873381129999999,
+        coefficient: 0.57721110440300005,
+        charge_coefficient: 0.0034793974559999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.090130655700000006,
+        coefficient: 0.28163157814400003,
+        charge_coefficient: -0.20225466743600001,
+    },
+    QvszpPrimitive {
+        exponent: 0.45244375370000001,
+        coefficient: 0.720955704516,
+        charge_coefficient: 0.043339134559999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.18097419519999999,
+        coefficient: 0.69298114846299996,
+        charge_coefficient: -0.212907560001,
+    },
+    QvszpPrimitive {
+        exponent: 4.1549129476999997,
+        coefficient: 0.290416198101,
+        charge_coefficient: 0.003463834615,
+    },
+    QvszpPrimitive {
+        exponent: 2.8168550350000001,
+        coefficient: -0.61209991972800004,
+        charge_coefficient: -0.00084222797299999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.46216168219999998,
+        coefficient: 0.66728574221500003,
+        charge_coefficient: 0.0050583771150000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.2202312656,
+        coefficient: 0.28668774594099999,
+        charge_coefficient: 0.0019188679709999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.16748834600000001,
+        coefficient: 0.11264911356,
+        charge_coefficient: 0.0018829864980000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.068461137399999997,
+        coefficient: 0.029020198595000001,
+        charge_coefficient: 0.00361105145,
+    },
+    QvszpPrimitive {
+        exponent: 2.0787378156999998,
+        coefficient: -0.34954703015600003,
+        charge_coefficient: -0.0033198339320000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.4841675497,
+        coefficient: 0.29439732877800001,
+        charge_coefficient: 0.0051964196330000004,
+    },
+    QvszpPrimitive {
+        exponent: 0.56308221219999999,
+        coefficient: 0.55384647890100003,
+        charge_coefficient: 0.0037553060500000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.25193559939999999,
+        coefficient: 0.63198515337500005,
+        charge_coefficient: 0.0033068069579999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.10377806489999999,
+        coefficient: 0.29154061507700002,
+        charge_coefficient: -0.132738452965,
+    },
+    QvszpPrimitive {
+        exponent: 0.48830894800000002,
+        coefficient: 0.60058612081600005,
+        charge_coefficient: 0.017071511306999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.17378947559999999,
+        coefficient: 0.799560073717,
+        charge_coefficient: -0.016783044274999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.55706135980000004,
+        coefficient: 0.26035713530799998,
+        charge_coefficient: 0.0022496224310000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.34839237680000001,
+        coefficient: -0.53010596325500003,
+        charge_coefficient: -0.0087561463020000008,
+    },
+    QvszpPrimitive {
+        exponent: 0.030804504199999999,
+        coefficient: 0.59276278417700001,
+        charge_coefficient: 0.0036820184839999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.01667366,
+        coefficient: 0.54757110178500001,
+        charge_coefficient: -0.34054864731099999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1636920577,
+        coefficient: -0.161024785768,
+        charge_coefficient: 0.00067261466600000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.074957906599999999,
+        coefficient: 0.15587982177599999,
+        charge_coefficient: 0.0011974230629999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.022424243600000001,
+        coefficient: 0.97456272221499995,
+        charge_coefficient: -0.35315126248299999,
+    },
+    QvszpPrimitive {
+        exponent: 0.63477289469999998,
+        coefficient: 0.22165738891,
+        charge_coefficient: 0.00081854007400000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.38220665459999997,
+        coefficient: -0.540983733217,
+        charge_coefficient: 7.0198022999999997e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.054095434300000002,
+        coefficient: 0.71393356549999998,
+        charge_coefficient: 0.00066451109099999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.028546861900000001,
+        coefficient: 0.38536147496599998,
+        charge_coefficient: -0.20478342683600001,
+    },
+    QvszpPrimitive {
+        exponent: 0.1952597666,
+        coefficient: -0.25551374704500002,
+        charge_coefficient: -0.065504092533999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.1042698403,
+        coefficient: 0.47191413099200002,
+        charge_coefficient: 0.000564648477,
+    },
+    QvszpPrimitive {
+        exponent: 0.034208798800000002,
+        coefficient: 0.84380671841400001,
+        charge_coefficient: -0.30115413998599999,
+    },
+    QvszpPrimitive {
+        exponent: 0.80769585700000002,
+        coefficient: 0.174595411161,
+        charge_coefficient: 0.009417562317,
+    },
+    QvszpPrimitive {
+        exponent: 0.27508380599999999,
+        coefficient: 0.46328451439200002,
+        charge_coefficient: 0.043062001157999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.087010918600000001,
+        coefficient: 0.86884054988600001,
+        charge_coefficient: -0.15177108987499999,
+    },
+    QvszpPrimitive {
+        exponent: 0.96128069650000003,
+        coefficient: 0.035554310258000002,
+        charge_coefficient: 0.00065033532300000005,
+    },
+    QvszpPrimitive {
+        exponent: 0.3218992779,
+        coefficient: -0.42490072030100001,
+        charge_coefficient: -0.002952831525,
+    },
+    QvszpPrimitive {
+        exponent: 0.10166671620000001,
+        coefficient: 0.41508084910499998,
+        charge_coefficient: 0.00062066384500000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.028318124199999999,
+        coefficient: 0.038625794162000002,
+        charge_coefficient: 3.9829919000000002e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.035907201399999998,
+        coefficient: 0.80275226915999998,
+        charge_coefficient: -0.189664102196,
+    },
+    QvszpPrimitive {
+        exponent: 0.33790830420000001,
+        coefficient: -0.16838636323799999,
+        charge_coefficient: -0.00042306665700000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.074725409199999995,
+        coefficient: 0.98572107245200002,
+        charge_coefficient: -0.173318747089,
+    },
+    QvszpPrimitive {
+        exponent: 8.5431373852999997,
+        coefficient: -0.011027263488999999,
+        charge_coefficient: -1.0677418e-05,
+    },
+    QvszpPrimitive {
+        exponent: 2.0479809386999999,
+        coefficient: 0.042287998500999999,
+        charge_coefficient: 3.7166204999999997e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.92803721459999999,
+        coefficient: 0.287114081711,
+        charge_coefficient: 0.000238857286,
+    },
+    QvszpPrimitive {
+        exponent: 0.383333914,
+        coefficient: 0.57406434496699998,
+        charge_coefficient: 0.0042713603869999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.15750313260000001,
+        coefficient: 0.48200200878900001,
+        charge_coefficient: 0.00044510483300000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.070005461399999996,
+        coefficient: 0.59479393077499998,
+        charge_coefficient: -0.11961186862500001,
+    },
+    QvszpPrimitive {
+        exponent: 0.5097879863,
+        coefficient: 0.118930941506,
+        charge_coefficient: 0.0010441424,
+    },
+    QvszpPrimitive {
+        exponent: 0.34071631260000002,
+        coefficient: -0.54695198673000001,
+        charge_coefficient: -0.00066311349999999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.32247151619999997,
+        coefficient: 0.056713009303000002,
+        charge_coefficient: 0.036395100001999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.15647674089999999,
+        coefficient: 0.27752734611500002,
+        charge_coefficient: 0.0009832516999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.048482298799999997,
+        coefficient: 0.77875616344200005,
+        charge_coefficient: -0.27620374801499997,
+    },
+    QvszpPrimitive {
+        exponent: 0.32159974079999998,
+        coefficient: -0.14834285831399999,
+        charge_coefficient: -0.0017448342999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1367038485,
+        coefficient: 0.21627570641999999,
+        charge_coefficient: 0.0039768740999999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.058886898399999998,
+        coefficient: 0.96499700268999999,
+        charge_coefficient: -0.34136069743199998,
+    },
+    QvszpPrimitive {
+        exponent: 9.9445666726000006,
+        coefficient: -0.012187539101000001,
+        charge_coefficient: -0.00041036579999999999,
+    },
+    QvszpPrimitive {
+        exponent: 2.2820649381,
+        coefficient: 0.068708735706000001,
+        charge_coefficient: 0.000433344,
+    },
+    QvszpPrimitive {
+        exponent: 0.93519626649999998,
+        coefficient: 0.43976349433900003,
+        charge_coefficient: 0.0014956116,
+    },
+    QvszpPrimitive {
+        exponent: 0.37798626489999998,
+        coefficient: 0.67628300265899999,
+        charge_coefficient: 0.00059934240000000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.15569267000000001,
+        coefficient: 0.46881489934100001,
+        charge_coefficient: 0.00099437050000000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.063335661700000004,
+        coefficient: 0.35297667493099999,
+        charge_coefficient: -0.126800805011,
+    },
+    QvszpPrimitive {
+        exponent: 0.76521060679999997,
+        coefficient: 0.091095314767000002,
+        charge_coefficient: 0.00058088709900000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.42621515859999998,
+        coefficient: -0.474771911396,
+        charge_coefficient: -0.0012261270900000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.22015786000000001,
+        coefficient: 0.062997454016000001,
+        charge_coefficient: 0.015720624571,
+    },
+    QvszpPrimitive {
+        exponent: 0.11076633180000001,
+        coefficient: 0.40528840967000002,
+        charge_coefficient: 0.00065785606900000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.047607952799999999,
+        coefficient: 0.773347206339,
+        charge_coefficient: -0.18017718343,
+    },
+    QvszpPrimitive {
+        exponent: 0.37595766250000001,
+        coefficient: -0.177590689183,
+        charge_coefficient: -0.00084403957499999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.13216966390000001,
+        coefficient: 0.31941120013500002,
+        charge_coefficient: 0.003562636126,
+    },
+    QvszpPrimitive {
+        exponent: 0.060470055100000003,
+        coefficient: 0.93082653182200004,
+        charge_coefficient: -0.190365809759,
+    },
+    QvszpPrimitive {
+        exponent: 10.186593390700001,
+        coefficient: -0.015729888001999998,
+        charge_coefficient: -0.00016050063899999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.872447824,
+        coefficient: 0.17400982339000001,
+        charge_coefficient: 0.000137658481,
+    },
+    QvszpPrimitive {
+        exponent: 0.89791175769999998,
+        coefficient: 0.50603487141199999,
+        charge_coefficient: 0.00048057744899999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.39383492959999999,
+        coefficient: 0.69967338717500005,
+        charge_coefficient: 0.00021579064100000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.1625257896,
+        coefficient: 0.41462867442899998,
+        charge_coefficient: 0.0022636176659999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.073684957499999995,
+        coefficient: 0.227908039619,
+        charge_coefficient: -0.046932562424999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.72095076280000003,
+        coefficient: 0.15871837111199999,
+        charge_coefficient: 0.00015028329999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.46310581080000002,
+        coefficient: -0.57809422954199996,
+        charge_coefficient: -0.0001130311,
+    },
+    QvszpPrimitive {
+        exponent: 0.129454085,
+        coefficient: 0.62270095704499995,
+        charge_coefficient: 0.00017469290000000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.0456107839,
+        coefficient: 0.28411478872099999,
+        charge_coefficient: 0.000183046,
+    },
+    QvszpPrimitive {
+        exponent: 0.036170126900000002,
+        coefficient: 0.41489498113000001,
+        charge_coefficient: -0.28332064452099998,
+    },
+    QvszpPrimitive {
+        exponent: 0.3271246927,
+        coefficient: -0.39617007793800002,
+        charge_coefficient: -0.0089842860009999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.2102661767,
+        coefficient: 0.499781398248,
+        charge_coefficient: 0.0024281721000000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.061519726800000001,
+        coefficient: 0.77023880927400001,
+        charge_coefficient: -0.29582827662799999,
+    },
+    QvszpPrimitive {
+        exponent: 11.4413105195,
+        coefficient: -0.017907248002000001,
+        charge_coefficient: -0.00036476610000000002,
+    },
+    QvszpPrimitive {
+        exponent: 3.2668359146000001,
+        coefficient: 0.057584775705999999,
+        charge_coefficient: 0.00017805499999999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.3099653506,
+        coefficient: 0.48775279964899998,
+        charge_coefficient: 0.0008172559,
+    },
+    QvszpPrimitive {
+        exponent: 0.55602994719999999,
+        coefficient: 0.68555839226899995,
+        charge_coefficient: 0.0010180276999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.2424854011,
+        coefficient: 0.46960571994700001,
+        charge_coefficient: 0.022331392602,
+    },
+    QvszpPrimitive {
+        exponent: 0.1100552828,
+        coefficient: 0.26065434792600001,
+        charge_coefficient: -0.045980084305000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.97991539959999996,
+        coefficient: 0.053279588075000002,
+        charge_coefficient: 0.000106669355,
+    },
+    QvszpPrimitive {
+        exponent: 0.45747736389999999,
+        coefficient: -0.48812242882399998,
+        charge_coefficient: -0.000823957014,
+    },
+    QvszpPrimitive {
+        exponent: 0.1136185334,
+        coefficient: 0.63266794967499995,
+        charge_coefficient: -1.7708247e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.32784162909999998,
+        coefficient: 0.079813713002000006,
+        charge_coefficient: 0.000136507599,
+    },
+    QvszpPrimitive {
+        exponent: 0.048047597999999997,
+        coefficient: 0.59351395657100003,
+        charge_coefficient: -0.18476558056600001,
+    },
+    QvszpPrimitive {
+        exponent: 0.51009520750000004,
+        coefficient: -0.13893625948900001,
+        charge_coefficient: -0.0037608827219999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.10214507120000001,
+        coefficient: 0.99030132575899998,
+        charge_coefficient: -0.245345954152,
+    },
+    QvszpPrimitive {
+        exponent: 13.293332315700001,
+        coefficient: -0.018316401162999998,
+        charge_coefficient: -0.00011583308000000001,
+    },
+    QvszpPrimitive {
+        exponent: 4.5203480247999996,
+        coefficient: 0.038300807563999999,
+        charge_coefficient: 0.00043386159700000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.6421850407,
+        coefficient: 0.42409271769000001,
+        charge_coefficient: 0.00035100722899999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.76706977160000001,
+        coefficient: 0.64684947117900005,
+        charge_coefficient: 0.00026103929099999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.34654460030000001,
+        coefficient: 0.564512448853,
+        charge_coefficient: 0.0066202132760000004,
+    },
+    QvszpPrimitive {
+        exponent: 0.14094027819999999,
+        coefficient: 0.28505154115699999,
+        charge_coefficient: -0.0031499986580000002,
+    },
+    QvszpPrimitive {
+        exponent: 1.0490528210000001,
+        coefficient: 0.115859238603,
+        charge_coefficient: 5.7497948999999998e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.60009981769999998,
+        coefficient: -0.44380370917200002,
+        charge_coefficient: -0.00013483312399999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1169604882,
+        coefficient: 0.58211573855499998,
+        charge_coefficient: -1.8921911999999999e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.083088756099999994,
+        coefficient: 0.043544040442999997,
+        charge_coefficient: 5.6856179000000002e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.039094436500000003,
+        coefficient: 0.66997021428100001,
+        charge_coefficient: -0.25347843572899997,
+    },
+    QvszpPrimitive {
+        exponent: 0.52817216820000001,
+        coefficient: -0.140356306451,
+        charge_coefficient: -0.020278919885999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.13499468249999999,
+        coefficient: 0.47571229238099999,
+        charge_coefficient: 0.020875030730999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.041891442000000001,
+        coefficient: 0.86833053736300003,
+        charge_coefficient: -0.33116022613500001,
+    },
+    QvszpPrimitive {
+        exponent: 14.1570444463,
+        coefficient: -0.018668757684999999,
+        charge_coefficient: -7.9889701999999994e-05,
+    },
+    QvszpPrimitive {
+        exponent: 3.8624522400000001,
+        coefficient: 0.052735995398000002,
+        charge_coefficient: 0.00022231365600000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.720584372,
+        coefficient: 0.45273210901200001,
+        charge_coefficient: 0.000943012683,
+    },
+    QvszpPrimitive {
+        exponent: 0.80929938079999997,
+        coefficient: 0.63488236647600005,
+        charge_coefficient: 0.00041076845299999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.35417392759999999,
+        coefficient: 0.55922736160499997,
+        charge_coefficient: 0.01254711777,
+    },
+    QvszpPrimitive {
+        exponent: 0.135827105,
+        coefficient: 0.27584990214799998,
+        charge_coefficient: -0.021884978688,
+    },
+    QvszpPrimitive {
+        exponent: 1.0638439171,
+        coefficient: 0.198674243463,
+        charge_coefficient: 6.2108823e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.70143099050000002,
+        coefficient: -0.53014328894399998,
+        charge_coefficient: -0.000121662349,
+    },
+    QvszpPrimitive {
+        exponent: 0.13565985550000001,
+        coefficient: 0.532445650587,
+        charge_coefficient: 1.7849146000000001e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.070751314499999995,
+        coefficient: 0.114915171525,
+        charge_coefficient: 0.00014638535299999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.046311474499999998,
+        coefficient: 0.61868632657900002,
+        charge_coefficient: -0.211161571312,
+    },
+    QvszpPrimitive {
+        exponent: 0.51903475030000001,
+        coefficient: -0.19040531789099999,
+        charge_coefficient: -0.00079385521200000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.14222182680000001,
+        coefficient: 0.55824411447300004,
+        charge_coefficient: 0.01049594066,
+    },
+    QvszpPrimitive {
+        exponent: 0.048224321200000003,
+        coefficient: 0.80753286222599996,
+        charge_coefficient: -0.26253786098199999,
+    },
+    QvszpPrimitive {
+        exponent: 17.2924775412,
+        coefficient: -0.017690775822000002,
+        charge_coefficient: -3.4814168000000002e-05,
+    },
+    QvszpPrimitive {
+        exponent: 5.2210068778999998,
+        coefficient: 0.050349473415999997,
+        charge_coefficient: 0.00012572345799999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.8065158474,
+        coefficient: 0.54170902167900004,
+        charge_coefficient: 0.00041149098899999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.79134788869999995,
+        coefficient: 0.66987979190299995,
+        charge_coefficient: 0.00014511703699999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.33822337749999998,
+        coefficient: 0.47596965909400002,
+        charge_coefficient: 0.015343168962,
+    },
+    QvszpPrimitive {
+        exponent: 0.13169721919999999,
+        coefficient: 0.16857417011799999,
+        charge_coefficient: -0.001928695769,
+    },
+    QvszpPrimitive {
+        exponent: 1.0307143488999999,
+        coefficient: 0.16026553617600001,
+        charge_coefficient: 4.4303374999999998e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.65585016060000001,
+        coefficient: -0.53458201277600004,
+        charge_coefficient: -0.000148802866,
+    },
+    QvszpPrimitive {
+        exponent: 0.14754637870000001,
+        coefficient: 0.47897268023299999,
+        charge_coefficient: 1.3105916999999999e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.0679238016,
+        coefficient: 0.65867393692099996,
+        charge_coefficient: 0.00011789647600000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.023796325399999999,
+        coefficient: 0.158968065794,
+        charge_coefficient: -0.252644164166,
+    },
+    QvszpPrimitive {
+        exponent: 0.62190428129999997,
+        coefficient: -0.19806575732000001,
+        charge_coefficient: -0.0028237375540000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.13467043370000001,
+        coefficient: 0.79194053328400005,
+        charge_coefficient: 0.0083126367150000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.052133137500000003,
+        coefficient: 0.57758129083200005,
+        charge_coefficient: -0.41293596407700001,
+    },
+    QvszpPrimitive {
+        exponent: 18.2122687355,
+        coefficient: -0.016034958179000001,
+        charge_coefficient: -0.00011123199699999999,
+    },
+    QvszpPrimitive {
+        exponent: 3.4815473037000002,
+        coefficient: 0.124874563693,
+        charge_coefficient: 0.000307086973,
+    },
+    QvszpPrimitive {
+        exponent: 1.7547653831000001,
+        coefficient: 0.55163018966400001,
+        charge_coefficient: 0.023288788533,
+    },
+    QvszpPrimitive {
+        exponent: 0.81459760290000005,
+        coefficient: 0.62738743853400003,
+        charge_coefficient: 0.0011611959230000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.36258092860000002,
+        coefficient: 0.495468181048,
+        charge_coefficient: 0.00054647320399999995,
+    },
+    QvszpPrimitive {
+        exponent: 0.13683858979999999,
+        coefficient: 0.20186540280500001,
+        charge_coefficient: -0.10258266497,
+    },
+    QvszpPrimitive {
+        exponent: 1.4148268402999999,
+        coefficient: 0.057019840491999998,
+        charge_coefficient: 8.4724728999999998e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.65891369609999995,
+        coefficient: -0.39389323872400001,
+        charge_coefficient: -0.000374268835,
+    },
+    QvszpPrimitive {
+        exponent: 0.1305217894,
+        coefficient: 0.62295473519199995,
+        charge_coefficient: 2.4390710000000001e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.073714542899999999,
+        coefficient: 0.076887175990000001,
+        charge_coefficient: 0.00019625024699999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.041698050399999999,
+        coefficient: 0.66903857463399996,
+        charge_coefficient: -0.29904588234000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.57363213079999997,
+        coefficient: -0.24033613996,
+        charge_coefficient: -0.0021402867799999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.16107386470000001,
+        coefficient: 0.67087560059200002,
+        charge_coefficient: 0.015945650708000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.074232809900000002,
+        coefficient: 0.70154434525499998,
+        charge_coefficient: -0.23178311235599999,
+    },
+    QvszpPrimitive {
+        exponent: 17.5585677782,
+        coefficient: -0.019667280137999999,
+        charge_coefficient: -5.5464175999999998e-05,
+    },
+    QvszpPrimitive {
+        exponent: 4.4902865409999997,
+        coefficient: 0.050986461486000001,
+        charge_coefficient: 0.000234418771,
+    },
+    QvszpPrimitive {
+        exponent: 2.2973209591999999,
+        coefficient: 0.46018866841299999,
+        charge_coefficient: 0.00062548162899999998,
+    },
+    QvszpPrimitive {
+        exponent: 1.0677358096,
+        coefficient: 0.67531367333699999,
+        charge_coefficient: 0.00048494433099999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.44200185939999997,
+        coefficient: 0.536515637313,
+        charge_coefficient: 0.000904287309,
+    },
+    QvszpPrimitive {
+        exponent: 0.16825425090000001,
+        coefficient: 0.20332826125299999,
+        charge_coefficient: -0.00317734148,
+    },
+    QvszpPrimitive {
+        exponent: 1.6110073208,
+        coefficient: 0.120073649788,
+        charge_coefficient: 0.0010232055909999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.79787542219999996,
+        coefficient: -0.44116059128200003,
+        charge_coefficient: -0.000273274977,
+    },
+    QvszpPrimitive {
+        exponent: 0.21825509209999999,
+        coefficient: 0.040275211940999998,
+        charge_coefficient: 0.0022275069760000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.12810622229999999,
+        coefficient: 0.71529941859400004,
+        charge_coefficient: 0.0027212500990000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.045919540199999997,
+        coefficient: 0.52695758879499999,
+        charge_coefficient: -0.20376449165400001,
+    },
+    QvszpPrimitive {
+        exponent: 0.75536532170000004,
+        coefficient: -0.105636193871,
+        charge_coefficient: -0.0051991072780000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.1613980777,
+        coefficient: 0.44357135393000002,
+        charge_coefficient: 0.003934644367,
+    },
+    QvszpPrimitive {
+        exponent: 0.044304223400000002,
+        coefficient: 0.88999182497200002,
+        charge_coefficient: -0.37546858473799999,
+    },
+    QvszpPrimitive {
+        exponent: 1.3312962151000001,
+        coefficient: 0.37007622394900003,
+        charge_coefficient: 0.0044484068010000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.95316690449999997,
+        coefficient: -0.69858983739199998,
+        charge_coefficient: -0.0036391498000000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.31933246929999998,
+        coefficient: 0.165335051722,
+        charge_coefficient: 0.0062809043009999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.1437739173,
+        coefficient: 0.444943516958,
+        charge_coefficient: 0.003743162,
+    },
+    QvszpPrimitive {
+        exponent: 0.061230433000000001,
+        coefficient: 0.38691784005099999,
+        charge_coefficient: -0.10611040661399999,
+    },
+    QvszpPrimitive {
+        exponent: 1.4427843003,
+        coefficient: 0.24808283721800001,
+        charge_coefficient: 0.0059695649,
+    },
+    QvszpPrimitive {
+        exponent: 1.2093296929999999,
+        coefficient: -0.36256192542600002,
+        charge_coefficient: -0.0078006600009999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.1921867827,
+        coefficient: 0.395250214928,
+        charge_coefficient: 0.0031684845999999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.061123873799999999,
+        coefficient: 0.80670999975799995,
+        charge_coefficient: -0.226569924516,
+    },
+    QvszpPrimitive {
+        exponent: 0.1036681014,
+        coefficient: 0.26898218611699998,
+        charge_coefficient: 0.15880477631000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.080215656600000004,
+        coefficient: 0.96314515186000005,
+        charge_coefficient: -0.37929680582399999,
+    },
+    QvszpPrimitive {
+        exponent: 2.2727327462,
+        coefficient: 0.21727954951699999,
+        charge_coefficient: 0.0027773983,
+    },
+    QvszpPrimitive {
+        exponent: 1.2011451234999999,
+        coefficient: -0.63399592494900003,
+        charge_coefficient: -0.0030385424000000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.42135171329999999,
+        coefficient: 0.121549617609,
+        charge_coefficient: 0.0040284763999999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.18088634449999999,
+        coefficient: 0.55182759674299997,
+        charge_coefficient: 0.0031375115000000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.13353725259999999,
+        coefficient: 0.36162940602799998,
+        charge_coefficient: 0.0027420114000000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.048817929400000001,
+        coefficient: 0.31745067512500003,
+        charge_coefficient: -0.10423292230800001,
+    },
+    QvszpPrimitive {
+        exponent: 2.3108181034999999,
+        coefficient: 0.126154994508,
+        charge_coefficient: 0.0020592547999999998,
+    },
+    QvszpPrimitive {
+        exponent: 1.6014828842,
+        coefficient: -0.278173927017,
+        charge_coefficient: -0.0026780331999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.21808519009999999,
+        coefficient: 0.73648206244600001,
+        charge_coefficient: 0.0060137181,
+    },
+    QvszpPrimitive {
+        exponent: 0.080562809900000004,
+        coefficient: 0.49048283403100001,
+        charge_coefficient: 0.0028744513000000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.059328879500000001,
+        coefficient: 0.351745568422,
+        charge_coefficient: -0.27636146061700001,
+    },
+    QvszpPrimitive {
+        exponent: 0.1929955327,
+        coefficient: 0.56360947512500004,
+        charge_coefficient: 0.088126971104000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.089052803799999997,
+        coefficient: 0.82604137883600004,
+        charge_coefficient: -0.40626127501800002,
+    },
+    QvszpPrimitive {
+        exponent: 1.9506458255000001,
+        coefficient: 0.41873337023200002,
+        charge_coefficient: 0.0020890583000000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.4010102527999999,
+        coefficient: -0.73539747095600005,
+        charge_coefficient: -0.0046038674000000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.3381446226,
+        coefficient: 0.15365944721200001,
+        charge_coefficient: 0.0026195412,
+    },
+    QvszpPrimitive {
+        exponent: 0.2232807839,
+        coefficient: 0.253751177519,
+        charge_coefficient: 0.0026763730000000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.14647522069999999,
+        coefficient: 0.41971961193200003,
+        charge_coefficient: 0.0027990621999999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.051182862000000003,
+        coefficient: 0.14031210181100001,
+        charge_coefficient: 0.0015960338,
+    },
+    QvszpPrimitive {
+        exponent: 2.0686051624999999,
+        coefficient: 0.16983966801799999,
+        charge_coefficient: 0.0027896759,
+    },
+    QvszpPrimitive {
+        exponent: 1.3877670527999999,
+        coefficient: -0.39529118734099999,
+        charge_coefficient: -0.0043782722,
+    },
+    QvszpPrimitive {
+        exponent: 0.27841283,
+        coefficient: 0.60340591806300004,
+        charge_coefficient: 0.0043537545999999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.13257258180000001,
+        coefficient: 0.57903991466100002,
+        charge_coefficient: 0.0037499262999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.055934751400000003,
+        coefficient: 0.33987268153599998,
+        charge_coefficient: -0.33319747043499998,
+    },
+    QvszpPrimitive {
+        exponent: 0.18577226729999999,
+        coefficient: 0.96499540006499995,
+        charge_coefficient: 0.047339567503000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.15652799070000001,
+        coefficient: 0.262266806618,
+        charge_coefficient: -0.065765386504000004,
+    },
+    QvszpPrimitive {
+        exponent: 2.2679141921000001,
+        coefficient: 0.33157135841199997,
+        charge_coefficient: 0.00098249752300000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.5930708310999999,
+        coefficient: -0.63327588136900004,
+        charge_coefficient: -0.00082849609300000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.33559322219999999,
+        coefficient: 0.097401482666999994,
+        charge_coefficient: 0.015977351691000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.2189037043,
+        coefficient: 0.655590756203,
+        charge_coefficient: 0.00092849757100000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.18045505149999999,
+        coefficient: 0.034717093175999997,
+        charge_coefficient: 0.001294758661,
+    },
+    QvszpPrimitive {
+        exponent: 0.0784602088,
+        coefficient: 0.22029645333799999,
+        charge_coefficient: -0.037089157195,
+    },
+    QvszpPrimitive {
+        exponent: 2.3208698414,
+        coefficient: 0.19451719720300001,
+        charge_coefficient: 0.0039153061439999998,
+    },
+    QvszpPrimitive {
+        exponent: 1.5520446211000001,
+        coefficient: -0.43496446212099998,
+        charge_coefficient: -0.0033856182950000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.359610084,
+        coefficient: 0.46252488499200001,
+        charge_coefficient: 0.0045407902809999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.16583445059999999,
+        coefficient: 0.67617092942900003,
+        charge_coefficient: 0.0036147268819999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.065201439,
+        coefficient: 0.319112177208,
+        charge_coefficient: -0.23917909692700001,
+    },
+    QvszpPrimitive {
+        exponent: 0.1881948376,
+        coefficient: 0.95672068134499999,
+        charge_coefficient: 0.077396008491999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.041296628699999997,
+        coefficient: 0.291007796953,
+        charge_coefficient: -0.26271911505899997,
+    },
+    QvszpPrimitive {
+        exponent: 2.5829786024999999,
+        coefficient: 0.333163793519,
+        charge_coefficient: 0.0027514173,
+    },
+    QvszpPrimitive {
+        exponent: 1.6352048002999999,
+        coefficient: -0.73248616374200004,
+        charge_coefficient: -0.001400784,
+    },
+    QvszpPrimitive {
+        exponent: 0.3339789084,
+        coefficient: 0.36588772002100001,
+        charge_coefficient: 0.015765111801000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.27197302340000001,
+        coefficient: 0.251637961814,
+        charge_coefficient: 0.0021833960999999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.20802333179999999,
+        coefficient: 0.27984283001600002,
+        charge_coefficient: 0.0023100527000000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.099593734500000003,
+        coefficient: 0.277413787716,
+        charge_coefficient: -0.042817786201999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.93714581789999996,
+        coefficient: -0.54361851656500004,
+        charge_coefficient: -0.0015704289000000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.66474562290000005,
+        coefficient: 0.60819424927300003,
+        charge_coefficient: 0.0078364869010000004,
+    },
+    QvszpPrimitive {
+        exponent: 0.2148231135,
+        coefficient: 0.48773181535799998,
+        charge_coefficient: 0.005393116301,
+    },
+    QvszpPrimitive {
+        exponent: 0.18879705120000001,
+        coefficient: 0.104412125812,
+        charge_coefficient: 0.0039582799000000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.0827058985,
+        coefficient: 0.29290689283499999,
+        charge_coefficient: -0.15798129931900001,
+    },
+    QvszpPrimitive {
+        exponent: 0.24740290370000001,
+        coefficient: 0.88846901945500001,
+        charge_coefficient: 0.084379643404999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.12400238099999999,
+        coefficient: 0.45893659852800001,
+        charge_coefficient: -0.25979868471599998,
+    },
+    QvszpPrimitive {
+        exponent: 2.665608513,
+        coefficient: 0.36055692147099999,
+        charge_coefficient: 0.0046390594240000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.7642851869,
+        coefficient: -0.72436746143899999,
+        charge_coefficient: -0.000820674427,
+    },
+    QvszpPrimitive {
+        exponent: 0.3876272308,
+        coefficient: 0.438259592438,
+        charge_coefficient: 0.002225741383,
+    },
+    QvszpPrimitive {
+        exponent: 0.33629487819999998,
+        coefficient: 0.081955924341999997,
+        charge_coefficient: 0.00515422916,
+    },
+    QvszpPrimitive {
+        exponent: 0.18023140330000001,
+        coefficient: 0.37580810280600002,
+        charge_coefficient: 0.0021118672239999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.071566567299999995,
+        coefficient: 0.072598299943999994,
+        charge_coefficient: -0.034965849096999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.0366864486,
+        coefficient: -0.58230507943400001,
+        charge_coefficient: -0.0027642590049999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.77269655150000005,
+        coefficient: 0.64021625493300005,
+        charge_coefficient: 0.0050038498070000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.27530713690000003,
+        coefficient: 0.31854449822800002,
+        charge_coefficient: 0.0046415928790000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.1853956128,
+        coefficient: 0.33619602159099998,
+        charge_coefficient: 0.0034092191320000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.077471313799999997,
+        coefficient: 0.19116898048700001,
+        charge_coefficient: -0.104498435411,
+    },
+    QvszpPrimitive {
+        exponent: 0.205756406,
+        coefficient: 0.59693366675600001,
+        charge_coefficient: 0.074748980191,
+    },
+    QvszpPrimitive {
+        exponent: 0.065863547300000005,
+        coefficient: 0.80229059417000004,
+        charge_coefficient: -0.48634923326099999,
+    },
+    QvszpPrimitive {
+        exponent: 0.34948615529999999,
+        coefficient: 0.54111653875900001,
+        charge_coefficient: 0.0051671294389999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.29221195020000001,
+        coefficient: -0.70719094680399996,
+        charge_coefficient: -0.0041640484970000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.023187689599999999,
+        coefficient: 0.38894595022700001,
+        charge_coefficient: 0.0052322062039999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.019826947099999999,
+        coefficient: 0.236209449519,
+        charge_coefficient: -0.13771069527900001,
+    },
+    QvszpPrimitive {
+        exponent: 0.12335304029999999,
+        coefficient: -0.24095276934000001,
+        charge_coefficient: -0.030604479861000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.098312652799999997,
+        coefficient: 0.17467387944900001,
+        charge_coefficient: 0.001354106303,
+    },
+    QvszpPrimitive {
+        exponent: 0.0214548993,
+        coefficient: 0.95468884919899999,
+        charge_coefficient: -0.18607922543300001,
+    },
+    QvszpPrimitive {
+        exponent: 0.41814108379999998,
+        coefficient: 0.45397812559700002,
+        charge_coefficient: 0.0020226966300000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.33391416540000002,
+        coefficient: -0.65762922938099999,
+        charge_coefficient: 0.00068172491000000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.035984120299999998,
+        coefficient: 0.59615512184300001,
+        charge_coefficient: 0.001647810421,
+    },
+    QvszpPrimitive {
+        exponent: 0.0276429238,
+        coefficient: 0.077632009136999997,
+        charge_coefficient: -0.13798720998200001,
+    },
+    QvszpPrimitive {
+        exponent: 0.13133647900000001,
+        coefficient: -0.48164274402000001,
+        charge_coefficient: -0.085885204832999995,
+    },
+    QvszpPrimitive {
+        exponent: 0.1072039199,
+        coefficient: 0.62975023985599998,
+        charge_coefficient: 0.00029167223199999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.0269031219,
+        coefficient: 0.609454594317,
+        charge_coefficient: -0.19029971052200001,
+    },
+    QvszpPrimitive {
+        exponent: 0.34537063330000001,
+        coefficient: -0.025622842635,
+        charge_coefficient: 0.21271199372399999,
+    },
+    QvszpPrimitive {
+        exponent: 0.12353248610000001,
+        coefficient: 0.83920516680599999,
+        charge_coefficient: 0.003087109606,
+    },
+    QvszpPrimitive {
+        exponent: 0.038603817499999998,
+        coefficient: 0.54321097001200003,
+        charge_coefficient: -0.143906644124,
+    },
+    QvszpPrimitive {
+        exponent: 0.44849148280000001,
+        coefficient: 0.062078413498000001,
+        charge_coefficient: 0.0012615966209999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.21721818640000001,
+        coefficient: -0.48655957056299998,
+        charge_coefficient: -0.0060203457489999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.084731306199999995,
+        coefficient: 0.38879674817400001,
+        charge_coefficient: 6.6532295000000006e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.034719833800000002,
+        coefficient: 0.77989944446699999,
+        charge_coefficient: -0.15916268973100001,
+    },
+    QvszpPrimitive {
+        exponent: 0.19660012830000001,
+        coefficient: -0.27376159155200003,
+        charge_coefficient: 0.00047946888399999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.0612513295,
+        coefficient: 0.96179758316999997,
+        charge_coefficient: -0.15692772334899999,
+    },
+    QvszpPrimitive {
+        exponent: 2.9908101080999998,
+        coefficient: -0.01671658367,
+        charge_coefficient: -7.3758621000000006e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.46644264810000002,
+        coefficient: 0.43231461674499999,
+        charge_coefficient: 0.000291750397,
+    },
+    QvszpPrimitive {
+        exponent: 0.3153067014,
+        coefficient: -0.013768557383,
+        charge_coefficient: 0.025286297438,
+    },
+    QvszpPrimitive {
+        exponent: 0.173472974,
+        coefficient: 0.62131797893999996,
+        charge_coefficient: 0.00037285635500000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.064995502999999996,
+        coefficient: 0.65314548444599996,
+        charge_coefficient: -0.096481245532000007,
+    },
+    QvszpPrimitive {
+        exponent: 7.6267298509000003,
+        coefficient: -0.119903633114,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 3.8419733113999999,
+        coefficient: 0.17595100258099999,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.3375407638000001,
+        coefficient: 0.21481958923899999,
+        charge_coefficient: -0.0015623426619999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.4638722575,
+        coefficient: -0.49359922734400002,
+        charge_coefficient: -0.002749865153,
+    },
+    QvszpPrimitive {
+        exponent: 0.28514680660000002,
+        coefficient: -0.15818599294399999,
+        charge_coefficient: -0.0025025341480000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.049382326300000001,
+        coefficient: 0.77412658113099997,
+        charge_coefficient: 0.002279709855,
+    },
+    QvszpPrimitive {
+        exponent: 0.016639505700000001,
+        coefficient: 0.201449592515,
+        charge_coefficient: -0.013974019912000001,
+    },
+    QvszpPrimitive {
+        exponent: 2.7032462711999998,
+        coefficient: 0.10804109583300001,
+        charge_coefficient: 0.0044259532459999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.82682940260000004,
+        coefficient: -0.085284352273999997,
+        charge_coefficient: -0.0055087260189999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.32417836119999999,
+        coefficient: -0.20215842675199999,
+        charge_coefficient: 0.021085518905,
+    },
+    QvszpPrimitive {
+        exponent: 0.032321678700000002,
+        coefficient: 0.96963171944899995,
+        charge_coefficient: -0.070306133648999999,
+    },
+    QvszpPrimitive {
+        exponent: 14.7744185697,
+        coefficient: 0.018414175566000002,
+        charge_coefficient: 0.0018931004660000001,
+    },
+    QvszpPrimitive {
+        exponent: 8.4637344374999994,
+        coefficient: -0.044536150743999997,
+        charge_coefficient: 0.0018774052,
+    },
+    QvszpPrimitive {
+        exponent: 4.0672731371999999,
+        coefficient: -0.20255495983899999,
+        charge_coefficient: -0.010686255827,
+    },
+    QvszpPrimitive {
+        exponent: 2.0016722206000002,
+        coefficient: -0.076302269818999999,
+        charge_coefficient: 0.0010248208660000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.49582439350000002,
+        coefficient: 0.527349153801,
+        charge_coefficient: 0.023156786347999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.15770752439999999,
+        coefficient: 0.77817787842999997,
+        charge_coefficient: -0.016680026846,
+    },
+    QvszpPrimitive {
+        exponent: 0.0415553782,
+        coefficient: 0.25916975284299998,
+        charge_coefficient: -0.029204251409000001,
+    },
+    QvszpPrimitive {
+        exponent: 33.245422616900001,
+        coefficient: 0.058942189382999999,
+        charge_coefficient: 0.004033734705,
+    },
+    QvszpPrimitive {
+        exponent: 11.5647490556,
+        coefficient: 0.25754208233499998,
+        charge_coefficient: 0.012732098656,
+    },
+    QvszpPrimitive {
+        exponent: 4.4433226936999999,
+        coefficient: 0.50426234382000001,
+        charge_coefficient: 0.010859349125000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.7498818630999999,
+        coefficient: 0.57085647907500003,
+        charge_coefficient: 0.017413883581999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.65204817049999997,
+        coefficient: 0.50153554930800004,
+        charge_coefficient: 0.0069287787010000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.24131527790000001,
+        coefficient: 0.24916160806599999,
+        charge_coefficient: 0.004889409194,
+    },
+    QvszpPrimitive {
+        exponent: 0.081549704900000006,
+        coefficient: 0.19084247138800001,
+        charge_coefficient: -0.037317047467999999,
+    },
+    QvszpPrimitive {
+        exponent: 6.8152630044000002,
+        coefficient: -0.16700027583900001,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 3.6176788571,
+        coefficient: 0.223156953495,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.8259715274999999,
+        coefficient: 0.25272603908199998,
+        charge_coefficient: -0.0021499666249999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.62521111360000003,
+        coefficient: -0.467752377123,
+        charge_coefficient: -0.003843161191,
+    },
+    QvszpPrimitive {
+        exponent: 0.31116095090000001,
+        coefficient: -0.18755345892200001,
+        charge_coefficient: -0.0023440196690000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.049715134500000001,
+        coefficient: 0.75603456383800005,
+        charge_coefficient: 0.0043746843880000004,
+    },
+    QvszpPrimitive {
+        exponent: 0.0116559097,
+        coefficient: 0.181341068627,
+        charge_coefficient: -0.024961280145999999,
+    },
+    QvszpPrimitive {
+        exponent: 3.6132621171000001,
+        coefficient: 0.095035063018999999,
+        charge_coefficient: 0.0047395625470000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.0845784006999999,
+        coefficient: -0.073267487133000006,
+        charge_coefficient: -0.0046730924660000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.20672848220000001,
+        coefficient: -0.30183150769200001,
+        charge_coefficient: 0.011709768707000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.044096827800000002,
+        coefficient: 0.94577901916399998,
+        charge_coefficient: -0.026130118995,
+    },
+    QvszpPrimitive {
+        exponent: 11.528637225000001,
+        coefficient: -0.015836510480999998,
+        charge_coefficient: 0.0038678903140000002,
+    },
+    QvszpPrimitive {
+        exponent: 4.5324225317,
+        coefficient: -0.22820214164700001,
+        charge_coefficient: -0.014634784397,
+    },
+    QvszpPrimitive {
+        exponent: 1.812784913,
+        coefficient: -0.082652759482999993,
+        charge_coefficient: 0.0016761063440000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.53387768530000002,
+        coefficient: 0.55002842998699997,
+        charge_coefficient: 0.031287800281999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.17747792330000001,
+        coefficient: 0.747158740032,
+        charge_coefficient: -0.018215033538000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.053424016999999997,
+        coefficient: 0.282955919241,
+        charge_coefficient: -0.034017143164999999,
+    },
+    QvszpPrimitive {
+        exponent: 38.3851186825,
+        coefficient: 0.052364382044999998,
+        charge_coefficient: 0.003746285495,
+    },
+    QvszpPrimitive {
+        exponent: 13.7951061925,
+        coefficient: 0.23976366948300001,
+        charge_coefficient: 0.010172992265,
+    },
+    QvszpPrimitive {
+        exponent: 5.1605007759000001,
+        coefficient: 0.53816356064199999,
+        charge_coefficient: 0.010719156574000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.9208967128000001,
+        coefficient: 0.61258581429699999,
+        charge_coefficient: 0.016991331336000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.69470165220000002,
+        coefficient: 0.47555970540600001,
+        charge_coefficient: 0.006267154007,
+    },
+    QvszpPrimitive {
+        exponent: 0.22496877430000001,
+        coefficient: 0.19527390135799999,
+        charge_coefficient: 0.0056691250969999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.081523572700000005,
+        coefficient: 0.102961286171,
+        charge_coefficient: -0.037349648084000001,
+    },
+    QvszpPrimitive {
+        exponent: 7.6309027914999996,
+        coefficient: -0.128201274867,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 3.8166599570000002,
+        coefficient: 0.18569191944300001,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.8462568112,
+        coefficient: 0.17329404998,
+        charge_coefficient: -0.002044864853,
+    },
+    QvszpPrimitive {
+        exponent: 0.48654471100000002,
+        coefficient: -0.47856106787399999,
+        charge_coefficient: -0.0037794199560000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.26502004039999999,
+        coefficient: -0.15641471765500001,
+        charge_coefficient: -0.0022615226289999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.055394491599999998,
+        coefficient: 0.78655551481399999,
+        charge_coefficient: 0.0045225139289999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.020799875200000002,
+        coefficient: 0.21655548699999999,
+        charge_coefficient: -0.014808197996,
+    },
+    QvszpPrimitive {
+        exponent: 2.6596927325999999,
+        coefficient: 0.124334743405,
+        charge_coefficient: 0.0049541097729999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.2301282056,
+        coefficient: -0.12402162489,
+        charge_coefficient: -0.0049250828329999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.18659178830000001,
+        coefficient: -0.27433563429199997,
+        charge_coefficient: 0.021115784671999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.042242659799999999,
+        coefficient: 0.94546256821700003,
+        charge_coefficient: -0.052064418506999999,
+    },
+    QvszpPrimitive {
+        exponent: 9.9485076355000004,
+        coefficient: -0.01892195822,
+        charge_coefficient: 0.0039618811739999997,
+    },
+    QvszpPrimitive {
+        exponent: 4.8490000570999996,
+        coefficient: -0.20653928695400001,
+        charge_coefficient: -0.014016023581999999,
+    },
+    QvszpPrimitive {
+        exponent: 2.1138354422000001,
+        coefficient: -0.082212361361000005,
+        charge_coefficient: 0.0023165792779999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.55011221460000004,
+        coefficient: 0.55084188972799997,
+        charge_coefficient: 0.026694388693999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.165016786,
+        coefficient: 0.73560417220700003,
+        charge_coefficient: -0.018815435347999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.059675219500000001,
+        coefficient: 0.325091255548,
+        charge_coefficient: -0.032971928514999999,
+    },
+    QvszpPrimitive {
+        exponent: 38.696607259499999,
+        coefficient: 0.063908811854999997,
+        charge_coefficient: 0.0035678555819999998,
+    },
+    QvszpPrimitive {
+        exponent: 14.029856564699999,
+        coefficient: 0.26486560731800002,
+        charge_coefficient: 0.010519525651999999,
+    },
+    QvszpPrimitive {
+        exponent: 5.4681679721999998,
+        coefficient: 0.54038134030600005,
+        charge_coefficient: 0.012585295971999999,
+    },
+    QvszpPrimitive {
+        exponent: 2.0966146329000002,
+        coefficient: 0.62389379480999996,
+        charge_coefficient: 0.020321909807999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.7752501074,
+        coefficient: 0.45502907338300003,
+        charge_coefficient: 0.0072178995969999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.2750390721,
+        coefficient: 0.18411528666900001,
+        charge_coefficient: 0.0039082276400000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.091386366499999996,
+        coefficient: 0.059636543026000001,
+        charge_coefficient: -0.032810077979999998,
+    },
+    QvszpPrimitive {
+        exponent: 8.3733147950000006,
+        coefficient: -0.12760889317999999,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 3.9784105549,
+        coefficient: 0.203606479512,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.8364187166999999,
+        coefficient: 0.17419520513199999,
+        charge_coefficient: -0.0020266266600000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.54664301049999997,
+        coefficient: -0.49239450935200002,
+        charge_coefficient: -0.004145388927,
+    },
+    QvszpPrimitive {
+        exponent: 0.29166814839999999,
+        coefficient: -0.143935282508,
+        charge_coefficient: -0.0020820021730000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.060080948600000003,
+        coefficient: 0.78025830974499999,
+        charge_coefficient: 0.0028961689299999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.016288979299999999,
+        coefficient: 0.19985908554699999,
+        charge_coefficient: -0.017087869504999999,
+    },
+    QvszpPrimitive {
+        exponent: 3.4068105153000001,
+        coefficient: 0.091300040306999994,
+        charge_coefficient: 0.0046610408959999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.0173993223,
+        coefficient: -0.0799834242,
+        charge_coefficient: -0.0042202372519999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.23543231140000001,
+        coefficient: -0.27026636856699998,
+        charge_coefficient: 0.011089754203000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.043838917099999999,
+        coefficient: 0.95510368259900003,
+        charge_coefficient: -0.028017067964000001,
+    },
+    QvszpPrimitive {
+        exponent: 11.041055202000001,
+        coefficient: -0.03354089314,
+        charge_coefficient: 0.001815500005,
+    },
+    QvszpPrimitive {
+        exponent: 8.1952063079999995,
+        coefficient: 0.025138345738000001,
+        charge_coefficient: 0.0061886938569999999,
+    },
+    QvszpPrimitive {
+        exponent: 5.1526805954999997,
+        coefficient: -0.21176585678400001,
+        charge_coefficient: -0.015421979087,
+    },
+    QvszpPrimitive {
+        exponent: 1.6731743259,
+        coefficient: -0.082546580097,
+        charge_coefficient: 0.001681090666,
+    },
+    QvszpPrimitive {
+        exponent: 0.5468765162,
+        coefficient: 0.50331256731999996,
+        charge_coefficient: 0.022895697813999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1902246725,
+        coefficient: 0.78017428624100005,
+        charge_coefficient: -0.016581918484000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.046346756099999997,
+        coefficient: 0.290841707364,
+        charge_coefficient: -0.025267011421000001,
+    },
+    QvszpPrimitive {
+        exponent: 40.992400765299998,
+        coefficient: 0.068144643719999995,
+        charge_coefficient: 0.0037441573170000002,
+    },
+    QvszpPrimitive {
+        exponent: 14.6848383748,
+        coefficient: 0.28583404436400001,
+        charge_coefficient: 0.010996967311,
+    },
+    QvszpPrimitive {
+        exponent: 5.6541300606,
+        coefficient: 0.55478738893199997,
+        charge_coefficient: 0.018031064094000002,
+    },
+    QvszpPrimitive {
+        exponent: 2.2121225790999999,
+        coefficient: 0.60649053238399997,
+        charge_coefficient: 0.018451989982999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.84010584779999997,
+        coefficient: 0.446180882916,
+        charge_coefficient: 0.0073689325019999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.31233768709999998,
+        coefficient: 0.18207415680399999,
+        charge_coefficient: 0.0031214405090000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.085289156899999996,
+        coefficient: 0.076203772675000003,
+        charge_coefficient: -0.030480109806000001,
+    },
+    QvszpPrimitive {
+        exponent: 9.9693675743999997,
+        coefficient: -0.073464002064,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 3.1845090194000001,
+        coefficient: 0.144557390147,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 2.5756556241999999,
+        coefficient: 0.115361362592,
+        charge_coefficient: -0.001900952917,
+    },
+    QvszpPrimitive {
+        exponent: 0.41838873640000002,
+        coefficient: -0.51612764593500005,
+        charge_coefficient: -0.004410587683,
+    },
+    QvszpPrimitive {
+        exponent: 0.52671287919999998,
+        coefficient: -0.102551420027,
+        charge_coefficient: -0.0017718617950000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.078144721200000003,
+        coefficient: 0.82259973193199998,
+        charge_coefficient: 0.0027363919999999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.021891207499999999,
+        coefficient: 0.082602044479999998,
+        charge_coefficient: -0.035318187491999997,
+    },
+    QvszpPrimitive {
+        exponent: 3.9012494139,
+        coefficient: 0.29997210590099999,
+        charge_coefficient: 0.0099797568679999994,
+    },
+    QvszpPrimitive {
+        exponent: 1.064329654,
+        coefficient: -0.45942343678899999,
+        charge_coefficient: -0.013233842857,
+    },
+    QvszpPrimitive {
+        exponent: 0.25721842160000002,
+        coefficient: -0.207230359916,
+        charge_coefficient: 0.062960597829000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.1438422298,
+        coefficient: 0.80993976278500002,
+        charge_coefficient: -0.073907761539,
+    },
+    QvszpPrimitive {
+        exponent: 11.3316952182,
+        coefficient: -0.052231423976000002,
+        charge_coefficient: 0.0014733648309999999,
+    },
+    QvszpPrimitive {
+        exponent: 5.2638412227,
+        coefficient: -0.21412328269600001,
+        charge_coefficient: -0.018835649804000001,
+    },
+    QvszpPrimitive {
+        exponent: 3.0188848744999999,
+        coefficient: -0.077519893990000005,
+        charge_coefficient: 0.001933287959,
+    },
+    QvszpPrimitive {
+        exponent: 0.61971130129999996,
+        coefficient: 0.54967784485799998,
+        charge_coefficient: 0.033285922922,
+    },
+    QvszpPrimitive {
+        exponent: 0.21583381569999999,
+        coefficient: 0.79517088580200002,
+        charge_coefficient: -0.026280563502999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.056688934500000003,
+        coefficient: 0.10474394225399999,
+        charge_coefficient: -0.035137272657,
+    },
+    QvszpPrimitive {
+        exponent: 45.509138614000001,
+        coefficient: 0.066315898580999996,
+        charge_coefficient: 0.0027144695370000002,
+    },
+    QvszpPrimitive {
+        exponent: 16.349566735,
+        coefficient: 0.292111569894,
+        charge_coefficient: 0.0096557805680000004,
+    },
+    QvszpPrimitive {
+        exponent: 6.2992633282000003,
+        coefficient: 0.57640086076200003,
+        charge_coefficient: 0.013563234089999999,
+    },
+    QvszpPrimitive {
+        exponent: 2.4682328550000001,
+        coefficient: 0.615799123344,
+        charge_coefficient: 0.022091167208000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.96197664329999999,
+        coefficient: 0.42390389676099999,
+        charge_coefficient: 0.0084464349169999994,
+    },
+    QvszpPrimitive {
+        exponent: 0.35783517339999998,
+        coefficient: 0.135868079935,
+        charge_coefficient: 0.0077146191229999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.053619528200000002,
+        coefficient: 0.025920472548,
+        charge_coefficient: -0.0079459755699999995,
+    },
+    QvszpPrimitive {
+        exponent: 9.3751438181999998,
+        coefficient: -0.136693475254,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 4.6452527675999997,
+        coefficient: 0.189226545325,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 2.1863117141999999,
+        coefficient: 0.20860287767800001,
+        charge_coefficient: -0.001697317291,
+    },
+    QvszpPrimitive {
+        exponent: 0.61427490699999998,
+        coefficient: -0.501265349847,
+        charge_coefficient: -0.0039469393580000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.33213650300000003,
+        coefficient: -0.11246605331499999,
+        charge_coefficient: -0.0015167254150000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.056228212100000001,
+        coefficient: 0.75820002756100002,
+        charge_coefficient: 0.0025276888439999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.015752237700000001,
+        coefficient: 0.25141639145900002,
+        charge_coefficient: -0.034734026659000002,
+    },
+    QvszpPrimitive {
+        exponent: 2.1484660488,
+        coefficient: 0.085795919738999998,
+        charge_coefficient: 0.004915831824,
+    },
+    QvszpPrimitive {
+        exponent: 0.87720740679999998,
+        coefficient: -0.088921997949999998,
+        charge_coefficient: -0.003945119849,
+    },
+    QvszpPrimitive {
+        exponent: 0.21943291340000001,
+        coefficient: -0.30559902060299998,
+        charge_coefficient: 0.015349157214,
+    },
+    QvszpPrimitive {
+        exponent: 0.051960578200000003,
+        coefficient: 0.944108668027,
+        charge_coefficient: -0.038687867509000003,
+    },
+    QvszpPrimitive {
+        exponent: 13.4474016699,
+        coefficient: -0.041661676548000001,
+        charge_coefficient: 0.0023932157730000001,
+    },
+    QvszpPrimitive {
+        exponent: 4.9155146590000003,
+        coefficient: -0.19733876431299999,
+        charge_coefficient: -0.010985189043000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.95262275159999998,
+        coefficient: -0.089790831680999994,
+        charge_coefficient: 0.0014636303089999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.568389425,
+        coefficient: 0.59265953959100004,
+        charge_coefficient: 0.029312469436999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1704700455,
+        coefficient: 0.74273407833000005,
+        charge_coefficient: -0.028248419136,
+    },
+    QvszpPrimitive {
+        exponent: 0.041934836400000002,
+        coefficient: 0.219909259405,
+        charge_coefficient: -0.027908265278,
+    },
+    QvszpPrimitive {
+        exponent: 46.264773965099998,
+        coefficient: 0.067660865025000003,
+        charge_coefficient: 0.0027672881939999998,
+    },
+    QvszpPrimitive {
+        exponent: 16.7240709127,
+        coefficient: 0.293108408998,
+        charge_coefficient: 0.0081994765459999994,
+    },
+    QvszpPrimitive {
+        exponent: 6.5316581337999997,
+        coefficient: 0.54968309216099998,
+        charge_coefficient: 0.012488775286,
+    },
+    QvszpPrimitive {
+        exponent: 2.5835877894000001,
+        coefficient: 0.60513675079700002,
+        charge_coefficient: 0.017815356035,
+    },
+    QvszpPrimitive {
+        exponent: 0.96673856130000002,
+        coefficient: 0.45712348865399999,
+        charge_coefficient: 0.0049806432859999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.32340774220000001,
+        coefficient: 0.170142977848,
+        charge_coefficient: 0.0036976780310000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.0577771911,
+        coefficient: 0.057069800732999998,
+        charge_coefficient: -0.022743829707,
+    },
+    QvszpPrimitive {
+        exponent: 9.3354451209999993,
+        coefficient: -0.115482985772,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 4.4082279966,
+        coefficient: 0.180790568421,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.9558022299,
+        coefficient: 0.196003108402,
+        charge_coefficient: -0.0018119008249999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.64197047070000002,
+        coefficient: -0.45741815758799997,
+        charge_coefficient: -0.0048885283670000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.39096322989999999,
+        coefficient: -0.13897178579899999,
+        charge_coefficient: -0.0025711717149999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.050723670899999997,
+        coefficient: 0.80673522950999998,
+        charge_coefficient: 0.0034868906860000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.016750161999999999,
+        coefficient: 0.19024976529099999,
+        charge_coefficient: -0.031539152533999998,
+    },
+    QvszpPrimitive {
+        exponent: 2.8330520628000002,
+        coefficient: 0.073830400081999994,
+        charge_coefficient: 0.0045797696129999997,
+    },
+    QvszpPrimitive {
+        exponent: 1.0860843853,
+        coefficient: -0.081138824496000003,
+        charge_coefficient: -0.0032423574870000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.19514186529999999,
+        coefficient: -0.217485516977,
+        charge_coefficient: 0.011058291417,
+    },
+    QvszpPrimitive {
+        exponent: 0.035653315599999999,
+        coefficient: 0.96987917447899996,
+        charge_coefficient: -0.032693180544,
+    },
+    QvszpPrimitive {
+        exponent: 16.3899702127,
+        coefficient: -0.033612539189999999,
+        charge_coefficient: 0.0020862248060000001,
+    },
+    QvszpPrimitive {
+        exponent: 5.1480753750000003,
+        coefficient: -0.202759195822,
+        charge_coefficient: -0.014395328754,
+    },
+    QvszpPrimitive {
+        exponent: 1.0766426775,
+        coefficient: -0.083978320277000001,
+        charge_coefficient: 0.0018251792880000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.6356283506,
+        coefficient: 0.56395890181399999,
+        charge_coefficient: 0.035766673010999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.17422101479999999,
+        coefficient: 0.76293592938599997,
+        charge_coefficient: -0.019633398643999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.045740705399999998,
+        coefficient: 0.224912587818,
+        charge_coefficient: -0.043685166673999999,
+    },
+    QvszpPrimitive {
+        exponent: 50.244937708999998,
+        coefficient: 0.067163212870000003,
+        charge_coefficient: 0.0011854013419999999,
+    },
+    QvszpPrimitive {
+        exponent: 18.392184281399999,
+        coefficient: 0.28951673462400002,
+        charge_coefficient: 0.0079934625479999993,
+    },
+    QvszpPrimitive {
+        exponent: 7.2336473746000003,
+        coefficient: 0.55298110364800002,
+        charge_coefficient: 0.0079314825540000005,
+    },
+    QvszpPrimitive {
+        exponent: 2.8799215847999999,
+        coefficient: 0.60601907188399995,
+        charge_coefficient: 0.015991806720000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.1110827857000001,
+        coefficient: 0.448635082691,
+        charge_coefficient: 0.0037794454420000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.38871704889999997,
+        coefficient: 0.186885300408,
+        charge_coefficient: 0.0033572545140000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.0886370135,
+        coefficient: 0.049217819955999997,
+        charge_coefficient: -0.027815824291000001,
+    },
+    QvszpPrimitive {
+        exponent: 8.7654853412999998,
+        coefficient: -0.099241068486999998,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 3.7787856153999999,
+        coefficient: 0.17455220715200001,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 2.2842716813999999,
+        coefficient: 0.123123291991,
+        charge_coefficient: -0.001803479529,
+    },
+    QvszpPrimitive {
+        exponent: 0.53268789579999998,
+        coefficient: -0.45436118086900001,
+        charge_coefficient: -0.0039385221769999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.33868536030000002,
+        coefficient: -0.10632370519000001,
+        charge_coefficient: -0.0020792226729999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.054568774299999998,
+        coefficient: 0.83476462770899995,
+        charge_coefficient: 0.0030631556450000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.0137134336,
+        coefficient: 0.17303928927699999,
+        charge_coefficient: -0.029951030500999998,
+    },
+    QvszpPrimitive {
+        exponent: 3.4731633241000002,
+        coefficient: 0.082994660755999997,
+        charge_coefficient: 0.0053009739080000003,
+    },
+    QvszpPrimitive {
+        exponent: 1.0980371362000001,
+        coefficient: -0.086538262022000004,
+        charge_coefficient: -0.0048988612679999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.2233108724,
+        coefficient: -0.30694267815699999,
+        charge_coefficient: 0.011687457956,
+    },
+    QvszpPrimitive {
+        exponent: 0.056144953400000003,
+        coefficient: 0.94414469644099996,
+        charge_coefficient: -0.033437602302999997,
+    },
+    QvszpPrimitive {
+        exponent: 18.425737620500001,
+        coefficient: -0.046827120375000003,
+        charge_coefficient: 0.001868399327,
+    },
+    QvszpPrimitive {
+        exponent: 7.8527478855000004,
+        coefficient: 0.018584122647,
+        charge_coefficient: 0.0046141402309999996,
+    },
+    QvszpPrimitive {
+        exponent: 5.6417234047999996,
+        coefficient: -0.22458631984300001,
+        charge_coefficient: -0.016134425955999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.4415445816000001,
+        coefficient: -0.066764973404999997,
+        charge_coefficient: 0.0017474215380000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.69895224060000005,
+        coefficient: 0.51317955112900004,
+        charge_coefficient: 0.026099988995999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.19123586179999999,
+        coefficient: 0.78159076742800004,
+        charge_coefficient: -0.015267327472999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.042964165899999997,
+        coefficient: 0.26139605012799999,
+        charge_coefficient: -0.046739809239999999,
+    },
+    QvszpPrimitive {
+        exponent: 50.892367524400001,
+        coefficient: 0.072075055999999998,
+        charge_coefficient: 0.0026722855679999998,
+    },
+    QvszpPrimitive {
+        exponent: 18.484903209700001,
+        coefficient: 0.31111400069200001,
+        charge_coefficient: 0.0086670784330000004,
+    },
+    QvszpPrimitive {
+        exponent: 7.1344626226000001,
+        coefficient: 0.57537641283499996,
+        charge_coefficient: 0.010581661484999999,
+    },
+    QvszpPrimitive {
+        exponent: 2.7457406431,
+        coefficient: 0.60906976723899997,
+        charge_coefficient: 0.014963341563000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.0187331257000001,
+        coefficient: 0.41467678144100001,
+        charge_coefficient: 0.0046395345709999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.35644678969999999,
+        coefficient: 0.14637697218500001,
+        charge_coefficient: 0.0032732960869999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.078313629900000001,
+        coefficient: 0.051051111759999997,
+        charge_coefficient: -0.028334162927999999,
+    },
+    QvszpPrimitive {
+        exponent: 9.9130613806000003,
+        coefficient: -0.103118106408,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 4.6415489128000003,
+        coefficient: 0.16539448113999999,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 2.4166391805999998,
+        coefficient: 0.12270703218200001,
+        charge_coefficient: -0.00093614147999999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.54859679969999997,
+        coefficient: -0.41410259226200002,
+        charge_coefficient: -0.0033707942580000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.336552183,
+        coefficient: -0.156225414664,
+        charge_coefficient: -0.0011914002899999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.058287098799999999,
+        coefficient: 0.86014792738900003,
+        charge_coefficient: 0.0033648973970000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.015313163100000001,
+        coefficient: 0.105889149091,
+        charge_coefficient: -0.026082354195000001,
+    },
+    QvszpPrimitive {
+        exponent: 4.0458013975,
+        coefficient: 0.070619061031000005,
+        charge_coefficient: 0.0047283475740000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.92226517409999997,
+        coefficient: -0.098388263037000004,
+        charge_coefficient: -0.0038100095260000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.1873489341,
+        coefficient: -0.26790920170299998,
+        charge_coefficient: 0.014671152146,
+    },
+    QvszpPrimitive {
+        exponent: 0.050955105700000003,
+        coefficient: 0.95580194473500002,
+        charge_coefficient: -0.038344510083000001,
+    },
+    QvszpPrimitive {
+        exponent: 28.7701535729,
+        coefficient: -0.035831095372000001,
+        charge_coefficient: 0.001384615174,
+    },
+    QvszpPrimitive {
+        exponent: 6.6923660666,
+        coefficient: -0.215823971467,
+        charge_coefficient: -0.010312337683,
+    },
+    QvszpPrimitive {
+        exponent: 2.5046639454999999,
+        coefficient: -0.046444366297000002,
+        charge_coefficient: 0.0025942926680000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.65990770840000001,
+        coefficient: 0.51013285840199996,
+        charge_coefficient: 0.026067555635999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.22462004490000001,
+        coefficient: 0.65851344003599999,
+        charge_coefficient: -0.023645348635000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.062335940100000001,
+        coefficient: 0.50606677707100001,
+        charge_coefficient: -0.048700090956000003,
+    },
+    QvszpPrimitive {
+        exponent: 57.471167511200001,
+        coefficient: 0.063144354422000004,
+        charge_coefficient: 0.0017727287449999999,
+    },
+    QvszpPrimitive {
+        exponent: 21.208142490699998,
+        coefficient: 0.28820173253100001,
+        charge_coefficient: 0.0059428094809999997,
+    },
+    QvszpPrimitive {
+        exponent: 8.3832151001999993,
+        coefficient: 0.53736552173700003,
+        charge_coefficient: 0.011057474539,
+    },
+    QvszpPrimitive {
+        exponent: 3.3403307445000001,
+        coefficient: 0.61062755892300002,
+        charge_coefficient: 0.011785630952,
+    },
+    QvszpPrimitive {
+        exponent: 1.2593703704000001,
+        coefficient: 0.46384400213799998,
+        charge_coefficient: 0.0046188696019999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.43540470879999998,
+        coefficient: 0.18315416594799999,
+        charge_coefficient: 0.0030001144609999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.14355925110000001,
+        coefficient: 0.051265245329000002,
+        charge_coefficient: -0.020374440256999998,
+    },
+    QvszpPrimitive {
+        exponent: 10.120957989500001,
+        coefficient: -0.119306626677,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 5.3611014862999999,
+        coefficient: 0.168162151403,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 2.8221168551,
+        coefficient: 0.12745205500599999,
+        charge_coefficient: -0.001480908377,
+    },
+    QvszpPrimitive {
+        exponent: 0.58638575479999999,
+        coefficient: -0.44886516522199998,
+        charge_coefficient: -0.0030091492759999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.283539606,
+        coefficient: -0.124023253417,
+        charge_coefficient: -0.0011979174459999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.063260940900000007,
+        coefficient: 0.83654221524100003,
+        charge_coefficient: 0.0027749812230000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.0186268562,
+        coefficient: 0.15677631046400001,
+        charge_coefficient: -0.030701407869,
+    },
+    QvszpPrimitive {
+        exponent: 3.7419041641000002,
+        coefficient: 0.092826689103000001,
+        charge_coefficient: 0.0047177818579999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.0183065818000001,
+        coefficient: -0.13750966453999999,
+        charge_coefficient: -0.006110938168,
+    },
+    QvszpPrimitive {
+        exponent: 0.18263120990000001,
+        coefficient: -0.29375055783499998,
+        charge_coefficient: 0.019934225366000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.062613002200000004,
+        coefficient: 0.94137394680300002,
+        charge_coefficient: -0.035569478193999998,
+    },
+    QvszpPrimitive {
+        exponent: 29.924600721200001,
+        coefficient: -0.038529419391999997,
+        charge_coefficient: 0.0010873900160000001,
+    },
+    QvszpPrimitive {
+        exponent: 6.6378039865999998,
+        coefficient: -0.19329084154699999,
+        charge_coefficient: -0.010126045699,
+    },
+    QvszpPrimitive {
+        exponent: 1.4193965055,
+        coefficient: -0.060281012975999998,
+        charge_coefficient: 0.0020862716259999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.68846000640000005,
+        coefficient: 0.50028442333400003,
+        charge_coefficient: 0.031101321652999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1904244132,
+        coefficient: 0.75851373147400003,
+        charge_coefficient: -0.022014789072999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.049311427999999997,
+        coefficient: 0.36317041292399999,
+        charge_coefficient: -0.036925425791999998,
+    },
+    QvszpPrimitive {
+        exponent: 62.586963771199997,
+        coefficient: 0.056781899065000002,
+        charge_coefficient: 0.002004533582,
+    },
+    QvszpPrimitive {
+        exponent: 23.1237099515,
+        coefficient: 0.27760857973300002,
+        charge_coefficient: 0.0055728803029999998,
+    },
+    QvszpPrimitive {
+        exponent: 9.1276994404000007,
+        coefficient: 0.53160250955099997,
+        charge_coefficient: 0.012444229449,
+    },
+    QvszpPrimitive {
+        exponent: 3.6243016344000001,
+        coefficient: 0.61009199629999999,
+        charge_coefficient: 0.011473977203,
+    },
+    QvszpPrimitive {
+        exponent: 1.3781838795000001,
+        coefficient: 0.46863588483500002,
+        charge_coefficient: 0.0033798041300000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.47702249590000001,
+        coefficient: 0.206464167896,
+        charge_coefficient: 0.0018430734439999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.13105179789999999,
+        coefficient: 0.051466252114000001,
+        charge_coefficient: -0.021928576355,
+    },
+    QvszpPrimitive {
+        exponent: 11.704901231599999,
+        coefficient: -0.096127680973999999,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 4.8491277634000003,
+        coefficient: 0.17795495318999999,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 2.7268784786000002,
+        coefficient: 0.113766638883,
+        charge_coefficient: -0.0012016544279999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.63694202600000005,
+        coefficient: -0.44220547091399998,
+        charge_coefficient: -0.0040821251879999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.4451189398,
+        coefficient: -0.116711842797,
+        charge_coefficient: -0.0011940175030000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.061179617200000001,
+        coefficient: 0.845453338246,
+        charge_coefficient: 0.003345082228,
+    },
+    QvszpPrimitive {
+        exponent: 0.0164493522,
+        coefficient: 0.14896300063000001,
+        charge_coefficient: -0.026542229327999999,
+    },
+    QvszpPrimitive {
+        exponent: 2.5540988595999998,
+        coefficient: 0.130949701526,
+        charge_coefficient: 0.0065122675619999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.1021463158,
+        coefficient: -0.18278135867100001,
+        charge_coefficient: -0.0056306754759999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.2111850582,
+        coefficient: -0.243882066723,
+        charge_coefficient: 0.017309933743000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.057179413700000001,
+        coefficient: 0.94337939776299995,
+        charge_coefficient: -0.043785192546000003,
+    },
+    QvszpPrimitive {
+        exponent: 39.163463840399999,
+        coefficient: -0.036258322367000002,
+        charge_coefficient: 0.0010199013380000001,
+    },
+    QvszpPrimitive {
+        exponent: 8.4947810489000002,
+        coefficient: -0.15686459340700001,
+        charge_coefficient: -0.012817663068,
+    },
+    QvszpPrimitive {
+        exponent: 3.3164897433,
+        coefficient: -0.070929712413000001,
+        charge_coefficient: 0.0023038036400000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.67188316159999995,
+        coefficient: 0.51460787915799999,
+        charge_coefficient: 0.032410663641000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.18211917829999999,
+        coefficient: 0.75223363563599999,
+        charge_coefficient: -0.017015642239000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.044142624800000002,
+        coefficient: 0.37198265741499997,
+        charge_coefficient: -0.032892870513000001,
+    },
+    QvszpPrimitive {
+        exponent: 63.342999652400003,
+        coefficient: 0.055936679075000002,
+        charge_coefficient: 0.001493168813,
+    },
+    QvszpPrimitive {
+        exponent: 23.500738117200001,
+        coefficient: 0.28011983581299998,
+        charge_coefficient: 0.0083269774209999998,
+    },
+    QvszpPrimitive {
+        exponent: 9.4321413202999995,
+        coefficient: 0.53994485780799995,
+        charge_coefficient: 0.010431845196,
+    },
+    QvszpPrimitive {
+        exponent: 3.7404886250999998,
+        coefficient: 0.61243551372000005,
+        charge_coefficient: 0.014787322069,
+    },
+    QvszpPrimitive {
+        exponent: 1.450443197,
+        coefficient: 0.445493589957,
+        charge_coefficient: 0.0040934791249999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.51963056009999997,
+        coefficient: 0.22439609602300001,
+        charge_coefficient: 0.001900600471,
+    },
+    QvszpPrimitive {
+        exponent: 0.14320446079999999,
+        coefficient: 0.054480372387000001,
+        charge_coefficient: -0.022417249067,
+    },
+    QvszpPrimitive {
+        exponent: 10.993497744100001,
+        coefficient: -0.10126309797700001,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 4.3800324474999996,
+        coefficient: 0.231438916094,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.814901103,
+        coefficient: 0.16208358225700001,
+        charge_coefficient: -0.001086332112,
+    },
+    QvszpPrimitive {
+        exponent: 0.86318189420000002,
+        coefficient: -0.45020848911299999,
+        charge_coefficient: -0.0064946560460000004,
+    },
+    QvszpPrimitive {
+        exponent: 0.37613046789999999,
+        coefficient: -0.18142073128799999,
+        charge_coefficient: -0.0017281943329999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.057420365500000001,
+        coefficient: 0.80098079144699996,
+        charge_coefficient: 0.0035505112659999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.0179114763,
+        coefficient: 0.180940133167,
+        charge_coefficient: -0.033824676769000001,
+    },
+    QvszpPrimitive {
+        exponent: 3.4248117423000002,
+        coefficient: 0.076835402706000006,
+        charge_coefficient: 0.004239458156,
+    },
+    QvszpPrimitive {
+        exponent: 1.068072404,
+        coefficient: -0.077722335066000001,
+        charge_coefficient: -0.0035635659879999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.29865939429999999,
+        coefficient: -0.28671659749900003,
+        charge_coefficient: 0.010932570662000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.071466226600000002,
+        coefficient: 0.95176107938999999,
+        charge_coefficient: -0.027828251376,
+    },
+    QvszpPrimitive {
+        exponent: 34.170166037500003,
+        coefficient: -0.043192305387000002,
+        charge_coefficient: 0.00076778260900000001,
+    },
+    QvszpPrimitive {
+        exponent: 7.1942403539999997,
+        coefficient: -0.17951351283799999,
+        charge_coefficient: -0.016838278876,
+    },
+    QvszpPrimitive {
+        exponent: 0.99936882149999995,
+        coefficient: -0.056482283112999999,
+        charge_coefficient: 0.001763494914,
+    },
+    QvszpPrimitive {
+        exponent: 0.70832664940000001,
+        coefficient: 0.45998608511599998,
+        charge_coefficient: 0.053581666159999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.2155872462,
+        coefficient: 0.72278669598500001,
+        charge_coefficient: -0.021556257036999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.057497185999999999,
+        coefficient: 0.47823766974699999,
+        charge_coefficient: -0.040744230902000002,
+    },
+    QvszpPrimitive {
+        exponent: 64.165136917799998,
+        coefficient: 0.062684361339999994,
+        charge_coefficient: 0.0023321942869999998,
+    },
+    QvszpPrimitive {
+        exponent: 23.8030320258,
+        coefficient: 0.29776385990699999,
+        charge_coefficient: 0.0088567931039999995,
+    },
+    QvszpPrimitive {
+        exponent: 9.4885687791999995,
+        coefficient: 0.54268146365299996,
+        charge_coefficient: 0.016305858714000001,
+    },
+    QvszpPrimitive {
+        exponent: 3.7736675912000002,
+        coefficient: 0.60619190219800001,
+        charge_coefficient: 0.014584089759,
+    },
+    QvszpPrimitive {
+        exponent: 1.4118515885,
+        coefficient: 0.45479932002000001,
+        charge_coefficient: 0.0080209392509999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.47683392569999999,
+        coefficient: 0.18953372047700001,
+        charge_coefficient: 0.0023518616850000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.13706811460000001,
+        coefficient: 0.051673093631999997,
+        charge_coefficient: -0.021371973684000001,
+    },
+    QvszpPrimitive {
+        exponent: 10.8955562918,
+        coefficient: -0.14566816809800001,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 5.6915531473999996,
+        coefficient: 0.23844204643,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 2.4235945804000001,
+        coefficient: 0.136708842429,
+        charge_coefficient: -0.001331470799,
+    },
+    QvszpPrimitive {
+        exponent: 0.74137499839999998,
+        coefficient: -0.45692421861400001,
+        charge_coefficient: -0.0060660935729999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.40206832549999999,
+        coefficient: -0.14773657258699999,
+        charge_coefficient: -0.001355539695,
+    },
+    QvszpPrimitive {
+        exponent: 0.068672315799999994,
+        coefficient: 0.78945947182800003,
+        charge_coefficient: 0.0029373624029999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.0198263641,
+        coefficient: 0.22222685167100001,
+        charge_coefficient: -0.019870467034999999,
+    },
+    QvszpPrimitive {
+        exponent: 3.2204435325,
+        coefficient: 0.060832916192,
+        charge_coefficient: 0.0042872335879999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.96201254879999998,
+        coefficient: -0.079113148751999998,
+        charge_coefficient: -0.0048734893420000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.2176773444,
+        coefficient: -0.278770563134,
+        charge_coefficient: 0.012763521641,
+    },
+    QvszpPrimitive {
+        exponent: 0.055671920299999997,
+        coefficient: 0.95515833197,
+        charge_coefficient: -0.022528701735999999,
+    },
+    QvszpPrimitive {
+        exponent: 36.8844642802,
+        coefficient: -0.053670153169,
+        charge_coefficient: 0.0019632276330000002,
+    },
+    QvszpPrimitive {
+        exponent: 7.8918735722999998,
+        coefficient: -0.18474419164600001,
+        charge_coefficient: -0.010457820547999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.3313671398,
+        coefficient: -0.058483404234000003,
+        charge_coefficient: 0.0028690698249999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.69376692569999998,
+        coefficient: 0.53069784643200002,
+        charge_coefficient: 0.025890939105,
+    },
+    QvszpPrimitive {
+        exponent: 0.1920421078,
+        coefficient: 0.679044004541,
+        charge_coefficient: -0.015441626755,
+    },
+    QvszpPrimitive {
+        exponent: 0.0524593556,
+        coefficient: 0.46564774822799998,
+        charge_coefficient: -0.059125159816,
+    },
+    QvszpPrimitive {
+        exponent: 65.108841963900005,
+        coefficient: 0.061296548687999997,
+        charge_coefficient: 0.002609423654,
+    },
+    QvszpPrimitive {
+        exponent: 23.989138691099999,
+        coefficient: 0.30775017043199998,
+        charge_coefficient: 0.0056788397749999997,
+    },
+    QvszpPrimitive {
+        exponent: 9.6442223447999993,
+        coefficient: 0.55254166778900005,
+        charge_coefficient: 0.011920704311999999,
+    },
+    QvszpPrimitive {
+        exponent: 3.8271285786,
+        coefficient: 0.59996136177799997,
+        charge_coefficient: 0.013992811498,
+    },
+    QvszpPrimitive {
+        exponent: 1.4362862069,
+        coefficient: 0.44325312755899998,
+        charge_coefficient: 0.0055541387299999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.48179607029999999,
+        coefficient: 0.19393422971999999,
+        charge_coefficient: 0.0023790972919999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1280618563,
+        coefficient: 0.046827501536000002,
+        charge_coefficient: -0.018365504274000001,
+    },
+    QvszpPrimitive {
+        exponent: 11.911967540299999,
+        coefficient: -0.116416660502,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 5.7445069952000001,
+        coefficient: 0.22274202594199999,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.826191033,
+        coefficient: 0.176287391558,
+        charge_coefficient: -0.001118807283,
+    },
+    QvszpPrimitive {
+        exponent: 0.93534641460000001,
+        coefficient: -0.46697698050199998,
+        charge_coefficient: -0.0056405172140000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.3483936487,
+        coefficient: -0.18281932507000001,
+        charge_coefficient: -0.001780136018,
+    },
+    QvszpPrimitive {
+        exponent: 0.073700728199999996,
+        coefficient: 0.79500604133300001,
+        charge_coefficient: 0.002239402358,
+    },
+    QvszpPrimitive {
+        exponent: 0.0155748421,
+        coefficient: 0.14910028477699999,
+        charge_coefficient: -0.028099747240999999,
+    },
+    QvszpPrimitive {
+        exponent: 3.2282451982000002,
+        coefficient: 0.062991990161000003,
+        charge_coefficient: 0.0038304652660000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.2962669392999999,
+        coefficient: -0.069668800050999999,
+        charge_coefficient: -0.0033285720880000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.2260711155,
+        coefficient: -0.256029284947,
+        charge_coefficient: 0.0095279930469999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.049979830500000003,
+        coefficient: 0.962095251378,
+        charge_coefficient: -0.029679277592000002,
+    },
+    QvszpPrimitive {
+        exponent: 37.716842282599998,
+        coefficient: -0.059005017657000003,
+        charge_coefficient: 0.0015366038019999999,
+    },
+    QvszpPrimitive {
+        exponent: 8.3636916418999991,
+        coefficient: -0.159219048995,
+        charge_coefficient: -0.011054648526999999,
+    },
+    QvszpPrimitive {
+        exponent: 2.0431527548999999,
+        coefficient: -0.050022716516000001,
+        charge_coefficient: 0.0025544108410000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.69254416760000004,
+        coefficient: 0.51468492790499998,
+        charge_coefficient: 0.031920001137999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.1871723502,
+        coefficient: 0.743362107715,
+        charge_coefficient: -0.026980630746,
+    },
+    QvszpPrimitive {
+        exponent: 0.051965925400000001,
+        coefficient: 0.38881567864700001,
+        charge_coefficient: -0.109583846102,
+    },
+    QvszpPrimitive {
+        exponent: 70.882440508399995,
+        coefficient: 0.060329068301000002,
+        charge_coefficient: 0.001320302811,
+    },
+    QvszpPrimitive {
+        exponent: 26.047068724199999,
+        coefficient: 0.29948647261799999,
+        charge_coefficient: 0.0058192329240000003,
+    },
+    QvszpPrimitive {
+        exponent: 10.416009017,
+        coefficient: 0.548287050512,
+        charge_coefficient: 0.0088463094989999994,
+    },
+    QvszpPrimitive {
+        exponent: 4.1497991196999999,
+        coefficient: 0.60303076868799999,
+        charge_coefficient: 0.012976456983,
+    },
+    QvszpPrimitive {
+        exponent: 1.5699613186000001,
+        coefficient: 0.45026639729700002,
+        charge_coefficient: 0.003853638964,
+    },
+    QvszpPrimitive {
+        exponent: 0.52727968989999996,
+        coefficient: 0.19800582466399999,
+        charge_coefficient: 0.0043259346719999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.046396629699999997,
+        coefficient: 0.021385120003,
+        charge_coefficient: -0.012476174505,
+    },
+    QvszpPrimitive {
+        exponent: 0.65567535200000004,
+        coefficient: 0.210717152893,
+        charge_coefficient: 3.7793129000000002e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.46559284029999998,
+        coefficient: -0.55345483104799997,
+        charge_coefficient: -0.00026607311200000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.1119422838,
+        coefficient: 0.57105533785499996,
+        charge_coefficient: 1.0457044e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.035166458800000001,
+        coefficient: 0.56849083772200004,
+        charge_coefficient: -0.202477674808,
+    },
+    QvszpPrimitive {
+        exponent: 0.35604922929999999,
+        coefficient: -0.197677568153,
+        charge_coefficient: -0.00066920139199999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.14376556809999999,
+        coefficient: 0.32937593824,
+        charge_coefficient: 0.0036449384469999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.0549054073,
+        coefficient: 0.92327410358899997,
+        charge_coefficient: -0.31767403000400002,
+    },
+    QvszpPrimitive {
+        exponent: 6.5551599572999999,
+        coefficient: -0.014838308983999999,
+        charge_coefficient: -0.000124710595,
+    },
+    QvszpPrimitive {
+        exponent: 0.98888744880000001,
+        coefficient: 0.37289063263299999,
+        charge_coefficient: 9.8957594000000006e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.39876526420000002,
+        coefficient: 0.64633394349200002,
+        charge_coefficient: 0.0011692252680000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.16334442199999999,
+        coefficient: 0.50249966321499995,
+        charge_coefficient: 0.00085372256600000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.062439363800000001,
+        coefficient: 0.43643891054700001,
+        charge_coefficient: -0.15864673471599999,
+    },
+    QvszpPrimitive {
+        exponent: 0.66073582200000003,
+        coefficient: 0.20368163846699999,
+        charge_coefficient: 5.6757625000000002e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.44029495130000001,
+        coefficient: -0.72991494572600002,
+        charge_coefficient: -0.00025900494299999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.25777292080000003,
+        coefficient: 0.43102024890099999,
+        charge_coefficient: 1.4165876e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.096419471399999998,
+        coefficient: 0.31097898445700001,
+        charge_coefficient: 0.000188917585,
+    },
+    QvszpPrimitive {
+        exponent: 0.039297363199999998,
+        coefficient: 0.37848590253999997,
+        charge_coefficient: -0.11587249057100001,
+    },
+    QvszpPrimitive {
+        exponent: 0.37414850440000003,
+        coefficient: -0.22340185610300001,
+        charge_coefficient: -0.001925713245,
+    },
+    QvszpPrimitive {
+        exponent: 0.1539067361,
+        coefficient: 0.405573170654,
+        charge_coefficient: 0.00029776424100000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.063948049300000004,
+        coefficient: 0.88634192834100001,
+        charge_coefficient: -0.23730742416,
+    },
+    QvszpPrimitive {
+        exponent: 6.0816668691000002,
+        coefficient: -0.022184063133999999,
+        charge_coefficient: -0.00020447676499999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.072772606,
+        coefficient: 0.398471957737,
+        charge_coefficient: 0.010644080207999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.43994629629999998,
+        coefficient: 0.65392477984599995,
+        charge_coefficient: 0.022632949193000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.1800986802,
+        coefficient: 0.51507781527899998,
+        charge_coefficient: 0.00081697356400000005,
+    },
+    QvszpPrimitive {
+        exponent: 0.069829701499999994,
+        coefficient: 0.38445440919599999,
+        charge_coefficient: -0.10743066889400001,
+    },
+    QvszpPrimitive {
+        exponent: 1.1003356644,
+        coefficient: 0.138844813984,
+        charge_coefficient: 0.00023687179399999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.58696604750000003,
+        coefficient: -0.54373542690800003,
+        charge_coefficient: -9.1545821000000004e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.14348234069999999,
+        coefficient: 0.57896009572600005,
+        charge_coefficient: 2.9238932e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.065993294399999999,
+        coefficient: 0.25089879181800001,
+        charge_coefficient: 0.000174016761,
+    },
+    QvszpPrimitive {
+        exponent: 0.038084714700000001,
+        coefficient: 0.53565745302000001,
+        charge_coefficient: -0.16189783973999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.45369635530000002,
+        coefficient: -0.19191770247600001,
+        charge_coefficient: -0.0075560207839999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.1487348778,
+        coefficient: 0.38860804062199999,
+        charge_coefficient: 0.0092933569520000005,
+    },
+    QvszpPrimitive {
+        exponent: 0.064051217800000004,
+        coefficient: 0.90119442199800004,
+        charge_coefficient: -0.23222864021600001,
+    },
+    QvszpPrimitive {
+        exponent: 7.4179724676000003,
+        coefficient: -0.017437307063999999,
+        charge_coefficient: -0.000103573269,
+    },
+    QvszpPrimitive {
+        exponent: 1.1042084986,
+        coefficient: 0.48556664758200002,
+        charge_coefficient: 0.00043856802199999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.44705307789999998,
+        coefficient: 0.71273972838199995,
+        charge_coefficient: 0.00097453246600000005,
+    },
+    QvszpPrimitive {
+        exponent: 0.18058802039999999,
+        coefficient: 0.44147717911200002,
+        charge_coefficient: 0.0034613097590000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.082829561699999998,
+        coefficient: 0.24702419110000001,
+        charge_coefficient: -0.059918072090000003,
+    },
+    QvszpPrimitive {
+        exponent: 1.0258284474999999,
+        coefficient: 0.186832951168,
+        charge_coefficient: 0.000203489712,
+    },
+    QvszpPrimitive {
+        exponent: 0.63703380639999996,
+        coefficient: -0.565991844538,
+        charge_coefficient: -0.00048656492600000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.1388756276,
+        coefficient: 0.62681878466300001,
+        charge_coefficient: 4.1984764e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.054280699500000001,
+        coefficient: 0.18096955608199999,
+        charge_coefficient: 0.00041174473200000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.0481864054,
+        coefficient: 0.46807575373999999,
+        charge_coefficient: -0.12842787799499999,
+    },
+    QvszpPrimitive {
+        exponent: 0.40994598519999997,
+        coefficient: -0.274500662354,
+        charge_coefficient: -0.00077261973399999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.22605275389999999,
+        coefficient: 0.29141752669600002,
+        charge_coefficient: 0.00047271884799999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.089844122600000006,
+        coefficient: 0.91636521731300002,
+        charge_coefficient: -0.19207486519399999,
+    },
+    QvszpPrimitive {
+        exponent: 6.9827730931999996,
+        coefficient: -0.024041917688,
+        charge_coefficient: -4.2479628000000002e-05,
+    },
+    QvszpPrimitive {
+        exponent: 1.5795659596,
+        coefficient: 0.037993928610999997,
+        charge_coefficient: 0.00013409027900000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.1245138052999999,
+        coefficient: 0.52578734454999998,
+        charge_coefficient: 0.00030706259399999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.45102186719999998,
+        coefficient: 0.71408360402799997,
+        charge_coefficient: 0.012653442262000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.1612505819,
+        coefficient: 0.460011654582,
+        charge_coefficient: -0.019697676569999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.0031084375999999,
+        coefficient: 0.20325607403500001,
+        charge_coefficient: 0.00051380040000000005,
+    },
+    QvszpPrimitive {
+        exponent: 0.66276656109999998,
+        coefficient: -0.56897652939800003,
+        charge_coefficient: -0.00025409340000000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.1414598806,
+        coefficient: 0.66747720811400002,
+        charge_coefficient: 0.0001039398,
+    },
+    QvszpPrimitive {
+        exponent: 0.057271441499999999,
+        coefficient: 0.32812363305600001,
+        charge_coefficient: 0.00059819140000000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.024957250100000002,
+        coefficient: 0.285940090649,
+        charge_coefficient: -0.27740059874799999,
+    },
+    QvszpPrimitive {
+        exponent: 0.50800638200000003,
+        coefficient: -0.30261805212999998,
+        charge_coefficient: -0.0021118644999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.14736022709999999,
+        coefficient: 0.76679612637500005,
+        charge_coefficient: 0.0050262974,
+    },
+    QvszpPrimitive {
+        exponent: 0.056810645799999997,
+        coefficient: 0.56607951305600002,
+        charge_coefficient: -0.40014595053899998,
+    },
+    QvszpPrimitive {
+        exponent: 6.8202761038000004,
+        coefficient: -0.030277828804000002,
+        charge_coefficient: -9.4497e-05,
+    },
+    QvszpPrimitive {
+        exponent: 1.2949105939000001,
+        coefficient: 0.52923351606199998,
+        charge_coefficient: 0.00096837699999999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.5531647435,
+        coefficient: 0.68393140027999999,
+        charge_coefficient: 0.0006650623,
+    },
+    QvszpPrimitive {
+        exponent: 0.24268760049999999,
+        coefficient: 0.43574678885099999,
+        charge_coefficient: 0.0021549809999999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.1030452281,
+        coefficient: 0.24770489352899999,
+        charge_coefficient: -0.117901710514,
+    },
+    QvszpPrimitive {
+        exponent: 1.0019817121000001,
+        coefficient: 0.19938182643800001,
+        charge_coefficient: 0.000111191891,
+    },
+    QvszpPrimitive {
+        exponent: 0.62619772340000002,
+        coefficient: -0.68891194125400002,
+        charge_coefficient: -0.00036136830400000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.28650751429999999,
+        coefficient: 0.43396577484600002,
+        charge_coefficient: 8.1870043000000005e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.088833088899999996,
+        coefficient: 0.430104110845,
+        charge_coefficient: 0.00021096159100000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.057250545700000002,
+        coefficient: 0.33515874534399998,
+        charge_coefficient: -0.14546692255800001,
+    },
+    QvszpPrimitive {
+        exponent: 0.34693298849999998,
+        coefficient: -0.59828385128200001,
+        charge_coefficient: -0.0017110690290000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.28854725219999999,
+        coefficient: 0.65378293845900004,
+        charge_coefficient: 0.0041642319030000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.079395649799999995,
+        coefficient: 0.46327562279500001,
+        charge_coefficient: -0.14721987980199999,
+    },
+    QvszpPrimitive {
+        exponent: 8.4151261891000004,
+        coefficient: -0.022255716936000002,
+        charge_coefficient: -0.00021162803699999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.3255523294,
+        coefficient: 0.59704194107899999,
+        charge_coefficient: 0.000570390311,
+    },
+    QvszpPrimitive {
+        exponent: 0.56612136400000002,
+        coefficient: 0.66529993041500002,
+        charge_coefficient: 0.00081258172599999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.26528603750000002,
+        coefficient: 0.39228233703199999,
+        charge_coefficient: 0.00066674529499999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.11596919579999999,
+        coefficient: 0.21572244736900001,
+        charge_coefficient: -0.026199833682,
+    },
+    QvszpPrimitive {
+        exponent: 1.3191897603,
+        coefficient: 0.13398828285700001,
+        charge_coefficient: 0.000105854323,
+    },
+    QvszpPrimitive {
+        exponent: 0.74888584010000003,
+        coefficient: -0.48391387140300002,
+        charge_coefficient: -0.00031134592099999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1253479012,
+        coefficient: 0.75794651940199997,
+        charge_coefficient: 5.4076709999999997e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.090470592899999994,
+        coefficient: 0.104884644493,
+        charge_coefficient: 0.00029330451699999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.035774698100000002,
+        coefficient: 0.40297740655800002,
+        charge_coefficient: -0.19810447653300001,
+    },
+    QvszpPrimitive {
+        exponent: 0.50729035410000001,
+        coefficient: -0.25417775134499998,
+        charge_coefficient: -0.0036503203339999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.15738793970000001,
+        coefficient: 0.64047796027600001,
+        charge_coefficient: 0.014248468917,
+    },
+    QvszpPrimitive {
+        exponent: 0.052846491099999997,
+        coefficient: 0.72469417903199995,
+        charge_coefficient: -0.33832324540499997,
+    },
+    QvszpPrimitive {
+        exponent: 8.4852796212000001,
+        coefficient: -0.026053930658000001,
+        charge_coefficient: -8.6025995999999995e-05,
+    },
+    QvszpPrimitive {
+        exponent: 1.4233998509000001,
+        coefficient: 0.59041303768800002,
+        charge_coefficient: 0.0090920803319999993,
+    },
+    QvszpPrimitive {
+        exponent: 0.61253013779999999,
+        coefficient: 0.66559623694100001,
+        charge_coefficient: 0.00083086123299999995,
+    },
+    QvszpPrimitive {
+        exponent: 0.2610340357,
+        coefficient: 0.42252525985099998,
+        charge_coefficient: 0.00070919267200000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.1014231424,
+        coefficient: 0.17084405691599999,
+        charge_coefficient: -0.058408701851999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.2921326063,
+        coefficient: 0.12214447686,
+        charge_coefficient: 0.000115351831,
+    },
+    QvszpPrimitive {
+        exponent: 0.7424125197,
+        coefficient: -0.48859399367400003,
+        charge_coefficient: -0.00052569491899999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.1492726529,
+        coefficient: 0.73452652749299996,
+        charge_coefficient: 3.5529559999999997e-05,
+    },
+    QvszpPrimitive {
+        exponent: 0.055651943500000002,
+        coefficient: 0.060222035574,
+        charge_coefficient: 0.00020340689200000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.047037114400000003,
+        coefficient: 0.45077790868500001,
+        charge_coefficient: -0.21694362284099999,
+    },
+    QvszpPrimitive {
+        exponent: 0.50234367059999996,
+        coefficient: -0.31297941678899999,
+        charge_coefficient: -0.0018941036389999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.18026899590000001,
+        coefficient: 0.69764033544100001,
+        charge_coefficient: 0.031299858086999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.055968519899999999,
+        coefficient: 0.644470206474,
+        charge_coefficient: -0.37489664856400001,
+    },
+    QvszpPrimitive {
+        exponent: 8.8896798355000008,
+        coefficient: -0.027214222869999999,
+        charge_coefficient: -7.9009000999999998e-05,
+    },
+    QvszpPrimitive {
+        exponent: 1.4953607053,
+        coefficient: 0.63517371077100004,
+        charge_coefficient: 0.00072880498599999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.66157430750000001,
+        coefficient: 0.634845486608,
+        charge_coefficient: 0.000927761661,
+    },
+    QvszpPrimitive {
+        exponent: 0.30545060880000002,
+        coefficient: 0.39888859657600001,
+        charge_coefficient: 0.0010303549150000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.13321945530000001,
+        coefficient: 0.18350160455799999,
+        charge_coefficient: -0.053058895659000002,
+    },
+    QvszpPrimitive {
+        exponent: 1.3778341835000001,
+        coefficient: 0.28504560230100001,
+        charge_coefficient: 0.0019063177980000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.90513280289999998,
+        coefficient: -0.60771640745,
+        charge_coefficient: -0.001285361234,
+    },
+    QvszpPrimitive {
+        exponent: 0.3210168263,
+        coefficient: 0.043019983866999997,
+        charge_coefficient: 0.01353710363,
+    },
+    QvszpPrimitive {
+        exponent: 0.13495193699999999,
+        coefficient: 0.63598384423700005,
+        charge_coefficient: 0.0052140573290000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.055584416499999997,
+        coefficient: 0.378290369402,
+        charge_coefficient: -0.14003974394400001,
+    },
+    QvszpPrimitive {
+        exponent: 0.59046414380000001,
+        coefficient: -0.16231820643600001,
+        charge_coefficient: -0.010708348160999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.15027095639999999,
+        coefficient: 0.64289954300499996,
+        charge_coefficient: 0.006277512384,
+    },
+    QvszpPrimitive {
+        exponent: 0.034904715699999998,
+        coefficient: 0.74855392421800004,
+        charge_coefficient: -0.33916765656999998,
+    },
+    QvszpPrimitive {
+        exponent: 1.3922801221000001,
+        coefficient: 0.36650916089000002,
+        charge_coefficient: 0.0028010632409999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.97754078060000005,
+        coefficient: -0.67802486170499998,
+        charge_coefficient: -0.0024905115040000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.28135732079999998,
+        coefficient: 0.038959908544999998,
+        charge_coefficient: 0.002853246931,
+    },
+    QvszpPrimitive {
+        exponent: 0.16567881949999999,
+        coefficient: 0.586981034713,
+        charge_coefficient: 0.0056147623349999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.057668210900000003,
+        coefficient: 0.24472170379300001,
+        charge_coefficient: -0.082782489767000006,
+    },
+    QvszpPrimitive {
+        exponent: 1.1736086447,
+        coefficient: 0.50107275923500005,
+        charge_coefficient: 0.0039755709020000002,
+    },
+    QvszpPrimitive {
+        exponent: 1.0762338032000001,
+        coefficient: -0.60591134817000003,
+        charge_coefficient: -0.0088705740859999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.1755168426,
+        coefficient: 0.39039015578199998,
+        charge_coefficient: 0.011650587512,
+    },
+    QvszpPrimitive {
+        exponent: 0.059226773900000002,
+        coefficient: 0.47894994976600003,
+        charge_coefficient: -0.28050566405499999,
+    },
+    QvszpPrimitive {
+        exponent: 0.71738799340000003,
+        coefficient: 0.0047554571059999998,
+        charge_coefficient: 0.071975073178000004,
+    },
+    QvszpPrimitive {
+        exponent: 0.10220050899999999,
+        coefficient: 0.99998869275000002,
+        charge_coefficient: -0.048901008171000002,
+    },
+    QvszpPrimitive {
+        exponent: 1.4297680961999999,
+        coefficient: 0.30857989503200001,
+        charge_coefficient: 0.0040015494999999998,
+    },
+    QvszpPrimitive {
+        exponent: 1.0378214187999999,
+        coefficient: -0.64583788476699999,
+        charge_coefficient: -0.0029532982000000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.52020362419999999,
+        coefficient: 0.068277779506999994,
+        charge_coefficient: 0.0025395020999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.18625146919999999,
+        coefficient: 0.65297586326799995,
+        charge_coefficient: 0.0068030466009999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.0627056312,
+        coefficient: 0.237975926925,
+        charge_coefficient: -0.050364813405,
+    },
+    QvszpPrimitive {
+        exponent: 1.2748970817,
+        coefficient: 0.35878529704500001,
+        charge_coefficient: 0.0028881978000000002,
+    },
+    QvszpPrimitive {
+        exponent: 1.0116674642000001,
+        coefficient: -0.58006369707299998,
+        charge_coefficient: -0.0030550811999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.22091876660000001,
+        coefficient: 0.54513575986899998,
+        charge_coefficient: 0.0052453039010000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.076258231199999998,
+        coefficient: 0.43759989865499999,
+        charge_coefficient: 0.0045906227010000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.058921510199999999,
+        coefficient: 0.21478489232699999,
+        charge_coefficient: -0.20910334892599999,
+    },
+    QvszpPrimitive {
+        exponent: 0.20137193950000001,
+        coefficient: 0.041317753500999997,
+        charge_coefficient: 0.35304708960499998,
+    },
+    QvszpPrimitive {
+        exponent: 0.0842980022,
+        coefficient: 0.99914605701400006,
+        charge_coefficient: -0.064629071800999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.5614257341,
+        coefficient: 0.082387746745000004,
+        charge_coefficient: 0.001027051038,
+    },
+    QvszpPrimitive {
+        exponent: 1.0078141617,
+        coefficient: -0.47960661198999999,
+        charge_coefficient: -0.0020117713730000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.40215032810000001,
+        coefficient: 0.152514036075,
+        charge_coefficient: 0.0027635109729999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1876698799,
+        coefficient: 0.82066004764199996,
+        charge_coefficient: 0.0016214485600000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.17106073820000001,
+        coefficient: 0.110090629935,
+        charge_coefficient: 0.0026618005520000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.055222389500000003,
+        coefficient: 0.233080168881,
+        charge_coefficient: -0.031573592536999998,
+    },
+    QvszpPrimitive {
+        exponent: 1.3684575253,
+        coefficient: 0.48168567818500002,
+        charge_coefficient: 0.0024847299910000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.1902687784999999,
+        coefficient: -0.65405033622099995,
+        charge_coefficient: -0.0015425373579999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.28823325189999999,
+        coefficient: 0.29618890828200001,
+        charge_coefficient: 0.0021954903579999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1466745227,
+        coefficient: 0.33163651159899998,
+        charge_coefficient: 0.002491840099,
+    },
+    QvszpPrimitive {
+        exponent: 0.061644298399999999,
+        coefficient: 0.37747373406099999,
+        charge_coefficient: -0.17371597297999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.12434624900000001,
+        coefficient: 0.13461021656700001,
+        charge_coefficient: 0.091634799200999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.1122497776,
+        coefficient: 0.990898627305,
+        charge_coefficient: -0.045451516677000002,
+    },
+    QvszpPrimitive {
+        exponent: 1.7991270466,
+        coefficient: 0.40107282727400001,
+        charge_coefficient: 0.0036393082960000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.3549882454,
+        coefficient: -0.72958202082500001,
+        charge_coefficient: -0.001051585566,
+    },
+    QvszpPrimitive {
+        exponent: 0.69429603539999996,
+        coefficient: 0.073453980847,
+        charge_coefficient: 0.003034160248,
+    },
+    QvszpPrimitive {
+        exponent: 0.25326947,
+        coefficient: 0.51505618097299999,
+        charge_coefficient: 0.0020879467279999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1465403361,
+        coefficient: 0.15275586308200001,
+        charge_coefficient: 0.001712189378,
+    },
+    QvszpPrimitive {
+        exponent: 0.072807167300000003,
+        coefficient: 0.113304684568,
+        charge_coefficient: -0.037330236058000003,
+    },
+    QvszpPrimitive {
+        exponent: 1.6591185448000001,
+        coefficient: 0.229677916062,
+        charge_coefficient: 0.0059932703099999998,
+    },
+    QvszpPrimitive {
+        exponent: 1.2416040624,
+        coefficient: -0.44698642959200002,
+        charge_coefficient: -0.001195772727,
+    },
+    QvszpPrimitive {
+        exponent: 0.25134933269999998,
+        coefficient: 0.70533580312999999,
+        charge_coefficient: 0.003015373971,
+    },
+    QvszpPrimitive {
+        exponent: 0.1432553755,
+        coefficient: 0.249563892003,
+        charge_coefficient: 0.0026025586420000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.076173843599999999,
+        coefficient: 0.43320948196600001,
+        charge_coefficient: -0.25740777756099997,
+    },
+    QvszpPrimitive {
+        exponent: 0.15970433440000001,
+        coefficient: 0.81247650823799999,
+        charge_coefficient: 0.19123065808299999,
+    },
+    QvszpPrimitive {
+        exponent: 0.0425127067,
+        coefficient: 0.58299393098100005,
+        charge_coefficient: -0.503498626655,
+    },
+    QvszpPrimitive {
+        exponent: 1.9477903996999999,
+        coefficient: 0.33421279694799999,
+        charge_coefficient: 0.0024424752,
+    },
+    QvszpPrimitive {
+        exponent: 1.3024571193000001,
+        coefficient: -0.75425852500799995,
+        charge_coefficient: -0.0010107285,
+    },
+    QvszpPrimitive {
+        exponent: 0.55951783310000003,
+        coefficient: 0.063192238509000007,
+        charge_coefficient: 0.001285064,
+    },
+    QvszpPrimitive {
+        exponent: 0.3871054525,
+        coefficient: 0.29987446714299998,
+        charge_coefficient: 0.0017319439,
+    },
+    QvszpPrimitive {
+        exponent: 0.2308105647,
+        coefficient: 0.42751267006100002,
+        charge_coefficient: 0.0015802107000000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.1060220278,
+        coefficient: 0.20666602452999999,
+        charge_coefficient: -0.017140686402000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.9258620583999999,
+        coefficient: 0.108741267009,
+        charge_coefficient: 0.0028869977999999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.2235357817000001,
+        coefficient: -0.33206586622700002,
+        charge_coefficient: -0.0018425065,
+    },
+    QvszpPrimitive {
+        exponent: 0.33079978929999998,
+        coefficient: 0.60448667004900003,
+        charge_coefficient: 0.0095753108010000008,
+    },
+    QvszpPrimitive {
+        exponent: 0.14594411390000001,
+        coefficient: 0.65566704975300005,
+        charge_coefficient: 0.0027478767,
+    },
+    QvszpPrimitive {
+        exponent: 0.066208793899999993,
+        coefficient: 0.28740943432299998,
+        charge_coefficient: -0.21317089061700001,
+    },
+    QvszpPrimitive {
+        exponent: 0.17868598020000001,
+        coefficient: 0.37366956881199997,
+        charge_coefficient: 0.058539211202000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.16953302340000001,
+        coefficient: 0.92756188653000005,
+        charge_coefficient: -0.065177193602,
+    },
+    QvszpPrimitive {
+        exponent: 2.0373657244999999,
+        coefficient: 0.37897428245600001,
+        charge_coefficient: 0.0041547204519999997,
+    },
+    QvszpPrimitive {
+        exponent: 1.4978499261,
+        coefficient: -0.71591085044199998,
+        charge_coefficient: -0.0013044409660000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.35026762340000001,
+        coefficient: 0.52762673785000003,
+        charge_coefficient: 0.0013062201090000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.20678873589999999,
+        coefficient: 0.057136054010999998,
+        charge_coefficient: 0.001073501473,
+    },
+    QvszpPrimitive {
+        exponent: 0.15467602790000001,
+        coefficient: 0.24366218277999999,
+        charge_coefficient: 0.0022149439219999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.046924112599999998,
+        coefficient: 0.053144943097999997,
+        charge_coefficient: -0.060056747372000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.6498223162000001,
+        coefficient: 0.30926647645999999,
+        charge_coefficient: 0.0022068210089999998,
+    },
+    QvszpPrimitive {
+        exponent: 1.3855307929,
+        coefficient: -0.49114996424000001,
+        charge_coefficient: -0.003253711506,
+    },
+    QvszpPrimitive {
+        exponent: 0.3879574831,
+        coefficient: 0.47807350525100001,
+        charge_coefficient: 0.00041244727500000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.1603678751,
+        coefficient: 0.63419940994400004,
+        charge_coefficient: 0.019734494431000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.052365512400000001,
+        coefficient: 0.17989661244399999,
+        charge_coefficient: -0.096757591455,
+    },
+    QvszpPrimitive {
+        exponent: 0.18246946559999999,
+        coefficient: 0.43027309987899998,
+        charge_coefficient: 0.52239969181699997,
+    },
+    QvszpPrimitive {
+        exponent: 0.045556526200000003,
+        coefficient: 0.90269876454999998,
+        charge_coefficient: -0.465437581677,
+    },
+    QvszpPrimitive {
+        exponent: 10.172843589199999,
+        coefficient: 0.017898911839000001,
+        charge_coefficient: 0.00093042635600000003,
+    },
+    QvszpPrimitive {
+        exponent: 6.4450043340000001,
+        coefficient: -0.042313528118000002,
+        charge_coefficient: 0.0010535475080000001,
+    },
+    QvszpPrimitive {
+        exponent: 2.8736065747000001,
+        coefficient: -0.015029154562,
+        charge_coefficient: 0.001045471789,
+    },
+    QvszpPrimitive {
+        exponent: 1.3484757605,
+        coefficient: 0.29577217583799997,
+        charge_coefficient: 0.001099778164,
+    },
+    QvszpPrimitive {
+        exponent: 0.59881507950000001,
+        coefficient: -0.30655769889500001,
+        charge_coefficient: 0.00096780369199999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.2099404232,
+        coefficient: -0.48891179983400002,
+        charge_coefficient: 0.0013803830410000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.0429268794,
+        coefficient: 0.64863401483200001,
+        charge_coefficient: 0.001029451502,
+    },
+    QvszpPrimitive {
+        exponent: 0.022803425200000001,
+        coefficient: 0.39203931128399999,
+        charge_coefficient: 0.0012367014469999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.0091671830000000006,
+        coefficient: 0.052429583709999998,
+        charge_coefficient: -0.016372332933999999,
+    },
+    QvszpPrimitive {
+        exponent: 5.4917500436999998,
+        coefficient: -0.022167192342999999,
+        charge_coefficient: 0.00093982859499999998,
+    },
+    QvszpPrimitive {
+        exponent: 2.5993866273999999,
+        coefficient: 0.054926475083999997,
+        charge_coefficient: 0.001062200964,
+    },
+    QvszpPrimitive {
+        exponent: 1.4386273644000001,
+        coefficient: 0.035328787599000003,
+        charge_coefficient: 0.00099119636100000004,
+    },
+    QvszpPrimitive {
+        exponent: 0.42692892929999998,
+        coefficient: -0.27298860710599998,
+        charge_coefficient: 0.00091303905300000004,
+    },
+    QvszpPrimitive {
+        exponent: 0.1593272308,
+        coefficient: -0.28443700688500001,
+        charge_coefficient: 0.00098941325700000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.070421141100000001,
+        coefficient: 0.19021429314300001,
+        charge_coefficient: 0.0010413611340000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.033403011199999999,
+        coefficient: 0.64324909647399997,
+        charge_coefficient: 0.0011368878989999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.012893023199999999,
+        coefficient: 0.49246662120500001,
+        charge_coefficient: 0.0010914697439999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.0056891249999999997,
+        coefficient: 0.38385170803000002,
+        charge_coefficient: -0.053772989511999998,
+    },
+    QvszpPrimitive {
+        exponent: 10.7446244528,
+        coefficient: 0.016236290723000001,
+        charge_coefficient: 0.00094554247200000002,
+    },
+    QvszpPrimitive {
+        exponent: 6.7151384329999999,
+        coefficient: -0.042444330682999999,
+        charge_coefficient: 0.001000794952,
+    },
+    QvszpPrimitive {
+        exponent: 2.8154390397000002,
+        coefficient: -0.015030609499,
+        charge_coefficient: 0.00091547903400000005,
+    },
+    QvszpPrimitive {
+        exponent: 1.4811064759000001,
+        coefficient: 0.26444728730700001,
+        charge_coefficient: 0.00096435034400000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.55159548700000005,
+        coefficient: -0.28945959489400003,
+        charge_coefficient: 0.00097319084099999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.2390849042,
+        coefficient: -0.47193729079899999,
+        charge_coefficient: 0.001001019247,
+    },
+    QvszpPrimitive {
+        exponent: 0.052542600600000003,
+        coefficient: 0.73085750553899997,
+        charge_coefficient: 0.0010583884040000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.019382264400000002,
+        coefficient: 0.28926872060300002,
+        charge_coefficient: 0.001115541778,
+    },
+    QvszpPrimitive {
+        exponent: 0.0103482565,
+        coefficient: 0.058615911019000003,
+        charge_coefficient: -0.040970890810999999,
+    },
+    QvszpPrimitive {
+        exponent: 5.2505537935,
+        coefficient: -0.023328634785,
+        charge_coefficient: 0.0011629143289999999,
+    },
+    QvszpPrimitive {
+        exponent: 2.5547948088000001,
+        coefficient: 0.043073819095999999,
+        charge_coefficient: 0.00093187139499999996,
+    },
+    QvszpPrimitive {
+        exponent: 1.1785584062000001,
+        coefficient: 0.040297292545000002,
+        charge_coefficient: 0.001114166313,
+    },
+    QvszpPrimitive {
+        exponent: 0.3234258277,
+        coefficient: -0.27494206710399999,
+        charge_coefficient: 0.0010330025889999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.164275221,
+        coefficient: -0.26279894625400002,
+        charge_coefficient: 0.0010631764380000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.068615229400000005,
+        coefficient: 0.222287069024,
+        charge_coefficient: 0.0010287206620000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.036251264800000002,
+        coefficient: 0.67696807584200003,
+        charge_coefficient: 0.0010917685859999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.014904847400000001,
+        coefficient: 0.52750550174699995,
+        charge_coefficient: 0.001036163946,
+    },
+    QvszpPrimitive {
+        exponent: 0.0069597827000000001,
+        coefficient: 0.255657488775,
+        charge_coefficient: -0.060352795553000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.1403098279999999,
+        coefficient: -0.035266802585,
+        charge_coefficient: 0.0024267785079999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.45288632070000001,
+        coefficient: 0.048746820580000003,
+        charge_coefficient: 0.0019022831919999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.24569682230000001,
+        coefficient: 0.60059593669300004,
+        charge_coefficient: 0.0059331521710000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.083141094700000001,
+        coefficient: 0.79728572102299999,
+        charge_coefficient: -0.062934686707000004,
+    },
+    QvszpPrimitive {
+        exponent: 6.0016980622,
+        coefficient: -0.125334046285,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 2.8633121427999999,
+        coefficient: 0.163724863084,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.3534218353,
+        coefficient: 0.25667584798400001,
+        charge_coefficient: -0.001466773319,
+    },
+    QvszpPrimitive {
+        exponent: 0.41708860320000002,
+        coefficient: -0.48657909756500001,
+        charge_coefficient: -0.0031449361040000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.37533467609999999,
+        coefficient: -0.19160339907999999,
+        charge_coefficient: -0.0029689854960000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.050960372300000001,
+        coefficient: 0.76162527187899998,
+        charge_coefficient: 0.0025166777450000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.0171013138,
+        coefficient: 0.195086953998,
+        charge_coefficient: -0.017279685053,
+    },
+    QvszpPrimitive {
+        exponent: 2.2805718199,
+        coefficient: 0.14188195856399999,
+        charge_coefficient: 0.0042112884010000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.97499100660000004,
+        coefficient: -0.076030637720000002,
+        charge_coefficient: -0.0056318168370000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.30134800270000001,
+        coefficient: -0.223044670443,
+        charge_coefficient: 0.021433932336000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.027150553000000001,
+        coefficient: 0.96142598620399999,
+        charge_coefficient: -0.086295433155999995,
+    },
+    QvszpPrimitive {
+        exponent: 11.1399896296,
+        coefficient: 0.024898690362999999,
+        charge_coefficient: 0.0024846817459999999,
+    },
+    QvszpPrimitive {
+        exponent: 4.7662866030000002,
+        coefficient: -0.030208425787999999,
+        charge_coefficient: 0.0040508006449999998,
+    },
+    QvszpPrimitive {
+        exponent: 2.1195753327000002,
+        coefficient: -0.32610567002399998,
+        charge_coefficient: -0.012765077174,
+    },
+    QvszpPrimitive {
+        exponent: 0.38192634279999998,
+        coefficient: 0.47494586557099999,
+        charge_coefficient: 0.029147546829999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1545764845,
+        coefficient: 0.75635115074600001,
+        charge_coefficient: -0.023721478838999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.0507141469,
+        coefficient: 0.30737917911000001,
+        charge_coefficient: -0.054943532992999998,
+    },
+    QvszpPrimitive {
+        exponent: 7.6065211097000001,
+        coefficient: 0.017228016078000001,
+        charge_coefficient: 0.0028544067000000001,
+    },
+    QvszpPrimitive {
+        exponent: 3.0604092781999999,
+        coefficient: 0.10421081368399999,
+        charge_coefficient: 0.0085975337759999996,
+    },
+    QvszpPrimitive {
+        exponent: 1.990493603,
+        coefficient: 0.37212037796300002,
+        charge_coefficient: 0.0065431413750000004,
+    },
+    QvszpPrimitive {
+        exponent: 0.78012570049999996,
+        coefficient: 0.65092651512900002,
+        charge_coefficient: 0.014750763354,
+    },
+    QvszpPrimitive {
+        exponent: 0.27723700569999998,
+        coefficient: 0.590274326957,
+        charge_coefficient: 0.0061260924769999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.19120801170000001,
+        coefficient: 0.22630859333799999,
+        charge_coefficient: 0.0050391707849999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.050980661599999998,
+        coefficient: 0.16439293627500001,
+        charge_coefficient: -0.029182644167000001,
+    },
+    QvszpPrimitive {
+        exponent: 6.0726048656999998,
+        coefficient: -0.127195955931,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 3.0624841919999999,
+        coefficient: 0.16248990206899999,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.4227710763999999,
+        coefficient: 0.250322299528,
+        charge_coefficient: -0.001491399163,
+    },
+    QvszpPrimitive {
+        exponent: 0.44704411999999999,
+        coefficient: -0.47422043530699998,
+        charge_coefficient: -0.0031676519049999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.36879045490000001,
+        coefficient: -0.18832890441200001,
+        charge_coefficient: -0.002855498041,
+    },
+    QvszpPrimitive {
+        exponent: 0.052946103299999998,
+        coefficient: 0.77185158564,
+        charge_coefficient: 0.0024328466540000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.0162034039,
+        coefficient: 0.19659424998,
+        charge_coefficient: -0.016079352936000001,
+    },
+    QvszpPrimitive {
+        exponent: 2.1991166978000001,
+        coefficient: 0.13470306949399999,
+        charge_coefficient: 0.0041311214399999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.99867742299999995,
+        coefficient: -0.079279650586999997,
+        charge_coefficient: -0.0055999643480000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.31122994729999998,
+        coefficient: -0.206322246199,
+        charge_coefficient: 0.020192102475000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.027486762000000001,
+        coefficient: 0.965919743454,
+        charge_coefficient: -0.080463929175999996,
+    },
+    QvszpPrimitive {
+        exponent: 11.268260186099999,
+        coefficient: 0.023370872976999999,
+        charge_coefficient: 0.0024046843279999998,
+    },
+    QvszpPrimitive {
+        exponent: 4.8303051423000003,
+        coefficient: -0.030410998112000001,
+        charge_coefficient: 0.003905846694,
+    },
+    QvszpPrimitive {
+        exponent: 2.3261890625000001,
+        coefficient: -0.317028899217,
+        charge_coefficient: -0.012620540408,
+    },
+    QvszpPrimitive {
+        exponent: 0.40755677759999998,
+        coefficient: 0.47392811370400001,
+        charge_coefficient: 0.028013161185,
+    },
+    QvszpPrimitive {
+        exponent: 0.15843983380000001,
+        coefficient: 0.78198800141199998,
+        charge_coefficient: -0.021146939893,
+    },
+    QvszpPrimitive {
+        exponent: 0.047033731699999998,
+        coefficient: 0.24881430674300001,
+        charge_coefficient: -0.053654816968999999,
+    },
+    QvszpPrimitive {
+        exponent: 8.1615276289000001,
+        coefficient: 0.019578991598999999,
+        charge_coefficient: 0.0031484386659999999,
+    },
+    QvszpPrimitive {
+        exponent: 3.2394158997,
+        coefficient: 0.109630844871,
+        charge_coefficient: 0.009018967801,
+    },
+    QvszpPrimitive {
+        exponent: 2.3100427368999998,
+        coefficient: 0.40422639036699998,
+        charge_coefficient: 0.0076106862870000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.89039415659999999,
+        coefficient: 0.68521997159900006,
+        charge_coefficient: 0.017501643579000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.32593657860000003,
+        coefficient: 0.53066550225999998,
+        charge_coefficient: 0.0062878563999999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.1955627117,
+        coefficient: 0.22552375939399999,
+        charge_coefficient: 0.0054117700059999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.054175216599999999,
+        coefficient: 0.14901515175999999,
+        charge_coefficient: -0.032663483409000001,
+    },
+    QvszpPrimitive {
+        exponent: 6.4399751769,
+        coefficient: -0.120108682593,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 3.1231123241000001,
+        coefficient: 0.15829566528399999,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.4469389038,
+        coefficient: 0.24074066100700001,
+        charge_coefficient: -0.0014102549820000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.45217119610000001,
+        coefficient: -0.472552215838,
+        charge_coefficient: -0.0029535604120000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.3912424021,
+        coefficient: -0.18329686776199999,
+        charge_coefficient: -0.0025802606080000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.053623933499999998,
+        coefficient: 0.76999915230899996,
+        charge_coefficient: 0.002287646321,
+    },
+    QvszpPrimitive {
+        exponent: 0.015258836,
+        coefficient: 0.229691723569,
+        charge_coefficient: -0.0022148423319999998,
+    },
+    QvszpPrimitive {
+        exponent: 2.1107736823000001,
+        coefficient: 0.12853528123300001,
+        charge_coefficient: 0.0037312724279999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.0520097208000001,
+        coefficient: -0.075916003841999993,
+        charge_coefficient: -0.0055562146540000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.3236308765,
+        coefficient: -0.19872575719400001,
+        charge_coefficient: 0.019434126401999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.026754121299999999,
+        coefficient: 0.96861938617099996,
+        charge_coefficient: -0.076807433290999996,
+    },
+    QvszpPrimitive {
+        exponent: 10.2403680235,
+        coefficient: 0.023879873118000002,
+        charge_coefficient: 0.0020068778359999999,
+    },
+    QvszpPrimitive {
+        exponent: 5.2504253132000001,
+        coefficient: -0.037629691430999999,
+        charge_coefficient: 0.0036977546380000002,
+    },
+    QvszpPrimitive {
+        exponent: 2.5032980249999999,
+        coefficient: -0.31196347204300001,
+        charge_coefficient: -0.013571375457999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.39713810989999998,
+        coefficient: 0.53605352965599995,
+        charge_coefficient: 0.031069976416000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.15729756449999999,
+        coefficient: 0.73980032623299996,
+        charge_coefficient: -0.019856088420000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.0490846349,
+        coefficient: 0.25697206218300001,
+        charge_coefficient: -0.037202066079,
+    },
+    QvszpPrimitive {
+        exponent: 8.0403341723999997,
+        coefficient: 0.025848965623,
+        charge_coefficient: 0.0034464041819999998,
+    },
+    QvszpPrimitive {
+        exponent: 3.8430158094000002,
+        coefficient: 0.12584154090899999,
+        charge_coefficient: 0.010310652667,
+    },
+    QvszpPrimitive {
+        exponent: 2.4513526225,
+        coefficient: 0.43695152498099998,
+        charge_coefficient: 0.0085963701469999997,
+    },
+    QvszpPrimitive {
+        exponent: 1.0204806363000001,
+        coefficient: 0.70449599376700001,
+        charge_coefficient: 0.020024232746999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.41245796019999997,
+        coefficient: 0.44348690842299998,
+        charge_coefficient: 0.0061949951469999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.2017241524,
+        coefficient: 0.26694524354600002,
+        charge_coefficient: 0.0048436388429999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.055190907999999997,
+        coefficient: 0.16826792964599999,
+        charge_coefficient: -0.034747952330999997,
+    },
+    QvszpPrimitive {
+        exponent: 6.5230465661999997,
+        coefficient: -0.115444939446,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 3.2449573555,
+        coefficient: 0.15615290007800001,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.4024699312,
+        coefficient: 0.23418804400400001,
+        charge_coefficient: -0.0013915966049999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.45807890439999999,
+        coefficient: -0.47129914524400002,
+        charge_coefficient: -0.0029256451699999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.37790135699999999,
+        coefficient: -0.18649643163499999,
+        charge_coefficient: -0.0026388357030000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.0548418725,
+        coefficient: 0.775236437828,
+        charge_coefficient: 0.0024064816830000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.0166269112,
+        coefficient: 0.222596855195,
+        charge_coefficient: -0.003312190223,
+    },
+    QvszpPrimitive {
+        exponent: 2.1973408211000001,
+        coefficient: 0.136771354377,
+        charge_coefficient: 0.0041974543449999997,
+    },
+    QvszpPrimitive {
+        exponent: 1.0926066815,
+        coefficient: -0.087162782258000004,
+        charge_coefficient: -0.0057287064899999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.3174102614,
+        coefficient: -0.20887457283499999,
+        charge_coefficient: 0.019097132473,
+    },
+    QvszpPrimitive {
+        exponent: 0.029867607000000001,
+        coefficient: 0.96440015493300002,
+        charge_coefficient: -0.077053252204,
+    },
+    QvszpPrimitive {
+        exponent: 8.6141505335000002,
+        coefficient: 0.027447912602,
+        charge_coefficient: 0.002218855769,
+    },
+    QvszpPrimitive {
+        exponent: 5.8134832544000004,
+        coefficient: -0.045060500379000001,
+        charge_coefficient: 0.0038424158570000001,
+    },
+    QvszpPrimitive {
+        exponent: 2.7066956465000001,
+        coefficient: -0.29650949246199998,
+        charge_coefficient: -0.012450342008,
+    },
+    QvszpPrimitive {
+        exponent: 0.41222612409999998,
+        coefficient: 0.55678613931099996,
+        charge_coefficient: 0.026636861572999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.1459709719,
+        coefficient: 0.72942893324900004,
+        charge_coefficient: -0.018943223634999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.0401514465,
+        coefficient: 0.259269957168,
+        charge_coefficient: -0.071474791208000002,
+    },
+    QvszpPrimitive {
+        exponent: 10.3452055112,
+        coefficient: 0.028158743593999998,
+        charge_coefficient: 0.0032195432970000002,
+    },
+    QvszpPrimitive {
+        exponent: 4.6936355030000003,
+        coefficient: 0.11524201891999999,
+        charge_coefficient: 0.011232411463000001,
+    },
+    QvszpPrimitive {
+        exponent: 2.6553895791,
+        coefficient: 0.47622755031300001,
+        charge_coefficient: 0.0085056388300000004,
+    },
+    QvszpPrimitive {
+        exponent: 1.1142653084,
+        coefficient: 0.68169456347299995,
+        charge_coefficient: 0.022369524565,
+    },
+    QvszpPrimitive {
+        exponent: 0.43496843969999999,
+        coefficient: 0.48505439690300001,
+        charge_coefficient: 0.0068980872590000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.1739785777,
+        coefficient: 0.21410755815800001,
+        charge_coefficient: 0.003563403259,
+    },
+    QvszpPrimitive {
+        exponent: 0.0585613195,
+        coefficient: 0.115353327969,
+        charge_coefficient: -0.035162364018999998,
+    },
+    QvszpPrimitive {
+        exponent: 6.6954006093,
+        coefficient: -0.11715395718299999,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 3.2428431470999999,
+        coefficient: 0.16353942030900001,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.486940122,
+        coefficient: 0.22683641142800001,
+        charge_coefficient: -0.0014164282789999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.46790649940000001,
+        coefficient: -0.46456114254500003,
+        charge_coefficient: -0.0030603985520000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.41624081200000002,
+        coefficient: -0.19058894244899999,
+        charge_coefficient: -0.0026155415329999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.056335561200000002,
+        coefficient: 0.78385104456900001,
+        charge_coefficient: 0.0023470442880000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.0179742097,
+        coefficient: 0.203743442971,
+        charge_coefficient: -0.002616099054,
+    },
+    QvszpPrimitive {
+        exponent: 2.0847507016,
+        coefficient: 0.13120432453,
+        charge_coefficient: 0.0042261789869999997,
+    },
+    QvszpPrimitive {
+        exponent: 1.1851609118999999,
+        coefficient: -0.087649946625000003,
+        charge_coefficient: -0.0057258214739999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.30461671280000002,
+        coefficient: -0.20271946460199999,
+        charge_coefficient: 0.018717588205999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.0289692345,
+        coefficient: 0.96644075387600004,
+        charge_coefficient: -0.077321664873999996,
+    },
+    QvszpPrimitive {
+        exponent: 9.0641057248999992,
+        coefficient: 0.024780576809000001,
+        charge_coefficient: 0.00219965966,
+    },
+    QvszpPrimitive {
+        exponent: 5.9477714169000002,
+        coefficient: -0.043794993726000001,
+        charge_coefficient: 0.003437370096,
+    },
+    QvszpPrimitive {
+        exponent: 2.8388440382,
+        coefficient: -0.28471882784699998,
+        charge_coefficient: -0.011801820127,
+    },
+    QvszpPrimitive {
+        exponent: 0.41540868120000002,
+        coefficient: 0.55946528046800004,
+        charge_coefficient: 0.026330993608000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.1465748848,
+        coefficient: 0.726243320488,
+        charge_coefficient: -0.019326898129,
+    },
+    QvszpPrimitive {
+        exponent: 0.039611105100000002,
+        coefficient: 0.27563082194299998,
+        charge_coefficient: -0.075798338127000001,
+    },
+    QvszpPrimitive {
+        exponent: 12.196472695300001,
+        coefficient: 0.027277092241000001,
+        charge_coefficient: 0.0028774966800000001,
+    },
+    QvszpPrimitive {
+        exponent: 5.1557768789000002,
+        coefficient: 0.124715657538,
+        charge_coefficient: 0.010854099971,
+    },
+    QvszpPrimitive {
+        exponent: 2.7370716548999998,
+        coefficient: 0.530385560724,
+        charge_coefficient: 0.007444738276,
+    },
+    QvszpPrimitive {
+        exponent: 1.1266697717,
+        coefficient: 0.68858691043300002,
+        charge_coefficient: 0.023170634103,
+    },
+    QvszpPrimitive {
+        exponent: 0.4479703666,
+        coefficient: 0.42746812969800002,
+        charge_coefficient: 0.005901603119,
+    },
+    QvszpPrimitive {
+        exponent: 0.19909497179999999,
+        coefficient: 0.189522293969,
+        charge_coefficient: 0.003174296675,
+    },
+    QvszpPrimitive {
+        exponent: 0.061995366699999999,
+        coefficient: 0.097946347259999997,
+        charge_coefficient: -0.034897580110999998,
+    },
+    QvszpPrimitive {
+        exponent: 6.6303117355000003,
+        coefficient: -0.118466050224,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 3.5466077014000001,
+        coefficient: 0.15052101166099999,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.4430320263,
+        coefficient: 0.23573470718299999,
+        charge_coefficient: -0.0014047973339999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.46003699689999999,
+        coefficient: -0.46635537204999999,
+        charge_coefficient: -0.0031059468219999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.3943355086,
+        coefficient: -0.20870503397699999,
+        charge_coefficient: -0.0020091019850000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.064222819599999995,
+        coefficient: 0.77553522119899998,
+        charge_coefficient: 0.0024629364159999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.016154683900000001,
+        coefficient: 0.212693122254,
+        charge_coefficient: -0.002255886968,
+    },
+    QvszpPrimitive {
+        exponent: 1.9850558281999999,
+        coefficient: 0.13422130326100001,
+        charge_coefficient: 0.0040206872529999996,
+    },
+    QvszpPrimitive {
+        exponent: 1.0920239439999999,
+        coefficient: -0.106604510124,
+        charge_coefficient: -0.0041179698529999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.27007880049999999,
+        coefficient: -0.207356531436,
+        charge_coefficient: 0.016028884104,
+    },
+    QvszpPrimitive {
+        exponent: 0.0316845111,
+        coefficient: 0.96313207248199995,
+        charge_coefficient: -0.073466813960000002,
+    },
+    QvszpPrimitive {
+        exponent: 9.2284044015000006,
+        coefficient: 0.020473252203,
+        charge_coefficient: 0.001306999563,
+    },
+    QvszpPrimitive {
+        exponent: 7.0601875207999996,
+        coefficient: -0.037889989757000003,
+        charge_coefficient: 0.00285853601,
+    },
+    QvszpPrimitive {
+        exponent: 2.9686897672999999,
+        coefficient: -0.28191293383299998,
+        charge_coefficient: -0.010980572999,
+    },
+    QvszpPrimitive {
+        exponent: 0.4330935943,
+        coefficient: 0.54554277212900004,
+        charge_coefficient: 0.027189766293,
+    },
+    QvszpPrimitive {
+        exponent: 0.15034188940000001,
+        coefficient: 0.74474487109200005,
+        charge_coefficient: -0.018753836804000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.0395026063,
+        coefficient: 0.25769837624199998,
+        charge_coefficient: -0.062952902977,
+    },
+    QvszpPrimitive {
+        exponent: 17.553107842999999,
+        coefficient: 0.021736866337000001,
+        charge_coefficient: 0.0031425062340000001,
+    },
+    QvszpPrimitive {
+        exponent: 6.1671571925000004,
+        coefficient: 0.126295700648,
+        charge_coefficient: 0.010029971322,
+    },
+    QvszpPrimitive {
+        exponent: 2.9224649551000002,
+        coefficient: 0.57062345766599998,
+        charge_coefficient: 0.0083139443649999992,
+    },
+    QvszpPrimitive {
+        exponent: 1.1746242807,
+        coefficient: 0.68244383826800004,
+        charge_coefficient: 0.026049455217999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.47188070830000001,
+        coefficient: 0.373216720379,
+        charge_coefficient: 0.003646721743,
+    },
+    QvszpPrimitive {
+        exponent: 0.21995447479999999,
+        coefficient: 0.20555560902600001,
+        charge_coefficient: 0.0042986190359999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.058954283599999997,
+        coefficient: 0.103403834737,
+        charge_coefficient: -0.034577331560999999,
+    },
+    QvszpPrimitive {
+        exponent: 7.0424500778999999,
+        coefficient: -0.11279660775600001,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 3.5775826451000001,
+        coefficient: 0.152406713024,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.517727407,
+        coefficient: 0.22305505799200001,
+        charge_coefficient: -0.001418487361,
+    },
+    QvszpPrimitive {
+        exponent: 0.47411651529999999,
+        coefficient: -0.44609343128500001,
+        charge_coefficient: -0.0030716118650000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.45055843140000001,
+        coefficient: -0.19684496379399999,
+        charge_coefficient: -0.0017739290960000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.056880778600000001,
+        coefficient: 0.79302606949200005,
+        charge_coefficient: 0.002714072888,
+    },
+    QvszpPrimitive {
+        exponent: 0.016443290900000001,
+        coefficient: 0.21830694928899999,
+        charge_coefficient: -0.0019764160159999999,
+    },
+    QvszpPrimitive {
+        exponent: 2.0349259246,
+        coefficient: 0.13183416573599999,
+        charge_coefficient: 0.0039728940229999997,
+    },
+    QvszpPrimitive {
+        exponent: 1.0944107492999999,
+        coefficient: -0.10368425852099999,
+        charge_coefficient: -0.0041425256609999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.28063188350000001,
+        coefficient: -0.207605577199,
+        charge_coefficient: 0.016059400564000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.031866981900000001,
+        coefficient: 0.96372675151999998,
+        charge_coefficient: -0.071271890293000004,
+    },
+    QvszpPrimitive {
+        exponent: 9.2533032609999992,
+        coefficient: 0.016746252154999999,
+        charge_coefficient: 0.001196056887,
+    },
+    QvszpPrimitive {
+        exponent: 7.1898312518000003,
+        coefficient: -0.038207692113,
+        charge_coefficient: 0.0028327232240000001,
+    },
+    QvszpPrimitive {
+        exponent: 3.1576326209999999,
+        coefficient: -0.25793743911900002,
+        charge_coefficient: -0.010436065665000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.43354008100000002,
+        coefficient: 0.54526797523399995,
+        charge_coefficient: 0.024636217126999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.142229462,
+        coefficient: 0.71445722321299998,
+        charge_coefficient: -0.015178517351999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.040232938099999997,
+        coefficient: 0.35208198503499999,
+        charge_coefficient: -0.092155795313,
+    },
+    QvszpPrimitive {
+        exponent: 22.006423483900001,
+        coefficient: 0.022944150497999999,
+        charge_coefficient: 0.002459299072,
+    },
+    QvszpPrimitive {
+        exponent: 6.8863125524999997,
+        coefficient: 0.15026847380800001,
+        charge_coefficient: 0.010085075133999999,
+    },
+    QvszpPrimitive {
+        exponent: 3.0868737987000001,
+        coefficient: 0.57255312452899998,
+        charge_coefficient: 0.0085311200910000006,
+    },
+    QvszpPrimitive {
+        exponent: 1.2777797360000001,
+        coefficient: 0.66454692709200003,
+        charge_coefficient: 0.027254885435000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.53554164380000002,
+        coefficient: 0.38767311317600001,
+        charge_coefficient: 0.0034309355649999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.24218788090000001,
+        coefficient: 0.215197191826,
+        charge_coefficient: 0.0042269344379999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.058630183000000002,
+        coefficient: 0.104177631826,
+        charge_coefficient: -0.025368536608000002,
+    },
+    QvszpPrimitive {
+        exponent: 6.93411534,
+        coefficient: -0.110308102316,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 3.6225082742999999,
+        coefficient: 0.14911866252700001,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.5047460716000001,
+        coefficient: 0.22274922337399999,
+        charge_coefficient: -0.001409324598,
+    },
+    QvszpPrimitive {
+        exponent: 0.48557961440000003,
+        coefficient: -0.44366754972599998,
+        charge_coefficient: -0.0029565878420000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.45013479519999999,
+        coefficient: -0.19271497710300001,
+        charge_coefficient: -0.001705218141,
+    },
+    QvszpPrimitive {
+        exponent: 0.056711058199999997,
+        coefficient: 0.79519450607499997,
+        charge_coefficient: 0.0024659478999999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.0157310729,
+        coefficient: 0.22285482037400001,
+        charge_coefficient: -0.0020104778119999999,
+    },
+    QvszpPrimitive {
+        exponent: 2.0822959819000002,
+        coefficient: 0.128808115187,
+        charge_coefficient: 0.003756720293,
+    },
+    QvszpPrimitive {
+        exponent: 1.1238926455,
+        coefficient: -0.10091659602,
+        charge_coefficient: -0.0042578907839999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.28640630439999998,
+        coefficient: -0.20775412365099999,
+        charge_coefficient: 0.015814041133000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.032878633499999997,
+        coefficient: 0.96439749803499997,
+        charge_coefficient: -0.062893708817999994,
+    },
+    QvszpPrimitive {
+        exponent: 9.4083679284000006,
+        coefficient: 0.017183101632999999,
+        charge_coefficient: 0.001224611882,
+    },
+    QvszpPrimitive {
+        exponent: 7.4920567094999999,
+        coefficient: -0.040883982962,
+        charge_coefficient: 0.0030098111149999998,
+    },
+    QvszpPrimitive {
+        exponent: 3.2707904809000001,
+        coefficient: -0.26033182337900002,
+        charge_coefficient: -0.010849622299,
+    },
+    QvszpPrimitive {
+        exponent: 0.44880554449999999,
+        coefficient: 0.56469923120800003,
+        charge_coefficient: 0.025032871017,
+    },
+    QvszpPrimitive {
+        exponent: 0.1463427263,
+        coefficient: 0.74047589712200002,
+        charge_coefficient: -0.017384902349999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.039343375299999997,
+        coefficient: 0.25113901876299999,
+        charge_coefficient: -0.059839697911000002,
+    },
+    QvszpPrimitive {
+        exponent: 25.326728621400001,
+        coefficient: 0.024981299293000001,
+        charge_coefficient: 0.002719826607,
+    },
+    QvszpPrimitive {
+        exponent: 7.7009138137999997,
+        coefficient: 0.172818105709,
+        charge_coefficient: 0.010281716597,
+    },
+    QvszpPrimitive {
+        exponent: 3.2367439791999999,
+        coefficient: 0.60615734697199997,
+        charge_coefficient: 0.0087414956070000008,
+    },
+    QvszpPrimitive {
+        exponent: 1.3548370813999999,
+        coefficient: 0.64914708568799995,
+        charge_coefficient: 0.030093943322000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.5751211772,
+        coefficient: 0.37627149045800001,
+        charge_coefficient: 0.0036357818060000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.26054484970000003,
+        coefficient: 0.188829830468,
+        charge_coefficient: 0.0044430366830000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.064317280399999996,
+        coefficient: 0.058772693259000003,
+        charge_coefficient: -0.019359101077999999,
+    },
+    QvszpPrimitive {
+        exponent: 7.4950989526000003,
+        coefficient: -0.111869007161,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 3.4243303793000002,
+        coefficient: 0.139044834905,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.5864713403999999,
+        coefficient: 0.21219857681900001,
+        charge_coefficient: -0.0012388838690000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.48824235789999998,
+        coefficient: -0.432775962066,
+        charge_coefficient: -0.0028623116079999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.45615019369999998,
+        coefficient: -0.186190876905,
+        charge_coefficient: -0.001788617083,
+    },
+    QvszpPrimitive {
+        exponent: 0.053940396100000003,
+        coefficient: 0.80962154506899997,
+        charge_coefficient: 0.0025827197599999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.017211633399999999,
+        coefficient: 0.21371593505,
+        charge_coefficient: -0.001923514826,
+    },
+    QvszpPrimitive {
+        exponent: 2.2243578919,
+        coefficient: 0.131312071232,
+        charge_coefficient: 0.0037342860220000002,
+    },
+    QvszpPrimitive {
+        exponent: 1.1804603177999999,
+        coefficient: -0.10396681974200001,
+        charge_coefficient: -0.0044834469409999996,
+    },
+    QvszpPrimitive {
+        exponent: 0.28680025910000001,
+        coefficient: -0.21390071605399999,
+        charge_coefficient: 0.015604679260999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.034514316400000002,
+        coefficient: 0.96239000618899995,
+        charge_coefficient: -0.058754023942000001,
+    },
+    QvszpPrimitive {
+        exponent: 8.1889421317999993,
+        coefficient: 0.017034461556,
+        charge_coefficient: 0.0012025829429999999,
+    },
+    QvszpPrimitive {
+        exponent: 8.1901765294000004,
+        coefficient: -0.040388721209999999,
+        charge_coefficient: 0.0033308801719999998,
+    },
+    QvszpPrimitive {
+        exponent: 3.6408812774000001,
+        coefficient: -0.26659125286000002,
+        charge_coefficient: -0.010941961178,
+    },
+    QvszpPrimitive {
+        exponent: 0.45263069010000001,
+        coefficient: 0.61575435963799996,
+        charge_coefficient: 0.025913815448000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.1473981013,
+        coefficient: 0.69609720025999999,
+        charge_coefficient: -0.015527736505999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.041595990100000001,
+        coefficient: 0.25160075237000001,
+        charge_coefficient: -0.058212987936999999,
+    },
+    QvszpPrimitive {
+        exponent: 26.9160948078,
+        coefficient: 0.026658003655000002,
+        charge_coefficient: 0.00297100892,
+    },
+    QvszpPrimitive {
+        exponent: 8.2487969208000003,
+        coefficient: 0.176573761946,
+        charge_coefficient: 0.011358887492,
+    },
+    QvszpPrimitive {
+        exponent: 3.4083409786000001,
+        coefficient: 0.61570552521400002,
+        charge_coefficient: 0.0089485759179999992,
+    },
+    QvszpPrimitive {
+        exponent: 1.4232647472,
+        coefficient: 0.61581244765099996,
+        charge_coefficient: 0.033276756758000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.58949588180000001,
+        coefficient: 0.40336221586100002,
+        charge_coefficient: 0.0040856877030000004,
+    },
+    QvszpPrimitive {
+        exponent: 0.2413126753,
+        coefficient: 0.19698204376299999,
+        charge_coefficient: 0.004649048385,
+    },
+    QvszpPrimitive {
+        exponent: 0.061660424399999997,
+        coefficient: 0.091048285115999994,
+        charge_coefficient: -0.021040169806,
+    },
+    QvszpPrimitive {
+        exponent: 7.9459576053000003,
+        coefficient: -0.12511025363,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 3.8911918217000001,
+        coefficient: 0.195484366395,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.6964057794,
+        coefficient: 0.18046075236199999,
+        charge_coefficient: -0.0012421065589999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.51912788570000001,
+        coefficient: -0.41501868715599999,
+        charge_coefficient: -0.0022115446299999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.48463139630000002,
+        coefficient: -0.229454051874,
+        charge_coefficient: -0.0019706343400000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.063598141400000002,
+        coefficient: 0.80119961734599998,
+        charge_coefficient: 0.0030343387139999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.021216031600000001,
+        coefficient: 0.21623298625000001,
+        charge_coefficient: -0.0017100783,
+    },
+    QvszpPrimitive {
+        exponent: 2.0592884536999998,
+        coefficient: 0.15012880978099999,
+        charge_coefficient: 0.003293228866,
+    },
+    QvszpPrimitive {
+        exponent: 1.0948281728,
+        coefficient: -0.111926330278,
+        charge_coefficient: -0.0037758236399999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.30568705369999999,
+        coefficient: -0.223155761708,
+        charge_coefficient: 0.013074692468,
+    },
+    QvszpPrimitive {
+        exponent: 0.035985860000000001,
+        coefficient: 0.95662706583099999,
+        charge_coefficient: -0.055050282478999998,
+    },
+    QvszpPrimitive {
+        exponent: 10.2965357068,
+        coefficient: 0.019835553950000001,
+        charge_coefficient: 0.0010385421069999999,
+    },
+    QvszpPrimitive {
+        exponent: 10.2961961727,
+        coefficient: -0.045796939564000001,
+        charge_coefficient: 0.0037108017490000002,
+    },
+    QvszpPrimitive {
+        exponent: 3.7087473515,
+        coefficient: -0.243596386006,
+        charge_coefficient: -0.012346941166,
+    },
+    QvszpPrimitive {
+        exponent: 0.44056168559999997,
+        coefficient: 0.65482916703799998,
+        charge_coefficient: 0.030728065935,
+    },
+    QvszpPrimitive {
+        exponent: 0.13416719839999999,
+        coefficient: 0.623737431201,
+        charge_coefficient: -0.017012634318,
+    },
+    QvszpPrimitive {
+        exponent: 0.049137429900000001,
+        coefficient: 0.34687226866100002,
+        charge_coefficient: -0.081606687016999996,
+    },
+    QvszpPrimitive {
+        exponent: 28.877886284300001,
+        coefficient: 0.041914265839999999,
+        charge_coefficient: 0.0025910198160000002,
+    },
+    QvszpPrimitive {
+        exponent: 9.0703146481000001,
+        coefficient: 0.228998874425,
+        charge_coefficient: 0.010537307722999999,
+    },
+    QvszpPrimitive {
+        exponent: 3.6261090658000001,
+        coefficient: 0.61183679664599999,
+        charge_coefficient: 0.0090590855620000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.5600373766,
+        coefficient: 0.59255300780200004,
+        charge_coefficient: 0.027130212236000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.66075788869999996,
+        coefficient: 0.42447177739899999,
+        charge_coefficient: 0.0040288776160000003,
+    },
+    QvszpPrimitive {
+        exponent: 0.25237102639999998,
+        coefficient: 0.189554724072,
+        charge_coefficient: 0.0050215274629999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.061266922199999997,
+        coefficient: 0.065054544961999999,
+        charge_coefficient: -0.018868902773000001,
+    },
+    QvszpPrimitive {
+        exponent: 7.6882429649999997,
+        coefficient: -0.12021314361300001,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 3.7813249200999999,
+        coefficient: 0.188662777102,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.8453477108,
+        coefficient: 0.163345801979,
+        charge_coefficient: -0.00126979543,
+    },
+    QvszpPrimitive {
+        exponent: 0.52863049419999997,
+        coefficient: -0.400700975209,
+        charge_coefficient: -0.0021143572730000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.47206392790000001,
+        coefficient: -0.22547733367200001,
+        charge_coefficient: -0.0021219602539999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.063746401300000005,
+        coefficient: 0.819630130224,
+        charge_coefficient: 0.003138234913,
+    },
+    QvszpPrimitive {
+        exponent: 0.021682211699999999,
+        coefficient: 0.20019604319500001,
+        charge_coefficient: -0.001561631859,
+    },
+    QvszpPrimitive {
+        exponent: 2.1640877745,
+        coefficient: 0.16087734196299999,
+        charge_coefficient: 0.0032952385780000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.0965302888999999,
+        coefficient: -0.115781131803,
+        charge_coefficient: -0.003652906237,
+    },
+    QvszpPrimitive {
+        exponent: 0.3123338101,
+        coefficient: -0.224656139728,
+        charge_coefficient: 0.013659104728999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.036792837299999999,
+        coefficient: 0.95406647003400002,
+        charge_coefficient: -0.049899265770999998,
+    },
+    QvszpPrimitive {
+        exponent: 11.7491049968,
+        coefficient: 0.022519756214,
+        charge_coefficient: 0.001040772967,
+    },
+    QvszpPrimitive {
+        exponent: 10.6700703538,
+        coefficient: -0.048320918889000003,
+        charge_coefficient: 0.0040689761989999998,
+    },
+    QvszpPrimitive {
+        exponent: 3.8351743478000002,
+        coefficient: -0.25913008059199999,
+        charge_coefficient: -0.012437403345999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.46426005440000001,
+        coefficient: 0.68689529573599994,
+        charge_coefficient: 0.027037563789000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.14402550550000001,
+        coefficient: 0.60939596005300001,
+        charge_coefficient: -0.019728979890000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.057297611599999999,
+        coefficient: 0.29465397889400002,
+        charge_coefficient: -0.084953150929999999,
+    },
+    QvszpPrimitive {
+        exponent: 33.003539282799998,
+        coefficient: 0.043348737763000002,
+        charge_coefficient: 0.0022448476140000001,
+    },
+    QvszpPrimitive {
+        exponent: 10.555551175,
+        coefficient: 0.22735583962100001,
+        charge_coefficient: 0.0098938096079999992,
+    },
+    QvszpPrimitive {
+        exponent: 4.0641153178999998,
+        coefficient: 0.60109342080299999,
+        charge_coefficient: 0.0088601232250000005,
+    },
+    QvszpPrimitive {
+        exponent: 1.6832040660000001,
+        coefficient: 0.61334266245500002,
+        charge_coefficient: 0.027578773647999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.68392401839999994,
+        coefficient: 0.41321440748600002,
+        charge_coefficient: 0.0038309816479999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.25593245999999997,
+        coefficient: 0.183853163416,
+        charge_coefficient: 0.0049632788579999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.057902957099999999,
+        coefficient: 0.066178204510999997,
+        charge_coefficient: -0.018336285817999998,
+    },
+    QvszpPrimitive {
+        exponent: 8.2369399121000004,
+        coefficient: -0.116765496747,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 4.2137141107999998,
+        coefficient: 0.17137282375900001,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.8327379111,
+        coefficient: 0.172643792977,
+        charge_coefficient: -0.0011210053429999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.50609883369999997,
+        coefficient: -0.43655253851600001,
+        charge_coefficient: -0.0020442205700000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.50485676369999999,
+        coefficient: -0.19731565160100001,
+        charge_coefficient: -0.001667386935,
+    },
+    QvszpPrimitive {
+        exponent: 0.070066531799999998,
+        coefficient: 0.80505982614100002,
+        charge_coefficient: 0.0033065768160000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.0210969004,
+        coefficient: 0.22261712844100001,
+        charge_coefficient: -0.0016540398840000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.8961806247999999,
+        coefficient: 0.15615973679100001,
+        charge_coefficient: 0.0028515473149999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.0335975209999999,
+        coefficient: -0.098280449012000004,
+        charge_coefficient: -0.0034207502140000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.36143381019999998,
+        coefficient: -0.20604404528199999,
+        charge_coefficient: 0.010354362229,
+    },
+    QvszpPrimitive {
+        exponent: 0.035167029900000001,
+        coefficient: 0.96098956360200005,
+        charge_coefficient: -0.045663097304999997,
+    },
+    QvszpPrimitive {
+        exponent: 11.2512607251,
+        coefficient: 0.023973382657000001,
+        charge_coefficient: 0.00099715143599999993,
+    },
+    QvszpPrimitive {
+        exponent: 10.224268930099999,
+        coefficient: -0.049651747721999998,
+        charge_coefficient: 0.0041661173679999998,
+    },
+    QvszpPrimitive {
+        exponent: 4.1358305685000003,
+        coefficient: -0.25692158240200003,
+        charge_coefficient: -0.012078088972,
+    },
+    QvszpPrimitive {
+        exponent: 0.46356258820000001,
+        coefficient: 0.70849978810799996,
+        charge_coefficient: 0.027813694725000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.1594717863,
+        coefficient: 0.61695115888800001,
+        charge_coefficient: -0.024015376359000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.061298285500000001,
+        coefficient: 0.21988769671399999,
+        charge_coefficient: -0.086164731575,
+    },
+    QvszpPrimitive {
+        exponent: 33.032196099399997,
+        coefficient: 0.049604526741999999,
+        charge_coefficient: 0.0025271940309999998,
+    },
+    QvszpPrimitive {
+        exponent: 10.7776628002,
+        coefficient: 0.24107407083099999,
+        charge_coefficient: 0.011839249063999999,
+    },
+    QvszpPrimitive {
+        exponent: 4.3009148056999997,
+        coefficient: 0.57439884571300004,
+        charge_coefficient: 0.011035605215000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.8506523048000001,
+        coefficient: 0.61120919508299998,
+        charge_coefficient: 0.028851919295999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.75538418240000005,
+        coefficient: 0.43754094068999999,
+        charge_coefficient: 0.003812982621,
+    },
+    QvszpPrimitive {
+        exponent: 0.2811112724,
+        coefficient: 0.19652666668400001,
+        charge_coefficient: 0.0047063669940000004,
+    },
+    QvszpPrimitive {
+        exponent: 0.066332537299999994,
+        coefficient: 0.076466748919999994,
+        charge_coefficient: -0.021465219532,
+    },
+    QvszpPrimitive {
+        exponent: 8.0478911867999994,
+        coefficient: -0.115835086139,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 4.0957879344999997,
+        coefficient: 0.180282611319,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.6325931417999999,
+        coefficient: 0.18287456441300001,
+        charge_coefficient: -0.0011475708549999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.56369292849999997,
+        coefficient: -0.40156898919700001,
+        charge_coefficient: -0.002230550755,
+    },
+    QvszpPrimitive {
+        exponent: 0.48903925669999998,
+        coefficient: -0.22956583655099999,
+        charge_coefficient: -0.0019439730459999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.063617069200000001,
+        coefficient: 0.81908093114199998,
+        charge_coefficient: 0.003181886011,
+    },
+    QvszpPrimitive {
+        exponent: 0.022485493299999999,
+        coefficient: 0.189170844502,
+        charge_coefficient: -0.001780699488,
+    },
+    QvszpPrimitive {
+        exponent: 2.0762900087,
+        coefficient: 0.15015922102199999,
+        charge_coefficient: 0.003464025197,
+    },
+    QvszpPrimitive {
+        exponent: 0.98896937110000005,
+        coefficient: -0.107236607197,
+        charge_coefficient: -0.0042780169700000004,
+    },
+    QvszpPrimitive {
+        exponent: 0.32479421380000001,
+        coefficient: -0.22232899948000001,
+        charge_coefficient: 0.013277366525999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.036346201600000003,
+        coefficient: 0.95735172972600002,
+        charge_coefficient: -0.057410241297000002,
+    },
+    QvszpPrimitive {
+        exponent: 14.313727714400001,
+        coefficient: 0.021139806588999999,
+        charge_coefficient: 0.001002194611,
+    },
+    QvszpPrimitive {
+        exponent: 11.375066603,
+        coefficient: -0.049770269249,
+        charge_coefficient: 0.003656592907,
+    },
+    QvszpPrimitive {
+        exponent: 3.7778349185,
+        coefficient: -0.231834671312,
+        charge_coefficient: -0.011701049101,
+    },
+    QvszpPrimitive {
+        exponent: 0.46511901329999999,
+        coefficient: 0.64220549887300005,
+        charge_coefficient: 0.022856275693,
+    },
+    QvszpPrimitive {
+        exponent: 0.17166707649999999,
+        coefficient: 0.65608111643300004,
+        charge_coefficient: -0.017923959042999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.046566855400000003,
+        coefficient: 0.31695169968300002,
+        charge_coefficient: -0.074266692802000003,
+    },
+    QvszpPrimitive {
+        exponent: 34.8161829262,
+        coefficient: 0.046241566099999999,
+        charge_coefficient: 0.0026047653560000001,
+    },
+    QvszpPrimitive {
+        exponent: 11.218352445500001,
+        coefficient: 0.23038517691900001,
+        charge_coefficient: 0.010082036113999999,
+    },
+    QvszpPrimitive {
+        exponent: 4.3970350375000002,
+        coefficient: 0.61548941194100004,
+        charge_coefficient: 0.0086374155509999998,
+    },
+    QvszpPrimitive {
+        exponent: 1.8038936592000001,
+        coefficient: 0.61967694724300004,
+        charge_coefficient: 0.031027199224000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.70822275290000003,
+        coefficient: 0.39603662627500003,
+        charge_coefficient: 0.003374476855,
+    },
+    QvszpPrimitive {
+        exponent: 0.25072688250000003,
+        coefficient: 0.150645672042,
+        charge_coefficient: 0.0054640455589999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.0624128345,
+        coefficient: 0.049178499445000003,
+        charge_coefficient: -0.025593133903000002,
+    },
+    QvszpPrimitive {
+        exponent: 7.3156183109999997,
+        coefficient: -0.12201246509499999,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 4.0209428246999996,
+        coefficient: 0.17559042498399999,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.6967889709999999,
+        coefficient: 0.18917450414699999,
+        charge_coefficient: -0.001405358607,
+    },
+    QvszpPrimitive {
+        exponent: 0.54973426410000004,
+        coefficient: -0.39341605390899997,
+        charge_coefficient: -0.0024203427680000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.49441368000000002,
+        coefficient: -0.268799797023,
+        charge_coefficient: -0.0020890091799999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.073085709999999998,
+        coefficient: 0.79989426872199998,
+        charge_coefficient: 0.0030983945080000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.0232675455,
+        coefficient: 0.227230289595,
+        charge_coefficient: -0.0018982354300000001,
+    },
+    QvszpPrimitive {
+        exponent: 2.3699233532999999,
+        coefficient: 0.15231170639700001,
+        charge_coefficient: 0.0039714496849999996,
+    },
+    QvszpPrimitive {
+        exponent: 1.1483874489000001,
+        coefficient: -0.122460497492,
+        charge_coefficient: -0.003394534401,
+    },
+    QvszpPrimitive {
+        exponent: 0.3174529183,
+        coefficient: -0.20071603151600001,
+        charge_coefficient: 0.014222141596,
+    },
+    QvszpPrimitive {
+        exponent: 0.037879611600000002,
+        coefficient: 0.95995710598999995,
+        charge_coefficient: -0.055805454019,
+    },
+    QvszpPrimitive {
+        exponent: 11.8573676894,
+        coefficient: 0.019854983457999999,
+        charge_coefficient: 0.00094408558700000004,
+    },
+    QvszpPrimitive {
+        exponent: 14.544059539999999,
+        coefficient: -0.044486206208,
+        charge_coefficient: 0.003097878896,
+    },
+    QvszpPrimitive {
+        exponent: 4.4806031953999996,
+        coefficient: -0.245765068271,
+        charge_coefficient: -0.010044741104999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.49523985570000001,
+        coefficient: 0.59201085618799998,
+        charge_coefficient: 0.020279249568999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.17248143839999999,
+        coefficient: 0.73274008574799998,
+        charge_coefficient: -0.016657837171000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.049481412199999998,
+        coefficient: 0.223251878382,
+        charge_coefficient: -0.056179363215999999,
+    },
+    QvszpPrimitive {
+        exponent: 33.248477098199999,
+        coefficient: 0.062691180944000002,
+        charge_coefficient: 0.0035369281710000001,
+    },
+    QvszpPrimitive {
+        exponent: 10.723671470199999,
+        coefficient: 0.28842285419199998,
+        charge_coefficient: 0.012053734341999999,
+    },
+    QvszpPrimitive {
+        exponent: 4.1467833484999996,
+        coefficient: 0.65102781306799995,
+        charge_coefficient: 0.0079842773179999993,
+    },
+    QvszpPrimitive {
+        exponent: 1.7013913094999999,
+        coefficient: 0.58317443109,
+        charge_coefficient: 0.033427573194999997,
+    },
+    QvszpPrimitive {
+        exponent: 0.6701263677,
+        coefficient: 0.366439574534,
+        charge_coefficient: 0.0031432516360000002,
+    },
+    QvszpPrimitive {
+        exponent: 0.24936301869999999,
+        coefficient: 0.111280927812,
+        charge_coefficient: 0.0079965938059999991,
+    },
+    QvszpPrimitive {
+        exponent: 0.065207715599999994,
+        coefficient: 0.047864766438999999,
+        charge_coefficient: -0.012816428442,
+    },
+    QvszpPrimitive {
+        exponent: 8.5722777227000009,
+        coefficient: -0.114782317354,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 4.3221758001000001,
+        coefficient: 0.186168262281,
+        charge_coefficient: 0.0,
+    },
+    QvszpPrimitive {
+        exponent: 1.7369169223000001,
+        coefficient: 0.172503707935,
+        charge_coefficient: -0.0012568206289999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.64625057149999998,
+        coefficient: -0.383743595168,
+        charge_coefficient: -0.0024693353030000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.494225372,
+        coefficient: -0.23768028197499999,
+        charge_coefficient: -0.0019239255670000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.069609998500000006,
+        coefficient: 0.829583275354,
+        charge_coefficient: 0.0037339322140000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.019570101999999999,
+        coefficient: 0.174497548615,
+        charge_coefficient: -0.001445682107,
+    },
+    QvszpPrimitive {
+        exponent: 2.0176396835000001,
+        coefficient: 0.118185376792,
+        charge_coefficient: 0.0031706633029999999,
+    },
+    QvszpPrimitive {
+        exponent: 1.358723567,
+        coefficient: -0.099577464211,
+        charge_coefficient: -0.0022476270199999998,
+    },
+    QvszpPrimitive {
+        exponent: 0.28664244049999998,
+        coefficient: -0.18749407674900001,
+        charge_coefficient: 0.010036649554,
+    },
+    QvszpPrimitive {
+        exponent: 0.033598432499999997,
+        coefficient: 0.97003222447399995,
+        charge_coefficient: -0.049150911774000001,
+    },
+    QvszpPrimitive {
+        exponent: 12.939443046799999,
+        coefficient: 0.020798477626000001,
+        charge_coefficient: 0.00084033506699999995,
+    },
+    QvszpPrimitive {
+        exponent: 9.6274373968999996,
+        coefficient: -0.054821801507000001,
+        charge_coefficient: 0.0033944870560000001,
+    },
+    QvszpPrimitive {
+        exponent: 4.1938099787000001,
+        coefficient: -0.23609526793499999,
+        charge_coefficient: -0.011070740553999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.50729443380000006,
+        coefficient: 0.70713120409300001,
+        charge_coefficient: 0.019416955356,
+    },
+    QvszpPrimitive {
+        exponent: 0.15206665529999999,
+        coefficient: 0.62065945421900004,
+        charge_coefficient: -0.010029038945000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.054313414099999999,
+        coefficient: 0.23572933621799999,
+        charge_coefficient: -0.065588323569999996,
+    },
+    QvszpPrimitive {
+        exponent: 35.005922621000003,
+        coefficient: 0.045982130788000002,
+        charge_coefficient: 0.0023593427150000001,
+    },
+    QvszpPrimitive {
+        exponent: 10.987923758999999,
+        coefficient: 0.24107591702600001,
+        charge_coefficient: 0.0080435406550000005,
+    },
+    QvszpPrimitive {
+        exponent: 4.3700229590999999,
+        coefficient: 0.64901707719599999,
+        charge_coefficient: 0.012865623192000001,
+    },
+    QvszpPrimitive {
+        exponent: 1.8188377809,
+        coefficient: 0.618299444107,
+        charge_coefficient: 0.028714361819000001,
+    },
+    QvszpPrimitive {
+        exponent: 0.72458774749999999,
+        coefficient: 0.35643835735200002,
+        charge_coefficient: 0.0033036593649999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.27774649880000002,
+        coefficient: 0.091609363203000005,
+        charge_coefficient: 0.0043979774499999999,
+    },
+    QvszpPrimitive {
+        exponent: 0.051778071600000003,
+        coefficient: 0.028462234377999999,
+        charge_coefficient: -0.018259757506999999,
+    },
+];
+static SHELLS: [(u8, u8); BASIS_SHELLS] = [
+    (0, 8),
+    (0, 8),
+    (0, 5),
+    (1, 5),
+    (0, 6),
+    (1, 4),
+    (0, 6),
+    (1, 5),
+    (0, 6),
+    (1, 6),
+    (0, 6),
+    (1, 6),
+    (0, 6),
+    (1, 6),
+    (0, 6),
+    (1, 6),
+    (0, 6),
+    (1, 6),
+    (0, 4),
+    (1, 4),
+    (0, 4),
+    (1, 3),
+    (2, 2),
+    (0, 5),
+    (1, 4),
+    (2, 2),
+    (0, 5),
+    (1, 4),
+    (2, 2),
+    (0, 5),
+    (1, 5),
+    (2, 2),
+    (0, 5),
+    (1, 5),
+    (2, 2),
+    (0, 5),
+    (1, 5),
+    (2, 2),
+    (0, 5),
+    (1, 5),
+    (2, 2),
+    (0, 4),
+    (1, 3),
+    (0, 4),
+    (1, 3),
+    (2, 3),
+    (0, 5),
+    (1, 2),
+    (2, 6),
+    (0, 5),
+    (1, 3),
+    (2, 6),
+    (0, 5),
+    (1, 3),
+    (2, 6),
+    (0, 5),
+    (1, 3),
+    (2, 6),
+    (0, 5),
+    (1, 3),
+    (2, 6),
+    (0, 5),
+    (1, 3),
+    (2, 6),
+    (0, 5),
+    (1, 3),
+    (2, 6),
+    (0, 5),
+    (1, 3),
+    (2, 6),
+    (0, 5),
+    (1, 3),
+    (2, 6),
+    (0, 5),
+    (1, 3),
+    (0, 5),
+    (1, 4),
+    (2, 2),
+    (0, 6),
+    (1, 5),
+    (2, 2),
+    (0, 6),
+    (1, 5),
+    (2, 2),
+    (0, 6),
+    (1, 5),
+    (2, 2),
+    (0, 6),
+    (1, 5),
+    (2, 2),
+    (0, 6),
+    (1, 5),
+    (2, 2),
+    (0, 4),
+    (1, 3),
+    (0, 4),
+    (1, 3),
+    (2, 3),
+    (0, 5),
+    (1, 2),
+    (2, 6),
+    (0, 5),
+    (1, 3),
+    (2, 6),
+    (0, 5),
+    (1, 3),
+    (2, 6),
+    (0, 5),
+    (1, 3),
+    (2, 6),
+    (0, 5),
+    (1, 2),
+    (2, 6),
+    (0, 5),
+    (1, 3),
+    (2, 6),
+    (0, 5),
+    (1, 3),
+    (2, 6),
+    (0, 5),
+    (1, 3),
+    (2, 6),
+    (0, 5),
+    (1, 3),
+    (2, 6),
+    (0, 5),
+    (1, 3),
+    (0, 5),
+    (1, 4),
+    (2, 2),
+    (0, 6),
+    (1, 5),
+    (2, 2),
+    (0, 6),
+    (1, 5),
+    (2, 2),
+    (0, 6),
+    (1, 5),
+    (2, 2),
+    (0, 6),
+    (1, 5),
+    (2, 2),
+    (0, 6),
+    (1, 5),
+    (2, 2),
+    (0, 4),
+    (1, 3),
+    (0, 4),
+    (1, 3),
+    (2, 3),
+    (0, 4),
+    (1, 2),
+    (2, 5),
+    (0, 7),
+    (1, 4),
+    (2, 7),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 7),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 7),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 4),
+    (1, 3),
+    (2, 5),
+    (0, 5),
+    (1, 3),
+    (2, 5),
+    (0, 5),
+    (1, 3),
+    (2, 5),
+    (0, 5),
+    (1, 3),
+    (2, 5),
+    (0, 5),
+    (1, 3),
+    (2, 5),
+    (0, 5),
+    (1, 3),
+    (2, 5),
+    (0, 5),
+    (1, 3),
+    (2, 5),
+    (0, 5),
+    (1, 3),
+    (2, 5),
+    (0, 5),
+    (1, 3),
+    (0, 5),
+    (1, 4),
+    (2, 2),
+    (0, 5),
+    (1, 5),
+    (2, 2),
+    (0, 6),
+    (1, 5),
+    (2, 2),
+    (0, 6),
+    (1, 5),
+    (2, 2),
+    (0, 6),
+    (1, 5),
+    (2, 2),
+    (0, 6),
+    (1, 5),
+    (2, 2),
+    (0, 9),
+    (1, 9),
+    (0, 9),
+    (1, 9),
+    (2, 4),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+    (0, 7),
+    (1, 4),
+    (2, 6),
+    (3, 7),
+];
+static ELEMENTS: [(QvszpStandaloneScalingParameters, u8); MAX_ELEM] = [
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.42379899189999998,
+            charge_squared: 0.22724606550000001,
+            cn_charge: -0.14822353830000001,
+        },
+        1,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.90543292369999995,
+            charge_squared: -0.059613919299999998,
+            cn_charge: 0.079777349900000002,
+        },
+        1,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.72735995220000005,
+            charge_squared: -0.81622192110000003,
+            cn_charge: 0.012905020999999999,
+        },
+        2,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.1780944589,
+            charge_squared: 0.2615605768,
+            cn_charge: 0.80112129470000004,
+        },
+        2,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.2432066424999999,
+            charge_squared: 0.28628430249999998,
+            cn_charge: -0.14035016880000001,
+        },
+        2,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.90216100880000005,
+            charge_squared: -0.017307350400000001,
+            cn_charge: 0.046248032199999997,
+        },
+        2,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.17292096830000001,
+            charge_squared: 0.23926930839999999,
+            cn_charge: 0.10603564660000001,
+        },
+        2,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.31371072210000001,
+            charge_squared: 0.0118176989,
+            cn_charge: 0.17955661370000001,
+        },
+        2,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.14816116090000001,
+            charge_squared: 0.0124716084,
+            cn_charge: 0.3893098244,
+        },
+        2,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.031501251199999997,
+            charge_squared: -0.039347135900000003,
+            cn_charge: -0.014668742199999999,
+        },
+        2,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.69485642599999997,
+            charge_squared: -0.3706940822,
+            cn_charge: -0.31116909040000001,
+        },
+        2,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.5731412842000001,
+            charge_squared: -0.086591154700000006,
+            cn_charge: 0.14695628080000001,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.4646004177,
+            charge_squared: 0.2215897181,
+            cn_charge: -0.15526005000000001,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.73384898509999996,
+            charge_squared: -0.031506234299999998,
+            cn_charge: -0.051780979400000003,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.26727433880000001,
+            charge_squared: 0.34341012679999999,
+            cn_charge: 0.069180270899999993,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.12554895199999999,
+            charge_squared: 0.22633632319999999,
+            cn_charge: 0.049106680700000002,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.37959923350000002,
+            charge_squared: -0.049237007399999998,
+            cn_charge: -0.10373564239999999,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.3132264025,
+            charge_squared: -0.053833133900000003,
+            cn_charge: 0.039560509799999997,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.2745899844999999,
+            charge_squared: -0.52611342839999997,
+            cn_charge: -0.055748972000000001,
+        },
+        2,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.9855778910999999,
+            charge_squared: -0.1165840386,
+            cn_charge: 0.24967479209999999,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.31761166130000001,
+            charge_squared: 0.0844447054,
+            cn_charge: 0.94745582939999995,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.5288514307000001,
+            charge_squared: -0.051688152000000001,
+            cn_charge: 0.75905239550000003,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.4881571248000001,
+            charge_squared: 0.052266264999999999,
+            cn_charge: -0.2695867206,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.3809899001999999,
+            charge_squared: 0.30832938119999997,
+            cn_charge: -0.27875363650000001,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 2.3307533266,
+            charge_squared: -0.033622157299999997,
+            cn_charge: 0.054045096799999998,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.3765445274,
+            charge_squared: 0.34264086690000001,
+            cn_charge: -0.20864783719999999,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.37559451090000001,
+            charge_squared: 0.55990836379999998,
+            cn_charge: -0.2234162079,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: -0.41182215960000002,
+            charge_squared: 0.030330980899999999,
+            cn_charge: -0.115652095,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.26924686910000001,
+            charge_squared: -0.10898790160000001,
+            cn_charge: 0.25632460810000002,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.0593568196000001,
+            charge_squared: 0.24951536290000001,
+            cn_charge: -0.31910682610000002,
+        },
+        2,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.8497298969,
+            charge_squared: -0.1199126821,
+            cn_charge: 0.14887529059999999,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.6964058522000001,
+            charge_squared: 0.0268359876,
+            cn_charge: 0.0371208669,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.1456480496,
+            charge_squared: 0.4647810638,
+            cn_charge: 0.17437224000000001,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.2315384838,
+            charge_squared: 0.27733525450000002,
+            cn_charge: -0.021639064,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.18525419439999999,
+            charge_squared: 0.052958088799999997,
+            cn_charge: 0.1235826506,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.3599891154,
+            charge_squared: -0.077205183699999999,
+            cn_charge: 0.31453027620000001,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.2633917187999999,
+            charge_squared: -0.56795811360000004,
+            cn_charge: 0.097546182199999998,
+        },
+        2,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.6791572024000001,
+            charge_squared: 1.4183340595,
+            cn_charge: 0.5961909581,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.5055168141999999,
+            charge_squared: 0.13729909879999999,
+            cn_charge: 1.0118652254,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.1180269979999999,
+            charge_squared: -0.0341739234,
+            cn_charge: 0.018625010899999999,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 2.0722043982999998,
+            charge_squared: -0.023471506600000001,
+            cn_charge: 0.11942694700000001,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.1736062932,
+            charge_squared: 0.76846173659999994,
+            cn_charge: 0.019456579500000001,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.5110217881000001,
+            charge_squared: -0.087374885599999993,
+            cn_charge: 0.18618866689999999,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.5285170138999999,
+            charge_squared: 0.23457037720000001,
+            cn_charge: -0.057393975200000003,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.6948373822,
+            charge_squared: 0.39160565339999998,
+            cn_charge: 0.083452161499999997,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: -0.51766346090000004,
+            charge_squared: 0.117571749,
+            cn_charge: 0.77609177490000003,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.5077143340000001,
+            charge_squared: -0.095692978499999998,
+            cn_charge: 0.1111065737,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.7556728539999999,
+            charge_squared: 0.2552858006,
+            cn_charge: 0.16470067190000001,
+        },
+        2,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.9338445142,
+            charge_squared: 0.044968782300000003,
+            cn_charge: -0.0228253273,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.87735598609999998,
+            charge_squared: -0.0474013379,
+            cn_charge: 0.041215796999999998,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.37399923159999998,
+            charge_squared: 0.56137916509999997,
+            cn_charge: 0.033792391099999999,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.45179481700000002,
+            charge_squared: 0.25264773400000001,
+            cn_charge: -0.036929541099999998,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.30415563010000002,
+            charge_squared: -0.0478303905,
+            cn_charge: 0.043537938999999998,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.32908072500000002,
+            charge_squared: 0.1495971686,
+            cn_charge: 0.17753581730000001,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.9181133121,
+            charge_squared: -0.8369485378,
+            cn_charge: 0.28048617219999999,
+        },
+        2,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.7899515459999999,
+            charge_squared: -0.1061959147,
+            cn_charge: 0.17101455409999999,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 2.0844850962999999,
+            charge_squared: -0.017604433799999999,
+            cn_charge: 1.1089870351,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.91366901160000003,
+            charge_squared: 0.050288855700000003,
+            cn_charge: 0.2042327307,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.84848983060000005,
+            charge_squared: -0.063799457000000004,
+            cn_charge: 0.1936009387,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.56602179370000005,
+            charge_squared: -0.063599809699999996,
+            cn_charge: 0.2300270019,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.50641701059999999,
+            charge_squared: -0.053151852999999999,
+            cn_charge: 0.1460300571,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.47319088929999997,
+            charge_squared: -0.096873135999999999,
+            cn_charge: 0.1738570015,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.1891855140000001,
+            charge_squared: -0.13371990419999999,
+            cn_charge: 0.11105520720000001,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.50710987949999997,
+            charge_squared: -0.054247144300000001,
+            cn_charge: 0.1062222399,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.582492542,
+            charge_squared: -0.040915754800000002,
+            cn_charge: 0.083773140100000004,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.77166508140000001,
+            charge_squared: -0.050047794600000001,
+            cn_charge: 0.15406078519999999,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.55095265940000004,
+            charge_squared: -0.090340966800000005,
+            cn_charge: 0.14497579420000001,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.31832372190000002,
+            charge_squared: -0.062413764300000001,
+            cn_charge: 0.093635931000000006,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.28777177910000001,
+            charge_squared: -0.096465630299999994,
+            cn_charge: 0.3750429911,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.52590435310000005,
+            charge_squared: -0.054784443500000002,
+            cn_charge: 0.085173205200000005,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.72342863430000004,
+            charge_squared: -0.090149935299999998,
+            cn_charge: 0.067764691899999993,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.94218733399999999,
+            charge_squared: -0.1044976019,
+            cn_charge: 0.15329294190000001,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.7311512797999999,
+            charge_squared: 0.074861554499999997,
+            cn_charge: 0.0308496571,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.9740750517000001,
+            charge_squared: -0.040908063500000001,
+            cn_charge: -0.1713827638,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 2.2064272775,
+            charge_squared: -0.095282044900000001,
+            cn_charge: 0.0241358266,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.60600901650000005,
+            charge_squared: 0.02452114,
+            cn_charge: -0.035876581800000001,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.3009723793000001,
+            charge_squared: -0.049736158699999998,
+            cn_charge: 0.1216437351,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.47265925279999998,
+            charge_squared: 0.30301262099999998,
+            cn_charge: 0.85234683779999998,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.58785455190000002,
+            charge_squared: -0.2156726008,
+            cn_charge: 0.075546165799999995,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.4508221664000001,
+            charge_squared: -0.10164016870000001,
+            cn_charge: 0.36294493080000001,
+        },
+        2,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.54640387589999995,
+            charge_squared: -0.0512111539,
+            cn_charge: 0.15849403549999999,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.82469526780000002,
+            charge_squared: -0.048292602499999997,
+            cn_charge: 0.082113631699999995,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.91786678570000002,
+            charge_squared: 0.33187169649999998,
+            cn_charge: 0.054069845599999999,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.45132867329999998,
+            charge_squared: 0.3413143387,
+            cn_charge: 0.061496062800000001,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.39272580759999998,
+            charge_squared: -0.040014656699999998,
+            cn_charge: -0.051146951400000001,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.73433639049999999,
+            charge_squared: 0.22000349399999999,
+            cn_charge: 0.17501078019999999,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.98320488399999995,
+            charge_squared: 0.087692465499999997,
+            cn_charge: -0.1736992507,
+        },
+        2,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.3019615779,
+            charge_squared: 0.13216124679999999,
+            cn_charge: 0.13582329400000001,
+        },
+        3,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.92372829140000001,
+            charge_squared: 0.2949305821,
+            cn_charge: 0.19828908219999999,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.95164186289999997,
+            charge_squared: 0.4665862315,
+            cn_charge: 0.20680296810000001,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 0.99629474529999995,
+            charge_squared: -0.1050478058,
+            cn_charge: 0.091023720000000002,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.3291362099999999,
+            charge_squared: 0.16945537420000001,
+            cn_charge: -0.060993795900000002,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.0607380277,
+            charge_squared: -0.1161440443,
+            cn_charge: -0.055288269899999999,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.7496211777999999,
+            charge_squared: 0.2497086409,
+            cn_charge: 0.1101861282,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 2.0864700430999998,
+            charge_squared: 0.049619747499999999,
+            cn_charge: -0.064000622500000007,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.1745934488000001,
+            charge_squared: -0.042457682400000002,
+            cn_charge: -0.088872458599999996,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.6410458337,
+            charge_squared: -0.041706766399999998,
+            cn_charge: -0.058012582700000002,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.3975001895000001,
+            charge_squared: -0.036755784700000002,
+            cn_charge: -0.042663696100000002,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.4464121202,
+            charge_squared: -0.034821557400000001,
+            cn_charge: -0.063168719900000003,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.3956575722,
+            charge_squared: -0.0364418652,
+            cn_charge: -0.069669253299999997,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.3080725818000001,
+            charge_squared: -0.041210696499999998,
+            cn_charge: -0.082765697799999996,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.1455579374,
+            charge_squared: -0.035081151400000003,
+            cn_charge: -0.062939971499999997,
+        },
+        4,
+    ),
+    (
+        QvszpStandaloneScalingParameters {
+            sqrt_cn: 1.1997772500999999,
+            charge_squared: -0.060969284899999997,
+            cn_charge: -0.077696476700000003,
+        },
+        4,
+    ),
+];
+
+/// Build the owned basis in atomic number order.
 pub fn basis_elements() -> Vec<QvszpElementBasis> {
-    vec![
-        QvszpElementBasis {
-            atomic_number: 1,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.42379899189999998,
-                charge_squared: 0.22724606550000001,
-                cn_charge: -0.14822353830000001,
-            },
-            shells: vec![QvszpShell {
-                angular: 0,
-                primitives: vec![
-                    QvszpPrimitive {
-                        exponent: 337.00501221849999,
-                        coefficient: 0.00087979514000000004,
-                        charge_coefficient: 0.00052963972299999997,
-                    },
-                    QvszpPrimitive {
-                        exponent: 53.3105310515,
-                        coefficient: 0.0069174165259999996,
-                        charge_coefficient: 0.0011495459629999999,
-                    },
-                    QvszpPrimitive {
-                        exponent: 12.2082534814,
-                        coefficient: 0.034245408476000001,
-                        charge_coefficient: 0.016233460796,
-                    },
-                    QvszpPrimitive {
-                        exponent: 3.4188269097999999,
-                        coefficient: 0.14338644278599999,
-                        charge_coefficient: 0.042006873944000003,
-                    },
-                    QvszpPrimitive {
-                        exponent: 1.1087901257999999,
-                        coefficient: 0.38671918497199997,
-                        charge_coefficient: 0.19755336188799999,
-                    },
-                    QvszpPrimitive {
-                        exponent: 0.4787177983,
-                        coefficient: 0.50504610020200003,
-                        charge_coefficient: 0.000287838095,
-                    },
-                    QvszpPrimitive {
-                        exponent: 0.2121370877,
-                        coefficient: 0.65185428319600003,
-                        charge_coefficient: 0.00015877561199999999,
-                    },
-                    QvszpPrimitive {
-                        exponent: 0.069058108600000001,
-                        coefficient: 0.38559260555300001,
-                        charge_coefficient: -0.87113865548699998,
-                    },
-                ],
-            }],
-        },
-        QvszpElementBasis {
-            atomic_number: 2,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.90543292369999995,
-                charge_squared: -0.059613919299999998,
-                cn_charge: 0.079777349900000002,
-            },
-            shells: vec![QvszpShell {
-                angular: 0,
-                primitives: vec![
-                    QvszpPrimitive {
-                        exponent: 372.1466733263,
-                        coefficient: 0.0024473519999999999,
-                        charge_coefficient: 0.00014632870000000001,
-                    },
-                    QvszpPrimitive {
-                        exponent: 57.481718077300002,
-                        coefficient: 0.018450339403000001,
-                        charge_coefficient: 0.00036096119999999999,
-                    },
-                    QvszpPrimitive {
-                        exponent: 13.206965201899999,
-                        coefficient: 0.090919577612999999,
-                        charge_coefficient: 0.0003145523,
-                    },
-                    QvszpPrimitive {
-                        exponent: 3.8561112751,
-                        coefficient: 0.29322895164200002,
-                        charge_coefficient: 0.0024513496,
-                    },
-                    QvszpPrimitive {
-                        exponent: 1.2082156387,
-                        coefficient: 0.60185998578599997,
-                        charge_coefficient: 0.038616985405999997,
-                    },
-                    QvszpPrimitive {
-                        exponent: 0.45737864319999999,
-                        coefficient: 0.63321824399100002,
-                        charge_coefficient: 0.00096885470000000003,
-                    },
-                    QvszpPrimitive {
-                        exponent: 0.23893751569999999,
-                        coefficient: 0.027348566104000001,
-                        charge_coefficient: -0.43502807986199998,
-                    },
-                    QvszpPrimitive {
-                        exponent: 0.18680217669999999,
-                        coefficient: 0.37610540635400003,
-                        charge_coefficient: 0.0010449000999999999,
-                    },
-                ],
-            }],
-        },
-        QvszpElementBasis {
-            atomic_number: 3,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.72735995220000005,
-                charge_squared: -0.81622192110000003,
-                cn_charge: 0.012905020999999999,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 3.4910597670999999,
-                            coefficient: 0.0091601627000000001,
-                            charge_coefficient: -3.0892100000000002e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.57270387339999995,
-                            coefficient: -0.16927289790300001,
-                            charge_coefficient: -0.128794911603,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.14196653719999999,
-                            coefficient: 0.0077909724999999999,
-                            charge_coefficient: 0.15027737950299999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.072336256200000004,
-                            coefficient: 0.40867456720799999,
-                            charge_coefficient: 0.0022913849999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.030480987399999999,
-                            coefficient: 0.89676483891799996,
-                            charge_coefficient: -0.58409194551200005,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 4.7379371605999996,
-                            coefficient: 0.0021234303,
-                            charge_coefficient: 0.0011614372,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.5009129886999999,
-                            coefficient: 0.035800007901999997,
-                            charge_coefficient: 0.0035213134,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.44719726920000002,
-                            coefficient: 0.098451586404999999,
-                            charge_coefficient: 0.067756296802999993,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.15213930849999999,
-                            coefficient: 0.376526927919,
-                            charge_coefficient: -0.0011215076000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.057782090299999998,
-                            coefficient: 0.92046108454599995,
-                            charge_coefficient: -0.51672366202599995,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 4,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.1780944589,
-                charge_squared: 0.2615605768,
-                cn_charge: 0.80112129470000004,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 7.2931906575000003,
-                            coefficient: 0.011172459059,
-                            charge_coefficient: 0.00031211124999999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.2361123225999999,
-                            coefficient: -0.25007949215199998,
-                            charge_coefficient: -0.0011918362169999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.39996008729999999,
-                            coefficient: 0.091133412464999994,
-                            charge_coefficient: 0.00060860799,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.17591263500000001,
-                            coefficient: 0.61500534857599998,
-                            charge_coefficient: 0.00045227278100000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.065270703599999993,
-                            coefficient: 0.74194239862400002,
-                            charge_coefficient: -0.29658633235999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0190742484,
-                            coefficient: 0.017889193474999999,
-                            charge_coefficient: 0.000463757278,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.7511643918000002,
-                            coefficient: 0.048824209222000002,
-                            charge_coefficient: 0.015881415897000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.65363350639999995,
-                            coefficient: 0.207520945539,
-                            charge_coefficient: 0.090891666479999994,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.21200073350000001,
-                            coefficient: 0.49730823420999998,
-                            charge_coefficient: 0.064451374014999993,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.059041562800000003,
-                            coefficient: 0.84097311130800001,
-                            charge_coefficient: -0.30348024148699998,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 5,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.2432066424999999,
-                charge_squared: 0.28628430249999998,
-                cn_charge: -0.14035016880000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.5440589039999999,
-                            coefficient: -0.54111678322900003,
-                            charge_coefficient: 0.00097856076700000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.2089721882,
-                            coefficient: 0.41870786096399998,
-                            charge_coefficient: 0.00194153599,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.30186699039999998,
-                            coefficient: 0.52139859934999999,
-                            charge_coefficient: 0.0053340156489999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.120796892,
-                            coefficient: 0.47859573351500001,
-                            charge_coefficient: 0.013012727740999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1132821864,
-                            coefficient: 0.114521450501,
-                            charge_coefficient: -0.39226522867399999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.077690403399999997,
-                            coefficient: 0.13360694557899999,
-                            charge_coefficient: 0.013061884306999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 8.8208901865999998,
-                            coefficient: 0.021257331941000001,
-                            charge_coefficient: -0.00099657288099999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.3070729938999999,
-                            coefficient: 0.11177237232999999,
-                            charge_coefficient: 0.012095620739,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.67855353159999998,
-                            coefficient: 0.44042527898799999,
-                            charge_coefficient: 0.0018039596529999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.24220727119999999,
-                            coefficient: 0.53152294248099996,
-                            charge_coefficient: 0.0020547870060000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.083223150800000006,
-                            coefficient: 0.71453761123299997,
-                            charge_coefficient: -0.36012466422299999,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 6,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.90216100880000005,
-                charge_squared: -0.017307350400000001,
-                cn_charge: 0.046248032199999997,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.2086276291,
-                            coefficient: -0.62787306407300003,
-                            charge_coefficient: 0.00053471580000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.917958949,
-                            coefficient: 0.53397590856199995,
-                            charge_coefficient: 0.00039019039999999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.4971530368,
-                            coefficient: 0.384623901145,
-                            charge_coefficient: 0.00034121720000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.19218246729999999,
-                            coefficient: 0.39398205644599998,
-                            charge_coefficient: 0.0002301529,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1505311832,
-                            coefficient: 0.031230458704,
-                            charge_coefficient: -0.22861952842700001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.078188677299999995,
-                            coefficient: 0.128500571215,
-                            charge_coefficient: 0.00013446500000000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 24.597335635699999,
-                            coefficient: 0.0076955434009999997,
-                            charge_coefficient: 0.00083742289999999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 6.4881608665000003,
-                            coefficient: 0.065084475407999998,
-                            charge_coefficient: 0.0005178057,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.2263586744000001,
-                            coefficient: 0.218459661527,
-                            charge_coefficient: 0.0032892179,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.77689700309999998,
-                            coefficient: 0.55732926637000002,
-                            charge_coefficient: 0.00085614489999999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.28342472140000002,
-                            coefficient: 0.53543000056699996,
-                            charge_coefficient: 0.00055911929999999995,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.098628257299999994,
-                            coefficient: 0.59218153407399998,
-                            charge_coefficient: -0.31538865173899999,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 7,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.17292096830000001,
-                charge_squared: 0.23926930839999999,
-                cn_charge: 0.10603564660000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.6950730960999998,
-                            coefficient: -0.62959871797300004,
-                            charge_coefficient: 0.00036052719999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.2494702127999999,
-                            coefficient: 0.59518770766899998,
-                            charge_coefficient: 0.00039309339999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.61185169579999998,
-                            coefficient: 0.39775296864600002,
-                            charge_coefficient: 0.00037737019999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.3037266656,
-                            coefficient: 0.25696236883000001,
-                            charge_coefficient: 0.0001870997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1716282704,
-                            coefficient: 0.137173915216,
-                            charge_coefficient: 0.00037705319999999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.071549134299999997,
-                            coefficient: 0.079393204309000001,
-                            charge_coefficient: -0.103151024312,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 27.547640172000001,
-                            coefficient: 0.016512540802,
-                            charge_coefficient: 0.0014424263,
-                        },
-                        QvszpPrimitive {
-                            exponent: 7.1265662782000003,
-                            coefficient: 0.11433192091200001,
-                            charge_coefficient: 0.0021086744999999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.3580552039999998,
-                            coefficient: 0.34488164593699999,
-                            charge_coefficient: 0.026814235403,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.84504726230000005,
-                            coefficient: 0.65266104996999996,
-                            charge_coefficient: 0.020397089702,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.30106305789999999,
-                            coefficient: 0.61618962546599998,
-                            charge_coefficient: 0.0008521879,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.094574525800000003,
-                            coefficient: 0.24911061292700001,
-                            charge_coefficient: -0.349229985237,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 8,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.31371072210000001,
-                charge_squared: 0.0118176989,
-                cn_charge: 0.17955661370000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 3.4835949431,
-                            coefficient: -0.61204972224999998,
-                            charge_coefficient: -0.0011087352000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.8598657643999998,
-                            coefficient: 0.60276991734999996,
-                            charge_coefficient: 0.0038143622,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.74068102899999999,
-                            coefficient: 0.43912965893599998,
-                            charge_coefficient: 0.0089804074009999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.34492691920000002,
-                            coefficient: 0.215004797518,
-                            charge_coefficient: 0.0012623103000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.26197853290000001,
-                            coefficient: 0.12813692721100001,
-                            charge_coefficient: 0.0010086399000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.094616350399999993,
-                            coefficient: 0.081133050006999996,
-                            charge_coefficient: -0.064872880105000003,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 37.6414713255,
-                            coefficient: 0.017675587300999999,
-                            charge_coefficient: 0.0011757147,
-                        },
-                        QvszpPrimitive {
-                            exponent: 9.7130885616999993,
-                            coefficient: 0.11679928801,
-                            charge_coefficient: 0.006114813801,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.1371771476000001,
-                            coefficient: 0.349787505429,
-                            charge_coefficient: 0.034481943203,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.1213805161999999,
-                            coefficient: 0.61299203705100003,
-                            charge_coefficient: 0.036592622202999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.39807792650000001,
-                            coefficient: 0.64385953925399997,
-                            charge_coefficient: 0.0012780481,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.123047771,
-                            coefficient: 0.27088716692300002,
-                            charge_coefficient: -0.27130248972299997,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 9,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.14816116090000001,
-                charge_squared: 0.0124716084,
-                cn_charge: 0.3893098244,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 6.8188387931000003,
-                            coefficient: -0.48315746843700003,
-                            charge_coefficient: -0.0036420322,
-                        },
-                        QvszpPrimitive {
-                            exponent: 5.1934068071999997,
-                            coefficient: 0.305016210023,
-                            charge_coefficient: 0.0068572925010000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.3443160267000001,
-                            coefficient: 0.547314390042,
-                            charge_coefficient: 0.006903196401,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.67895380849999998,
-                            coefficient: 0.34205749842599997,
-                            charge_coefficient: 0.0028950497,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.42941764999999998,
-                            coefficient: 0.48053296673700002,
-                            charge_coefficient: 0.0032597791,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.17402707210000001,
-                            coefficient: 0.16141767691200001,
-                            charge_coefficient: -0.106634637108,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 54.425798806499998,
-                            coefficient: 0.017153070201999999,
-                            charge_coefficient: 6.2538099999999997e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 15.063620047600001,
-                            coefficient: 0.100270653711,
-                            charge_coefficient: 0.00055785660000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.8170002590000003,
-                            coefficient: 0.30302508503300002,
-                            charge_coefficient: 0.0020823763,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.7248652234999999,
-                            coefficient: 0.57797771666200004,
-                            charge_coefficient: 0.0029238285,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.58688197379999996,
-                            coefficient: 0.67608614827299995,
-                            charge_coefficient: 0.0018456843999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.19195280540000001,
-                            coefficient: 0.32661390843499999,
-                            charge_coefficient: -0.237884878626,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 10,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.031501251199999997,
-                charge_squared: -0.039347135900000003,
-                cn_charge: -0.014668742199999999,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 8.8923160489999997,
-                            coefficient: -0.44570544584299998,
-                            charge_coefficient: -0.00071304389999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 7.6627593978000004,
-                            coefficient: 0.28759531012799999,
-                            charge_coefficient: 0.0013624745,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.7842346597000001,
-                            coefficient: 0.50369228904800001,
-                            charge_coefficient: 0.0011207564,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.69917675189999995,
-                            coefficient: 0.660721968163,
-                            charge_coefficient: 0.0014306716000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.30831261389999998,
-                            coefficient: 0.154757712415,
-                            charge_coefficient: 0.0013718808000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.21297644269999999,
-                            coefficient: 0.066529710106000006,
-                            charge_coefficient: -0.050117733705,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 73.494404118399999,
-                            coefficient: 0.014191310702,
-                            charge_coefficient: 0.00045903879999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 18.910216811800002,
-                            coefficient: 0.10199384191499999,
-                            charge_coefficient: 0.0012217304,
-                        },
-                        QvszpPrimitive {
-                            exponent: 6.1870669766999997,
-                            coefficient: 0.306260455446,
-                            charge_coefficient: 0.0010442676,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.2209903931000001,
-                            coefficient: 0.58399566358800004,
-                            charge_coefficient: 0.0012027279999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.75488343049999995,
-                            coefficient: 0.67355267590099999,
-                            charge_coefficient: 0.0012419841,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.24488509680000001,
-                            coefficient: 0.317610223448,
-                            charge_coefficient: -0.116605525918,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 11,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.69485642599999997,
-                charge_squared: -0.3706940822,
-                cn_charge: -0.31116909040000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.1261969277000001,
-                            coefficient: 0.017078161202000001,
-                            charge_coefficient: 4.2725500000000003e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.54052076059999998,
-                            coefficient: -0.23481909772500001,
-                            charge_coefficient: 3.97206e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.073110733299999994,
-                            coefficient: 0.36596836823899997,
-                            charge_coefficient: 0.0014142536000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0267822692,
-                            coefficient: 0.90035297589499996,
-                            charge_coefficient: -0.76760189428100001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.43034617380000001,
-                            coefficient: -0.098790253610000003,
-                            charge_coefficient: -0.0014099993,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.25563680919999998,
-                            coefficient: 0.083165744008999995,
-                            charge_coefficient: 0.00093044160000000005,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.086096784400000001,
-                            coefficient: 0.25972194462699999,
-                            charge_coefficient: 0.0054038469009999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.026388207699999999,
-                            coefficient: 0.95701016519899995,
-                            charge_coefficient: -0.81071703058400002,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 12,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.5731412842000001,
-                charge_squared: -0.086591154700000006,
-                cn_charge: 0.14695628080000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.1907295270999998,
-                            coefficient: 0.048824544333,
-                            charge_coefficient: 5.3982103999999997e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.84499532420000001,
-                            coefficient: -0.31305726769999997,
-                            charge_coefficient: -0.0018375721749999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1238723605,
-                            coefficient: 0.61488973292899995,
-                            charge_coefficient: 0.002954612134,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.050426437999999997,
-                            coefficient: 0.72216475083499998,
-                            charge_coefficient: -0.20356523355299999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.86189826160000005,
-                            coefficient: -0.019383323773000002,
-                            charge_coefficient: -0.039513431085000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1733194253,
-                            coefficient: 0.13170778559099999,
-                            charge_coefficient: 0.27913640009500001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.056270131299999998,
-                            coefficient: 0.99109905961699996,
-                            charge_coefficient: -0.25301574721199999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.47719841140000002,
-                            coefficient: 0.025507542633999999,
-                            charge_coefficient: 0.17830405335999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1172095613,
-                            coefficient: 0.99967462970099996,
-                            charge_coefficient: -0.14344197955499999,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 13,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.4646004177,
-                charge_squared: 0.2215897181,
-                cn_charge: -0.15526005000000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 3.1961316171999998,
-                            coefficient: 0.041723773802999999,
-                            charge_coefficient: 0.00092062579999999995,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0470244669,
-                            coefficient: -0.35886484902999999,
-                            charge_coefficient: -0.000877636,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.37709379879999999,
-                            coefficient: 0.10654640720899999,
-                            charge_coefficient: 0.00059591139999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.16320891749999999,
-                            coefficient: 0.69543316055799997,
-                            charge_coefficient: 0.0015292522999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0640732091,
-                            coefficient: 0.611960561751,
-                            charge_coefficient: -0.21899317041800001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.94494874910000004,
-                            coefficient: -0.123374695912,
-                            charge_coefficient: 0.00052241359999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.3983949738,
-                            coefficient: 0.26912202812500002,
-                            charge_coefficient: 0.011302268401,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.15273501440000001,
-                            coefficient: 0.55315754865199995,
-                            charge_coefficient: 0.0035424304999999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.059235482499999999,
-                            coefficient: 0.77869682467300005,
-                            charge_coefficient: -0.330380288631,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.59706839980000004,
-                            coefficient: 0.24589220760700001,
-                            charge_coefficient: 0.0158475649,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1724426664,
-                            coefficient: 0.96929717952700001,
-                            charge_coefficient: -0.25043031080700001,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 14,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.73384898509999996,
-                charge_squared: -0.031506234299999998,
-                cn_charge: -0.051780979400000003,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 4.4809894623000002,
-                            coefficient: 0.041434579403000001,
-                            charge_coefficient: 0.00040843189999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.3118331904,
-                            coefficient: -0.396375103033,
-                            charge_coefficient: -0.00058431870000000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.30492985020000002,
-                            coefficient: 0.46068216463799999,
-                            charge_coefficient: 0.0031367317,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.20107489009999999,
-                            coefficient: 0.40865999223400001,
-                            charge_coefficient: 0.0023741220999999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.076953288600000003,
-                            coefficient: 0.67966087665599995,
-                            charge_coefficient: -0.260707011022,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.2036915404999999,
-                            coefficient: -0.10318737810799999,
-                            charge_coefficient: -0.019618554302000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.48845969950000001,
-                            coefficient: 0.34158063382699999,
-                            charge_coefficient: 0.071697075905999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.18378010980000001,
-                            coefficient: 0.73791072915900002,
-                            charge_coefficient: 0.00052838329999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.065047765499999993,
-                            coefficient: 0.572854947946,
-                            charge_coefficient: -0.298563924624,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.0625303375999999,
-                            coefficient: 0.17800661471500001,
-                            charge_coefficient: 0.12211191971,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2885597553,
-                            coefficient: 0.98402929078199997,
-                            charge_coefficient: -0.099108571108000004,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 15,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.26727433880000001,
-                charge_squared: 0.34341012679999999,
-                cn_charge: 0.069180270899999993,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 8.0175344409000004,
-                            coefficient: 0.028468011200999999,
-                            charge_coefficient: 0.00048821798200000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.4444963516,
-                            coefficient: -0.38990032693799997,
-                            charge_coefficient: -0.000480183535,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.45523630980000002,
-                            coefficient: 0.46551491316900001,
-                            charge_coefficient: 0.0067676303310000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.19353910860000001,
-                            coefficient: 0.75536997691899999,
-                            charge_coefficient: 0.001892336142,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.067414327400000001,
-                            coefficient: 0.244702617432,
-                            charge_coefficient: -0.077491511489000006,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.1707461911999999,
-                            coefficient: -0.188416873539,
-                            charge_coefficient: -0.0023506292890000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.77359846060000004,
-                            coefficient: 0.374255048895,
-                            charge_coefficient: 0.011338004807,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.33107628160000002,
-                            coefficient: 0.627429791229,
-                            charge_coefficient: 0.001708663876,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1608853026,
-                            coefficient: 0.552328820991,
-                            charge_coefficient: 0.001326883165,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.067139193700000002,
-                            coefficient: 0.35453768590000001,
-                            charge_coefficient: -0.37561590502600001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.6034741474,
-                            coefficient: 0.234850176065,
-                            charge_coefficient: 0.030718662003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.36289878910000001,
-                            coefficient: 0.97203158117499999,
-                            charge_coefficient: -0.042261489062000002,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 16,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.12554895199999999,
-                charge_squared: 0.22633632319999999,
-                cn_charge: 0.049106680700000002,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 7.5364413985000001,
-                            coefficient: 0.040661404748,
-                            charge_coefficient: 0.000611078525,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.9294689410000001,
-                            coefficient: -0.40252167079099999,
-                            charge_coefficient: -0.00065250882399999995,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.52212221130000003,
-                            coefficient: 0.51211172180099995,
-                            charge_coefficient: 0.029747080469000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.23052379940000001,
-                            coefficient: 0.73628305737699995,
-                            charge_coefficient: 0.0019610001529999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.086261504099999997,
-                            coefficient: 0.17875066019499999,
-                            charge_coefficient: -0.088570625306000003,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.6434259779,
-                            coefficient: -0.25662344557599998,
-                            charge_coefficient: -0.0029888372580000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.1519870165999999,
-                            coefficient: 0.383862853276,
-                            charge_coefficient: 0.0081919371670000005,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.42741711110000002,
-                            coefficient: 0.63474860280900003,
-                            charge_coefficient: 0.0029902686020000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.19412367689999999,
-                            coefficient: 0.56913897044399997,
-                            charge_coefficient: 0.0036224785109999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.086125908000000001,
-                            coefficient: 0.244885198838,
-                            charge_coefficient: -0.26602906205799998,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.5683376734000001,
-                            coefficient: 0.26502153020300001,
-                            charge_coefficient: 0.024245532409999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.35888729120000001,
-                            coefficient: 0.96424249467099998,
-                            charge_coefficient: -0.035625980841,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 17,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.37959923350000002,
-                charge_squared: -0.049237007399999998,
-                cn_charge: -0.10373564239999999,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 16.440152486700001,
-                            coefficient: 0.019128631702999999,
-                            charge_coefficient: 0.00035303946500000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.1283197519999999,
-                            coefficient: -0.39381527836500002,
-                            charge_coefficient: -0.000120653562,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.70399223570000002,
-                            coefficient: 0.48168747113900001,
-                            charge_coefficient: 0.021537086949999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.29333170219999999,
-                            coefficient: 0.75128645699399998,
-                            charge_coefficient: 0.0014785576080000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.111220983,
-                            coefficient: 0.219293095332,
-                            charge_coefficient: -0.087000967344999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.6783569386999999,
-                            coefficient: -0.14547020847799999,
-                            charge_coefficient: -0.00091817524600000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.6724835438000001,
-                            coefficient: 0.17023390168399999,
-                            charge_coefficient: 0.0029776779549999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.65205478790000004,
-                            coefficient: 0.60087846323799998,
-                            charge_coefficient: 0.00080411019200000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.26166777270000002,
-                            coefficient: 0.69392229869400002,
-                            charge_coefficient: 0.00085434164300000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1031425929,
-                            coefficient: 0.32752977414899997,
-                            charge_coefficient: -0.232406793473,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.0726630450000001,
-                            coefficient: 0.26283551916999998,
-                            charge_coefficient: 0.068014652654999994,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.47633944989999999,
-                            coefficient: 0.96484065516700002,
-                            charge_coefficient: -0.022894934196999998,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 18,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.3132264025,
-                charge_squared: -0.053833133900000003,
-                cn_charge: 0.039560509799999997,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 16.931103974399999,
-                            coefficient: 0.0091546612009999993,
-                            charge_coefficient: 0.00041373849999999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.2930114550999998,
-                            coefficient: -0.60199413385,
-                            charge_coefficient: -0.0005413185,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.7775061724000001,
-                            coefficient: 0.44195912633599999,
-                            charge_coefficient: 0.010559644101,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.47352545509999999,
-                            coefficient: 0.62069292375100005,
-                            charge_coefficient: 0.0010584301,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.17286441990000001,
-                            coefficient: 0.23860360442,
-                            charge_coefficient: -0.055072558404999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 3.2415547019000002,
-                            coefficient: -0.081645415408999999,
-                            charge_coefficient: -0.00084878480000000005,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.1204952462,
-                            coefficient: 0.498064320457,
-                            charge_coefficient: 0.0012454448999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.44044864620000002,
-                            coefficient: 0.75567300658600001,
-                            charge_coefficient: 0.0011239509,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.234943929,
-                            coefficient: 0.26548663862999999,
-                            charge_coefficient: 0.0013147682000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1254954683,
-                            coefficient: 0.322088668937,
-                            charge_coefficient: -0.186297814521,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.7670574130000001,
-                            coefficient: 0.31513630680999999,
-                            charge_coefficient: 0.011971618700000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.37227393469999998,
-                            coefficient: 0.94904642042999998,
-                            charge_coefficient: -0.012917221,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 19,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.2745899844999999,
-                charge_squared: -0.52611342839999997,
-                cn_charge: -0.055748972000000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.90962917750000005,
-                            coefficient: 0.056231830302999997,
-                            charge_coefficient: -0.00092056829999999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.30751535359999999,
-                            coefficient: -0.34673970631599998,
-                            charge_coefficient: -0.0020460108999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.045293238899999998,
-                            coefficient: 0.419451181319,
-                            charge_coefficient: -0.0028254185999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.020239120499999999,
-                            coefficient: 0.83706048993799997,
-                            charge_coefficient: -0.38891720571799998,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.2097555495,
-                            coefficient: -0.050901671301999997,
-                            charge_coefficient: -0.103910592705,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.081719586100000005,
-                            coefficient: 0.239328782411,
-                            charge_coefficient: 0.028646490300999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.021952229300000001,
-                            coefficient: 0.969603400246,
-                            charge_coefficient: -0.42436307181999999,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 20,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.9855778910999999,
-                charge_squared: -0.1165840386,
-                cn_charge: 0.24967479209999999,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.72076398050000001,
-                            coefficient: 0.26025804290900001,
-                            charge_coefficient: 4.5262443e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.52183666439999998,
-                            coefficient: -0.47172493946499999,
-                            charge_coefficient: -0.0018120215769999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.051009637400000002,
-                            coefficient: 0.84142985552899996,
-                            charge_coefficient: 0.001034473855,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.036512913899999999,
-                            coefficient: 0.041678901290000001,
-                            charge_coefficient: -0.126114865622,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.34544833920000001,
-                            coefficient: -0.077798271988000003,
-                            charge_coefficient: -0.069874501226999994,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.084498672299999994,
-                            coefficient: 0.51188600396399997,
-                            charge_coefficient: 0.102205345994,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0248097519,
-                            coefficient: 0.85552331810500004,
-                            charge_coefficient: -0.260214834166,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.5788882621,
-                            coefficient: 0.250237114052,
-                            charge_coefficient: 0.021958430917000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.47573619090000002,
-                            coefficient: 0.59006302410800004,
-                            charge_coefficient: 0.0011878389230000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.12664914320000001,
-                            coefficient: 0.76759821152200003,
-                            charge_coefficient: -0.0029197625299999998,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 21,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.31761166130000001,
-                charge_squared: 0.0844447054,
-                cn_charge: 0.94745582939999995,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.75493087569999995,
-                            coefficient: 0.14919968415500001,
-                            charge_coefficient: 6.4973438000000001e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.50347809030000001,
-                            coefficient: -0.45929182891999998,
-                            charge_coefficient: 0.00027834272,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.094576595999999999,
-                            coefficient: 0.45980340146600002,
-                            charge_coefficient: 0.00074522114699999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.042532538799999998,
-                            coefficient: 0.74519285919099998,
-                            charge_coefficient: -0.29630078016099998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.013912851800000001,
-                            coefficient: 0.0076749428259999999,
-                            charge_coefficient: 0.00030992041400000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.51160879950000004,
-                            coefficient: -0.100888250188,
-                            charge_coefficient: -0.00015537568900000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.088074805500000006,
-                            coefficient: 0.99489776408099995,
-                            charge_coefficient: -0.27936264298199998,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 25.664707751600002,
-                            coefficient: 0.018194728343,
-                            charge_coefficient: 2.8161175999999998e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 8.1697877039000009,
-                            coefficient: 0.079125735784999998,
-                            charge_coefficient: 5.1405810999999998e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.064905456,
-                            coefficient: 0.24094621388199999,
-                            charge_coefficient: 0.00091610811,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.1321351712000001,
-                            coefficient: 0.47029804568,
-                            charge_coefficient: 0.001477476673,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.38143665329999998,
-                            coefficient: 0.61293377700600005,
-                            charge_coefficient: 0.033689049818999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1212300888,
-                            coefficient: 0.58179457289199998,
-                            charge_coefficient: -0.101750145042,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 22,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.5288514307000001,
-                charge_squared: -0.051688152000000001,
-                cn_charge: 0.75905239550000003,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.97144684609999998,
-                            coefficient: 0.077762813048999999,
-                            charge_coefficient: 0.00041682928500000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.53595925590000004,
-                            coefficient: -0.387859255859,
-                            charge_coefficient: -0.00072274590399999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2243652938,
-                            coefficient: 0.0091989408830000004,
-                            charge_coefficient: 0.000202076803,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.11002224789999999,
-                            coefficient: 0.42205533510400001,
-                            charge_coefficient: 0.0010717632810000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0448597934,
-                            coefficient: 0.81566096887700001,
-                            charge_coefficient: -0.17631914507599999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.57393527160000002,
-                            coefficient: -0.121381563975,
-                            charge_coefficient: -0.0048887830010000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.12098536610000001,
-                            coefficient: 0.44079799804399999,
-                            charge_coefficient: 0.017551802128000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.070440935699999999,
-                            coefficient: 0.88936136685099998,
-                            charge_coefficient: -0.20365767918700001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 40.969682046000003,
-                            coefficient: 0.013210719292,
-                            charge_coefficient: 0.000132359474,
-                        },
-                        QvszpPrimitive {
-                            exponent: 10.954448962000001,
-                            coefficient: 0.093559959144999996,
-                            charge_coefficient: 0.000129715218,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.6048919924999998,
-                            coefficient: 0.31124016213900002,
-                            charge_coefficient: 5.6396479999999998e-06,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.2989950285,
-                            coefficient: 0.55518591427099995,
-                            charge_coefficient: 0.00019911809900000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.4409608424,
-                            coefficient: 0.59894191301900002,
-                            charge_coefficient: 0.025496770222,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1434346108,
-                            coefficient: 0.47669566584700002,
-                            charge_coefficient: -0.027815253086,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 23,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.4881571248000001,
-                charge_squared: 0.052266264999999999,
-                cn_charge: -0.2695867206,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.90287298979999997,
-                            coefficient: 0.098613893066999997,
-                            charge_coefficient: 0.00093101537899999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.56984477440000003,
-                            coefficient: -0.41748310508699998,
-                            charge_coefficient: -0.00088776788099999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.30380128899999997,
-                            coefficient: 0.024802094699,
-                            charge_coefficient: 0.00026088741,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1134239408,
-                            coefficient: 0.59516320662099997,
-                            charge_coefficient: 0.0010264592309999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0360491166,
-                            coefficient: 0.67907935518899998,
-                            charge_coefficient: -0.27998690598800002,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.76316839189999996,
-                            coefficient: -0.11090668785299999,
-                            charge_coefficient: -0.0031944620630000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1248613589,
-                            coefficient: 0.56713804963299996,
-                            charge_coefficient: 0.029605770888999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.056110557999999998,
-                            coefficient: 0.81612139982300003,
-                            charge_coefficient: -0.37766042224599999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 41.170394521399999,
-                            coefficient: 0.018354756877999999,
-                            charge_coefficient: 0.00020875083899999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 11.7905049594,
-                            coefficient: 0.10990010084100001,
-                            charge_coefficient: 0.00083590276699999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.0451713506000004,
-                            coefficient: 0.34857934075300001,
-                            charge_coefficient: 0.00065526667699999995,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.4981538118,
-                            coefficient: 0.59346059847900001,
-                            charge_coefficient: 0.00041753562300000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.5275160351,
-                            coefficient: 0.60130533848699996,
-                            charge_coefficient: 0.024027288664000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.17977039249999999,
-                            coefficient: 0.39027416247399999,
-                            charge_coefficient: -0.0068312796200000001,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 24,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.3809899001999999,
-                charge_squared: 0.30832938119999997,
-                cn_charge: -0.27875363650000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.0951382808000001,
-                            coefficient: 0.0034415715080000002,
-                            charge_coefficient: 0.00043053123,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.29081028720000002,
-                            coefficient: 0.12722330589700001,
-                            charge_coefficient: 0.0010128571450000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.47099886619999998,
-                            coefficient: -0.38790905514500001,
-                            charge_coefficient: -0.00095670348199999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1117239766,
-                            coefficient: 0.55088828927,
-                            charge_coefficient: 0.0015951082550000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.031047452499999999,
-                            coefficient: 0.72790867813500004,
-                            charge_coefficient: -0.34410856850900001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.77937767410000003,
-                            coefficient: -0.076104032826999998,
-                            charge_coefficient: -0.0061058620330000004,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1252213107,
-                            coefficient: 0.40728061214599998,
-                            charge_coefficient: 0.0017313234289999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.022820351400000001,
-                            coefficient: 0.91012673796400001,
-                            charge_coefficient: -0.40194743108199998,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 49.631485195700002,
-                            coefficient: 0.01696705557,
-                            charge_coefficient: 0.00027695651700000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 13.8226667153,
-                            coefficient: 0.108075912707,
-                            charge_coefficient: 0.0010072349069999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.7919721935000004,
-                            coefficient: 0.33767741664099998,
-                            charge_coefficient: 0.00022408194399999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.8111120193000001,
-                            coefficient: 0.57967101863299997,
-                            charge_coefficient: 0.00024112191600000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.64616758070000002,
-                            coefficient: 0.62859078109400002,
-                            charge_coefficient: 0.001056631842,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.21614660760000001,
-                            coefficient: 0.37796933538299998,
-                            charge_coefficient: -0.001396495041,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 25,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 2.3307533266,
-                charge_squared: -0.033622157299999997,
-                cn_charge: 0.054045096799999998,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.3939625508,
-                            coefficient: 0.033777146207000001,
-                            charge_coefficient: 0.001098722892,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.68920945769999997,
-                            coefficient: -0.32087386974900001,
-                            charge_coefficient: -0.00013160464400000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.25823437199999999,
-                            coefficient: 0.004188732564,
-                            charge_coefficient: 0.00017526909099999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1310585591,
-                            coefficient: 0.484019161882,
-                            charge_coefficient: 0.001194172346,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0551049739,
-                            coefficient: 0.813392260571,
-                            charge_coefficient: -0.208596094042,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.80338043640000001,
-                            coefficient: -0.083558806757999995,
-                            charge_coefficient: -0.034563227257999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.16479549469999999,
-                            coefficient: 0.55575223369100002,
-                            charge_coefficient: 0.0095568326179999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.046987951999999999,
-                            coefficient: 0.82713806620200003,
-                            charge_coefficient: -0.211181065473,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 53.437438442000001,
-                            coefficient: 0.018873729995000001,
-                            charge_coefficient: 0.000144532991,
-                        },
-                        QvszpPrimitive {
-                            exponent: 15.622012271899999,
-                            coefficient: 0.109338755419,
-                            charge_coefficient: 0.00056646975400000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 5.5621823099999999,
-                            coefficient: 0.34499049939900001,
-                            charge_coefficient: 0.000626932046,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.0908379781000002,
-                            coefficient: 0.60799617467400002,
-                            charge_coefficient: 5.8577949000000001e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.74050201189999998,
-                            coefficient: 0.60598185997700005,
-                            charge_coefficient: 0.0083431232999999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.24873584309999999,
-                            coefficient: 0.36303858082099999,
-                            charge_coefficient: -0.0011157021650000001,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 26,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.3765445274,
-                charge_squared: 0.34264086690000001,
-                cn_charge: -0.20864783719999999,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.6572154176,
-                            coefficient: 0.048940091290000001,
-                            charge_coefficient: 0.001340051783,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.81313492740000004,
-                            coefficient: -0.305898856341,
-                            charge_coefficient: -0.00046486971900000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.41257005899999999,
-                            coefficient: 0.0033110528750000001,
-                            charge_coefficient: 0.00041100425699999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.10431837049999999,
-                            coefficient: 0.87355748570299996,
-                            charge_coefficient: 0.000920220712,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0185408395,
-                            coefficient: 0.37538928228700003,
-                            charge_coefficient: -0.54466343195199995,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.88175307660000002,
-                            coefficient: -0.132830545749,
-                            charge_coefficient: -0.0040216111009999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1524026741,
-                            coefficient: 0.62965580175400004,
-                            charge_coefficient: 0.046096173326000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.040931193300000002,
-                            coefficient: 0.76543426721899999,
-                            charge_coefficient: -1.1552547005780001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 53.687331763099998,
-                            coefficient: 0.022745127638999999,
-                            charge_coefficient: 0.000138127384,
-                        },
-                        QvszpPrimitive {
-                            exponent: 15.6563029879,
-                            coefficient: 0.12703047384899999,
-                            charge_coefficient: 0.0017329564349999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 5.5728284406000004,
-                            coefficient: 0.37484685734500001,
-                            charge_coefficient: 0.00068673301599999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.0953165211,
-                            coefficient: 0.60083415488199998,
-                            charge_coefficient: 0.00025016170100000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.74107906290000003,
-                            coefficient: 0.59450065010200004,
-                            charge_coefficient: 0.000628141822,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.24568777650000001,
-                            coefficient: 0.35833370867999997,
-                            charge_coefficient: -0.065683380311999995,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 27,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.37559451090000001,
-                charge_squared: 0.55990836379999998,
-                cn_charge: -0.2234162079,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.497402922,
-                            coefficient: 0.058922950061999997,
-                            charge_coefficient: 0.000989523316,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.83062745449999997,
-                            coefficient: -0.33021132177000001,
-                            charge_coefficient: -0.00049626345199999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.40523112560000002,
-                            coefficient: 0.0033842491060000002,
-                            charge_coefficient: 0.00041343222799999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1178195973,
-                            coefficient: 0.83451795312900001,
-                            charge_coefficient: 0.00097061046899999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0280679884,
-                            coefficient: 0.43710056245099999,
-                            charge_coefficient: -0.64289881095900003,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.99556202490000001,
-                            coefficient: -0.089425373032999994,
-                            charge_coefficient: -0.002344037265,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.16362732969999999,
-                            coefficient: 0.40624306420200001,
-                            charge_coefficient: 0.0094926023260000006,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.056876074999999998,
-                            coefficient: 0.909378730478,
-                            charge_coefficient: -1.416407598316,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 59.742895602499999,
-                            coefficient: 0.022437994387000001,
-                            charge_coefficient: 0.00021584017599999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 18.070649497400002,
-                            coefficient: 0.121661442892,
-                            charge_coefficient: 0.001855660672,
-                        },
-                        QvszpPrimitive {
-                            exponent: 6.5261362709000004,
-                            coefficient: 0.36487987960399998,
-                            charge_coefficient: 0.00065109624499999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.4801217833,
-                            coefficient: 0.59629026631000004,
-                            charge_coefficient: 0.00016519195,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.89328387190000003,
-                            coefficient: 0.59586938321500005,
-                            charge_coefficient: 0.00032374463500000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.29629768769999998,
-                            coefficient: 0.375413504861,
-                            charge_coefficient: -0.054598519156000003,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 28,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: -0.41182215960000002,
-                charge_squared: 0.030330980899999999,
-                cn_charge: -0.115652095,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.4309510092,
-                            coefficient: 0.15902614465600001,
-                            charge_coefficient: 0.0035894492360000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0216975871,
-                            coefficient: -0.38985443702900002,
-                            charge_coefficient: -0.00024843982899999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.29037245039999998,
-                            coefficient: 0.020136072203,
-                            charge_coefficient: 0.00031204774499999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1010008891,
-                            coefficient: 0.89363965029500003,
-                            charge_coefficient: 0.0015311267419999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.022664864100000001,
-                            coefficient: 0.154035441572,
-                            charge_coefficient: -0.207020041125,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.1393800236,
-                            coefficient: -0.13527803337700001,
-                            charge_coefficient: -0.0033375046640000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.16702533520000001,
-                            coefficient: 0.75051741510199999,
-                            charge_coefficient: 0.028488634916999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0626721945,
-                            coefficient: 0.646856601817,
-                            charge_coefficient: -0.26946802925699997,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 65.297976577100002,
-                            coefficient: 0.023709595137000002,
-                            charge_coefficient: 0.000113520026,
-                        },
-                        QvszpPrimitive {
-                            exponent: 18.494581464700001,
-                            coefficient: 0.14455918888899999,
-                            charge_coefficient: 0.0026826530729999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 6.4518992108999997,
-                            coefficient: 0.41628584628100002,
-                            charge_coefficient: 0.0080350412240000006,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.3682694869000001,
-                            coefficient: 0.62777138139300004,
-                            charge_coefficient: 0.00042848886499999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.80917177979999999,
-                            coefficient: 0.58513686390999997,
-                            charge_coefficient: 0.00022860178800000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.23710721300000001,
-                            coefficient: 0.262229924665,
-                            charge_coefficient: -0.14247454489200001,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 29,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.26924686910000001,
-                charge_squared: -0.10898790160000001,
-                cn_charge: 0.25632460810000002,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.4575828443000001,
-                            coefficient: 0.096039505634999994,
-                            charge_coefficient: 0.00117670144,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.93329915600000002,
-                            coefficient: -0.42161826960299997,
-                            charge_coefficient: -0.00022634773100000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.32947329050000002,
-                            coefficient: 0.024560716327999998,
-                            charge_coefficient: 0.00035855517599999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.14808673429999999,
-                            coefficient: 0.70656171305299997,
-                            charge_coefficient: 0.00077333587599999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.053322680499999997,
-                            coefficient: 0.55962645126499999,
-                            charge_coefficient: -0.24475029407599999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.98271710300000004,
-                            coefficient: -0.13704211734300001,
-                            charge_coefficient: -0.0049764378620000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1907037405,
-                            coefficient: 0.72778375162200004,
-                            charge_coefficient: 0.018901985363000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.069895164900000001,
-                            coefficient: 0.67197490202300003,
-                            charge_coefficient: -0.40718694964899999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 68.387960854400006,
-                            coefficient: 0.025404482661999999,
-                            charge_coefficient: 0.000193159974,
-                        },
-                        QvszpPrimitive {
-                            exponent: 20.462313168800002,
-                            coefficient: 0.13774672134900001,
-                            charge_coefficient: 0.00043750102800000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 7.4399831937999998,
-                            coefficient: 0.39082510280600002,
-                            charge_coefficient: 0.00023182969,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.8289998426,
-                            coefficient: 0.60240473982099996,
-                            charge_coefficient: 0.00013716171699999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0110101064000001,
-                            coefficient: 0.57667329302400006,
-                            charge_coefficient: -4.5467201e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.31217796469999998,
-                            coefficient: 0.36358305046900002,
-                            charge_coefficient: -0.015551932944000001,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 30,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.0593568196000001,
-                charge_squared: 0.24951536290000001,
-                cn_charge: -0.31910682610000002,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.8204663223999999,
-                            coefficient: 0.15774245947000001,
-                            charge_coefficient: 0.001313597138,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.1327458207000001,
-                            coefficient: -0.41186264340399997,
-                            charge_coefficient: -0.001585886084,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.31504600490000001,
-                            coefficient: 0.017602573047000001,
-                            charge_coefficient: 0.0034039287959999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.14861727720000001,
-                            coefficient: 0.71883773322800004,
-                            charge_coefficient: 0.0031375737790000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.051293142200000003,
-                            coefficient: 0.53707442888099999,
-                            charge_coefficient: -0.31000801585900001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.2237530210000001,
-                            coefficient: -0.052446513067000003,
-                            charge_coefficient: -0.0040580946470000004,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.18364011180000001,
-                            coefficient: 0.48827098612100001,
-                            charge_coefficient: 0.0034360128999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.047405964799999999,
-                            coefficient: 0.87111469243700002,
-                            charge_coefficient: -0.59931631058299994,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 31,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.8497298969,
-                charge_squared: -0.1199126821,
-                cn_charge: 0.14887529059999999,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 3.2114592293999999,
-                            coefficient: 0.18847356154,
-                            charge_coefficient: 0.002169746921,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.7437924928999999,
-                            coefficient: -0.50145224301199998,
-                            charge_coefficient: -0.0022007808040000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.17947099859999999,
-                            coefficient: 0.23015293940699999,
-                            charge_coefficient: 0.0049371627199999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.20029249869999999,
-                            coefficient: 0.58054293159000003,
-                            charge_coefficient: 0.001550665747,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.067889464499999996,
-                            coefficient: 0.56835103029900003,
-                            charge_coefficient: -0.132549132214,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.0870896314,
-                            coefficient: -0.30486043941300001,
-                            charge_coefficient: -0.0044217560880000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.80201922290000005,
-                            coefficient: 0.287850227638,
-                            charge_coefficient: 0.0025260487200000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.20221210009999999,
-                            coefficient: 0.437819689924,
-                            charge_coefficient: 0.0046813687190000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.069099298399999995,
-                            coefficient: 0.79530891988300001,
-                            charge_coefficient: -0.233562984354,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.37473013389999998,
-                            coefficient: 0.021088538204000001,
-                            charge_coefficient: 0.11034946906900001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1046058835,
-                            coefficient: 0.99977761205000004,
-                            charge_coefficient: -0.216276750618,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 32,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.6964058522000001,
-                charge_squared: 0.0268359876,
-                cn_charge: 0.0371208669,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 3.2267502477000001,
-                            coefficient: 0.236287078722,
-                            charge_coefficient: 0.0032507324759999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.9063218817000001,
-                            coefficient: -0.561816015537,
-                            charge_coefficient: -0.0033241630300000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.28535273179999998,
-                            coefficient: 0.23296666730999999,
-                            charge_coefficient: 0.0052218189369999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.19436434790000001,
-                            coefficient: 0.70205491571099998,
-                            charge_coefficient: 0.0049623312449999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.072104998399999995,
-                            coefficient: 0.137248702882,
-                            charge_coefficient: -0.091325572036999994,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.060340095099999998,
-                            coefficient: 0.25007879142599998,
-                            charge_coefficient: 0.0026417558829999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.2092999756,
-                            coefficient: -0.34523794980200001,
-                            charge_coefficient: -0.0025567321850000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.80405678349999998,
-                            coefficient: 0.32339440159100002,
-                            charge_coefficient: 0.0031076566960000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.22902178710000001,
-                            coefficient: 0.67185107414599998,
-                            charge_coefficient: 0.0050206706639999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.079712747099999995,
-                            coefficient: 0.45007706014999999,
-                            charge_coefficient: 0.0047557364779999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.073709474600000005,
-                            coefficient: 0.34967641203200001,
-                            charge_coefficient: -0.226022481133,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.38376338640000002,
-                            coefficient: 0.28824605037099998,
-                            charge_coefficient: 0.031788011464000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.13769251599999999,
-                            coefficient: 0.95755637664100002,
-                            charge_coefficient: -0.23959820312800001,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 33,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.1456480496,
-                charge_squared: 0.4647810638,
-                cn_charge: 0.17437224000000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 3.4199269206,
-                            coefficient: 0.18104175281599999,
-                            charge_coefficient: 0.0025276520740000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.8840896804,
-                            coefficient: -0.545213170819,
-                            charge_coefficient: -0.0023390676359999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.36444200760000001,
-                            coefficient: 0.34699625388599997,
-                            charge_coefficient: 0.017547497012999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.22155504649999999,
-                            coefficient: 0.68744766410799996,
-                            charge_coefficient: 0.0027901574550000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.12796428770000001,
-                            coefficient: 0.095179983681999994,
-                            charge_coefficient: 0.002037412793,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.070692531700000005,
-                            coefficient: 0.26060806148499999,
-                            charge_coefficient: -0.089368852858999995,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.3421339764,
-                            coefficient: -0.443667213236,
-                            charge_coefficient: -0.0036488645970000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.96079644549999998,
-                            coefficient: 0.40255101106500002,
-                            charge_coefficient: 0.0061018384710000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.33348292270000002,
-                            coefficient: 0.47987429433399997,
-                            charge_coefficient: 0.0036031837720000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1702027767,
-                            coefficient: 0.55188841191000004,
-                            charge_coefficient: 0.0024996845810000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.065975011299999997,
-                            coefficient: 0.32596308046599998,
-                            charge_coefficient: -0.30099383852799999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.28613829569999999,
-                            coefficient: 0.92321010788799995,
-                            charge_coefficient: 0.19592645921400001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.080284131499999994,
-                            coefficient: 0.38429558505599998,
-                            charge_coefficient: -0.33002985900999998,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 34,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.2315384838,
-                charge_squared: 0.27733525450000002,
-                cn_charge: -0.021639064,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 3.7005359576000001,
-                            coefficient: 0.23070379028499999,
-                            charge_coefficient: 0.0050339512759999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.1881825546,
-                            coefficient: -0.58722903290600004,
-                            charge_coefficient: -0.00187213875,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.35689049229999997,
-                            coefficient: 0.675423952951,
-                            charge_coefficient: 0.014638837454000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.18960100999999999,
-                            coefficient: 0.33887197410199998,
-                            charge_coefficient: 0.0020363870250000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.12925091699999999,
-                            coefficient: 0.14808520858599999,
-                            charge_coefficient: 0.0026931799919999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.068755285299999996,
-                            coefficient: 0.094746313949999994,
-                            charge_coefficient: -0.074052878367999994,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.4620497429999999,
-                            coefficient: -0.36768889971899998,
-                            charge_coefficient: -0.001784254506,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0300792524,
-                            coefficient: 0.36964854218299997,
-                            charge_coefficient: 0.0032180831880000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.36828205949999998,
-                            coefficient: 0.57338550609100003,
-                            charge_coefficient: 0.002345264017,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.18510167860000001,
-                            coefficient: 0.55889309680699994,
-                            charge_coefficient: 0.0018702093679999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.080243306200000003,
-                            coefficient: 0.29501253538299999,
-                            charge_coefficient: -0.28827064923200002,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.31539791360000002,
-                            coefficient: 0.95558890318300005,
-                            charge_coefficient: 0.031427879350999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1112799894,
-                            coefficient: 0.29470298287199997,
-                            charge_coefficient: -0.068532240859999996,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 35,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.18525419439999999,
-                charge_squared: 0.052958088799999997,
-                cn_charge: 0.1235826506,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 4.6018981817000002,
-                            coefficient: 0.14010688443399999,
-                            charge_coefficient: 0.0045456874900000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.2695913082999999,
-                            coefficient: -0.53075749474900003,
-                            charge_coefficient: -0.00091999390499999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.42951414189999998,
-                            coefficient: 0.69494803351599999,
-                            charge_coefficient: 0.0026451754190000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.243440779,
-                            coefficient: 0.38332362401300002,
-                            charge_coefficient: 0.0040367670730000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.14234781569999999,
-                            coefficient: 0.25208790864899999,
-                            charge_coefficient: 0.00253455097,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.076662777700000004,
-                            coefficient: 0.072308083928000005,
-                            charge_coefficient: -0.064210348397000003,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.7679775563,
-                            coefficient: -0.39877879755899998,
-                            charge_coefficient: -0.0036374843750000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.3186715921000001,
-                            coefficient: 0.35167293915300002,
-                            charge_coefficient: 0.0070464130420000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.46875699250000002,
-                            coefficient: 0.55209836952400004,
-                            charge_coefficient: 0.004144496799,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.20873381129999999,
-                            coefficient: 0.57721110440300005,
-                            charge_coefficient: 0.0034793974559999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.090130655700000006,
-                            coefficient: 0.28163157814400003,
-                            charge_coefficient: -0.20225466743600001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.45244375370000001,
-                            coefficient: 0.720955704516,
-                            charge_coefficient: 0.043339134559999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.18097419519999999,
-                            coefficient: 0.69298114846299996,
-                            charge_coefficient: -0.212907560001,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 36,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.3599891154,
-                charge_squared: -0.077205183699999999,
-                cn_charge: 0.31453027620000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 4.1549129476999997,
-                            coefficient: 0.290416198101,
-                            charge_coefficient: 0.003463834615,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.8168550350000001,
-                            coefficient: -0.61209991972800004,
-                            charge_coefficient: -0.00084222797299999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.46216168219999998,
-                            coefficient: 0.66728574221500003,
-                            charge_coefficient: 0.0050583771150000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2202312656,
-                            coefficient: 0.28668774594099999,
-                            charge_coefficient: 0.0019188679709999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.16748834600000001,
-                            coefficient: 0.11264911356,
-                            charge_coefficient: 0.0018829864980000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.068461137399999997,
-                            coefficient: 0.029020198595000001,
-                            charge_coefficient: 0.00361105145,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.0787378156999998,
-                            coefficient: -0.34954703015600003,
-                            charge_coefficient: -0.0033198339320000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.4841675497,
-                            coefficient: 0.29439732877800001,
-                            charge_coefficient: 0.0051964196330000004,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.56308221219999999,
-                            coefficient: 0.55384647890100003,
-                            charge_coefficient: 0.0037553060500000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.25193559939999999,
-                            coefficient: 0.63198515337500005,
-                            charge_coefficient: 0.0033068069579999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.10377806489999999,
-                            coefficient: 0.29154061507700002,
-                            charge_coefficient: -0.132738452965,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.48830894800000002,
-                            coefficient: 0.60058612081600005,
-                            charge_coefficient: 0.017071511306999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.17378947559999999,
-                            coefficient: 0.799560073717,
-                            charge_coefficient: -0.016783044274999999,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 37,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.2633917187999999,
-                charge_squared: -0.56795811360000004,
-                cn_charge: 0.097546182199999998,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.55706135980000004,
-                            coefficient: 0.26035713530799998,
-                            charge_coefficient: 0.0022496224310000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.34839237680000001,
-                            coefficient: -0.53010596325500003,
-                            charge_coefficient: -0.0087561463020000008,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.030804504199999999,
-                            coefficient: 0.59276278417700001,
-                            charge_coefficient: 0.0036820184839999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.01667366,
-                            coefficient: 0.54757110178500001,
-                            charge_coefficient: -0.34054864731099999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.1636920577,
-                            coefficient: -0.161024785768,
-                            charge_coefficient: 0.00067261466600000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.074957906599999999,
-                            coefficient: 0.15587982177599999,
-                            charge_coefficient: 0.0011974230629999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.022424243600000001,
-                            coefficient: 0.97456272221499995,
-                            charge_coefficient: -0.35315126248299999,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 38,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.6791572024000001,
-                charge_squared: 1.4183340595,
-                cn_charge: 0.5961909581,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.63477289469999998,
-                            coefficient: 0.22165738891,
-                            charge_coefficient: 0.00081854007400000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.38220665459999997,
-                            coefficient: -0.540983733217,
-                            charge_coefficient: 7.0198022999999997e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.054095434300000002,
-                            coefficient: 0.71393356549999998,
-                            charge_coefficient: 0.00066451109099999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.028546861900000001,
-                            coefficient: 0.38536147496599998,
-                            charge_coefficient: -0.20478342683600001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.1952597666,
-                            coefficient: -0.25551374704500002,
-                            charge_coefficient: -0.065504092533999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1042698403,
-                            coefficient: 0.47191413099200002,
-                            charge_coefficient: 0.000564648477,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.034208798800000002,
-                            coefficient: 0.84380671841400001,
-                            charge_coefficient: -0.30115413998599999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.80769585700000002,
-                            coefficient: 0.174595411161,
-                            charge_coefficient: 0.009417562317,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.27508380599999999,
-                            coefficient: 0.46328451439200002,
-                            charge_coefficient: 0.043062001157999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.087010918600000001,
-                            coefficient: 0.86884054988600001,
-                            charge_coefficient: -0.15177108987499999,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 39,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.5055168141999999,
-                charge_squared: 0.13729909879999999,
-                cn_charge: 1.0118652254,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.96128069650000003,
-                            coefficient: 0.035554310258000002,
-                            charge_coefficient: 0.00065033532300000005,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.3218992779,
-                            coefficient: -0.42490072030100001,
-                            charge_coefficient: -0.002952831525,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.10166671620000001,
-                            coefficient: 0.41508084910499998,
-                            charge_coefficient: 0.00062066384500000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.028318124199999999,
-                            coefficient: 0.038625794162000002,
-                            charge_coefficient: 3.9829919000000002e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.035907201399999998,
-                            coefficient: 0.80275226915999998,
-                            charge_coefficient: -0.189664102196,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.33790830420000001,
-                            coefficient: -0.16838636323799999,
-                            charge_coefficient: -0.00042306665700000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.074725409199999995,
-                            coefficient: 0.98572107245200002,
-                            charge_coefficient: -0.173318747089,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 8.5431373852999997,
-                            coefficient: -0.011027263488999999,
-                            charge_coefficient: -1.0677418e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.0479809386999999,
-                            coefficient: 0.042287998500999999,
-                            charge_coefficient: 3.7166204999999997e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.92803721459999999,
-                            coefficient: 0.287114081711,
-                            charge_coefficient: 0.000238857286,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.383333914,
-                            coefficient: 0.57406434496699998,
-                            charge_coefficient: 0.0042713603869999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.15750313260000001,
-                            coefficient: 0.48200200878900001,
-                            charge_coefficient: 0.00044510483300000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.070005461399999996,
-                            coefficient: 0.59479393077499998,
-                            charge_coefficient: -0.11961186862500001,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 40,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.1180269979999999,
-                charge_squared: -0.0341739234,
-                cn_charge: 0.018625010899999999,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.5097879863,
-                            coefficient: 0.118930941506,
-                            charge_coefficient: 0.0010441424,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.34071631260000002,
-                            coefficient: -0.54695198673000001,
-                            charge_coefficient: -0.00066311349999999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.32247151619999997,
-                            coefficient: 0.056713009303000002,
-                            charge_coefficient: 0.036395100001999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.15647674089999999,
-                            coefficient: 0.27752734611500002,
-                            charge_coefficient: 0.0009832516999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.048482298799999997,
-                            coefficient: 0.77875616344200005,
-                            charge_coefficient: -0.27620374801499997,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.32159974079999998,
-                            coefficient: -0.14834285831399999,
-                            charge_coefficient: -0.0017448342999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1367038485,
-                            coefficient: 0.21627570641999999,
-                            charge_coefficient: 0.0039768740999999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.058886898399999998,
-                            coefficient: 0.96499700268999999,
-                            charge_coefficient: -0.34136069743199998,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 9.9445666726000006,
-                            coefficient: -0.012187539101000001,
-                            charge_coefficient: -0.00041036579999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.2820649381,
-                            coefficient: 0.068708735706000001,
-                            charge_coefficient: 0.000433344,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.93519626649999998,
-                            coefficient: 0.43976349433900003,
-                            charge_coefficient: 0.0014956116,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.37798626489999998,
-                            coefficient: 0.67628300265899999,
-                            charge_coefficient: 0.00059934240000000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.15569267000000001,
-                            coefficient: 0.46881489934100001,
-                            charge_coefficient: 0.00099437050000000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.063335661700000004,
-                            coefficient: 0.35297667493099999,
-                            charge_coefficient: -0.126800805011,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 41,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 2.0722043982999998,
-                charge_squared: -0.023471506600000001,
-                cn_charge: 0.11942694700000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.76521060679999997,
-                            coefficient: 0.091095314767000002,
-                            charge_coefficient: 0.00058088709900000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.42621515859999998,
-                            coefficient: -0.474771911396,
-                            charge_coefficient: -0.0012261270900000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.22015786000000001,
-                            coefficient: 0.062997454016000001,
-                            charge_coefficient: 0.015720624571,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.11076633180000001,
-                            coefficient: 0.40528840967000002,
-                            charge_coefficient: 0.00065785606900000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.047607952799999999,
-                            coefficient: 0.773347206339,
-                            charge_coefficient: -0.18017718343,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.37595766250000001,
-                            coefficient: -0.177590689183,
-                            charge_coefficient: -0.00084403957499999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.13216966390000001,
-                            coefficient: 0.31941120013500002,
-                            charge_coefficient: 0.003562636126,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.060470055100000003,
-                            coefficient: 0.93082653182200004,
-                            charge_coefficient: -0.190365809759,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 10.186593390700001,
-                            coefficient: -0.015729888001999998,
-                            charge_coefficient: -0.00016050063899999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.872447824,
-                            coefficient: 0.17400982339000001,
-                            charge_coefficient: 0.000137658481,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.89791175769999998,
-                            coefficient: 0.50603487141199999,
-                            charge_coefficient: 0.00048057744899999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.39383492959999999,
-                            coefficient: 0.69967338717500005,
-                            charge_coefficient: 0.00021579064100000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1625257896,
-                            coefficient: 0.41462867442899998,
-                            charge_coefficient: 0.0022636176659999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.073684957499999995,
-                            coefficient: 0.227908039619,
-                            charge_coefficient: -0.046932562424999998,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 42,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.1736062932,
-                charge_squared: 0.76846173659999994,
-                cn_charge: 0.019456579500000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.72095076280000003,
-                            coefficient: 0.15871837111199999,
-                            charge_coefficient: 0.00015028329999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.46310581080000002,
-                            coefficient: -0.57809422954199996,
-                            charge_coefficient: -0.0001130311,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.129454085,
-                            coefficient: 0.62270095704499995,
-                            charge_coefficient: 0.00017469290000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0456107839,
-                            coefficient: 0.28411478872099999,
-                            charge_coefficient: 0.000183046,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.036170126900000002,
-                            coefficient: 0.41489498113000001,
-                            charge_coefficient: -0.28332064452099998,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.3271246927,
-                            coefficient: -0.39617007793800002,
-                            charge_coefficient: -0.0089842860009999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2102661767,
-                            coefficient: 0.499781398248,
-                            charge_coefficient: 0.0024281721000000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.061519726800000001,
-                            coefficient: 0.77023880927400001,
-                            charge_coefficient: -0.29582827662799999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 11.4413105195,
-                            coefficient: -0.017907248002000001,
-                            charge_coefficient: -0.00036476610000000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.2668359146000001,
-                            coefficient: 0.057584775705999999,
-                            charge_coefficient: 0.00017805499999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.3099653506,
-                            coefficient: 0.48775279964899998,
-                            charge_coefficient: 0.0008172559,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.55602994719999999,
-                            coefficient: 0.68555839226899995,
-                            charge_coefficient: 0.0010180276999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2424854011,
-                            coefficient: 0.46960571994700001,
-                            charge_coefficient: 0.022331392602,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1100552828,
-                            coefficient: 0.26065434792600001,
-                            charge_coefficient: -0.045980084305000002,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 43,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.5110217881000001,
-                charge_squared: -0.087374885599999993,
-                cn_charge: 0.18618866689999999,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.97991539959999996,
-                            coefficient: 0.053279588075000002,
-                            charge_coefficient: 0.000106669355,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.45747736389999999,
-                            coefficient: -0.48812242882399998,
-                            charge_coefficient: -0.000823957014,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1136185334,
-                            coefficient: 0.63266794967499995,
-                            charge_coefficient: -1.7708247e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.32784162909999998,
-                            coefficient: 0.079813713002000006,
-                            charge_coefficient: 0.000136507599,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.048047597999999997,
-                            coefficient: 0.59351395657100003,
-                            charge_coefficient: -0.18476558056600001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.51009520750000004,
-                            coefficient: -0.13893625948900001,
-                            charge_coefficient: -0.0037608827219999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.10214507120000001,
-                            coefficient: 0.99030132575899998,
-                            charge_coefficient: -0.245345954152,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 13.293332315700001,
-                            coefficient: -0.018316401162999998,
-                            charge_coefficient: -0.00011583308000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.5203480247999996,
-                            coefficient: 0.038300807563999999,
-                            charge_coefficient: 0.00043386159700000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.6421850407,
-                            coefficient: 0.42409271769000001,
-                            charge_coefficient: 0.00035100722899999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.76706977160000001,
-                            coefficient: 0.64684947117900005,
-                            charge_coefficient: 0.00026103929099999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.34654460030000001,
-                            coefficient: 0.564512448853,
-                            charge_coefficient: 0.0066202132760000004,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.14094027819999999,
-                            coefficient: 0.28505154115699999,
-                            charge_coefficient: -0.0031499986580000002,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 44,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.5285170138999999,
-                charge_squared: 0.23457037720000001,
-                cn_charge: -0.057393975200000003,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.0490528210000001,
-                            coefficient: 0.115859238603,
-                            charge_coefficient: 5.7497948999999998e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.60009981769999998,
-                            coefficient: -0.44380370917200002,
-                            charge_coefficient: -0.00013483312399999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1169604882,
-                            coefficient: 0.58211573855499998,
-                            charge_coefficient: -1.8921911999999999e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.083088756099999994,
-                            coefficient: 0.043544040442999997,
-                            charge_coefficient: 5.6856179000000002e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.039094436500000003,
-                            coefficient: 0.66997021428100001,
-                            charge_coefficient: -0.25347843572899997,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.52817216820000001,
-                            coefficient: -0.140356306451,
-                            charge_coefficient: -0.020278919885999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.13499468249999999,
-                            coefficient: 0.47571229238099999,
-                            charge_coefficient: 0.020875030730999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.041891442000000001,
-                            coefficient: 0.86833053736300003,
-                            charge_coefficient: -0.33116022613500001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 14.1570444463,
-                            coefficient: -0.018668757684999999,
-                            charge_coefficient: -7.9889701999999994e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.8624522400000001,
-                            coefficient: 0.052735995398000002,
-                            charge_coefficient: 0.00022231365600000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.720584372,
-                            coefficient: 0.45273210901200001,
-                            charge_coefficient: 0.000943012683,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.80929938079999997,
-                            coefficient: 0.63488236647600005,
-                            charge_coefficient: 0.00041076845299999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.35417392759999999,
-                            coefficient: 0.55922736160499997,
-                            charge_coefficient: 0.01254711777,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.135827105,
-                            coefficient: 0.27584990214799998,
-                            charge_coefficient: -0.021884978688,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 45,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.6948373822,
-                charge_squared: 0.39160565339999998,
-                cn_charge: 0.083452161499999997,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.0638439171,
-                            coefficient: 0.198674243463,
-                            charge_coefficient: 6.2108823e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.70143099050000002,
-                            coefficient: -0.53014328894399998,
-                            charge_coefficient: -0.000121662349,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.13565985550000001,
-                            coefficient: 0.532445650587,
-                            charge_coefficient: 1.7849146000000001e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.070751314499999995,
-                            coefficient: 0.114915171525,
-                            charge_coefficient: 0.00014638535299999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.046311474499999998,
-                            coefficient: 0.61868632657900002,
-                            charge_coefficient: -0.211161571312,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.51903475030000001,
-                            coefficient: -0.19040531789099999,
-                            charge_coefficient: -0.00079385521200000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.14222182680000001,
-                            coefficient: 0.55824411447300004,
-                            charge_coefficient: 0.01049594066,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.048224321200000003,
-                            coefficient: 0.80753286222599996,
-                            charge_coefficient: -0.26253786098199999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 17.2924775412,
-                            coefficient: -0.017690775822000002,
-                            charge_coefficient: -3.4814168000000002e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 5.2210068778999998,
-                            coefficient: 0.050349473415999997,
-                            charge_coefficient: 0.00012572345799999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.8065158474,
-                            coefficient: 0.54170902167900004,
-                            charge_coefficient: 0.00041149098899999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.79134788869999995,
-                            coefficient: 0.66987979190299995,
-                            charge_coefficient: 0.00014511703699999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.33822337749999998,
-                            coefficient: 0.47596965909400002,
-                            charge_coefficient: 0.015343168962,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.13169721919999999,
-                            coefficient: 0.16857417011799999,
-                            charge_coefficient: -0.001928695769,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 46,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: -0.51766346090000004,
-                charge_squared: 0.117571749,
-                cn_charge: 0.77609177490000003,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.0307143488999999,
-                            coefficient: 0.16026553617600001,
-                            charge_coefficient: 4.4303374999999998e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.65585016060000001,
-                            coefficient: -0.53458201277600004,
-                            charge_coefficient: -0.000148802866,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.14754637870000001,
-                            coefficient: 0.47897268023299999,
-                            charge_coefficient: 1.3105916999999999e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0679238016,
-                            coefficient: 0.65867393692099996,
-                            charge_coefficient: 0.00011789647600000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.023796325399999999,
-                            coefficient: 0.158968065794,
-                            charge_coefficient: -0.252644164166,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.62190428129999997,
-                            coefficient: -0.19806575732000001,
-                            charge_coefficient: -0.0028237375540000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.13467043370000001,
-                            coefficient: 0.79194053328400005,
-                            charge_coefficient: 0.0083126367150000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.052133137500000003,
-                            coefficient: 0.57758129083200005,
-                            charge_coefficient: -0.41293596407700001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 18.2122687355,
-                            coefficient: -0.016034958179000001,
-                            charge_coefficient: -0.00011123199699999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.4815473037000002,
-                            coefficient: 0.124874563693,
-                            charge_coefficient: 0.000307086973,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.7547653831000001,
-                            coefficient: 0.55163018966400001,
-                            charge_coefficient: 0.023288788533,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.81459760290000005,
-                            coefficient: 0.62738743853400003,
-                            charge_coefficient: 0.0011611959230000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.36258092860000002,
-                            coefficient: 0.495468181048,
-                            charge_coefficient: 0.00054647320399999995,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.13683858979999999,
-                            coefficient: 0.20186540280500001,
-                            charge_coefficient: -0.10258266497,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 47,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.5077143340000001,
-                charge_squared: -0.095692978499999998,
-                cn_charge: 0.1111065737,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.4148268402999999,
-                            coefficient: 0.057019840491999998,
-                            charge_coefficient: 8.4724728999999998e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.65891369609999995,
-                            coefficient: -0.39389323872400001,
-                            charge_coefficient: -0.000374268835,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1305217894,
-                            coefficient: 0.62295473519199995,
-                            charge_coefficient: 2.4390710000000001e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.073714542899999999,
-                            coefficient: 0.076887175990000001,
-                            charge_coefficient: 0.00019625024699999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.041698050399999999,
-                            coefficient: 0.66903857463399996,
-                            charge_coefficient: -0.29904588234000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.57363213079999997,
-                            coefficient: -0.24033613996,
-                            charge_coefficient: -0.0021402867799999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.16107386470000001,
-                            coefficient: 0.67087560059200002,
-                            charge_coefficient: 0.015945650708000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.074232809900000002,
-                            coefficient: 0.70154434525499998,
-                            charge_coefficient: -0.23178311235599999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 17.5585677782,
-                            coefficient: -0.019667280137999999,
-                            charge_coefficient: -5.5464175999999998e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.4902865409999997,
-                            coefficient: 0.050986461486000001,
-                            charge_coefficient: 0.000234418771,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.2973209591999999,
-                            coefficient: 0.46018866841299999,
-                            charge_coefficient: 0.00062548162899999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0677358096,
-                            coefficient: 0.67531367333699999,
-                            charge_coefficient: 0.00048494433099999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.44200185939999997,
-                            coefficient: 0.536515637313,
-                            charge_coefficient: 0.000904287309,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.16825425090000001,
-                            coefficient: 0.20332826125299999,
-                            charge_coefficient: -0.00317734148,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 48,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.7556728539999999,
-                charge_squared: 0.2552858006,
-                cn_charge: 0.16470067190000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.6110073208,
-                            coefficient: 0.120073649788,
-                            charge_coefficient: 0.0010232055909999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.79787542219999996,
-                            coefficient: -0.44116059128200003,
-                            charge_coefficient: -0.000273274977,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.21825509209999999,
-                            coefficient: 0.040275211940999998,
-                            charge_coefficient: 0.0022275069760000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.12810622229999999,
-                            coefficient: 0.71529941859400004,
-                            charge_coefficient: 0.0027212500990000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.045919540199999997,
-                            coefficient: 0.52695758879499999,
-                            charge_coefficient: -0.20376449165400001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.75536532170000004,
-                            coefficient: -0.105636193871,
-                            charge_coefficient: -0.0051991072780000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1613980777,
-                            coefficient: 0.44357135393000002,
-                            charge_coefficient: 0.003934644367,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.044304223400000002,
-                            coefficient: 0.88999182497200002,
-                            charge_coefficient: -0.37546858473799999,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 49,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.9338445142,
-                charge_squared: 0.044968782300000003,
-                cn_charge: -0.0228253273,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.3312962151000001,
-                            coefficient: 0.37007622394900003,
-                            charge_coefficient: 0.0044484068010000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.95316690449999997,
-                            coefficient: -0.69858983739199998,
-                            charge_coefficient: -0.0036391498000000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.31933246929999998,
-                            coefficient: 0.165335051722,
-                            charge_coefficient: 0.0062809043009999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1437739173,
-                            coefficient: 0.444943516958,
-                            charge_coefficient: 0.003743162,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.061230433000000001,
-                            coefficient: 0.38691784005099999,
-                            charge_coefficient: -0.10611040661399999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.4427843003,
-                            coefficient: 0.24808283721800001,
-                            charge_coefficient: 0.0059695649,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.2093296929999999,
-                            coefficient: -0.36256192542600002,
-                            charge_coefficient: -0.0078006600009999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1921867827,
-                            coefficient: 0.395250214928,
-                            charge_coefficient: 0.0031684845999999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.061123873799999999,
-                            coefficient: 0.80670999975799995,
-                            charge_coefficient: -0.226569924516,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.1036681014,
-                            coefficient: 0.26898218611699998,
-                            charge_coefficient: 0.15880477631000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.080215656600000004,
-                            coefficient: 0.96314515186000005,
-                            charge_coefficient: -0.37929680582399999,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 50,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.87735598609999998,
-                charge_squared: -0.0474013379,
-                cn_charge: 0.041215796999999998,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.2727327462,
-                            coefficient: 0.21727954951699999,
-                            charge_coefficient: 0.0027773983,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.2011451234999999,
-                            coefficient: -0.63399592494900003,
-                            charge_coefficient: -0.0030385424000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.42135171329999999,
-                            coefficient: 0.121549617609,
-                            charge_coefficient: 0.0040284763999999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.18088634449999999,
-                            coefficient: 0.55182759674299997,
-                            charge_coefficient: 0.0031375115000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.13353725259999999,
-                            coefficient: 0.36162940602799998,
-                            charge_coefficient: 0.0027420114000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.048817929400000001,
-                            coefficient: 0.31745067512500003,
-                            charge_coefficient: -0.10423292230800001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.3108181034999999,
-                            coefficient: 0.126154994508,
-                            charge_coefficient: 0.0020592547999999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.6014828842,
-                            coefficient: -0.278173927017,
-                            charge_coefficient: -0.0026780331999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.21808519009999999,
-                            coefficient: 0.73648206244600001,
-                            charge_coefficient: 0.0060137181,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.080562809900000004,
-                            coefficient: 0.49048283403100001,
-                            charge_coefficient: 0.0028744513000000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.059328879500000001,
-                            coefficient: 0.351745568422,
-                            charge_coefficient: -0.27636146061700001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.1929955327,
-                            coefficient: 0.56360947512500004,
-                            charge_coefficient: 0.088126971104000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.089052803799999997,
-                            coefficient: 0.82604137883600004,
-                            charge_coefficient: -0.40626127501800002,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 51,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.37399923159999998,
-                charge_squared: 0.56137916509999997,
-                cn_charge: 0.033792391099999999,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.9506458255000001,
-                            coefficient: 0.41873337023200002,
-                            charge_coefficient: 0.0020890583000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.4010102527999999,
-                            coefficient: -0.73539747095600005,
-                            charge_coefficient: -0.0046038674000000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.3381446226,
-                            coefficient: 0.15365944721200001,
-                            charge_coefficient: 0.0026195412,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2232807839,
-                            coefficient: 0.253751177519,
-                            charge_coefficient: 0.0026763730000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.14647522069999999,
-                            coefficient: 0.41971961193200003,
-                            charge_coefficient: 0.0027990621999999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.051182862000000003,
-                            coefficient: 0.14031210181100001,
-                            charge_coefficient: 0.0015960338,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.0686051624999999,
-                            coefficient: 0.16983966801799999,
-                            charge_coefficient: 0.0027896759,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.3877670527999999,
-                            coefficient: -0.39529118734099999,
-                            charge_coefficient: -0.0043782722,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.27841283,
-                            coefficient: 0.60340591806300004,
-                            charge_coefficient: 0.0043537545999999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.13257258180000001,
-                            coefficient: 0.57903991466100002,
-                            charge_coefficient: 0.0037499262999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.055934751400000003,
-                            coefficient: 0.33987268153599998,
-                            charge_coefficient: -0.33319747043499998,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.18577226729999999,
-                            coefficient: 0.96499540006499995,
-                            charge_coefficient: 0.047339567503000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.15652799070000001,
-                            coefficient: 0.262266806618,
-                            charge_coefficient: -0.065765386504000004,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 52,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.45179481700000002,
-                charge_squared: 0.25264773400000001,
-                cn_charge: -0.036929541099999998,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.2679141921000001,
-                            coefficient: 0.33157135841199997,
-                            charge_coefficient: 0.00098249752300000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.5930708310999999,
-                            coefficient: -0.63327588136900004,
-                            charge_coefficient: -0.00082849609300000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.33559322219999999,
-                            coefficient: 0.097401482666999994,
-                            charge_coefficient: 0.015977351691000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2189037043,
-                            coefficient: 0.655590756203,
-                            charge_coefficient: 0.00092849757100000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.18045505149999999,
-                            coefficient: 0.034717093175999997,
-                            charge_coefficient: 0.001294758661,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0784602088,
-                            coefficient: 0.22029645333799999,
-                            charge_coefficient: -0.037089157195,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.3208698414,
-                            coefficient: 0.19451719720300001,
-                            charge_coefficient: 0.0039153061439999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.5520446211000001,
-                            coefficient: -0.43496446212099998,
-                            charge_coefficient: -0.0033856182950000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.359610084,
-                            coefficient: 0.46252488499200001,
-                            charge_coefficient: 0.0045407902809999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.16583445059999999,
-                            coefficient: 0.67617092942900003,
-                            charge_coefficient: 0.0036147268819999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.065201439,
-                            coefficient: 0.319112177208,
-                            charge_coefficient: -0.23917909692700001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.1881948376,
-                            coefficient: 0.95672068134499999,
-                            charge_coefficient: 0.077396008491999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.041296628699999997,
-                            coefficient: 0.291007796953,
-                            charge_coefficient: -0.26271911505899997,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 53,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.30415563010000002,
-                charge_squared: -0.0478303905,
-                cn_charge: 0.043537938999999998,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.5829786024999999,
-                            coefficient: 0.333163793519,
-                            charge_coefficient: 0.0027514173,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.6352048002999999,
-                            coefficient: -0.73248616374200004,
-                            charge_coefficient: -0.001400784,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.3339789084,
-                            coefficient: 0.36588772002100001,
-                            charge_coefficient: 0.015765111801000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.27197302340000001,
-                            coefficient: 0.251637961814,
-                            charge_coefficient: 0.0021833960999999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.20802333179999999,
-                            coefficient: 0.27984283001600002,
-                            charge_coefficient: 0.0023100527000000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.099593734500000003,
-                            coefficient: 0.277413787716,
-                            charge_coefficient: -0.042817786201999997,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.93714581789999996,
-                            coefficient: -0.54361851656500004,
-                            charge_coefficient: -0.0015704289000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.66474562290000005,
-                            coefficient: 0.60819424927300003,
-                            charge_coefficient: 0.0078364869010000004,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2148231135,
-                            coefficient: 0.48773181535799998,
-                            charge_coefficient: 0.005393116301,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.18879705120000001,
-                            coefficient: 0.104412125812,
-                            charge_coefficient: 0.0039582799000000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0827058985,
-                            coefficient: 0.29290689283499999,
-                            charge_coefficient: -0.15798129931900001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.24740290370000001,
-                            coefficient: 0.88846901945500001,
-                            charge_coefficient: 0.084379643404999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.12400238099999999,
-                            coefficient: 0.45893659852800001,
-                            charge_coefficient: -0.25979868471599998,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 54,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.32908072500000002,
-                charge_squared: 0.1495971686,
-                cn_charge: 0.17753581730000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.665608513,
-                            coefficient: 0.36055692147099999,
-                            charge_coefficient: 0.0046390594240000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.7642851869,
-                            coefficient: -0.72436746143899999,
-                            charge_coefficient: -0.000820674427,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.3876272308,
-                            coefficient: 0.438259592438,
-                            charge_coefficient: 0.002225741383,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.33629487819999998,
-                            coefficient: 0.081955924341999997,
-                            charge_coefficient: 0.00515422916,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.18023140330000001,
-                            coefficient: 0.37580810280600002,
-                            charge_coefficient: 0.0021118672239999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.071566567299999995,
-                            coefficient: 0.072598299943999994,
-                            charge_coefficient: -0.034965849096999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.0366864486,
-                            coefficient: -0.58230507943400001,
-                            charge_coefficient: -0.0027642590049999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.77269655150000005,
-                            coefficient: 0.64021625493300005,
-                            charge_coefficient: 0.0050038498070000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.27530713690000003,
-                            coefficient: 0.31854449822800002,
-                            charge_coefficient: 0.0046415928790000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1853956128,
-                            coefficient: 0.33619602159099998,
-                            charge_coefficient: 0.0034092191320000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.077471313799999997,
-                            coefficient: 0.19116898048700001,
-                            charge_coefficient: -0.104498435411,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.205756406,
-                            coefficient: 0.59693366675600001,
-                            charge_coefficient: 0.074748980191,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.065863547300000005,
-                            coefficient: 0.80229059417000004,
-                            charge_coefficient: -0.48634923326099999,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 55,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.9181133121,
-                charge_squared: -0.8369485378,
-                cn_charge: 0.28048617219999999,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.34948615529999999,
-                            coefficient: 0.54111653875900001,
-                            charge_coefficient: 0.0051671294389999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.29221195020000001,
-                            coefficient: -0.70719094680399996,
-                            charge_coefficient: -0.0041640484970000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.023187689599999999,
-                            coefficient: 0.38894595022700001,
-                            charge_coefficient: 0.0052322062039999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.019826947099999999,
-                            coefficient: 0.236209449519,
-                            charge_coefficient: -0.13771069527900001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.12335304029999999,
-                            coefficient: -0.24095276934000001,
-                            charge_coefficient: -0.030604479861000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.098312652799999997,
-                            coefficient: 0.17467387944900001,
-                            charge_coefficient: 0.001354106303,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0214548993,
-                            coefficient: 0.95468884919899999,
-                            charge_coefficient: -0.18607922543300001,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 56,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.7899515459999999,
-                charge_squared: -0.1061959147,
-                cn_charge: 0.17101455409999999,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.41814108379999998,
-                            coefficient: 0.45397812559700002,
-                            charge_coefficient: 0.0020226966300000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.33391416540000002,
-                            coefficient: -0.65762922938099999,
-                            charge_coefficient: 0.00068172491000000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.035984120299999998,
-                            coefficient: 0.59615512184300001,
-                            charge_coefficient: 0.001647810421,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0276429238,
-                            coefficient: 0.077632009136999997,
-                            charge_coefficient: -0.13798720998200001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.13133647900000001,
-                            coefficient: -0.48164274402000001,
-                            charge_coefficient: -0.085885204832999995,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1072039199,
-                            coefficient: 0.62975023985599998,
-                            charge_coefficient: 0.00029167223199999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0269031219,
-                            coefficient: 0.609454594317,
-                            charge_coefficient: -0.19029971052200001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.34537063330000001,
-                            coefficient: -0.025622842635,
-                            charge_coefficient: 0.21271199372399999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.12353248610000001,
-                            coefficient: 0.83920516680599999,
-                            charge_coefficient: 0.003087109606,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.038603817499999998,
-                            coefficient: 0.54321097001200003,
-                            charge_coefficient: -0.143906644124,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 57,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 2.0844850962999999,
-                charge_squared: -0.017604433799999999,
-                cn_charge: 1.1089870351,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.44849148280000001,
-                            coefficient: 0.062078413498000001,
-                            charge_coefficient: 0.0012615966209999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.21721818640000001,
-                            coefficient: -0.48655957056299998,
-                            charge_coefficient: -0.0060203457489999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.084731306199999995,
-                            coefficient: 0.38879674817400001,
-                            charge_coefficient: 6.6532295000000006e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.034719833800000002,
-                            coefficient: 0.77989944446699999,
-                            charge_coefficient: -0.15916268973100001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.19660012830000001,
-                            coefficient: -0.27376159155200003,
-                            charge_coefficient: 0.00047946888399999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0612513295,
-                            coefficient: 0.96179758316999997,
-                            charge_coefficient: -0.15692772334899999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.9908101080999998,
-                            coefficient: -0.01671658367,
-                            charge_coefficient: -7.3758621000000006e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.46644264810000002,
-                            coefficient: 0.43231461674499999,
-                            charge_coefficient: 0.000291750397,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.3153067014,
-                            coefficient: -0.013768557383,
-                            charge_coefficient: 0.025286297438,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.173472974,
-                            coefficient: 0.62131797893999996,
-                            charge_coefficient: 0.00037285635500000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.064995502999999996,
-                            coefficient: 0.65314548444599996,
-                            charge_coefficient: -0.096481245532000007,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 58,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.91366901160000003,
-                charge_squared: 0.050288855700000003,
-                cn_charge: 0.2042327307,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 7.6267298509000003,
-                            coefficient: -0.119903633114,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.8419733113999999,
-                            coefficient: 0.17595100258099999,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.3375407638000001,
-                            coefficient: 0.21481958923899999,
-                            charge_coefficient: -0.0015623426619999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.4638722575,
-                            coefficient: -0.49359922734400002,
-                            charge_coefficient: -0.002749865153,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.28514680660000002,
-                            coefficient: -0.15818599294399999,
-                            charge_coefficient: -0.0025025341480000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.049382326300000001,
-                            coefficient: 0.77412658113099997,
-                            charge_coefficient: 0.002279709855,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.016639505700000001,
-                            coefficient: 0.201449592515,
-                            charge_coefficient: -0.013974019912000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.7032462711999998,
-                            coefficient: 0.10804109583300001,
-                            charge_coefficient: 0.0044259532459999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.82682940260000004,
-                            coefficient: -0.085284352273999997,
-                            charge_coefficient: -0.0055087260189999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.32417836119999999,
-                            coefficient: -0.20215842675199999,
-                            charge_coefficient: 0.021085518905,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.032321678700000002,
-                            coefficient: 0.96963171944899995,
-                            charge_coefficient: -0.070306133648999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 14.7744185697,
-                            coefficient: 0.018414175566000002,
-                            charge_coefficient: 0.0018931004660000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 8.4637344374999994,
-                            coefficient: -0.044536150743999997,
-                            charge_coefficient: 0.0018774052,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.0672731371999999,
-                            coefficient: -0.20255495983899999,
-                            charge_coefficient: -0.010686255827,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.0016722206000002,
-                            coefficient: -0.076302269818999999,
-                            charge_coefficient: 0.0010248208660000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.49582439350000002,
-                            coefficient: 0.527349153801,
-                            charge_coefficient: 0.023156786347999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.15770752439999999,
-                            coefficient: 0.77817787842999997,
-                            charge_coefficient: -0.016680026846,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0415553782,
-                            coefficient: 0.25916975284299998,
-                            charge_coefficient: -0.029204251409000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 33.245422616900001,
-                            coefficient: 0.058942189382999999,
-                            charge_coefficient: 0.004033734705,
-                        },
-                        QvszpPrimitive {
-                            exponent: 11.5647490556,
-                            coefficient: 0.25754208233499998,
-                            charge_coefficient: 0.012732098656,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.4433226936999999,
-                            coefficient: 0.50426234382000001,
-                            charge_coefficient: 0.010859349125000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.7498818630999999,
-                            coefficient: 0.57085647907500003,
-                            charge_coefficient: 0.017413883581999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.65204817049999997,
-                            coefficient: 0.50153554930800004,
-                            charge_coefficient: 0.0069287787010000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.24131527790000001,
-                            coefficient: 0.24916160806599999,
-                            charge_coefficient: 0.004889409194,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.081549704900000006,
-                            coefficient: 0.19084247138800001,
-                            charge_coefficient: -0.037317047467999999,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 59,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.84848983060000005,
-                charge_squared: -0.063799457000000004,
-                cn_charge: 0.1936009387,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 6.8152630044000002,
-                            coefficient: -0.16700027583900001,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.6176788571,
-                            coefficient: 0.223156953495,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.8259715274999999,
-                            coefficient: 0.25272603908199998,
-                            charge_coefficient: -0.0021499666249999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.62521111360000003,
-                            coefficient: -0.467752377123,
-                            charge_coefficient: -0.003843161191,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.31116095090000001,
-                            coefficient: -0.18755345892200001,
-                            charge_coefficient: -0.0023440196690000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.049715134500000001,
-                            coefficient: 0.75603456383800005,
-                            charge_coefficient: 0.0043746843880000004,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0116559097,
-                            coefficient: 0.181341068627,
-                            charge_coefficient: -0.024961280145999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 3.6132621171000001,
-                            coefficient: 0.095035063018999999,
-                            charge_coefficient: 0.0047395625470000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0845784006999999,
-                            coefficient: -0.073267487133000006,
-                            charge_coefficient: -0.0046730924660000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.20672848220000001,
-                            coefficient: -0.30183150769200001,
-                            charge_coefficient: 0.011709768707000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.044096827800000002,
-                            coefficient: 0.94577901916399998,
-                            charge_coefficient: -0.026130118995,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 11.528637225000001,
-                            coefficient: -0.015836510480999998,
-                            charge_coefficient: 0.0038678903140000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.5324225317,
-                            coefficient: -0.22820214164700001,
-                            charge_coefficient: -0.014634784397,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.812784913,
-                            coefficient: -0.082652759482999993,
-                            charge_coefficient: 0.0016761063440000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.53387768530000002,
-                            coefficient: 0.55002842998699997,
-                            charge_coefficient: 0.031287800281999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.17747792330000001,
-                            coefficient: 0.747158740032,
-                            charge_coefficient: -0.018215033538000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.053424016999999997,
-                            coefficient: 0.282955919241,
-                            charge_coefficient: -0.034017143164999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 38.3851186825,
-                            coefficient: 0.052364382044999998,
-                            charge_coefficient: 0.003746285495,
-                        },
-                        QvszpPrimitive {
-                            exponent: 13.7951061925,
-                            coefficient: 0.23976366948300001,
-                            charge_coefficient: 0.010172992265,
-                        },
-                        QvszpPrimitive {
-                            exponent: 5.1605007759000001,
-                            coefficient: 0.53816356064199999,
-                            charge_coefficient: 0.010719156574000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.9208967128000001,
-                            coefficient: 0.61258581429699999,
-                            charge_coefficient: 0.016991331336000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.69470165220000002,
-                            coefficient: 0.47555970540600001,
-                            charge_coefficient: 0.006267154007,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.22496877430000001,
-                            coefficient: 0.19527390135799999,
-                            charge_coefficient: 0.0056691250969999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.081523572700000005,
-                            coefficient: 0.102961286171,
-                            charge_coefficient: -0.037349648084000001,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 60,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.56602179370000005,
-                charge_squared: -0.063599809699999996,
-                cn_charge: 0.2300270019,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 7.6309027914999996,
-                            coefficient: -0.128201274867,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.8166599570000002,
-                            coefficient: 0.18569191944300001,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.8462568112,
-                            coefficient: 0.17329404998,
-                            charge_coefficient: -0.002044864853,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.48654471100000002,
-                            coefficient: -0.47856106787399999,
-                            charge_coefficient: -0.0037794199560000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.26502004039999999,
-                            coefficient: -0.15641471765500001,
-                            charge_coefficient: -0.0022615226289999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.055394491599999998,
-                            coefficient: 0.78655551481399999,
-                            charge_coefficient: 0.0045225139289999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.020799875200000002,
-                            coefficient: 0.21655548699999999,
-                            charge_coefficient: -0.014808197996,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.6596927325999999,
-                            coefficient: 0.124334743405,
-                            charge_coefficient: 0.0049541097729999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.2301282056,
-                            coefficient: -0.12402162489,
-                            charge_coefficient: -0.0049250828329999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.18659178830000001,
-                            coefficient: -0.27433563429199997,
-                            charge_coefficient: 0.021115784671999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.042242659799999999,
-                            coefficient: 0.94546256821700003,
-                            charge_coefficient: -0.052064418506999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 9.9485076355000004,
-                            coefficient: -0.01892195822,
-                            charge_coefficient: 0.0039618811739999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.8490000570999996,
-                            coefficient: -0.20653928695400001,
-                            charge_coefficient: -0.014016023581999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.1138354422000001,
-                            coefficient: -0.082212361361000005,
-                            charge_coefficient: 0.0023165792779999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.55011221460000004,
-                            coefficient: 0.55084188972799997,
-                            charge_coefficient: 0.026694388693999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.165016786,
-                            coefficient: 0.73560417220700003,
-                            charge_coefficient: -0.018815435347999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.059675219500000001,
-                            coefficient: 0.325091255548,
-                            charge_coefficient: -0.032971928514999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 38.696607259499999,
-                            coefficient: 0.063908811854999997,
-                            charge_coefficient: 0.0035678555819999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 14.029856564699999,
-                            coefficient: 0.26486560731800002,
-                            charge_coefficient: 0.010519525651999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 5.4681679721999998,
-                            coefficient: 0.54038134030600005,
-                            charge_coefficient: 0.012585295971999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.0966146329000002,
-                            coefficient: 0.62389379480999996,
-                            charge_coefficient: 0.020321909807999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.7752501074,
-                            coefficient: 0.45502907338300003,
-                            charge_coefficient: 0.0072178995969999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2750390721,
-                            coefficient: 0.18411528666900001,
-                            charge_coefficient: 0.0039082276400000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.091386366499999996,
-                            coefficient: 0.059636543026000001,
-                            charge_coefficient: -0.032810077979999998,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 61,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.50641701059999999,
-                charge_squared: -0.053151852999999999,
-                cn_charge: 0.1460300571,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 8.3733147950000006,
-                            coefficient: -0.12760889317999999,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.9784105549,
-                            coefficient: 0.203606479512,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.8364187166999999,
-                            coefficient: 0.17419520513199999,
-                            charge_coefficient: -0.0020266266600000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.54664301049999997,
-                            coefficient: -0.49239450935200002,
-                            charge_coefficient: -0.004145388927,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.29166814839999999,
-                            coefficient: -0.143935282508,
-                            charge_coefficient: -0.0020820021730000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.060080948600000003,
-                            coefficient: 0.78025830974499999,
-                            charge_coefficient: 0.0028961689299999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.016288979299999999,
-                            coefficient: 0.19985908554699999,
-                            charge_coefficient: -0.017087869504999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 3.4068105153000001,
-                            coefficient: 0.091300040306999994,
-                            charge_coefficient: 0.0046610408959999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0173993223,
-                            coefficient: -0.0799834242,
-                            charge_coefficient: -0.0042202372519999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.23543231140000001,
-                            coefficient: -0.27026636856699998,
-                            charge_coefficient: 0.011089754203000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.043838917099999999,
-                            coefficient: 0.95510368259900003,
-                            charge_coefficient: -0.028017067964000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 11.041055202000001,
-                            coefficient: -0.03354089314,
-                            charge_coefficient: 0.001815500005,
-                        },
-                        QvszpPrimitive {
-                            exponent: 8.1952063079999995,
-                            coefficient: 0.025138345738000001,
-                            charge_coefficient: 0.0061886938569999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 5.1526805954999997,
-                            coefficient: -0.21176585678400001,
-                            charge_coefficient: -0.015421979087,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.6731743259,
-                            coefficient: -0.082546580097,
-                            charge_coefficient: 0.001681090666,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.5468765162,
-                            coefficient: 0.50331256731999996,
-                            charge_coefficient: 0.022895697813999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1902246725,
-                            coefficient: 0.78017428624100005,
-                            charge_coefficient: -0.016581918484000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.046346756099999997,
-                            coefficient: 0.290841707364,
-                            charge_coefficient: -0.025267011421000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 40.992400765299998,
-                            coefficient: 0.068144643719999995,
-                            charge_coefficient: 0.0037441573170000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 14.6848383748,
-                            coefficient: 0.28583404436400001,
-                            charge_coefficient: 0.010996967311,
-                        },
-                        QvszpPrimitive {
-                            exponent: 5.6541300606,
-                            coefficient: 0.55478738893199997,
-                            charge_coefficient: 0.018031064094000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.2121225790999999,
-                            coefficient: 0.60649053238399997,
-                            charge_coefficient: 0.018451989982999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.84010584779999997,
-                            coefficient: 0.446180882916,
-                            charge_coefficient: 0.0073689325019999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.31233768709999998,
-                            coefficient: 0.18207415680399999,
-                            charge_coefficient: 0.0031214405090000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.085289156899999996,
-                            coefficient: 0.076203772675000003,
-                            charge_coefficient: -0.030480109806000001,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 62,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.47319088929999997,
-                charge_squared: -0.096873135999999999,
-                cn_charge: 0.1738570015,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 9.9693675743999997,
-                            coefficient: -0.073464002064,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.1845090194000001,
-                            coefficient: 0.144557390147,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.5756556241999999,
-                            coefficient: 0.115361362592,
-                            charge_coefficient: -0.001900952917,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.41838873640000002,
-                            coefficient: -0.51612764593500005,
-                            charge_coefficient: -0.004410587683,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.52671287919999998,
-                            coefficient: -0.102551420027,
-                            charge_coefficient: -0.0017718617950000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.078144721200000003,
-                            coefficient: 0.82259973193199998,
-                            charge_coefficient: 0.0027363919999999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.021891207499999999,
-                            coefficient: 0.082602044479999998,
-                            charge_coefficient: -0.035318187491999997,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 3.9012494139,
-                            coefficient: 0.29997210590099999,
-                            charge_coefficient: 0.0099797568679999994,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.064329654,
-                            coefficient: -0.45942343678899999,
-                            charge_coefficient: -0.013233842857,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.25721842160000002,
-                            coefficient: -0.207230359916,
-                            charge_coefficient: 0.062960597829000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1438422298,
-                            coefficient: 0.80993976278500002,
-                            charge_coefficient: -0.073907761539,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 11.3316952182,
-                            coefficient: -0.052231423976000002,
-                            charge_coefficient: 0.0014733648309999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 5.2638412227,
-                            coefficient: -0.21412328269600001,
-                            charge_coefficient: -0.018835649804000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.0188848744999999,
-                            coefficient: -0.077519893990000005,
-                            charge_coefficient: 0.001933287959,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.61971130129999996,
-                            coefficient: 0.54967784485799998,
-                            charge_coefficient: 0.033285922922,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.21583381569999999,
-                            coefficient: 0.79517088580200002,
-                            charge_coefficient: -0.026280563502999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.056688934500000003,
-                            coefficient: 0.10474394225399999,
-                            charge_coefficient: -0.035137272657,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 45.509138614000001,
-                            coefficient: 0.066315898580999996,
-                            charge_coefficient: 0.0027144695370000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 16.349566735,
-                            coefficient: 0.292111569894,
-                            charge_coefficient: 0.0096557805680000004,
-                        },
-                        QvszpPrimitive {
-                            exponent: 6.2992633282000003,
-                            coefficient: 0.57640086076200003,
-                            charge_coefficient: 0.013563234089999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.4682328550000001,
-                            coefficient: 0.615799123344,
-                            charge_coefficient: 0.022091167208000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.96197664329999999,
-                            coefficient: 0.42390389676099999,
-                            charge_coefficient: 0.0084464349169999994,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.35783517339999998,
-                            coefficient: 0.135868079935,
-                            charge_coefficient: 0.0077146191229999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.053619528200000002,
-                            coefficient: 0.025920472548,
-                            charge_coefficient: -0.0079459755699999995,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 63,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.1891855140000001,
-                charge_squared: -0.13371990419999999,
-                cn_charge: 0.11105520720000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 9.3751438181999998,
-                            coefficient: -0.136693475254,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.6452527675999997,
-                            coefficient: 0.189226545325,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.1863117141999999,
-                            coefficient: 0.20860287767800001,
-                            charge_coefficient: -0.001697317291,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.61427490699999998,
-                            coefficient: -0.501265349847,
-                            charge_coefficient: -0.0039469393580000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.33213650300000003,
-                            coefficient: -0.11246605331499999,
-                            charge_coefficient: -0.0015167254150000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.056228212100000001,
-                            coefficient: 0.75820002756100002,
-                            charge_coefficient: 0.0025276888439999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.015752237700000001,
-                            coefficient: 0.25141639145900002,
-                            charge_coefficient: -0.034734026659000002,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.1484660488,
-                            coefficient: 0.085795919738999998,
-                            charge_coefficient: 0.004915831824,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.87720740679999998,
-                            coefficient: -0.088921997949999998,
-                            charge_coefficient: -0.003945119849,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.21943291340000001,
-                            coefficient: -0.30559902060299998,
-                            charge_coefficient: 0.015349157214,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.051960578200000003,
-                            coefficient: 0.944108668027,
-                            charge_coefficient: -0.038687867509000003,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 13.4474016699,
-                            coefficient: -0.041661676548000001,
-                            charge_coefficient: 0.0023932157730000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.9155146590000003,
-                            coefficient: -0.19733876431299999,
-                            charge_coefficient: -0.010985189043000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.95262275159999998,
-                            coefficient: -0.089790831680999994,
-                            charge_coefficient: 0.0014636303089999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.568389425,
-                            coefficient: 0.59265953959100004,
-                            charge_coefficient: 0.029312469436999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1704700455,
-                            coefficient: 0.74273407833000005,
-                            charge_coefficient: -0.028248419136,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.041934836400000002,
-                            coefficient: 0.219909259405,
-                            charge_coefficient: -0.027908265278,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 46.264773965099998,
-                            coefficient: 0.067660865025000003,
-                            charge_coefficient: 0.0027672881939999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 16.7240709127,
-                            coefficient: 0.293108408998,
-                            charge_coefficient: 0.0081994765459999994,
-                        },
-                        QvszpPrimitive {
-                            exponent: 6.5316581337999997,
-                            coefficient: 0.54968309216099998,
-                            charge_coefficient: 0.012488775286,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.5835877894000001,
-                            coefficient: 0.60513675079700002,
-                            charge_coefficient: 0.017815356035,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.96673856130000002,
-                            coefficient: 0.45712348865399999,
-                            charge_coefficient: 0.0049806432859999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.32340774220000001,
-                            coefficient: 0.170142977848,
-                            charge_coefficient: 0.0036976780310000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0577771911,
-                            coefficient: 0.057069800732999998,
-                            charge_coefficient: -0.022743829707,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 64,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.50710987949999997,
-                charge_squared: -0.054247144300000001,
-                cn_charge: 0.1062222399,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 9.3354451209999993,
-                            coefficient: -0.115482985772,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.4082279966,
-                            coefficient: 0.180790568421,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.9558022299,
-                            coefficient: 0.196003108402,
-                            charge_coefficient: -0.0018119008249999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.64197047070000002,
-                            coefficient: -0.45741815758799997,
-                            charge_coefficient: -0.0048885283670000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.39096322989999999,
-                            coefficient: -0.13897178579899999,
-                            charge_coefficient: -0.0025711717149999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.050723670899999997,
-                            coefficient: 0.80673522950999998,
-                            charge_coefficient: 0.0034868906860000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.016750161999999999,
-                            coefficient: 0.19024976529099999,
-                            charge_coefficient: -0.031539152533999998,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.8330520628000002,
-                            coefficient: 0.073830400081999994,
-                            charge_coefficient: 0.0045797696129999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0860843853,
-                            coefficient: -0.081138824496000003,
-                            charge_coefficient: -0.0032423574870000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.19514186529999999,
-                            coefficient: -0.217485516977,
-                            charge_coefficient: 0.011058291417,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.035653315599999999,
-                            coefficient: 0.96987917447899996,
-                            charge_coefficient: -0.032693180544,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 16.3899702127,
-                            coefficient: -0.033612539189999999,
-                            charge_coefficient: 0.0020862248060000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 5.1480753750000003,
-                            coefficient: -0.202759195822,
-                            charge_coefficient: -0.014395328754,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0766426775,
-                            coefficient: -0.083978320277000001,
-                            charge_coefficient: 0.0018251792880000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.6356283506,
-                            coefficient: 0.56395890181399999,
-                            charge_coefficient: 0.035766673010999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.17422101479999999,
-                            coefficient: 0.76293592938599997,
-                            charge_coefficient: -0.019633398643999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.045740705399999998,
-                            coefficient: 0.224912587818,
-                            charge_coefficient: -0.043685166673999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 50.244937708999998,
-                            coefficient: 0.067163212870000003,
-                            charge_coefficient: 0.0011854013419999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 18.392184281399999,
-                            coefficient: 0.28951673462400002,
-                            charge_coefficient: 0.0079934625479999993,
-                        },
-                        QvszpPrimitive {
-                            exponent: 7.2336473746000003,
-                            coefficient: 0.55298110364800002,
-                            charge_coefficient: 0.0079314825540000005,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.8799215847999999,
-                            coefficient: 0.60601907188399995,
-                            charge_coefficient: 0.015991806720000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.1110827857000001,
-                            coefficient: 0.448635082691,
-                            charge_coefficient: 0.0037794454420000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.38871704889999997,
-                            coefficient: 0.186885300408,
-                            charge_coefficient: 0.0033572545140000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0886370135,
-                            coefficient: 0.049217819955999997,
-                            charge_coefficient: -0.027815824291000001,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 65,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.582492542,
-                charge_squared: -0.040915754800000002,
-                cn_charge: 0.083773140100000004,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 8.7654853412999998,
-                            coefficient: -0.099241068486999998,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.7787856153999999,
-                            coefficient: 0.17455220715200001,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.2842716813999999,
-                            coefficient: 0.123123291991,
-                            charge_coefficient: -0.001803479529,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.53268789579999998,
-                            coefficient: -0.45436118086900001,
-                            charge_coefficient: -0.0039385221769999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.33868536030000002,
-                            coefficient: -0.10632370519000001,
-                            charge_coefficient: -0.0020792226729999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.054568774299999998,
-                            coefficient: 0.83476462770899995,
-                            charge_coefficient: 0.0030631556450000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0137134336,
-                            coefficient: 0.17303928927699999,
-                            charge_coefficient: -0.029951030500999998,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 3.4731633241000002,
-                            coefficient: 0.082994660755999997,
-                            charge_coefficient: 0.0053009739080000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0980371362000001,
-                            coefficient: -0.086538262022000004,
-                            charge_coefficient: -0.0048988612679999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2233108724,
-                            coefficient: -0.30694267815699999,
-                            charge_coefficient: 0.011687457956,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.056144953400000003,
-                            coefficient: 0.94414469644099996,
-                            charge_coefficient: -0.033437602302999997,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 18.425737620500001,
-                            coefficient: -0.046827120375000003,
-                            charge_coefficient: 0.001868399327,
-                        },
-                        QvszpPrimitive {
-                            exponent: 7.8527478855000004,
-                            coefficient: 0.018584122647,
-                            charge_coefficient: 0.0046141402309999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 5.6417234047999996,
-                            coefficient: -0.22458631984300001,
-                            charge_coefficient: -0.016134425955999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.4415445816000001,
-                            coefficient: -0.066764973404999997,
-                            charge_coefficient: 0.0017474215380000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.69895224060000005,
-                            coefficient: 0.51317955112900004,
-                            charge_coefficient: 0.026099988995999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.19123586179999999,
-                            coefficient: 0.78159076742800004,
-                            charge_coefficient: -0.015267327472999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.042964165899999997,
-                            coefficient: 0.26139605012799999,
-                            charge_coefficient: -0.046739809239999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 50.892367524400001,
-                            coefficient: 0.072075055999999998,
-                            charge_coefficient: 0.0026722855679999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 18.484903209700001,
-                            coefficient: 0.31111400069200001,
-                            charge_coefficient: 0.0086670784330000004,
-                        },
-                        QvszpPrimitive {
-                            exponent: 7.1344626226000001,
-                            coefficient: 0.57537641283499996,
-                            charge_coefficient: 0.010581661484999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.7457406431,
-                            coefficient: 0.60906976723899997,
-                            charge_coefficient: 0.014963341563000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0187331257000001,
-                            coefficient: 0.41467678144100001,
-                            charge_coefficient: 0.0046395345709999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.35644678969999999,
-                            coefficient: 0.14637697218500001,
-                            charge_coefficient: 0.0032732960869999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.078313629900000001,
-                            coefficient: 0.051051111759999997,
-                            charge_coefficient: -0.028334162927999999,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 66,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.77166508140000001,
-                charge_squared: -0.050047794600000001,
-                cn_charge: 0.15406078519999999,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 9.9130613806000003,
-                            coefficient: -0.103118106408,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.6415489128000003,
-                            coefficient: 0.16539448113999999,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.4166391805999998,
-                            coefficient: 0.12270703218200001,
-                            charge_coefficient: -0.00093614147999999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.54859679969999997,
-                            coefficient: -0.41410259226200002,
-                            charge_coefficient: -0.0033707942580000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.336552183,
-                            coefficient: -0.156225414664,
-                            charge_coefficient: -0.0011914002899999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.058287098799999999,
-                            coefficient: 0.86014792738900003,
-                            charge_coefficient: 0.0033648973970000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.015313163100000001,
-                            coefficient: 0.105889149091,
-                            charge_coefficient: -0.026082354195000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 4.0458013975,
-                            coefficient: 0.070619061031000005,
-                            charge_coefficient: 0.0047283475740000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.92226517409999997,
-                            coefficient: -0.098388263037000004,
-                            charge_coefficient: -0.0038100095260000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1873489341,
-                            coefficient: -0.26790920170299998,
-                            charge_coefficient: 0.014671152146,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.050955105700000003,
-                            coefficient: 0.95580194473500002,
-                            charge_coefficient: -0.038344510083000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 28.7701535729,
-                            coefficient: -0.035831095372000001,
-                            charge_coefficient: 0.001384615174,
-                        },
-                        QvszpPrimitive {
-                            exponent: 6.6923660666,
-                            coefficient: -0.215823971467,
-                            charge_coefficient: -0.010312337683,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.5046639454999999,
-                            coefficient: -0.046444366297000002,
-                            charge_coefficient: 0.0025942926680000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.65990770840000001,
-                            coefficient: 0.51013285840199996,
-                            charge_coefficient: 0.026067555635999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.22462004490000001,
-                            coefficient: 0.65851344003599999,
-                            charge_coefficient: -0.023645348635000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.062335940100000001,
-                            coefficient: 0.50606677707100001,
-                            charge_coefficient: -0.048700090956000003,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 57.471167511200001,
-                            coefficient: 0.063144354422000004,
-                            charge_coefficient: 0.0017727287449999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 21.208142490699998,
-                            coefficient: 0.28820173253100001,
-                            charge_coefficient: 0.0059428094809999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 8.3832151001999993,
-                            coefficient: 0.53736552173700003,
-                            charge_coefficient: 0.011057474539,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.3403307445000001,
-                            coefficient: 0.61062755892300002,
-                            charge_coefficient: 0.011785630952,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.2593703704000001,
-                            coefficient: 0.46384400213799998,
-                            charge_coefficient: 0.0046188696019999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.43540470879999998,
-                            coefficient: 0.18315416594799999,
-                            charge_coefficient: 0.0030001144609999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.14355925110000001,
-                            coefficient: 0.051265245329000002,
-                            charge_coefficient: -0.020374440256999998,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 67,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.55095265940000004,
-                charge_squared: -0.090340966800000005,
-                cn_charge: 0.14497579420000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 10.120957989500001,
-                            coefficient: -0.119306626677,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 5.3611014862999999,
-                            coefficient: 0.168162151403,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.8221168551,
-                            coefficient: 0.12745205500599999,
-                            charge_coefficient: -0.001480908377,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.58638575479999999,
-                            coefficient: -0.44886516522199998,
-                            charge_coefficient: -0.0030091492759999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.283539606,
-                            coefficient: -0.124023253417,
-                            charge_coefficient: -0.0011979174459999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.063260940900000007,
-                            coefficient: 0.83654221524100003,
-                            charge_coefficient: 0.0027749812230000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0186268562,
-                            coefficient: 0.15677631046400001,
-                            charge_coefficient: -0.030701407869,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 3.7419041641000002,
-                            coefficient: 0.092826689103000001,
-                            charge_coefficient: 0.0047177818579999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0183065818000001,
-                            coefficient: -0.13750966453999999,
-                            charge_coefficient: -0.006110938168,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.18263120990000001,
-                            coefficient: -0.29375055783499998,
-                            charge_coefficient: 0.019934225366000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.062613002200000004,
-                            coefficient: 0.94137394680300002,
-                            charge_coefficient: -0.035569478193999998,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 29.924600721200001,
-                            coefficient: -0.038529419391999997,
-                            charge_coefficient: 0.0010873900160000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 6.6378039865999998,
-                            coefficient: -0.19329084154699999,
-                            charge_coefficient: -0.010126045699,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.4193965055,
-                            coefficient: -0.060281012975999998,
-                            charge_coefficient: 0.0020862716259999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.68846000640000005,
-                            coefficient: 0.50028442333400003,
-                            charge_coefficient: 0.031101321652999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1904244132,
-                            coefficient: 0.75851373147400003,
-                            charge_coefficient: -0.022014789072999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.049311427999999997,
-                            coefficient: 0.36317041292399999,
-                            charge_coefficient: -0.036925425791999998,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 62.586963771199997,
-                            coefficient: 0.056781899065000002,
-                            charge_coefficient: 0.002004533582,
-                        },
-                        QvszpPrimitive {
-                            exponent: 23.1237099515,
-                            coefficient: 0.27760857973300002,
-                            charge_coefficient: 0.0055728803029999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 9.1276994404000007,
-                            coefficient: 0.53160250955099997,
-                            charge_coefficient: 0.012444229449,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.6243016344000001,
-                            coefficient: 0.61009199629999999,
-                            charge_coefficient: 0.011473977203,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.3781838795000001,
-                            coefficient: 0.46863588483500002,
-                            charge_coefficient: 0.0033798041300000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.47702249590000001,
-                            coefficient: 0.206464167896,
-                            charge_coefficient: 0.0018430734439999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.13105179789999999,
-                            coefficient: 0.051466252114000001,
-                            charge_coefficient: -0.021928576355,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 68,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.31832372190000002,
-                charge_squared: -0.062413764300000001,
-                cn_charge: 0.093635931000000006,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 11.704901231599999,
-                            coefficient: -0.096127680973999999,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.8491277634000003,
-                            coefficient: 0.17795495318999999,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.7268784786000002,
-                            coefficient: 0.113766638883,
-                            charge_coefficient: -0.0012016544279999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.63694202600000005,
-                            coefficient: -0.44220547091399998,
-                            charge_coefficient: -0.0040821251879999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.4451189398,
-                            coefficient: -0.116711842797,
-                            charge_coefficient: -0.0011940175030000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.061179617200000001,
-                            coefficient: 0.845453338246,
-                            charge_coefficient: 0.003345082228,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0164493522,
-                            coefficient: 0.14896300063000001,
-                            charge_coefficient: -0.026542229327999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.5540988595999998,
-                            coefficient: 0.130949701526,
-                            charge_coefficient: 0.0065122675619999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.1021463158,
-                            coefficient: -0.18278135867100001,
-                            charge_coefficient: -0.0056306754759999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2111850582,
-                            coefficient: -0.243882066723,
-                            charge_coefficient: 0.017309933743000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.057179413700000001,
-                            coefficient: 0.94337939776299995,
-                            charge_coefficient: -0.043785192546000003,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 39.163463840399999,
-                            coefficient: -0.036258322367000002,
-                            charge_coefficient: 0.0010199013380000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 8.4947810489000002,
-                            coefficient: -0.15686459340700001,
-                            charge_coefficient: -0.012817663068,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.3164897433,
-                            coefficient: -0.070929712413000001,
-                            charge_coefficient: 0.0023038036400000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.67188316159999995,
-                            coefficient: 0.51460787915799999,
-                            charge_coefficient: 0.032410663641000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.18211917829999999,
-                            coefficient: 0.75223363563599999,
-                            charge_coefficient: -0.017015642239000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.044142624800000002,
-                            coefficient: 0.37198265741499997,
-                            charge_coefficient: -0.032892870513000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 63.342999652400003,
-                            coefficient: 0.055936679075000002,
-                            charge_coefficient: 0.001493168813,
-                        },
-                        QvszpPrimitive {
-                            exponent: 23.500738117200001,
-                            coefficient: 0.28011983581299998,
-                            charge_coefficient: 0.0083269774209999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 9.4321413202999995,
-                            coefficient: 0.53994485780799995,
-                            charge_coefficient: 0.010431845196,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.7404886250999998,
-                            coefficient: 0.61243551372000005,
-                            charge_coefficient: 0.014787322069,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.450443197,
-                            coefficient: 0.445493589957,
-                            charge_coefficient: 0.0040934791249999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.51963056009999997,
-                            coefficient: 0.22439609602300001,
-                            charge_coefficient: 0.001900600471,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.14320446079999999,
-                            coefficient: 0.054480372387000001,
-                            charge_coefficient: -0.022417249067,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 69,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.28777177910000001,
-                charge_squared: -0.096465630299999994,
-                cn_charge: 0.3750429911,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 10.993497744100001,
-                            coefficient: -0.10126309797700001,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.3800324474999996,
-                            coefficient: 0.231438916094,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.814901103,
-                            coefficient: 0.16208358225700001,
-                            charge_coefficient: -0.001086332112,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.86318189420000002,
-                            coefficient: -0.45020848911299999,
-                            charge_coefficient: -0.0064946560460000004,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.37613046789999999,
-                            coefficient: -0.18142073128799999,
-                            charge_coefficient: -0.0017281943329999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.057420365500000001,
-                            coefficient: 0.80098079144699996,
-                            charge_coefficient: 0.0035505112659999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0179114763,
-                            coefficient: 0.180940133167,
-                            charge_coefficient: -0.033824676769000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 3.4248117423000002,
-                            coefficient: 0.076835402706000006,
-                            charge_coefficient: 0.004239458156,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.068072404,
-                            coefficient: -0.077722335066000001,
-                            charge_coefficient: -0.0035635659879999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.29865939429999999,
-                            coefficient: -0.28671659749900003,
-                            charge_coefficient: 0.010932570662000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.071466226600000002,
-                            coefficient: 0.95176107938999999,
-                            charge_coefficient: -0.027828251376,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 34.170166037500003,
-                            coefficient: -0.043192305387000002,
-                            charge_coefficient: 0.00076778260900000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 7.1942403539999997,
-                            coefficient: -0.17951351283799999,
-                            charge_coefficient: -0.016838278876,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.99936882149999995,
-                            coefficient: -0.056482283112999999,
-                            charge_coefficient: 0.001763494914,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.70832664940000001,
-                            coefficient: 0.45998608511599998,
-                            charge_coefficient: 0.053581666159999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2155872462,
-                            coefficient: 0.72278669598500001,
-                            charge_coefficient: -0.021556257036999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.057497185999999999,
-                            coefficient: 0.47823766974699999,
-                            charge_coefficient: -0.040744230902000002,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 64.165136917799998,
-                            coefficient: 0.062684361339999994,
-                            charge_coefficient: 0.0023321942869999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 23.8030320258,
-                            coefficient: 0.29776385990699999,
-                            charge_coefficient: 0.0088567931039999995,
-                        },
-                        QvszpPrimitive {
-                            exponent: 9.4885687791999995,
-                            coefficient: 0.54268146365299996,
-                            charge_coefficient: 0.016305858714000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.7736675912000002,
-                            coefficient: 0.60619190219800001,
-                            charge_coefficient: 0.014584089759,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.4118515885,
-                            coefficient: 0.45479932002000001,
-                            charge_coefficient: 0.0080209392509999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.47683392569999999,
-                            coefficient: 0.18953372047700001,
-                            charge_coefficient: 0.0023518616850000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.13706811460000001,
-                            coefficient: 0.051673093631999997,
-                            charge_coefficient: -0.021371973684000001,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 70,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.52590435310000005,
-                charge_squared: -0.054784443500000002,
-                cn_charge: 0.085173205200000005,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 10.8955562918,
-                            coefficient: -0.14566816809800001,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 5.6915531473999996,
-                            coefficient: 0.23844204643,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.4235945804000001,
-                            coefficient: 0.136708842429,
-                            charge_coefficient: -0.001331470799,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.74137499839999998,
-                            coefficient: -0.45692421861400001,
-                            charge_coefficient: -0.0060660935729999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.40206832549999999,
-                            coefficient: -0.14773657258699999,
-                            charge_coefficient: -0.001355539695,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.068672315799999994,
-                            coefficient: 0.78945947182800003,
-                            charge_coefficient: 0.0029373624029999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0198263641,
-                            coefficient: 0.22222685167100001,
-                            charge_coefficient: -0.019870467034999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 3.2204435325,
-                            coefficient: 0.060832916192,
-                            charge_coefficient: 0.0042872335879999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.96201254879999998,
-                            coefficient: -0.079113148751999998,
-                            charge_coefficient: -0.0048734893420000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2176773444,
-                            coefficient: -0.278770563134,
-                            charge_coefficient: 0.012763521641,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.055671920299999997,
-                            coefficient: 0.95515833197,
-                            charge_coefficient: -0.022528701735999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 36.8844642802,
-                            coefficient: -0.053670153169,
-                            charge_coefficient: 0.0019632276330000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 7.8918735722999998,
-                            coefficient: -0.18474419164600001,
-                            charge_coefficient: -0.010457820547999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.3313671398,
-                            coefficient: -0.058483404234000003,
-                            charge_coefficient: 0.0028690698249999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.69376692569999998,
-                            coefficient: 0.53069784643200002,
-                            charge_coefficient: 0.025890939105,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1920421078,
-                            coefficient: 0.679044004541,
-                            charge_coefficient: -0.015441626755,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0524593556,
-                            coefficient: 0.46564774822799998,
-                            charge_coefficient: -0.059125159816,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 65.108841963900005,
-                            coefficient: 0.061296548687999997,
-                            charge_coefficient: 0.002609423654,
-                        },
-                        QvszpPrimitive {
-                            exponent: 23.989138691099999,
-                            coefficient: 0.30775017043199998,
-                            charge_coefficient: 0.0056788397749999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 9.6442223447999993,
-                            coefficient: 0.55254166778900005,
-                            charge_coefficient: 0.011920704311999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.8271285786,
-                            coefficient: 0.59996136177799997,
-                            charge_coefficient: 0.013992811498,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.4362862069,
-                            coefficient: 0.44325312755899998,
-                            charge_coefficient: 0.0055541387299999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.48179607029999999,
-                            coefficient: 0.19393422971999999,
-                            charge_coefficient: 0.0023790972919999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1280618563,
-                            coefficient: 0.046827501536000002,
-                            charge_coefficient: -0.018365504274000001,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 71,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.72342863430000004,
-                charge_squared: -0.090149935299999998,
-                cn_charge: 0.067764691899999993,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 11.911967540299999,
-                            coefficient: -0.116416660502,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 5.7445069952000001,
-                            coefficient: 0.22274202594199999,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.826191033,
-                            coefficient: 0.176287391558,
-                            charge_coefficient: -0.001118807283,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.93534641460000001,
-                            coefficient: -0.46697698050199998,
-                            charge_coefficient: -0.0056405172140000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.3483936487,
-                            coefficient: -0.18281932507000001,
-                            charge_coefficient: -0.001780136018,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.073700728199999996,
-                            coefficient: 0.79500604133300001,
-                            charge_coefficient: 0.002239402358,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0155748421,
-                            coefficient: 0.14910028477699999,
-                            charge_coefficient: -0.028099747240999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 3.2282451982000002,
-                            coefficient: 0.062991990161000003,
-                            charge_coefficient: 0.0038304652660000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.2962669392999999,
-                            coefficient: -0.069668800050999999,
-                            charge_coefficient: -0.0033285720880000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2260711155,
-                            coefficient: -0.256029284947,
-                            charge_coefficient: 0.0095279930469999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.049979830500000003,
-                            coefficient: 0.962095251378,
-                            charge_coefficient: -0.029679277592000002,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 37.716842282599998,
-                            coefficient: -0.059005017657000003,
-                            charge_coefficient: 0.0015366038019999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 8.3636916418999991,
-                            coefficient: -0.159219048995,
-                            charge_coefficient: -0.011054648526999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.0431527548999999,
-                            coefficient: -0.050022716516000001,
-                            charge_coefficient: 0.0025544108410000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.69254416760000004,
-                            coefficient: 0.51468492790499998,
-                            charge_coefficient: 0.031920001137999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1871723502,
-                            coefficient: 0.743362107715,
-                            charge_coefficient: -0.026980630746,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.051965925400000001,
-                            coefficient: 0.38881567864700001,
-                            charge_coefficient: -0.109583846102,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 70.882440508399995,
-                            coefficient: 0.060329068301000002,
-                            charge_coefficient: 0.001320302811,
-                        },
-                        QvszpPrimitive {
-                            exponent: 26.047068724199999,
-                            coefficient: 0.29948647261799999,
-                            charge_coefficient: 0.0058192329240000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 10.416009017,
-                            coefficient: 0.548287050512,
-                            charge_coefficient: 0.0088463094989999994,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.1497991196999999,
-                            coefficient: 0.60303076868799999,
-                            charge_coefficient: 0.012976456983,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.5699613186000001,
-                            coefficient: 0.45026639729700002,
-                            charge_coefficient: 0.003853638964,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.52727968989999996,
-                            coefficient: 0.19800582466399999,
-                            charge_coefficient: 0.0043259346719999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.046396629699999997,
-                            coefficient: 0.021385120003,
-                            charge_coefficient: -0.012476174505,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 72,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.94218733399999999,
-                charge_squared: -0.1044976019,
-                cn_charge: 0.15329294190000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.65567535200000004,
-                            coefficient: 0.210717152893,
-                            charge_coefficient: 3.7793129000000002e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.46559284029999998,
-                            coefficient: -0.55345483104799997,
-                            charge_coefficient: -0.00026607311200000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1119422838,
-                            coefficient: 0.57105533785499996,
-                            charge_coefficient: 1.0457044e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.035166458800000001,
-                            coefficient: 0.56849083772200004,
-                            charge_coefficient: -0.202477674808,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.35604922929999999,
-                            coefficient: -0.197677568153,
-                            charge_coefficient: -0.00066920139199999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.14376556809999999,
-                            coefficient: 0.32937593824,
-                            charge_coefficient: 0.0036449384469999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0549054073,
-                            coefficient: 0.92327410358899997,
-                            charge_coefficient: -0.31767403000400002,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 6.5551599572999999,
-                            coefficient: -0.014838308983999999,
-                            charge_coefficient: -0.000124710595,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.98888744880000001,
-                            coefficient: 0.37289063263299999,
-                            charge_coefficient: 9.8957594000000006e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.39876526420000002,
-                            coefficient: 0.64633394349200002,
-                            charge_coefficient: 0.0011692252680000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.16334442199999999,
-                            coefficient: 0.50249966321499995,
-                            charge_coefficient: 0.00085372256600000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.062439363800000001,
-                            coefficient: 0.43643891054700001,
-                            charge_coefficient: -0.15864673471599999,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 73,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.7311512797999999,
-                charge_squared: 0.074861554499999997,
-                cn_charge: 0.0308496571,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.66073582200000003,
-                            coefficient: 0.20368163846699999,
-                            charge_coefficient: 5.6757625000000002e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.44029495130000001,
-                            coefficient: -0.72991494572600002,
-                            charge_coefficient: -0.00025900494299999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.25777292080000003,
-                            coefficient: 0.43102024890099999,
-                            charge_coefficient: 1.4165876e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.096419471399999998,
-                            coefficient: 0.31097898445700001,
-                            charge_coefficient: 0.000188917585,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.039297363199999998,
-                            coefficient: 0.37848590253999997,
-                            charge_coefficient: -0.11587249057100001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.37414850440000003,
-                            coefficient: -0.22340185610300001,
-                            charge_coefficient: -0.001925713245,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1539067361,
-                            coefficient: 0.405573170654,
-                            charge_coefficient: 0.00029776424100000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.063948049300000004,
-                            coefficient: 0.88634192834100001,
-                            charge_coefficient: -0.23730742416,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 6.0816668691000002,
-                            coefficient: -0.022184063133999999,
-                            charge_coefficient: -0.00020447676499999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.072772606,
-                            coefficient: 0.398471957737,
-                            charge_coefficient: 0.010644080207999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.43994629629999998,
-                            coefficient: 0.65392477984599995,
-                            charge_coefficient: 0.022632949193000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1800986802,
-                            coefficient: 0.51507781527899998,
-                            charge_coefficient: 0.00081697356400000005,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.069829701499999994,
-                            coefficient: 0.38445440919599999,
-                            charge_coefficient: -0.10743066889400001,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 74,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.9740750517000001,
-                charge_squared: -0.040908063500000001,
-                cn_charge: -0.1713827638,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.1003356644,
-                            coefficient: 0.138844813984,
-                            charge_coefficient: 0.00023687179399999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.58696604750000003,
-                            coefficient: -0.54373542690800003,
-                            charge_coefficient: -9.1545821000000004e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.14348234069999999,
-                            coefficient: 0.57896009572600005,
-                            charge_coefficient: 2.9238932e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.065993294399999999,
-                            coefficient: 0.25089879181800001,
-                            charge_coefficient: 0.000174016761,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.038084714700000001,
-                            coefficient: 0.53565745302000001,
-                            charge_coefficient: -0.16189783973999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.45369635530000002,
-                            coefficient: -0.19191770247600001,
-                            charge_coefficient: -0.0075560207839999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1487348778,
-                            coefficient: 0.38860804062199999,
-                            charge_coefficient: 0.0092933569520000005,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.064051217800000004,
-                            coefficient: 0.90119442199800004,
-                            charge_coefficient: -0.23222864021600001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 7.4179724676000003,
-                            coefficient: -0.017437307063999999,
-                            charge_coefficient: -0.000103573269,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.1042084986,
-                            coefficient: 0.48556664758200002,
-                            charge_coefficient: 0.00043856802199999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.44705307789999998,
-                            coefficient: 0.71273972838199995,
-                            charge_coefficient: 0.00097453246600000005,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.18058802039999999,
-                            coefficient: 0.44147717911200002,
-                            charge_coefficient: 0.0034613097590000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.082829561699999998,
-                            coefficient: 0.24702419110000001,
-                            charge_coefficient: -0.059918072090000003,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 75,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 2.2064272775,
-                charge_squared: -0.095282044900000001,
-                cn_charge: 0.0241358266,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.0258284474999999,
-                            coefficient: 0.186832951168,
-                            charge_coefficient: 0.000203489712,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.63703380639999996,
-                            coefficient: -0.565991844538,
-                            charge_coefficient: -0.00048656492600000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1388756276,
-                            coefficient: 0.62681878466300001,
-                            charge_coefficient: 4.1984764e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.054280699500000001,
-                            coefficient: 0.18096955608199999,
-                            charge_coefficient: 0.00041174473200000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0481864054,
-                            coefficient: 0.46807575373999999,
-                            charge_coefficient: -0.12842787799499999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.40994598519999997,
-                            coefficient: -0.274500662354,
-                            charge_coefficient: -0.00077261973399999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.22605275389999999,
-                            coefficient: 0.29141752669600002,
-                            charge_coefficient: 0.00047271884799999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.089844122600000006,
-                            coefficient: 0.91636521731300002,
-                            charge_coefficient: -0.19207486519399999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 6.9827730931999996,
-                            coefficient: -0.024041917688,
-                            charge_coefficient: -4.2479628000000002e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.5795659596,
-                            coefficient: 0.037993928610999997,
-                            charge_coefficient: 0.00013409027900000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.1245138052999999,
-                            coefficient: 0.52578734454999998,
-                            charge_coefficient: 0.00030706259399999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.45102186719999998,
-                            coefficient: 0.71408360402799997,
-                            charge_coefficient: 0.012653442262000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1612505819,
-                            coefficient: 0.460011654582,
-                            charge_coefficient: -0.019697676569999999,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 76,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.60600901650000005,
-                charge_squared: 0.02452114,
-                cn_charge: -0.035876581800000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.0031084375999999,
-                            coefficient: 0.20325607403500001,
-                            charge_coefficient: 0.00051380040000000005,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.66276656109999998,
-                            coefficient: -0.56897652939800003,
-                            charge_coefficient: -0.00025409340000000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1414598806,
-                            coefficient: 0.66747720811400002,
-                            charge_coefficient: 0.0001039398,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.057271441499999999,
-                            coefficient: 0.32812363305600001,
-                            charge_coefficient: 0.00059819140000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.024957250100000002,
-                            coefficient: 0.285940090649,
-                            charge_coefficient: -0.27740059874799999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.50800638200000003,
-                            coefficient: -0.30261805212999998,
-                            charge_coefficient: -0.0021118644999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.14736022709999999,
-                            coefficient: 0.76679612637500005,
-                            charge_coefficient: 0.0050262974,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.056810645799999997,
-                            coefficient: 0.56607951305600002,
-                            charge_coefficient: -0.40014595053899998,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 6.8202761038000004,
-                            coefficient: -0.030277828804000002,
-                            charge_coefficient: -9.4497e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.2949105939000001,
-                            coefficient: 0.52923351606199998,
-                            charge_coefficient: 0.00096837699999999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.5531647435,
-                            coefficient: 0.68393140027999999,
-                            charge_coefficient: 0.0006650623,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.24268760049999999,
-                            coefficient: 0.43574678885099999,
-                            charge_coefficient: 0.0021549809999999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1030452281,
-                            coefficient: 0.24770489352899999,
-                            charge_coefficient: -0.117901710514,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 77,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.3009723793000001,
-                charge_squared: -0.049736158699999998,
-                cn_charge: 0.1216437351,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.0019817121000001,
-                            coefficient: 0.19938182643800001,
-                            charge_coefficient: 0.000111191891,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.62619772340000002,
-                            coefficient: -0.68891194125400002,
-                            charge_coefficient: -0.00036136830400000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.28650751429999999,
-                            coefficient: 0.43396577484600002,
-                            charge_coefficient: 8.1870043000000005e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.088833088899999996,
-                            coefficient: 0.430104110845,
-                            charge_coefficient: 0.00021096159100000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.057250545700000002,
-                            coefficient: 0.33515874534399998,
-                            charge_coefficient: -0.14546692255800001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.34693298849999998,
-                            coefficient: -0.59828385128200001,
-                            charge_coefficient: -0.0017110690290000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.28854725219999999,
-                            coefficient: 0.65378293845900004,
-                            charge_coefficient: 0.0041642319030000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.079395649799999995,
-                            coefficient: 0.46327562279500001,
-                            charge_coefficient: -0.14721987980199999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 8.4151261891000004,
-                            coefficient: -0.022255716936000002,
-                            charge_coefficient: -0.00021162803699999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.3255523294,
-                            coefficient: 0.59704194107899999,
-                            charge_coefficient: 0.000570390311,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.56612136400000002,
-                            coefficient: 0.66529993041500002,
-                            charge_coefficient: 0.00081258172599999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.26528603750000002,
-                            coefficient: 0.39228233703199999,
-                            charge_coefficient: 0.00066674529499999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.11596919579999999,
-                            coefficient: 0.21572244736900001,
-                            charge_coefficient: -0.026199833682,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 78,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.47265925279999998,
-                charge_squared: 0.30301262099999998,
-                cn_charge: 0.85234683779999998,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.3191897603,
-                            coefficient: 0.13398828285700001,
-                            charge_coefficient: 0.000105854323,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.74888584010000003,
-                            coefficient: -0.48391387140300002,
-                            charge_coefficient: -0.00031134592099999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1253479012,
-                            coefficient: 0.75794651940199997,
-                            charge_coefficient: 5.4076709999999997e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.090470592899999994,
-                            coefficient: 0.104884644493,
-                            charge_coefficient: 0.00029330451699999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.035774698100000002,
-                            coefficient: 0.40297740655800002,
-                            charge_coefficient: -0.19810447653300001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.50729035410000001,
-                            coefficient: -0.25417775134499998,
-                            charge_coefficient: -0.0036503203339999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.15738793970000001,
-                            coefficient: 0.64047796027600001,
-                            charge_coefficient: 0.014248468917,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.052846491099999997,
-                            coefficient: 0.72469417903199995,
-                            charge_coefficient: -0.33832324540499997,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 8.4852796212000001,
-                            coefficient: -0.026053930658000001,
-                            charge_coefficient: -8.6025995999999995e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.4233998509000001,
-                            coefficient: 0.59041303768800002,
-                            charge_coefficient: 0.0090920803319999993,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.61253013779999999,
-                            coefficient: 0.66559623694100001,
-                            charge_coefficient: 0.00083086123299999995,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2610340357,
-                            coefficient: 0.42252525985099998,
-                            charge_coefficient: 0.00070919267200000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1014231424,
-                            coefficient: 0.17084405691599999,
-                            charge_coefficient: -0.058408701851999999,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 79,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.58785455190000002,
-                charge_squared: -0.2156726008,
-                cn_charge: 0.075546165799999995,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.2921326063,
-                            coefficient: 0.12214447686,
-                            charge_coefficient: 0.000115351831,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.7424125197,
-                            coefficient: -0.48859399367400003,
-                            charge_coefficient: -0.00052569491899999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1492726529,
-                            coefficient: 0.73452652749299996,
-                            charge_coefficient: 3.5529559999999997e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.055651943500000002,
-                            coefficient: 0.060222035574,
-                            charge_coefficient: 0.00020340689200000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.047037114400000003,
-                            coefficient: 0.45077790868500001,
-                            charge_coefficient: -0.21694362284099999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.50234367059999996,
-                            coefficient: -0.31297941678899999,
-                            charge_coefficient: -0.0018941036389999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.18026899590000001,
-                            coefficient: 0.69764033544100001,
-                            charge_coefficient: 0.031299858086999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.055968519899999999,
-                            coefficient: 0.644470206474,
-                            charge_coefficient: -0.37489664856400001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 8.8896798355000008,
-                            coefficient: -0.027214222869999999,
-                            charge_coefficient: -7.9009000999999998e-05,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.4953607053,
-                            coefficient: 0.63517371077100004,
-                            charge_coefficient: 0.00072880498599999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.66157430750000001,
-                            coefficient: 0.634845486608,
-                            charge_coefficient: 0.000927761661,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.30545060880000002,
-                            coefficient: 0.39888859657600001,
-                            charge_coefficient: 0.0010303549150000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.13321945530000001,
-                            coefficient: 0.18350160455799999,
-                            charge_coefficient: -0.053058895659000002,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 80,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.4508221664000001,
-                charge_squared: -0.10164016870000001,
-                cn_charge: 0.36294493080000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.3778341835000001,
-                            coefficient: 0.28504560230100001,
-                            charge_coefficient: 0.0019063177980000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.90513280289999998,
-                            coefficient: -0.60771640745,
-                            charge_coefficient: -0.001285361234,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.3210168263,
-                            coefficient: 0.043019983866999997,
-                            charge_coefficient: 0.01353710363,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.13495193699999999,
-                            coefficient: 0.63598384423700005,
-                            charge_coefficient: 0.0052140573290000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.055584416499999997,
-                            coefficient: 0.378290369402,
-                            charge_coefficient: -0.14003974394400001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.59046414380000001,
-                            coefficient: -0.16231820643600001,
-                            charge_coefficient: -0.010708348160999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.15027095639999999,
-                            coefficient: 0.64289954300499996,
-                            charge_coefficient: 0.006277512384,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.034904715699999998,
-                            coefficient: 0.74855392421800004,
-                            charge_coefficient: -0.33916765656999998,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 81,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.54640387589999995,
-                charge_squared: -0.0512111539,
-                cn_charge: 0.15849403549999999,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.3922801221000001,
-                            coefficient: 0.36650916089000002,
-                            charge_coefficient: 0.0028010632409999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.97754078060000005,
-                            coefficient: -0.67802486170499998,
-                            charge_coefficient: -0.0024905115040000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.28135732079999998,
-                            coefficient: 0.038959908544999998,
-                            charge_coefficient: 0.002853246931,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.16567881949999999,
-                            coefficient: 0.586981034713,
-                            charge_coefficient: 0.0056147623349999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.057668210900000003,
-                            coefficient: 0.24472170379300001,
-                            charge_coefficient: -0.082782489767000006,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.1736086447,
-                            coefficient: 0.50107275923500005,
-                            charge_coefficient: 0.0039755709020000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0762338032000001,
-                            coefficient: -0.60591134817000003,
-                            charge_coefficient: -0.0088705740859999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1755168426,
-                            coefficient: 0.39039015578199998,
-                            charge_coefficient: 0.011650587512,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.059226773900000002,
-                            coefficient: 0.47894994976600003,
-                            charge_coefficient: -0.28050566405499999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.71738799340000003,
-                            coefficient: 0.0047554571059999998,
-                            charge_coefficient: 0.071975073178000004,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.10220050899999999,
-                            coefficient: 0.99998869275000002,
-                            charge_coefficient: -0.048901008171000002,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 82,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.82469526780000002,
-                charge_squared: -0.048292602499999997,
-                cn_charge: 0.082113631699999995,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.4297680961999999,
-                            coefficient: 0.30857989503200001,
-                            charge_coefficient: 0.0040015494999999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0378214187999999,
-                            coefficient: -0.64583788476699999,
-                            charge_coefficient: -0.0029532982000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.52020362419999999,
-                            coefficient: 0.068277779506999994,
-                            charge_coefficient: 0.0025395020999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.18625146919999999,
-                            coefficient: 0.65297586326799995,
-                            charge_coefficient: 0.0068030466009999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0627056312,
-                            coefficient: 0.237975926925,
-                            charge_coefficient: -0.050364813405,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.2748970817,
-                            coefficient: 0.35878529704500001,
-                            charge_coefficient: 0.0028881978000000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0116674642000001,
-                            coefficient: -0.58006369707299998,
-                            charge_coefficient: -0.0030550811999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.22091876660000001,
-                            coefficient: 0.54513575986899998,
-                            charge_coefficient: 0.0052453039010000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.076258231199999998,
-                            coefficient: 0.43759989865499999,
-                            charge_coefficient: 0.0045906227010000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.058921510199999999,
-                            coefficient: 0.21478489232699999,
-                            charge_coefficient: -0.20910334892599999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.20137193950000001,
-                            coefficient: 0.041317753500999997,
-                            charge_coefficient: 0.35304708960499998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0842980022,
-                            coefficient: 0.99914605701400006,
-                            charge_coefficient: -0.064629071800999999,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 83,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.91786678570000002,
-                charge_squared: 0.33187169649999998,
-                cn_charge: 0.054069845599999999,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.5614257341,
-                            coefficient: 0.082387746745000004,
-                            charge_coefficient: 0.001027051038,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0078141617,
-                            coefficient: -0.47960661198999999,
-                            charge_coefficient: -0.0020117713730000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.40215032810000001,
-                            coefficient: 0.152514036075,
-                            charge_coefficient: 0.0027635109729999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1876698799,
-                            coefficient: 0.82066004764199996,
-                            charge_coefficient: 0.0016214485600000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.17106073820000001,
-                            coefficient: 0.110090629935,
-                            charge_coefficient: 0.0026618005520000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.055222389500000003,
-                            coefficient: 0.233080168881,
-                            charge_coefficient: -0.031573592536999998,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.3684575253,
-                            coefficient: 0.48168567818500002,
-                            charge_coefficient: 0.0024847299910000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.1902687784999999,
-                            coefficient: -0.65405033622099995,
-                            charge_coefficient: -0.0015425373579999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.28823325189999999,
-                            coefficient: 0.29618890828200001,
-                            charge_coefficient: 0.0021954903579999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1466745227,
-                            coefficient: 0.33163651159899998,
-                            charge_coefficient: 0.002491840099,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.061644298399999999,
-                            coefficient: 0.37747373406099999,
-                            charge_coefficient: -0.17371597297999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.12434624900000001,
-                            coefficient: 0.13461021656700001,
-                            charge_coefficient: 0.091634799200999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1122497776,
-                            coefficient: 0.990898627305,
-                            charge_coefficient: -0.045451516677000002,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 84,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.45132867329999998,
-                charge_squared: 0.3413143387,
-                cn_charge: 0.061496062800000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.7991270466,
-                            coefficient: 0.40107282727400001,
-                            charge_coefficient: 0.0036393082960000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.3549882454,
-                            coefficient: -0.72958202082500001,
-                            charge_coefficient: -0.001051585566,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.69429603539999996,
-                            coefficient: 0.073453980847,
-                            charge_coefficient: 0.003034160248,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.25326947,
-                            coefficient: 0.51505618097299999,
-                            charge_coefficient: 0.0020879467279999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1465403361,
-                            coefficient: 0.15275586308200001,
-                            charge_coefficient: 0.001712189378,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.072807167300000003,
-                            coefficient: 0.113304684568,
-                            charge_coefficient: -0.037330236058000003,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.6591185448000001,
-                            coefficient: 0.229677916062,
-                            charge_coefficient: 0.0059932703099999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.2416040624,
-                            coefficient: -0.44698642959200002,
-                            charge_coefficient: -0.001195772727,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.25134933269999998,
-                            coefficient: 0.70533580312999999,
-                            charge_coefficient: 0.003015373971,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1432553755,
-                            coefficient: 0.249563892003,
-                            charge_coefficient: 0.0026025586420000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.076173843599999999,
-                            coefficient: 0.43320948196600001,
-                            charge_coefficient: -0.25740777756099997,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.15970433440000001,
-                            coefficient: 0.81247650823799999,
-                            charge_coefficient: 0.19123065808299999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0425127067,
-                            coefficient: 0.58299393098100005,
-                            charge_coefficient: -0.503498626655,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 85,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.39272580759999998,
-                charge_squared: -0.040014656699999998,
-                cn_charge: -0.051146951400000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.9477903996999999,
-                            coefficient: 0.33421279694799999,
-                            charge_coefficient: 0.0024424752,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.3024571193000001,
-                            coefficient: -0.75425852500799995,
-                            charge_coefficient: -0.0010107285,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.55951783310000003,
-                            coefficient: 0.063192238509000007,
-                            charge_coefficient: 0.001285064,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.3871054525,
-                            coefficient: 0.29987446714299998,
-                            charge_coefficient: 0.0017319439,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2308105647,
-                            coefficient: 0.42751267006100002,
-                            charge_coefficient: 0.0015802107000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1060220278,
-                            coefficient: 0.20666602452999999,
-                            charge_coefficient: -0.017140686402000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.9258620583999999,
-                            coefficient: 0.108741267009,
-                            charge_coefficient: 0.0028869977999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.2235357817000001,
-                            coefficient: -0.33206586622700002,
-                            charge_coefficient: -0.0018425065,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.33079978929999998,
-                            coefficient: 0.60448667004900003,
-                            charge_coefficient: 0.0095753108010000008,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.14594411390000001,
-                            coefficient: 0.65566704975300005,
-                            charge_coefficient: 0.0027478767,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.066208793899999993,
-                            coefficient: 0.28740943432299998,
-                            charge_coefficient: -0.21317089061700001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.17868598020000001,
-                            coefficient: 0.37366956881199997,
-                            charge_coefficient: 0.058539211202000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.16953302340000001,
-                            coefficient: 0.92756188653000005,
-                            charge_coefficient: -0.065177193602,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 86,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.73433639049999999,
-                charge_squared: 0.22000349399999999,
-                cn_charge: 0.17501078019999999,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.0373657244999999,
-                            coefficient: 0.37897428245600001,
-                            charge_coefficient: 0.0041547204519999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.4978499261,
-                            coefficient: -0.71591085044199998,
-                            charge_coefficient: -0.0013044409660000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.35026762340000001,
-                            coefficient: 0.52762673785000003,
-                            charge_coefficient: 0.0013062201090000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.20678873589999999,
-                            coefficient: 0.057136054010999998,
-                            charge_coefficient: 0.001073501473,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.15467602790000001,
-                            coefficient: 0.24366218277999999,
-                            charge_coefficient: 0.0022149439219999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.046924112599999998,
-                            coefficient: 0.053144943097999997,
-                            charge_coefficient: -0.060056747372000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.6498223162000001,
-                            coefficient: 0.30926647645999999,
-                            charge_coefficient: 0.0022068210089999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.3855307929,
-                            coefficient: -0.49114996424000001,
-                            charge_coefficient: -0.003253711506,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.3879574831,
-                            coefficient: 0.47807350525100001,
-                            charge_coefficient: 0.00041244727500000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1603678751,
-                            coefficient: 0.63419940994400004,
-                            charge_coefficient: 0.019734494431000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.052365512400000001,
-                            coefficient: 0.17989661244399999,
-                            charge_coefficient: -0.096757591455,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 0.18246946559999999,
-                            coefficient: 0.43027309987899998,
-                            charge_coefficient: 0.52239969181699997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.045556526200000003,
-                            coefficient: 0.90269876454999998,
-                            charge_coefficient: -0.465437581677,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 87,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.98320488399999995,
-                charge_squared: 0.087692465499999997,
-                cn_charge: -0.1736992507,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 10.172843589199999,
-                            coefficient: 0.017898911839000001,
-                            charge_coefficient: 0.00093042635600000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 6.4450043340000001,
-                            coefficient: -0.042313528118000002,
-                            charge_coefficient: 0.0010535475080000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.8736065747000001,
-                            coefficient: -0.015029154562,
-                            charge_coefficient: 0.001045471789,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.3484757605,
-                            coefficient: 0.29577217583799997,
-                            charge_coefficient: 0.001099778164,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.59881507950000001,
-                            coefficient: -0.30655769889500001,
-                            charge_coefficient: 0.00096780369199999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2099404232,
-                            coefficient: -0.48891179983400002,
-                            charge_coefficient: 0.0013803830410000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0429268794,
-                            coefficient: 0.64863401483200001,
-                            charge_coefficient: 0.001029451502,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.022803425200000001,
-                            coefficient: 0.39203931128399999,
-                            charge_coefficient: 0.0012367014469999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0091671830000000006,
-                            coefficient: 0.052429583709999998,
-                            charge_coefficient: -0.016372332933999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 5.4917500436999998,
-                            coefficient: -0.022167192342999999,
-                            charge_coefficient: 0.00093982859499999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.5993866273999999,
-                            coefficient: 0.054926475083999997,
-                            charge_coefficient: 0.001062200964,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.4386273644000001,
-                            coefficient: 0.035328787599000003,
-                            charge_coefficient: 0.00099119636100000004,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.42692892929999998,
-                            coefficient: -0.27298860710599998,
-                            charge_coefficient: 0.00091303905300000004,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1593272308,
-                            coefficient: -0.28443700688500001,
-                            charge_coefficient: 0.00098941325700000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.070421141100000001,
-                            coefficient: 0.19021429314300001,
-                            charge_coefficient: 0.0010413611340000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.033403011199999999,
-                            coefficient: 0.64324909647399997,
-                            charge_coefficient: 0.0011368878989999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.012893023199999999,
-                            coefficient: 0.49246662120500001,
-                            charge_coefficient: 0.0010914697439999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0056891249999999997,
-                            coefficient: 0.38385170803000002,
-                            charge_coefficient: -0.053772989511999998,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 88,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.3019615779,
-                charge_squared: 0.13216124679999999,
-                cn_charge: 0.13582329400000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 10.7446244528,
-                            coefficient: 0.016236290723000001,
-                            charge_coefficient: 0.00094554247200000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 6.7151384329999999,
-                            coefficient: -0.042444330682999999,
-                            charge_coefficient: 0.001000794952,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.8154390397000002,
-                            coefficient: -0.015030609499,
-                            charge_coefficient: 0.00091547903400000005,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.4811064759000001,
-                            coefficient: 0.26444728730700001,
-                            charge_coefficient: 0.00096435034400000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.55159548700000005,
-                            coefficient: -0.28945959489400003,
-                            charge_coefficient: 0.00097319084099999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2390849042,
-                            coefficient: -0.47193729079899999,
-                            charge_coefficient: 0.001001019247,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.052542600600000003,
-                            coefficient: 0.73085750553899997,
-                            charge_coefficient: 0.0010583884040000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.019382264400000002,
-                            coefficient: 0.28926872060300002,
-                            charge_coefficient: 0.001115541778,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0103482565,
-                            coefficient: 0.058615911019000003,
-                            charge_coefficient: -0.040970890810999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 5.2505537935,
-                            coefficient: -0.023328634785,
-                            charge_coefficient: 0.0011629143289999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.5547948088000001,
-                            coefficient: 0.043073819095999999,
-                            charge_coefficient: 0.00093187139499999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.1785584062000001,
-                            coefficient: 0.040297292545000002,
-                            charge_coefficient: 0.001114166313,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.3234258277,
-                            coefficient: -0.27494206710399999,
-                            charge_coefficient: 0.0010330025889999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.164275221,
-                            coefficient: -0.26279894625400002,
-                            charge_coefficient: 0.0010631764380000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.068615229400000005,
-                            coefficient: 0.222287069024,
-                            charge_coefficient: 0.0010287206620000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.036251264800000002,
-                            coefficient: 0.67696807584200003,
-                            charge_coefficient: 0.0010917685859999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.014904847400000001,
-                            coefficient: 0.52750550174699995,
-                            charge_coefficient: 0.001036163946,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0069597827000000001,
-                            coefficient: 0.255657488775,
-                            charge_coefficient: -0.060352795553000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.1403098279999999,
-                            coefficient: -0.035266802585,
-                            charge_coefficient: 0.0024267785079999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.45288632070000001,
-                            coefficient: 0.048746820580000003,
-                            charge_coefficient: 0.0019022831919999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.24569682230000001,
-                            coefficient: 0.60059593669300004,
-                            charge_coefficient: 0.0059331521710000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.083141094700000001,
-                            coefficient: 0.79728572102299999,
-                            charge_coefficient: -0.062934686707000004,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 89,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.92372829140000001,
-                charge_squared: 0.2949305821,
-                cn_charge: 0.19828908219999999,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 6.0016980622,
-                            coefficient: -0.125334046285,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.8633121427999999,
-                            coefficient: 0.163724863084,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.3534218353,
-                            coefficient: 0.25667584798400001,
-                            charge_coefficient: -0.001466773319,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.41708860320000002,
-                            coefficient: -0.48657909756500001,
-                            charge_coefficient: -0.0031449361040000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.37533467609999999,
-                            coefficient: -0.19160339907999999,
-                            charge_coefficient: -0.0029689854960000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.050960372300000001,
-                            coefficient: 0.76162527187899998,
-                            charge_coefficient: 0.0025166777450000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0171013138,
-                            coefficient: 0.195086953998,
-                            charge_coefficient: -0.017279685053,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.2805718199,
-                            coefficient: 0.14188195856399999,
-                            charge_coefficient: 0.0042112884010000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.97499100660000004,
-                            coefficient: -0.076030637720000002,
-                            charge_coefficient: -0.0056318168370000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.30134800270000001,
-                            coefficient: -0.223044670443,
-                            charge_coefficient: 0.021433932336000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.027150553000000001,
-                            coefficient: 0.96142598620399999,
-                            charge_coefficient: -0.086295433155999995,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 11.1399896296,
-                            coefficient: 0.024898690362999999,
-                            charge_coefficient: 0.0024846817459999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.7662866030000002,
-                            coefficient: -0.030208425787999999,
-                            charge_coefficient: 0.0040508006449999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.1195753327000002,
-                            coefficient: -0.32610567002399998,
-                            charge_coefficient: -0.012765077174,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.38192634279999998,
-                            coefficient: 0.47494586557099999,
-                            charge_coefficient: 0.029147546829999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1545764845,
-                            coefficient: 0.75635115074600001,
-                            charge_coefficient: -0.023721478838999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0507141469,
-                            coefficient: 0.30737917911000001,
-                            charge_coefficient: -0.054943532992999998,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 7.6065211097000001,
-                            coefficient: 0.017228016078000001,
-                            charge_coefficient: 0.0028544067000000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.0604092781999999,
-                            coefficient: 0.10421081368399999,
-                            charge_coefficient: 0.0085975337759999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.990493603,
-                            coefficient: 0.37212037796300002,
-                            charge_coefficient: 0.0065431413750000004,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.78012570049999996,
-                            coefficient: 0.65092651512900002,
-                            charge_coefficient: 0.014750763354,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.27723700569999998,
-                            coefficient: 0.590274326957,
-                            charge_coefficient: 0.0061260924769999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.19120801170000001,
-                            coefficient: 0.22630859333799999,
-                            charge_coefficient: 0.0050391707849999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.050980661599999998,
-                            coefficient: 0.16439293627500001,
-                            charge_coefficient: -0.029182644167000001,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 90,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.95164186289999997,
-                charge_squared: 0.4665862315,
-                cn_charge: 0.20680296810000001,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 6.0726048656999998,
-                            coefficient: -0.127195955931,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.0624841919999999,
-                            coefficient: 0.16248990206899999,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.4227710763999999,
-                            coefficient: 0.250322299528,
-                            charge_coefficient: -0.001491399163,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.44704411999999999,
-                            coefficient: -0.47422043530699998,
-                            charge_coefficient: -0.0031676519049999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.36879045490000001,
-                            coefficient: -0.18832890441200001,
-                            charge_coefficient: -0.002855498041,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.052946103299999998,
-                            coefficient: 0.77185158564,
-                            charge_coefficient: 0.0024328466540000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0162034039,
-                            coefficient: 0.19659424998,
-                            charge_coefficient: -0.016079352936000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.1991166978000001,
-                            coefficient: 0.13470306949399999,
-                            charge_coefficient: 0.0041311214399999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.99867742299999995,
-                            coefficient: -0.079279650586999997,
-                            charge_coefficient: -0.0055999643480000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.31122994729999998,
-                            coefficient: -0.206322246199,
-                            charge_coefficient: 0.020192102475000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.027486762000000001,
-                            coefficient: 0.965919743454,
-                            charge_coefficient: -0.080463929175999996,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 11.268260186099999,
-                            coefficient: 0.023370872976999999,
-                            charge_coefficient: 0.0024046843279999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.8303051423000003,
-                            coefficient: -0.030410998112000001,
-                            charge_coefficient: 0.003905846694,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.3261890625000001,
-                            coefficient: -0.317028899217,
-                            charge_coefficient: -0.012620540408,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.40755677759999998,
-                            coefficient: 0.47392811370400001,
-                            charge_coefficient: 0.028013161185,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.15843983380000001,
-                            coefficient: 0.78198800141199998,
-                            charge_coefficient: -0.021146939893,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.047033731699999998,
-                            coefficient: 0.24881430674300001,
-                            charge_coefficient: -0.053654816968999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 8.1615276289000001,
-                            coefficient: 0.019578991598999999,
-                            charge_coefficient: 0.0031484386659999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.2394158997,
-                            coefficient: 0.109630844871,
-                            charge_coefficient: 0.009018967801,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.3100427368999998,
-                            coefficient: 0.40422639036699998,
-                            charge_coefficient: 0.0076106862870000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.89039415659999999,
-                            coefficient: 0.68521997159900006,
-                            charge_coefficient: 0.017501643579000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.32593657860000003,
-                            coefficient: 0.53066550225999998,
-                            charge_coefficient: 0.0062878563999999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1955627117,
-                            coefficient: 0.22552375939399999,
-                            charge_coefficient: 0.0054117700059999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.054175216599999999,
-                            coefficient: 0.14901515175999999,
-                            charge_coefficient: -0.032663483409000001,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 91,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 0.99629474529999995,
-                charge_squared: -0.1050478058,
-                cn_charge: 0.091023720000000002,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 6.4399751769,
-                            coefficient: -0.120108682593,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.1231123241000001,
-                            coefficient: 0.15829566528399999,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.4469389038,
-                            coefficient: 0.24074066100700001,
-                            charge_coefficient: -0.0014102549820000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.45217119610000001,
-                            coefficient: -0.472552215838,
-                            charge_coefficient: -0.0029535604120000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.3912424021,
-                            coefficient: -0.18329686776199999,
-                            charge_coefficient: -0.0025802606080000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.053623933499999998,
-                            coefficient: 0.76999915230899996,
-                            charge_coefficient: 0.002287646321,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.015258836,
-                            coefficient: 0.229691723569,
-                            charge_coefficient: -0.0022148423319999998,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.1107736823000001,
-                            coefficient: 0.12853528123300001,
-                            charge_coefficient: 0.0037312724279999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0520097208000001,
-                            coefficient: -0.075916003841999993,
-                            charge_coefficient: -0.0055562146540000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.3236308765,
-                            coefficient: -0.19872575719400001,
-                            charge_coefficient: 0.019434126401999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.026754121299999999,
-                            coefficient: 0.96861938617099996,
-                            charge_coefficient: -0.076807433290999996,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 10.2403680235,
-                            coefficient: 0.023879873118000002,
-                            charge_coefficient: 0.0020068778359999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 5.2504253132000001,
-                            coefficient: -0.037629691430999999,
-                            charge_coefficient: 0.0036977546380000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.5032980249999999,
-                            coefficient: -0.31196347204300001,
-                            charge_coefficient: -0.013571375457999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.39713810989999998,
-                            coefficient: 0.53605352965599995,
-                            charge_coefficient: 0.031069976416000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.15729756449999999,
-                            coefficient: 0.73980032623299996,
-                            charge_coefficient: -0.019856088420000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0490846349,
-                            coefficient: 0.25697206218300001,
-                            charge_coefficient: -0.037202066079,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 8.0403341723999997,
-                            coefficient: 0.025848965623,
-                            charge_coefficient: 0.0034464041819999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.8430158094000002,
-                            coefficient: 0.12584154090899999,
-                            charge_coefficient: 0.010310652667,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.4513526225,
-                            coefficient: 0.43695152498099998,
-                            charge_coefficient: 0.0085963701469999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0204806363000001,
-                            coefficient: 0.70449599376700001,
-                            charge_coefficient: 0.020024232746999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.41245796019999997,
-                            coefficient: 0.44348690842299998,
-                            charge_coefficient: 0.0061949951469999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2017241524,
-                            coefficient: 0.26694524354600002,
-                            charge_coefficient: 0.0048436388429999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.055190907999999997,
-                            coefficient: 0.16826792964599999,
-                            charge_coefficient: -0.034747952330999997,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 92,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.3291362099999999,
-                charge_squared: 0.16945537420000001,
-                cn_charge: -0.060993795900000002,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 6.5230465661999997,
-                            coefficient: -0.115444939446,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.2449573555,
-                            coefficient: 0.15615290007800001,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.4024699312,
-                            coefficient: 0.23418804400400001,
-                            charge_coefficient: -0.0013915966049999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.45807890439999999,
-                            coefficient: -0.47129914524400002,
-                            charge_coefficient: -0.0029256451699999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.37790135699999999,
-                            coefficient: -0.18649643163499999,
-                            charge_coefficient: -0.0026388357030000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0548418725,
-                            coefficient: 0.775236437828,
-                            charge_coefficient: 0.0024064816830000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0166269112,
-                            coefficient: 0.222596855195,
-                            charge_coefficient: -0.003312190223,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.1973408211000001,
-                            coefficient: 0.136771354377,
-                            charge_coefficient: 0.0041974543449999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0926066815,
-                            coefficient: -0.087162782258000004,
-                            charge_coefficient: -0.0057287064899999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.3174102614,
-                            coefficient: -0.20887457283499999,
-                            charge_coefficient: 0.019097132473,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.029867607000000001,
-                            coefficient: 0.96440015493300002,
-                            charge_coefficient: -0.077053252204,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 8.6141505335000002,
-                            coefficient: 0.027447912602,
-                            charge_coefficient: 0.002218855769,
-                        },
-                        QvszpPrimitive {
-                            exponent: 5.8134832544000004,
-                            coefficient: -0.045060500379000001,
-                            charge_coefficient: 0.0038424158570000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.7066956465000001,
-                            coefficient: -0.29650949246199998,
-                            charge_coefficient: -0.012450342008,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.41222612409999998,
-                            coefficient: 0.55678613931099996,
-                            charge_coefficient: 0.026636861572999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1459709719,
-                            coefficient: 0.72942893324900004,
-                            charge_coefficient: -0.018943223634999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0401514465,
-                            coefficient: 0.259269957168,
-                            charge_coefficient: -0.071474791208000002,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 10.3452055112,
-                            coefficient: 0.028158743593999998,
-                            charge_coefficient: 0.0032195432970000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.6936355030000003,
-                            coefficient: 0.11524201891999999,
-                            charge_coefficient: 0.011232411463000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.6553895791,
-                            coefficient: 0.47622755031300001,
-                            charge_coefficient: 0.0085056388300000004,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.1142653084,
-                            coefficient: 0.68169456347299995,
-                            charge_coefficient: 0.022369524565,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.43496843969999999,
-                            coefficient: 0.48505439690300001,
-                            charge_coefficient: 0.0068980872590000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1739785777,
-                            coefficient: 0.21410755815800001,
-                            charge_coefficient: 0.003563403259,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0585613195,
-                            coefficient: 0.115353327969,
-                            charge_coefficient: -0.035162364018999998,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 93,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.0607380277,
-                charge_squared: -0.1161440443,
-                cn_charge: -0.055288269899999999,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 6.6954006093,
-                            coefficient: -0.11715395718299999,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.2428431470999999,
-                            coefficient: 0.16353942030900001,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.486940122,
-                            coefficient: 0.22683641142800001,
-                            charge_coefficient: -0.0014164282789999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.46790649940000001,
-                            coefficient: -0.46456114254500003,
-                            charge_coefficient: -0.0030603985520000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.41624081200000002,
-                            coefficient: -0.19058894244899999,
-                            charge_coefficient: -0.0026155415329999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.056335561200000002,
-                            coefficient: 0.78385104456900001,
-                            charge_coefficient: 0.0023470442880000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0179742097,
-                            coefficient: 0.203743442971,
-                            charge_coefficient: -0.002616099054,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.0847507016,
-                            coefficient: 0.13120432453,
-                            charge_coefficient: 0.0042261789869999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.1851609118999999,
-                            coefficient: -0.087649946625000003,
-                            charge_coefficient: -0.0057258214739999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.30461671280000002,
-                            coefficient: -0.20271946460199999,
-                            charge_coefficient: 0.018717588205999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0289692345,
-                            coefficient: 0.96644075387600004,
-                            charge_coefficient: -0.077321664873999996,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 9.0641057248999992,
-                            coefficient: 0.024780576809000001,
-                            charge_coefficient: 0.00219965966,
-                        },
-                        QvszpPrimitive {
-                            exponent: 5.9477714169000002,
-                            coefficient: -0.043794993726000001,
-                            charge_coefficient: 0.003437370096,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.8388440382,
-                            coefficient: -0.28471882784699998,
-                            charge_coefficient: -0.011801820127,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.41540868120000002,
-                            coefficient: 0.55946528046800004,
-                            charge_coefficient: 0.026330993608000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1465748848,
-                            coefficient: 0.726243320488,
-                            charge_coefficient: -0.019326898129,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.039611105100000002,
-                            coefficient: 0.27563082194299998,
-                            charge_coefficient: -0.075798338127000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 12.196472695300001,
-                            coefficient: 0.027277092241000001,
-                            charge_coefficient: 0.0028774966800000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 5.1557768789000002,
-                            coefficient: 0.124715657538,
-                            charge_coefficient: 0.010854099971,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.7370716548999998,
-                            coefficient: 0.530385560724,
-                            charge_coefficient: 0.007444738276,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.1266697717,
-                            coefficient: 0.68858691043300002,
-                            charge_coefficient: 0.023170634103,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.4479703666,
-                            coefficient: 0.42746812969800002,
-                            charge_coefficient: 0.005901603119,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.19909497179999999,
-                            coefficient: 0.189522293969,
-                            charge_coefficient: 0.003174296675,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.061995366699999999,
-                            coefficient: 0.097946347259999997,
-                            charge_coefficient: -0.034897580110999998,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 94,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.7496211777999999,
-                charge_squared: 0.2497086409,
-                cn_charge: 0.1101861282,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 6.6303117355000003,
-                            coefficient: -0.118466050224,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.5466077014000001,
-                            coefficient: 0.15052101166099999,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.4430320263,
-                            coefficient: 0.23573470718299999,
-                            charge_coefficient: -0.0014047973339999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.46003699689999999,
-                            coefficient: -0.46635537204999999,
-                            charge_coefficient: -0.0031059468219999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.3943355086,
-                            coefficient: -0.20870503397699999,
-                            charge_coefficient: -0.0020091019850000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.064222819599999995,
-                            coefficient: 0.77553522119899998,
-                            charge_coefficient: 0.0024629364159999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.016154683900000001,
-                            coefficient: 0.212693122254,
-                            charge_coefficient: -0.002255886968,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.9850558281999999,
-                            coefficient: 0.13422130326100001,
-                            charge_coefficient: 0.0040206872529999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0920239439999999,
-                            coefficient: -0.106604510124,
-                            charge_coefficient: -0.0041179698529999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.27007880049999999,
-                            coefficient: -0.207356531436,
-                            charge_coefficient: 0.016028884104,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0316845111,
-                            coefficient: 0.96313207248199995,
-                            charge_coefficient: -0.073466813960000002,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 9.2284044015000006,
-                            coefficient: 0.020473252203,
-                            charge_coefficient: 0.001306999563,
-                        },
-                        QvszpPrimitive {
-                            exponent: 7.0601875207999996,
-                            coefficient: -0.037889989757000003,
-                            charge_coefficient: 0.00285853601,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.9686897672999999,
-                            coefficient: -0.28191293383299998,
-                            charge_coefficient: -0.010980572999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.4330935943,
-                            coefficient: 0.54554277212900004,
-                            charge_coefficient: 0.027189766293,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.15034188940000001,
-                            coefficient: 0.74474487109200005,
-                            charge_coefficient: -0.018753836804000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0395026063,
-                            coefficient: 0.25769837624199998,
-                            charge_coefficient: -0.062952902977,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 17.553107842999999,
-                            coefficient: 0.021736866337000001,
-                            charge_coefficient: 0.0031425062340000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 6.1671571925000004,
-                            coefficient: 0.126295700648,
-                            charge_coefficient: 0.010029971322,
-                        },
-                        QvszpPrimitive {
-                            exponent: 2.9224649551000002,
-                            coefficient: 0.57062345766599998,
-                            charge_coefficient: 0.0083139443649999992,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.1746242807,
-                            coefficient: 0.68244383826800004,
-                            charge_coefficient: 0.026049455217999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.47188070830000001,
-                            coefficient: 0.373216720379,
-                            charge_coefficient: 0.003646721743,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.21995447479999999,
-                            coefficient: 0.20555560902600001,
-                            charge_coefficient: 0.0042986190359999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.058954283599999997,
-                            coefficient: 0.103403834737,
-                            charge_coefficient: -0.034577331560999999,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 95,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 2.0864700430999998,
-                charge_squared: 0.049619747499999999,
-                cn_charge: -0.064000622500000007,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 7.0424500778999999,
-                            coefficient: -0.11279660775600001,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.5775826451000001,
-                            coefficient: 0.152406713024,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.517727407,
-                            coefficient: 0.22305505799200001,
-                            charge_coefficient: -0.001418487361,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.47411651529999999,
-                            coefficient: -0.44609343128500001,
-                            charge_coefficient: -0.0030716118650000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.45055843140000001,
-                            coefficient: -0.19684496379399999,
-                            charge_coefficient: -0.0017739290960000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.056880778600000001,
-                            coefficient: 0.79302606949200005,
-                            charge_coefficient: 0.002714072888,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.016443290900000001,
-                            coefficient: 0.21830694928899999,
-                            charge_coefficient: -0.0019764160159999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.0349259246,
-                            coefficient: 0.13183416573599999,
-                            charge_coefficient: 0.0039728940229999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0944107492999999,
-                            coefficient: -0.10368425852099999,
-                            charge_coefficient: -0.0041425256609999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.28063188350000001,
-                            coefficient: -0.207605577199,
-                            charge_coefficient: 0.016059400564000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.031866981900000001,
-                            coefficient: 0.96372675151999998,
-                            charge_coefficient: -0.071271890293000004,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 9.2533032609999992,
-                            coefficient: 0.016746252154999999,
-                            charge_coefficient: 0.001196056887,
-                        },
-                        QvszpPrimitive {
-                            exponent: 7.1898312518000003,
-                            coefficient: -0.038207692113,
-                            charge_coefficient: 0.0028327232240000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.1576326209999999,
-                            coefficient: -0.25793743911900002,
-                            charge_coefficient: -0.010436065665000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.43354008100000002,
-                            coefficient: 0.54526797523399995,
-                            charge_coefficient: 0.024636217126999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.142229462,
-                            coefficient: 0.71445722321299998,
-                            charge_coefficient: -0.015178517351999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.040232938099999997,
-                            coefficient: 0.35208198503499999,
-                            charge_coefficient: -0.092155795313,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 22.006423483900001,
-                            coefficient: 0.022944150497999999,
-                            charge_coefficient: 0.002459299072,
-                        },
-                        QvszpPrimitive {
-                            exponent: 6.8863125524999997,
-                            coefficient: 0.15026847380800001,
-                            charge_coefficient: 0.010085075133999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.0868737987000001,
-                            coefficient: 0.57255312452899998,
-                            charge_coefficient: 0.0085311200910000006,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.2777797360000001,
-                            coefficient: 0.66454692709200003,
-                            charge_coefficient: 0.027254885435000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.53554164380000002,
-                            coefficient: 0.38767311317600001,
-                            charge_coefficient: 0.0034309355649999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.24218788090000001,
-                            coefficient: 0.215197191826,
-                            charge_coefficient: 0.0042269344379999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.058630183000000002,
-                            coefficient: 0.104177631826,
-                            charge_coefficient: -0.025368536608000002,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 96,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.1745934488000001,
-                charge_squared: -0.042457682400000002,
-                cn_charge: -0.088872458599999996,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 6.93411534,
-                            coefficient: -0.110308102316,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.6225082742999999,
-                            coefficient: 0.14911866252700001,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.5047460716000001,
-                            coefficient: 0.22274922337399999,
-                            charge_coefficient: -0.001409324598,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.48557961440000003,
-                            coefficient: -0.44366754972599998,
-                            charge_coefficient: -0.0029565878420000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.45013479519999999,
-                            coefficient: -0.19271497710300001,
-                            charge_coefficient: -0.001705218141,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.056711058199999997,
-                            coefficient: 0.79519450607499997,
-                            charge_coefficient: 0.0024659478999999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0157310729,
-                            coefficient: 0.22285482037400001,
-                            charge_coefficient: -0.0020104778119999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.0822959819000002,
-                            coefficient: 0.128808115187,
-                            charge_coefficient: 0.003756720293,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.1238926455,
-                            coefficient: -0.10091659602,
-                            charge_coefficient: -0.0042578907839999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.28640630439999998,
-                            coefficient: -0.20775412365099999,
-                            charge_coefficient: 0.015814041133000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.032878633499999997,
-                            coefficient: 0.96439749803499997,
-                            charge_coefficient: -0.062893708817999994,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 9.4083679284000006,
-                            coefficient: 0.017183101632999999,
-                            charge_coefficient: 0.001224611882,
-                        },
-                        QvszpPrimitive {
-                            exponent: 7.4920567094999999,
-                            coefficient: -0.040883982962,
-                            charge_coefficient: 0.0030098111149999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.2707904809000001,
-                            coefficient: -0.26033182337900002,
-                            charge_coefficient: -0.010849622299,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.44880554449999999,
-                            coefficient: 0.56469923120800003,
-                            charge_coefficient: 0.025032871017,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1463427263,
-                            coefficient: 0.74047589712200002,
-                            charge_coefficient: -0.017384902349999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.039343375299999997,
-                            coefficient: 0.25113901876299999,
-                            charge_coefficient: -0.059839697911000002,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 25.326728621400001,
-                            coefficient: 0.024981299293000001,
-                            charge_coefficient: 0.002719826607,
-                        },
-                        QvszpPrimitive {
-                            exponent: 7.7009138137999997,
-                            coefficient: 0.172818105709,
-                            charge_coefficient: 0.010281716597,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.2367439791999999,
-                            coefficient: 0.60615734697199997,
-                            charge_coefficient: 0.0087414956070000008,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.3548370813999999,
-                            coefficient: 0.64914708568799995,
-                            charge_coefficient: 0.030093943322000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.5751211772,
-                            coefficient: 0.37627149045800001,
-                            charge_coefficient: 0.0036357818060000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.26054484970000003,
-                            coefficient: 0.188829830468,
-                            charge_coefficient: 0.0044430366830000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.064317280399999996,
-                            coefficient: 0.058772693259000003,
-                            charge_coefficient: -0.019359101077999999,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 97,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.6410458337,
-                charge_squared: -0.041706766399999998,
-                cn_charge: -0.058012582700000002,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 7.4950989526000003,
-                            coefficient: -0.111869007161,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.4243303793000002,
-                            coefficient: 0.139044834905,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.5864713403999999,
-                            coefficient: 0.21219857681900001,
-                            charge_coefficient: -0.0012388838690000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.48824235789999998,
-                            coefficient: -0.432775962066,
-                            charge_coefficient: -0.0028623116079999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.45615019369999998,
-                            coefficient: -0.186190876905,
-                            charge_coefficient: -0.001788617083,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.053940396100000003,
-                            coefficient: 0.80962154506899997,
-                            charge_coefficient: 0.0025827197599999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.017211633399999999,
-                            coefficient: 0.21371593505,
-                            charge_coefficient: -0.001923514826,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.2243578919,
-                            coefficient: 0.131312071232,
-                            charge_coefficient: 0.0037342860220000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.1804603177999999,
-                            coefficient: -0.10396681974200001,
-                            charge_coefficient: -0.0044834469409999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.28680025910000001,
-                            coefficient: -0.21390071605399999,
-                            charge_coefficient: 0.015604679260999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.034514316400000002,
-                            coefficient: 0.96239000618899995,
-                            charge_coefficient: -0.058754023942000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 8.1889421317999993,
-                            coefficient: 0.017034461556,
-                            charge_coefficient: 0.0012025829429999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 8.1901765294000004,
-                            coefficient: -0.040388721209999999,
-                            charge_coefficient: 0.0033308801719999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.6408812774000001,
-                            coefficient: -0.26659125286000002,
-                            charge_coefficient: -0.010941961178,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.45263069010000001,
-                            coefficient: 0.61575435963799996,
-                            charge_coefficient: 0.025913815448000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1473981013,
-                            coefficient: 0.69609720025999999,
-                            charge_coefficient: -0.015527736505999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.041595990100000001,
-                            coefficient: 0.25160075237000001,
-                            charge_coefficient: -0.058212987936999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 26.9160948078,
-                            coefficient: 0.026658003655000002,
-                            charge_coefficient: 0.00297100892,
-                        },
-                        QvszpPrimitive {
-                            exponent: 8.2487969208000003,
-                            coefficient: 0.176573761946,
-                            charge_coefficient: 0.011358887492,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.4083409786000001,
-                            coefficient: 0.61570552521400002,
-                            charge_coefficient: 0.0089485759179999992,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.4232647472,
-                            coefficient: 0.61581244765099996,
-                            charge_coefficient: 0.033276756758000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.58949588180000001,
-                            coefficient: 0.40336221586100002,
-                            charge_coefficient: 0.0040856877030000004,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2413126753,
-                            coefficient: 0.19698204376299999,
-                            charge_coefficient: 0.004649048385,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.061660424399999997,
-                            coefficient: 0.091048285115999994,
-                            charge_coefficient: -0.021040169806,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 98,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.3975001895000001,
-                charge_squared: -0.036755784700000002,
-                cn_charge: -0.042663696100000002,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 7.9459576053000003,
-                            coefficient: -0.12511025363,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.8911918217000001,
-                            coefficient: 0.195484366395,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.6964057794,
-                            coefficient: 0.18046075236199999,
-                            charge_coefficient: -0.0012421065589999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.51912788570000001,
-                            coefficient: -0.41501868715599999,
-                            charge_coefficient: -0.0022115446299999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.48463139630000002,
-                            coefficient: -0.229454051874,
-                            charge_coefficient: -0.0019706343400000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.063598141400000002,
-                            coefficient: 0.80119961734599998,
-                            charge_coefficient: 0.0030343387139999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.021216031600000001,
-                            coefficient: 0.21623298625000001,
-                            charge_coefficient: -0.0017100783,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.0592884536999998,
-                            coefficient: 0.15012880978099999,
-                            charge_coefficient: 0.003293228866,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0948281728,
-                            coefficient: -0.111926330278,
-                            charge_coefficient: -0.0037758236399999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.30568705369999999,
-                            coefficient: -0.223155761708,
-                            charge_coefficient: 0.013074692468,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.035985860000000001,
-                            coefficient: 0.95662706583099999,
-                            charge_coefficient: -0.055050282478999998,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 10.2965357068,
-                            coefficient: 0.019835553950000001,
-                            charge_coefficient: 0.0010385421069999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 10.2961961727,
-                            coefficient: -0.045796939564000001,
-                            charge_coefficient: 0.0037108017490000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.7087473515,
-                            coefficient: -0.243596386006,
-                            charge_coefficient: -0.012346941166,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.44056168559999997,
-                            coefficient: 0.65482916703799998,
-                            charge_coefficient: 0.030728065935,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.13416719839999999,
-                            coefficient: 0.623737431201,
-                            charge_coefficient: -0.017012634318,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.049137429900000001,
-                            coefficient: 0.34687226866100002,
-                            charge_coefficient: -0.081606687016999996,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 28.877886284300001,
-                            coefficient: 0.041914265839999999,
-                            charge_coefficient: 0.0025910198160000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 9.0703146481000001,
-                            coefficient: 0.228998874425,
-                            charge_coefficient: 0.010537307722999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.6261090658000001,
-                            coefficient: 0.61183679664599999,
-                            charge_coefficient: 0.0090590855620000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.5600373766,
-                            coefficient: 0.59255300780200004,
-                            charge_coefficient: 0.027130212236000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.66075788869999996,
-                            coefficient: 0.42447177739899999,
-                            charge_coefficient: 0.0040288776160000003,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.25237102639999998,
-                            coefficient: 0.189554724072,
-                            charge_coefficient: 0.0050215274629999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.061266922199999997,
-                            coefficient: 0.065054544961999999,
-                            charge_coefficient: -0.018868902773000001,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 99,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.4464121202,
-                charge_squared: -0.034821557400000001,
-                cn_charge: -0.063168719900000003,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 7.6882429649999997,
-                            coefficient: -0.12021314361300001,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.7813249200999999,
-                            coefficient: 0.188662777102,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.8453477108,
-                            coefficient: 0.163345801979,
-                            charge_coefficient: -0.00126979543,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.52863049419999997,
-                            coefficient: -0.400700975209,
-                            charge_coefficient: -0.0021143572730000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.47206392790000001,
-                            coefficient: -0.22547733367200001,
-                            charge_coefficient: -0.0021219602539999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.063746401300000005,
-                            coefficient: 0.819630130224,
-                            charge_coefficient: 0.003138234913,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.021682211699999999,
-                            coefficient: 0.20019604319500001,
-                            charge_coefficient: -0.001561631859,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.1640877745,
-                            coefficient: 0.16087734196299999,
-                            charge_coefficient: 0.0032952385780000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0965302888999999,
-                            coefficient: -0.115781131803,
-                            charge_coefficient: -0.003652906237,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.3123338101,
-                            coefficient: -0.224656139728,
-                            charge_coefficient: 0.013659104728999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.036792837299999999,
-                            coefficient: 0.95406647003400002,
-                            charge_coefficient: -0.049899265770999998,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 11.7491049968,
-                            coefficient: 0.022519756214,
-                            charge_coefficient: 0.001040772967,
-                        },
-                        QvszpPrimitive {
-                            exponent: 10.6700703538,
-                            coefficient: -0.048320918889000003,
-                            charge_coefficient: 0.0040689761989999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.8351743478000002,
-                            coefficient: -0.25913008059199999,
-                            charge_coefficient: -0.012437403345999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.46426005440000001,
-                            coefficient: 0.68689529573599994,
-                            charge_coefficient: 0.027037563789000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.14402550550000001,
-                            coefficient: 0.60939596005300001,
-                            charge_coefficient: -0.019728979890000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.057297611599999999,
-                            coefficient: 0.29465397889400002,
-                            charge_coefficient: -0.084953150929999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 33.003539282799998,
-                            coefficient: 0.043348737763000002,
-                            charge_coefficient: 0.0022448476140000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 10.555551175,
-                            coefficient: 0.22735583962100001,
-                            charge_coefficient: 0.0098938096079999992,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.0641153178999998,
-                            coefficient: 0.60109342080299999,
-                            charge_coefficient: 0.0088601232250000005,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.6832040660000001,
-                            coefficient: 0.61334266245500002,
-                            charge_coefficient: 0.027578773647999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.68392401839999994,
-                            coefficient: 0.41321440748600002,
-                            charge_coefficient: 0.0038309816479999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.25593245999999997,
-                            coefficient: 0.183853163416,
-                            charge_coefficient: 0.0049632788579999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.057902957099999999,
-                            coefficient: 0.066178204510999997,
-                            charge_coefficient: -0.018336285817999998,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 100,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.3956575722,
-                charge_squared: -0.0364418652,
-                cn_charge: -0.069669253299999997,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 8.2369399121000004,
-                            coefficient: -0.116765496747,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.2137141107999998,
-                            coefficient: 0.17137282375900001,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.8327379111,
-                            coefficient: 0.172643792977,
-                            charge_coefficient: -0.0011210053429999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.50609883369999997,
-                            coefficient: -0.43655253851600001,
-                            charge_coefficient: -0.0020442205700000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.50485676369999999,
-                            coefficient: -0.19731565160100001,
-                            charge_coefficient: -0.001667386935,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.070066531799999998,
-                            coefficient: 0.80505982614100002,
-                            charge_coefficient: 0.0033065768160000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0210969004,
-                            coefficient: 0.22261712844100001,
-                            charge_coefficient: -0.0016540398840000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 1.8961806247999999,
-                            coefficient: 0.15615973679100001,
-                            charge_coefficient: 0.0028515473149999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.0335975209999999,
-                            coefficient: -0.098280449012000004,
-                            charge_coefficient: -0.0034207502140000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.36143381019999998,
-                            coefficient: -0.20604404528199999,
-                            charge_coefficient: 0.010354362229,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.035167029900000001,
-                            coefficient: 0.96098956360200005,
-                            charge_coefficient: -0.045663097304999997,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 11.2512607251,
-                            coefficient: 0.023973382657000001,
-                            charge_coefficient: 0.00099715143599999993,
-                        },
-                        QvszpPrimitive {
-                            exponent: 10.224268930099999,
-                            coefficient: -0.049651747721999998,
-                            charge_coefficient: 0.0041661173679999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.1358305685000003,
-                            coefficient: -0.25692158240200003,
-                            charge_coefficient: -0.012078088972,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.46356258820000001,
-                            coefficient: 0.70849978810799996,
-                            charge_coefficient: 0.027813694725000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.1594717863,
-                            coefficient: 0.61695115888800001,
-                            charge_coefficient: -0.024015376359000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.061298285500000001,
-                            coefficient: 0.21988769671399999,
-                            charge_coefficient: -0.086164731575,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 33.032196099399997,
-                            coefficient: 0.049604526741999999,
-                            charge_coefficient: 0.0025271940309999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 10.7776628002,
-                            coefficient: 0.24107407083099999,
-                            charge_coefficient: 0.011839249063999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.3009148056999997,
-                            coefficient: 0.57439884571300004,
-                            charge_coefficient: 0.011035605215000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.8506523048000001,
-                            coefficient: 0.61120919508299998,
-                            charge_coefficient: 0.028851919295999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.75538418240000005,
-                            coefficient: 0.43754094068999999,
-                            charge_coefficient: 0.003812982621,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.2811112724,
-                            coefficient: 0.19652666668400001,
-                            charge_coefficient: 0.0047063669940000004,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.066332537299999994,
-                            coefficient: 0.076466748919999994,
-                            charge_coefficient: -0.021465219532,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 101,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.3080725818000001,
-                charge_squared: -0.041210696499999998,
-                cn_charge: -0.082765697799999996,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 8.0478911867999994,
-                            coefficient: -0.115835086139,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.0957879344999997,
-                            coefficient: 0.180282611319,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.6325931417999999,
-                            coefficient: 0.18287456441300001,
-                            charge_coefficient: -0.0011475708549999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.56369292849999997,
-                            coefficient: -0.40156898919700001,
-                            charge_coefficient: -0.002230550755,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.48903925669999998,
-                            coefficient: -0.22956583655099999,
-                            charge_coefficient: -0.0019439730459999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.063617069200000001,
-                            coefficient: 0.81908093114199998,
-                            charge_coefficient: 0.003181886011,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.022485493299999999,
-                            coefficient: 0.189170844502,
-                            charge_coefficient: -0.001780699488,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.0762900087,
-                            coefficient: 0.15015922102199999,
-                            charge_coefficient: 0.003464025197,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.98896937110000005,
-                            coefficient: -0.107236607197,
-                            charge_coefficient: -0.0042780169700000004,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.32479421380000001,
-                            coefficient: -0.22232899948000001,
-                            charge_coefficient: 0.013277366525999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.036346201600000003,
-                            coefficient: 0.95735172972600002,
-                            charge_coefficient: -0.057410241297000002,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 14.313727714400001,
-                            coefficient: 0.021139806588999999,
-                            charge_coefficient: 0.001002194611,
-                        },
-                        QvszpPrimitive {
-                            exponent: 11.375066603,
-                            coefficient: -0.049770269249,
-                            charge_coefficient: 0.003656592907,
-                        },
-                        QvszpPrimitive {
-                            exponent: 3.7778349185,
-                            coefficient: -0.231834671312,
-                            charge_coefficient: -0.011701049101,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.46511901329999999,
-                            coefficient: 0.64220549887300005,
-                            charge_coefficient: 0.022856275693,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.17166707649999999,
-                            coefficient: 0.65608111643300004,
-                            charge_coefficient: -0.017923959042999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.046566855400000003,
-                            coefficient: 0.31695169968300002,
-                            charge_coefficient: -0.074266692802000003,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 34.8161829262,
-                            coefficient: 0.046241566099999999,
-                            charge_coefficient: 0.0026047653560000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 11.218352445500001,
-                            coefficient: 0.23038517691900001,
-                            charge_coefficient: 0.010082036113999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.3970350375000002,
-                            coefficient: 0.61548941194100004,
-                            charge_coefficient: 0.0086374155509999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.8038936592000001,
-                            coefficient: 0.61967694724300004,
-                            charge_coefficient: 0.031027199224000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.70822275290000003,
-                            coefficient: 0.39603662627500003,
-                            charge_coefficient: 0.003374476855,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.25072688250000003,
-                            coefficient: 0.150645672042,
-                            charge_coefficient: 0.0054640455589999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0624128345,
-                            coefficient: 0.049178499445000003,
-                            charge_coefficient: -0.025593133903000002,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 102,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.1455579374,
-                charge_squared: -0.035081151400000003,
-                cn_charge: -0.062939971499999997,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 7.3156183109999997,
-                            coefficient: -0.12201246509499999,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.0209428246999996,
-                            coefficient: 0.17559042498399999,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.6967889709999999,
-                            coefficient: 0.18917450414699999,
-                            charge_coefficient: -0.001405358607,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.54973426410000004,
-                            coefficient: -0.39341605390899997,
-                            charge_coefficient: -0.0024203427680000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.49441368000000002,
-                            coefficient: -0.268799797023,
-                            charge_coefficient: -0.0020890091799999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.073085709999999998,
-                            coefficient: 0.79989426872199998,
-                            charge_coefficient: 0.0030983945080000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.0232675455,
-                            coefficient: 0.227230289595,
-                            charge_coefficient: -0.0018982354300000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.3699233532999999,
-                            coefficient: 0.15231170639700001,
-                            charge_coefficient: 0.0039714496849999996,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.1483874489000001,
-                            coefficient: -0.122460497492,
-                            charge_coefficient: -0.003394534401,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.3174529183,
-                            coefficient: -0.20071603151600001,
-                            charge_coefficient: 0.014222141596,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.037879611600000002,
-                            coefficient: 0.95995710598999995,
-                            charge_coefficient: -0.055805454019,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 11.8573676894,
-                            coefficient: 0.019854983457999999,
-                            charge_coefficient: 0.00094408558700000004,
-                        },
-                        QvszpPrimitive {
-                            exponent: 14.544059539999999,
-                            coefficient: -0.044486206208,
-                            charge_coefficient: 0.003097878896,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.4806031953999996,
-                            coefficient: -0.245765068271,
-                            charge_coefficient: -0.010044741104999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.49523985570000001,
-                            coefficient: 0.59201085618799998,
-                            charge_coefficient: 0.020279249568999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.17248143839999999,
-                            coefficient: 0.73274008574799998,
-                            charge_coefficient: -0.016657837171000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.049481412199999998,
-                            coefficient: 0.223251878382,
-                            charge_coefficient: -0.056179363215999999,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 33.248477098199999,
-                            coefficient: 0.062691180944000002,
-                            charge_coefficient: 0.0035369281710000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 10.723671470199999,
-                            coefficient: 0.28842285419199998,
-                            charge_coefficient: 0.012053734341999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.1467833484999996,
-                            coefficient: 0.65102781306799995,
-                            charge_coefficient: 0.0079842773179999993,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.7013913094999999,
-                            coefficient: 0.58317443109,
-                            charge_coefficient: 0.033427573194999997,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.6701263677,
-                            coefficient: 0.366439574534,
-                            charge_coefficient: 0.0031432516360000002,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.24936301869999999,
-                            coefficient: 0.111280927812,
-                            charge_coefficient: 0.0079965938059999991,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.065207715599999994,
-                            coefficient: 0.047864766438999999,
-                            charge_coefficient: -0.012816428442,
-                        },
-                    ],
-                },
-            ],
-        },
-        QvszpElementBasis {
-            atomic_number: 103,
-            scaling: QvszpStandaloneScalingParameters {
-                sqrt_cn: 1.1997772500999999,
-                charge_squared: -0.060969284899999997,
-                cn_charge: -0.077696476700000003,
-            },
-            shells: vec![
-                QvszpShell {
-                    angular: 0,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 8.5722777227000009,
-                            coefficient: -0.114782317354,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.3221758001000001,
-                            coefficient: 0.186168262281,
-                            charge_coefficient: 0.0,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.7369169223000001,
-                            coefficient: 0.172503707935,
-                            charge_coefficient: -0.0012568206289999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.64625057149999998,
-                            coefficient: -0.383743595168,
-                            charge_coefficient: -0.0024693353030000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.494225372,
-                            coefficient: -0.23768028197499999,
-                            charge_coefficient: -0.0019239255670000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.069609998500000006,
-                            coefficient: 0.829583275354,
-                            charge_coefficient: 0.0037339322140000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.019570101999999999,
-                            coefficient: 0.174497548615,
-                            charge_coefficient: -0.001445682107,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 1,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 2.0176396835000001,
-                            coefficient: 0.118185376792,
-                            charge_coefficient: 0.0031706633029999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.358723567,
-                            coefficient: -0.099577464211,
-                            charge_coefficient: -0.0022476270199999998,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.28664244049999998,
-                            coefficient: -0.18749407674900001,
-                            charge_coefficient: 0.010036649554,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.033598432499999997,
-                            coefficient: 0.97003222447399995,
-                            charge_coefficient: -0.049150911774000001,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 2,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 12.939443046799999,
-                            coefficient: 0.020798477626000001,
-                            charge_coefficient: 0.00084033506699999995,
-                        },
-                        QvszpPrimitive {
-                            exponent: 9.6274373968999996,
-                            coefficient: -0.054821801507000001,
-                            charge_coefficient: 0.0033944870560000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.1938099787000001,
-                            coefficient: -0.23609526793499999,
-                            charge_coefficient: -0.011070740553999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.50729443380000006,
-                            coefficient: 0.70713120409300001,
-                            charge_coefficient: 0.019416955356,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.15206665529999999,
-                            coefficient: 0.62065945421900004,
-                            charge_coefficient: -0.010029038945000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.054313414099999999,
-                            coefficient: 0.23572933621799999,
-                            charge_coefficient: -0.065588323569999996,
-                        },
-                    ],
-                },
-                QvszpShell {
-                    angular: 3,
-                    primitives: vec![
-                        QvszpPrimitive {
-                            exponent: 35.005922621000003,
-                            coefficient: 0.045982130788000002,
-                            charge_coefficient: 0.0023593427150000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 10.987923758999999,
-                            coefficient: 0.24107591702600001,
-                            charge_coefficient: 0.0080435406550000005,
-                        },
-                        QvszpPrimitive {
-                            exponent: 4.3700229590999999,
-                            coefficient: 0.64901707719599999,
-                            charge_coefficient: 0.012865623192000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 1.8188377809,
-                            coefficient: 0.618299444107,
-                            charge_coefficient: 0.028714361819000001,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.72458774749999999,
-                            coefficient: 0.35643835735200002,
-                            charge_coefficient: 0.0033036593649999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.27774649880000002,
-                            coefficient: 0.091609363203000005,
-                            charge_coefficient: 0.0043979774499999999,
-                        },
-                        QvszpPrimitive {
-                            exponent: 0.051778071600000003,
-                            coefficient: 0.028462234377999999,
-                            charge_coefficient: -0.018259757506999999,
-                        },
-                    ],
-                },
-            ],
-        },
-    ]
+    let mut primitives = PRIMITIVES.as_slice();
+    let mut shells = SHELLS.iter();
+    ELEMENTS
+        .iter()
+        .enumerate()
+        .map(|(index, &(scaling, count))| {
+            let shells = shells
+                .by_ref()
+                .take(usize::from(count))
+                .map(|&(angular, length)| {
+                    let (row, rest) = primitives.split_at(usize::from(length));
+                    primitives = rest;
+                    QvszpShell {
+                        angular: usize::from(angular),
+                        primitives: row.to_vec(),
+                    }
+                })
+                .collect();
+            QvszpElementBasis {
+                atomic_number: index + 1,
+                scaling,
+                shells,
+            }
+        })
+        .collect()
 }

@@ -129,10 +129,8 @@ impl RevD4Model {
 
         let mut wf = vec![vec![0.0; nid]; nid];
         for (isp, &atomic_i) in unique_vec.iter().enumerate() {
-            let idx_i = element_index(atomic_i);
             for (jsp, &atomic_j) in unique_vec.iter().enumerate() {
-                let idx_j = element_index(atomic_j);
-                wf[isp][jsp] = data::WEIGHT_FACTORS[idx_i][idx_j];
+                wf[isp][jsp] = crate::data::wfpair::get_wfpair_val(atomic_i.into(), atomic_j.into());
             }
         }
 
@@ -646,9 +644,10 @@ fn set_refalpha_gxtb(
         let ascale = data::ASCALE[element_idx][iref];
         let hcount = data::HCOUNT[element_idx][iref];
 
+        let reference = crate::reference_data::alpha_row(element_idx + 1, iref);
         for (k, aiw_k) in aiw.iter_mut().enumerate().take(data::N_FREQ) {
             let secondary_aiw = sec_scale * data::SECAIW[secondary_idx][k] * z;
-            let val = ascale * (data::ALPHAIW[element_idx][iref][k] - hcount * secondary_aiw);
+            let val = ascale * (reference[k] - hcount * secondary_aiw);
             aiw_k[iref][species_idx] = val.max(0.0);
         }
     }

@@ -611,7 +611,7 @@ pub mod reference {
 
     use crate::param::elements::{get_effective_charge, get_hardness};
     use crate::reference_data::{
-        ALPHAIW, ASCALE, CLSH, CLSQ, HCOUNT, REFCN, REFCOVCN, REFH, REFN, REFQ, REFSYS, SECAIW,
+        alpha_row, ASCALE, CLSH, CLSQ, HCOUNT, REFCN, REFCOVCN, REFH, REFN, REFQ, REFSYS, SECAIW,
         SSCALE,
     };
 
@@ -727,9 +727,10 @@ pub mod reference {
             let ascale = ASCALE[ir][num];
             let hcount = HCOUNT[ir][num];
 
+            let reference = alpha_row(num, ir - 1);
             for k in 0..23 {
                 let aiw = sec_scale * SECAIW[k][isec] * z;
-                let val = ascale * (ALPHAIW[k][ir][num] - hcount * aiw);
+                let val = ascale * (reference[k] - hcount * aiw);
                 alpha[ir - 1][k] = val.max(0.0);
             }
         }
@@ -765,9 +766,10 @@ pub mod reference {
             let ascale = ASCALE[ir][num];
             let hcount = HCOUNT[ir][num];
 
+            let reference = alpha_row(num, ir - 1);
             for k in 0..23 {
                 let aiw = sec_scale * SECAIW[k][isec] * z;
-                let val = ascale * (ALPHAIW[k][ir][num] - hcount * aiw);
+                let val = ascale * (reference[k] - hcount * aiw);
                 alpha[ir - 1][k] = val.max(0.0);
             }
         }
