@@ -26,7 +26,7 @@ tb-shaders = { workspace = true, optional = true }
 naga = { workspace = true, optional = true }
 tb-gfn2.workspace = true
 tb-gxtb.workspace = true
-tb-wgxtb.workspace = true
+tb-wgxtb = { workspace = true, optional = true }
 anyhow.workspace = true
 mctc.workspace = true
 algebra.workspace = true
@@ -50,6 +50,7 @@ wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "webgpu"]
 
 [features]
 default = ["runtime-diagnostics"]
+wgxtb = ["dep:tb-wgxtb", "tb-shaders?/wgxtb"]
 runtime-diagnostics = ["tb-core/runtime-diagnostics", "tb-gfn2/runtime-diagnostics", "tb-scf/runtime-diagnostics"]
 # Native-f32 WGSL kernels, WebGPU dispatch, and CPU validation oracle.
 # Note: wgpu/webgpu is currently not maintained while optimization focuses on g-xTB.
@@ -69,14 +70,13 @@ finite-difference-tests = []
 param-io = ["serde", "serde_json", "toml"]
 post-processing = ["param-io"]
 # Opt-in investigation and exploratory diagnostics; separate from acceptance.
-diagnostic-tests = ["gxtb-audit", "tb-scf/diagnostic-tests"]
+diagnostic-tests = ["tb-wgxtb?/test-instrumentation", "gxtb-audit", "tb-scf/diagnostic-tests"]
 restart-json = ["serde", "serde_json"]
 pyscf-checkpoint = ["serde_json"]
 serde = ["dep:serde"]
 slow-tests = []
 
 [dev-dependencies]
-tb-wgxtb = { workspace = true, features = ["test-instrumentation"] }
 mctc = { workspace = true, features = ["test-instrumentation"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -211,3 +211,35 @@ required-features = ["slow-tests"]
 name = "test_solvation_surface"
 path = "tests/test_solvation_surface.rs"
 required-features = ["slow-tests"]
+
+[[test]]
+name = "wgxtb_geometry_matching"
+required-features = ["wgxtb"]
+
+[[test]]
+name = "wgxtb_perf"
+required-features = ["wgxtb", "webgpu"]
+
+[[test]]
+name = "wgxtb_response"
+required-features = ["wgxtb"]
+
+[[test]]
+name = "wgxtb_wb97mv"
+required-features = ["wgxtb"]
+
+[[test]]
+name = "wgxtb_webgpu"
+required-features = ["wgxtb", "webgpu"]
+
+[[example]]
+name = "wgxtb_accuracy_panel"
+required-features = ["wgxtb"]
+
+[[example]]
+name = "wgxtb_periodic_energy_panel"
+required-features = ["wgxtb"]
+
+[[example]]
+name = "wgxtb_startup"
+required-features = ["wgxtb"]

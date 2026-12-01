@@ -5,7 +5,7 @@ use super::*;
 use crate::scf::f32_native::WgxtbGpu;
 use std::sync::Arc;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "diagnostic-tests"))]
 mod audit_tests;
 mod cc;
 mod resident;

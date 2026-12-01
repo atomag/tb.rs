@@ -2420,7 +2420,7 @@ impl<'a> ShellHubbardBlocks<'a> {
 ///
 /// `gexp == 1` is the Mataga-Nishimoto form used by g-xTB TB1/TB2 and is the
 /// only exponent for which the shell-pair loop can drop `pow` calls exactly.
-/// GFN1/GFN2/IPEA1 use `gexp == 2` and fall into `General`.
+/// GFN2 uses `gexp == 2` and fall into `General`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum GexpForm {
     Linear,

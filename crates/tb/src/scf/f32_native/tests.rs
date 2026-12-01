@@ -361,7 +361,7 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
     let kernels = wgsl_kernels().collect::<Vec<_>>();
     let mut identities = BTreeSet::new();
     let mut parsed_sources = BTreeSet::new();
-    assert_eq!(kernels.len(), 306);
+    assert_eq!(kernels.len(), 239 + 67 * usize::from(cfg!(feature = "wgxtb")));
     for entry in [
         "gxtb_bloch_algebra_main",
         "gxtb_bloch_transform_main",
@@ -381,27 +381,45 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
         "gxtb_response_matrix_sources_main",
         "gxtb_response_state_sources_main",
         "gxtb_response_matmul_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_matmul_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_grid_density_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_grid_weight_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_grid_reduce_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_vv10_sum_main",
         "gxtb_response_exchange_copy_main",
         "gxtb_response_exchange_sources_main",
         "gxtb_response_exchange_combine_main",
         "gxtb_response_exchange_finish_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_wb97mv_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_vv10_res_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_physical_energy_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_cayley_pullback_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_bfgs_secant_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_dispatch_gate_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_ccsd_doubles_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_diis_solve_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_triples_reduce_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_ccsd_rdm_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_cc_finalize_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_ccsd_unpack_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_ccsd_pack_main",
     ] {
         assert_eq!(kernels.iter().filter(|kernel| kernel.entry_point == entry).count(), 1,
@@ -497,7 +515,7 @@ fn native_f32_wgsl_registry_is_unique_valid_and_f32_only() {
             }
         }
     }
-    assert_eq!(parsed_sources.len(), 181);
+    assert_eq!(parsed_sources.len(), 169 + 13 * usize::from(cfg!(feature = "wgxtb")));
 }
 
 #[test]
@@ -506,7 +524,7 @@ fn f32_native_spirv_registry() {
     // build.rs validates the IR before emitting each module. Check the embedded
     // catalog separately: source-free builds intentionally have no `source` field.
     let kernels = wgsl_kernels().collect::<Vec<_>>();
-    assert_eq!(kernels.len(), 310); // The build also discovers shared D4 entries.
+    assert_eq!(kernels.len(), 243 + 67 * usize::from(cfg!(feature = "wgxtb"))); // The build also discovers shared D4 entries.
     let mut identities = BTreeSet::new();
     for kernel in &kernels {
         assert!(identities.insert((kernel.source_name, kernel.entry_point)));
@@ -517,23 +535,41 @@ fn f32_native_spirv_registry() {
     }
     for entry in [
         "gxtb_response_matmul_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_matmul_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_grid_density_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_grid_weight_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_grid_reduce_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_vv10_sum_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_wb97mv_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_vv10_res_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_physical_energy_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_cayley_pullback_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_bfgs_secant_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_dispatch_gate_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_ccsd_doubles_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_diis_solve_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_triples_reduce_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_ccsd_rdm_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_cc_finalize_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_ccsd_unpack_main",
+        #[cfg(feature = "wgxtb")]
         "wgxtb_ccsd_pack_main",
     ] {
         assert_eq!(kernels.iter().filter(|kernel| kernel.entry_point == entry).count(), 1,

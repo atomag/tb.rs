@@ -105,7 +105,9 @@ impl<'a> ResidentDispatchCursor<'a> {
 
 mod telemetry;
 mod completion;
+#[cfg(feature = "wgxtb")]
 mod wgxtb;
+#[cfg(feature = "wgxtb")]
 pub(crate) use wgxtb::{WgxtbGpu, ResidentPhysicalInput, CcFragment, ResidentCcInput, ResidentCcOutput,
     ResidentMatched, ResidentMatchedInput, ResidentMatchedResult};
 use telemetry::WebGpuTelemetry;
