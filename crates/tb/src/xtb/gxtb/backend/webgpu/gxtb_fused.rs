@@ -527,6 +527,7 @@ impl WebGpuContext {
                     atom_count,
                     max_local_shells,
                     n,
+                    Some(coefficients.pair_prefactor),
                 )?
             } else {
                 GxtbKfockResident::new(
@@ -538,6 +539,7 @@ impl WebGpuContext {
                     atom_count,
                     max_local_shells,
                     n,
+                    Some(coefficients.pair_prefactor),
                 )?
             };
             fused.generation_kfock = Some(kfock);

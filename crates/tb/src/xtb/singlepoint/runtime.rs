@@ -202,6 +202,8 @@ pub(crate) struct SinglepointExecutionRuntime {
     // through replace_geometry. Low-level mutable fixtures retain eager preparation.
     retain_geometry: bool,
     pub(crate) defer_resident_state: bool,
+    pub(crate) defer_gradient: bool,
+    retained_potential: Option<(ScfPotentialScratch, ScfOptions)>,
     pub(crate) resident_restart: bool,
     preparation: Option<PreparationKey>,
     preparations: u64,
@@ -299,6 +301,7 @@ impl SinglepointExecutionRuntime {
 
     /// Discard geometry products while retaining the device and reusable work buffers.
     pub(crate) fn replace_geometry(&mut self, interaction_cache: ContainerCache) {
+        self.retained_potential = None;
         self.preparation = None;
         #[cfg(feature = "webgpu")]
         {
@@ -326,6 +329,8 @@ impl Default for SinglepointExecutionRuntime {
         Self {
             retain_geometry: false,
             defer_resident_state: false,
+            defer_gradient: false,
+            retained_potential: None,
             resident_restart: false,
             preparation: None,
             preparations: 0,

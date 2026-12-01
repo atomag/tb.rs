@@ -87,7 +87,7 @@ pub struct GxtbCalculation {
     state: OnceLock<ElectronicState>,
     density_components: OnceLock<Box<super::PreparedSystem>>,
     pending_state: Mutex<Option<ElectronicState>>,
-    last_total_energy: Mutex<Option<Real>>,
+    last_total_energy: Mutex<Option<EnergyResult>>,
     work: SinglepointExecutionRuntime,
     diagnostics_valid: std::sync::atomic::AtomicBool,
     solve_generation: u64,
@@ -245,10 +245,16 @@ impl GxtbCalculation {
     }
 
     pub(crate) fn last_total_energy(&self) -> Option<Real> {
-        *self
+        self
             .last_total_energy
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref().map(|result| result.total)
+    }
+
+    pub(super) fn accepted_energy(&self) -> Result<EnergyResult> {
+        self.last_total_energy.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone().ok_or_else(|| Error::InvalidInput("missing accepted nuclear reference".into()))
     }
 
     /// Read cumulative WebGPU counters owned by this calculation's work context.
@@ -469,10 +475,45 @@ impl GxtbCalculation {
             .as_ref()
             .ok()
             .filter(|e| e.convergence.converged)
-            .map(|e| e.total);
+            .cloned();
         // A failed device restart may have overwritten its previous generation.
         // Its unmaterialized host matrices must never become externally visible.
         result
+    }
+
+    /// Accept a force-quality SCF state for successive property requests at this geometry.
+    pub fn energy_for_properties(&mut self, options: &ScfOptions) -> Result<EnergyResult> {
+        // Some resident periodic layouts support scalar energies only.
+        let options = self.options(options);
+        self.work.defer_gradient = self.periodic.is_none()
+            && crate::xtb::singlepoint::resident_periodic_response_requested(
+                self.structure(), &self.system, &options,
+            ).is_ok();
+        let result = self.energy(&options);
+        self.work.defer_gradient = false;
+        result
+    }
+
+    /// Return the gradient and volume-normalized stress of the accepted property state.
+    pub fn retained_derivatives(&mut self) -> Result<(Array2<Real>, Array2<Real>)> {
+        if let Some(periodic) = &mut self.periodic {
+            let response = periodic.accepted_response()?;
+            let stress = crate::xtb::result::normalized_stress(&response.deformation_derivative, periodic.structure())?;
+            return Ok((response.gradient, stress));
+        }
+        if self.last_total_energy().is_none() || !self.diagnostics_valid.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Error::InvalidInput("derivatives require an unchanged converged state".into()));
+        }
+        // Bulk resident derivatives consume device matrices directly.
+        if self.system.structure.periodic == mctc::io::PeriodicBoundary::None {
+            self.state()?;
+        }
+        let state = self.state.get_mut().or_else(|| self.pending_state.get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner).as_mut())
+            .ok_or_else(|| Error::InvalidInput("missing accepted electronic state".into()))?;
+        crate::xtb::singlepoint::retained_gxtb_derivatives(
+            self.system.prepared_structure(), &self.system, state, &mut self.work,
+        )
     }
 
     /// Run SCF and evaluate analytical Cartesian energy derivatives.
@@ -525,7 +566,7 @@ impl GxtbCalculation {
             .as_ref()
             .ok()
             .filter(|g| g.energy.convergence.converged)
-            .map(|g| g.energy.total);
+            .map(|g| g.energy.clone());
         result
     }
 

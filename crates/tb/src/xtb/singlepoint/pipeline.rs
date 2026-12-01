@@ -34,6 +34,7 @@ fn xtb_singlepoint_with_runtime_impl_inner(
     let total_started = collect_timing.then(Instant::now);
     let mut stage_started = collect_timing.then(Instant::now);
     let xtb_calc = calc;
+    runtime.retained_potential = None;
     // `tblite_api_structure` canonicalizes coordinates on both construction
     // and geometry update. Mirror that checked-in source boundary here so all
     // g-xTB runtime components see the same periodic image. The returned
@@ -96,7 +97,7 @@ fn xtb_singlepoint_with_runtime_impl_inner(
         Some(prepare_classical_prescf(
             mol,
             xtb_calc,
-            accuracy.compute_gradient,
+            accuracy.compute_gradient && !runtime.defer_gradient,
             runtime,
         )?)
     };
@@ -111,7 +112,11 @@ fn xtb_singlepoint_with_runtime_impl_inner(
     }
 
     // 3. Setup and run SCF (including SC-coupled D4 potential + energy).
-    let scf_result = run_scf_with_temperature_annealing(mol, calc, wfn, &accuracy, runtime)?;
+    let seed_spin = (spin.nspin == 2 && calc.spin_polarization.is_none())
+        .then(|| SpinPolarization::new(mol, &calc.basis));
+    let spin_polarization = calc.spin_polarization.as_ref().or(seed_spin.as_ref());
+    let scf_result =
+        run_scf_with_temperature_annealing(mol, calc, wfn, &accuracy, runtime, spin_polarization)?;
     if let Some(started) = stage_started.replace(Instant::now()) {
         eprintln!(
             "DBG_SINGLEPOINT_BUCKET name=scf total_ms={:.3}",
@@ -143,6 +148,7 @@ fn xtb_singlepoint_with_runtime_impl_inner(
             wfn.kt,
             scf_result.include_stabilizers,
             runtime,
+            spin_polarization,
         )?
     } else {
         Array1::zeros(0)
@@ -165,7 +171,7 @@ fn xtb_singlepoint_with_runtime_impl_inner(
 
     // 6. Optionally compute gradient and stress.
     // Fortran path computes these together in post-SCF when both outputs are requested.
-    let (gradient, stress) = if accuracy.compute_gradient {
+    let (gradient, stress) = if accuracy.compute_gradient && !runtime.defer_gradient {
         if !resident_periodic_response_requested(mol, calc, &accuracy)? {
             wfn.ensure_derivative_buffers();
         }
@@ -233,5 +239,8 @@ fn xtb_singlepoint_with_runtime_impl_inner(
         );
     }
 
+    if runtime.defer_gradient && result.converged {
+        runtime.retained_potential = Some((scf_result.final_potential, accuracy));
+    }
     Ok((result, electronic_matrices))
 }

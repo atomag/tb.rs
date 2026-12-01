@@ -398,7 +398,8 @@ pub struct ScfOptions {
     pub integral_cutoff: Real,
     /// Optional explicit SCF initial guess override
     pub initial_guess: Option<InitialGuess>,
-    /// Optional atom-resolved physical spin populations for a cold g-xTB guess.
+    /// Optional atom-resolved physical spin populations for a cold SCF guess.
+    /// Use alpha-majority populations with a sum that agrees with the structure's unpaired count.
     pub initial_magnetic_moments: Option<Vec<Real>>,
     /// Generalized eigensolver used during SCF.
     pub eigensolver: ScfEigensolver,

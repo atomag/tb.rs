@@ -300,6 +300,8 @@ pub(crate) struct FockDiisMixer {
     raw_focks: Vec<Array1<f64>>,
     errors: Vec<Array1<f64>>,
     history_len: usize,
+    gram: Array2<f64>,
+    gram_len: usize,
     current_fock: Array1<f64>,
     previous_mixed_fock: Array1<f64>,
     has_previous_mixed_fock: bool,
@@ -330,6 +332,8 @@ impl FockDiisMixer {
                 .map(|_| Array1::zeros(packed_len))
                 .collect(),
             history_len: 0,
+            gram: Array2::zeros((max_vectors, max_vectors)),
+            gram_len: 0,
             current_fock: Array1::zeros(packed_len),
             previous_mixed_fock: Array1::zeros(packed_len),
             has_previous_mixed_fock: false,
@@ -344,6 +348,7 @@ impl FockDiisMixer {
 
     pub(crate) fn reset(&mut self) {
         self.history_len = 0;
+        self.gram_len = 0;
         self.current_fock.fill(0.0);
         self.previous_mixed_fock.fill(0.0);
         self.has_previous_mixed_fock = false;
@@ -523,11 +528,19 @@ impl FockDiisMixer {
             )));
         }
 
-        let coeffs = self
-            .coefficient_solver
-            .solve_fock_with_gram(self.history_len, |i, j| {
-                packed::dot(&self.errors[i], &self.errors[j], self.nao, self.nspin)
-            })?;
+        // The inner products of retained errors survive damping-only cycles.
+        for j in self.gram_len..self.history_len {
+            for i in 0..=j {
+                let value = packed::dot(&self.errors[i], &self.errors[j], self.nao, self.nspin);
+                self.gram[[i, j]] = value;
+                self.gram[[j, i]] = value;
+            }
+        }
+        self.gram_len = self.history_len;
+        let coeffs = self.coefficient_solver.solve_fock_with_gram(
+            self.history_len,
+            |i, j| self.gram[[i, j]],
+        )?;
 
         extrapolate_fock_history(&mut self.previous_mixed_fock,
             &self.raw_focks[..self.history_len], &coeffs);
@@ -557,6 +570,12 @@ impl FockDiisMixer {
         } else {
             self.raw_focks.rotate_left(1);
             self.errors.rotate_left(1);
+            self.gram_len = self.gram_len.saturating_sub(1);
+            for i in 0..self.gram_len {
+                for j in 0..self.gram_len {
+                    self.gram[[i, j]] = self.gram[[i + 1, j + 1]];
+                }
+            }
             self.settings.max_vectors - 1
         };
         self.raw_focks[destination].assign(&self.current_fock);

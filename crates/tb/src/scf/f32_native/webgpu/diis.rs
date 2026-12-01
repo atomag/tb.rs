@@ -53,6 +53,7 @@ pub(super) struct ResidentFockDiisGraph {
     _gram_history: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
     bind_group: wgpu::BindGroup,
+    mix: Option<resident_dispatch::ResidentDispatch>,
 }
 
 impl ResidentFockDiisGraph {
@@ -175,7 +176,7 @@ impl ResidentFockDiisGraph {
         )?;
         let gram_history = context.create_output::<[f32; 2]>(
             "resident full-Fock DIIS Gram history",
-            max_vectors * max_vectors,
+            max_vectors * max_vectors + max_vectors,
         )?;
         let pipeline = context.pipeline(find_kernel("resident_fock_diis_main")?);
         let layout = pipeline.get_bind_group_layout(0);
@@ -223,6 +224,17 @@ impl ResidentFockDiisGraph {
                     },
                 ],
             });
+        let mix = if vector_len > 256 {
+            Some(resident_dispatch::resident_dispatch(
+                context, "resident AO Fock mixing", "resident_fock_diis_mix_main",
+                &[(0, &params_buffer), (1, &state), (2, &current_fock),
+                  (3, &previous_mixed_fock), (4, &latest_error), (5, &raw_history),
+                  (8, &gram_history)],
+                linear_workgroups_2d(div_ceil(params.vector_len, 256)),
+            )?)
+        } else {
+            None
+        };
         Ok(Self {
             settings,
             vector_len,
@@ -238,6 +250,7 @@ impl ResidentFockDiisGraph {
             _gram_history: gram_history,
             pipeline,
             bind_group,
+            mix,
         })
     }
 
@@ -294,6 +307,9 @@ impl ResidentFockDiisGraph {
 
     pub(super) fn append_dispatches(&self, target: &mut Vec<ResidentDispatchIndirectArgs>) {
         target.push([1, 1, 1].into());
+        if let Some(mix) = &self.mix {
+            target.push(mix.workgroups.into());
+        }
     }
 
     pub(super) fn encode_in_pass_with_cursor(
@@ -306,6 +322,12 @@ impl ResidentFockDiisGraph {
         pass.set_bind_group(0, &self.bind_group, &[]);
         cursor.dispatch(pass, [1, 1, 1]);
         context.telemetry.record_dispatch();
+        if let Some(mix) = &self.mix {
+            pass.set_pipeline(&mix.pipeline);
+            pass.set_bind_group(0, &mix.bind_group, &[]);
+            cursor.dispatch(pass, mix.workgroups);
+            context.telemetry.record_dispatch();
+        }
     }
 
     pub(super) fn encode_in_pass(&self, context: &WebGpuContext, pass: &mut wgpu::ComputePass<'_>) {

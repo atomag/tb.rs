@@ -14,7 +14,6 @@ trait ScfIterationPolicy {
     const SUPPORTS_RANGE_I: bool;
     const SUPPORTS_UNRESTRICTED_RANGE_I: bool;
     const SUPPORTS_FINITE_TEMPERATURE_RANGE_I: bool;
-    const SUPPORTS_ATOM_INITIAL_MOMENTS: bool;
 
     fn validate_prepared_components(third_order: Option<&ThirdOrderInteraction>) -> Result<()>;
 
@@ -73,7 +72,6 @@ impl ScfIterationPolicy for Gfn2IterationPolicy {
     const SUPPORTS_RANGE_I: bool = true;
     const SUPPORTS_UNRESTRICTED_RANGE_I: bool = true;
     const SUPPORTS_FINITE_TEMPERATURE_RANGE_I: bool = true;
-    const SUPPORTS_ATOM_INITIAL_MOMENTS: bool = false;
 
     fn validate_prepared_components(third_order: Option<&ThirdOrderInteraction>) -> Result<()> {
         if third_order.is_none() {
@@ -162,7 +160,6 @@ impl ScfIterationPolicy for GxtbIterationPolicy {
     const SUPPORTS_RANGE_I: bool = true;
     const SUPPORTS_UNRESTRICTED_RANGE_I: bool = false;
     const SUPPORTS_FINITE_TEMPERATURE_RANGE_I: bool = false;
-    const SUPPORTS_ATOM_INITIAL_MOMENTS: bool = true;
 
     fn validate_prepared_components(_third_order: Option<&ThirdOrderInteraction>) -> Result<()> {
         Ok(())

@@ -219,6 +219,7 @@ pub(super) fn compute_singlepoint_energies_fortran(
     kt: Real,
     include_stabilizers: bool,
     runtime: &mut SinglepointExecutionRuntime,
+    spin_polarization: Option<&SpinPolarization>,
 ) -> Result<Array1<Real>> {
     let mut energies = runtime
         .classical_prescf
@@ -241,56 +242,53 @@ pub(super) fn compute_singlepoint_energies_fortran(
     }
 
     {
-        let geometry = runtime.scf.geometry().ok_or_else(|| {
+        let view = runtime.scf.runtime_view_mut()?;
+        let geometry = view.geometry.ok_or_else(|| {
             Error::InvalidInput("missing prepared SCF geometry for per-atom energies".to_string())
         })?;
 
         accumulate_electronic_h0_energies(&geometry.h0_matrix, &calc.basis, wfn, &mut eelec)?;
 
-        if calc.h0.is_gfn2() {
-            let gfn2 = runtime.scf.gfn2_runtime().ok_or_else(|| {
-                Error::InvalidInput(
-                    "missing prepared GFN2 SCF runtime for per-atom energies".to_string(),
-                )
-            })?;
-            accumulate_shell_coulomb_energies(
-                gfn2.shell_cache.amat(),
-                &calc.basis,
-                wfn,
-                &mut eelec,
-            )?;
+        match view.method {
+            PreparedMethodScfRuntimeMut::Gfn2(gfn2) => {
+                accumulate_shell_coulomb_energies(
+                    gfn2.shell_cache.amat(),
+                    &calc.basis,
+                    wfn,
+                    &mut eelec,
+                )?;
 
-            let third_order = &gfn2.third_order;
-            if let Some(energies) = eelec.as_slice_mut() {
-                third_order.energy_slice(wfn, mol, energies);
-            } else {
-                let mut third_order_energies = eelec.to_vec();
-                third_order.energy(wfn, mol, &mut third_order_energies);
-                eelec = Array1::from(third_order_energies);
+                let third_order = &gfn2.third_order;
+                if let Some(energies) = eelec.as_slice_mut() {
+                    third_order.energy_slice(wfn, mol, energies);
+                } else {
+                    let mut third_order_energies = eelec.to_vec();
+                    third_order.energy(wfn, mol, &mut third_order_energies);
+                    eelec = Array1::from(third_order_energies);
+                }
+
+                let multipole = &gfn2.multipole;
+                let mut multipole_input = MultipoleInputScratch::default();
+                accumulate_gfn2_multipole_energies(
+                    multipole,
+                    wfn,
+                    mol,
+                    &mut multipole_input,
+                    &mut eelec,
+                )?;
+                if let Some(spin) = spin_polarization {
+                    eelec += &Array1::from(spin.get_energy_atomwise(mol, wfn));
+                }
             }
-
-            let multipole = &gfn2.multipole;
-            let mut multipole_input = MultipoleInputScratch::default();
-            accumulate_gfn2_multipole_energies(
-                multipole,
-                wfn,
-                mol,
-                &mut multipole_input,
-                &mut eelec,
-            )?;
-        }
-
-        if let Some(spin) = calc.spin_polarization.as_ref() {
-            let spin_energies = spin.get_energy_atomwise(mol, wfn);
-            if spin_energies.len() != eelec.len() {
-                return Err(Error::InvalidInput(format!(
-                    "spin atomwise energy count {} does not match atom count {}",
-                    spin_energies.len(),
-                    eelec.len()
-                )));
-            }
-            for (iat, value) in spin_energies.into_iter().enumerate() {
-                eelec[iat] += value;
+            PreparedMethodScfRuntimeMut::Gxtb(gxtb) => {
+                accumulate_gxtb_energies(
+                    mol,
+                    &calc.basis,
+                    wfn,
+                    &geometry.integrals.overlap,
+                    gxtb,
+                    &mut eelec,
+                )?;
             }
         }
     }
@@ -309,6 +307,77 @@ pub(super) fn compute_singlepoint_energies_fortran(
 
     energies += &eelec;
     Ok(energies)
+}
+
+fn accumulate_gxtb_energies(
+    mol: &Structure,
+    basis: &BasisSet,
+    wfn: &ElectronicState,
+    overlap: &Array2<Real>,
+    runtime: &mut crate::scf::runtime::GxtbSinglepointScfRuntime,
+    energies: &mut Array1<Real>,
+) -> Result<()> {
+    runtime
+        .shell_tb_runtime
+        .accumulate_energy_by_atom(basis, wfn, energies)?;
+    if wfn.nspin == 2 {
+        let magnetization = &wfn.qsh[1];
+        let potential = runtime
+            .spin_polarization
+            .potential_from_shell_magnetizations(magnetization.as_slice().ok_or_else(|| {
+                Error::InvalidInput("noncontiguous shell magnetization".into())
+            })?)?;
+        for (shell, &atom) in basis.sh2at.iter().enumerate() {
+            energies[atom] += 0.5 * magnetization[shell] * potential[shell];
+        }
+    }
+    let mut scratch = MultipoleInputScratch::default();
+    let moments = scratch.prepare(wfn, mol.natoms, 0)?;
+    runtime.aes.accumulate_energy_by_atom(
+        mol,
+        &moments.charges,
+        moments.dipoles,
+        moments.quadrupoles_fortran,
+        &mut ScfPotentialScratch::new(mol, basis, 1),
+        energies,
+    )?;
+    let prepared = runtime.pre_scf_components.as_ref().ok_or_else(|| {
+        Error::InvalidInput("missing g-xTB geometry for atomwise repulsion".into())
+    })?;
+    runtime.model.repulsion_energy_atomwise(
+        crate::xtb::gxtb::repulsion::Input {
+            positions: prepared.state.positions(),
+            translations: prepared.state.translations(),
+            coordination_numbers: prepared.state.coordination_numbers().internal(),
+            charges: &moments.charges,
+        },
+        &mut runtime.model_cache,
+        energies
+            .as_slice_mut()
+            .expect("contiguous atomwise energies"),
+    )?;
+    if let Some(exchange) = runtime.dense_fock.as_mut() {
+        let exchange = exchange
+            .as_any_mut()
+            .downcast_mut::<crate::xtb::gxtb::exchange::Fock>()
+            .ok_or_else(|| {
+                Error::UnsupportedProperty(
+                    "atomwise energy requires the g-xTB exchange model".into(),
+                )
+            })?;
+        exchange.accumulate_energy_by_atom(
+            DenseFockInput {
+                structure: mol,
+                basis,
+                overlap,
+                density: &wfn.density,
+                nspin: wfn.nspin,
+                charge_shell_charges: Some(wfn.qsh[0].view()),
+            },
+            energies,
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn accumulate_electronic_h0_energies(

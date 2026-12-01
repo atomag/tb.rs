@@ -91,6 +91,7 @@ pub(crate) struct GxtbSinglepointScfRuntime {
     pub(crate) dense_fock_auto: bool,
     pub(crate) webgpu_policy: gxtb::scf::IterationPolicy,
     pub(crate) defer_resident_state: bool,
+    pub(crate) defer_gradient: bool,
     pub(crate) resident_restart: bool,
     pub(crate) resident_state_pending: bool,
     #[cfg(feature = "webgpu")]
@@ -550,6 +551,7 @@ impl PreparedSinglepointScfState {
                             dense_fock_auto,
                             webgpu_policy: gxtb::scf::IterationPolicy::CpuF64,
                             defer_resident_state: false,
+                            defer_gradient: false,
                             resident_restart: false,
                             resident_state_pending: false,
                             #[cfg(feature = "webgpu")]

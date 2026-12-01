@@ -276,7 +276,7 @@ struct ExchangeParams {
     n: u32,
     rounding_mask: u32,
     scale: f32,
-    reserved: u32,
+    shell_count: u32,
 }
 
 /// Periodic overlap and explicit Gamma-kernel adjoints. The radial owner
@@ -297,8 +297,9 @@ impl ResidentExchangeResponse {
         n: usize,
         density: &wgpu::Buffer,
         overlap: &wgpu::Buffer,
-        local_scales: &wgpu::Buffer,
-        onsite_lambda: &wgpu::Buffer,
+        shell_scales: &wgpu::Buffer,
+        shell_count: usize,
+        ao_shell: &wgpu::Buffer,
         exchange_weight: f32,
     ) -> Result<Self> {
         let square = n
@@ -314,15 +315,18 @@ impl ResidentExchangeResponse {
         }
         require_buffer::<f32>(context, density, square)?;
         require_buffer::<f32>(context, overlap, square)?;
-        require_buffer::<f32>(context, local_scales, square)?;
-        require_buffer::<f32>(context, onsite_lambda, square)?;
+        if shell_count == 0 || shell_count > n {
+            return Err(Error::InvalidInput("invalid exchange response shell count".into()));
+        }
+        require_buffer::<u32>(context, ao_shell, n)?;
+        require_buffer::<[f32; 2]>(context, shell_scales, shell_count * shell_count)?;
         let params = context.create_uniform(
             "periodic exchange response parameters",
             &ExchangeParams {
                 n: n as u32,
                 rounding_mask: 0,
                 scale: 0.125 * exchange_weight,
-                reserved: 0,
+                shell_count: shell_count as u32,
             },
         );
         let allocate = |label| context.create_output::<[f32; 2]>(label, square);
@@ -369,11 +373,11 @@ impl ResidentExchangeResponse {
                     (0, &params),
                     (1, &p),
                     (2, &ps),
-                    (3, local_scales),
-                    (4, onsite_lambda),
+                    (3, shell_scales),
                     (5, &d_pa),
                     (6, &c_a),
                     (7, &onsite),
+                    (8, ao_shell),
                 ],
                 linear,
             )?,

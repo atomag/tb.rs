@@ -183,9 +183,7 @@ impl GxtbPeriodicCalculation {
     }
 
     fn gradient_result(&mut self, energy: EnergyResult) -> Result<GradientResult> {
-        let response = self
-            .objective
-            .response(self.accepted.as_ref().expect("accepted state"))?;
+        let response = self.accepted_response()?;
         let volume = self
             .structure
             .lattice
@@ -203,6 +201,11 @@ impl GxtbPeriodicCalculation {
             stress: Some(&response.deformation_derivative / volume),
             deformation_derivative: Some(response.deformation_derivative),
         })
+    }
+
+    pub(super) fn accepted_response(&mut self) -> Result<super::exchange::bloch::Response> {
+        let state = self.accepted.as_ref().ok_or_else(|| Error::InvalidInput("missing accepted periodic density".into()))?;
+        self.objective.response(state)
     }
 }
 

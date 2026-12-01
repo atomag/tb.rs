@@ -6,6 +6,7 @@ pub(super) fn run_scf_with_temperature_annealing(
     wfn: &mut ElectronicState,
     accuracy: &ScfOptions,
     runtime: &mut SinglepointExecutionRuntime,
+    spin_polarization: Option<&SpinPolarization>,
 ) -> Result<SinglepointScfOutput> {
     let xtb_calc = calc;
     let target_temperature = accuracy.electronic_temperature.resolve(xtb_calc)?;
@@ -22,8 +23,11 @@ pub(super) fn run_scf_with_temperature_annealing(
             "periodic Pulay requires zero-temperature CPU g-xTB without annealing or orbital optimizers".into(),
         ));
     }
+    let mut run_stage = |options: &ScfOptions| {
+        run_scf(mol, calc, wfn, options, runtime, spin_polarization)
+    };
     let Some(anneal) = accuracy.temperature_anneal.as_ref() else {
-        return run_scf(mol, calc, wfn, accuracy, runtime);
+        return run_stage(accuracy);
     };
 
     let mut total_iterations = 0usize;
@@ -36,7 +40,7 @@ pub(super) fn run_scf_with_temperature_annealing(
             false,
             false,
         );
-        let probe_result = run_scf(mol, calc, wfn, &probe_accuracy, runtime)?;
+        let probe_result = run_stage(&probe_accuracy)?;
         if probe_result.converged {
             return Ok(probe_result);
         }
@@ -59,7 +63,7 @@ pub(super) fn run_scf_with_temperature_annealing(
             true,
             true,
         );
-        let stage_result = run_scf(mol, calc, wfn, &stage_accuracy, runtime)?;
+        let stage_result = run_stage(&stage_accuracy)?;
         total_iterations = total_iterations.saturating_add(stage_result.iterations);
     }
 
@@ -71,7 +75,7 @@ pub(super) fn run_scf_with_temperature_annealing(
         false,
         false,
     );
-    let mut final_result = run_scf(mol, calc, wfn, &final_accuracy, runtime)?;
+    let mut final_result = run_stage(&final_accuracy)?;
     final_result.iterations = total_iterations.saturating_add(final_result.iterations);
     Ok(final_result)
 }
@@ -108,6 +112,7 @@ pub(super) fn run_scf(
     wfn: &mut ElectronicState,
     accuracy: &ScfOptions,
     runtime: &mut SinglepointExecutionRuntime,
+    spin_polarization: Option<&SpinPolarization>,
 ) -> Result<SinglepointScfOutput> {
     use crate::scf::types::ScfSettings;
 
@@ -180,17 +185,9 @@ pub(super) fn run_scf(
         xtb_calc.dispersion.scf_d4()
     };
     let scf_dispersion_cache = Some(&mut dispersion_cache);
-    let moment_spin_polarization = accuracy
-        .initial_magnetic_moments
-        .as_ref()
-        .filter(|moments| moments.iter().any(|moment| moment.abs() > 1.0e-14))
-        .map(|_| SpinPolarization::new(mol, &xtb_calc.basis));
-    let scf_spin_polarization = xtb_calc
-        .spin_polarization
-        .as_ref()
-        .or(moment_spin_polarization.as_ref());
     if let Some(prepared) = runtime.scf.gxtb_runtime_mut() {
         prepared.defer_resident_state = runtime.defer_resident_state;
+        prepared.defer_gradient = runtime.defer_gradient;
         prepared.resident_restart = runtime.resident_restart;
         prepared.resident_state_pending = false;
     }
@@ -199,7 +196,7 @@ pub(super) fn run_scf(
         &xtb_calc.basis,
         &xtb_calc.h0,
         coulomb_model.as_ref(),
-        scf_spin_polarization,
+        spin_polarization,
         &mut scf_settings,
         &mut runtime.scf,
         (!xtb_calc.interactions.is_empty()).then_some(&xtb_calc.interactions),
@@ -322,32 +319,28 @@ pub(super) struct SpinOccupation {
     pub(super) nbeta: usize,
 }
 
-pub(super) fn calculator_spin_polarized(calc: &impl PreparedXtbSystem) -> bool {
-    calc.is_spin_polarized()
-}
-
 pub(super) fn resolve_runtime_spin(
     mol: &Structure,
     calc: &impl PreparedXtbSystem,
     total_electrons: usize,
     moments: Option<&[Real]>,
 ) -> Result<SpinOccupation> {
-    if moments.is_some() && !calc.h0.is_gxtb() {
-        return Err(Error::InvalidInput(
-            "atom-resolved initial magnetic moments are supported only for g-xTB".into(),
-        ));
-    }
-    let calculator_unrestricted = calculator_spin_polarized(calc);
-    let baseline = validate_spin_occupation_runtime(mol, total_electrons, calculator_unrestricted)?;
     let moment_unrestricted = moments
-        .map(|moments| validate_atom_resolved_initial_magnetic_moments(mol, baseline.nuhf, moments))
+        .map(|moments| validate_atom_resolved_initial_magnetic_moments(mol, moments))
         .transpose()?
         .unwrap_or(false);
-    validate_spin_occupation_runtime(
+    let spin = validate_spin_occupation_runtime(
         mol,
         total_electrons,
-        calculator_unrestricted || moment_unrestricted,
-    )
+        calc.is_spin_polarized() || moment_unrestricted,
+    )?;
+    if moments.is_some() && spin.nalpha - spin.nbeta != mol.num_unpaired {
+        return Err(Error::InvalidInput(format!(
+            "unpaired={} cannot be used with an initial magnetic seed and {total_electrons} electrons",
+            mol.num_unpaired
+        )));
+    }
+    Ok(spin)
 }
 
 pub(super) fn validate_spin_occupation_runtime(

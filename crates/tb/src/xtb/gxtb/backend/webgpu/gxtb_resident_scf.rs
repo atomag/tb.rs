@@ -1213,6 +1213,7 @@ impl GxtbResidentCanonicalMacrocycle {
             input.atom_count,
             input.max_local_shells,
             n,
+            Some(input.kfock_coefficients.pair_prefactor),
         )?;
         let kfock_coefficients = kfock.prepare_resident_coefficients(
             context,
@@ -1535,10 +1536,13 @@ impl GxtbResidentCanonicalMacrocycle {
     }
 
     fn matches_request(&self, input: &GxtbResidentScfExecutionInputF32<'_>) -> bool {
+        let needs_terminal = input.nspin == 1 && !input.force_stationarity
+            && ScfSpectralResident::precision_aware_dimension(self.n);
         self.n == input.mulliken.ao_to_shell.len()
             && self.nspin == input.nspin
+            && (!needs_terminal || self.terminal.is_some())
             && (self.nspin > 1
-                || !input.build_xmat
+                || !input.force_stationarity
                 || self.occupied.is_some()
                 || self.force_stationarity)
             && self.convergence.max_cycles == input.max_cycles
@@ -2224,6 +2228,16 @@ impl GxtbResidentCanonicalMacrocycle {
             .expect("canonical macrocycle always has primary density")
     }
 
+    fn encode_force_weighted_density(&mut self, ctx: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) -> Result<()> {
+        if let Some(occupied) = &self.occupied {
+            occupied.encode_weighted(ctx, encoder);
+        } else {
+            self.spectral.prepare_weighted_density(ctx)?;
+            self.spectral.encode_weighted_density(ctx, encoder)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn weighted_density(&self) -> &wgpu::Buffer {
         if let Some(graph) = &self.occupied {
             return &graph.density;
@@ -2378,6 +2392,8 @@ pub(crate) struct GxtbResidentScfExecutionInputF32<'a> {
     pub(crate) restart_spectral_basis: bool,
     pub(crate) initial_populations: Option<&'a super::super::GxtbMullikenStateF32>,
     pub(crate) build_xmat: bool,
+    /// Apply the force convergence criterion even when the caller defers derivatives.
+    pub(crate) force_stationarity: bool,
     pub(crate) electron_counts: [f32; 2],
     pub(crate) max_jacobi_sweeps: usize,
     pub(crate) jacobi_tolerance: f32,
@@ -2628,8 +2644,8 @@ impl WebGpuContext {
             let owners = prepared.acp_basis.sh2at.iter().map(|&a| to_u32(a, "response shell owner"))
                 .collect::<Result<Vec<_>>>()?;
             let exchange = ResidentExchangeResponse::new(self, graph.n, graph.final_density(),
-                &fock.overlap_buffer, &graph.kfock.local_correction_scale_fields,
-                &graph.kfock.onsite_lambda, 1.0)?;
+                &fock.overlap_buffer, &graph.kfock.shell_scales,
+                graph.kfock.shell_count, &graph.kfock.ao_to_shell, 1.0)?;
             let sources = ResidentSources::new(self, geometry.sources, &owners, &charge_laws,
                 &d4.charge_parameters, switch, ResidentSourceInputs {
                     density: graph.final_density(), weighted_density: graph.final_weighted_density(),
@@ -2885,6 +2901,38 @@ impl WebGpuContext {
         }).collect::<Result<Vec<_>>>()?;
         Ok(crate::fields::ResidentDensity { device: self.device.clone(), queue: self.queue.clone(),
             adapter: self.adapter_info.clone(), device_local_bytes: self.device_local_bytes(), matrices, nao, interleaved: true })
+    }
+
+    pub(crate) fn read_force_sources(
+        &self, xmat: &mut [ndarray::Array2<f64>], shells: usize,
+    ) -> Result<ndarray::Array1<f64>> {
+        let mut retained = self.gxtb_resident_scf.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let graph = retained.as_mut().ok_or_else(|| Error::InvalidInput("missing resident SCF state".into()))?;
+        if graph.nspin != xmat.len() || !graph.force_stationarity {
+            return Err(Error::InvalidInput("resident force state does not match the requested spin channels".into()));
+        }
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        graph.encode_force_weighted_density(self, &mut encoder)?;
+        let bytes = graph.square * size_of::<f32>();
+        let mut sources = vec![(graph.final_weighted_density(), bytes)];
+        if let Some(beta) = graph.final_weighted_density_beta() {
+            sources.push((beta, bytes));
+        }
+        sources.push((graph.final_exchange_scalar_response(), shells * size_of::<f32>()));
+        self.begin_readback_many(encoder, &sources, "accepted force sources")?.wait_decode(|slices| {
+            let handoff = pod_slice_from_bytes::<f32>(slices[xmat.len()], shells, "exchange shell potential")?;
+            if handoff.iter().any(|v| !v.is_finite()) {
+                return Err(Error::Numerical("nonfinite resident exchange shell potential".into()));
+            }
+            for (channel, slice) in xmat.iter_mut().zip(slices) {
+                let values = pod_slice_from_bytes::<f32>(slice, graph.square, "weighted density")?;
+                if values.iter().any(|v| !v.is_finite()) {
+                    return Err(Error::Numerical("nonfinite resident weighted density".into()));
+                }
+                *channel = ndarray::Array2::from_shape_fn((graph.n, graph.n), |(i, j)| f64::from(values[i * graph.n + j]));
+            }
+            Ok(ndarray::Array1::from_iter(handoff.iter().copied().map(f64::from)))
+        })
     }
 
     pub(crate) fn read_gxtb_resident_orbitals<R>(
@@ -3314,7 +3362,7 @@ impl WebGpuContext {
                 }
             };
             let occupied_count = input.electron_counts[0] as usize;
-            let attach_occupied = input.build_xmat
+            let attach_occupied = input.force_stationarity
                 || (input.nspin == 1
                     && !ScfSpectralResident::precision_aware_dimension(n)
                     && occupied_count > 0
@@ -3363,10 +3411,10 @@ impl WebGpuContext {
         let graph = retained
             .as_mut()
             .expect("resident SCF graph prepared above");
-        graph.force_stationarity = input.build_xmat;
+        graph.force_stationarity = input.force_stationarity;
         graph
             .control
-            .set_occupied_force(self, input.build_xmat && graph.occupied.is_some());
+            .set_occupied_force(self, input.force_stationarity && graph.occupied.is_some());
         graph.density_fock.update_external_field(self, input.external_field);
         graph.canonical_orbitals_valid = false;
         if !reuse {
@@ -3689,6 +3737,9 @@ impl WebGpuContext {
         graph
             .density_fock
             .encode_final_atom_scalar(self, &mut encoder);
+        if input.build_xmat {
+            graph.encode_force_weighted_density(self, &mut encoder)?;
+        }
         let classical = graph
             .classical
             .as_ref()
@@ -3699,14 +3750,6 @@ impl WebGpuContext {
         classical.encode_total(self, &mut encoder);
         if let Some(timestamps) = stage_timestamps.as_ref() {
             timestamps.resolve(&mut encoder);
-        }
-        if input.build_xmat {
-            if let Some(occupied) = &graph.occupied {
-                occupied.encode_weighted(self, &mut encoder);
-            } else {
-                graph.spectral.prepare_weighted_density(self)?;
-                graph.spectral.encode_weighted_density(self, &mut encoder)?;
-            }
         }
         let mut sources = vec![
             (graph.final_orbital_energies(), n * size_of::<f32>()),

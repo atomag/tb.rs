@@ -709,6 +709,46 @@ impl Fock {
         }
     }
 
+    /// Partition the released exchange scalar by AO column (one half of P times K).
+    pub(crate) fn accumulate_energy_by_atom(
+        &mut self,
+        input: DenseFockInput<'_>,
+        energies: &mut Array1<Real>,
+    ) -> Result<()> {
+        if !self.uses_combined_exchange_topology() {
+            return Err(Error::UnsupportedProperty(
+                "atomwise exchange requires the production KFOCK model".into(),
+            ));
+        }
+        let kernel = self
+            .kfock_mut()
+            .ok_or_else(|| Error::InvalidInput("missing KFOCK kernel".into()))?;
+        kernel.refresh_live_shell_charge_source_from_input(input, true)?;
+        for density in &input.density[..input.nspin] {
+            let blocks = kernel.exact_blocks_for_density(density.view(), input.overlap.view())?;
+            let (fock, _) = kernel.production_cache_and_scalar_response_with_nspin_and_exact_blocks(
+                input.structure,
+                input.basis,
+                input.overlap.view(),
+                density.view(),
+                input.nspin,
+                Some(&blocks),
+            )?;
+            for (ao, &atom) in input.basis.ao2at.iter().enumerate() {
+                energies[atom] += 0.5 * density.column(ao).dot(&fock.column(ao));
+            }
+        }
+        if let Some(local) = &self.local_response {
+            local.accumulate_energy_by_atom(
+                input.basis,
+                input.overlap,
+                &input.density[..input.nspin],
+                energies,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Evaluate named MFX/OFX scalar pieces for an explicit AO density.
     ///
     /// This is a diagnostics-only public wrapper around the same internal

@@ -307,33 +307,27 @@ fn resident_response_exchange_matches_f64_with_tails_and_reused_planes() {
         let s = (0..square)
             .map(|i| symmetric(i, 1) + if i / n == i % n { 1.0 } else { 0.0 })
             .collect::<Vec<_>>();
-        let lambda = (0..square)
+        let ao_shell = (0..n as u32).map(|i| if n > 9 { i.div_ceil(3) } else { i }).collect::<Vec<_>>();
+        let nsh = *ao_shell.last().unwrap() as usize + 1;
+        let shell_pairs = (0..nsh*nsh)
             .map(|i| {
-                if (i / n) / 6 == (i % n) / 6 {
-                    0.071 + symmetric(i, 2)
-                } else {
-                    0.0
-                }
+                let (a, b) = (i / nsh, i % nsh);
+                let lambda = if a / 6 == b / 6 {
+                    0.071 + symmetric(a.min(b)*n + a.max(b), 2)
+                } else { 0.0 };
+                [if a / 3 == b / 3 { -0.053 } else { 0.0 }, lambda]
             })
             .collect::<Vec<_>>();
-        let scales = (0..square)
-            .map(|i| {
-                if (i / n) / 3 == (i % n) / 3 {
-                    -0.053
-                } else {
-                    0.0
-                }
-            })
-            .collect::<Vec<_>>();
+        let pair = |i: usize| shell_pairs[ao_shell[i / n] as usize * nsh + ao_shell[i % n] as usize];
+        let lambda = (0..square).map(|i| pair(i)[1]).collect::<Vec<_>>();
+        let scales = (0..square).map(|i| pair(i)[0]).collect::<Vec<_>>();
         let pb = mutable_input(&context, "exchange test P", &p);
         let sb = context.create_storage("exchange test S", &s).unwrap();
-        let lb = context
-            .create_storage("exchange test Lambda", &lambda)
-            .unwrap();
         let cb = context
-            .create_storage("exchange test scales", &scales)
+            .create_storage("exchange test scales", &shell_pairs)
             .unwrap();
-        let graph = ResidentExchangeResponse::new(&context, n, &pb, &sb, &cb, &lb, 1.0).unwrap();
+        let shells = context.create_storage("test AO shells", &ao_shell).unwrap();
+        let graph = ResidentExchangeResponse::new(&context, n, &pb, &sb, &cb, nsh, &shells, 1.0).unwrap();
         assert_eq!(
             graph.storage_bytes,
             (7 * square * 8 + n * 16 + 16 + 4) as u64
@@ -392,8 +386,8 @@ fn resident_response_exchange_matches_f64_with_tails_and_reused_planes() {
         assert_ne!(run().1 & 4, 0);
         context.write_buffer(&pb, 0, bytemuck::bytes_of(&p[0]));
         assert_eq!(run().1, 0);
-        assert!(ResidentExchangeResponse::new(&context, 0, &pb, &sb, &cb, &lb, 1.0).is_err());
-        assert!(ResidentExchangeResponse::new(&context, n, &pb, &sb, &cb, &lb, f32::NAN).is_err());
-        assert!(ResidentExchangeResponse::new(&context, n + 1, &pb, &sb, &cb, &lb, 1.0).is_err());
+        assert!(ResidentExchangeResponse::new(&context, 0, &pb, &sb, &cb, nsh, &shells, 1.0).is_err());
+        assert!(ResidentExchangeResponse::new(&context, n, &pb, &sb, &cb, nsh, &shells, f32::NAN).is_err());
+        assert!(ResidentExchangeResponse::new(&context, n + 1, &pb, &sb, &cb, nsh, &shells, 1.0).is_err());
     }
 }

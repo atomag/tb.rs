@@ -222,6 +222,30 @@ impl LocalResponse {
         if let Some(term)=&self.transverse {e+=term.energy(p)?;}
         if !e.is_finite() {return Err(Error::Numerical("nonfinite local-response energy".into()));} Ok(e)
     }
+    pub(crate) fn accumulate_energy_by_atom(
+        &self,
+        basis: &BasisSet,
+        overlap: &Array2<f64>,
+        densities: &[Array2<f64>],
+        energies: &mut ndarray::Array1<f64>,
+    ) -> Result<()> {
+        self.validate(overlap, densities)?;
+        for block in &self.atoms {
+            energies[basis.ao2at[block.indices[0]]] += self.blocks(block, overlap, densities).1;
+        }
+        if let Some(term) = &self.transverse {
+            // Transverse exchange is quadratic in the spin densities.
+            let mut fock = vec![Array2::zeros(overlap.dim()); densities.len()];
+            term.add_fock(densities, &mut fock)?;
+            for (density, channel) in densities.iter().zip(fock) {
+                for (ao, &atom) in basis.ao2at.iter().enumerate() {
+                    energies[atom] += 0.5 * density.column(ao).dot(&channel.column(ao));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn add_fock(&self,s:&Array2<f64>,p:&[Array2<f64>],out:&mut [Array2<f64>])->Result<()> {
         self.validate(s,p)?;
         if out.len()!=p.len() || out.iter().any(|x|x.dim()!=s.dim()) {return Err(Error::InvalidInput("local-response Fock dimensions differ".into()));}

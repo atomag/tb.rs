@@ -5507,8 +5507,15 @@ mod runtime_guard_tests {
         let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         let mut runtime =
             build_singlepoint_runtime(&structure, &calc, true, accuracy.integral_cutoff).unwrap();
-        let scf = run_scf(&structure, &calc, &mut wfn, &accuracy, &mut runtime)
-            .expect("converge finite exchange runtime fixture");
+        let scf = run_scf(
+            &structure,
+            &calc,
+            &mut wfn,
+            &accuracy,
+            &mut runtime,
+            calc.spin_polarization.as_ref(),
+        )
+        .expect("converge finite exchange runtime fixture");
         assert!(scf.converged);
 
         let gxtb = runtime
@@ -5597,8 +5604,15 @@ mod runtime_guard_tests {
         let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         let mut runtime =
             build_singlepoint_runtime(&structure, &calc, true, accuracy.integral_cutoff).unwrap();
-        let scf = run_scf(&structure, &calc, &mut wfn, &accuracy, &mut runtime)
-            .expect("converge finite ACP runtime fixture");
+        let scf = run_scf(
+            &structure,
+            &calc,
+            &mut wfn,
+            &accuracy,
+            &mut runtime,
+            calc.spin_polarization.as_ref(),
+        )
+        .expect("converge finite ACP runtime fixture");
         assert!(scf.converged);
 
         let components = runtime
@@ -5814,7 +5828,15 @@ mod runtime_guard_tests {
         calc.interactions
             .update(&structure, &mut runtime.interaction_cache)
             .unwrap();
-        let scf_result = run_scf(&structure, &calc, &mut wfn, &accuracy, &mut runtime).unwrap();
+        let scf_result = run_scf(
+            &structure,
+            &calc,
+            &mut wfn,
+            &accuracy,
+            &mut runtime,
+            calc.spin_polarization.as_ref(),
+        )
+        .unwrap();
         assert!(scf_result.converged, "MgO g-xTB SCF must converge");
 
         // The anisotropy field itself must vanish on this lattice.
@@ -7186,6 +7208,7 @@ mod runtime_guard_tests {
             &mut wfn,
             &ScfOptions::default(),
             &mut runtime,
+            calc.spin_polarization.as_ref(),
         )
         .unwrap();
 
@@ -7431,6 +7454,7 @@ mod runtime_guard_tests {
                 ..ScfOptions::default()
             },
             &mut runtime,
+            calc.spin_polarization.as_ref(),
         )
         .expect("run finite g-xTB SCF for actual W-matrix test");
 
@@ -7700,8 +7724,15 @@ mod runtime_guard_tests {
         let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
         let mut runtime =
             build_singlepoint_runtime(&structure, &calc, true, accuracy.integral_cutoff).unwrap();
-        let scf_result = run_scf(&structure, &calc, &mut wfn, &accuracy, &mut runtime)
-            .expect("run accepted-density g-xTB water SCF");
+        let scf_result = run_scf(
+            &structure,
+            &calc,
+            &mut wfn,
+            &accuracy,
+            &mut runtime,
+            calc.spin_polarization.as_ref(),
+        )
+        .expect("run accepted-density g-xTB water SCF");
         wfn.update_energy_weighted_density();
 
         let gxtb = runtime
@@ -8947,16 +8978,19 @@ mod tests {
     }
 
     #[test]
-    fn gfn2_rejects_atom_initial_moment_seed_instead_of_changing_default_theory() {
+    fn gfn2_seeded_h2() {
         let structure = Structure::new(
             vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(5.67, 0.0, 0.0)],
         )
         .unwrap();
         let calc = crate::xtb::gfn2::Gfn2System::new(&structure).unwrap();
         let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
 
-        let error = xtb_singlepoint(
+        let restricted =
+            xtb_singlepoint(&structure, &calc, &mut wfn, ScfOptions::default()).unwrap();
+        let mut wfn = ElectronicState::new(&calc.basis, &structure).unwrap();
+        let seeded = xtb_singlepoint(
             &structure,
             &calc,
             &mut wfn,
@@ -8965,9 +8999,12 @@ mod tests {
                 ..ScfOptions::default()
             },
         )
-        .expect_err("GFN2 must not silently adopt the g-xTB moment seed");
+        .unwrap();
 
-        assert!(error.to_string().contains("g-xTB"));
+        assert!(restricted.converged && seeded.converged);
+        assert!(seeded.energy < restricted.energy);
+        assert!(wfn.qat[1][0] < -0.5 && wfn.qat[1][1] > 0.5);
+        assert!(wfn.qat[1].sum().abs() < 1.0e-8);
     }
 
     #[test]
@@ -9286,6 +9323,7 @@ mod tests {
             &mut wfn,
             &ScfOptions::default(),
             &mut runtime,
+            calc.spin_polarization.as_ref(),
         );
         if let Some(value) = prev {
             std::env::set_var(env_key, value);

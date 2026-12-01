@@ -26,6 +26,7 @@ pub struct GxtbKfockDenseFock {
     pub(crate) live_shell_charges: Option<Array1<Real>>,
     pub(crate) live_cache_fields: Option<GxtbOnsiteExchangeCache>,
     pub(crate) live_rotational_shell_scales: Option<Array1<Real>>,
+    live_charge_law: Option<Arc<OnsiteChargeLaw>>,
     pub(crate) parameter_table: Option<GxtbParameterTable>,
     pub(crate) gamma_exchange_truncation: Option<gxtb::GammaExchangeTruncation>,
     pub(crate) local_correction_scales: Option<GxtbKfockLocalCorrectionScales>,
@@ -34,6 +35,24 @@ pub struct GxtbKfockDenseFock {
     /// reverse replay. New density couplings merge blocks but never split
     /// them, so reuse cannot omit work required by a later state.
     exact_ao_support: Option<Arc<GxtbExactAoBlocks>>,
+}
+
+#[derive(Debug)]
+struct OnsiteChargeLaw {
+    elements: Vec<mctc::io::Element>,
+    shell_counts: Vec<usize>,
+    shell_starts: Vec<usize>,
+    ao_counts: Vec<usize>,
+    neutral_lambda: Array3<Real>,
+    charge_scale: Array2<Real>,
+}
+
+impl OnsiteChargeLaw {
+    fn matches(&self, mol: &Structure, basis: &BasisSet) -> bool {
+        mol.natoms == self.elements.len() && mol.elements == self.elements
+            && basis.nsh == self.ao_counts.len() && basis.nao_sh == self.ao_counts
+            && basis.nsh_at == self.shell_counts && basis.ish_at == self.shell_starts
+    }
 }
 
 /// Fixed reference products and the onsite field tangent for one spin channel.
@@ -1071,6 +1090,7 @@ impl GxtbKfockDenseFock {
             live_shell_charges: None,
             live_cache_fields: None,
             live_rotational_shell_scales: None,
+            live_charge_law: None,
             parameter_table: None,
             gamma_exchange_truncation: None,
             local_correction_scales: None,
@@ -1245,7 +1265,9 @@ impl GxtbKfockDenseFock {
             }
             return Ok(());
         };
-        let already_current = self.live_shell_charges.as_ref().is_some_and(|cached| {
+        let same_basis = self.live_charge_law.as_ref()
+            .is_some_and(|law| law.matches(input.structure, input.basis));
+        let already_current = same_basis && self.live_shell_charges.as_ref().is_some_and(|cached| {
             cached.len() == shell_charges.len()
                 && cached
                     .iter()
@@ -1265,10 +1287,60 @@ impl GxtbKfockDenseFock {
         basis: &BasisSet,
         shell_charges: ArrayView1<'_, Real>,
     ) -> Result<()> {
-        let fields =
-            gxtb_onsite_exchange_cache_from_shell_charges(structure, basis, shell_charges)?;
+        if let (Some(law), Some(fields), Some(rotational), Some(previous)) = (
+            self.live_charge_law.as_ref().filter(|law| law.matches(structure, basis)),
+            self.live_cache_fields.as_mut(), self.live_rotational_shell_scales.as_mut(),
+            self.live_shell_charges.as_mut(),
+        ) {
+            validate_gxtb_fock_atom_shell_basis(basis, "onsite charge update")?;
+            if shell_charges.len() != basis.nsh || shell_charges.iter().any(|q| !q.is_finite()) {
+                return Err(Error::InvalidInput("invalid g-xTB exchange shell charges".into()));
+            }
+            // Eq. 155/159 has a constant charge derivative for this basis.
+            // Evaluate from the neutral tensor to avoid drift across restarts.
+            for (atom, &count) in basis.nsh_at.iter().enumerate() {
+                let first = basis.ish_at[atom];
+                for t in 0..count {
+                    let qt = law.charge_scale[[t, atom]] * shell_charges[first + t];
+                    for s in 0..count {
+                        let qs = law.charge_scale[[s, atom]] * shell_charges[first + s];
+                        let value = law.neutral_lambda[[t, s, atom]] * (1.0 - 0.5 * (qt + qs));
+                        if !value.is_finite() {
+                            self.onecenter_shell_tensor.assign(&fields.charge_scaled_lambda);
+                            return Err(Error::Numerical("nonfinite onsite exchange coefficient".into()));
+                        }
+                        self.onecenter_shell_tensor[[t, s, atom]] = value;
+                    }
+                }
+            }
+            fields.charge_scaled_lambda.assign(&self.onecenter_shell_tensor);
+            for (atom, &count) in basis.nsh_at.iter().enumerate() {
+                let first = basis.ish_at[atom];
+                for t in 0..count {
+                    let n = basis.nao_sh[first + t];
+                    let value = if n == 1 { 0.0 } else {
+                        fields.charge_scaled_lambda[[t, t, atom]] / (2 * n) as Real
+                    };
+                    fields.rotational_same_shell_scale[[t, atom]] = value;
+                    rotational[first + t] = value;
+                }
+            }
+            previous.assign(&shell_charges);
+            return Ok(());
+        }
+        let mut neutral_lambda = gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;
+        let charge_scale = gxtb_fock_charge_exchange_scaling_by_atom_shell(basis)?;
+        let fields = onsite_cache_from_parameters(
+            basis, shell_charges, GXTB_MFX_FOCK_EXCHANGE_FRACTION, &neutral_lambda, &charge_scale,
+        )?;
         let rotational_shell_scales =
             gxtb_onsite_rotational_shell_scales(basis, fields.rotational_same_shell_scale.view())?;
+        neutral_lambda *= GXTB_MFX_FOCK_EXCHANGE_FRACTION;
+        self.live_charge_law = Some(Arc::new(OnsiteChargeLaw {
+            elements: structure.elements.clone(), shell_counts: basis.nsh_at.clone(),
+            shell_starts: basis.ish_at.clone(), ao_counts: basis.nao_sh.clone(),
+            neutral_lambda, charge_scale,
+        }));
         self.onecenter_shell_tensor = fields.charge_scaled_lambda.clone();
         self.live_shell_charges = Some(shell_charges.to_owned());
         self.live_cache_fields = Some(fields);
@@ -2057,7 +2129,6 @@ impl GxtbKfockDenseFock {
     ) -> Result<KfockCacheSources> {
         let collect_timing = diagnostic_env_var_os!("TB_DEBUG_GXTB_KFOCK_TIMING").is_some();
         let total_started = crate::time::Instant::now();
-        let nao = basis.nao();
         validate_ofx_matrix_inputs(
             basis,
             "compact finite g-xTB get_kfock cache",
@@ -2129,42 +2200,10 @@ impl GxtbKfockDenseFock {
         };
         let products_elapsed = products_started.elapsed();
         let onsite_started = crate::time::Instant::now();
-        let density_diagonal_source = gxtb_get_kfock_density_overlap_diagonal_source(density)?;
-        let density_overlap_diagonal_source =
-            gxtb_get_kfock_density_overlap_diagonal_source(density_overlap.view())?;
-        let mut onsite_fx_density_column = Array1::<Real>::zeros(nao);
-        let mut onsite_fx_density_overlap_diagonal = Array1::<Real>::zeros(nao);
-        let mut onsite_fx_product_row_sum = Array1::<Real>::zeros(nao);
-        gxtb_onsite_fx_onecenter_shell_tensor_symv(
-            onsite_fx_density_column
-                .as_slice_mut()
-                .expect("owned KFOCK vector is contiguous"),
-            density_diagonal_source
-                .as_slice()
-                .expect("owned KFOCK source vector is contiguous"),
-            basis,
-            live_cache_fields.charge_scaled_lambda.view(),
-        )?;
-        gxtb_onsite_fx_onecenter_shell_tensor_symv(
-            onsite_fx_density_overlap_diagonal
-                .as_slice_mut()
-                .expect("owned KFOCK vector is contiguous"),
-            density_overlap_diagonal_source
-                .as_slice()
-                .expect("owned KFOCK source vector is contiguous"),
-            basis,
-            live_cache_fields.charge_scaled_lambda.view(),
-        )?;
-        gxtb_onsite_fx_onecenter_shell_tensor_symv(
-            onsite_fx_product_row_sum
-                .as_slice_mut()
-                .expect("owned KFOCK vector is contiguous"),
-            product_row_sum_source
-                .as_slice()
-                .expect("owned KFOCK source vector is contiguous"),
-            basis,
-            live_cache_fields.charge_scaled_lambda.view(),
-        )?;
+        let [mut onsite_fx_density_column, mut onsite_fx_density_overlap_diagonal, mut onsite_fx_product_row_sum] =
+            onsite_shell_vectors(basis, live_cache_fields.charge_scaled_lambda.view(), [
+                density.diag(), density_overlap.diag(), product_row_sum_source.view(),
+            ])?;
         if let Some(response) = &response {
             let vectors = gxtb_kfock_onsite_fx_vectors_from_inputs_onecenter_all_atoms(
                 response.onsite, basis, response.lambda.view(),

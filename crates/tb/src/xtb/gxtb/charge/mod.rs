@@ -976,6 +976,47 @@ impl Expansion {
         Ok(())
     }
 
+    /// Assign each homogeneous term of degree n through q times its potential divided by n.
+    pub(crate) fn accumulate_energy_by_atom(
+        &mut self,
+        basis: &BasisSet,
+        wfn: &ElectronicState,
+        energies: &mut Array1<Real>,
+    ) -> Result<()> {
+        let qsh = &wfn.qsh[0];
+        let qat = &wfn.qat[0];
+        validate_shell_tb_charge_inputs(basis, qsh, qat)?;
+        self.ensure_first_order_offsite_potential(basis)?;
+        self.ensure_third_order_tau(basis)?;
+        let mut v2 = Array1::zeros(basis.nsh);
+        self.second_order_cache
+            .as_mut()
+            .expect("prepared TB2 kernel")
+            .accumulate_potential_into(qsh, v2.view_mut())?;
+        let mut v3 = Array1::zeros(basis.nsh);
+        self.third_order.accumulate_shell_resolved_potential_into(
+            basis,
+            qsh.view(),
+            v3.view_mut(),
+        )?;
+        let mut v4 = Array1::zeros(basis.nsh);
+        self.fourth_order.accumulate_shell_resolved_potential_into(
+            basis,
+            qsh.view(),
+            v4.view_mut(),
+        )?;
+        // The TB1 switch depends on atom charge. Its scalar uses the switched
+        // chemical potential without the derivative of the switch (SI Eq. 83).
+        let offsite = self.cached_first_order_offsite_potential();
+        for (shell, &atom) in basis.sh2at.iter().enumerate() {
+            let onsite = self.first_order.onsite_chemical_potential[shell]
+                * gxtb_tb1_discontinuity_switch(qat[atom]);
+            energies[atom] += qsh[shell]
+                * (onsite + offsite[shell] + v2[shell] / 2.0 + v3[shell] / 3.0 + v4[shell] / 4.0);
+        }
+        Ok(())
+    }
+
     /// Evaluate the current-release g-xTB shell/atom TB scalar energies.
     ///
     /// The fourth-order scalar follows the same shell-resolved production functional

@@ -168,7 +168,7 @@ pub(crate) fn run_energy(
     options: &ScfOptions,
 ) -> Result<EnergyResult> {
     let mut options = options.clone();
-    options.compute_gradient = false;
+    options.compute_gradient = work.defer_gradient;
     options.atom_energy_mode = AtomEnergyMode::Off;
     run_raw(calculator, structure, state, work, options).map(energy_from_raw)
 }

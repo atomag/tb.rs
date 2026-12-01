@@ -1,6 +1,6 @@
 // Final post-SCF derivative writer sequence. Do not reorder physical owners.
 
-fn resident_periodic_response_requested(
+pub(crate) fn resident_periodic_response_requested(
     mol: &Structure, calc: &impl PreparedXtbSystem, accuracy: &ScfOptions,
 ) -> Result<bool> {
     // Finite molecules use the molecular derivative context, including after resident SCF.
@@ -18,6 +18,35 @@ fn resident_periodic_response_requested(
         ));
     }
     Ok(resident)
+}
+
+/// Finish the derivative calculation with the accepted potential and SCF runtime.
+pub(crate) fn retained_gxtb_derivatives(
+    mol: &Structure, calc: &impl PreparedXtbSystem, state: &mut ElectronicState,
+    runtime: &mut SinglepointExecutionRuntime,
+) -> Result<(Array2<Real>, Array2<Real>)> {
+    let (potential, accuracy) = runtime.retained_potential.take().ok_or_else(||
+        Error::InvalidInput("no accepted potential for deferred derivatives".into()))?;
+    let result = (|| {
+        #[allow(unused_mut)]
+        let mut handoff = None::<Array1<Real>>;
+        if !resident_periodic_response_requested(mol, calc, &accuracy)? {
+            state.ensure_derivative_buffers();
+            #[cfg(feature = "webgpu")]
+            if accuracy.gxtb_execution.scf.resolve_for_geometry(calc.basis.nao(), mol.periodic).uses_resident_scf() {
+                let context = runtime.gxtb_preparation_context().ok_or_else(||
+                    Error::InvalidInput("missing resident force context".into()))?;
+                handoff = Some(context.read_force_sources(&mut state.xmat, calc.basis.nsh)?);
+            }
+        }
+        let derivatives = compute_final_derivatives(mol, calc, state,
+            H0FinalPotentialRef::Scratch(&potential), &accuracy, runtime, false,
+            handoff.as_ref().map(|v| v.view()))?;
+        let stress = crate::xtb::result::normalized_stress(&derivatives.sigma, mol)?;
+        Ok((derivatives.gradient, stress))
+    })();
+    runtime.retained_potential = Some((potential, accuracy));
+    result
 }
 
 /// Compute the full post-SCF gradient and stress ladder in tblite order.

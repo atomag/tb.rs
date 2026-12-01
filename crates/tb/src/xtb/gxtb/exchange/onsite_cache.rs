@@ -487,6 +487,18 @@ pub fn gxtb_onsite_exchange_cache_from_shell_charges_with_exchange_fraction(
     shell_charges: ArrayView1<'_, Real>,
     exchange_fraction: Real,
 ) -> Result<GxtbOnsiteExchangeCache> {
+    let lambda0 = gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;
+    let charge_exchange_scale = gxtb_fock_charge_exchange_scaling_by_atom_shell(basis)?;
+    onsite_cache_from_parameters(basis, shell_charges, exchange_fraction, &lambda0, &charge_exchange_scale)
+}
+
+pub(crate) fn onsite_cache_from_parameters(
+    basis: &BasisSet,
+    shell_charges: ArrayView1<'_, Real>,
+    exchange_fraction: Real,
+    lambda0: &Array3<Real>,
+    charge_exchange_scale: &Array2<Real>,
+) -> Result<GxtbOnsiteExchangeCache> {
     if shell_charges.len() != basis.nsh {
         return Err(Error::InvalidInput(format!(
             "g-xTB released get_gons cache producer needs {} shell charges, got {}",
@@ -507,8 +519,6 @@ pub fn gxtb_onsite_exchange_cache_from_shell_charges_with_exchange_fraction(
         }
     }
 
-    let lambda0 = gxtb_fock_onecenter_exchange_tensor_from_tables(structure, basis)?;
-    let charge_exchange_scale = gxtb_fock_charge_exchange_scaling_by_atom_shell(basis)?;
     let (max_local_shells, _, natoms) = lambda0.dim();
     let expected_scale_shape = (max_local_shells, natoms);
     if charge_exchange_scale.dim() != expected_scale_shape {

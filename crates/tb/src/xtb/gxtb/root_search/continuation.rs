@@ -111,6 +111,13 @@ impl GxtbCpuRootSearch {
 }
 
 impl CpuRootReference {
+    /// Differentiate the immutable certified state at its reference geometry.
+    pub fn gradient(&self) -> Result<GradientResult> {
+        let mut calculation = self.method.clone().prepare(self.structure.clone())?;
+        calculation.replace_state(self.state.clone())?;
+        calculation.stationary_gradient(&self.energy, &self.options)
+    }
+
     /// Reference geometry and fixed charge/spin input.
     pub fn structure(&self) -> &Structure { &self.structure }
     /// Reference result, at its own geometry.

@@ -1185,6 +1185,19 @@ impl GxtbCalculation {
         options: &ScfOptions,
     ) -> Result<NuclearOrbitalResponse> {
         let energy = self.converged_nuclear_energy(options)?;
+        self.nuclear_response_at_energy(options, energy)
+    }
+
+    /// Evaluate the Hessian at the accepted state with the same numerical settings.
+    pub fn retained_nuclear_response(&mut self, options: &ScfOptions) -> Result<NuclearOrbitalResponse> {
+        if !self.supports_nuclear_hessian(options) {
+            return Err(Error::UnsupportedProperty("unsupported retained nuclear response".into()));
+        }
+        let energy = self.accepted_energy()?;
+        self.nuclear_response_at_energy(options, energy)
+    }
+
+    fn nuclear_response_at_energy(&mut self, options: &ScfOptions, energy: EnergyResult) -> Result<NuclearOrbitalResponse> {
         let interaction = self.interaction_curvature()?;
         self.with_response_interactions(|calc, cache| match calc.nuclear_reference(options, cache)? {
             NuclearReference::Restricted(operator, spins, dipole) => {
@@ -1210,14 +1223,23 @@ impl GxtbCalculation {
             ));
         }
         let energy = self.converged_nuclear_energy(options)?;
-        let derivatives = self.with_response_interactions(|calc, cache| match calc.nuclear_reference(options,cache)? {
+        let derivatives = self.retained_nuclear_dipole_derivatives(options)?;
+        Ok((energy, derivatives))
+    }
+
+    /// Differentiate the molecular dipole of the accepted state with unchanged settings.
+    pub fn retained_nuclear_dipole_derivatives(&mut self, options: &ScfOptions) -> Result<Array2<f64>> {
+        if self.structure().periodic != PeriodicBoundary::None || !self.supports_nuclear_hessian(options)
+            || self.last_total_energy().is_none() {
+            return Err(Error::UnsupportedProperty("dipole derivatives require an accepted molecular reference".into()));
+        }
+        self.with_response_interactions(|calc, cache| match calc.nuclear_reference(options,cache)? {
             NuclearReference::Restricted(mut op, spins, Some(dipole)) =>
                 op.with_interactions(cache, |op| dipole_adjoint(op, spins, dipole)),
             NuclearReference::Unrestricted(mut op, spins, Some(dipole)) =>
                 op.with_interactions(cache, |op| dipole_adjoint(op, spins, dipole)),
             _ => Err(Error::Numerical("missing molecular dipole response".into())),
-        })?;
-        Ok((energy, derivatives))
+        })
     }
 
     fn converged_nuclear_energy(&mut self, options: &ScfOptions) -> Result<EnergyResult> {

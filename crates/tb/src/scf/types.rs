@@ -228,8 +228,8 @@ pub struct ScfSettings {
     pub mixer: MixerSettings,
     /// Initial guess type
     pub initial_guess: InitialGuess,
-    /// Optional atom-resolved physical spin populations used only for a cold
-    /// g-xTB initial guess.
+    /// Optional atom-resolved physical spin populations for a cold initial guess.
+    /// Use alpha-majority populations with a sum that agrees with the structure's unpaired count.
     pub initial_magnetic_moments: Option<Vec<f64>>,
     /// Temporary AO-MO virtual level shift.
     pub level_shift: Option<f64>,

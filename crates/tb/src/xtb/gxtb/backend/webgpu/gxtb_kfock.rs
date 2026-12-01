@@ -9,12 +9,14 @@ mod tests {
         let context = WebGpuContext::request_blocking().expect("native WebGPU required");
         for n in [1_usize, 17, 66, 132, 257, 528] {
             let square = n * n;
-            let atoms = n.div_ceil(3);
-            let shells: Vec<u32> = (0..n as u32).collect();
-            let meta: Vec<_> = (0..n)
+            let width = if n == 17 { 3 } else { 1 };
+            let nsh = n.div_ceil(width);
+            let atoms = nsh.div_ceil(3);
+            let shells: Vec<u32> = (0..n).map(|i| (i / width) as u32).collect();
+            let meta: Vec<_> = (0..nsh)
                 .map(|i| GxtbKfockShellMetaF32 {
                     owner_local: [(i / 3) as u32, (i % 3) as u32],
-                    ao_range: [i as u32, 1],
+                    ao_range: [(i * width) as u32, width.min(n - i * width) as u32],
                     angular_pad: [0; 2],
                     reserved: [0; 2],
                 })
@@ -38,6 +40,13 @@ mod tests {
                 })
                 .collect();
             let base_buffer = context.create_storage("alias base", &base).unwrap();
+            if width > 1 {
+                let mut incomplete = meta.clone();
+                incomplete[0].ao_range[1] -= 1;
+                assert!(GxtbKfockResident::new(
+                    &context, &base_buffer, &overlap, &incomplete, &shells, atoms, 3, n, None,
+                ).is_err());
+            }
             let graph = GxtbKfockResident::new(
                 &context,
                 &base_buffer,
@@ -47,6 +56,7 @@ mod tests {
                 atoms,
                 3,
                 n,
+                None,
             )
             .unwrap();
             let planes = [
@@ -72,7 +82,7 @@ mod tests {
                 5,
                 "ten logical planes must use five physical planes"
             );
-            assert_eq!(graph.passes.len(), if n > 256 { 11 } else { 12 });
+            assert_eq!(graph.passes.len(), if n > 256 { 10 } else { 11 });
             assert_eq!(graph.energy_pass, graph.passes.len() - 2);
             for phase in 0..3 {
                 // Every generation differs; poison scratch to expose incomplete writes.
@@ -82,22 +92,22 @@ mod tests {
                 let density: Vec<f32> = (0..square)
                     .map(|i| ((i * 19 + phase * 11) % 37) as f32 / 128.0 - 0.125)
                     .collect();
-                let invariant: Vec<f32> =
-                    (0..square).map(|i| ((i + 3) % 19) as f32 / 256.0).collect();
-                let scales: Vec<[f32; 2]> = (0..square)
-                    .map(|i| [(i % 7) as f32 / 128.0, (i % 13) as f32 / 1024.0])
-                    .collect();
-                let sp_scales: Vec<f32> = scales.iter().map(|s| s[0]).collect();
-                let onsite: Vec<f32> = (0..square).map(|i| (i % 13) as f32 / 512.0).collect();
-                let derivative: Vec<f32> = (0..9 * n)
+                let invariant: Vec<f32> = (0..nsh*nsh).map(|i| ((i + 3) % 19) as f32 / 256.0).collect();
+                let shell_scales: Vec<_> = (0..nsh*nsh)
+                    .map(|i| [(i % 7) as f32 / 128.0, (i % 13) as f32 / 512.0]).collect();
+                let pairs = (0..square).map(|i| shells[i / n] as usize * nsh + shells[i % n] as usize);
+                let ao_invariant: Vec<_> = pairs.clone().map(|i| invariant[i]).collect();
+                let scales: Vec<_> = pairs.clone().map(|i| [shell_scales[i][0], 0.5 * shell_scales[i][1]]).collect();
+                let onsite: Vec<_> = pairs.map(|i| shell_scales[i][1]).collect();
+                let derivative: Vec<f32> = (0..9 * nsh)
                     .map(|i| ((i * 7 + phase) % 23) as f32 / 256.0 - 0.03125)
                     .collect();
-                let rotational: Vec<f32> = (0..3 * n).map(|i| (i % 11) as f32 / 512.0).collect();
+                let rotational: Vec<f32> = (0..3 * nsh).map(|i| (i % 11) as f32 / 512.0).collect();
                 let reference = context
                     .gxtb_kfock_direct_f32(GxtbKfockDirectInputF32 {
                         density: &density,
                         overlap: &overlap,
-                        invariant_scale: &invariant,
+                        invariant_scale: &ao_invariant,
                         local_correction_scale_fields: &scales,
                         onsite_lambda: &onsite,
                         shell_meta: &meta,
@@ -112,16 +122,15 @@ mod tests {
                 for (buffer, values) in [
                     (&graph.density, density.as_slice()),
                     (&graph.invariant_scale, invariant.as_slice()),
-                    (&graph.onsite_lambda, onsite.as_slice()),
                     (&graph.charge_derivative, derivative.as_slice()),
                     (&graph.rotational_derivative, rotational.as_slice()),
                 ] {
                     context.write_buffer(buffer, 0, bytemuck::cast_slice(values));
                 }
                 context.write_buffer(
-                    &graph.local_correction_scale_fields,
+                    &graph.shell_scales,
                     0,
-                    bytemuck::cast_slice(&sp_scales),
+                    bytemuck::cast_slice(&shell_scales),
                 );
                 let ref_raw = context
                     .create_storage("unaliased raw", &reference.fock)
@@ -143,7 +152,7 @@ mod tests {
                         (1, &base_buffer),
                         (2, &ref_raw),
                         (3, &graph._overlap),
-                        (4, &graph._ao_to_shell),
+                        (4, &graph.ao_to_shell),
                         (5, &ref_scalar),
                         (6, &ref_complete),
                     ],
@@ -159,7 +168,7 @@ mod tests {
                         encoder,
                         &[
                             (&graph._raw_fock, square * 4),
-                            (&graph.scalar_response, n * 4),
+                            (&graph.scalar_response, nsh * 4),
                             (&graph.energy, 8),
                             (&graph.combined_fock, square * 4),
                             (&ref_complete, square * 4),
@@ -170,7 +179,7 @@ mod tests {
                     .wait_decode(|s| {
                         Ok((
                             pod_vec_from_bytes::<f32>(s[0], square, "raw")?,
-                            pod_vec_from_bytes::<f32>(s[1], n, "scalar")?,
+                            pod_vec_from_bytes::<f32>(s[1], nsh, "scalar")?,
                             pod_vec_from_bytes::<f32>(s[2], 2, "energy")?,
                             pod_vec_from_bytes::<f32>(s[3], square, "complete")?,
                             pod_vec_from_bytes::<f32>(s[4], square, "unaliased complete")?,
@@ -207,8 +216,8 @@ mod tests {
                         // exact oracle above isolates aliasing; this f64 oracle bounds arithmetic.
                         let lowering = 0.5
                             * f64::from(overlap[i])
-                            * (f64::from(reference.scalar_response[row.min(col)])
-                                + f64::from(reference.scalar_response[row.max(col)]));
+                            * (f64::from(reference.scalar_response[shells[row.min(col)] as usize])
+                                + f64::from(reference.scalar_response[shells[row.max(col)] as usize]));
                         let expected = f64::from(base[i]) + f64::from(reference.fock[i]) - lowering;
                         let scale = f64::from(base[i]).abs()
                             + f64::from(reference.fock[i]).abs()
@@ -352,7 +361,7 @@ mod tests {
                 .create_storage("local scalar test base", &overlap)
                 .unwrap();
             let resident = GxtbKfockResident::new(
-                &context, &base, &overlap, &meta, &ao_shells, atom_count, 3, n,
+                &context, &base, &overlap, &meta, &ao_shells, atom_count, 3, n, None,
             )
             .unwrap();
             let p: Vec<f32> = (0..n * n)
@@ -848,13 +857,6 @@ struct KfockCoefficientParamsGpu {
     reserved1: u32,
 }
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct KfockCoefficientAoStaticGpu {
-    shell_pad: [u32; 4],
-    coefficients: [f32; 4],
-}
-
 struct KfockResidentPass {
     pipeline: wgpu::ComputePipeline,
     bind_group: wgpu::BindGroup,
@@ -865,7 +867,7 @@ pub(super) struct GxtbKfockCoefficientResident {
     _params: wgpu::Buffer,
     _pair_base_sp: wgpu::Buffer,
     _pair_prefactor: wgpu::Buffer,
-    _ao_static: wgpu::Buffer,
+    _shell_coefficients: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
     bind_group: wgpu::BindGroup,
     workgroups: [u32; 3],
@@ -887,19 +889,17 @@ pub(super) struct GxtbKfockResident {
     _overlap: wgpu::Buffer,
     invariant_scale: wgpu::Buffer,
     // Response kernels borrow the accepted coefficient generation directly.
-    pub(super) local_correction_scale_fields: wgpu::Buffer,
-    pub(super) onsite_lambda: wgpu::Buffer,
+    pub(super) shell_scales: wgpu::Buffer,
     _shell_meta: wgpu::Buffer,
     _atom_shells: wgpu::Buffer,
     charge_derivative: wgpu::Buffer,
     rotational_derivative: wgpu::Buffer,
-    _ao_to_shell: wgpu::Buffer,
+    pub(super) ao_to_shell: wgpu::Buffer,
     _density_overlap: wgpu::Buffer,
     _overlap_density_overlap: wgpu::Buffer,
     _product_source: wgpu::Buffer,
     _overlap_density_terms: wgpu::Buffer,
     _sandwiched_density_terms: wgpu::Buffer,
-    _source_vectors: wgpu::Buffer,
     _onsite_vectors: wgpu::Buffer,
     _overlap_product_source: wgpu::Buffer,
     _source_accumulator: wgpu::Buffer,
@@ -959,15 +959,11 @@ impl GxtbKfockCoefficientResident {
         context: &WebGpuContext,
         shell_state: &wgpu::Buffer,
         invariant_scale: &wgpu::Buffer,
-        local_correction_scale_fields: &wgpu::Buffer,
-        onsite_lambda: &wgpu::Buffer,
+        shell_scales: &wgpu::Buffer,
         input: GxtbKfockResidentCoefficientInputF32<'_>,
         n: usize,
         shell_count: usize,
     ) -> Result<Self> {
-        let square = n.checked_mul(n).ok_or_else(|| {
-            Error::InvalidInput("resident KFOCK coefficient AO-square overflows usize".to_string())
-        })?;
         let shell_square = shell_count.checked_mul(shell_count).ok_or_else(|| {
             Error::InvalidInput("resident KFOCK coefficient shell-square overflows usize".into())
         })?;
@@ -998,15 +994,17 @@ impl GxtbKfockCoefficientResident {
             reserved0: 0,
             reserved1: 0,
         };
-        let ao_static = input
-            .ao_shell
-            .iter()
-            .zip(input.ao_coefficients)
-            .map(|(&shell, &coefficients)| KfockCoefficientAoStaticGpu {
-                shell_pad: [shell, 0, 0, 0],
-                coefficients: [coefficients[0], coefficients[1], 0.0, 0.0],
-            })
-            .collect::<Vec<_>>();
+        let mut shell_coefficients = vec![[f32::NAN; 2]; shell_count];
+        for (&shell, &values) in input.ao_shell.iter().zip(input.ao_coefficients) {
+            let entry = &mut shell_coefficients[shell as usize];
+            if entry[0].is_finite() && *entry != values {
+                return Err(Error::InvalidInput("KFOCK coefficients differ within a shell".into()));
+            }
+            *entry = values;
+        }
+        if shell_coefficients.iter().any(|entry| !entry[0].is_finite()) {
+            return Err(Error::InvalidInput("KFOCK coefficient shell has no AOs".into()));
+        }
         let params_buffer = context.create_uniform("resident KFOCK coefficient params", &params);
         let pair_base_sp=match input.pair_base_sp {
             KfockPairBase::Host(values)=>context.create_storage("resident KFOCK coefficient pair base/SP",values)?,
@@ -1018,8 +1016,8 @@ impl GxtbKfockCoefficientResident {
             input.pair_prefactor.len(),
             || Ok(input.pair_prefactor.to_vec()),
         )?;
-        let ao_static =
-            context.create_storage("resident KFOCK coefficient AO static", &ao_static)?;
+        let shell_coefficients =
+            context.create_storage("resident KFOCK shell coefficients", &shell_coefficients)?;
         let pipeline = context.pipeline(find_kernel("gxtb_kfock_coefficients_resident_main")?);
         let bind_group = resident_bind_group(
             context,
@@ -1030,21 +1028,20 @@ impl GxtbKfockCoefficientResident {
                 (1, shell_state),
                 (2, &pair_base_sp),
                 (3, &pair_prefactor),
-                (4, &ao_static),
+                (4, &shell_coefficients),
                 (5, invariant_scale),
-                (6, local_correction_scale_fields),
-                (7, onsite_lambda),
+                (6, shell_scales),
             ],
         );
         Ok(Self {
             _params: params_buffer,
             _pair_base_sp: pair_base_sp,
             _pair_prefactor: pair_prefactor,
-            _ao_static: ao_static,
+            _shell_coefficients: shell_coefficients,
             pipeline,
             bind_group,
             workgroups: linear_workgroups_2d(div_ceil(
-                to_u32(square, "resident KFOCK coefficient AO-square")?,
+                to_u32(shell_square, "resident KFOCK coefficient shell-square")?,
                 64,
             )),
         })
@@ -1101,6 +1098,7 @@ impl GxtbKfockResident {
         atom_count: usize,
         max_local_shells: usize,
         n: usize,
+        pair_prefactor: Option<&[f32]>,
     ) -> Result<Self> {
         let square = n.checked_mul(n).ok_or_else(|| {
             Error::InvalidInput("resident KFOCK AO-square extent overflows usize".to_string())
@@ -1117,6 +1115,7 @@ impl GxtbKfockResident {
             atom_count,
             max_local_shells,
             n,
+            pair_prefactor,
         )
     }
 
@@ -1131,6 +1130,7 @@ impl GxtbKfockResident {
         atom_count: usize,
         max_local_shells: usize,
         n: usize,
+        pair_prefactor: Option<&[f32]>,
     ) -> Result<Self> {
         if n.checked_mul(n) != Some(overlap_values.len())
             || !overlap_values.iter().all(|value| value.is_finite())
@@ -1150,6 +1150,7 @@ impl GxtbKfockResident {
             atom_count,
             max_local_shells,
             n,
+            pair_prefactor,
         )
     }
 
@@ -1164,6 +1165,7 @@ impl GxtbKfockResident {
         atom_count: usize,
         max_local_shells: usize,
         n: usize,
+        pair_prefactor: Option<&[f32]>,
     ) -> Result<Self> {
         Self::new_with_spin_buffers(
             context,
@@ -1177,6 +1179,7 @@ impl GxtbKfockResident {
             atom_count,
             max_local_shells,
             n,
+            pair_prefactor,
         )
     }
 
@@ -1193,6 +1196,7 @@ impl GxtbKfockResident {
         atom_count: usize,
         max_local_shells: usize,
         n: usize,
+        pair_prefactor: Option<&[f32]>,
     ) -> Result<Self> {
         let square = n.checked_mul(n).ok_or_else(|| {
             Error::InvalidInput("resident KFOCK AO-square extent overflows usize".to_string())
@@ -1231,6 +1235,7 @@ impl GxtbKfockResident {
                 "resident KFOCK static inputs are inconsistent".to_string(),
             ));
         }
+        let mut covered = 0usize;
         for (shell, meta) in shell_meta_values.iter().enumerate() {
             let atom = meta.owner_local[0] as usize;
             let local = meta.owner_local[1] as usize;
@@ -1240,11 +1245,16 @@ impl GxtbKfockResident {
                 || local >= max_local_shells
                 || count == 0
                 || start.checked_add(count).is_none_or(|end| end > n)
+                || ao_to_shell_values[start..start + count].iter().any(|&owner| owner as usize != shell)
             {
                 return Err(Error::InvalidInput(format!(
                     "resident KFOCK shell metadata {shell} is out of range"
                 )));
             }
+            covered += count;
+        }
+        if covered != n {
+            return Err(Error::InvalidInput("resident KFOCK shell ranges must cover every AO".into()));
         }
         let spin_scale = if nspin == 1 { 0.5_f32 } else { 1.0_f32 };
         let params = KfockParamsGpu {
@@ -1294,13 +1304,29 @@ impl GxtbKfockResident {
         let density = density.clone();
         let density_beta = density_beta.cloned();
         let overlap = overlap.clone();
-        // The resident coefficient kernel covers every AO-square entry before
+        // The resident coefficient kernel covers every shell pair before
         // the first KFOCK consumer, so these outputs need no host zero fill.
+        let shell_square = shell_count.checked_mul(shell_count)
+            .ok_or_else(|| Error::InvalidInput("KFOCK shell-square overflow".into()))?;
+        // A zero prefactor stays zero for every SCF charge. Store source shells
+        // in AO order to retain the original FMA order within each contraction.
+        if pair_prefactor.is_some_and(|p| p.len() != shell_square) {
+            return Err(Error::InvalidInput("invalid KFOCK shell-pair support".into()));
+        }
+        let mut source_order: Vec<_> = (0..shell_count).collect();
+        source_order.sort_unstable_by_key(|&s| shell_meta_values[s].ao_range[0]);
+        let mut source_shells = vec![0u32; shell_count + 1];
+        for row in 0..shell_count {
+            source_shells[row] = to_u32(source_shells.len(), "KFOCK shell support")?;
+            source_shells.extend(source_order.iter().copied()
+                .filter(|&col| pair_prefactor.is_none_or(|p| p[row * shell_count + col] != 0.0))
+                .map(|col| col as u32));
+        }
+        source_shells[shell_count] = to_u32(source_shells.len(), "KFOCK shell support")?;
+        let source_shells = context.create_storage("KFOCK onsite source shells", &source_shells)?;
         let invariant_scale =
-            context.create_output::<f32>("resident KFOCK invariant scale", square)?;
-        let local_correction_scale_fields =
-            context.create_output::<f32>("resident KFOCK cluster-1 scales", square)?;
-        let onsite_lambda = context.create_output::<f32>("resident KFOCK onsite Lambda", square)?;
+            context.create_output::<f32>("resident KFOCK invariant scale", shell_square)?;
+        let shell_scales = context.create_output::<[f32; 2]>("resident KFOCK SP scale and Lambda", shell_square)?;
         let shell_meta =
             context.create_storage("resident KFOCK shell metadata", shell_meta_values)?;
         // Preserve global shell order within each atom, including interleaved owners.
@@ -1343,8 +1369,6 @@ impl GxtbKfockResident {
             context.create_output::<f32>("resident KFOCK cluster 1", square)?;
         let sandwiched_density_terms =
             context.create_output::<f32>("resident KFOCK cluster 2", square)?;
-        let source_vectors =
-            context.create_output::<[f32; 4]>("resident KFOCK source vectors", n)?;
         let onsite_vectors =
             context.create_output::<[f32; 4]>("resident KFOCK onsite vectors", n)?;
         // Five physical planes implement ten logical values. Scalar response
@@ -1389,7 +1413,6 @@ impl GxtbKfockResident {
             to_u32(square, "resident KFOCK AO-square")?,
             64,
         ));
-        let ao_groups = [div_ceil(params.n, 64), 1, 1];
         let shell_groups = [div_ceil(params.shell_count, 64), 1, 1];
         let mut passes = Vec::with_capacity(if nspin == 2 { 24 } else { 12 });
         let mut push_spin_channel_passes = |channel_density: &wgpu::Buffer,
@@ -1421,32 +1444,20 @@ impl GxtbKfockResident {
             )?);
             passes.push(resident_kfock_pass(
                 context,
-                "gxtb_kfock_hadamard_direct_main",
+                "gxtb_kfock_hadamard_shell_main",
                 &[
                     (0, &params_buffer),
                     (1, channel_density),
                     (2, &density_overlap),
                     (3, &overlap_density_overlap),
                     (4, &invariant_scale),
-                    (5, &local_correction_scale_fields),
                     (6, &product_source),
                     (7, channel_cluster1_and_raw),
                     (8, &sandwiched_density_terms),
-                    (9, &onsite_lambda),
+                    (10, &ao_to_shell),
+                    (11, &shell_scales),
                 ],
                 square_groups,
-            )?);
-            passes.push(resident_kfock_pass(
-                context,
-                "gxtb_kfock_source_vectors_direct_main",
-                &[
-                    (0, &params_buffer),
-                    (1, channel_density),
-                    (2, &overlap),
-                    (3, &density_overlap),
-                    (4, &source_vectors),
-                ],
-                ao_groups,
             )?);
             // The scalar derivative depends only on the early products, not on
             // finalized exchange. Evaluating it here releases both product planes.
@@ -1468,14 +1479,18 @@ impl GxtbKfockResident {
             )?);
             passes.push(resident_kfock_pass(
                 context,
-                "gxtb_kfock_onsite_vectors_direct_main",
+                "gxtb_kfock_onsite_shell_main",
                 &[
                     (0, &params_buffer),
-                    (1, &onsite_lambda),
-                    (2, &source_vectors),
                     (3, &onsite_vectors),
+                    (4, &shell_meta),
+                    (5, &shell_scales),
+                    (6, &source_shells),
+                    (7, channel_density),
+                    (8, &density_overlap),
+                    (9, &overlap_density_overlap),
                 ],
-                ao_groups,
+                shell_groups,
             )?);
             if n > 256 {
                 // Keep the same 16x16 FMA tile; consume its result in registers.
@@ -1633,19 +1648,17 @@ impl GxtbKfockResident {
             _density_beta: density_beta,
             _overlap: overlap,
             invariant_scale,
-            local_correction_scale_fields,
-            onsite_lambda,
+            shell_scales,
             _shell_meta: shell_meta,
             _atom_shells: atom_shells,
             charge_derivative,
             rotational_derivative,
-            _ao_to_shell: ao_to_shell,
+            ao_to_shell,
             _density_overlap: density_overlap,
             _overlap_density_overlap: overlap_density_overlap,
             _product_source: product_source,
             _overlap_density_terms: overlap_density_terms,
             _sandwiched_density_terms: sandwiched_density_terms,
-            _source_vectors: source_vectors,
             _onsite_vectors: onsite_vectors,
             _overlap_product_source: overlap_product_source,
             _source_accumulator: source_accumulator,
@@ -1743,8 +1756,7 @@ impl GxtbKfockResident {
             context,
             shell_state,
             &self.invariant_scale,
-            &self.local_correction_scale_fields,
-            &self.onsite_lambda,
+            &self.shell_scales,
             input,
             self.n,
             self.shell_count,
@@ -2426,24 +2438,19 @@ impl WebGpuContext {
                 "resident KFOCK coefficient test requires finite shell state".to_string(),
             ));
         }
-        let square = n.checked_mul(n).ok_or_else(|| {
-            Error::InvalidInput(
-                "resident KFOCK coefficient test AO-square overflows usize".to_string(),
-            )
+        let square = shell_count.checked_mul(shell_count).ok_or_else(|| {
+            Error::InvalidInput("resident KFOCK coefficient shell-square overflows usize".into())
         })?;
         let shell_buffer =
             self.create_storage("resident KFOCK coefficient test shell state", shell_state)?;
         let invariant =
             self.create_output::<f32>("resident KFOCK coefficient test invariant", square)?;
-        let overlap_density_terms =
-            self.create_output::<f32>("resident KFOCK coefficient test cluster-1", square)?;
-        let onsite = self.create_output::<f32>("resident KFOCK coefficient test onsite", square)?;
+        let shell_scales = self.create_output::<[f32; 2]>("resident KFOCK coefficient test scales", square)?;
         let graph = GxtbKfockCoefficientResident::new(
             self,
             &shell_buffer,
             &invariant,
-            &overlap_density_terms,
-            &onsite,
+            &shell_scales,
             input,
             n,
             shell_count,
@@ -2464,35 +2471,21 @@ impl WebGpuContext {
             encoder,
             &[
                 (&invariant, square * size_of::<f32>()),
-                (&overlap_density_terms, square * size_of::<f32>()),
-                (&onsite, square * size_of::<f32>()),
+                (&shell_scales, square * size_of::<[f32; 2]>()),
             ],
             "resident KFOCK coefficient test",
         )?
         .wait_decode(|slices| {
-            let sp_scales = pod_vec_from_bytes::<f32>(
-                slices[1],
-                square,
-                "resident KFOCK cluster-1 scales",
-            )?;
-            let onsite_lambda = pod_vec_from_bytes::<f32>(
-                slices[2],
-                square,
-                "resident KFOCK onsite Lambda",
-            )?;
-            let local_correction_scale_fields = sp_scales
-                .iter()
-                .zip(&onsite_lambda)
-                .map(|(&sp, &lambda)| [sp, 0.5 * lambda])
-                .collect();
+            // The audit interface exposes explicit AO coefficients.
+            let invariant = pod_slice_from_bytes::<f32>(slices[0], square, "KFOCK invariant")?;
+            let scales = pod_slice_from_bytes::<[f32; 2]>(slices[1], square, "KFOCK shell scales")?;
+            let pairs = input.ao_shell.iter().flat_map(|&row| {
+                input.ao_shell.iter().map(move |&col| row as usize * shell_count + col as usize)
+            });
             Ok(GxtbKfockResidentCoefficientOutputF32 {
-                invariant_scale: pod_vec_from_bytes::<f32>(
-                    slices[0],
-                    square,
-                    "resident KFOCK invariant scale",
-                )?,
-                local_correction_scale_fields,
-                onsite_lambda,
+                invariant_scale: pairs.clone().map(|i| invariant[i]).collect(),
+                local_correction_scale_fields: pairs.clone().map(|i| [scales[i][0], 0.5 * scales[i][1]]).collect(),
+                onsite_lambda: pairs.map(|i| scales[i][1]).collect(),
             })
         })
     }

@@ -209,6 +209,7 @@ fn kfock_scalar_response<T: GeometryScalar>(
     }
     let zero = T::constant(0.0);
     let mut response = Array1::from_elem(basis.nsh, zero);
+    let mut traces = vec![[zero; 3]; derivative_shape.0];
 
     for atom in 0..basis.ish_at.len() {
         let shell_start = basis.ish_at[atom];
@@ -220,27 +221,29 @@ fn kfock_scalar_response<T: GeometryScalar>(
             )));
         }
 
+        for (local, trace) in traces[..nlocal].iter_mut().enumerate() {
+            let shell = shell_start + local;
+            let start = basis.iao_sh[shell];
+            let end = start + basis.nao_sh[shell];
+            if end > basis.nao {
+                return Err(Error::InvalidInput(format!("invalid scalar KFOCK AO window for shell {shell}")));
+            }
+            *trace = [zero; 3];
+            for i in start..end {
+                trace[0] = trace[0] + density_value(i, i);
+                trace[1] = trace[1] + sp_value(i, i);
+                trace[2] = trace[2] + half_sps_value(i, i) * 2.0;
+            }
+        }
         for local_target in 0..nlocal {
             let target_shell = shell_start + local_target;
             let target_ao_start = basis.iao_sh[target_shell];
             let target_ao_end = target_ao_start + basis.nao_sh[target_shell];
-            if target_ao_end > basis.nao {
-                return Err(Error::InvalidInput(format!(
-                    "g-xTB scalar KFOCK response target shell {target_shell} AO window {target_ao_start}..{target_ao_end} exceeds {}",
-                    basis.nao
-                )));
-            }
 
             for local_source in 0..nlocal {
                 let source_shell = shell_start + local_source;
                 let source_ao_start = basis.iao_sh[source_shell];
                 let source_ao_end = source_ao_start + basis.nao_sh[source_shell];
-                if source_ao_end > basis.nao {
-                    return Err(Error::InvalidInput(format!(
-                        "g-xTB scalar KFOCK response source shell {source_shell} AO window {source_ao_start}..{source_ao_end} exceeds {}",
-                        basis.nao
-                    )));
-                }
 
                 let mut sp_block_square = zero;
                 let mut density_half_sps = zero;
@@ -252,18 +255,8 @@ fn kfock_scalar_response<T: GeometryScalar>(
                             + half_sps_value(mu, nu) * density_value(mu, nu);
                     }
                 }
-                let trace_density_target = (target_ao_start..target_ao_end)
-                    .fold(zero, |v, mu| v + density_value(mu, mu));
-                let trace_density_source = (source_ao_start..source_ao_end)
-                    .fold(zero, |v, nu| v + density_value(nu, nu));
-                let trace_sp_target = (target_ao_start..target_ao_end)
-                    .fold(zero, |v, mu| v + sp_value(mu, mu));
-                let trace_sp_source = (source_ao_start..source_ao_end)
-                    .fold(zero, |v, nu| v + sp_value(nu, nu));
-                let trace_sps_target = (target_ao_start..target_ao_end)
-                    .fold(zero, |v, mu| v + half_sps_value(mu, mu) * 2.0);
-                let trace_sps_source = (source_ao_start..source_ao_end)
-                    .fold(zero, |v, nu| v + half_sps_value(nu, nu) * 2.0);
+                let [trace_density_target, trace_sp_target, trace_sps_target] = traces[local_target];
+                let [trace_density_source, trace_sp_source, trace_sps_source] = traces[local_source];
 
                 let coefficient = sp_block_square * (-spin_scale * 0.125)
                     - (trace_sps_source * trace_density_target

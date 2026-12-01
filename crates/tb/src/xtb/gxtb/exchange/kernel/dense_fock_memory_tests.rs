@@ -20,6 +20,26 @@ fn fixture() -> (Structure, BasisSet, GxtbKfockDenseFock) {
 }
 
 #[test]
+fn live_charge_refresh_matches_fresh_fields_and_preserves_derivatives() {
+    let (mol, basis, mut kernel) = fixture();
+    let derivatives = kernel.live_cache_fields.as_ref().unwrap().lambda_charge_derivative.as_ptr();
+    for scale in [-0.87, 0.31, -0.87] {
+        let charges = Array1::from_shape_fn(basis.nsh, |i| scale * (i as f64 + 0.23));
+        kernel.install_live_shell_charge_source(&mol, &basis, charges.view()).unwrap();
+        let expected = gxtb_onsite_exchange_cache_from_shell_charges(&mol, &basis, charges.view()).unwrap();
+        let fields = kernel.live_cache_fields.as_ref().unwrap();
+        assert_eq!(fields, &expected);
+        assert_eq!(fields.lambda_charge_derivative.as_ptr(), derivatives);
+        assert_eq!(kernel.onecenter_shell_tensor(), expected.charge_scaled_lambda);
+    }
+    let fields = kernel.live_cache_fields.clone();
+    let invalid = Array1::from_elem(basis.nsh, f64::MAX);
+    assert!(kernel.install_live_shell_charge_source(&mol, &basis, invalid.view()).is_err());
+    assert_eq!(kernel.live_cache_fields, fields);
+    assert_eq!(kernel.onecenter_shell_tensor(), fields.unwrap().charge_scaled_lambda);
+}
+
+#[test]
 fn recycled_invariant_sources_match_captured_hadamard_helpers() {
     let (_mol, basis, kernel) = fixture();
     let n = basis.nao;

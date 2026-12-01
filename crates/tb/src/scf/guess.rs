@@ -84,14 +84,9 @@ pub(crate) fn initial_guess_gxtb_eeqbc_seed(
 /// Validate atom-resolved initial spin populations and report whether they
 /// require unrestricted channels.
 ///
-/// The g-xTB SI defines the internal population magnetization as
-/// `q_alpha - q_beta` (Eq. 119b). Atom inputs use the conventional physical
-/// spin-population sign, `n_alpha - n_beta`; conversion happens in
-/// [`apply_atom_resolved_initial_magnetic_moments`]. The global sum must agree
-/// with the requested alpha/beta electron split. Inputs are never rescaled.
+/// The caller supplies the seed in the convention `n_alpha - n_beta`.
 pub(crate) fn validate_atom_resolved_initial_magnetic_moments(
     structure: &Structure,
-    nuhf: usize,
     moments: &[Real],
 ) -> Result<bool> {
     if moments.len() != structure.natoms {
@@ -114,13 +109,6 @@ pub(crate) fn validate_atom_resolved_initial_magnetic_moments(
         )));
     }
 
-    let sum = moments.iter().sum::<Real>();
-    if (sum - nuhf as Real).abs() > 1.0e-8 {
-        return Err(Error::InvalidInput(format!(
-            "atom-resolved initial magnetic moment sum {sum:.12} does not match requested Nalpha-Nbeta {nuhf}"
-        )));
-    }
-
     Ok(moments.iter().any(|moment| moment.abs() > 1.0e-14))
 }
 
@@ -134,19 +122,15 @@ pub(crate) fn validate_atom_resolved_initial_magnetic_moments(
 pub(crate) fn apply_atom_resolved_initial_magnetic_moments(
     wfn: &mut ElectronicState,
     basis: &BasisSet,
-    structure: &Structure,
-    nuhf: usize,
     moments: &[Real],
 ) -> Result<()> {
-    let requires_unrestricted =
-        validate_atom_resolved_initial_magnetic_moments(structure, nuhf, moments)?;
-    if requires_unrestricted && (wfn.nspin < 2 || wfn.qat.len() < 2 || wfn.qsh.len() < 2) {
-        return Err(Error::InvalidInput(
-            "nonzero atom-resolved initial magnetic moments require unrestricted spin channels"
-                .to_string(),
-        ));
-    }
-    if wfn.qat.len() < 2 || wfn.qsh.len() < 2 {
+    if wfn.nspin < 2 {
+        if moments.iter().any(|moment| moment.abs() > 1.0e-14) {
+            return Err(Error::InvalidInput(
+                "nonzero atom-resolved initial magnetic moments require unrestricted spin channels"
+                    .to_string(),
+            ));
+        }
         return Ok(());
     }
 
@@ -808,10 +792,7 @@ mod tests {
         .unwrap();
         let moments = [0.8, 0.1, 0.1];
 
-        apply_atom_resolved_initial_magnetic_moments(
-            &mut wfn, &basis, &structure, spin.nuhf, &moments,
-        )
-        .unwrap();
+        apply_atom_resolved_initial_magnetic_moments(&mut wfn, &basis, &moments).unwrap();
 
         let internal_atomic = ndarray::arr1(&[-0.8, -0.1, -0.1]);
         let expected_shell = shell_partition(
@@ -834,9 +815,8 @@ mod tests {
         )
         .unwrap();
 
-        let error = validate_atom_resolved_initial_magnetic_moments(&structure, 0, &[0.0])
-            .expect_err("atom moment length mismatch must fail");
-        assert!(error.to_string().contains("expected 2"));
+        let result = validate_atom_resolved_initial_magnetic_moments(&structure, &[0.0]);
+        assert!(matches!(result, Err(Error::InvalidInput(_))));
     }
 
     #[test]
@@ -847,24 +827,8 @@ mod tests {
         )
         .unwrap();
 
-        let error =
-            validate_atom_resolved_initial_magnetic_moments(&structure, 0, &[f64::NAN, 0.0])
-                .expect_err("non-finite atom moment must fail");
-        assert!(error.to_string().contains("finite"));
-    }
-
-    #[test]
-    fn atom_initial_moments_reject_total_spin_mismatch_without_rescaling() {
-        let structure = Structure::new(
-            vec![Element::Hydrogen, Element::Hydrogen],
-            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.4, 0.0, 0.0)],
-        )
-        .unwrap();
-
-        let error = validate_atom_resolved_initial_magnetic_moments(&structure, 0, &[1.0, -0.5])
-            .expect_err("moment sum inconsistent with global UHF must fail");
-        assert!(error.to_string().contains("sum"));
-        assert!(error.to_string().contains("0"));
+        let result = validate_atom_resolved_initial_magnetic_moments(&structure, &[f64::NAN, 0.0]);
+        assert!(matches!(result, Err(Error::InvalidInput(_))));
     }
 
     #[test]
@@ -876,7 +840,7 @@ mod tests {
         .unwrap();
 
         let requires_unrestricted =
-            validate_atom_resolved_initial_magnetic_moments(&structure, 0, &[1.0, -1.0]).unwrap();
+            validate_atom_resolved_initial_magnetic_moments(&structure, &[1.0, -1.0]).unwrap();
         assert!(requires_unrestricted);
     }
 

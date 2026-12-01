@@ -1230,6 +1230,39 @@ impl Electrostatics {
         Ok(ranks)
     }
 
+    /// Split each bilinear Eq. 116 interaction equally between its two sites.
+    pub(crate) fn accumulate_energy_by_atom(
+        &self,
+        structure: &Structure,
+        charges: &[Real],
+        dipoles: &Array2<Real>,
+        quadrupoles: &Array2<Real>,
+        potential: &mut ScfPotentialScratch,
+        energies: &mut Array1<Real>,
+    ) -> Result<()> {
+        self.accumulate_potential_into_with_source(
+            structure,
+            charges,
+            dipoles,
+            quadrupoles,
+            potential,
+            0,
+            false,
+            self.energy_weights,
+        )?;
+        for (atom, energy) in energies.iter_mut().enumerate() {
+            let mut contraction = charges[atom] * potential.vat[[atom, 0]];
+            for axis in 0..3 {
+                contraction += dipoles[[axis, atom]] * potential.vdp[[axis, atom, 0]];
+            }
+            for (component, &mapped) in FORTRAN_TO_INTERNAL_QPAT_INDEX.iter().enumerate() {
+                contraction += quadrupoles[[component, atom]] * potential.vqp[[mapped, atom, 0]];
+            }
+            *energy += 0.5 * contraction;
+        }
+        Ok(())
+    }
+
     /// Accumulate the atom-centered AES moment derivative of the scalar energy.
     ///
     /// This is the correct path for fixed-density component derivatives and
@@ -1252,6 +1285,7 @@ impl Electrostatics {
             potential,
             ispin,
             false,
+            self.fock_weights,
         )
     }
 
@@ -1278,6 +1312,7 @@ impl Electrostatics {
             potential,
             ispin,
             true,
+            self.fock_weights,
         )
     }
 
@@ -1290,6 +1325,7 @@ impl Electrostatics {
         potential: &mut ScfPotentialScratch,
         ispin: usize,
         setvsdq_source: bool,
+        weights: TermWeights,
     ) -> Result<()> {
         validate_finite_structure(structure)?;
         if ispin >= potential.nspin {
@@ -1307,6 +1343,7 @@ impl Electrostatics {
                 potential,
                 ispin,
                 nat,
+                weights,
             );
         }
         let translations =
@@ -1325,9 +1362,9 @@ impl Electrostatics {
                     let pair =
                         self.pair_geometry_with_translation(structure, iat, jat, translation)?;
                     let fock_weights = if iat == jat {
-                        scale_aes_weights(self.fock_weights, 0.5)
+                        scale_aes_weights(weights, 0.5)
                     } else {
-                        self.fock_weights
+                        weights
                     };
                     if setvsdq_source {
                         accumulate_pair_setvsdq_potential(
@@ -1380,6 +1417,7 @@ impl Electrostatics {
         potential: &mut ScfPotentialScratch,
         ispin: usize,
         nat: usize,
+        weights: TermWeights,
     ) -> Result<()> {
         self.with_periodic_matrices(structure, |matrices| {
             for source in 0..nat {
@@ -1388,11 +1426,11 @@ impl Electrostatics {
                     for axis in 0..3 {
                         let sd = matrices.amat_sd[[axis, target, source]];
                         potential.vdp[[axis, target, ispin]] +=
-                            self.fock_weights.charge_dipole * sd * charges[source];
+                            weights.charge_dipole * sd * charges[source];
                         charge_potential +=
-                            self.fock_weights.charge_dipole * sd * dipoles[[axis, target]];
+                            weights.charge_dipole * sd * dipoles[[axis, target]];
                         for source_axis in 0..3 {
-                            potential.vdp[[axis, target, ispin]] += self.fock_weights.dipole_dipole
+                            potential.vdp[[axis, target, ispin]] += weights.dipole_dipole
                                 * matrices.amat_dd[[axis, target, source_axis, source]]
                                 * dipoles[[source_axis, source]];
                         }
@@ -1401,8 +1439,8 @@ impl Electrostatics {
                         let sq = matrices.amat_sq[[component, target, source]];
                         let mapped = FORTRAN_TO_INTERNAL_QPAT_INDEX[component];
                         potential.vqp[[mapped, target, ispin]] +=
-                            self.fock_weights.charge_quadrupole * sq * charges[source];
-                        charge_potential += self.fock_weights.charge_quadrupole
+                            weights.charge_quadrupole * sq * charges[source];
+                        charge_potential += weights.charge_quadrupole
                             * sq
                             * quadrupoles[[component, target]];
                     }
@@ -1410,7 +1448,7 @@ impl Electrostatics {
                 }
             }
         })?;
-        self.higher_rank_potential(structure, dipoles, quadrupoles, potential, ispin)
+        self.higher_rank_potential(structure, dipoles, quadrupoles, potential, ispin, weights)
     }
 
     fn validated_natoms(

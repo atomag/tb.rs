@@ -225,7 +225,8 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
     let density_threshold = convergence_spec.density_tolerance;
     let initial_guess = settings.initial_guess.clone();
     let eigensolver = settings.eigensolver;
-    let build_xmat = settings.build_xmat;
+    let force_stationarity = settings.build_xmat;
+    let build_xmat = force_stationarity && !runtime.defer_gradient;
     let collect_info = settings.collect_info;
     let include_stabilizers = settings.include_stabilizers;
     let materialize_host_state = !runtime.defer_resident_state
@@ -348,13 +349,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
     };
     if super::should_apply_initial_magnetic_moment_seed(reused_restart, &initial_guess) {
         if let Some(moments) = settings.initial_magnetic_moments.as_deref() {
-            super::apply_atom_resolved_initial_magnetic_moments(
-                &mut initial_wfn,
-                basis,
-                structure,
-                spin.nuhf,
-                moments,
-            )?;
+            super::apply_atom_resolved_initial_magnetic_moments(&mut initial_wfn, basis, moments)?;
         }
     }
     let mut wfn = RestartWavefunctionGuard::new(&mut settings.restart_wfn, initial_wfn);
@@ -546,6 +541,7 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
         restart_device_state,
         restart_spectral_basis,
         initial_populations: initial_populations.as_ref(),
+        force_stationarity,
         build_xmat,
         electron_counts,
         // The finite 2/6-sweep micro-budgets do not cover periodic band
@@ -617,6 +613,11 @@ pub(super) fn run_gxtb_resident_scf(input: ResidentScfRunInput<'_>) -> Result<Sc
                 n,
                 "beta energy-weighted density matrix",
             )?;
+        }
+    } else {
+        // A restart can carry the previous geometry's weighted density.
+        for channel in &mut wfn.xmat {
+            *channel = Array2::default((0, 0));
         }
     }
     // The device populations and potential have the same accepted density

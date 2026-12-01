@@ -37,6 +37,9 @@ pub fn scf_iterate_with_cn_d4(
     dispersion: Option<&D4Dispersion>,
     dcache: Option<&mut ContainerCache>,
 ) -> Result<ScfResult> {
+    if let Some(moments) = settings.initial_magnetic_moments.as_deref() {
+        crate::scf::guess::validate_atom_resolved_initial_magnetic_moments(structure, moments)?;
+    }
     let mut settings_owned = settings.clone();
     if matches!(hamiltonian.method_kind(), CoreMethod::Gfn2) {
         let prepared = prepare_runtime(structure, basis, hamiltonian, cn)?;
@@ -298,19 +301,7 @@ fn scf_iterate_with_model<M: ScfIterationPolicy>(
     };
     if should_apply_initial_magnetic_moment_seed(reused_restart, &initial_guess) {
         if let Some(moments) = settings.initial_magnetic_moments.as_deref() {
-            if !M::SUPPORTS_ATOM_INITIAL_MOMENTS {
-                return Err(Error::InvalidInput(
-                    "atom-resolved initial magnetic moments are supported only for g-xTB"
-                        .to_string(),
-                ));
-            }
-            apply_atom_resolved_initial_magnetic_moments(
-                &mut initial_wfn,
-                basis,
-                structure,
-                spin.nuhf,
-                moments,
-            )?;
+            apply_atom_resolved_initial_magnetic_moments(&mut initial_wfn, basis, moments)?;
         }
     }
     let mut wfn = RestartWavefunctionGuard::new(&mut settings.restart_wfn, initial_wfn);

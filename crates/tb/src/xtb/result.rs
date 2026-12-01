@@ -136,25 +136,27 @@ pub(crate) fn gradient_from_raw(
         Error::InvalidInput("gradient operation completed without a gradient".to_string())
     })?;
     let deformation_derivative = raw.stress.take();
-    let stress = if let (Some(deformation_derivative), Some(lattice)) =
-        (deformation_derivative.as_ref(), structure.lattice.as_ref())
-    {
-        let volume = lattice.vectors.determinant().abs();
-        if !volume.is_finite() || volume <= Real::EPSILON {
-            return Err(Error::InvalidInput(
-                "periodic stress requires a finite nonzero cell volume".to_string(),
-            ));
-        }
-        Some(deformation_derivative.mapv(|value| value / volume))
-    } else {
-        deformation_derivative.clone()
-    };
+    let stress = deformation_derivative.as_ref().map(|sigma| normalized_stress(sigma, structure)).transpose()?;
     Ok(GradientResult {
         energy: energy_from_raw(raw),
         gradient,
         stress,
         deformation_derivative,
     })
+}
+
+pub(crate) fn normalized_stress(sigma: &Array2<Real>, structure: &Structure) -> Result<Array2<Real>> {
+    if let Some(lattice) = structure.lattice.as_ref() {
+        let volume = lattice.vectors.determinant().abs();
+        if !volume.is_finite() || volume <= Real::EPSILON {
+            return Err(Error::InvalidInput(
+                "periodic stress requires a finite nonzero cell volume".to_string(),
+            ));
+        }
+        Ok(sigma / volume)
+    } else {
+        Ok(sigma.clone())
+    }
 }
 
 pub(crate) fn atomic_energies_from_raw(mut raw: SinglepointOutput) -> AtomicEnergyResult {

@@ -502,6 +502,56 @@ pub(crate) fn gxtb_onsite_fx_onecenter_shell_tensor_symv_apply_atom(
     Ok(())
 }
 
+/// Apply the same one-center tensor to three sources in shell space.
+pub(super) fn onsite_shell_vectors(
+    basis: &BasisSet,
+    lambda: ArrayView3<'_, Real>,
+    sources: [ArrayView1<'_, Real>; 3],
+) -> Result<[Array1<Real>; 3]> {
+    let (width, nat) = validate_gxtb_fock_atom_shell_basis(basis, "onsite-FX vectors")?;
+    if lambda.dim() != (width, width, nat) || sources.iter().any(|v| v.len() != basis.nao) {
+        return Err(Error::InvalidInput("invalid onsite-FX source dimensions".into()));
+    }
+    let mut result = std::array::from_fn(|_| Array1::zeros(basis.nao));
+    let mut sums = vec![[0.0; 3]; width];
+    for atom in 0..nat {
+        let first = basis.ish_at[atom];
+        let count = basis.nsh_at[atom];
+        for (source, sum) in sums[..count].iter_mut().enumerate() {
+            let shell = first + source;
+            let start = basis.iao_sh[shell];
+            let end = start + basis.nao_sh[shell];
+            for channel in 0..3 {
+                sum[channel] = sources[channel].slice(ndarray::s![start..end]).iter().copied().sum();
+                if !sum[channel].is_finite() {
+                    return Err(Error::Numerical("nonfinite onsite-FX shell sum".into()));
+                }
+            }
+        }
+        for target in 0..count {
+            let mut values = [0.0; 3];
+            for (source, sum) in sums[..count].iter().enumerate() {
+                let scale = lambda[[target, source, atom]];
+                for channel in 0..3 {
+                    if sum[channel].abs() >= GXTB_ONSITE_RI_HADAMARD_ADD_THRESHOLD {
+                        values[channel] += scale * sum[channel];
+                    }
+                }
+            }
+            let shell = first + target;
+            let start = basis.iao_sh[shell];
+            let end = start + basis.nao_sh[shell];
+            for channel in 0..3 {
+                if !values[channel].is_finite() {
+                    return Err(Error::Numerical("nonfinite onsite-FX shell contraction".into()));
+                }
+                result[channel].slice_mut(ndarray::s![start..end]).fill(values[channel]);
+            }
+        }
+    }
+    Ok(result)
+}
+
 /// Apply the live one-center shell tensor over every atom-local block.
 ///
 /// The source-setup `onsite_fx_symv` worker traverses the full molecule. The

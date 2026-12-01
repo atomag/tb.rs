@@ -251,13 +251,14 @@ impl Electrostatics {
         q: &Array2<Real>,
         pot: &mut ScfPotentialScratch,
         spin: usize,
+        weights: TermWeights,
     ) -> Result<()> {
         if !self.physical_higher_ranks() {
             return Ok(());
         }
         let cache = self.higher_rank_pairs(structure)?;
-        let wdq = self.fock_weights.dipole_quadrupole;
-        let wqq = self.fock_weights.quadrupole_quadrupole;
+        let wdq = weights.dipole_quadrupole;
+        let wqq = weights.quadrupole_quadrupole;
         for pair in &cache.pairs {
             let (i, j) = (pair.i, pair.j);
             for a in 0..3 {
