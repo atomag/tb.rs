@@ -1,0 +1,50 @@
+[package]
+name = "atomio-hdf5-lite"
+version = "0.21.2"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "Shared pure Rust HDF5 codec"
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[features]
+default = ["writer", "read", "checksum"]
+std = []
+writer = ["std"]
+read = ["std"]
+edit = ["read"]
+checksum = []
+deflate = ["dep:flate2"]
+fast-deflate = ["deflate", "flate2/zlib-ng"]
+provenance = []
+parallel = ["read", "dep:rayon"]
+zfp = []
+ndarray = ["dep:ndarray", "read"]
+serde = ["dep:serde", "std"]
+matio-crosscheck = ["serde", "read"]
+
+[dependencies]
+byteorder = { version = "1", default-features = false }
+flate2 = { version = "1", optional = true, default-features = false, features = ["rust_backend"] }
+rayon = { version = "1", optional = true }
+serde = { version = "1", optional = true, default-features = false, features = ["derive", "alloc"] }
+ndarray = { version = "0.17.2", optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+memmap2 = "0.9"
+
+[dev-dependencies]
+serde_json = "1"
+
+[lib]
+name = "hdf5_lite"
+doctest = false
+# In-crate unit tests need `tempfile`, which is not vendored.
+test = false
+
+[[test]]
+name = "read_util"
+path = "tests/read_util.rs"

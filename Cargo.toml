@@ -8,7 +8,6 @@ members = [
     "crates/dftd3",
     "crates/dftd4",
     "crates/revd4",
-    "crates/hdf5-lite",
     "crates/tb",
     "crates/tb-core",
     "crates/tb-scf",
@@ -78,8 +77,8 @@ broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"
 
 [workspace.dependencies]
-algebra = { version = "0.1.1", path = "../.tb-deps/packages/algebra", default-features = false }
-integral = { version = "0.3.0", path = "../.tb-deps/packages/integral", default-features = false }
+algebra = { version = "0.1.1", path = "crates/algebra", default-features = false }
+integral = { version = "0.3.0", path = "crates/integral", default-features = false }
 # Linear algebra
 ndarray = { version = "0.17.2", default-features = false, features = ["std"] }
 

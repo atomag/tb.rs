@@ -1,0 +1,24 @@
+[package]
+name = "spg"
+authors = ["tb.rs contributors", "C2Rust"]
+version = "0.1.0"
+publish = false
+edition = "2021"
+license = "BSD-3-Clause"
+autobins = false
+
+[lib]
+name = "spg"
+path = "lib.rs"
+crate-type = ["rlib"]
+
+[[example]]
+name = "dump_dbs"
+required-features = ["dump_dbs"]
+
+[dependencies]
+bytemuck = { version = "1.21", features = ["derive", "min_const_generics"] }
+
+[features]
+default = []
+dump_dbs = []

@@ -1,0 +1,34 @@
+[package]
+name = "algebra"
+version = "0.1.1"
+edition = "2021"
+authors = ["tb.rs contributors"]
+license = "Apache-2.0"
+description = "Shared algebra abstractions for BLAS/LAPACK-style operations"
+
+[dependencies]
+matrixmultiply = "0.3"
+nalgebra = { version = "0.35.0", default-features = false, features = ["std"] }
+ndarray = { version = "0.17.2", default-features = false, features = ["std"] }
+num-complex = "0.4"
+rayon = "1"
+
+# faer's `rayon` feature pulls in `spindle` -> `atomic-wait`, which has no
+# wasm32 backend and fails to compile. Every rayon call in this crate is
+# already guarded by `cfg!(target_arch = "wasm32")` serial fallbacks, and
+# without the feature faer's GLOBAL_PARALLELISM defaults to `Par::Seq`, so
+# dropping it on wasm changes no behaviour that was reachable there anyway.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+faer = { version = "0.24.0", default-features = false, features = ["std", "rayon", "linalg"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+faer = { version = "0.24.0", default-features = false, features = ["std", "linalg"] }
+
+[build-dependencies]
+pkg-config = "0.3"
+
+[features]
+runtime-diagnostics = []
+default = []
+force-portable-math = []
+system-openblas = []

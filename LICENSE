@@ -13,7 +13,7 @@ Third-party code and data elsewhere in the repository also retain their
 upstream terms and copyright notices. File-specific and component-specific
 notices apply to the material they identify. These include:
 
-  * crates/hdf5-lite/LICENSE for the MIT-licensed HDF5 component.
+  * crates/atomio/hdf5-lite/LICENSE for the MIT-licensed HDF5 component.
   * MPL-2.0 notices in crates/tb-wgxtb and crates/tb/shaders.
   * Apache-2.0 notices in crates/tb, including shaders and the VV10
     implementation with attribution to the PySCF Developers.

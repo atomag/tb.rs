@@ -72,11 +72,10 @@ The production package graph is:
 ```text
 algebra   -> {}
 mctc      -> {}
-hdf5-lite -> {}
 dftd3     -> {mctc}
 dftd4     -> {mctc}
 revd4     -> {dftd4}
-tb        -> {algebra, dftd3, dftd4, hdf5-lite, mctc}
+tb        -> {algebra, dftd3, dftd4, integral, atomio, solvation, spg, mctc}
 stda      -> {algebra, mctc, tb}
 tb-cli    -> {mctc, stda, tb}
 ```

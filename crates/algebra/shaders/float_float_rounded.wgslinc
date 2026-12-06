@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: MPL-2.0
+// Shared compensated FloatFloat arithmetic with explicit rounding_mask() barriers.
+// Each including module supplies rounding_mask() from a zero-valued uniform.
+struct FloatFloat { hi: f32, lo: f32, }
+fn rounded(x: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ rounding_mask()); }
+fn ff(v: vec2<f32>) -> FloatFloat { return FloatFloat(v.x, v.y); }
+fn words(v: FloatFloat) -> vec2<f32> { return vec2<f32>(v.hi, v.lo); }
+fn number(v: f32) -> FloatFloat { return FloatFloat(rounded(v), 0.0); }
+fn round_ff(a: FloatFloat) -> f32 { return rounded(a.hi + a.lo); }
+fn ff_from_vec2(v: vec2<f32>) -> FloatFloat { return FloatFloat(v.x, v.y); }
+fn vec2_from_ff(a: FloatFloat) -> vec2<f32> { return vec2<f32>(a.hi, a.lo); }
+fn greater_ff(a: FloatFloat, b: FloatFloat) -> bool {
+    return a.hi > b.hi || (a.hi == b.hi && a.lo > b.lo);
+}
+fn greater_equal_ff(a: FloatFloat, b: FloatFloat) -> bool {
+    return a.hi > b.hi || (a.hi == b.hi && a.lo >= b.lo);
+}
+fn two_sum(a: f32, b: f32) -> FloatFloat {
+    let h = rounded(a + b); let v = rounded(h - a);
+    return FloatFloat(h, rounded(rounded(a - rounded(h - v)) + rounded(b - v)));
+}
+fn quick_two_sum(a: f32, b: f32) -> FloatFloat {
+    let h = rounded(a + b);
+    return FloatFloat(h, rounded(b - rounded(h - a)));
+}
+fn add_ff(a: FloatFloat, b: FloatFloat) -> FloatFloat {
+    let h = two_sum(a.hi, b.hi);
+    return two_sum(h.hi, rounded(rounded(h.lo + a.lo) + b.lo));
+}
+fn negate_ff(a: FloatFloat) -> FloatFloat { return FloatFloat(-a.hi, -a.lo); }
+fn sub_ff(a: FloatFloat, b: FloatFloat) -> FloatFloat { return add_ff(a, negate_ff(b)); }
+fn add_scalar_ff(a: FloatFloat, b: f32) -> FloatFloat {
+    let s = two_sum(a.hi, b);
+    return two_sum(s.hi, rounded(a.lo + s.lo));
+}
+fn scale_ff(a: FloatFloat, b: f32) -> FloatFloat {
+    let h = rounded(a.hi * b);
+    // Split each significand without a large multiplier or an FMA contract.
+    // Normal products retain their residual across the integer rounding barriers.
+    let ah = bitcast<f32>(bitcast<u32>(a.hi) & 0xfffff000u);
+    let al = rounded(a.hi - ah);
+    let bh = bitcast<f32>(bitcast<u32>(b) & 0xfffff000u);
+    let bl = rounded(b - bh);
+    let residual = rounded(rounded(rounded(rounded(ah * bh) - h)
+        + rounded(ah * bl)) + rounded(al * bh));
+    return two_sum(h, rounded(rounded(residual + rounded(al * bl)) + rounded(a.lo * b)));
+}
+fn multiply_ff(a: FloatFloat, b: FloatFloat) -> FloatFloat {
+    return add_ff(scale_ff(a, b.hi), scale_ff(a, b.lo));
+}
+fn square_ff(a: FloatFloat) -> FloatFloat { return multiply_ff(a, a); }
+fn divide_ff(a: FloatFloat, b: FloatFloat) -> FloatFloat {
+    let q = rounded(a.hi / b.hi);
+    let rem = sub_ff(a, scale_ff(b, q));
+    let q1 = rounded(rem.hi / b.hi);
+    let r1 = sub_ff(rem, scale_ff(b, q1));
+    return add_ff(number(q), add_ff(number(q1), number(rounded(rounded(r1.hi + r1.lo) / b.hi))));
+}
+fn rational(n: f32, d: f32) -> FloatFloat { return divide_ff(number(n), number(d)); }
+fn abs_ff(a: FloatFloat) -> FloatFloat {
+    if a.hi < 0.0 || (a.hi == 0.0 && a.lo < 0.0) { return negate_ff(a); }
+    return a;
+}
+fn max_ff(a: FloatFloat, b: FloatFloat) -> FloatFloat {
+    if greater_ff(a, b) { return a; } return b;
+}
+fn sqrt_ff(x: FloatFloat) -> FloatFloat {
+    if x.hi <= 0.0 { return number(0.0); }
+    var y = number(sqrt(x.hi));
+    for (var i = 0u; i < 2u; i += 1u) { y = scale_ff(add_ff(y, divide_ff(x, y)), 0.5); }
+    return y;
+}
+fn cbrt_ff(x: FloatFloat) -> FloatFloat {
+    if x.hi == 0.0 { return number(0.0); }
+    var y = number(pow(abs(x.hi), 1.0 / 3.0));
+    if x.hi < 0.0 { y = negate_ff(y); }
+    let third = FloatFloat(3.33333343267440796e-1, -9.93410775862457740e-9);
+    for (var i = 0u; i < 3u; i += 1u) {
+        y = multiply_ff(third, add_ff(scale_ff(y, 2.0), divide_ff(x, square_ff(y))));
+    }
+    return y;
+}
+fn power_two(e: i32) -> f32 {
+    if e > 127 { return bitcast<f32>(0x7f800000u ^ rounding_mask()); }
+    if e >= -126 { return bitcast<f32>(u32(e + 127) << 23u); }
+    if e >= -149 { return bitcast<f32>(1u << u32(e + 149)); }
+    return 0.0;
+}
+fn log_ff(x: FloatFloat) -> FloatFloat {
+    var e = i32((bitcast<u32>(x.hi) >> 23u) & 255u) - 127;
+    var m = scale_ff(x, power_two(-e));
+    if m.hi > 1.4142135623730951 { m = scale_ff(m, 0.5); e += 1; }
+    let t = divide_ff(sub_ff(m, number(1.0)), add_ff(m, number(1.0)));
+    let t2 = square_ff(t);
+    var term = t; var sum = t;
+    for (var j = 1u; j < 16u; j += 1u) {
+        term = multiply_ff(term, t2);
+        sum = add_ff(sum, divide_ff(term, number(f32(2u * j + 1u))));
+    }
+    return add_ff(scale_ff(sum, 2.0), scale_ff(FloatFloat(6.9314718246459961e-1, -1.9046542121259336e-9), f32(e)));
+}
+fn log1p_ff(x: FloatFloat) -> FloatFloat {
+    if abs(x.hi) < 0.0625 {
+        var term = x; var sum = x;
+        for (var j = 2u; j <= 18u; j += 1u) {
+            term = multiply_ff(term, negate_ff(x));
+            sum = add_ff(sum, divide_ff(term, number(f32(j))));
+        }
+        return sum;
+    }
+    return log_ff(add_ff(number(1.0), x));
+}
+fn exp_ff(x: FloatFloat) -> FloatFloat {
+    if x.hi < -103.97208 { return number(0.0); }
+    let e = round(x.hi * 1.4426950408889634);
+    if e < -149.0 { return number(0.0); }
+    let r = sub_ff(x, scale_ff(FloatFloat(6.9314718246459961e-1, -1.9046542121259336e-9), e));
+    var term = number(1.0); var sum = term;
+    for (var j = 1u; j <= 14u; j += 1u) {
+        term = divide_ff(multiply_ff(term, r), number(f32(j)));
+        sum = add_ff(sum, term);
+    }
+    return scale_ff(sum, power_two(i32(e)));
+}
+fn expm1_ff(x: FloatFloat) -> FloatFloat {
+    if abs(x.hi) < 0.0625 {
+        var term = x; var sum = x;
+        for (var j = 2u; j <= 14u; j += 1u) {
+            term = divide_ff(multiply_ff(term, x), number(f32(j)));
+            sum = add_ff(sum, term);
+        }
+        return sum;
+    }
+    return sub_ff(exp_ff(x), number(1.0));
+}
+fn erf_ff_positive(x: FloatFloat) -> FloatFloat {
+    if x.hi >= 8.0 { return number(1.0); }
+    let x2 = square_ff(x);
+    var term = number(1.0); var sum = term;
+    for (var j = 1u; j <= 256u; j += 1u) {
+        term = multiply_ff(term, divide_ff(scale_ff(x2, 2.0), number(f32(2u * j + 1u))));
+        sum = add_ff(sum, term);
+        if abs(term.hi) < abs(sum.hi) * 1e-16 { break; }
+    }
+    return multiply_ff(multiply_ff(FloatFloat(1.12837922573089600, -5.86353834375330507e-8), x), multiply_ff(exp_ff(negate_ff(x2)), sum));
+}
+fn finite_ff(x: FloatFloat) -> bool {
+    return (bitcast<u32>(x.hi) & 0x7f800000u) != 0x7f800000u && (bitcast<u32>(x.lo) & 0x7f800000u) != 0x7f800000u;
+}

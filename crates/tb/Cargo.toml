@@ -17,9 +17,9 @@ required-features = ["serde_json"]
 workspace = true
 
 [dependencies]
-atomio = { path = "../../../.tb-deps/packages/atomio", default-features = false }
-atomio-device = { path = "../../../.tb-deps/packages/atomio/device", optional = true }
-solvation = { path = "../../../.tb-deps/packages/solvation" }
+atomio = { path = "../atomio", default-features = false }
+atomio-device = { path = "../atomio/device", optional = true }
+solvation = { path = "../solvation" }
 tb-core.workspace = true
 tb-scf.workspace = true
 tb-shaders = { workspace = true, optional = true }
@@ -31,7 +31,7 @@ tb-wgxtb = { workspace = true, optional = true }
 anyhow.workspace = true
 mctc.workspace = true
 algebra.workspace = true
-spg = { path = "../../../.tb-deps/packages/spg.rs" }
+spg = { path = "../spg.rs" }
 integral.workspace = true
 dftd3.workspace = true
 dftd4.workspace = true

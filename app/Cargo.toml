@@ -42,7 +42,7 @@ path = "examples/bench/gxtb_gpu_lifecycle_bench.rs"
 required-features = ["gpu-pipeline-bench"]
 
 [dependencies]
-atomio = { path = "../../.tb-deps/packages/atomio", default-features = false }
+atomio = { path = "../crates/atomio", default-features = false }
 mctc.workspace = true
 tb.workspace = true
 stda.workspace = true

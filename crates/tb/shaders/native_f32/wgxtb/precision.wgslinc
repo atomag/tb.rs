@@ -1,2 +1,2 @@
 // SPDX-License-Identifier: MPL-2.0
-// @include ../../../../../../.tb-deps/packages/algebra/shaders/float_float_rounded.wgslinc
+// @include ../../../../algebra/shaders/float_float_rounded.wgslinc

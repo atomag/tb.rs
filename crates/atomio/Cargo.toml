@@ -1,0 +1,19 @@
+[package]
+name = "atomio"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Independent atomistic HDF5 archives and TOML input"
+
+[dependencies]
+hdf5-lite = { package = "atomio-hdf5-lite", path = "hdf5-lite", default-features = false, features = ["writer", "read", "edit", "checksum"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+toml = { version = "0.8", optional = true }
+
+[features]
+default = ["input"]
+input = ["dep:toml"]
+
+[lib]
+doctest = false

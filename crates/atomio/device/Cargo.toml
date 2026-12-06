@@ -1,0 +1,12 @@
+[package]
+name = "atomio-device"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Accepted density buffers shared between electronic producers and field consumers"
+
+[dependencies]
+wgpu = { version = "30.0.1", default-features = false, features = ["std"] }
+
+[features]
+default = []

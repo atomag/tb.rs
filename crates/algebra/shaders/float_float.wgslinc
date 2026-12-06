@@ -1,0 +1,379 @@
+// This Source Code Form is subject to the Mozilla Public License, v. 2.0.
+// See https://mozilla.org/MPL/2.0/.
+// Canonical shared compensated FloatFloat (~48-49 bit mantissa) algebra and
+// elementary functions for WGSL kernels.
+// Metal and WebGPU backends guard the rounding of residual products.
+struct FloatFloat { hi: f32, lo: f32, }
+
+fn ff_zero() -> FloatFloat { return FloatFloat(0.0, 0.0); }
+fn ff_one() -> FloatFloat { return FloatFloat(1.0, 0.0); }
+fn ff_scalar(v: f32) -> FloatFloat { return FloatFloat(v, 0.0); }
+fn ff_from_vec2(v: vec2<f32>) -> FloatFloat { return FloatFloat(v.x, v.y); }
+fn vec2_from_ff(a: FloatFloat) -> vec2<f32> { return vec2<f32>(a.hi, a.lo); }
+fn round_ff(a: FloatFloat) -> f32 { return a.hi + a.lo; }
+fn negate_ff(a: FloatFloat) -> FloatFloat { return FloatFloat(-a.hi, -a.lo); }
+
+fn greater_ff(a: FloatFloat, b: FloatFloat) -> bool {
+    return a.hi > b.hi || (a.hi == b.hi && a.lo > b.lo);
+}
+fn greater_equal_ff(a: FloatFloat, b: FloatFloat) -> bool {
+    return a.hi > b.hi || (a.hi == b.hi && a.lo >= b.lo);
+}
+fn abs_ff(a: FloatFloat) -> FloatFloat {
+    if (a.hi < 0.0 || (a.hi == 0.0 && a.lo < 0.0)) { return negate_ff(a); }
+    return a;
+}
+fn finite_ff(x: FloatFloat) -> bool {
+    return (bitcast<u32>(x.hi) & 0x7f800000u) != 0x7f800000u
+        && (bitcast<u32>(x.lo) & 0x7f800000u) != 0x7f800000u;
+}
+
+fn two_sum(a: f32, b: f32) -> FloatFloat {
+    let h = a + b;
+    let v = h - a;
+    return FloatFloat(h, (a - (h - v)) + (b - v));
+}
+fn quick_two_sum(a: f32, b: f32) -> FloatFloat {
+    let h = a + b;
+    return FloatFloat(h, b - (h - a));
+}
+fn two_prod(a: f32, b: f32) -> FloatFloat {
+    let p = a * b;
+    return FloatFloat(p, fma(a, b, -p));
+}
+
+// Full Priest/Hida-Li-Bailey double-word addition (quick_two_sum final renorm).
+fn add_ff(a: FloatFloat, b: FloatFloat) -> FloatFloat {
+    let h = two_sum(a.hi, b.hi);
+    let l = two_sum(a.lo, b.lo);
+    let m = two_sum(h.lo, l.hi);
+    let q = two_sum(h.hi, m.hi);
+    return quick_two_sum(q.hi, q.lo + m.lo + l.lo);
+}
+// Double-word addition ending in two_sum for bit-exact parity with Fourier/force kernels.
+fn add_ff_two_sum(a: FloatFloat, b: FloatFloat) -> FloatFloat {
+    let h = two_sum(a.hi, b.hi);
+    let l = two_sum(a.lo, b.lo);
+    let m = two_sum(h.lo, l.hi);
+    let q = two_sum(h.hi, m.hi);
+    return two_sum(q.hi, q.lo + m.lo + l.lo);
+}
+// Two-step Knuth addition for non-cancelling/moderately overlapping operands.
+fn add_ff_short(a: FloatFloat, b: FloatFloat) -> FloatFloat {
+    let s = two_sum(a.hi, b.hi);
+    return two_sum(s.hi, s.lo + a.lo + b.lo);
+}
+// Fast addition preserving cancellation accuracy when Sterbenz triggers.
+fn add_fast_ff(a: FloatFloat, b: FloatFloat) -> FloatFloat {
+    let s = two_sum(a.hi, b.hi);
+    if (abs(s.hi) < 0.5 * max(abs(a.hi), abs(b.hi))) {
+        let t = two_sum(a.lo, b.lo);
+        let v = two_sum(s.hi, t.hi);
+        return quick_two_sum(v.hi, v.lo + t.lo);
+    }
+    return quick_two_sum(s.hi, s.lo + (a.lo + b.lo));
+}
+fn sub_ff(a: FloatFloat, b: FloatFloat) -> FloatFloat { return add_ff(a, negate_ff(b)); }
+fn sub_fast_ff(a: FloatFloat, b: FloatFloat) -> FloatFloat { return add_fast_ff(a, negate_ff(b)); }
+fn add_scalar_ff(a: FloatFloat, b: f32) -> FloatFloat {
+    let s = two_sum(a.hi, b);
+    return quick_two_sum(s.hi, a.lo + s.lo);
+}
+fn scale_ff(a: FloatFloat, b: f32) -> FloatFloat {
+    let h = a.hi * b;
+    return quick_two_sum(h, fma(a.hi, b, -h) + a.lo * b);
+}
+fn scale_ff_two_sum(a: FloatFloat, b: f32) -> FloatFloat {
+    let h = a.hi * b;
+    return two_sum(h, fma(a.hi, b, -h) + a.lo * b);
+}
+fn square_ff(a: FloatFloat) -> FloatFloat {
+    let h = a.hi * a.hi;
+    return quick_two_sum(h, fma(a.hi, a.hi, -h) + 2.0 * a.hi * a.lo + a.lo * a.lo);
+}
+fn displacement_ff(coord_hi: f32, coord_lo: f32, centre_hi: f32, centre_lo: f32) -> FloatFloat {
+    let d = two_sum(coord_hi, -centre_hi);
+    return quick_two_sum(d.hi, d.lo + (coord_lo - centre_lo));
+}
+fn radius_squared_ff(rx: FloatFloat, ry: FloatFloat, rz: FloatFloat) -> FloatFloat {
+    return add_ff(add_ff(square_ff(rx), square_ff(ry)), square_ff(rz));
+}
+fn multiply_ff(a: FloatFloat, b: FloatFloat) -> FloatFloat {
+    let h = a.hi * b.hi;
+    let e = fma(a.hi, b.hi, -h);
+    let cross = fma(a.hi, b.lo, a.lo * b.hi);
+    return quick_two_sum(h, e + (cross + a.lo * b.lo));
+}
+fn mul_ff(a: FloatFloat, b: FloatFloat) -> FloatFloat {
+    let h = a.hi * b.hi;
+    let lo = fma(a.hi, b.hi, -h) + fma(a.hi, b.lo, a.lo * b.hi);
+    return quick_two_sum(h, lo);
+}
+fn mul_ff_two_sum(a: FloatFloat, b: FloatFloat) -> FloatFloat {
+    let h = a.hi * b.hi;
+    return two_sum(h, fma(a.hi, b.hi, -h) + a.hi * b.lo + a.lo * b.hi + a.lo * b.lo);
+}
+// Full 4-product double-word multiplication retaining every cross-product rounding
+// residual when order-one Jacobi/orthogonalization terms cancel.
+fn mul_exact_ff(left: FloatFloat, right: FloatFloat) -> FloatFloat {
+    let high = left.hi * right.hi;
+    let high_low = fma(left.hi, right.hi, -high);
+    let left_low = left.hi * right.lo;
+    let left_err = fma(left.hi, right.lo, -left_low);
+    let right_low = left.lo * right.hi;
+    let right_err = fma(left.lo, right.hi, -right_low);
+    let low_low = left.lo * right.lo;
+    let low_err = fma(left.lo, right.lo, -low_low);
+    let first = add_ff(FloatFloat(high, high_low), FloatFloat(left_low, left_err));
+    let second = add_ff(FloatFloat(right_low, right_err), FloatFloat(low_low, low_err));
+    return add_ff(first, second);
+}
+fn fma_ff(a: FloatFloat, b: FloatFloat, acc: FloatFloat) -> FloatFloat {
+    return add_fast_ff(mul_ff(a, b), acc);
+}
+// Un-renormalized vec2 dot-product step (caller renormalizes after accumulation).
+fn dot_step_ff(sum: FloatFloat, x: vec2<f32>, y: vec2<f32>) -> FloatFloat {
+    let h = x.x * y.x;
+    let l = fma(x.x, y.y, fma(x.y, y.x, fma(x.x, y.x, -h)));
+    let s = two_sum(sum.hi, h);
+    return FloatFloat(s.hi, (sum.lo + s.lo) + l);
+}
+// Renormalized vec2 dot-product step (`quick_two_sum` of `dot_step_ff`).
+fn dot_fma_ff(sum: FloatFloat, x: vec2<f32>, y: vec2<f32>) -> FloatFloat {
+    let s = dot_step_ff(sum, x, y);
+    return quick_two_sum(s.hi, s.lo);
+}
+
+// vec2<f32> double-single adapters built on canonical FloatFloat primitives.
+fn two_sum_v2(a: f32, b: f32) -> vec2<f32> {
+    return vec2_from_ff(two_sum(a, b));
+}
+fn quick_two_sum_v2(a: f32, b: f32) -> vec2<f32> {
+    return vec2_from_ff(quick_two_sum(a, b));
+}
+fn add_v2(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+    return vec2_from_ff(add_ff_short(ff_from_vec2(a), ff_from_vec2(b)));
+}
+fn add_v2_two_sum(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+    return vec2_from_ff(add_ff_two_sum(ff_from_vec2(a), ff_from_vec2(b)));
+}
+fn mul_v2(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+    return vec2_from_ff(mul_ff_two_sum(ff_from_vec2(a), ff_from_vec2(b)));
+}
+fn scale_v2(a: vec2<f32>, b: f32) -> vec2<f32> {
+    return mul_v2(a, vec2<f32>(b, 0.0));
+}
+
+fn divide_ff(a: FloatFloat, b: FloatFloat) -> FloatFloat {
+    let q = a.hi / b.hi;
+    let remainder = add_ff(a, negate_ff(multiply_ff(FloatFloat(q, 0.0), b)));
+    let second = remainder.hi / b.hi;
+    let residual = add_ff(remainder, negate_ff(multiply_ff(FloatFloat(second, 0.0), b)));
+    return add_ff(
+        FloatFloat(q, 0.0),
+        add_ff(
+            FloatFloat(second, 0.0),
+            FloatFloat((residual.hi + residual.lo) / b.hi, 0.0),
+        ),
+    );
+}
+fn rcp_pos_ff(x: FloatFloat) -> FloatFloat {
+    return divide_ff(FloatFloat(1.0, 0.0), x);
+}
+fn sqrt_ff(x: FloatFloat) -> FloatFloat {
+    if (x.hi <= 0.0) { return FloatFloat(0.0, 0.0); }
+    var y = FloatFloat(sqrt(x.hi), 0.0);
+    for (var refinement = 0u; refinement < 2u; refinement += 1u) {
+        y = multiply_ff(FloatFloat(0.5, 0.0), add_ff(y, divide_ff(x, y)));
+    }
+    return y;
+}
+fn rsqrt_pos_ff(x: FloatFloat) -> FloatFloat {
+    return sqrt_ff(rcp_pos_ff(x));
+}
+fn cbrt_ff(x: FloatFloat) -> FloatFloat {
+    var y = FloatFloat(pow(x.hi, 1.0 / 3.0), 0.0);
+    for (var refinement = 0u; refinement < 3u; refinement += 1u) {
+        y = multiply_ff(
+            FloatFloat(3.3333334326744080e-1, -9.9341077586245774e-9),
+            add_ff(
+                multiply_ff(FloatFloat(2.0, 0.0), y),
+                divide_ff(x, multiply_ff(y, y)),
+            ),
+        );
+    }
+    return y;
+}
+// Exact binary powers used only with integral range-reduction exponents.
+// Metal Shading Language Specification (2026-06-04), section 8.4 Table 8.1:
+// exp2 has a general 4-ULP contract even in precise mode. Direct bit
+// construction makes the intended scaling exact before permitted FTZ.
+fn power_two(exponent: i32) -> f32 {
+    if (exponent > 127) { return bitcast<f32>(0x7f800000u); }
+    if (exponent >= -126) { return bitcast<f32>(u32(exponent + 127) << 23u); }
+    if (exponent >= -149) { return bitcast<f32>(1u << u32(exponent + 149)); }
+    return 0.0;
+}
+// Bit-exact power-of-two scaling across wide exponents without Metal ldexp drift.
+fn ldexp_ff(a: FloatFloat, exponent: i32) -> FloatFloat {
+    if (exponent >= -126 && exponent <= 127) {
+        let s = power_two(exponent);
+        return FloatFloat(a.hi * s, a.lo * s);
+    }
+    let e1 = exponent / 3;
+    let rem = exponent - e1;
+    let e2 = rem / 2;
+    let e3 = rem - e2;
+    let s1 = power_two(e1);
+    let s2 = power_two(e2);
+    let s3 = power_two(e3);
+    return FloatFloat(((a.hi * s1) * s2) * s3, ((a.lo * s1) * s2) * s3);
+}
+fn log_ff(x: FloatFloat) -> FloatFloat {
+    let exponent = i32((bitcast<u32>(x.hi) >> 23u) & 255u) - 127;
+    var m = multiply_ff(x, FloatFloat(power_two(-exponent), 0.0));
+    var e = exponent;
+    if (m.hi > 1.4142135623730951) {
+        m = multiply_ff(m, FloatFloat(0.5, 0.0));
+        e += 1;
+    }
+    let t = divide_ff(add_ff(m, FloatFloat(-1.0, 0.0)), add_ff(m, FloatFloat(1.0, 0.0)));
+    let t2 = multiply_ff(t, t);
+    // Same sixteen atanh-series terms; coefficients are two-word 1/(2j+1).
+    // Horner removes fifteen compensated divisions without shortening the
+    // series or changing range reduction. The ideal tail is below 3.5e-27.
+    let coefficients = array<FloatFloat, 16>(
+        FloatFloat(1.00000000000000000e+00, 0.00000000000000000e+00),
+        FloatFloat(3.33333343267440796e-01, -9.93410775862457740e-09),
+        FloatFloat(2.00000002980232239e-01, -2.98023228317845224e-09),
+        FloatFloat(1.42857149243354797e-01, -6.38621200366173980e-09),
+        FloatFloat(1.11111111938953400e-01, -8.27842294714997706e-10),
+        FloatFloat(9.09090936183929443e-02, -2.70930211598852111e-09),
+        FloatFloat(7.69230797886848450e-02, -2.86560797313484272e-09),
+        FloatFloat(6.66666701436042786e-02, -3.47693762670076012e-09),
+        FloatFloat(5.88235296308994293e-02, -2.19134724255276581e-10),
+        FloatFloat(5.26315793395042419e-02, -3.92135823812367335e-10),
+        FloatFloat(4.76190485060214996e-02, -8.86973883229558169e-10),
+        FloatFloat(4.34782616794109344e-02, -8.09845690508126381e-10),
+        FloatFloat(3.99999991059303284e-02, 8.94069651646844932e-10),
+        FloatFloat(3.70370373129844666e-02, -2.75947431571665902e-10),
+        FloatFloat(3.44827584922313690e-02, 1.28458285675314698e-10),
+        FloatFloat(3.22580635547637939e-02, 9.61365209661835252e-10),
+    );
+    var polynomial = coefficients[15];
+    for (var j = 14; j >= 0; j -= 1) {
+        polynomial = add_ff(coefficients[u32(j)], multiply_ff(t2, polynomial));
+    }
+    let sum = multiply_ff(t, polynomial);
+    return add_ff(
+        multiply_ff(FloatFloat(2.0, 0.0), sum),
+        multiply_ff(FloatFloat(f32(e), 0.0), FloatFloat(6.9314718246459961e-1, -1.9046542121259336e-9)),
+    );
+}
+fn log1p_ff(x: FloatFloat) -> FloatFloat {
+    if (abs(x.hi) < 0.0625) {
+        var term = x;
+        var sum = x;
+        for (var j = 2u; j <= 18u; j += 1u) {
+            term = multiply_ff(term, negate_ff(x));
+            sum = add_ff(sum, divide_ff(term, FloatFloat(f32(j), 0.0)));
+        }
+        return sum;
+    }
+    return log_ff(add_ff(FloatFloat(1.0, 0.0), x));
+}
+fn exp_ff(x: FloatFloat) -> FloatFloat {
+    if (x.hi < -103.97208) { return FloatFloat(0.0, 0.0); }
+    let exponent = round(x.hi * 1.4426950408889634);
+    if (exponent < -149.0) { return FloatFloat(0.0, 0.0); }
+    let r = add_ff(
+        x,
+        negate_ff(multiply_ff(FloatFloat(exponent, 0.0), FloatFloat(6.9314718246459961e-1, -1.9046542121259336e-9))),
+    );
+    // Evaluate the same Horner sequence in a bounded loop. Expanding thirteen
+    // compensated multiply/add blocks at every AD use dominates Vulkan driver
+    // compilation; the coefficient order and rounding operations are unchanged.
+    let coefficients = array<FloatFloat, 13>(
+        FloatFloat(2.0876755879584152e-9, 1.1082839809204342e-16),
+        FloatFloat(2.5052107943679403e-8, 4.4176230446483665e-16),
+        FloatFloat(2.7557319981497130e-7, -7.5751122090511949e-15),
+        FloatFloat(2.7557318844628753e-6, 3.7935712242972291e-14),
+        FloatFloat(2.4801587642286904e-5, -3.4069960936668198e-13),
+        FloatFloat(1.9841270113829523e-4, -2.7255968749334558e-12),
+        FloatFloat(1.3888889225199819e-3, -3.3631094437103215e-11),
+        FloatFloat(8.3333337679505348e-3, -4.3461720333759502e-10),
+        FloatFloat(4.1666667908430099e-2, -1.2417634698280722e-9),
+        FloatFloat(1.6666667163372040e-1, -4.9670538793122887e-9),
+        FloatFloat(5.0000000000000000e-1, 0.0),
+        FloatFloat(1.0000000000000000e+0, 0.0),
+        FloatFloat(1.0000000000000000e+0, 0.0),
+    );
+    var polynomial = coefficients[0];
+    for (var coefficient = 1u; coefficient < 13u; coefficient += 1u) {
+        polynomial = add_ff(coefficients[coefficient], multiply_ff(r, polynomial));
+    }
+    return multiply_ff(polynomial, FloatFloat(power_two(i32(exponent)), 0.0));
+}
+fn expm1_series(x: FloatFloat) -> FloatFloat {
+    var term = x;
+    var sum = x;
+    for (var j = 2u; j <= 14u; j += 1u) {
+        term = divide_ff(multiply_ff(term, x), FloatFloat(f32(j), 0.0));
+        sum = add_ff(sum, term);
+    }
+    return sum;
+}
+fn expm1_ff(x: FloatFloat) -> FloatFloat {
+    if (abs(x.hi) < 0.0625) { return expm1_series(x); }
+    return add_ff(exp_ff(x), FloatFloat(-1.0, 0.0));
+}
+// Cody-Waite pi/2 argument reduction + fdlibm/fp64wgsl minimax sin/cos kernel in FloatFloat.
+// Returns vec4(sin.hi, sin.lo, cos.hi, cos.lo).
+fn sincos_ff(x: FloatFloat) -> vec4<f32> {
+    let n_f = round(x.hi * 0.6366197723675814);
+    let q = u32(i32(n_f)) & 3u;
+    // 1.5707962512969970703125 = 0x3fc90fda; 3-word Cody-Waite split preserves ~72 bits of pi/2.
+    let r1 = sub_ff(x, mul_exact_ff(FloatFloat(n_f, 0.0), FloatFloat(1.5707962512969970703125, 7.549789415861596e-8)));
+    let y = sub_ff(r1, FloatFloat(n_f * 5.390302858e-15, 0.0));
+    let z = square_ff(y);
+    let s6 = FloatFloat(1.6059043836821613e-10, 1.298807195079417e-18);
+    let s5 = FloatFloat(-2.5052107943679403e-8, -4.4176230446483665e-16);
+    let s4 = FloatFloat(2.7557318844628753e-6, 3.7935712242972291e-14);
+    let s3 = FloatFloat(-1.9841270113829523e-4, 2.7255968749334558e-12);
+    let s2 = FloatFloat(8.3333337679505348e-3, -4.3461720333759502e-10);
+    let s1 = FloatFloat(-1.6666667163372040e-1, 4.9670538793122887e-9);
+    var sp = add_ff(s5, multiply_ff(z, s6));
+    sp = add_ff(s4, multiply_ff(z, sp));
+    sp = add_ff(s3, multiply_ff(z, sp));
+    sp = add_ff(s2, multiply_ff(z, sp));
+    sp = add_ff(s1, multiply_ff(z, sp));
+    let sin_y = add_ff(y, multiply_ff(multiply_ff(y, z), sp));
+
+    let c6 = FloatFloat(-1.1470745597729725e-11, 2.06795708758401e-19);
+    let c5 = FloatFloat(2.0876755879584152e-9, 1.1082839809204342e-16);
+    let c4 = FloatFloat(-2.7557319981497130e-7, 7.5751122090511949e-15);
+    let c3 = FloatFloat(2.4801587642286904e-5, -3.4069960936668198e-13);
+    let c2 = FloatFloat(-1.3888889225199819e-3, 3.3631094437103215e-11);
+    let c1 = FloatFloat(4.1666667908430099e-2, -1.2417634698280722e-9);
+    var cp = add_ff(c5, multiply_ff(z, c6));
+    cp = add_ff(c4, multiply_ff(z, cp));
+    cp = add_ff(c3, multiply_ff(z, cp));
+    cp = add_ff(c2, multiply_ff(z, cp));
+    cp = add_ff(c1, multiply_ff(z, cp));
+    let hz = scale_ff(z, 0.5);
+    let cos_y = add_ff(sub_ff(ff_one(), hz), multiply_ff(square_ff(z), cp));
+
+    var s_out = sin_y;
+    var c_out = cos_y;
+    if (q == 1u) {
+        s_out = cos_y;
+        c_out = negate_ff(sin_y);
+    } else if (q == 2u) {
+        s_out = negate_ff(sin_y);
+        c_out = negate_ff(cos_y);
+    } else if (q == 3u) {
+        s_out = negate_ff(cos_y);
+        c_out = sin_y;
+    }
+    return vec4<f32>(s_out.hi, s_out.lo, c_out.hi, c_out.lo);
+}
