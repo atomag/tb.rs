@@ -51,6 +51,8 @@ wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "spirv", 
 wgpu = { workspace = true, optional = true, features = ["std", "wgsl", "webgpu"] }
 
 [features]
+# Enzyme-backed g-xTB Raman kernels; needs `-Zautodiff=Enable` on the final binary.
+enzyme = ["tb-gxtb-scalar/enzyme"]
 default = ["runtime-diagnostics"]
 wgxtb = ["dep:tb-wgxtb", "tb-shaders?/wgxtb"]
 runtime-diagnostics = ["tb-core/runtime-diagnostics", "tb-gfn2/runtime-diagnostics", "tb-scf/runtime-diagnostics"]

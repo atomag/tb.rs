@@ -557,7 +557,7 @@ mod tests {
                 .map(|(base, first)| {
                     let mut second = base[0].clone();
                     second.coefficients.fill(0.0);
-                    [base[0].clone(), first[0].clone(), second]
+                    vec![base[0].clone(), first[0].clone(), second]
                 })
                 .collect(),
         };

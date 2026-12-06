@@ -1,5 +1,9 @@
 //! Local third derivatives in the three electric-field directions.
 #![feature(autodiff, float_erf)]
+// The Enzyme-backed kernels need `-Zautodiff=Enable` on the final binary crate and
+// do not link into `tb`'s own test binaries, so they sit behind the `enzyme` feature.
+#![cfg_attr(not(feature = "enzyme"), allow(dead_code))]
+#[cfg(feature = "enzyme")]
 use algebra::field_pair_kernel;
 pub mod energy;
 pub mod pair;
@@ -56,6 +60,19 @@ fn aes(moments: &[f64; 20], geometry: &[f64; 5], parameters: &[f64; 14]) -> f64 
     );
     cd * parameters[9] + dd * parameters[10] + cq * parameters[11]
         + dq * parameters[12] + qq * parameters[13]
+}
+
+/// Same signature as the Enzyme kernels; fails loudly when the feature is off.
+#[cfg(not(feature = "enzyme"))]
+macro_rules! field_pair_kernel {
+    ($module:ident, $symbol:ident, $energy:path, $m:expr, $g:expr, $p:expr) => {
+        pub mod $module {
+            pub fn $symbol(_: &[f64; $m], _: &[f64; $g], _: &[f64; $p], _: &[[f64; $m]; 3],
+                _: &mut [[f64; $m]; 6], _: &mut [[f64; $g]; 6]) {
+                panic!(concat!(stringify!($symbol), " needs the `enzyme` feature"));
+            }
+        }
+    };
 }
 
 field_pair_kernel!(tb1, gxtb_raman_tb1, super::onsite, 2, 1, 0);

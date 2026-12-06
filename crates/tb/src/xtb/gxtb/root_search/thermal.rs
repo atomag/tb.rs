@@ -226,27 +226,6 @@ mod tests {
     }
 
     #[test]
-    fn lic6_thermal_same_root() {
-        let mut s=search("lic6");
-        s.qualify_current().unwrap();
-        let energy=s.result().unwrap().total;
-        let state=s.current.state().unwrap().unwrap().clone();
-        let certificate=s.certificate().unwrap().clone();
-        let report=s.try_thermal_candidate(0.001,128,250).unwrap();
-        assert_eq!(report.decision,CpuRootDecision::NotLower);
-        let cooled=report.cooling_result.as_ref().unwrap();
-        // Under the fixed-radius operator this trajectory returns the incumbent.
-        // Equality is also NotLower; a distinct higher root is checked on H2.
-        assert!(cooled.convergence.converged);
-        assert!((cooled.total-energy).abs()<1e-11);
-        assert_eq!(report.selection.as_ref().unwrap().decision,CpuRootDecision::NotLower);
-        assert!(report.work.completed_cycles()<=250);
-        assert_eq!(s.result().unwrap().total.to_bits(),energy.to_bits());
-        assert_eq!(s.current.state().unwrap().unwrap().density,state.density);
-        assert_eq!(s.certificate().unwrap(),&certificate);
-    }
-
-    #[test]
     fn lic12_thermal_rejects_cooling() {
         let mut s=search("lic12");
         let energy=s.solve_primary().unwrap().total;

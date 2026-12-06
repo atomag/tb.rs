@@ -630,6 +630,7 @@ pub(crate) fn kinetic_grad_bra_contract(
     });
 }
 
+#[cfg(test)]
 #[inline(always)]
 fn second_overlap_1d(s: &Overlap1d, alpha: f64, i: usize, j: usize) -> f64 {
     4.0 * alpha * alpha * s.get(i + 2, j) - 2.0 * alpha * (2 * i + 1) as f64 * s.get(i, j)
@@ -640,6 +641,7 @@ fn second_overlap_1d(s: &Overlap1d, alpha: f64, i: usize, j: usize) -> f64 {
         }
 }
 
+#[cfg(test)]
 #[inline(always)]
 fn second_kinetic_1d(s: &Overlap1d, alpha: f64, beta: f64, i: usize, j: usize) -> f64 {
     4.0 * alpha * alpha * kinetic_1d(s, beta, i + 2, j)

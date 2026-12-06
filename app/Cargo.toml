@@ -44,7 +44,7 @@ required-features = ["gpu-pipeline-bench"]
 [dependencies]
 atomio = { path = "../crates/atomio", default-features = false }
 mctc.workspace = true
-tb.workspace = true
+tb = { workspace = true, features = ["enzyme"] }
 stda.workspace = true
 nalgebra.workspace = true
 ndarray.workspace = true
