@@ -19,6 +19,7 @@ mod eht_curvature {
         cn_first: ArrayView3<'_, Real>,
         selfenergy: &[Real],
         realspace_cutoff: Real,
+        hessian_requested: bool,
     ) -> Result<(NuclearEnergyTerm, Array1<Real>, LocalFockTangents<5>)> {
         let n = structure.natoms;
         let d = 3 * n;
@@ -27,7 +28,7 @@ mod eht_curvature {
         let pairs = PeriodicPairList::new(structure, realspace_cutoff)?;
         let mut energy = 0.0;
         let mut first = Array1::zeros(extent);
-        let mut second = Array2::zeros((extent, extent));
+        let mut second = Array2::zeros(if hessian_requested { (extent, extent) } else { (0, 0) });
         let mut tangents = LocalFockTangents::new(basis);
         let shell = &moving.shells;
         let rot = [0, 1, 2].map(rotation_generators);
@@ -94,6 +95,7 @@ mod eht_curvature {
                             &rot,
                             basis.intcut,
                             p,
+                            hessian_requested,
                         )?;
                         let hscale = h0.get_hscale(ty_j, ty_i, lj, li);
                         let dsei = -h0.kcn[[li, ty_i]];
@@ -120,6 +122,7 @@ mod eht_curvature {
                             tangents.add(atom, 3, jj, ii, overlap.block.view(), 0.5 * cn * scale.value);
                             tangents.add(atom, 4, jj, ii, overlap.blocks[q].view(), base * scale.value);
                         }
+                        if !hessian_requested { continue; }
                         let slots = |x: usize| match x {
                             0..=2 if i != j => [(3 * i + x, 1.0), (3 * j + x, -1.0)],
                             0..=2 => [(0, 0.0); 2],
@@ -174,6 +177,9 @@ mod eht_curvature {
                 }
             }
         }
+        if !hessian_requested {
+            return Ok((NuclearEnergyTerm::default(), Array1::zeros(0), tangents));
+        }
         let jacobian = Array2::from_shape_fn((extent, d), |(i, x)| match i {
             i if i < d => Real::from(i == x),
             i if i < d + n => cn_first[[x % 3, x / 3, i - d]],
@@ -227,18 +233,21 @@ mod eht_curvature {
     }
 
     fn scaled_overlap_curvature(
-        [bra, bra_q, bra_qq]: &[Cgto; 3],
-        [ket, ket_q, ket_qq]: &[Cgto; 3],
+        bra_shell: &[Cgto],
+        ket_shell: &[Cgto],
         rvec: Vector3<Real>,
         [sigma, pi, delta]: [Real; 3],
         generators: &[[Array2<Real>; 3]; 3],
         cutoff: Real,
         density: ArrayView2<'_, Real>,
+        hessian_requested: bool,
     ) -> Result<ScaledOverlapCurvature> {
         let r2 = rvec.norm_squared();
         let r = r2.sqrt();
         let unit = rvec / r;
         let vector: [Real; 3] = rvec.into();
+        let (bra, bra_q) = (&bra_shell[0], &bra_shell[1]);
+        let (ket, ket_q) = (&ket_shell[0], &ket_shell[1]);
         let (lj, li) = (bra.angular, ket.angular);
         let scale = |block: Array2<Real>| {
             if lj >= 3 || li >= 3 {
@@ -258,18 +267,24 @@ mod eht_curvature {
         };
         let gradient = |l, k| overlap_grad_cgto_gxtb_ordered(l, k, r2, &vector, cutoff);
         let (s, ds) = gradient(bra, ket);
-        let (bq, dbq) = gradient(bra_q, ket);
-        let (kq, dkq) = gradient(bra, ket_q);
-        let dd = crate::integral::overlap::overlap_curvature_cgto(bra, ket, vector, cutoff)?;
+        let descriptor = |l,k| if hessian_requested {
+            let (value,change)=gradient(l,k);
+            (value,Some(change))
+        } else { (overlap_cgto(l,k,r2,&vector,cutoff),None) };
+        let (bq, dbq) = descriptor(bra_q, ket);
+        let (kq, dkq) = descriptor(bra, ket_q);
+        let dd = hessian_requested.then(||crate::integral::overlap::overlap_curvature_cgto(bra, ket, vector, cutoff)).transpose()?;
         let mut out = ScaledOverlapCurvature::default();
-        for (a, b, l, k) in [
-            (3, 3, bra_qq, ket),
-            (4, 3, bra_q, ket_q),
-            (4, 4, bra, ket_qq),
-        ] {
-            let value = measure(&scale(overlap_cgto(l, k, r2, &vector, cutoff)));
-            out.second[a][b] = value;
-            out.second[b][a] = value;
+        if hessian_requested {
+            for (a, b, l, k) in [
+                (3, 3, &bra_shell[2], ket),
+                (4, 3, bra_q, ket_q),
+                (4, 4, bra, &ket_shell[2]),
+            ] {
+                let value = measure(&scale(overlap_cgto(l, k, r2, &vector, cutoff)));
+                out.second[a][b] = value;
+                out.second[b][a] = value;
+            }
         }
         let s = scale(s);
         let bq = scale(bq);
@@ -280,7 +295,8 @@ mod eht_curvature {
         if lj >= 3 || li >= 3 {
             for a in 0..3 {
                 out.first[a] = measure(&ds[a]);
-                for (b, grad) in [(3, &dbq), (4, &dkq)] {
+                let Some(dd)=&dd else {continue};
+                for (b, grad) in [(3, dbq.as_ref().unwrap()), (4, dkq.as_ref().unwrap())] {
                     let v = measure(&grad[a]);
                     out.second[a][b] = v;
                     out.second[b][a] = v;
@@ -302,14 +318,13 @@ mod eht_curvature {
             scale(result)
         };
         let sr = radial(&ds);
-        let srq = [radial(&dbq), radial(&dkq)];
-        let mut srr = Array2::zeros(s.dim());
-        for a in 0..3 {
-            for b in 0..3 {
-                srr.scaled_add(unit[a] * unit[b], &dd[a][b]);
+        let second = dd.map(|dd| {
+            let mut srr = Array2::zeros(s.dim());
+            for a in 0..3 {
+                for b in 0..3 { srr.scaled_add(unit[a]*unit[b], &dd[a][b]); }
             }
-        }
-        let srr = scale(srr);
+            (scale(srr),[radial(dbq.as_ref().unwrap()),radial(dkq.as_ref().unwrap())])
+        });
 
         // Rotate the axial operator with the bond. The equal-m real harmonic
         // pairs share one scale, so the result is independent of the transverse frame.
@@ -326,6 +341,7 @@ mod eht_curvature {
         let tangent = std::array::from_fn::<_, 3, _>(|a| &sr * unit[a] + rotate(omega[a], &s));
         for a in 0..3 {
             out.first[a] = measure(&tangent[a]);
+            let Some((srr,srq))=&second else {continue};
             for (b, q) in [&bq, &kq].into_iter().enumerate() {
                 let v = measure(&(&srq[b] * unit[a] + rotate(omega[a], q)));
                 out.second[a][b + 3] = v;
@@ -335,7 +351,7 @@ mod eht_curvature {
                 let du = (axes[b] - unit * unit[b]) / r;
                 let dw = (du.cross(&axes[a]) - omega[a] * unit[b]) / r;
                 let dd = &sr * du[a]
-                    + &srr * (unit[a] * unit[b])
+                    + srr * (unit[a] * unit[b])
                     + rotate(omega[b], &sr) * unit[a]
                     + rotate(dw, &s)
                     + rotate(omega[a], &tangent[b]);
@@ -457,6 +473,7 @@ mod eht_curvature {
                 cn_first.view(),
                 &levels,
                 cutoff,
+                true,
             )
             .unwrap();
             let context =
@@ -567,6 +584,7 @@ mod eht_curvature {
                 &[0, 1, 2].map(rotation_generators),
                 cutoff,
                 density.view(),
+                true,
             )
             .unwrap();
             for a in 0..3 {
@@ -603,6 +621,7 @@ mod eht_curvature {
                 &[0, 1, 2].map(rotation_generators),
                 cutoff,
                 density.view(),
+                true,
             )
             .unwrap();
             // The trace-free d(z²) harmonic removes the Gaussian variance.

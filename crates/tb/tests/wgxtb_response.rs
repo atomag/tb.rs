@@ -28,6 +28,44 @@ fn options() -> ScfOptions {
         ..Default::default()
     }
 }
+#[test]
+fn core_only_session_matches_coupled_scalar_and_density() -> Outcome<()> {
+    let opts = options();
+    let mut native = Gxtb::default().prepare(molecule())?;
+    assert!(native.energy(&opts)?.convergence.converged);
+    let space = Wb97mVExternalSpace::from_native(&native, &[1.], 0)?;
+    let anchor = native.state()?.ok_or("missing native state")?;
+    let matched = MatchedExternalWb97mV::prepare_from_space(&native, &opts, anchor, &space)?;
+    let (x, core, _) = matched.minimize_coupled(&vec![0.; matched.dimension()], None, 1e-7, 120)?;
+    let corrected = matched.evaluate_corrected(&x)?;
+    assert!((core.energy_hartree - corrected.energy_hartree).abs() > 1e-4);
+    let model = tb::WgxtbModel::new().with_core_only().with_orbital_convergence(1e-7, 120);
+    let mut calc = model.prepare(molecule())?;
+    assert_eq!(calc.method_name(), "wgxtb-core");
+    let energy = calc.energy(&opts)?;
+    assert!(energy.convergence.converged);
+    assert!(calc.convergence_diagnostics().unwrap().full_core_stationary());
+    assert!((energy.total - core.energy_hartree).abs() < 1e-10);
+    let density = calc.corrected_density().ok_or("missing core density")?;
+    let max_error = density.iter().zip(core.density.iter())
+        .fold(0.0_f64, |err, (&a, &b)| err.max((a-b).abs()));
+    assert!(max_error < 1e-9, "core density discrepancy {max_error:e}");
+    assert!(calc.gradient(&opts).is_err());
+    assert!(calc.polarizability(&opts).is_err());
+    assert!(calc.enlarged_state().is_none());
+    let mut field_opts = opts.clone();
+    field_opts.external_electric_field = Some([0.0, 0.0, 0.001]);
+    assert!(calc.energy(&field_opts).is_err());
+    let mut thermal_opts = opts.clone();
+    thermal_opts.electronic_temperature = ElectronicTemperature::Explicit(300.0);
+    assert!(calc.energy(&thermal_opts).is_err());
+    assert_eq!(calc.energy(&opts)?.total, energy.total);
+    let mut unconverged = model.with_orbital_convergence(1e-12, 0).prepare(molecule())?;
+    assert!(unconverged.energy(&opts).is_err());
+    assert!(unconverged.corrected_density().is_none());
+    Ok(())
+}
+
 fn applied_restricted_cc_components(
     cc: &tb::xtb::wgxtb::RccsdResult,
     eris: &tb::xtb::wgxtb::RccsdEris,

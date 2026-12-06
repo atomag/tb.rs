@@ -1,3 +1,4 @@
 [toolchain]
-channel = "nightly"
+channel = "nightly-2026-09-25"
+components = ["enzyme"]
 profile = "minimal"

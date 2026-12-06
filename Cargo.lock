@@ -888,6 +888,7 @@ dependencies = [
  "bytemuck",
  "faer",
  "ndarray",
+ "num-complex",
  "rayon",
 ]
 
@@ -1831,6 +1832,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "spg"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "spindle"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1939,9 +1947,11 @@ dependencies = [
  "serde",
  "serde_json",
  "solvation",
+ "spg",
  "tb-core",
  "tb-gfn2",
  "tb-gxtb",
+ "tb-gxtb-scalar",
  "tb-scf",
  "tb-shaders",
  "tb-wgxtb",
@@ -1990,6 +2000,16 @@ version = "0.1.0"
 dependencies = [
  "mctc",
  "ndarray",
+]
+
+[[package]]
+name = "tb-gxtb-scalar"
+version = "0.1.0"
+dependencies = [
+ "algebra",
+ "dftd4",
+ "mctc",
+ "tb-gxtb",
 ]
 
 [[package]]

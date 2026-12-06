@@ -12,17 +12,17 @@
 
 /// Geometry-only physical charge kernel shared by analytic response workspaces.
 /// Stabilizers are absent from the physical energy and its response.
-fn prepare_quadratic_interaction_kernel(
+pub(in crate::xtb) fn prepare_quadratic_interaction_kernel(
     mol: &Structure,
     calc: &impl PreparedXtbSystem,
-    runtime: &mut SinglepointExecutionRuntime,
+    cache: &mut crate::container::ContainerCache,
 ) -> Result<Option<Array2<Real>>> {
     if !calc.has_interactions() {
         return Ok(None);
     }
-    calc.interactions.update(mol, &mut runtime.interaction_cache)?;
+    calc.interactions.update(mol, cache)?;
     calc.interactions
-        .quadratic_charge_kernel(mol, &mut runtime.interaction_cache)?
+        .quadratic_charge_kernel(mol, cache)?
         .map(Some)
         .ok_or_else(|| Error::InvalidInput(
             "analytic g-xTB response requires quadratic physical charge interactions".into(),
@@ -93,7 +93,7 @@ pub(crate) fn xtb_gxtb_fock_jvp_with_runtime(
     accuracy: &ScfOptions,
     sectors: GxtbFockJvpSectors,
     runtime: &mut SinglepointExecutionRuntime,
-) -> Result<Array2<Real>> {
+) -> Result<(Array2<Real>, Array1<Real>)> {
     if !calc.h0.is_gxtb() {
         return Err(Error::InvalidInput(
             "Fock response is implemented for native g-xTB only".to_string(),
@@ -121,12 +121,12 @@ pub(crate) fn xtb_gxtb_fock_jvp_with_runtime(
         &accuracy.gxtb_adapter,
     )?;
     let interaction_kernel = if sectors.potential {
-        prepare_quadratic_interaction_kernel(mol, calc, runtime)?
+        prepare_quadratic_interaction_kernel(mol, calc, &mut runtime.interaction_cache)?
     } else {
         None
     };
     let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
-    let result = (|| -> Result<Array2<Real>> {
+    let result = (|| -> Result<(Array2<Real>, Array1<Real>)> {
         let prepared = runtime.scf.runtime_view_mut()?;
         let geometry = prepared.geometry.ok_or_else(|| {
             Error::InvalidInput("Fock response missing geometry cache".to_string())
@@ -221,7 +221,7 @@ pub(crate) fn xtb_gxtb_fock_jvp_with_runtime(
             )?;
             fock += &delta;
         }
-        Ok(fock)
+        Ok((fock,response.qsh.into_iter().next().expect("total shell charge response")))
     })();
     runtime.dispersion_cache = dispersion_cache;
     result
@@ -302,7 +302,7 @@ pub(crate) fn xtb_gxtb_fock_jvp_unrestricted_with_runtime(
     accuracy: &ScfOptions,
     sectors: GxtbFockJvpSectors,
     runtime: &mut SinglepointExecutionRuntime,
-) -> Result<[Array2<Real>; 2]> {
+) -> Result<([Array2<Real>; 2], Array1<Real>)> {
     if !calc.h0.is_gxtb() {
         return Err(Error::InvalidInput(
             "Fock response is implemented for native g-xTB only".to_string(),
@@ -332,12 +332,12 @@ pub(crate) fn xtb_gxtb_fock_jvp_unrestricted_with_runtime(
         &accuracy.gxtb_adapter,
     )?;
     let interaction_kernel = if sectors.potential {
-        prepare_quadratic_interaction_kernel(mol, calc, runtime)?
+        prepare_quadratic_interaction_kernel(mol, calc, &mut runtime.interaction_cache)?
     } else {
         None
     };
     let mut dispersion_cache = std::mem::take(&mut runtime.dispersion_cache);
-    let result = (|| -> Result<[Array2<Real>; 2]> {
+    let result = (|| -> Result<([Array2<Real>; 2], Array1<Real>)> {
         let prepared = runtime.scf.runtime_view_mut()?;
         let geometry = prepared.geometry.ok_or_else(|| {
             Error::InvalidInput("Fock response missing geometry cache".to_string())
@@ -437,7 +437,7 @@ pub(crate) fn xtb_gxtb_fock_jvp_unrestricted_with_runtime(
             fock[0] += &delta[0];
             fock[1] += &delta[1];
         }
-        Ok(fock)
+        Ok((fock,response.qsh.into_iter().next().expect("total shell charge response")))
     })();
     runtime.dispersion_cache = dispersion_cache;
     result

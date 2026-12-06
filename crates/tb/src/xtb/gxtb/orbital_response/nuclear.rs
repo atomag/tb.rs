@@ -8,6 +8,7 @@
 
 use super::{generalized_eigh, solve_cp_response, CpksOptions};
 use crate::electronic::fermi_conserving::conserving_fermi_filling;
+use crate::properties::MolecularPolarizability;
 use crate::error::{Error, Result};
 use crate::{basis::BasisSet, scf::dense_fock::DenseFockInput};
 use crate::xtb::gxtb::calculation::{InteractionCurvature, NuclearPotentialResponse};
@@ -20,8 +21,12 @@ use ndarray::{s, Array1, Array2, ArrayView1, ArrayView2, ArrayViewMut1, ArrayVie
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+mod field_pair;
+mod berry;
+mod symmetry;
+
 /// Energy and Cartesian derivatives of one fixed-density energy component.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct NuclearEnergyTerm {
     /// Energy in Hartree.
     pub energy: f64,
@@ -44,6 +49,11 @@ pub struct NuclearOrbitalResponse {
     pub fixed_density_terms: BTreeMap<&'static str, NuclearEnergyTerm>,
     /// Molecular dipole derivatives in e, in atom-major order. Empty for bulk.
     pub dipole_derivatives: Array2<f64>,
+    /// Electronic polarizability in Bohr³ and its Cartesian derivative in Bohr².
+    pub polarizability: Option<MolecularPolarizability>,
+    pub polarizability_derivatives: Option<ndarray::Array3<f64>>,
+    /// Unit-cell first hyperpolarizability from the periodic electric enthalpy.
+    pub cell_hyperpolarizability: Option<[[[f64;3];3];3]>,
     /// Largest absolute residual in the susceptibility-scaled response equations.
     pub residual_max: f64,
 }
@@ -78,8 +88,20 @@ fn congruence(matrix: &Matrix, basis: ArrayView2<'_, f64>) -> Matrix {
 
 struct DipoleResponse {
     fock: [Matrix; 3],
+    beta: Option<[Matrix;3]>,
+    links: Option<berry::Links>,
     derivatives: Matrix,
+    fields: Option<(MolecularPolarizability, Matrix, Option<crate::xtb::gxtb::calculation::RamanWeights>, RamanMode)>,
 }
+
+impl DipoleResponse {
+    fn operator(&self, spin:usize, axis:usize) -> &Matrix {
+        match (spin,&self.beta) { (1,Some(fields))=>&fields[axis], _=>&self.fock[axis] }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RamanMode { NuclearAmplitudes, FieldAdjoints, BornNuclear, BornField }
 
 struct CartesianColumn {
     metric: Array1<f64>,
@@ -98,6 +120,7 @@ struct CartesianRows<'a> {
     cross: ArrayViewMut2<'a, f64>,
     relaxation: ArrayViewMut2<'a, f64>,
     dipole: Option<ArrayViewMut2<'a, f64>>,
+    raman: Option<ArrayViewMut2<'a, f64>>,
 }
 
 impl<'a> CartesianRows<'a> {
@@ -106,10 +129,11 @@ impl<'a> CartesianRows<'a> {
         let (cross, cross_tail) = self.cross.split_at(Axis(0), rows);
         let (relaxation, relaxation_tail) = self.relaxation.split_at(Axis(0), rows);
         let (dipole, dipole_tail) = self.dipole.map(|matrix| matrix.split_at(Axis(0), rows)).unzip();
+        let (raman, raman_tail) = self.raman.map(|matrix| matrix.split_at(Axis(0), rows)).unzip();
         (
-            Self { metric, cross, relaxation, dipole },
+            Self { metric, cross, relaxation, dipole, raman },
             Self {
-                metric: metric_tail, cross: cross_tail, relaxation: relaxation_tail, dipole: dipole_tail,
+                metric: metric_tail, cross: cross_tail, relaxation: relaxation_tail, dipole: dipole_tail, raman: raman_tail,
             },
         )
     }
@@ -129,9 +153,13 @@ impl<'a> CartesianRows<'a> {
         row: usize,
         relaxed: Array1<f64>,
         field_source: Option<&Matrix>,
+        pair_source: Option<&Matrix>,
         amplitude: ArrayView1<'_, f64>,
     ) {
         self.relaxation.row_mut(row).assign(&relaxed);
+        if let (Some(raman),Some(weights)) = (&mut self.raman,pair_source) {
+            raman.row_mut(row).scaled_add(1.0,&weights.t().dot(&amplitude));
+        }
         if let (Some(dipole), Some(field)) = (&mut self.dipole, field_source) {
             dipole.row_mut(row).scaled_add(-1.0, &field.t().dot(&amplitude));
         }
@@ -201,12 +229,17 @@ trait NuclearKernel<const N: usize> {
         result
     }
 
+    fn potential_jacobian(&mut self,density:&[Matrix;N])->Result<([Matrix;N],Array1<f64>)>;
     fn jacobian(&mut self, density: &[Matrix; N]) -> Result<[Matrix; N]>;
     fn contract(&mut self, density: &[Matrix; N], metric: &Matrix) -> Result<Matrix>;
 }
 
 impl NuclearKernel<1> for GxtbFockResponse<'_> {
     fn interactions(&mut self) -> &mut crate::container::ContainerCache { self.runtime.interaction_cache_mut() }
+
+    fn potential_jacobian(&mut self,p:&[Matrix;1])->Result<([Matrix;1],Array1<f64>)> {
+        self.apply_sectors(&p[0],crate::xtb::singlepoint::GxtbFockJvpSectors{potential:true,exchange:false}).map(|(f,q)|([f],q))
+    }
 
     fn jacobian(&mut self, density: &[Matrix; 1]) -> Result<[Matrix; 1]> {
         Ok([self.apply(&density[0])?])
@@ -221,6 +254,10 @@ impl NuclearKernel<1> for GxtbFockResponse<'_> {
 
 impl NuclearKernel<2> for GxtbUnrestrictedFockResponse<'_> {
     fn interactions(&mut self) -> &mut crate::container::ContainerCache { self.runtime.interaction_cache_mut() }
+
+    fn potential_jacobian(&mut self,p:&[Matrix;2])->Result<([Matrix;2],Array1<f64>)> {
+        self.apply_sectors(p,crate::xtb::singlepoint::GxtbFockJvpSectors{potential:true,exchange:false})
+    }
 
     fn jacobian(&mut self, density: &[Matrix; 2]) -> Result<[Matrix; 2]> {
         self.apply(density)
@@ -245,6 +282,8 @@ struct SpinOrbitals {
     occupation: Array1<f64>,
     pairs: Vec<Pair>,
     slope_sum: f64,
+    kt: f64,
+    capacity: f64,
     occupied_virtual_split: Option<usize>,
 }
 
@@ -344,6 +383,8 @@ impl SpinOrbitals {
             occupation,
             pairs,
             slope_sum,
+            kt,
+            capacity,
             occupied_virtual_split,
         })
     }
@@ -385,6 +426,43 @@ impl SpinOrbitals {
         let half = algebra::blas::gemm_views(left.view(), occupied.t())
             .expect("compatible occupied metric columns");
         &half + &half.t()
+    }
+
+    // The pair coordinates form an orthonormal symmetric-matrix basis. The
+    // off-diagonal basis vectors carry 1/sqrt(2), including in Fermi tails.
+    fn rotate_amplitude(
+        &self,
+        u: ArrayView1<'_, f64>,
+        rows: &symmetry::AoRows,
+        overlap: &Matrix,
+    ) -> Array1<f64> {
+        let c = &self.coefficients;
+        let mut uc = Matrix::zeros(c.dim());
+        for (i, row) in rows.iter().enumerate() {
+            for &(j, w) in row {
+                uc.row_mut(i).scaled_add(w, &c.row(j));
+            }
+        }
+        let r = c.t().dot(&overlap.dot(&uc));
+        let mut q = Matrix::zeros(c.dim());
+        for (p, &v) in self.pairs.iter().zip(u) {
+            let value = if p.i == p.j {
+                v
+            } else {
+                std::f64::consts::FRAC_1_SQRT_2 * v
+            };
+            q[[p.i, p.j]] = value;
+            q[[p.j, p.i]] = value;
+        }
+        let rotated = congruence(&q, r.t());
+        Array1::from_iter(self.pairs.iter().map(|p| {
+            rotated[[p.i, p.j]]
+                * if p.i == p.j {
+                    1.
+                } else {
+                    std::f64::consts::SQRT_2
+                }
+        }))
     }
 
     fn response_density_ao(&self, amplitudes: ArrayView1<'_, f64>) -> Matrix {
@@ -620,6 +698,73 @@ impl<const N: usize> Susceptibility<N> {
         })
     }
 
+    /// Keep the three field amplitudes in columns for the electric response contractions.
+    fn spin_field_response<'a>(
+        &self,
+        kernel: &mut impl NuclearKernel<N>,
+        calc: &GxtbCalculation,
+        group: &symmetry::ResponseGroup,
+        field: impl Fn(usize, usize) -> &'a Matrix,
+    ) -> Result<(MolecularPolarizability, Matrix)> {
+        let mut sources = Matrix::zeros((self.pairs, 3));
+        for axis in 0..3 {
+            for (s, spin) in self.spins.iter().enumerate() {
+                let mut column = sources.slice_mut(s![self.ranges[s].clone(), axis]);
+                spin.add_ao_perturbation(field(s, axis), column.view_mut());
+                spin.remove_chemical_potential(column);
+            }
+        }
+        let rhs = -sources.select(Axis(1), &group.fields.0);
+        let (owner, exchange) = calc.field_exchange()?;
+        let input = calc.exchange_input()?;
+        let (reps, _) = self.solve_panel(&rhs, |panel| {
+            let potentials = panel
+                .iter()
+                .map(|p| kernel.potential_jacobian(p))
+                .collect::<Result<Vec<_>>>()?;
+            let charges: Vec<_> = potentials.iter().map(|(_, q)| q.view()).collect();
+            let mut result = exchange.jacobian_panel(&owner, input, panel, &charges)?;
+            for (f, (potential, _)) in result.iter_mut().zip(potentials) {
+                for (target, add) in f.iter_mut().zip(potential) {
+                    *target += &add;
+                }
+            }
+            Ok(result)
+        })?;
+        let mut amplitudes = Matrix::zeros((self.pairs, 3).f());
+        for (axis, terms) in group.fields.1.iter().enumerate() {
+            for &(slot, g, w) in terms {
+                if g == 0 {
+                    amplitudes
+                        .column_mut(axis)
+                        .scaled_add(w, &reps.column(slot));
+                    continue;
+                }
+                let ao = group.ops[g]
+                    .ao_rows(calc.basis())?
+                    .expect("certified AO operation");
+                for (s, spin) in self.spins.iter().enumerate() {
+                    let range = self.ranges[s].clone();
+                    let rotated = spin.rotate_amplitude(
+                        reps.slice(s![range.clone(), slot]),
+                        &ao,
+                        calc.overlap()?,
+                    );
+                    amplitudes
+                        .slice_mut(s![range, axis])
+                        .scaled_add(w, &rotated);
+                }
+            }
+        }
+        let a = -sources.t().dot(&amplitudes);
+        let tensor =
+            std::array::from_fn(|i| std::array::from_fn(|j| 0.5 * (a[[i, j]] + a[[j, i]])));
+        if a.iter().any(|x| !x.is_finite()) {
+            return Err(Error::Numerical("nonfinite field response".into()));
+        }
+        Ok((MolecularPolarizability::from_tensor(tensor), amplitudes))
+    }
+
     fn solve(
         &self,
         rhs: &Matrix,
@@ -750,24 +895,26 @@ fn solve_response_columns(
     Ok((solution, norms.into_iter().fold(0.0, f64::max)))
 }
 
-fn dipole_adjoint<const N: usize>(
+fn field_response<const N: usize>(
+    calc: &GxtbCalculation,
+    group: &symmetry::ResponseGroup,
     kernel: &mut impl NuclearKernel<N>,
     spins: [SpinOrbitals; N],
     dipole: DipoleResponse,
-) -> Result<Matrix> {
+) -> Result<(MolecularPolarizability, Matrix)> {
     let response = Susceptibility::new(spins);
     let mut derivatives = dipole.derivatives;
     let dof = derivatives.nrows();
+    group.log(0, group.fields.0.len(), 0);
+    let (polarizability, amplitudes) =
+        response.spin_field_response(kernel, calc, &group, |_, a| &dipole.fock[a])?;
+    if dof == 0 {
+        return Ok((polarizability, derivatives));
+    }
     for (beta, field) in dipole.fock.iter().enumerate() {
-        let mut source = Matrix::zeros((response.pairs, 1));
-        for (s, spin) in response.spins.iter().enumerate() {
-            let mut column = source.slice_mut(s![response.ranges[s].clone(), 0]);
-            spin.add_perturbation(&spin.to_mo(field), column.view_mut());
-            spin.remove_chemical_potential(column);
-        }
-        let (amplitude, _) = response.solve(&-source, |density| kernel.jacobian(density))?;
-        let density_mo = response.mo_density(amplitude.column(0));
-        let field_density = response.amplitude_density(amplitude.column(0));
+        let amplitude = amplitudes.column(beta);
+        let density_mo = response.mo_density(amplitude);
+        let field_density = response.amplitude_density(amplitude);
         let jvp = kernel.jacobian(&field_density)?;
         let mut overlap_weight = Matrix::zeros(field.dim());
         for (s, spin) in response.spins.iter().enumerate() {
@@ -787,9 +934,73 @@ fn dipole_adjoint<const N: usize>(
         derivatives.column_mut(beta).scaled_add(1.0, &gradient);
     }
     if derivatives.iter().any(|v| !v.is_finite()) {
-        return Err(Error::Numerical("nonfinite dipole derivative".into()));
+        return Err(Error::Numerical("nonfinite molecular electric-field response".into()));
     }
-    Ok(derivatives)
+    Ok((polarizability, derivatives))
+}
+
+fn nuclear_properties<const N: usize>(
+    mut kernel: impl NuclearKernel<N>,
+    spins: [SpinOrbitals; N],
+    mut dipole: Option<DipoleResponse>,
+    calculation: &GxtbCalculation,
+    cache: &mut crate::container::ContainerCache,
+    energy: EnergyResult,
+    interaction: Option<InteractionCurvature>,
+    raman: Option<RamanMode>,
+    group: symmetry::ResponseGroup,
+    links: Option<berry::Links>,
+) -> Result<NuclearOrbitalResponse> {
+    let spins = if let Some(mode) = raman {
+        let response = Susceptibility::new(spins);
+        if let Some(mut links) = links {
+            let overlap = calculation.overlap()?;
+            let mut operators = links
+                .operators(
+                    &response.spins,
+                    overlap,
+                    true,
+                    &group,
+                    calculation.basis(),
+                    calculation.prepared_nuclear_structure(),
+                )?
+                .into_iter();
+            dipole = Some(DipoleResponse {
+                fock: operators.next().unwrap(),
+                beta: operators.next(),
+                links: Some(links),
+                derivatives: Matrix::zeros((0, 3)),
+                fields: None,
+            });
+        }
+        let dipole = dipole.as_mut().expect("electric perturbation");
+        let (alpha, fields) = kernel.with_interactions(cache, |op| {
+            response.spin_field_response(op, calculation, &group, |s, b| dipole.operator(s, b))
+        })?;
+        let weights = if matches!(mode, RamanMode::BornNuclear | RamanMode::BornField) {
+            None
+        } else {
+            let mut weights = calculation.raman_weights(std::array::from_fn(|a| {
+                response.amplitude_density(fields.column(a))
+            }))?;
+            calculation.add_raman_interaction_weights(cache, &mut weights)?;
+            Some(weights)
+        };
+        dipole.fields = Some((alpha, fields, weights, mode));
+        response.spins
+    } else {
+        spins
+    };
+    drop(kernel);
+    nuclear_response(
+        spins,
+        dipole,
+        calculation,
+        energy,
+        RESPONSE_CACHE_ELEMENTS,
+        interaction,
+        group,
+    )
 }
 
 fn nuclear_response<const N: usize>(
@@ -799,50 +1010,121 @@ fn nuclear_response<const N: usize>(
     reference_energy: EnergyResult,
     cache_limit: usize,
     interaction: Option<InteractionCurvature>,
+    group: symmetry::ResponseGroup,
 ) -> Result<NuclearOrbitalResponse> {
     let dof = 3 * calculation.structure().natoms;
     let nao = calculation.basis().nao();
     let mut response = Susceptibility::new(spins);
     let pairs = response.pairs;
-    // Cap the optional cache of Cartesian sources at 16 MiB.
-    // Larger systems apply the transpose of the source map in AO space.
-    let cache = pairs.checked_mul(dof).filter(|&size| size <= cache_limit)
-        .map(|_| Matrix::zeros((pairs, dof)));
-    let mut energy_density = Matrix::zeros((nao, nao));
-    for spin in &response.spins {
-        let weighted = &spin.energies * &spin.occupation;
-        energy_density += &(&spin.coefficients * &weighted).dot(&spin.coefficients.t());
+    let (field_data, mut raman) = match dipole.as_mut().and_then(|d| d.fields.take()) {
+        Some((alpha, u, w, mode)) => (Some((alpha, u, mode)), w),
+        None => (None, None),
+    };
+    let hessian_requested = !matches!(
+        field_data,
+        Some((_, _, RamanMode::FieldAdjoints | RamanMode::BornField))
+    );
+    let mut energy_density = Matrix::zeros(if hessian_requested { (nao, nao) } else { (0, 0) });
+    if hessian_requested {
+        for spin in &response.spins {
+            let weighted = &spin.energies * &spin.occupation;
+            energy_density += &(&spin.coefficients * &weighted).dot(&spin.coefficients.t());
+        }
     }
-    let (metric, mut fixed_density_terms, mut potential, h0) =
-        calculation.nuclear_metric_response(&energy_density, interaction)?;
+    let nseed = group.seeds.len();
+    let cartesian = group
+        .seeds
+        .iter()
+        .enumerate()
+        .all(|(x, (i, r))| *i == x / 3 && r[x % 3] == 1.0)
+        && nseed == dof;
+    group.log(
+        if hessian_requested { nseed } else { 0 },
+        if field_data.is_some() {
+            group.fields.0.len()
+        } else {
+            0
+        },
+        if !hessian_requested && raman.is_some() {
+            group.pairs.0.len()
+        } else {
+            0
+        },
+    );
+    // The standalone adjoints apply the transpose directly in AO space.
+    let cache = pairs
+        .checked_mul(dof)
+        .filter(|&size| hessian_requested && cartesian && size <= cache_limit)
+        .map(|_| Matrix::zeros((pairs, dof)));
+    let sites = group.site_images();
+    let (metric, mut fixed_density_terms, mut potential, h0) = calculation
+        .nuclear_metric_response(
+            &energy_density,
+            interaction,
+            raman.as_mut(),
+            hessian_requested,
+            &sites,
+        )?;
     let NuclearMetricResponse {
         first,
         weighted_second,
         charge_derivatives: charges,
         basis_derivatives: basis,
     } = metric;
+    let state = calculation
+        .state()?
+        .ok_or_else(|| Error::InvalidInput("missing exchange response density".into()))?;
+    let mut link_orbitals = None;
+    let mut cell_hyperpolarizability = None;
+    if let Some(d) = &mut dipole {
+        if let Some(links) = d.links.take() {
+            let (born, orbital, triple) = links.derivatives(
+                calculation.prepared_nuclear_structure(),
+                calculation.basis(),
+                &basis,
+                &first,
+                &response.spins,
+                raman.as_mut(),
+                &state.n0at,
+                calculation.overlap()?,
+                &field_data.as_ref().expect("periodic fields").1,
+                &response.ranges,
+            )?;
+            d.derivatives = born;
+            link_orbitals = orbital.map(|p| p.into_iter());
+            cell_hyperpolarizability = raman.as_ref().map(|_| triple);
+        }
+    }
     calculation.add_dispersion_curvature(
         &charges.first,
         &first,
         &basis.descriptors,
         &mut potential,
         &mut fixed_density_terms,
+        raman.as_mut(),
+        hessian_requested,
     )?;
-    let (exchange_owner, exchange, core) =
-        calculation.add_basis_curvatures(&basis, &charges, &first, h0, &mut potential, &mut fixed_density_terms)?;
-    let state = calculation.state()?.ok_or_else(|| {
-        Error::InvalidInput("missing exchange response density".into())
-    })?;
-    let exchange_input = DenseFockInput {
-        structure: calculation.prepared_nuclear_structure(),
-        basis: calculation.basis(),
-        overlap: calculation.overlap()?,
-        density: &state.density,
-        nspin: N,
-        charge_shell_charges: Some(state.qsh[0].view()),
-    };
+    let (exchange_owner, exchange, mut core) = calculation.add_basis_curvatures(
+        &basis,
+        &charges,
+        &first,
+        h0,
+        &mut potential,
+        &mut fixed_density_terms,
+        raman.as_mut(),
+        hessian_requested,
+        &sites,
+    )?;
+    if calculation.structure().periodic == PeriodicBoundary::None {
+        if let Some(dipole) = &mut dipole {
+            dipole.derivatives = core.take_dipole_derivatives();
+        }
+    }
+    let exchange_input = calculation.exchange_input()?;
     response.prepare_shell_preconditioner(
-        exchange_input.basis, exchange_input.overlap, potential.shell_kernels(),
+        exchange_input.basis,
+        exchange_input.overlap,
+        potential.shell_kernels(),
     )?;
     let ranges = &response.ranges;
     let spins = &response.spins;
@@ -853,7 +1135,7 @@ fn nuclear_response<const N: usize>(
         input: exchange_input,
     };
     let field_mo: Option<[[Matrix; 3]; N]> = dipole.as_ref().map(|dipole| {
-        std::array::from_fn(|s| std::array::from_fn(|b| spins[s].to_mo(&dipole.fock[b])))
+        std::array::from_fn(|s| std::array::from_fn(|b| spins[s].to_mo(dipole.operator(s,b))))
     });
     let field_source = field_mo.as_ref().map(|fields| {
         let mut sources = Matrix::zeros((pairs, 3));
@@ -867,8 +1149,110 @@ fn nuclear_response<const N: usize>(
         sources
     });
 
-    let metric_tangent = |x| {
-        let sx = first.direction(x);
+    let mut pair_source = None;
+    if let Some(weights) = &mut raman {
+        let mut electronic = build_kernel();
+        let d = dipole.as_ref().expect("molecular field operator");
+        let amplitudes = &field_data.as_ref().expect("field amplitudes").1;
+        let directions: [&[Matrix;N];3] = weights.states.each_ref().map(|v|
+            v.density.as_slice().try_into().expect("field spin channels"));
+        let mut screened = Vec::with_capacity(3);
+        let mut shell_field = Vec::with_capacity(3);
+        for (axis, density) in directions.into_iter().enumerate() {
+            let mut fock = electronic.apply(density)?;
+            let mut shell = electronic.scc.shell_field().clone();
+            if link_orbitals.is_none() {
+                for (sh,&atom) in exchange_input.basis.sh2at.iter().enumerate() {
+                    shell[[sh,0]] -= exchange_input.structure.positions[atom][axis];
+                }
+            }
+            shell_field.push(shell);
+            for (s,matrix) in fock.iter_mut().enumerate() { *matrix += d.operator(s,axis); }
+            screened.push(fock);
+        }
+        let mut bands = Vec::with_capacity(N);
+        for (s,spin) in spins.iter().enumerate() {
+            let fields = std::array::from_fn(|a| spin.to_mo(&screened[a][s]));
+            let density = std::array::from_fn(|a| spin.response_density_mo(amplitudes.slice(s![ranges[s].clone(),a])));
+            bands.push(spin.band_field_weights(fields,&density)?.into_iter());
+        }
+        let exchange_pairs = exchange.field_pair_weights(&exchange_owner,exchange_input,directions,
+            weights.states.each_ref().map(|v| v.qsh[0].view()))?;
+        let mut projection = Matrix::zeros((pairs,6));
+        let mut overlaps = Vec::with_capacity(6);
+        for (lane, (mut extra,mut overlap,mut gradient)) in exchange_pairs.into_iter().enumerate() {
+            let (a,b) = field_pair::FIELD_PAIRS[lane];
+            let bare: [Matrix; N] = std::array::from_fn(|s| {
+                let (p,w) = bands[s].next().expect("six field pairs");
+                overlap -= &w;
+                p
+            });
+            let (j,exchange_gradient) = electronic.apply_and_contract(&bare,&mut overlap)?;
+            if let Some(triple)=&mut cell_hyperpolarizability {
+                for c in 0..3 {
+                    for s in 0..N {
+                        triple[c][a][b]-=ndarray::Zip::from(&bare[s]).and(d.operator(s,c))
+                            .fold(0.,|sum,&p,&f|sum+p*f);
+                    }
+                }
+            }
+            gradient += &exchange_gradient;
+            gradient += &electronic.scc.contract(&bare,&basis.descriptors.first,&mut overlap)?;
+            if let Some(orbitals) = &mut link_orbitals {
+                for (x,f) in extra.iter_mut().zip(orbitals.next().expect("six link derivatives")) { *x+=&f; }
+            } else {
+                for (atom,(&qa,&qb)) in weights.states[a].qat[0].iter().zip(&weights.states[b].qat[0]).enumerate() {
+                    gradient[3*atom+a] -= qb;
+                    gradient[3*atom+b] -= qa;
+                }
+            }
+            for s in 0..N {
+                let spin = &spins[s];
+                extra[s] += &j[s];
+                for ((i,k),fock) in extra[s].indexed_iter_mut() {
+                    let (u,v) = (exchange_input.basis.ao2sh[i], exchange_input.basis.ao2sh[k]);
+                    let pair_weight = 0.5*(weights.shell[[u,lane]]+weights.shell[[v,lane]]);
+                    *fock -= pair_weight * exchange_input.overlap[[i,k]];
+                    overlap[[i,k]] -= pair_weight * state.density[s][[i,k]];
+                    for (left,right) in [(a,b),(b,a)] {
+                        let pot = &shell_field[right];
+                        let mut w = pot[[u,0]]+pot[[v,0]];
+                        if N == 2 { w += (if s==0 {1.0} else {-1.0})*(pot[[u,1]]+pot[[v,1]]); }
+                        overlap[[i,k]] -= 0.5*w*directions[left][s][[i,k]];
+                    }
+                }
+                let chart = spin.metric_chart(&extra[s]);
+                overlap += &spin.metric_to_ao(&spin.metric_density(&chart));
+                let mut col = projection.slice_mut(s![ranges[s].clone(),lane]);
+                spin.add_perturbation(&chart,col.view_mut());
+                spin.remove_chemical_potential(col);
+            }
+            overlaps.push(overlap);
+            weights.cartesian.column_mut(lane).scaled_add(1.0,&gradient);
+        }
+        let metrics: [_;6] = first.contract_panel(|i,j| std::array::from_fn(|p| overlaps[p][[i,j]]));
+        for (mut column,metric) in weights.cartesian.columns_mut().into_iter().zip(metrics) { column += &metric; }
+        if let Some(triple)=&mut cell_hyperpolarizability {
+            for (lane,(a,b)) in field_pair::FIELD_PAIRS.into_iter().enumerate() {
+                for c in 0..3 {
+                    triple[c][a][b]-=projection.column(lane).dot(&amplitudes.column(c));
+                    triple[c][b][a]=triple[c][a][b];
+                }
+            }
+        }
+        pair_source = Some(projection);
+    }
+    let metric_tangent = |k: usize| {
+        let (atom, r) = group.seeds[k];
+        let mut active = (0..3).filter(|&a| r[a] != 0.);
+        let a = active.next().unwrap();
+        let mut sx = first.direction(3 * atom + a);
+        if r[a] != 1. {
+            sx *= r[a];
+        }
+        for a in active {
+            sx.scaled_add(r[a], &first.direction(3 * atom + a));
+        }
         let x_mo: [Matrix; N] = std::array::from_fn(|s| spins[s].metric_chart(&sx));
         let mut ir = [0.0; 3];
         let px = std::array::from_fn(|s| {
@@ -880,16 +1264,59 @@ fn nuclear_response<const N: usize>(
             }
             spins[s].metric_to_ao(&px_mo)
         });
-        (CartesianMetric { overlap: sx, chart: x_mo, dipole: ir }, px)
+        (
+            CartesianMetric {
+                overlap: sx,
+                chart: x_mo,
+                dipole: ir,
+            },
+            px,
+        )
     };
-    let assemble = |x, tangent: CartesianMetric<N>, jpx: [Matrix; N]| -> Result<(Array1<f64>, CartesianColumn)> {
-        let CartesianMetric { overlap: sx, chart: x_mo, dipole: ir } = tangent;
+    let assemble = |x: usize,
+                    tangent: CartesianMetric<N>,
+                    jpx: [Matrix; N]|
+     -> Result<(Array1<f64>, CartesianColumn)> {
+        let CartesianMetric {
+            overlap: sx,
+            chart: x_mo,
+            dipole: ir,
+        } = tangent;
         let mut weight = Matrix::zeros((nao, nao));
         let mut fock_weight = Matrix::zeros((nao, nao));
-        let mut fock_x = core.direction(exchange_input.structure, &basis.descriptors.first, &potential, &sx, x)?;
-        let exchange_x = exchange.direction(&exchange_owner, exchange_input, x, sx.view())?;
-        for (fock, exchange) in fock_x.iter_mut().zip(exchange_x) {
-            *fock += &exchange;
+        let (atom, r) = group.seeds[x];
+        let fock_direction = |a, overlap: &Matrix| -> Result<Vec<Matrix>> {
+            let axis = 3 * atom + a;
+            let mut f = core.direction(
+                exchange_input.structure,
+                &basis.descriptors.first,
+                &potential,
+                overlap,
+                axis,
+            )?;
+            let exchange_x =
+                exchange.direction(&exchange_owner, exchange_input, axis, overlap.view())?;
+            for (v, e) in f.iter_mut().zip(exchange_x) {
+                *v += &e;
+            }
+            Ok(f)
+        };
+        let mut axes = (0..3).filter(|&a| r[a] != 0.);
+        let a = axes.next().unwrap();
+        let mut fock_x = if r[a] == 1. {
+            fock_direction(a, &sx)?
+        } else {
+            let mut f = fock_direction(a, &first.direction(3 * atom + a))?;
+            for v in &mut f {
+                *v *= r[a];
+            }
+            f
+        };
+        for a in axes {
+            let f = fock_direction(a, &first.direction(3 * atom + a))?;
+            for (v, u) in fock_x.iter_mut().zip(f) {
+                v.scaled_add(r[a], &u);
+            }
         }
         let mut source = Array1::zeros(pairs);
         for (s, spin) in spins.iter().enumerate() {
@@ -912,11 +1339,8 @@ fn nuclear_response<const N: usize>(
         if source.iter().any(|v| !v.is_finite()) {
             return Err(Error::Numerical("nonfinite nuclear response source".into()));
         }
-        Ok((source, CartesianColumn {
-            metric: first.contract(weight.view()),
-            metric_cross: first.contract(fock_weight.view()),
-            dipole: ir,
-        }))
+        let [metric, metric_cross] = first.contract_panel(|i, j| [weight[[i, j]], fock_weight[[i, j]]]);
+        Ok((source, CartesianColumn { metric, metric_cross, dipole: ir }))
     };
 
     let contract = |amplitude: ArrayView1<'_, f64>, electronic: &mut ElectronicKernel<'_>| {
@@ -933,18 +1357,58 @@ fn nuclear_response<const N: usize>(
         Ok::<_, Error>(row)
     };
 
-    let mut metric = -weighted_second;
-    let mut cross = Matrix::zeros((dof, dof));
-    let mut relaxation = Matrix::zeros((dof, dof).f());
+    let extent = if hessian_requested {
+        (nseed, dof)
+    } else {
+        (0, 0)
+    };
+    let mut metric_seed = Matrix::zeros(extent);
+    let mut cross_seed = Matrix::zeros(extent);
+    let mut relaxed_seed = Matrix::zeros((extent.1, extent.0).f());
+    let mut dipole_seed = dipole
+        .as_ref()
+        .filter(|_| hessian_requested)
+        .map(|d| group.project_seeds(&d.derivatives));
+    let mut raman_seed = raman
+        .as_ref()
+        .filter(|_| hessian_requested)
+        .map(|w| group.project_seeds(&w.cartesian));
     let rows = CartesianRows {
-        metric: metric.view_mut(),
-        cross: cross.view_mut(),
-        relaxation: relaxation.view_mut().reversed_axes(),
-        dipole: dipole.as_mut().map(|dipole| dipole.derivatives.view_mut()),
+        metric: metric_seed.view_mut(),
+        cross: cross_seed.view_mut(),
+        relaxation: relaxed_seed.view_mut().reversed_axes(),
+        dipole: dipole_seed.as_mut().map(|m| m.view_mut()),
+        raman: raman_seed.as_mut().map(|m| m.view_mut()),
     };
     let mut residual_max = 0.0_f64;
 
-    if let Some(mixed) = cache {
+    let ao_elements = N.saturating_mul(nao).saturating_mul(nao).max(1);
+    let panel_width = (RESPONSE_CACHE_ELEMENTS / ao_elements).max(1).min(nseed.max(1));
+    if let Some((_,amplitudes,RamanMode::FieldAdjoints|RamanMode::BornField)) = &field_data {
+        let mut electronic = build_kernel();
+        if let (Some(w),Some(projection))=(raman.as_mut(),pair_source.as_ref()) {
+            let rhs=projection.select(Axis(1),&group.pairs.0);
+            let (adjoints,residual)=response.solve_panel(&rhs,|p|electronic.apply_panel(p))?;
+            residual_max=residual;
+            let gradients=adjoints.columns().into_iter().map(|a|contract(a,&mut electronic)).collect::<Result<Vec<_>>>()?;
+            for (lane,terms) in group.pairs.1.iter().enumerate() {
+                for &(seed,g,scale) in terms {
+                    let gradient=group.ops[g].rotate_gradient(gradients[seed].view());
+                    w.cartesian.column_mut(lane).scaled_add(-scale,&gradient);
+                }
+            }
+        }
+        let fields = field_mo.as_ref().unwrap();
+        let target = &mut dipole.as_mut().unwrap().derivatives;
+        for a in 0..3 {
+            let mut metric = Matrix::zeros((nao,nao));
+            for (s,spin) in spins.iter().enumerate() {
+                metric += &spin.to_ao(&spin.metric_density(&fields[s][a]));
+            }
+            target.column_mut(a).scaled_add(-1.0,&first.contract(metric.view()));
+            target.column_mut(a).scaled_add(-1.0,&contract(amplitudes.column(a),&mut electronic)?);
+        }
+    } else if let Some(mixed) = cache {
         let mut mixed = mixed;
         let mut electronic = build_kernel();
         let mut rows = rows;
@@ -954,17 +1418,17 @@ fn nuclear_response<const N: usize>(
             target.assign(&source);
             rows.store_geometry(x, column);
         }
-        for x in 0..dof {
-            let rhs = -mixed.slice(s![.., x..=x]).to_owned();
-            let (amplitude, residual) = response.solve(&rhs, |density| electronic.apply(density))?;
+        for start in (0..dof).step_by(panel_width) {
+            let end = (start + panel_width).min(dof);
+            let rhs = -mixed.slice(s![.., start..end]).to_owned();
+            let (amplitudes, residual) = response.solve_panel(&rhs, |panel| electronic.apply_panel(panel))?;
             residual_max = residual_max.max(residual);
-            let amplitude = amplitude.column(0);
-            rows.store_relaxation(x, mixed.t().dot(&amplitude), field_source.as_ref(), amplitude);
+            for (lane, amplitude) in amplitudes.columns().into_iter().enumerate() {
+                rows.store_relaxation(start + lane, mixed.t().dot(&amplitude), field_source.as_ref(), pair_source.as_ref(), amplitude);
+            }
         }
     } else {
-        let ao_elements = N.saturating_mul(nao).saturating_mul(nao).max(1);
-        let panel_width = (RESPONSE_CACHE_ELEMENTS / ao_elements).max(1).min(dof.max(1));
-        let panel_count = dof.div_ceil(panel_width);
+        let panel_count = nseed.div_ceil(panel_width);
         let workers = crate::parallel::thread_count(panel_count, panel_count, 1);
         let run = |start: usize, mut rows: CartesianRows<'_>| -> Result<f64> {
             let mut electronic = build_kernel();
@@ -992,7 +1456,7 @@ fn nuclear_response<const N: usize>(
                 residual_max = residual_max.max(residual);
                 for (lane, amplitude) in amplitudes.columns().into_iter().enumerate() {
                     let relaxed = contract(amplitude, &mut electronic)?;
-                    rows.store_relaxation(row + lane, relaxed, field_source.as_ref(), amplitude);
+                    rows.store_relaxation(row + lane, relaxed, field_source.as_ref(), pair_source.as_ref(), amplitude);
                 }
             }
             Ok(residual_max)
@@ -1008,7 +1472,7 @@ fn nuclear_response<const N: usize>(
                 let mut tasks = Vec::with_capacity(workers);
                 let mut output = Vec::with_capacity(workers);
                 for worker in 0..workers {
-                    let end = (((worker + 1) * panel_count / workers) * panel_width).min(dof);
+                    let end = (((worker + 1) * panel_count / workers) * panel_width).min(nseed);
                     let (head, tail) = rows.split_at(end - start);
                     tasks.push(Mutex::new(Some((start, head))));
                     output.push(Mutex::new(Ok(0.0_f64)));
@@ -1028,14 +1492,51 @@ fn nuclear_response<const N: usize>(
             unreachable!("WASM uses one CPU response worker");
         }
     }
-    // The metric contains the explicit Fock cross derivative on both axes.
-    metric += &cross;
-    metric += &cross.t();
+    let mut metric = -weighted_second;
+    let mut relaxation = relaxed_seed;
+    if hessian_requested {
+        let (m, c) = if cartesian {
+            (metric_seed, cross_seed)
+        } else {
+            relaxation = group.expand_cartesian(relaxation.view());
+            (
+                group.expand_cartesian(metric_seed.t()).reversed_axes(),
+                group.expand_cartesian(cross_seed.t()).reversed_axes(),
+            )
+        };
+        metric += &m;
+        metric += &c;
+        metric += &c.t();
+        if let (Some(d), Some(rows)) = (&mut dipole, dipole_seed) {
+            d.derivatives = if cartesian {
+                rows
+            } else {
+                group.expand_rows(rows.view(), 3)
+            };
+        }
+        if let (Some(w), Some(rows)) = (&mut raman, raman_seed) {
+            w.cartesian = if cartesian {
+                rows
+            } else {
+                group.expand_rows(rows.view(), 6)
+            };
+        }
+    }
+    let raman = raman.map(|w| {
+        let mut tensor = ndarray::Array3::zeros((dof,3,3));
+        for (lane,(a,b)) in field_pair::FIELD_PAIRS.into_iter().enumerate() {
+            let derivative = -&w.cartesian.column(lane);
+            tensor.slice_mut(s![..,a,b]).assign(&derivative);
+            tensor.slice_mut(s![..,b,a]).assign(&derivative);
+        }
+        tensor
+    });
     let dipole = dipole.map_or_else(|| Matrix::zeros((0, 3)), |d| d.derivatives);
     if relaxation
         .iter()
         .chain(metric.iter())
         .chain(dipole.iter())
+        .chain(raman.iter().flat_map(|tensor| tensor.iter()))
         .any(|v| !v.is_finite())
     {
         return Err(Error::Numerical("nonfinite nuclear response output".into()));
@@ -1046,6 +1547,9 @@ fn nuclear_response<const N: usize>(
         metric,
         fixed_density_terms,
         dipole_derivatives: dipole,
+        polarizability:field_data.map(|(alpha,_,_)|alpha),
+        polarizability_derivatives:raman,
+        cell_hyperpolarizability,
         residual_max,
     })
 }
@@ -1076,12 +1580,15 @@ mod tests {
         let mut calculation = method.prepare(water).unwrap();
         let reference = calculation.converged_nuclear_energy(&options).unwrap();
         let run = |limit| {
+            let group=symmetry::ResponseGroup::discover(&calculation,|g,_| {
+                g.atoms.iter().enumerate().all(|(i,&j)|i==j) && (g.rotation-nalgebra::Matrix3::identity()).amax()<1e-12
+            }).unwrap();
             let NuclearReference::Unrestricted(_, spins, dipole) =
-                calculation.nuclear_reference(&options, &mut Default::default()).unwrap()
+                calculation.nuclear_reference(&options, &mut Default::default(), &group).unwrap()
             else {
                 panic!("expected unrestricted g-xTB reference");
             };
-            nuclear_response(spins, dipole, &calculation, reference.clone(), limit, None).unwrap()
+            nuclear_response(spins, dipole, &calculation, reference.clone(), limit, None, group).unwrap()
         };
         let cached = run(RESPONSE_CACHE_ELEMENTS);
         let streamed = run(0);
@@ -1147,8 +1654,12 @@ mod tests {
 fn explicit_dipole(
     charges: &Array1<f64>,
     fock: [Matrix; 3],
+    nuclear_derivatives: bool,
     mut lowering: impl FnMut(usize) -> Result<Matrix>,
 ) -> Result<DipoleResponse> {
+    if !nuclear_derivatives {
+        return Ok(DipoleResponse { fock, beta:None, links:None, derivatives: Matrix::zeros((0, 3)), fields: None });
+    }
     let mut result = Matrix::zeros((3 * charges.len(), 3));
     for beta in 0..3 {
         let integral = lowering(beta)?;
@@ -1161,7 +1672,10 @@ fn explicit_dipole(
     }
     Ok(DipoleResponse {
         fock,
+        beta:None,
+        links:None,
         derivatives: result,
+        fields: None,
     })
 }
 
@@ -1185,7 +1699,84 @@ impl GxtbCalculation {
         options: &ScfOptions,
     ) -> Result<NuclearOrbitalResponse> {
         let energy = self.converged_nuclear_energy(options)?;
-        self.nuclear_response_at_energy(options, energy)
+        self.nuclear_response_at_energy(options, energy, None)
+    }
+
+    /// Share the nuclear and electric amplitudes between the Hessian, IR and Raman.
+    pub fn molecular_vibration_response(&mut self, options: &ScfOptions) -> Result<NuclearOrbitalResponse> {
+        self.converged_nuclear_energy(options)?;
+        self.retained_molecular_vibration_response(options)
+    }
+
+    pub fn retained_molecular_vibration_response(&mut self, options: &ScfOptions) -> Result<NuclearOrbitalResponse> {
+        if self.structure().periodic!=PeriodicBoundary::None {
+            return Err(Error::UnsupportedProperty("molecular vibrations require a nonperiodic structure".into()));
+        }
+        let energy = self.accepted_energy()?;
+        self.nuclear_response_at_energy(options, energy, Some(RamanMode::NuclearAmplitudes))
+    }
+
+    /// Return alpha, the dipole derivative and the polarizability derivative in atomic units.
+    pub fn periodic_vibration_response(&mut self, options:&ScfOptions) -> Result<NuclearOrbitalResponse> {
+        self.converged_nuclear_energy(options)?;
+        self.retained_periodic_vibration_response(options)
+    }
+
+    pub fn retained_periodic_vibration_response(&mut self, options:&ScfOptions) -> Result<NuclearOrbitalResponse> {
+        if self.structure().periodic!=PeriodicBoundary::Bulk {
+            return Err(Error::UnsupportedProperty("Gamma vibrations require a three-dimensional cell".into()));
+        }
+        let energy=self.accepted_energy()?;
+        self.nuclear_response_at_energy(options,energy,Some(RamanMode::NuclearAmplitudes))
+    }
+
+    pub fn retained_periodic_raman_response(&mut self, options:&ScfOptions)
+        -> Result<(MolecularPolarizability,Matrix,ndarray::Array3<f64>,[[[f64;3];3];3])> {
+        if self.structure().periodic!=PeriodicBoundary::Bulk {
+            return Err(Error::UnsupportedProperty("Gamma Raman requires a three-dimensional cell".into()));
+        }
+        let energy=self.accepted_energy()?;
+        let response=self.nuclear_response_at_energy(options,energy,Some(RamanMode::FieldAdjoints))?;
+        let alpha=response.polarizability.expect("Gamma polarizability");
+        let derivative=response.polarizability_derivatives.expect("Gamma Raman");
+        Ok((alpha,response.dipole_derivatives,derivative,response.cell_hyperpolarizability.expect("Gamma electric response")))
+    }
+
+    pub fn retained_periodic_electric_response(&mut self, options:&ScfOptions)
+        -> Result<(MolecularPolarizability,Matrix)> {
+        let response=self.gamma_born_response(options,RamanMode::BornField)?;
+        Ok((response.polarizability.expect("Gamma polarizability"),response.dipole_derivatives))
+    }
+
+    pub fn retained_nuclear_response_with_born(&mut self, options:&ScfOptions) -> Result<NuclearOrbitalResponse> {
+        self.gamma_born_response(options,RamanMode::BornNuclear)
+    }
+
+    fn gamma_born_response(&mut self,options:&ScfOptions,mode:RamanMode) -> Result<NuclearOrbitalResponse> {
+        if self.structure().periodic!=PeriodicBoundary::Bulk {
+            return Err(Error::UnsupportedProperty("Born charges require a three-dimensional cell".into()));
+        }
+        let energy=self.accepted_energy()?;
+        self.nuclear_response_at_energy(options,energy,Some(mode))
+    }
+
+    /// Return alpha, the dipole derivative and the polarizability derivative in atomic units.
+    pub fn molecular_raman_response(&mut self, options: &ScfOptions)
+        -> Result<(MolecularPolarizability, Matrix, ndarray::Array3<f64>)> {
+        self.converged_nuclear_energy(options)?;
+        self.retained_molecular_raman_response(options)
+    }
+
+    pub fn retained_molecular_raman_response(&mut self, options: &ScfOptions)
+        -> Result<(MolecularPolarizability, Matrix, ndarray::Array3<f64>)> {
+        if self.structure().periodic!=PeriodicBoundary::None {
+            return Err(Error::UnsupportedProperty("molecular Raman requires a nonperiodic structure".into()));
+        }
+        let energy = self.accepted_energy()?;
+        let result = self.nuclear_response_at_energy(options,energy,Some(RamanMode::FieldAdjoints))?;
+        let alpha=result.polarizability.expect("molecular polarizability");
+        let derivative=result.polarizability_derivatives.expect("molecular Raman response");
+        Ok((alpha,result.dipole_derivatives,derivative))
     }
 
     /// Evaluate the Hessian at the accepted state with the same numerical settings.
@@ -1194,20 +1785,76 @@ impl GxtbCalculation {
             return Err(Error::UnsupportedProperty("unsupported retained nuclear response".into()));
         }
         let energy = self.accepted_energy()?;
-        self.nuclear_response_at_energy(options, energy)
+        self.nuclear_response_at_energy(options, energy, None)
     }
 
-    fn nuclear_response_at_energy(&mut self, options: &ScfOptions, energy: EnergyResult) -> Result<NuclearOrbitalResponse> {
-        let interaction = self.interaction_curvature()?;
-        self.with_response_interactions(|calc, cache| match calc.nuclear_reference(options, cache)? {
-            NuclearReference::Restricted(operator, spins, dipole) => {
-                drop(operator);
-                nuclear_response(spins, dipole, calc, energy, RESPONSE_CACHE_ELEMENTS, interaction)
-            }
-            NuclearReference::Unrestricted(operator, spins, dipole) => {
-                drop(operator);
-                nuclear_response(spins, dipole, calc, energy, RESPONSE_CACHE_ELEMENTS, interaction)
-            }
+    fn nuclear_response_at_energy(
+        &mut self,
+        options: &ScfOptions,
+        energy: EnergyResult,
+        raman: Option<RamanMode>,
+    ) -> Result<NuclearOrbitalResponse> {
+        if raman.is_some() && self.structure().periodic == PeriodicBoundary::Bulk {
+            self.check_gamma_occupations()?;
+        }
+        if raman.is_some() && !self.supports_nuclear_hessian(options) {
+            return Err(Error::UnsupportedProperty(
+                "Raman requires analytical g-xTB nuclear response".into(),
+            ));
+        }
+        let hessian = !matches!(raman, Some(RamanMode::FieldAdjoints | RamanMode::BornField));
+        let links = if raman.is_some() && self.structure().periodic == PeriodicBoundary::Bulk {
+            Some(berry::Links::new(self.prepared_nuclear_structure())?)
+        } else {
+            None
+        };
+        let charge =
+            self.with_response_interactions(|calc, cache| calc.response_charge_kernel(cache))?;
+        let group = symmetry::ResponseGroup::discover(self, |g, t| {
+            charge
+                .as_ref()
+                .is_none_or(|c| g.preserves_charge_kernel(c, t))
+        })?;
+        crate::diagnostics::with_trace_sink(options.trace_sink, || {
+            group.with_reference(self, |calc, group| {
+                let interaction = calc.interaction_curvature(hessian)?;
+                calc.with_response_interactions(|calc, cache| {
+                    let reference = calc.nuclear_reference(options, cache, &group)?;
+                    let group = group.for_perturbations(
+                        calc,
+                        links.as_ref(),
+                        calc.temperature(options.electronic_temperature)? > 0.,
+                        interaction.as_ref(),
+                        128. * f64::EPSILON * (calc.basis().nao.max(16) as f64),
+                    )?;
+                    match reference {
+                        NuclearReference::Restricted(op, spins, dipole) => nuclear_properties(
+                            op,
+                            spins,
+                            dipole,
+                            calc,
+                            cache,
+                            energy,
+                            interaction,
+                            raman,
+                            group,
+                            links,
+                        ),
+                        NuclearReference::Unrestricted(op, spins, dipole) => nuclear_properties(
+                            op,
+                            spins,
+                            dipole,
+                            calc,
+                            cache,
+                            energy,
+                            interaction,
+                            raman,
+                            group,
+                            links,
+                        ),
+                    }
+                })
+            })
         })
     }
 
@@ -1233,12 +1880,40 @@ impl GxtbCalculation {
             || self.last_total_energy().is_none() {
             return Err(Error::UnsupportedProperty("dipole derivatives require an accepted molecular reference".into()));
         }
-        self.with_response_interactions(|calc, cache| match calc.nuclear_reference(options,cache)? {
-            NuclearReference::Restricted(mut op, spins, Some(dipole)) =>
-                op.with_interactions(cache, |op| dipole_adjoint(op, spins, dipole)),
-            NuclearReference::Unrestricted(mut op, spins, Some(dipole)) =>
-                op.with_interactions(cache, |op| dipole_adjoint(op, spins, dipole)),
-            _ => Err(Error::Numerical("missing molecular dipole response".into())),
+        self.molecular_field_response(options, true).map(|(_, derivatives)| derivatives)
+    }
+
+    pub(in crate::xtb::gxtb) fn molecular_field_response(
+        &mut self,
+        options: &ScfOptions,
+        nuclear_derivatives: bool,
+    ) -> Result<(MolecularPolarizability, Matrix)> {
+        let charge = self.with_response_interactions(|c, cache| c.response_charge_kernel(cache))?;
+        let group = symmetry::ResponseGroup::discover(self, |op, t| {
+            charge
+                .as_ref()
+                .is_none_or(|m| op.preserves_charge_kernel(m, t))
+                && options.external_electric_field.is_none_or(|f| {
+                    let v = nalgebra::Vector3::from(f);
+                    (op.rotation * v - v).norm() <= t * v.norm()
+                })
+        })?;
+        crate::diagnostics::with_trace_sink(options.trace_sink, || {
+            group.with_reference(self, |c, group| {
+                c.with_response_interactions(|calc, cache| {
+                    match calc.field_reference(options, cache, nuclear_derivatives, &group)? {
+                        NuclearReference::Restricted(mut op, spins, Some(dipole)) => op
+                            .with_interactions(cache, |op| {
+                                field_response(calc, &group, op, spins, dipole)
+                            }),
+                        NuclearReference::Unrestricted(mut op, spins, Some(dipole)) => op
+                            .with_interactions(cache, |op| {
+                                field_response(calc, &group, op, spins, dipole)
+                            }),
+                        _ => Err(Error::Numerical("missing molecular dipole response".into())),
+                    }
+                })
+            })
         })
     }
 
@@ -1262,7 +1937,15 @@ impl GxtbCalculation {
         Ok(energy)
     }
 
-    fn nuclear_reference(&self, options: &ScfOptions, cache:&mut crate::container::ContainerCache) -> Result<NuclearReference<'_>> {
+    fn nuclear_reference(&self, options: &ScfOptions, cache:&mut crate::container::ContainerCache, group: &symmetry::ResponseGroup) -> Result<NuclearReference<'_>> {
+        self.field_reference(options, cache, false, group)
+    }
+
+    fn field_reference(
+        &self, options: &ScfOptions, cache: &mut crate::container::ContainerCache,
+        nuclear_derivatives: bool,
+        group: &symmetry::ResponseGroup,
+    ) -> Result<NuclearReference<'_>> {
         let kt = self.temperature(options.electronic_temperature)?;
         let molecular = self.structure().periodic == PeriodicBoundary::None;
         let state = self
@@ -1276,11 +1959,11 @@ impl GxtbCalculation {
         match state.density.as_slice() {
             [p] if state.nel[0] == state.nel[1] => {
                 let mut op = self.fock_response(p, options)?;
-                let spin = SpinOrbitals::new(&op.with_interactions(cache, |op| op.fock())?, &op.overlap()?, state.nel[0], 2.0, kt)?;
+                let spin = SpinOrbitals::new(&group.project_matrix(&op.with_interactions(cache, |op| op.fock())?), &op.overlap()?, state.nel[0], 2.0, kt)?;
                 let dipole = if molecular {
                     let fields = op.unit_field_focks()?;
                     let charges = op.state().qat[0].clone();
-                    Some(explicit_dipole(&charges, fields, |beta| {
+                    Some(explicit_dipole(&charges, fields, nuclear_derivatives, |beta| {
                         Ok(op.unit_field_ao_lowering_gradient(p, beta)?.gradient)
                     })?)
                 } else {
@@ -1292,14 +1975,14 @@ impl GxtbCalculation {
                 let mut op = self.unrestricted_fock_response(&[pa.clone(), pb.clone()], options)?;
                 let (f, overlap) = (op.with_interactions(cache, |op| op.focks())?, op.overlap()?);
                 let spins = [
-                    SpinOrbitals::new(&f[0], &overlap, state.nel[0], 1.0, kt)?,
-                    SpinOrbitals::new(&f[1], &overlap, state.nel[1], 1.0, kt)?,
+                    SpinOrbitals::new(&group.project_matrix(&f[0]), &overlap, state.nel[0], 1.0, kt)?,
+                    SpinOrbitals::new(&group.project_matrix(&f[1]), &overlap, state.nel[1], 1.0, kt)?,
                 ];
                 let dipole = if molecular {
                     let fields = op.unit_field_focks()?;
                     let total = pa + pb;
                     let charges = op.state().qat[0].clone();
-                    Some(explicit_dipole(&charges, fields, |beta| {
+                    Some(explicit_dipole(&charges, fields, nuclear_derivatives, |beta| {
                         Ok(op.unit_field_ao_lowering_gradient(&total, beta)?.gradient)
                     })?)
                 } else {

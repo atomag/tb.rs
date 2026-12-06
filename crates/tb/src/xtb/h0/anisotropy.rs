@@ -207,11 +207,11 @@ pub fn gxtb_h0_anisotropy_field(structure: &Structure) -> Result<Array2<Real>> {
 /// derivative has field components in rows and nuclear coordinates in columns.
 pub(crate) fn gxtb_h0_anisotropy_field_curvature(
     structure: &Structure,
-    adjoint: ArrayView2<'_, Real>,
+    adjoint: Option<ArrayView2<'_, Real>>,
 ) -> Result<(Array2<Real>, Array2<Real>)> {
     let n = structure.natoms;
     let mut first = Array2::zeros((3 * n, 3 * n));
-    let mut second = Array2::zeros((3 * n, 3 * n));
+    let mut second = Array2::zeros(if adjoint.is_some() { first.dim() } else { (0, 0) });
     let cutoff2 = GXTB_H0_ANISOTROPY_CUTOFF.powi(2);
     let k = GXTB_H0_ANISOTROPY_STEEPNESS;
     let translations =
@@ -223,7 +223,7 @@ pub(crate) fn gxtb_h0_anisotropy_field_curvature(
             let zj = usize::from(ej.atomic_number());
             let scale = gxtb_h0_anisotropy_pair_scale(zi, zj)?;
             let reference = gxtb_h0_anisotropy_reference_distance(zi, zj)?;
-            let adjoint_delta = &adjoint.row(j) - &adjoint.row(i);
+            let adjoint_delta = adjoint.map(|w| &w.row(j) - &w.row(i));
             for translation in translations.rows() {
                 let mut v = structure.positions[i] - structure.positions[j];
                 for a in 0..3 {
@@ -244,19 +244,20 @@ pub(crate) fn gxtb_h0_anisotropy_field_curvature(
                 let g = 0.5 * scale * (1.0 + libm::erf(-t));
                 let g1 = -scale * k / std::f64::consts::PI.sqrt() * (-t * t).exp();
                 let g2 = -2.0 * k * t * g1;
-                let dot: Real = adjoint_delta.iter().zip(v.iter()).map(|(a, b)| a * b).sum();
+                let dot = adjoint_delta.as_ref().map(|w| w.iter().zip(v.iter()).map(|(a,b)| a*b).sum::<Real>());
                 let tangent = g1 / r;
                 for a in 0..3 {
                     for b in 0..3 {
                         let identity = Real::from(a == b);
                         let uv = unit[a] * unit[b];
                         let d = g * identity + g1 * r * uv;
-                        let h = dot * ((g2 - tangent) * uv + tangent * identity)
-                            + g1 * (adjoint_delta[a] * unit[b] + adjoint_delta[b] * unit[a]);
                         first[[3 * i + a, 3 * i + b]] -= d;
                         first[[3 * j + a, 3 * j + b]] -= d;
                         first[[3 * i + a, 3 * j + b]] += d;
                         first[[3 * j + a, 3 * i + b]] += d;
+                        let (Some(w), Some(dot)) = (&adjoint_delta, dot) else { continue };
+                        let h = dot * ((g2 - tangent) * uv + tangent * identity)
+                            + g1 * (w[a] * unit[b] + w[b] * unit[a]);
                         second[[3 * i + a, 3 * i + b]] += h;
                         second[[3 * j + a, 3 * j + b]] += h;
                         second[[3 * i + a, 3 * j + b]] -= h;

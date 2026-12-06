@@ -1,4 +1,5 @@
 use super::*;
+use crate::xtb::gxtb::calculation::RamanWeights;
 use crate::coulomb::shell::ShellPairCurvature;
 use crate::xtb::gxtb::orbital_response::NuclearEnergyTerm;
 use mctc::hyperdual::HyperDual;
@@ -45,13 +46,13 @@ impl ScreenedCoulombCache {
         reference: ArrayView1<'_, Real>,
     ) -> Result<NuclearEnergyTerm> {
         Ok(self.cartesian_response(
-            model, structure, basis, cn, cn_first, charges, charge_first, reference,
+            model, structure, basis, cn, cn_first, charges, charge_first, reference, None, true,
             |weight, hessian| add_charge_curvature(weight, cn_second, hessian),
             |weight, hessian| add_charge_curvature(weight, charge_second, hessian),
         )?.term)
     }
 
-    pub(crate) fn cartesian_response(
+    pub(in crate::xtb::gxtb) fn cartesian_response(
         &self,
         model: &SecondOrder,
         structure: &Structure,
@@ -61,6 +62,8 @@ impl ScreenedCoulombCache {
         charges: ArrayView1<'_, Real>,
         charge_first: ArrayView2<'_, Real>,
         reference: ArrayView1<'_, Real>,
+        raman: Option<&mut RamanWeights>,
+        hessian_requested: bool,
         cn_curvature: impl FnOnce(ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
         charge_curvature: impl FnOnce(ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
     ) -> Result<ShellPairResponse> {
@@ -72,7 +75,7 @@ impl ScreenedCoulombCache {
         }
         let pairs =
             self.inner
-                .shell_pair_curvatures(model.effective_coulomb(), structure, basis)?;
+                .shell_pair_curvatures(model.effective_coulomb(), structure, basis, hessian_requested)?;
         contract_pairs(
             model,
             structure,
@@ -83,11 +86,12 @@ impl ScreenedCoulombCache {
             charge_first,
             cn_curvature,
             charge_curvature,
+            raman, hessian_requested, None,
             |[s, t], [i, j], [x, y], [qs, qt], h| {
                 let gamma = h.recip();
                 let kernel = pairs[s * (s + 1) / 2 + t].project(i, j, x, y, gamma);
                 let offsite = if i == j { kernel - gamma } else { kernel };
-                kernel * qs * qt + offsite * (qs * reference[t] + qt * reference[s])
+                (screened_pair_energy(kernel, qs, qt) + offsite * (qs * reference[t] + qt * reference[s]), kernel)
             },
         )
     }
@@ -112,13 +116,13 @@ impl ThirdOrder {
         charge_second: ArrayView3<'_, Real>,
     ) -> Result<NuclearEnergyTerm> {
         Ok(self.cartesian_response(
-            model, structure, basis, translations, cn, cn_first, charges, charge_first,
+            model, structure, basis, translations, cn, cn_first, charges, charge_first, None, true,
             |weight, hessian| add_charge_curvature(weight, cn_second, hessian),
             |weight, hessian| add_charge_curvature(weight, charge_second, hessian),
         )?.term)
     }
 
-    pub(crate) fn cartesian_response(
+    pub(in crate::xtb::gxtb) fn cartesian_response(
         &self,
         model: &SecondOrder,
         structure: &Structure,
@@ -128,13 +132,15 @@ impl ThirdOrder {
         cn_first: ArrayView2<'_, Real>,
         charges: ArrayView1<'_, Real>,
         charge_first: ArrayView2<'_, Real>,
+        raman: Option<&mut RamanWeights>,
+        hessian_requested: bool,
         cn_curvature: impl FnOnce(ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
         charge_curvature: impl FnOnce(ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
     ) -> Result<ShellPairResponse> {
         validate_gxtb_shell_tb_inputs("Cartesian curvature", structure, basis, cn)?;
         validate_tb3_translations(translations)?;
         validate_tb3_shell_charges(self, basis, charges)?;
-        let pairs = self.tau_curvatures(model, structure, basis, translations)?;
+        let pairs = self.tau_curvatures(model, structure, basis, translations, hessian_requested)?;
         contract_pairs(
             model,
             structure,
@@ -145,13 +151,11 @@ impl ThirdOrder {
             charge_first,
             cn_curvature,
             charge_curvature,
+            raman, hessian_requested, Some(self.shell_hubbard_derivatives.view()),
             |[s, t], [i, j], [x, y], [qs, qt], h| {
                 let tau = pairs[s * (s + 1) / 2 + t].project(i, j, x, y, h);
-                qs * qt
-                    * tau
-                    * (qs * self.shell_hubbard_derivatives[s]
-                        + qt * self.shell_hubbard_derivatives[t])
-                    * (1.0 / 3.0)
+                (directed_cubic_energy(qs * qs, qt, self.shell_hubbard_derivatives[s], tau)
+                    + directed_cubic_energy(qt * qt, qs, self.shell_hubbard_derivatives[t], tau), tau)
             },
         )
     }
@@ -162,6 +166,7 @@ impl ThirdOrder {
         structure: &Structure,
         basis: &BasisSet,
         translations: ArrayView2<'_, Real>,
+        hessian_requested: bool,
     ) -> Result<Vec<ShellPairCurvature>> {
         let zero = Array2::zeros((1, 3));
         let translations = if translations.nrows() == 0 {
@@ -207,7 +212,7 @@ impl ThirdOrder {
                                 HyperDual::constant(h),
                                 HyperDual {
                                     x: inverse_h,
-                                    y: inverse_h,
+                                    y: if hessian_requested { inverse_h } else { 0. },
                                     ..HyperDual::constant(r)
                                 },
                             );
@@ -220,6 +225,7 @@ impl ThirdOrder {
                                     tau.x * h,
                                     tau.xy * h * h,
                                     tau.xy * h * r + tau.x,
+                                    hessian_requested,
                                 );
                             }
                         }
@@ -242,7 +248,10 @@ fn contract_pairs(
     charge_first: ArrayView2<'_, Real>,
     cn_curvature: impl FnOnce(ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
     charge_curvature: impl FnOnce(ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
-    pair_energy: impl Fn([usize; 2], [usize; 2], [usize; 2], [HyperDual; 2], HyperDual) -> HyperDual,
+    mut raman: Option<&mut RamanWeights>,
+    hessian_requested: bool,
+    hubbard: Option<ArrayView1<'_, Real>>,
+    pair_energy: impl Fn([usize; 2], [usize; 2], [usize; 2], [HyperDual; 2], HyperDual) -> (HyperDual,HyperDual),
 ) -> Result<ShellPairResponse> {
     let n = structure.natoms;
     let d = 3 * n;
@@ -271,12 +280,15 @@ fn contract_pairs(
     let extent = d + n + ns;
     let mut energy = 0.0;
     let mut first = Array1::<Real>::zeros(extent);
-    let mut second = Array2::<Real>::zeros((extent, extent));
+    let row_start = if hessian_requested { 0 } else { d + n };
+    let mut second = Array2::<Real>::zeros((extent - row_start, extent));
+    let mut cn_weights = raman.as_ref().map(|_| Array2::zeros((n,6)));
     for s in 0..ns {
         let i = basis.sh2at[s];
         for t in 0..=s {
             let j = basis.sh2at[t];
             let multiplicity = if s == t { 0.5 } else { 1.0 };
+            let mut kernel_weights = [0.0; 6];
             let slots = |local| match local {
                 0..=2 => [(3 * i + local, 1.0), (3 * j + local, -1.0)],
                 3 => [(d + i, 1.0), (0, 0.0)],
@@ -285,7 +297,9 @@ fn contract_pairs(
                 _ => [(d + n + t, 1.0), (0, 0.0)],
             };
             for x in 0..7 {
-                for y in 0..=x {
+                // Geometry directions need only their slope for the explicit Raman weight.
+                let first_y = if !hessian_requested && x < 5 { x } else { 0 };
+                for y in first_y..=x {
                     let seed = |value, slot| HyperDual {
                         value,
                         x: Real::from(x == slot),
@@ -297,13 +311,43 @@ fn contract_pairs(
                         seed(cn[atom], slot).compose(value, first, second).recip()
                     };
                     let cartesian = |slot| if slot < 3 { 3 * i + slot } else { d };
-                    let value = pair_energy(
+                    let (value, kernel) = pair_energy(
                         [s, t],
                         [i, j],
                         [cartesian(x), cartesian(y)],
                         [seed(charges[s], 5), seed(charges[t], 6)],
                         (inverse(s, i, 3) + inverse(t, j, 4)) * 0.5,
-                    ) * multiplicity;
+                    );
+                    let value = value * multiplicity;
+                    if let Some(w) = raman.as_deref_mut() {
+                        if x == 0 {
+                            let field = w.states.each_ref().map(|v| [v.qsh[0][s], v.qsh[0][t]]);
+                            let k = usize::from(hubbard.is_some());
+                            let mut coefficients = [0.0; 2];
+                            coefficients[k] = kernel.value;
+                            let h = hubbard.map_or([0.0; 2], |v| [v[s],v[t]]);
+                            let mut dq = [[0.0; 2]; 6];
+                            let mut dg = [[0.0; 2]; 6];
+                            tb_gxtb_scalar::tb23::gxtb_raman_tb23(&[charges[s],charges[t]],
+                                &coefficients,&h,&field,&mut dq,&mut dg);
+                            for lane in 0..6 {
+                                w.shell[[s,lane]] += multiplicity * dq[lane][0];
+                                w.shell[[t,lane]] += multiplicity * dq[lane][1];
+                                kernel_weights[lane] = multiplicity * dg[lane][k];
+                            }
+                        }
+                        if x == y && x < 5 {
+                            for lane in 0..6 {
+                                let g = kernel_weights[lane] * kernel.x;
+                                if x < 3 {
+                                    w.cartesian[[3*i+x,lane]] += g;
+                                    w.cartesian[[3*j+x,lane]] -= g;
+                                } else {
+                                    cn_weights.as_mut().unwrap()[[if x == 3 {i} else {j},lane]] += g;
+                                }
+                            }
+                        }
+                    }
                     if x == 0 {
                         energy += value.value;
                     }
@@ -313,15 +357,18 @@ fn contract_pairs(
                         }
                         for (b, sb) in slots(y) {
                             let v = sa * sb * value.xy;
-                            second[[a, b]] += v;
-                            if x != y {
-                                second[[b, a]] += v;
+                            if a >= row_start { second[[a - row_start, b]] += v; }
+                            if x != y && b >= row_start {
+                                second[[b - row_start, a]] += v;
                             }
                         }
                     }
                 }
             }
         }
+    }
+    if let (Some(w), Some(cn)) = (raman, cn_weights) {
+        w.cartesian += &cn_first.t().dot(&cn);
     }
     let jacobian = Array2::from_shape_fn((extent, d), |(a, x)| {
         if a < d {
@@ -332,19 +379,23 @@ fn contract_pairs(
             charge_first[[a - d - n, x]]
         }
     });
-    let gradient = jacobian.t().dot(&first);
     let mixed = second.dot(&jacobian);
-    let mut hessian = jacobian.t().dot(&mixed);
-    cn_curvature(first.slice(s![d..d + n]), &mut hessian)?;
     let potential = first.slice(s![d + n..]).to_owned();
-    charge_curvature(potential.view(), &mut hessian)?;
+    let (gradient, hessian) = if hessian_requested {
+        let mut hessian = jacobian.t().dot(&mixed);
+        cn_curvature(first.slice(s![d..d + n]), &mut hessian)?;
+        charge_curvature(potential.view(), &mut hessian)?;
+        (jacobian.t().dot(&first), hessian)
+    } else {
+        (Array1::zeros(0), Array2::zeros((0, 0)))
+    };
     if !energy.is_finite() || gradient.iter().chain(&hessian).any(|v| !v.is_finite()) {
         return Err(Error::Numerical("nonfinite shell Cartesian curvature".into()));
     }
     Ok(ShellPairResponse {
         term: NuclearEnergyTerm { energy, gradient, hessian },
         potential,
-        potential_first: mixed.slice(s![d + n.., ..]).to_owned(),
-        potential_kernel: second.slice(s![d + n.., d + n..]).to_owned(),
+        potential_first: mixed.slice(s![d + n - row_start.., ..]).to_owned(),
+        potential_kernel: second.slice(s![d + n - row_start.., d + n..]).to_owned(),
     })
 }

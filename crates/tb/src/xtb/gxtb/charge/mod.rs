@@ -35,18 +35,14 @@ use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, ArrayView3, ArrayV
 #[cfg(feature = "runtime-diagnostics")]
 pub const GXTB_SHELL_TB_POTENTIAL_TRACE_ENV: &str = "TB_DEBUG_GXTB_SHELL_TB_POTENTIAL";
 
-/// Closed-binary literal passed into `new_onsite_firstorder` as the erf scale.
-pub const GXTB_TB1_ERF_SCALE: Real = 1.0;
-
-/// Closed-binary literal passed into `new_onsite_firstorder` as the damping
-/// strength for the discontinuity correction.  The generic first-order kernel
-/// applies it as `0.5 * k_dis * (erf(q-k_s) + erf(q+k_s))`, so this value is
-/// intentionally not doubled to mimic the printed SI Eq. 83b form.
-pub const GXTB_TB1_DAMPING_STRENGTH: Real = 0.025;
-
-/// Closed-binary literal passed into `new_onsite_firstorder` as the charge
-/// offset `k^(1),s` in SI Eq. 83b.
-pub const GXTB_TB1_CHARGE_OFFSET: Real = 0.666666666;
+pub use tb_gxtb_scalar::energy::{
+    gxtb_tb1_discontinuity_switch, GXTB_TB1_CHARGE_OFFSET, GXTB_TB1_DAMPING_STRENGTH,
+    GXTB_TB1_ERF_SCALE,
+};
+use tb_gxtb_scalar::energy::{onsite_shell_energy, directed_cubic_energy, screened_pair_energy,
+    quartic_shell_energy};
+#[cfg(feature = "gxtb-audit")]
+use tb_gxtb_scalar::energy::gxtb_tb1_discontinuity_switch_with_weight;
 
 /// Closed-binary epsilon used before the square-root CN scaling in the TB1
 /// onsite potential.  The paper prints Eq. 84 as linear in CN, but the closed
@@ -1009,10 +1005,11 @@ impl Expansion {
         // chemical potential without the derivative of the switch (SI Eq. 83).
         let offsite = self.cached_first_order_offsite_potential();
         for (shell, &atom) in basis.sh2at.iter().enumerate() {
-            let onsite = self.first_order.onsite_chemical_potential[shell]
-                * gxtb_tb1_discontinuity_switch(qat[atom]);
-            energies[atom] += qsh[shell]
-                * (onsite + offsite[shell] + v2[shell] / 2.0 + v3[shell] / 3.0 + v4[shell] / 4.0);
+            let onsite = onsite_shell_energy(
+                self.first_order.onsite_chemical_potential[shell], qat[atom], qsh[shell],
+            );
+            energies[atom] += onsite + qsh[shell]
+                * (offsite[shell] + v2[shell] / 2.0 + v3[shell] / 3.0 + v4[shell] / 4.0);
         }
         Ok(())
     }
@@ -1715,9 +1712,9 @@ impl FirstOrder {
         let mut energy = 0.0;
         for ish in 0..basis.nsh {
             let iat = basis.sh2at[ish];
-            energy += self.onsite_chemical_potential[ish]
-                * gxtb_tb1_discontinuity_switch(atomic_charges[iat])
-                * shell_charges[ish];
+            energy += onsite_shell_energy(
+                self.onsite_chemical_potential[ish], atomic_charges[iat], shell_charges[ish],
+            );
         }
         Ok(energy)
     }
@@ -2474,7 +2471,7 @@ impl ThirdOrder {
             let gamma_i = self.shell_hubbard_derivatives[ish];
             let qi2 = qi * qi;
             for jsh in 0..basis.nsh {
-                energy += gamma_i * self.tau_matrix[[ish, jsh]] * qi2 * shell_charges[jsh] / 3.0;
+                energy += directed_cubic_energy(qi2, shell_charges[jsh], gamma_i, self.tau_matrix[[ish, jsh]]);
             }
         }
         Ok(energy)
@@ -2776,7 +2773,7 @@ impl FourthOrder {
         Ok(shell_charges
             .iter()
             .zip(derivatives.iter())
-            .map(|(&charge, &derivative)| charge.powi(4) * derivative / 24.0)
+            .map(|(&charge, &derivative)| quartic_shell_energy(charge, derivative))
             .sum())
     }
 
@@ -2872,13 +2869,6 @@ pub fn gxtb_tb1_reference_shell_charge(atomic_number: usize, shell: usize) -> Op
     )
 }
 
-/// Current-release first-order discontinuity switch `f^(1)(q_A)`.
-///
-/// The maintained implementation uses the half-weighted symmetric error-function gate.
-pub fn gxtb_tb1_discontinuity_switch(charge: Real) -> Real {
-    gxtb_tb1_discontinuity_switch_with_weight(0.5, charge)
-}
-
 /// Printed SI Eq. 83b comparison. Inactive in production.
 #[cfg(feature = "gxtb-audit")]
 #[doc(hidden)]
@@ -2886,11 +2876,6 @@ pub fn gxtb_tb1_inactive_paper_discontinuity_switch(charge: Real) -> Real {
     gxtb_tb1_discontinuity_switch_with_weight(1.0, charge)
 }
 
-fn gxtb_tb1_discontinuity_switch_with_weight(weight: Real, charge: Real) -> Real {
-    let minus = (charge - GXTB_TB1_CHARGE_OFFSET) * GXTB_TB1_ERF_SCALE;
-    let plus = (charge + GXTB_TB1_CHARGE_OFFSET) * GXTB_TB1_ERF_SCALE;
-    1.0 + weight * GXTB_TB1_DAMPING_STRENGTH * (libm::erf(minus) + libm::erf(plus))
-}
 
 /// Derivative `df^(1)(q_A)/dq_A` for the current-release gate.
 pub fn gxtb_tb1_discontinuity_derivative(charge: Real) -> Real {

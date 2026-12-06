@@ -56,6 +56,55 @@ pub struct GxtbFockResponse<'a> {
 }
 
 impl GxtbCalculation {
+    /// Install the projected density and Mulliken moments for one response call.
+    /// Restore the accepted SCF reference on success, error, or unwind.
+    pub(in crate::xtb::gxtb) fn with_response_density<T>(
+        &mut self,
+        density: Vec<Array2<Real>>,
+        run: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let structure = self.system.prepared_structure();
+        let prepared = self
+            .system
+            .prepared_components(structure, super::super::ResponseLevel::Energy)?
+            .ok_or_else(|| Error::InvalidInput("missing response geometry".into()))?;
+        let integrals = if prepared.scf_integrals.overlap.is_empty() {
+            &self
+                .density_component_geometry(&self.method.model_for_structure(structure)?)?
+                .scf_integrals
+        } else {
+            &prepared.scf_integrals
+        };
+        use crate::electronic::integrals::{MullikenProjectionCache, SparseIntegralKernelCache};
+        let sparse = SparseIntegralKernelCache::from_integrals(integrals);
+        let map = MullikenProjectionCache::from_basis(
+            &prepared.acp_basis,
+            prepared.acp_basis.nsh,
+            structure.natoms,
+        );
+        let accepted = self
+            .state()?
+            .ok_or_else(|| Error::InvalidInput("missing response density".into()))?;
+        let mut reference = super::fixed_curvature::moment_buffers(
+            &prepared.acp_basis, structure.natoms, accepted.nspin,
+        );
+        reference.n0sh.clone_from(&accepted.n0sh);
+        reference.density = density;
+        reference.refresh_mulliken_channels_from_integrals_precomputed(integrals, &sparse, &map);
+        let state = self.state.get_mut().expect("accepted state");
+        let mut swap = |state: &mut ElectronicState| {
+            std::mem::swap(&mut state.density, &mut reference.density);
+            std::mem::swap(&mut state.qat, &mut reference.qat);
+            std::mem::swap(&mut state.qsh, &mut reference.qsh);
+            std::mem::swap(&mut state.dpat, &mut reference.dpat);
+            std::mem::swap(&mut state.qpat, &mut reference.qpat);
+        };
+        swap(state);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(self)));
+        swap(self.state.get_mut().expect("accepted state"));
+        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
     /// A derivative runtime borrows the accepted interaction geometry for this call.
     pub(in crate::xtb::gxtb) fn with_response_interactions<T>(
         &mut self, run: impl FnOnce(&Self, &mut crate::container::ContainerCache) -> Result<T>,
@@ -137,11 +186,11 @@ impl GxtbFockResponse<'_> {
         &self.wfn
     }
 
-    fn apply_sectors(
+    pub(in crate::xtb::gxtb) fn apply_sectors(
         &mut self,
         d_density: &Array2<Real>,
         sectors: GxtbFockJvpSectors,
-    ) -> Result<Array2<Real>> {
+    ) -> Result<(Array2<Real>, Array1<Real>)> {
         xtb_gxtb_fock_jvp_with_runtime(
             self.calc.system.prepared_structure(),
             &self.calc.system,
@@ -185,7 +234,7 @@ impl GxtbFockResponse<'_> {
 
     /// Exact `dF[P] . dP` for a symmetric AO density change (Hartree per unit dP).
     pub fn apply(&mut self, d_density: &Array2<Real>) -> Result<Array2<Real>> {
-        self.apply_sectors(d_density, GxtbFockJvpSectors::ALL)
+        self.apply_sectors(d_density, GxtbFockJvpSectors::ALL).map(|(f,_)|f)
     }
 
     /// Evaluate the exact potential-sector and dense-exchange mixed derivative `T_a`
@@ -272,12 +321,12 @@ impl GxtbFockResponse<'_> {
 
     #[cfg(test)]
     pub(crate) fn apply_potential_sector(&mut self, d: &Array2<Real>) -> Result<Array2<Real>> {
-        self.apply_sectors(d, GxtbFockJvpSectors { potential: true, exchange: false })
+        self.apply_sectors(d, GxtbFockJvpSectors { potential: true, exchange: false }).map(|(f,_)|f)
     }
 
     #[cfg(test)]
     pub(crate) fn apply_exchange_sector(&mut self, d: &Array2<Real>) -> Result<Array2<Real>> {
-        self.apply_sectors(d, GxtbFockJvpSectors { potential: false, exchange: true })
+        self.apply_sectors(d, GxtbFockJvpSectors { potential: false, exchange: true }).map(|(f,_)|f)
     }
 }
 
@@ -404,11 +453,11 @@ impl GxtbUnrestrictedFockResponse<'_> {
         &self.wfn
     }
 
-    fn apply_sectors(
+    pub(in crate::xtb::gxtb) fn apply_sectors(
         &mut self,
         d_density: &[Array2<Real>; 2],
         sectors: GxtbFockJvpSectors,
-    ) -> Result<[Array2<Real>; 2]> {
+    ) -> Result<([Array2<Real>; 2], Array1<Real>)> {
         xtb_gxtb_fock_jvp_unrestricted_with_runtime(
             self.calc.system.prepared_structure(),
             &self.calc.system,
@@ -445,7 +494,7 @@ impl GxtbUnrestrictedFockResponse<'_> {
 
     /// Exact `dF[P_a, P_b] . [dP_a, dP_b]` for symmetric AO density changes.
     pub fn apply(&mut self, d_density: &[Array2<Real>; 2]) -> Result<[Array2<Real>; 2]> {
-        self.apply_sectors(d_density, GxtbFockJvpSectors::ALL)
+        self.apply_sectors(d_density, GxtbFockJvpSectors::ALL).map(|(f,_)|f)
     }
 
     /// Evaluate the exact potential-sector and dense-exchange mixed derivative `T_a`
@@ -516,9 +565,6 @@ impl GxtbCalculation {
         options: &ScfOptions,
         need_dipole_derivatives: bool,
     ) -> Result<(MolecularPolarizability, Option<Array2<Real>>)> {
-        use crate::xtb::gxtb::orbital_response::{
-            ClosedShellOrbitalResponse, CpksOptions, DegeneratePolicy, UnrestrictedOrbitalResponse,
-        };
         self.require_gamma_state()?;
         if self.system.structure.periodic != mctc::io::PeriodicBoundary::None {
             return Err(Error::UnsupportedProperty(
@@ -534,146 +580,9 @@ impl GxtbCalculation {
                 ));
             }
         }
-        let state = self
-            .state()?
-            .ok_or_else(|| Error::InvalidInput("missing g-xTB state after SCF".into()))?;
-        let nat = self.system.structure.natoms;
-        let cpks_opts = CpksOptions {
-            degeneracy_threshold: 1e-6,
-            degenerate_policy: DegeneratePolicy::Flag,
-            ..Default::default()
-        };
-        let mut alpha_raw = [[0.0_f64; 3]; 3];
-        let mut dip_derivs = need_dipole_derivatives.then(|| Array2::<Real>::zeros((3 * nat, 3)));
-
-        match state.density.len() {
-            1 => {
-                let p0 = state.density[0].clone();
-                let nao = p0.nrows();
-                let mut op = self.fock_response(&p0, options)?;
-                let qat = op.state().qat[0].clone();
-                let s_mat = op.overlap()?;
-                let f0 = op.fock()?;
-                let nocc = op.n_occupied()?;
-                let f_fields = op.unit_field_focks()?;
-                let mut resp = ClosedShellOrbitalResponse::new(op, &f0, &s_mat, nocc)?;
-                let c0 = resp.coefficients().clone();
-                let c_occ = c0.slice(ndarray::s![.., ..nocc]).to_owned();
-                let zero_eps = Array1::<Real>::zeros(nao);
-                for beta in 0..3 {
-                    let fc = f_fields[beta].dot(&c_occ);
-                    let mut phi_c = Array2::<Real>::zeros((nao, nao));
-                    for mu in 0..nao {
-                        for i in 0..nocc {
-                            phi_c[[mu, i]] = -4.0 * fc[[mu, i]];
-                        }
-                    }
-                    if let Some(ref mut dmu) = dip_derivs {
-                        let (comp_relax, adj) =
-                            resp.nuclear_derivative(&phi_c, &zero_eps, &cpks_opts)?;
-                        let lowering = resp
-                            .jacobian_mut()
-                            .unit_field_ao_lowering_gradient(&p0, beta)?;
-                        for gamma in 0..3 {
-                            alpha_raw[beta][gamma] =
-                                (&adj.fock_density * &f_fields[gamma]).sum();
-                        }
-                        for iat in 0..nat {
-                            dmu[[3 * iat + beta, beta]] += qat[iat];
-                            for dir in 0..3 {
-                                dmu[[3 * iat + dir, beta]] += comp_relax.gradient[[iat, dir]]
-                                    - lowering.gradient[[iat, dir]];
-                            }
-                        }
-                    } else {
-                        let adj = resp.adjoint(&phi_c, &zero_eps, &cpks_opts)?;
-                        for gamma in 0..3 {
-                            alpha_raw[beta][gamma] =
-                                (&adj.fock_density * &f_fields[gamma]).sum();
-                        }
-                    }
-                }
-            }
-            2 => {
-                let p_spin = [state.density[0].clone(), state.density[1].clone()];
-                let p_tot = &p_spin[0] + &p_spin[1];
-                let nao = p_tot.nrows();
-                let mut op = self.unrestricted_fock_response(&p_spin, options)?;
-                let qat = op.state().qat[0].clone();
-                let s_mat = op.overlap()?;
-                let f0 = op.focks()?;
-                let mut nocc = [0usize; 2];
-                for s in 0..2 {
-                    let elec = (&p_spin[s] * &s_mat).sum();
-                    let n_s = elec.round();
-                    if (elec - n_s).abs() > 1e-3 {
-                        return Err(Error::InvalidInput(format!(
-                            "unrestricted spin channel {s} has non-integer electron count {elec}; analytical response requires integer occupations"
-                        )));
-                    }
-                    nocc[s] = n_s as usize;
-                }
-                let f_fields = op.unit_field_focks()?;
-                let mut resp = UnrestrictedOrbitalResponse::new(op, &f0, &s_mat, nocc)?;
-                let c0 = resp.coefficients().clone();
-                let zero_eps = [Array1::<Real>::zeros(nao), Array1::<Real>::zeros(nao)];
-                for beta in 0..3 {
-                    let phi_c: [Array2<Real>; 2] = std::array::from_fn(|s| {
-                        let no = nocc[s];
-                        let mut m = Array2::<Real>::zeros((nao, nao));
-                        if no > 0 {
-                            let c_occ = c0[s].slice(ndarray::s![.., ..no]).to_owned();
-                            let fc = f_fields[beta].dot(&c_occ);
-                            for mu in 0..nao {
-                                for i in 0..no {
-                                    m[[mu, i]] = -2.0 * fc[[mu, i]];
-                                }
-                            }
-                        }
-                        m
-                    });
-                    if let Some(ref mut dmu) = dip_derivs {
-                        let (comp_relax, adj) =
-                            resp.nuclear_derivative(&phi_c, &zero_eps, &cpks_opts)?;
-                        let lowering = resp
-                            .jacobian_mut()
-                            .unit_field_ao_lowering_gradient(&p_tot, beta)?;
-                        for gamma in 0..3 {
-                            alpha_raw[beta][gamma] = (&adj.fock_density[0] * &f_fields[gamma])
-                                .sum()
-                                + (&adj.fock_density[1] * &f_fields[gamma]).sum();
-                        }
-                        for iat in 0..nat {
-                            dmu[[3 * iat + beta, beta]] += qat[iat];
-                            for dir in 0..3 {
-                                dmu[[3 * iat + dir, beta]] += comp_relax.gradient[[iat, dir]]
-                                    - lowering.gradient[[iat, dir]];
-                            }
-                        }
-                    } else {
-                        let adj = resp.adjoint(&phi_c, &zero_eps, &cpks_opts)?;
-                        for gamma in 0..3 {
-                            alpha_raw[beta][gamma] = (&adj.fock_density[0] * &f_fields[gamma])
-                                .sum()
-                                + (&adj.fock_density[1] * &f_fields[gamma]).sum();
-                        }
-                    }
-                }
-            }
-            other => {
-                return Err(Error::InvalidInput(format!(
-                    "unsupported density channel count {other} for analytical response"
-                )));
-            }
-        }
-
-        let mut tensor = [[0.0_f64; 3]; 3];
-        for i in 0..3 {
-            for j in 0..3 {
-                tensor[i][j] = 0.5 * (alpha_raw[i][j] + alpha_raw[j][i]);
-            }
-        }
-        Ok((MolecularPolarizability::from_tensor(tensor), dip_derivs))
+        let (polarizability, derivatives) =
+            self.molecular_field_response(options, need_dipole_derivatives)?;
+        Ok((polarizability, need_dipole_derivatives.then_some(derivatives)))
     }
 
     /// Compute the static molecular dipole polarizability tensor analytically via coupled-perturbed /

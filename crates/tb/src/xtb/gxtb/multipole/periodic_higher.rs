@@ -584,6 +584,7 @@ impl Electrostatics {
         i: usize,
         j: usize,
         images: &[[Real; 3]],
+        hessian_requested: bool,
     ) -> Result<HigherRankCurvature> {
         let mut curvature = [([HyperDual::default(); 18], [HyperDual::default(); 36]); 6];
         let [cutoff, width] = self.higher_rank_cutoff;
@@ -600,7 +601,7 @@ impl Electrostatics {
             }
             let (w, dw) = window(r, self.higher_rank_cutoff);
             let x = (cutoff - r) / width;
-            let ddw = if r > cutoff - width {
+            let ddw = if hessian_requested && r > cutoff - width {
                 60.0 * x * (1.0 - x) * (1.0 - 2.0 * x) / (width * width)
             } else {
                 0.0
@@ -619,10 +620,11 @@ impl Electrostatics {
                 ]
             });
             for (&(a, b), (dq, qq)) in CARTESIAN_PAIRS.iter().zip(&mut curvature[..extent]) {
+                if !hessian_requested && a != b { continue; }
                 let vector = std::array::from_fn(|c| HyperDual {
                     value: pair.vec[c],
                     x: active * Real::from(a == c),
-                    y: active * Real::from(b == c),
+                    y: active * Real::from(hessian_requested && b == c),
                     xy: 0.0,
                 });
                 let r2 = dot3(vector, vector);

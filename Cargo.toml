@@ -1,3 +1,5 @@
+cargo-features = ["profile-rustflags"]
+
 [workspace]
 members = [
     "tools/architecture-audit",
@@ -13,6 +15,7 @@ members = [
     "crates/tb-shaders",
     "crates/tb-gfn2",
     "crates/tb-gxtb",
+    "crates/tb-gxtb-scalar",
     "crates/tb-wgxtb",
     "crates/stda",
     "app",
@@ -20,16 +23,31 @@ members = [
 resolver = "2"
 
 [profile.dev]
+lto = "fat"
 debug = 0
 opt-level = 3
 
 [profile.test]
+lto = "fat"
 debug = 0
 opt-level = 3
 
+# Enable Enzyme for the scalar kernels and the packages that link their derivatives.
+[profile.dev.package.tb-gxtb-scalar]
+rustflags = ["-Zautodiff=Enable", "-Clto=fat", "-Cembed-bitcode=yes"]
+
+[profile.dev.package.tb-cli]
+rustflags = ["-Zautodiff=Enable"]
+
+[profile.release.package.tb-gxtb-scalar]
+rustflags = ["-Zautodiff=Enable", "-Clto=fat", "-Cembed-bitcode=yes"]
+
+[profile.release.package.tb-cli]
+rustflags = ["-Zautodiff=Enable"]
+
 [profile.release]
 debug = false
-lto = false
+lto = "fat"
 codegen-units = 16
 
 [profile.release-lto]

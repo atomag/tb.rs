@@ -18,6 +18,7 @@ pub(crate) fn for_each_periodic_multipole_curvature(
     structure: &Structure,
     references: &Array2<f64>,
     [c3, c5]: [f64; 2],
+    hessian_requested: bool,
     mut damping: impl FnMut(f64, f64) -> [[f64; 3]; 2],
     mut emit: impl FnMut(usize, usize, &[MultipoleKernelDerivative; 6]) -> Result<()>,
 ) -> Result<()> {
@@ -67,7 +68,7 @@ pub(crate) fn for_each_periodic_multipole_curvature(
                     let radius = HyperDual {
                         value: r,
                         x: 1.0,
-                        y: 1.0,
+                        y: f64::from(hessian_requested),
                         xy: 0.0,
                     };
                     let inverse = radius.recip();
@@ -84,21 +85,22 @@ pub(crate) fn for_each_periodic_multipole_curvature(
                     let rank = (f5 * r5 + e2 * c5) * weight;
                     let unit = v.map(|x| x / r);
                     for (&(a, b), output) in CARTESIAN_PAIRS.iter().zip(&mut values[..extent]) {
+                        if !hessian_requested && a != b { continue; }
                         let vector: [HyperDual; 3] = std::array::from_fn(|c| HyperDual {
                             value: v[c],
                             x: active * f64::from(c == a),
-                            y: active * f64::from(c == b),
+                            y: active * f64::from(hessian_requested && c == b),
                             xy: 0.0,
                         });
                         let radial = |d: HyperDual| {
                             let ux = active * unit[a];
-                            let uy = active * unit[b];
+                            let uy = if hessian_requested { active * unit[b] } else { 0. };
                             HyperDual {
                                 value: d.value,
                                 x: d.x * ux,
                                 y: d.x * uy,
                                 xy: (d.xy - d.x / r) * ux * uy
-                                    + active * f64::from(a == b) * d.x / r,
+                                    + active * f64::from(hessian_requested && a == b) * d.x / r,
                             }
                         };
                         add_direct_tensor(output, vector, radial(sd), radial(diag), radial(rank));
@@ -107,10 +109,11 @@ pub(crate) fn for_each_periodic_multipole_curvature(
                 for &(g, coefficient) in &reciprocal {
                     let (sin, cos) = dot3(origin, g).sin_cos();
                     for (&(a, b), output) in CARTESIAN_PAIRS.iter().zip(&mut values[..extent]) {
+                        if !hessian_requested && a != b { continue; }
                         let phase = HyperDual {
                             value: 0.0,
                             x: active * g[a],
-                            y: active * g[b],
+                            y: if hessian_requested { active * g[b] } else { 0. },
                             xy: 0.0,
                         };
                         let sd = phase.compose(sin, cos, -sin) * (weight * coefficient * c3);

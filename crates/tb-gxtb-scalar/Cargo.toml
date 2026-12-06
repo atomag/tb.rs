@@ -1,0 +1,13 @@
+[package]
+name = "tb-gxtb-scalar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Scalar g-xTB energies and molecular field derivatives"
+
+[dependencies]
+algebra.workspace = true
+dftd4.workspace = true
+mctc.workspace = true
+tb-gxtb.workspace = true

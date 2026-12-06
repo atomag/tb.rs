@@ -1,5 +1,5 @@
 //! Canonical fixed-geometry interaction-energy panel; CPU, fresh preparation.
-//! Usage: wgxtb_accuracy_panel [PANEL_JSON] [native|legacy|pair|native,pair] [CASE_ID]
+//! Usage: wgxtb_accuracy_panel [PANEL_JSON] [native|legacy|core|pair|native,pair] [CASE_ID]
 //! The default panel is small-panel.json and the default method is native.
 //! One CASE_ID per process gives the caller a clear independent timeout boundary.
 use mctc::{Element, Structure};
@@ -147,11 +147,15 @@ fn evaluate(method: &str, spec: &MoleculeSpec, opts: &ScfOptions) -> Outcome<Eva
                 components: json!({"native_energy_hartree": energy.total}),
             })
         }
-        "legacy" => {
+        "legacy" | "core" => {
+            let core = method == "core";
             let mut model = WgxtbModel::new()
                 .with_grid_level(0)
                 .with_radial_scales(vec![1.0])
                 .with_orbital_convergence(1e-5, 40);
+            if core {
+                model = model.with_core_only();
+            }
             if spec.num_unpaired > 0 {
                 model = model.with_spin_polarization();
             }
@@ -165,16 +169,17 @@ fn evaluate(method: &str, spec: &MoleculeSpec, opts: &ScfOptions) -> Outcome<Eva
                 energy_hartree: energy.total,
                 api_converged: energy.convergence.converged,
                 certificate: json!({
-                    "scope": "native SCF and measured external-Q core stationarity at returned coordinates",
+                    "scope": if core { "native SCF and full P/Q core stationarity; no CC" } else { "native SCF and measured external-Q core stationarity at returned coordinates" },
                     "api_reported_convergence": report(energy.convergence),
                     "native_nspin": nspin,
                     "native_converged": diagnostics.native_converged,
                     "native_iterations": diagnostics.native_iterations,
-                    "orbital_residual": diagnostics.external_core_gradient_norm,
+                    "orbital_residual": if core { diagnostics.full_core_gradient_norm } else { diagnostics.external_core_gradient_norm },
                     "retained_core_residual": diagnostics.retained_core_gradient_norm,
                     "full_core_residual": diagnostics.full_core_gradient_norm,
                     "full_core_stationary": diagnostics.full_core_stationary(),
                     "post_cc_gradient_included": diagnostics.post_cc_gradient_included,
+                    "cc_postprocessing_enabled": !core,
                     "external_orbital_certificate_qualified": true,
                     "actual_orbital_iterations": diagnostics.external_iterations,
                     "requested_orbital_tolerance": 1e-5,
@@ -221,7 +226,7 @@ fn evaluate(method: &str, spec: &MoleculeSpec, opts: &ScfOptions) -> Outcome<Eva
             })
         }
         _ => {
-            Err(format!("unknown method {method}; choose native, legacy, pair, or screened").into())
+            Err(format!("unknown method {method}; choose native, legacy, core, pair, or screened").into())
         }
     }
 }
@@ -294,7 +299,7 @@ fn run_case(case: &PanelCase, method: &str, opts: &ScfOptions) -> (Option<f64>, 
             "candidate_basis_convention": "each fresh dimer/monomer uses its normal molecular basis; no ghosts",
             "geometry_convention": "canonical frozen fragments; no optimization",
             "legacy_certificate_qualified": true,
-            "certificate_scope": "native SCF plus any optimized external-Q core; post-CC stationarity excluded"
+            "certificate_scope": if method == "core" { "native SCF plus full P/Q core residual; no CC" } else { "native SCF plus any optimized external-Q core; post-CC stationarity excluded" }
         })
     );
     (error.map(f64::abs), compute_seconds)
@@ -304,7 +309,7 @@ fn run() -> Outcome<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() > 3 || args.first().is_some_and(|x| x == "--help" || x == "-h") {
         return Err(
-            "usage: wgxtb_accuracy_panel [PANEL_JSON] [native|legacy|pair|comma-list] [CASE_ID]"
+            "usage: wgxtb_accuracy_panel [PANEL_JSON] [native|legacy|core|pair|comma-list] [CASE_ID]"
                 .into(),
         );
     }
@@ -321,10 +326,10 @@ fn run() -> Outcome<()> {
     if methods.is_empty()
         || methods
             .iter()
-            .any(|m| !matches!(*m, "native" | "legacy" | "pair" | "screened"))
+            .any(|m| !matches!(*m, "native" | "legacy" | "core" | "pair" | "screened"))
     {
         return Err(
-            "methods must be native, legacy, pair, screened, or a comma-separated list".into(),
+            "methods must be native, legacy, core, pair, screened, or a comma-separated list".into(),
         );
     }
     let selected_id = args.get(2);

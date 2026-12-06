@@ -40,6 +40,7 @@ struct DescriptorSource {
 
 #[derive(Clone)]
 enum DescriptorCurvature {
+    FirstOrder,
     Contracted {
         source: Arc<DescriptorSource>,
         factors: Vec<DescriptorFactors>,
@@ -62,6 +63,7 @@ impl NuclearDescriptorResponse {
         target: &mut Array2<Real>,
     ) -> Result<()> {
         let (source, factors) = match &self.curvature {
+            DescriptorCurvature::FirstOrder => return Err(Error::InvalidInput("second descriptor derivative was not requested".into())),
             DescriptorCurvature::Contracted { source, factors } => (source, factors),
             #[cfg(test)]
             DescriptorCurvature::Dense(second) => {
@@ -160,16 +162,35 @@ pub(crate) fn contracted_descriptor_response(
         }),
         cn_second,
     });
+    descriptor_tangents(factors, &source.charge.first, &source.cn_first,
+        |factors| DescriptorCurvature::Contracted { source: Arc::clone(&source), factors })
+}
+
+pub(crate) fn first_descriptor_response(
+    structure: &Structure,
+    translations: ArrayView2<'_, Real>,
+    charge: crate::multicharge::eeqbc2025::Eeqbc2025ChargeDerivatives,
+) -> Result<[NuclearDescriptorResponse; 2]> {
+    let (cn, dcndr, _) = qvszp_coordination_response(structure, translations, None)?;
+    let dim = (structure.natoms, 3 * structure.natoms);
+    let dq = Array2::from_shape_fn(dim, |(i,x)| charge.dqdr[[x % 3, x / 3, i]]);
+    let dc = Array2::from_shape_fn(dim, |(i,x)| dcndr[[x % 3, x / 3, i]]);
+    descriptor_tangents(descriptor_factors(structure, &charge.charges, &cn)?, &dq, &dc,
+        |_| DescriptorCurvature::FirstOrder)
+}
+
+fn descriptor_tangents(
+    factors: [Vec<DescriptorFactors>; 2],
+    charge_first: &Array2<Real>,
+    cn_first: &Array2<Real>,
+    curvature: impl Fn(Vec<DescriptorFactors>) -> DescriptorCurvature,
+) -> Result<[NuclearDescriptorResponse; 2]> {
     let result = factors.map(|factors| {
         let effective = Array1::from_iter(factors.iter().map(|f| f.value));
-        let first = Array2::from_shape_fn(source.charge.first.dim(), |(i, x)| {
-            factors[i].q * source.charge.first[[i, x]] + factors[i].cn * source.cn_first[[i, x]]
+        let first = Array2::from_shape_fn(charge_first.dim(), |(i, x)| {
+            factors[i].q * charge_first[[i, x]] + factors[i].cn * cn_first[[i, x]]
         });
-        NuclearDescriptorResponse {
-            effective,
-            first,
-            curvature: DescriptorCurvature::Contracted { source: Arc::clone(&source), factors },
-        }
+        NuclearDescriptorResponse { effective, first, curvature: curvature(factors) }
     });
     if result.iter().any(|r| r.effective.iter().chain(&r.first).any(|x| !x.is_finite())) {
         return Err(Error::Numerical("nonfinite q-vSZP descriptor response".into()));

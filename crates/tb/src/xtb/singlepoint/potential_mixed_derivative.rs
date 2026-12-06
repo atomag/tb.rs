@@ -662,7 +662,7 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_with_runtime(
         &accuracy.gxtb_adapter,
     )?;
     calc.dispersion.update(mol, &mut runtime.dispersion_cache)?;
-    let interaction_kernel = prepare_quadratic_interaction_kernel(mol, calc, runtime)?;
+    let interaction_kernel = prepare_quadratic_interaction_kernel(mol, calc, &mut runtime.interaction_cache)?;
     let interaction_geometry = if interaction_kernel.is_some() {
         Some(calc.interactions
             .quadratic_charge_geometry_response(mol, &mut runtime.interaction_cache, wfn)?
@@ -1237,7 +1237,7 @@ pub(crate) fn xtb_gxtb_potential_and_exchange_mixed_derivative_unrestricted_with
         &accuracy.gxtb_adapter,
     )?;
     calc.dispersion.update(mol, &mut runtime.dispersion_cache)?;
-    let interaction_kernel = prepare_quadratic_interaction_kernel(mol, calc, runtime)?;
+    let interaction_kernel = prepare_quadratic_interaction_kernel(mol, calc, &mut runtime.interaction_cache)?;
     let interaction_geometry = if interaction_kernel.is_some() {
         Some(calc.interactions
             .quadratic_charge_geometry_response(mol, &mut runtime.interaction_cache, wfn)?

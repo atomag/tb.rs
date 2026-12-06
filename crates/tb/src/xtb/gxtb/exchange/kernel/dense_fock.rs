@@ -74,6 +74,10 @@ pub(crate) struct KfockResponseWeights {
 }
 
 impl KfockResponseWeights {
+    pub(crate) fn invariant_source(&self, density: ArrayView2<'_, Real>) -> Array2<Real> {
+        &self.invariant * &density
+    }
+
     pub(crate) fn overlap_source(
         &self,
         overlap_density: ArrayView2<'_, Real>,

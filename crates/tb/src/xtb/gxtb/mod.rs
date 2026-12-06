@@ -38,6 +38,7 @@ pub mod parameters;
 pub mod prepare;
 pub mod repulsion;
 pub mod orbital_response;
+pub use tb_gxtb_scalar as raman;
 pub mod response;
 pub mod scf;
 mod support;

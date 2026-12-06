@@ -8,7 +8,7 @@
 
 mod density;
 mod fixed_curvature;
-pub(super) use fixed_curvature::{InteractionCurvature, NuclearPotentialResponse};
+pub(super) use fixed_curvature::{InteractionCurvature, NuclearPotentialResponse, RamanWeights, RAMAN_PAIRS};
 mod fock_response;
 mod restart;
 #[cfg(test)]

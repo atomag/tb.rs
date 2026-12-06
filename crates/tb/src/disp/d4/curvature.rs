@@ -168,12 +168,12 @@ struct CartesianCurvature {
 }
 
 impl CartesianCurvature {
-    fn new(n: usize, descriptors: usize) -> Self {
+    fn new(n: usize, descriptors: usize, hessian_requested: bool) -> Self {
         let dof = n * 3;
         Self {
             value: 0.0,
             gradient: Array1::zeros(dof),
-            hessian: Array2::zeros((dof, dof)),
+            hessian: Array2::zeros(if hessian_requested { (dof, dof) } else { (0, 0) }),
             descriptor_gradient: Array1::zeros(descriptors),
             descriptor_hessian: Array2::zeros((descriptors, descriptors)),
             cartesian_descriptor: Array2::zeros((descriptors, dof)),
@@ -230,14 +230,14 @@ impl D4Dispersion {
             return Err(Error::InvalidInput("invalid revD4 charge curvature dimensions".into()));
         }
         let (terms, _, _, _) = self.rev_nuclear_response(
-            structure, charges, charge_first, |weights, hessian| {
+            structure, charges, charge_first, None, true, |weights, hessian| {
                 for (&weight, response) in weights.iter().zip(charge_second.outer_iter()) {
                     hessian.scaled_add(weight, &response);
                 }
                 Ok(())
             },
         )?;
-        Ok(terms)
+        Ok(terms.expect("requested dispersion Hessian"))
     }
 
     /// Return both dispersion terms and the screened-pair charge potential response.
@@ -246,8 +246,10 @@ impl D4Dispersion {
         structure: &Structure,
         charges: &Array1<Real>,
         charge_first: &Array2<Real>,
+        raman: Option<([ArrayView1<'_,Real>;3], &mut Array2<Real>, &mut Array2<Real>)>,
+        hessian_requested: bool,
         charge_curvature: impl FnOnce(ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
-    ) -> Result<([EnergyCurvature; 2], Array1<Real>, Array2<Real>, Array2<Real>)> {
+    ) -> Result<(Option<[EnergyCurvature; 2]>, Array1<Real>, Array2<Real>, Array2<Real>)> {
         let (D4DispersionModel::D4SRev(model), Some(damping)) =
             (&self.model, self.screened_pair.as_ref())
         else {
@@ -271,9 +273,13 @@ impl D4Dispersion {
         let cn_images = images(self.cutoff.cn)?;
         let (cn, dcndr, _) = self.coordination_numbers_with_derivatives(structure, &cn_images)?;
         let cn_jacobian = Array2::from_shape_fn((n, dof), |(i, x)| dcndr[[x % 3, x / 3, i]]);
-        let c6 = rev_factor::c6_cn_curvature(model, &species, &cn)?;
+        let c6 = if hessian_requested {
+            rev_factor::c6_cn_curvature::<true>(model, &species, &cn)?
+        } else {
+            rev_factor::c6_cn_curvature::<false>(model, &species, &cn)?
+        };
         let mut cn_edges = Vec::new();
-        for i in 0..n {
+        for i in 0..if hessian_requested { n } else { 0 } {
             cn_edges.extend(
                 edges_from(structure, &cn_images, i, self.cutoff.cn, 0.0, 1.0e-12)?
                     .into_iter()
@@ -293,6 +299,8 @@ impl D4Dispersion {
             model,
             damping,
             charges,
+            raman,
+            hessian_requested,
         )?;
         let mut jacobian = Array2::zeros((2 * n, dof));
         jacobian
@@ -302,6 +310,12 @@ impl D4Dispersion {
             .slice_mut(ndarray::s![n.., ..])
             .assign(charge_first);
         let potential = pair.descriptor_gradient.slice(s![n..]).to_owned();
+        if !hessian_requested {
+            // ATM is independent of charge. Only the pair charge rows enter the Fock derivative.
+            let first = pair.descriptor_hessian.slice(s![n..,..]).dot(&jacobian)
+                + pair.cartesian_descriptor.slice(s![n..,..]);
+            return Ok((None,potential,first,pair.descriptor_hessian.slice(s![n..,n..]).to_owned()));
+        }
         let (pair, potential_first, kernel) = pair.project(
             jacobian.view(),
             &geometry,
@@ -316,7 +330,7 @@ impl D4Dispersion {
             damping,
         )?;
         let (atm, _, _) = atm.project(geometry.cn_jacobian.view(), &geometry, model, |_, _| Ok(()))?;
-        Ok(([pair, atm], potential, potential_first.slice(s![n.., ..]).to_owned(),
+        Ok((Some([pair, atm]), potential, potential_first.slice(s![n.., ..]).to_owned(),
             kernel.slice(s![n.., n..]).to_owned()))
     }
 
@@ -338,7 +352,7 @@ impl D4Dispersion {
             })
             .collect();
         let n = species.len();
-        let mut energy = CartesianCurvature::new(n, n);
+        let mut energy = CartesianCurvature::new(n, n, true);
         if self.damping.s9.abs() < Real::EPSILON {
             return Ok(energy);
         }
@@ -440,10 +454,13 @@ impl D4Dispersion {
         model: &RevD4Model,
         damping: &ScreenedDampingParameters,
         charges: &Array1<Real>,
+        mut raman: Option<([ArrayView1<'_,Real>;3], &mut Array2<Real>, &mut Array2<Real>)>,
+        hessian_requested: bool,
     ) -> Result<CartesianCurvature> {
         let DispersionGeometry { species, c6, .. } = geometry;
         let n = species.len();
-        let mut energy = CartesianCurvature::new(n, 2 * n);
+        let mut energy = CartesianCurvature::new(n, 2 * n, hessian_requested);
+        let mut cn_weights = raman.as_ref().map(|_| Array2::zeros((n,6)));
         let charge_scale: Vec<_> = species
             .iter()
             .zip(charges)
@@ -455,7 +472,7 @@ impl D4Dispersion {
             for edge in edges_from(structure, images, i, cutoff, width, Real::EPSILON)? {
                 let j = edge.j;
                 let rrij = 3.0 * model.r4r2()[zi] * model.r4r2()[species[j]];
-                let r = partial(edge.distance, 0, 0, 0);
+                let r = partial(edge.distance, 0, 0, usize::from(!hessian_requested));
                 let weight = if i == j { 0.5 } else { 1.0 };
                 let radial = -screened_pair_kernel(r, rrij, damping, HyperDual::erf)
                     * switch_response(r, cutoff, width)
@@ -469,12 +486,34 @@ impl D4Dispersion {
                         * partial(0.0, 3, x, y).compose(kj, djk, ddjk)
                 };
                 let base = coefficient(0, 0).value;
-                energy.value += radial.value * base;
-                for (a, da) in edge.cartesian() {
-                    energy.gradient[a] += radial.x * base * da;
+                if let Some((fields,atom,cart)) = &mut raman {
+                    let [ai,bi,ci,di] = model.tanh_params[zi];
+                    let [aj,bj,cj,dj] = model.tanh_params[species[j]];
+                    let [c,dc_i,dc_j,..] = c6[[i,j]];
+                    let mut dm = [[0.0;2];6];
+                    let mut dg = [[0.0;1];6];
+                    tb_gxtb_scalar::d4::gxtb_raman_dispersion(&[charges[i],charges[j]],&[c*radial.value],
+                        &[ai,bi,ci,di,aj,bj,cj,dj],&fields.each_ref().map(|q| [q[i],q[j]]),&mut dm,&mut dg);
+                    for lane in 0..6 {
+                        atom[[i,lane]] += dm[lane][0];
+                        atom[[j,lane]] += dm[lane][1];
+                        for (x,dx) in edge.cartesian() {
+                            cart[[x,lane]] += dg[lane][0] * radial.x * c * dx;
+                        }
+                        let cn = cn_weights.as_mut().unwrap();
+                        cn[[i,lane]] += dg[lane][0] * radial.value * dc_i;
+                        cn[[j,lane]] += dg[lane][0] * radial.value * dc_j;
+                    }
                 }
-                edge.add_radial_curvature(&mut energy.hessian, radial.x * base, radial.xy * base);
-                for (x, &u) in ids.iter().enumerate() {
+                if hessian_requested {
+                    energy.value += radial.value * base;
+                    for (a, da) in edge.cartesian() {
+                        energy.gradient[a] += radial.x * base * da;
+                    }
+                    edge.add_radial_curvature(&mut energy.hessian, radial.x * base, radial.xy * base);
+                }
+                let first_descriptor = if hessian_requested { 0 } else { 2 };
+                for (x, &u) in ids.iter().enumerate().skip(first_descriptor) {
                     for (y, &v) in ids[..=x].iter().enumerate() {
                         let c = coefficient(x, y);
                         if x == y {
@@ -491,6 +530,9 @@ impl D4Dispersion {
                     }
                 }
             }
+        }
+        if let (Some((_,_,cart)),Some(cn)) = (raman,cn_weights) {
+            *cart += &geometry.cn_jacobian.t().dot(&cn);
         }
         Ok(energy)
     }

@@ -24,11 +24,11 @@ mod curvature;
 pub use curvature::{
     descriptor_response, molecular_descriptor_response, MolecularDescriptorResponse,
 };
-pub(crate) use curvature::{contracted_descriptor_response, NuclearDescriptorResponse};
+pub(crate) use curvature::{contracted_descriptor_response, first_descriptor_response, NuclearDescriptorResponse};
 mod metric;
 pub use metric::{cartesian_metric_response, MolecularMetricResponse};
 pub(crate) use metric::{
-    metric_and_populations, molecular_metric_curvature, molecular_shell_derivatives,
+    metric_and_populations, molecular_metric_curvature, molecular_shell_derivatives, nuclear_shells,
     AtomicChargeDerivatives, MetricProductSupport, MetricTangents, MolecularBasisDerivatives,
     NuclearMetricResponse,
 };
@@ -226,18 +226,23 @@ impl QvszpShellDescriptor {
         })
     }
 
-    /// Return a normalized shell and its first two derivatives in effective charge.
-    ///
-    /// SI Eq. 27 fixes the primitive exponents and makes the unnormalized
-    /// contraction affine. For v = N(c0 + q c1), the component of v'' along
-    /// v' is 2 N'/N. Twice differentiating <v,v> = 1 fixes the other component.
-    pub fn normalized_charge_response(&self, charge: Real) -> Result<[Cgto; 3]> {
+    fn shell_and_tangent(&self, charge: Real) -> Result<([Cgto; 2], QvszpDescriptorState)> {
         let state = self.normalization_state(charge)?;
         let shell = self.materialized_cgto(state)?;
         let first = Cgto {
             coefficients: self.materialized_coefficient_derivatives(state)?.to_vec(),
             ..shell.clone()
         };
+        Ok(([shell, first], state))
+    }
+
+    /// Return a normalized shell and its first two derivatives in effective charge.
+    ///
+    /// SI Eq. 27 fixes the primitive exponents and makes the unnormalized
+    /// contraction affine. For v = N(c0 + q c1), the component of v'' along
+    /// v' is 2 N'/N. Twice differentiating <v,v> = 1 fixes the other component.
+    pub fn normalized_charge_response(&self, charge: Real) -> Result<[Cgto; 3]> {
+        let ([shell, first], state) = self.shell_and_tangent(charge)?;
         let norm = overlap_cgto(&first, &first, 0., &[0.; 3], 1e12)[[0, 0]];
         let factor = 2. * state.normalization_derivative / state.normalization;
         let coefficients: Vec<_> = first

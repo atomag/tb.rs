@@ -3,6 +3,7 @@ use super::*;
 use crate::basis::BasisSet;
 use crate::coulomb::multipole::{for_each_periodic_multipole_curvature, MultipoleKernelDerivative};
 use crate::electronic::ElectronicState;
+use crate::xtb::gxtb::calculation::{RamanWeights, RAMAN_PAIRS};
 use crate::integral::multipole::{multipole_cgto_into, MultipoleCgtoWorkspace};
 use crate::integral::multipole_grad::{multipole_curvature, multipole_grad_cgto_gxtb_ordered};
 use crate::periodic_pair::PeriodicPairList;
@@ -18,6 +19,7 @@ const SOURCES: usize = 11;
 const MOMENTS: usize = 9;
 
 pub(crate) struct MultipoleNuclearResponse {
+    pub(crate) dipole_derivatives: Array2<Real>,
     pub(crate) anisotropy_integrals: LocalFockTangents<4>,
     pub(crate) anisotropy_field: Array2<Real>,
     pub(crate) aes_integrals: LocalFockTangents<4>,
@@ -119,7 +121,7 @@ impl MultipoleNuclearResponse {
 impl Electrostatics {
     /// Differentiate SI Eqs. 116 and 117 and the released H1 field term.
     /// Both terms use the same fixed-density directed AO moment derivatives.
-    pub(crate) fn multipole_curvatures(
+    pub(in crate::xtb::gxtb) fn multipole_curvatures(
         &self,
         structure: &Structure,
         basis: &BasisSet,
@@ -130,6 +132,8 @@ impl Electrostatics {
         charge_curvature: impl FnOnce(ndarray::ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
         cn: &[Real],
         cn_first: ArrayView3<'_, Real>,
+        mut raman: Option<&mut RamanWeights>,
+        hessian_requested: bool,
     ) -> Result<([NuclearEnergyTerm; 2], Array1<Real>, MultipoleNuclearResponse)> {
         let n = structure.natoms;
         let d = 3 * n;
@@ -137,7 +141,7 @@ impl Electrostatics {
         let mut term = NuclearEnergyTerm {
             energy: 0.0,
             gradient: Array1::zeros(d),
-            hessian: Array2::zeros((d, d)),
+            hessian: Array2::zeros(if hessian_requested { (d, d) } else { (0, 0) }),
         };
         let mut source_gradient = Array1::zeros(extent);
         let mut source_hessian = Array2::zeros((extent, extent));
@@ -184,7 +188,8 @@ impl Electrostatics {
                     SOURCES * j + local - SOURCES
                 }
             };
-            for x in 0..3 + 2 * SOURCES {
+            let start = if hessian_requested { 0 } else { 3 };
+            for x in start..3 + 2 * SOURCES {
                 for y in 0..=x {
                     if i == j && y < 3 && (x != 0 || y != 0) {
                         continue;
@@ -246,10 +251,39 @@ impl Electrostatics {
             }
         };
         let params = self.damping;
+        let mut scale_weights = raman.as_ref().map(|_| Array2::<Real>::zeros((n,6)));
         if structure.periodic == PeriodicBoundary::None {
             for i in 0..n {
                 for j in i + 1..n {
                     let pair = self.pair_geometry_with_translation(structure, i, j, [0.0; 3])?;
+                    if let Some(w) = raman.as_deref_mut() {
+                        let moments = std::array::from_fn(|k| sources[[i,j][k/10]][k%10]);
+                        let tangents = w.states.each_ref().map(|field| {
+                            let mut values = [0.0;20];
+                            for (atom, dst) in [i,j].into_iter().zip(values.chunks_exact_mut(10)) {
+                                dst[0] = field.qat[0][atom];
+                                dst[1..4].copy_from_slice(&dipole_at(&field.dpat[0],atom));
+                                dst[4..].copy_from_slice(&quadrupole_at(&field.qpat[0],atom));
+                            }
+                            values
+                        });
+                        let [x,y,z] = pair.vec;
+                        let mut geometry = [[0.0;5];6];
+                        tb_gxtb_scalar::multipole::gxtb_raman_aes(&moments,
+                            &[x,y,z,sources[i][10],sources[j][10]],
+                            &[params.k3,params.k5,params.k7,params.k9,params.k3s,params.k5s,params.k7s,params.k9s,
+                                pair.reference_distance,weights[0],weights[1],weights[2],weights[3],weights[4]],
+                            &tangents,&mut [[0.0;20];6],&mut geometry);
+                        for (lane,v) in geometry.into_iter().enumerate() {
+                            for a in 0..3 {
+                                w.cartesian[[3*i+a,lane]] -= v[a];
+                                w.cartesian[[3*j+a,lane]] += v[a];
+                            }
+                            let scales = scale_weights.as_mut().unwrap();
+                            scales[[i,lane]] += v[3];
+                            scales[[j,lane]] += v[4];
+                        }
+                    }
                     let damp = [
                         (pair.damping.f3, params.k3, params.k3s),
                         (pair.damping.f5, params.k5, params.k5s),
@@ -279,11 +313,40 @@ impl Electrostatics {
                 }
             }
         } else {
-            self.for_each_periodic_pair_curvature(structure, |i, j, lower, higher| {
+            let mut visit = |i: usize, j: usize, lower: &[MultipoleKernelDerivative; 6], higher: &HigherRankCurvature| {
+                if let Some(w)=raman.as_deref_mut() {
+                    let factor=if i==j {0.5} else {1.0};
+                    for (lane,(a,b)) in RAMAN_PAIRS.into_iter().enumerate() {
+                        for x in 0..5 {
+                            let moment=|atom:usize,axis:usize,slot:usize| {
+                                let state=&w.states[axis];
+                                AesMoment {
+                                    charge:HyperDual::constant(state.qat[0][atom]),
+                                    dipole:dipole_at(&state.dpat[0],atom).map(HyperDual::constant),
+                                    quadrupole:quadrupole_at(&state.qpat[0],atom).map(HyperDual::constant),
+                                    scale:HyperDual {value:sources[atom][10],x:f64::from(x==slot),..Default::default()},
+                                }
+                            };
+                            let value=[(a,b),(b,a)].into_iter().map(|(u,v)|
+                                periodic_pair_ranks(lower,higher,x,x,[moment(i,u,3),moment(j,v,4)])
+                                    .into_iter().zip(weights).map(|(rank,weight)|rank.x*weight).sum::<Real>()
+                            ).sum::<Real>()*factor;
+                            if x<3 {
+                                w.cartesian[[3*i+x,lane]]-=value;
+                                w.cartesian[[3*j+x,lane]]+=value;
+                            } else {scale_weights.as_mut().unwrap()[[if x==3{i}else{j},lane]]+=value;}
+                        }
+                    }
+                }
                 add_pair(i, j, &|x, y, moments| {
                     periodic_pair_ranks(lower, higher, x, y, moments)
                 });
-            })?;
+            };
+            if hessian_requested {
+                self.for_each_periodic_pair_curvature(structure, &mut visit)?;
+            } else {
+                self.for_each_periodic_pair_derivatives(structure, false, &mut visit)?;
+            }
         }
 
         let field = gxtb_h0_anisotropy_field(structure)?;
@@ -298,9 +361,22 @@ impl Electrostatics {
                 0.0
             }
         });
+        let moment_fields = raman.as_ref().map(|w| w.states.each_ref().map(|field| {
+            let mut source = Array1::zeros(extent);
+            for i in 0..n {
+                let offset = SOURCES*i;
+                source[offset] = field.qat[0][i];
+                for (k,v) in dipole_at(&field.dpat[0],i).into_iter()
+                    .chain(quadrupole_at(&field.qpat[0],i)).enumerate() {
+                    source[offset+1+k] = v;
+                }
+            }
+            source_hessian.dot(&source)
+        }));
         let (moments_first, [aes_second, h1_second], [aes_integrals, anisotropy_integrals]) =
-            contracted_multipole_response(structure, basis, density, moving_basis, &adjoints)?;
-        term.hessian += &aes_second;
+            contracted_multipole_response(structure, basis, density, moving_basis, &adjoints,
+                raman.as_deref_mut().zip(moment_fields.as_ref()),hessian_requested)?;
+        if hessian_requested { term.hessian += &aes_second; }
         let mut jacobian = Array2::zeros((extent, d));
         let scale_cn = gxtb_aes_dipole_response_scale_cn_derivatives(structure, cn)?;
         let mut cn_adjoint = Array1::zeros(n);
@@ -320,15 +396,23 @@ impl Electrostatics {
                 jacobian[[offset + 10, x]] = *value * scale_cn[i];
             }
         }
-        term.hessian += &cn_jacobian.t().dot(&(&cn_jacobian * &cn_second.insert_axis(ndarray::Axis(1))));
-        let atomic_weights = source_gradient.slice(s![..;SOURCES]);
-        charge_curvature(atomic_weights, &mut term.hessian)?;
-        term.gradient += &jacobian.t().dot(&source_gradient);
+        if hessian_requested {
+            term.hessian += &cn_jacobian.t().dot(&(&cn_jacobian * &cn_second.insert_axis(ndarray::Axis(1))));
+            let atomic_weights = source_gradient.slice(s![..;SOURCES]);
+            charge_curvature(atomic_weights, &mut term.hessian)?;
+            term.gradient += &jacobian.t().dot(&source_gradient);
+        }
+        if let (Some(w),Some(mut scales)) = (raman,scale_weights) {
+            for (mut row, slope) in scales.rows_mut().into_iter().zip(scale_cn) { row *= slope; }
+            w.cartesian += &cn_jacobian.t().dot(&scales);
+        }
         let potential = source_hessian.dot(&jacobian);
-        term.hessian += &jacobian.t().dot(&potential);
-        let mixed = jacobian.t().dot(&source_cartesian);
-        term.hessian += &mixed;
-        term.hessian += &mixed.t();
+        if hessian_requested {
+            term.hessian += &jacobian.t().dot(&potential);
+            let mixed = jacobian.t().dot(&source_cartesian);
+            term.hessian += &mixed;
+            term.hessian += &mixed.t();
+        }
         if !term.energy.is_finite()
             || term
                 .gradient
@@ -338,9 +422,29 @@ impl Electrostatics {
         {
             return Err(Error::Numerical("nonfinite g-xTB AES curvature".into()));
         }
-        let (h1, anisotropy_field) =
-            anisotropy_curvature(structure, field, dipoles, &moments_first, h1_second)?;
+        let (h1, anisotropy_field) = if hessian_requested {
+            anisotropy_curvature(structure, field, dipoles, &moments_first, h1_second)?
+        } else {
+            (NuclearEnergyTerm::default(), gxtb_h0_anisotropy_field_curvature(structure, None)?.0)
+        };
+        // The cell dipole is origin-dependent in bulk. Only the molecular field
+        // contracts the atomic charge and dipole Jacobians in this form.
+        let dipole_derivatives = if structure.periodic == mctc::io::PeriodicBoundary::None {
+            let mut gradient = Array2::zeros((d, 3));
+            for i in 0..n {
+                for a in 0..3 {
+                    let mut column = gradient.column_mut(a);
+                    column.scaled_add(structure.positions[i][a], &charge.first.row(i));
+                    column += &moments_first.row(MOMENTS * i + a);
+                    column[3 * i + a] += state.qat[0][i];
+                }
+            }
+            gradient
+        } else {
+            Array2::zeros((0, 3))
+        };
         let response = MultipoleNuclearResponse {
+            dipole_derivatives,
             anisotropy_integrals,
             anisotropy_field,
             aes_integrals,
@@ -354,6 +458,15 @@ impl Electrostatics {
     fn for_each_periodic_pair_curvature(
         &self,
         structure: &Structure,
+        emit: impl FnMut(usize, usize, &[MultipoleKernelDerivative; 6], &HigherRankCurvature),
+    ) -> Result<()> {
+        self.for_each_periodic_pair_derivatives(structure, true, emit)
+    }
+
+    fn for_each_periodic_pair_derivatives(
+        &self,
+        structure: &Structure,
+        hessian_requested: bool,
         mut emit: impl FnMut(usize, usize, &[MultipoleKernelDerivative; 6], &HigherRankCurvature),
     ) -> Result<()> {
         if self.periodic_convention != GxtbAesPeriodicConvention::Variational {
@@ -368,6 +481,7 @@ impl Electrostatics {
             structure,
             &self.reference_distances,
             [c3, c5],
+            hessian_requested,
             |r, reference| {
                 let damping = params.damping_values(r, reference);
                 [
@@ -376,7 +490,7 @@ impl Electrostatics {
                 ]
             },
             |i, j, lower| {
-                let higher = self.higher_rank_pair_curvature(structure, i, j, &images)?;
+                let higher = self.higher_rank_pair_curvature(structure, i, j, &images, hessian_requested)?;
                 emit(i, j, lower, &higher);
                 Ok(())
             },
@@ -462,7 +576,7 @@ fn anisotropy_curvature(
     dipole_second: Array2<Real>,
 ) -> Result<(NuclearEnergyTerm, Array2<Real>)> {
     // The half sum of the two local origins gives one Mulliken dipole contraction.
-    let (field_first, field_second) = gxtb_h0_anisotropy_field_curvature(structure, dipoles)?;
+    let (field_first, field_second) = gxtb_h0_anisotropy_field_curvature(structure, Some(dipoles))?;
     let d = 3 * structure.natoms;
     let dipole_first = Array2::from_shape_fn((d, d), |(m, x)| {
         moments_first[[MOMENTS * (m / 3) + m % 3, x]]
@@ -496,20 +610,24 @@ fn contracted_multipole_response(
     density: ArrayView2<'_, Real>,
     moving: &MolecularBasisDerivatives,
     adjoints: &Array2<Real>,
+    mut raman: Option<(&mut RamanWeights,&[Array1<Real>;3])>,
+    hessian_requested: bool,
 ) -> Result<(Array2<Real>, [Array2<Real>; 2], [LocalFockTangents<4>; 2])> {
     let n = structure.natoms;
     let d = 3 * n;
     let mut jacobian = Array2::zeros((MOMENTS * n, d));
     let mut descriptor_jacobian = Array2::zeros((MOMENTS * n, n));
-    let mut hessians = std::array::from_fn(|_| Array2::zeros((d, d)));
+    let mut hessians = std::array::from_fn(|_| Array2::zeros(if hessian_requested { (d,d) } else { (0,0) }));
     let mut descriptor_gradient = Array2::zeros((2, n));
-    let mut descriptor_hessian = [Array2::zeros((n, n)), Array2::zeros((n, n))];
-    let mut mixed = [Array2::zeros((n, d)), Array2::zeros((n, d))];
+    let hn = if hessian_requested { n } else { 0 };
+    let mut descriptor_hessian = std::array::from_fn::<_, 2, _>(|_| Array2::zeros((hn, hn)));
+    let mut mixed = std::array::from_fn::<_, 2, _>(|_| Array2::zeros((hn, 3 * hn)));
     let mut tangents = std::array::from_fn(|_| LocalFockTangents::new(basis));
     let mut moments = MultipoleCgtoWorkspace::default();
     let cutoff = basis.realspace_cutoff(None);
     let cutoff2 = cutoff.powi(2);
     let descriptors = &moving.descriptors;
+    let mut descriptor_weights = raman.as_ref().map(|_| Array2::<Real>::zeros((n,6)));
     let shell = &moving.shells;
     let pairs = PeriodicPairList::new(structure, cutoff)?;
     for pair in pairs.pairs() {
@@ -526,7 +644,7 @@ fn contracted_multipole_response(
             std::iter::once(direct).chain((pair.iat != pair.jat).then_some(reverse))
         {
             for bra in basis.ish_at[i]..basis.ish_at[i] + basis.nsh_at[i] {
-                let [l, lq, lqq] = &shell[bra];
+                let (l, lq) = (&shell[bra][0], &shell[bra][1]);
                 let row = basis.iao_sh[bra];
                 let moment_weights = adjoints.slice(s![.., MOMENTS * i..MOMENTS * (i + 1)]);
                 let weighted = |values: [Real; MOMENTS]| {
@@ -539,7 +657,7 @@ fn contracted_multipole_response(
                     })
                 };
                 for ket in basis.ish_at[j]..basis.ish_at[j] + basis.nsh_at[j] {
-                    let [r, rq, rqq] = &shell[ket];
+                    let (r, rq) = (&shell[ket][0], &shell[ket][1]);
                     if crate::integral::overlap::cgto_pair_screened(l, r, r2, basis.intcut) {
                         continue;
                     }
@@ -567,6 +685,27 @@ fn contracted_multipole_response(
                         })
                     };
                     let mut emit = |atom, slot, dip: &[Array2<Real>; 3], quad: &[Array2<Real>; 6], scale| {
+                        if let Some((w, potentials)) = &mut raman {
+                            let field_moments = w.states.each_ref().map(|state| std::array::from_fn::<_, MOMENTS,_>(|m| {
+                                let c = component(m);
+                                let integral = if m < 3 { &dip[c] } else { &quad[c-3] };
+                                state.density.iter().map(|p| {
+                                    let tile = p.slice(s![row..row+integral.nrows(),col..col+integral.ncols()]);
+                                    -ndarray::Zip::from(tile).and(integral).fold(0.0,|s,&p,&v| s+p*v)
+                                }).sum::<Real>()
+                            }));
+                            for (lane,(a,b)) in RAMAN_PAIRS.into_iter().enumerate() {
+                                let mut value = if structure.periodic==PeriodicBoundary::None {
+                                    -field_moments[a][b]-field_moments[b][a]
+                                } else { 0.0 };
+                                for m in 0..MOMENTS {
+                                    value += field_moments[a][m]*potentials[b][i*SOURCES+1+m]
+                                           + field_moments[b][m]*potentials[a][i*SOURCES+1+m];
+                                }
+                                if slot == 3 { descriptor_weights.as_mut().unwrap()[[atom,lane]] += scale*value; }
+                                else { w.cartesian[[3*atom+slot,lane]] += scale*value; }
+                            }
+                        }
                         let symmetry = if i == j { 1.0 } else { 0.5 };
                         for (k, target) in tangents.iter_mut().enumerate() {
                             let mut block = Array2::zeros(p.dim());
@@ -591,10 +730,19 @@ fn contracted_multipole_response(
                         }
                     };
                     for (atom, left, right) in [(i, lq, r), (j, l, rq)] {
+                        if !hessian_requested {
+                            // The value kernel centers the operator on its second shell.
+                            multipole_cgto_into(right, left, r2, &delta.map(|v| -v), basis.intcut, &mut moments);
+                            let da = moments.dipole.each_ref().map(|m| m.t().to_owned());
+                            let qa = moments.quadrupole.each_ref().map(|m| m.t().to_owned());
+                            add_descriptor_derivative(contract(&da, &qa, false), atom);
+                            emit(atom, 3, &da, &qa, 1.0);
+                            continue;
+                        }
                         let (_, da, qa, _, _, dr, _, qr) = integrals(left, right);
                         add_descriptor_derivative(contract(&da, &qa, false), atom);
                         emit(atom, 3, &da, &qa, 1.0);
-                        if i != j {
+                        if hessian_requested && i != j {
                             for a in 0..3 {
                                 for (k, v) in
                                     weighted(contract(&dr[a], &qr[a], false)).into_iter().enumerate()
@@ -605,26 +753,28 @@ fn contracted_multipole_response(
                             }
                         }
                     }
-                    for (a, b, left, right, cross) in [
-                        (i, i, lqq, r, false),
-                        (j, j, l, rqq, false),
-                        (i, j, lq, rq, true),
-                    ] {
-                        // The value kernel centers moments on its second shell.
-                        multipole_cgto_into(right, left, r2, &delta.map(|v| -v), basis.intcut, &mut moments);
-                        for (k, v) in weighted(contract(&moments.dipole, &moments.quadrupole, true))
-                            .into_iter().enumerate()
-                        {
-                            descriptor_hessian[k][[a, b]] += v;
-                            if cross {
-                                descriptor_hessian[k][[b, a]] += v;
+                    if hessian_requested {
+                        for (a, b, left, right, cross) in [
+                            (i, i, &shell[bra][2], r, false),
+                            (j, j, l, &shell[ket][2], false),
+                            (i, j, lq, rq, true),
+                        ] {
+                            // The value kernel centers moments on its second shell.
+                            multipole_cgto_into(right, left, r2, &delta.map(|v| -v), basis.intcut, &mut moments);
+                            for (k, v) in weighted(contract(&moments.dipole, &moments.quadrupole, true))
+                                .into_iter().enumerate()
+                            {
+                                descriptor_hessian[k][[a, b]] += v;
+                                if cross {
+                                    descriptor_hessian[k][[b, a]] += v;
+                                }
                             }
                         }
                     }
                     if i != j {
                         let (_, _, _, _, _, dr, _, qr) = integrals(l, r);
-                        let rr = multipole_curvature(l, r, delta, basis.intcut)
-                            .map_err(|message| Error::InvalidInput(message.into()))?;
+                        let rr = hessian_requested.then(||multipole_curvature(l, r, delta, basis.intcut))
+                            .transpose().map_err(|message| Error::InvalidInput(message.into()))?;
                         for a in 0..3 {
                             emit(j, a, &dr[a], &qr[a], 1.0);
                             emit(i, a, &dr[a], &qr[a], -1.0);
@@ -632,6 +782,7 @@ fn contracted_multipole_response(
                                 jacobian[[MOMENTS * i + m, 3 * j + a]] += v;
                                 jacobian[[MOMENTS * i + m, 3 * i + a]] -= v;
                             }
+                            let Some(rr)=&rr else {continue};
                             for b in 0..3 {
                                 let moments = std::array::from_fn(|m| {
                                     density_contract(rr.slice(s![a, b, 1 + component(m), .., ..]))
@@ -650,6 +801,10 @@ fn contracted_multipole_response(
         }
     }
     jacobian += &descriptor_jacobian.dot(&descriptors.first);
+    if let (Some((w,_)),Some(q)) = (raman,descriptor_weights) {
+        w.cartesian += &descriptors.first.t().dot(&q);
+    }
+    if !hessian_requested {return Ok((jacobian,hessians,tangents));}
     for (k, hessian) in hessians.iter_mut().enumerate() {
         *hessian += &descriptors
             .first
@@ -833,7 +988,7 @@ mod tests {
             }
         });
         let (first, [_, second], _) =
-            contracted_multipole_response(&structure, basis, density.view(), &moving, &weights)
+            contracted_multipole_response(&structure, basis, density.view(), &moving, &weights,None,true)
                 .unwrap();
         let dipoles = state.dpat[0].t();
         let energy = (&density * &prepared.one_electron.h_h1_anisotropy).sum();

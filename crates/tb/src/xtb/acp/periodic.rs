@@ -572,6 +572,7 @@ mod tests {
                 density.view(),
                 &moving,
                 cn_first.view(),
+                true,
             )
             .unwrap();
         let gradient = model
@@ -617,6 +618,7 @@ mod tests {
                 density.view(),
                 &moving,
                 cn_first.view(),
+                true,
             )
             .unwrap();
         assert!((&term.hessian - &relabeled.hessian)

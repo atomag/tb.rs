@@ -567,14 +567,20 @@ impl DispersionModel for RevD4Model {
 
 /// SI Eq. 167 and decompiled `dftd4_model_utils::zeta_tanh`.
 pub fn zeta_tanh(aa: Real, ba: Real, ca: Real, da: Real, qref: Real, qmod: Real) -> Real {
-    let numerator = aa + ba * (ca * qmod + da).tanh();
-    let denominator = aa + ba * (ca * qref + da).tanh();
+    let numerator = charge_numerator([aa, ba, ca, da], qmod);
+    let denominator = charge_numerator([aa, ba, ca, da], qref);
     numerator / denominator
+}
+
+/// Charge-dependent numerator of the SI Eq. 167 reference scaling factor.
+#[inline]
+pub fn charge_numerator([a, b, c, d]: [Real; 4], q: Real) -> Real {
+    a + b * (c * q + d).tanh()
 }
 
 /// SI Eq. 175 derivative of [`zeta_tanh`] with respect to `qmod`.
 pub fn dzeta_tanh(aa: Real, ba: Real, ca: Real, da: Real, qref: Real, qmod: Real) -> Real {
-    let denominator = aa + ba * (ca * qref + da).tanh();
+    let denominator = charge_numerator([aa, ba, ca, da], qref);
     let sech = 1.0 / (ca * qmod + da).cosh();
     ba * ca * sech * sech / denominator
 }

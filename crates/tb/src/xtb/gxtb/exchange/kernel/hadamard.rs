@@ -374,7 +374,7 @@ pub fn gxtb_onsite_ri_hadamard_add(
                 "g-xTB onsite-RI Hadamard effective shell scale {ish} is invalid: {effective_scale}"
             )));
         }
-        if effective_scale.abs() < GXTB_ONSITE_RI_HADAMARD_ADD_THRESHOLD {
+        if effective_scale == 0.0 {
             continue;
         }
 
@@ -439,7 +439,7 @@ pub fn gxtb_onsite_fx_onecenter_tensor_hadamard_add(
                     )));
                 }
                 let effective_scale = prefactor * scale;
-                if effective_scale.abs() < GXTB_ONSITE_RI_HADAMARD_ADD_THRESHOLD {
+                if effective_scale == 0.0 {
                     continue;
                 }
                 let target_shell = shell_start + local_target;

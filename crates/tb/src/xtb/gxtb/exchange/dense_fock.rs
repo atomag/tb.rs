@@ -4,7 +4,7 @@ use crate::xtb::qvszp::MetricProductSupport;
 
 #[path = "curvature.rs"]
 mod curvature;
-pub(crate) use curvature::NuclearExchange;
+pub(crate) use curvature::{ElectronicExchange,NuclearExchange};
 #[path = "../scf/exchange_response.rs"]
 pub(crate) mod exchange_response;
 

@@ -74,13 +74,17 @@ impl Default for Gxtb {
 }
 
 impl Gxtb {
+    /// Return the configured Gamma exchange radii in bohr.
+    pub fn gamma_exchange_truncation(&self) -> Option<super::GammaExchangeTruncation> {
+        self.gamma_exchange_truncation
+    }
+
     /// Set fixed Gamma exchange radii Rd and Rc, in bohr.
     ///
     /// The kernel matches its value and first two derivatives at Rd.
     /// All three quantities reach zero at Rc. Every cell must satisfy
     /// `2 Rc < shortest nonzero lattice translation`.
     /// Geometry replacement and optimization retain both radii.
-    /// Converge these radii together with the explicit Gamma supercell size.
     ///
     /// ```no_run
     /// # fn calculate(structure: mctc::io::Structure) -> tb::error::Result<()> {
@@ -343,7 +347,7 @@ impl Gxtb {
     ) -> Result<GxtbSystem> {
         if structure.periodic == mctc::io::PeriodicBoundary::Bulk && self.gamma_exchange_truncation.is_none() {
             return Err(crate::error::Error::InvalidInput(
-                "Gamma-only periodic g-xTB requires fixed exchange radii; use with_gamma_exchange_truncation(Rd, Rc) and converge the explicit supercell and radii".into(),
+                "Missing Gamma exchange truncation in the bulk g-xTB model".into(),
             ));
         }
         self.validate_periodic_execution(&structure)?;

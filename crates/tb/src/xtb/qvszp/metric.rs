@@ -302,25 +302,41 @@ impl MetricTangents {
     }
 
     pub(crate) fn contract_with(&self, weight: impl Fn(usize, usize) -> Real) -> Array1<Real> {
-        let local = self.contract_local_with(weight);
-        let dof = self.len();
-        &local.slice(s![..dof]) + &self.descriptor.t().dot(&local.slice(s![dof..]))
+        let [gradient] = self.contract_panel(|i, j| [weight(i, j)]);
+        gradient
     }
 
     pub(crate) fn contract_local_with(&self, weight: impl Fn(usize, usize) -> Real) -> Array1<Real> {
+        let [local] = self.contract_local_panel(|i, j| [weight(i, j)]);
+        local
+    }
+
+    pub(crate) fn contract_panel<const W: usize>(
+        &self, weights: impl Fn(usize, usize) -> [Real; W],
+    ) -> [Array1<Real>; W] {
         let dof = self.len();
-        let mut local = Array1::zeros(dof + self.descriptor.nrows());
+        self.contract_local_panel(weights).map(|local| {
+            &local.slice(s![..dof]) + &self.descriptor.t().dot(&local.slice(s![dof..]))
+        })
+    }
+
+    fn contract_local_panel<const W: usize>(
+        &self, weights: impl Fn(usize, usize) -> [Real; W],
+    ) -> [Array1<Real>; W] {
+        let dof = self.len();
+        let mut local = std::array::from_fn(|_| Array1::zeros(dof + self.descriptor.nrows()));
         for block in &self.blocks {
-            let value = block.contract(&weight);
             let [i, j] = block.atoms;
-            if i != j {
-                for axis in 0..3 {
-                    local[3 * i + axis] += value[axis];
-                    local[3 * j + axis] -= value[axis];
+            for (output, value) in local.iter_mut().zip(block.contract(&weights)) {
+                if i != j {
+                    for axis in 0..3 {
+                        output[3 * i + axis] += value[axis];
+                        output[3 * j + axis] -= value[axis];
+                    }
                 }
+                output[dof + j] += value[3];
+                output[dof + i] += value[4];
             }
-            local[dof + j] += value[3];
-            local[dof + i] += value[4];
         }
         local
     }
@@ -416,14 +432,21 @@ impl MetricBlock {
         }
     }
 
-    fn contract(&self, weight: &impl Fn(usize, usize) -> Real) -> [Real; 5] {
-        let mut out = [0.0; 5];
+    fn contract<const W: usize>(&self, weights: &impl Fn(usize, usize) -> [Real; W]) -> [[Real; 5]; W] {
+        let mut out = [[0.0; 5]; W];
         for ((i, j), _) in self.first[0].indexed_iter() {
             let (row, col) = (self.row + i, self.col + j);
-            let weight = weight(row, col)
-                + if self.mirror { weight(col, row) } else { 0.0 };
-            for (result, derivative) in out.iter_mut().zip(&self.first) {
-                *result += weight * derivative[[i, j]];
+            let mut w = weights(row, col);
+            if self.mirror {
+                for (value, reverse) in w.iter_mut().zip(weights(col, row)) {
+                    *value += reverse;
+                }
+            }
+            for (source, derivative) in self.first.iter().enumerate() {
+                let value = derivative[[i, j]];
+                for (lane, weight) in out.iter_mut().zip(w) {
+                    lane[source] += weight * value;
+                }
             }
         }
         out
@@ -432,7 +455,7 @@ impl MetricBlock {
 
 pub(crate) struct MolecularBasisDerivatives {
     pub descriptors: NuclearDescriptorResponse,
-    pub shells: Vec<[Cgto; 3]>,
+    pub shells: Vec<Vec<Cgto>>,
 }
 
 pub(crate) struct AtomicChargeDerivatives {
@@ -511,7 +534,7 @@ pub fn cartesian_metric_response(
         return Err(Error::InvalidInput("invalid AO metric response input".into()));
     }
     let response = metric_derivatives(
-        structure, basis, &descriptor.effective, &descriptor.first, h0, weights, &[], None,
+        structure, basis, &descriptor.effective, &descriptor.first, h0, weights, &[], None, true,
         |w, h| { descriptor.add_curvature(w, h); Ok(()) },
     )?;
     let tangents = response.first.expect("requested overlap tangents");
@@ -530,9 +553,10 @@ pub(crate) fn metric_and_populations(
     h0: bool,
     weights: &Array2<Real>,
     density: &[Array2<Real>],
+    hessian_requested: bool,
 ) -> Result<NuclearMetricResponse> {
     let response = metric_derivatives(
-        structure, basis, &descriptor.effective, &descriptor.first, h0, weights, density, None,
+        structure, basis, &descriptor.effective, &descriptor.first, h0, weights, density, None, hessian_requested,
         |w, h| descriptor.add_curvature(w, h),
     )?;
     Ok(NuclearMetricResponse {
@@ -563,6 +587,7 @@ pub(crate) fn molecular_metric_curvature(
         weights,
         &[],
         Some(&moving.shells),
+        true,
         |w, h| moving.descriptors.add_curvature(w, h),
     )?
     .weighted_second)
@@ -572,7 +597,7 @@ struct MetricDerivatives {
     first: Option<MetricTangents>,
     weighted_second: Array2<Real>,
     charge_derivatives: Option<AtomicChargeDerivatives>,
-    shells: Vec<[Cgto; 3]>,
+    shells: Vec<Vec<Cgto>>,
 }
 
 fn metric_derivatives(
@@ -583,7 +608,8 @@ fn metric_derivatives(
     h0: bool,
     weights: &Array2<Real>,
     density: &[Array2<Real>],
-    prepared_shells: Option<&[[Cgto; 3]]>,
+    prepared_shells: Option<&[Vec<Cgto>]>,
+    hessian_requested: bool,
     add_curvature: impl FnOnce(ndarray::ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
 ) -> Result<MetricDerivatives> {
     let n = structure.natoms;
@@ -592,12 +618,12 @@ fn metric_derivatives(
         || structure.positions.len() != n
         || effective.len() != n
         || descriptor_first.dim() != (n, d)
-        || weights.dim() != (basis.nao, basis.nao)
+        || (hessian_requested && weights.dim() != (basis.nao, basis.nao))
         || weights.iter().any(|v| !v.is_finite())
         || basis.nsh_at.len() != n
         || density
             .iter()
-            .any(|p| p.dim() != weights.dim() || p.iter().any(|v| !v.is_finite()))
+            .any(|p| p.dim() != (basis.nao, basis.nao) || p.iter().any(|v| !v.is_finite()))
     {
         return Err(Error::InvalidInput(
             "invalid AO metric response input".into(),
@@ -605,6 +631,7 @@ fn metric_derivatives(
     }
     let shells = match prepared_shells {
         Some(shells) => Cow::Borrowed(shells),
+        None if !hessian_requested => Cow::Owned(nuclear_shells(structure, basis, effective, h0, false)?),
         None => Cow::Owned(molecular_shell_derivatives(
             structure, basis, effective, h0,
         )?),
@@ -615,7 +642,7 @@ fn metric_derivatives(
         blocks: Vec::new(),
         incident_blocks: vec![Vec::new(); n],
     });
-    let mut curvature = OverlapCurvature::new(n);
+    let mut curvature = hessian_requested.then(|| OverlapCurvature::new(n));
     let cutoff = basis.realspace_cutoff(None);
     let cutoff2 = cutoff * cutoff;
     let pairs = PeriodicPairList::new(structure, cutoff)?;
@@ -632,7 +659,7 @@ fn metric_derivatives(
         let central = pair.is_central_self();
         for ket in basis.ish_at[i]..basis.ish_at[i] + basis.nsh_at[i] {
             let ii = basis.iao_sh[ket];
-            let [ci, ci_q, ci_qq] = &shells[ket];
+            let (ci, ci_q) = (&shells[ket][0], &shells[ket][1]);
             let end = if central {
                 ket + 1
             } else {
@@ -640,7 +667,7 @@ fn metric_derivatives(
             };
             for bra in basis.ish_at[j]..end {
                 let jj = basis.iao_sh[bra];
-                let [cj, cj_q, cj_qq] = &shells[bra];
+                let (cj, cj_q) = (&shells[bra][0], &shells[bra][1]);
                 if cgto_pair_screened(cj, ci, r2, basis.intcut) {
                     continue;
                 }
@@ -656,61 +683,61 @@ fn metric_derivatives(
                         basis.intcut,
                     )?;
                 let pair_shape = dbra.dim();
-                let w = Array2::from_shape_fn(pair_shape, |(a, b)| {
-                    weights[[jj + a, ii + b]]
-                        + if mirror {
-                            weights[[ii + b, jj + a]]
-                        } else {
-                            0.
-                        }
-                });
-                let mut local = ndarray::Array4::zeros((5, 5, pair_shape.0, pair_shape.1));
-                if i != j {
-                    let h = overlap_curvature_cgto(cj, ci, v, basis.intcut)?;
-                    for a in 0..3 {
-                        for b in 0..3 {
-                            local
-                                .slice_mut(s![a, b, .., ..])
-                                .assign(&h[a][b]);
-                        }
-                    }
-                    for (slot, left, right) in [(3, cj_q, ci), (4, cj, ci_q)] {
-                        let (_, mixed) =
-                            overlap_grad_cgto_gxtb_ordered(left, right, r2, &v, basis.intcut);
+                let population = if let Some(curvature) = &mut curvature {
+                    let w = Array2::from_shape_fn(pair_shape, |(a, b)| {
+                        weights[[jj + a, ii + b]]
+                            + if mirror {
+                                weights[[ii + b, jj + a]]
+                            } else {
+                                0.
+                            }
+                    });
+                    let mut local = ndarray::Array4::zeros((5, 5, pair_shape.0, pair_shape.1));
+                    if i != j {
+                        let h = overlap_curvature_cgto(cj, ci, v, basis.intcut)?;
                         for a in 0..3 {
-                            local.slice_mut(s![a, slot, .., ..]).assign(&mixed[a]);
-                            local.slice_mut(s![slot, a, .., ..]).assign(&mixed[a]);
+                            for b in 0..3 {
+                                local
+                                    .slice_mut(s![a, b, .., ..])
+                                    .assign(&h[a][b]);
+                            }
+                        }
+                        for (slot, left, right) in [(3, cj_q, ci), (4, cj, ci_q)] {
+                            let (_, mixed) =
+                                overlap_grad_cgto_gxtb_ordered(left, right, r2, &v, basis.intcut);
+                            for a in 0..3 {
+                                local.slice_mut(s![a, slot, .., ..]).assign(&mixed[a]);
+                                local.slice_mut(s![slot, a, .., ..]).assign(&mixed[a]);
+                            }
                         }
                     }
-                }
-                for (a, b, left, right) in
-                    [(3, 3, cj_qq, ci), (4, 4, cj, ci_qq), (3, 4, cj_q, ci_q)]
-                {
-                    let val = overlap_cgto(left, right, r2, &v, basis.intcut);
-                    local.slice_mut(s![a, b, .., ..]).assign(&val);
-                    local.slice_mut(s![b, a, .., ..]).assign(&val);
-                }
-                let contract = |weight: ArrayView2<'_, Real>| {
-                    let inner = |block: ArrayView2<'_, Real>| {
-                        block.iter().zip(&weight).map(|(v, w)| v * w).sum::<Real>()
-                    };
-                    OverlapCurvatureBlock {
-                        second: std::array::from_fn(|a| std::array::from_fn(|b| {
-                            inner(local.slice(s![a, b, .., ..]))
-                        })),
-                        charge_first: [inner(dbra.view()), inner(dket.view())],
+                    for (a, b, left, right) in
+                        [(3, 3, &shells[bra][2], ci), (4, 4, cj, &shells[ket][2]), (3, 4, cj_q, ci_q)]
+                    {
+                        let val = overlap_cgto(left, right, r2, &v, basis.intcut);
+                        local.slice_mut(s![a, b, .., ..]).assign(&val);
+                        local.slice_mut(s![b, a, .., ..]).assign(&val);
                     }
-                };
-                curvature.add([i, j], &contract(w.view()), 1.0);
+                    let contract = |weight: ArrayView2<'_, Real>| {
+                        let inner = |block: ArrayView2<'_, Real>| {
+                            block.iter().zip(&weight).map(|(v, w)| v * w).sum::<Real>()
+                        };
+                        OverlapCurvatureBlock {
+                            second: std::array::from_fn(|a| std::array::from_fn(|b| {
+                                inner(local.slice(s![a, b, .., ..]))
+                            })),
+                            charge_first: [inner(dbra.view()), inner(dket.view())],
+                        }
+                    };
+                    curvature.add([i, j], &contract(w.view()), 1.0);
+                    density.iter().map(|p|contract(p.slice(s![jj..jj + pair_shape.0, ii..ii + pair_shape.1]))).collect()
+                } else { Vec::new() };
                 if let Some(first) = &mut first {
                     let index = first.blocks.len();
                     first.incident_blocks[i].push(index);
                     if i != j {
                         first.incident_blocks[j].push(index);
                     }
-                    let population = density.iter().map(|p| {
-                        contract(p.slice(s![jj..jj + pair_shape.0, ii..ii + pair_shape.1]))
-                    }).collect();
                     let [x, y, z] = ds;
                     first.blocks.push(MetricBlock {
                         atoms: [i, j], shells: [ket, bra], row: jj, col: ii, mirror,
@@ -721,9 +748,11 @@ fn metric_derivatives(
             }
         }
     }
-    let mut weighted_second = Array2::zeros((d, d));
-    curvature.project(descriptor_first, &mut weighted_second);
-    add_curvature(curvature.descriptor_weights.view(), &mut weighted_second)?;
+    let mut weighted_second = Array2::zeros(if hessian_requested { (d, d) } else { (0, 0) });
+    if let Some(curvature) = curvature {
+        curvature.project(descriptor_first, &mut weighted_second);
+        add_curvature(curvature.descriptor_weights.view(), &mut weighted_second)?;
+    }
     let charge_derivatives = if let (Some(density), Some(tangents)) =
         (density.first(), first.as_ref())
     {
@@ -758,7 +787,13 @@ pub(crate) fn molecular_shell_derivatives(
     basis: &BasisSet,
     effective: &Array1<Real>,
     h0: bool,
-) -> Result<Vec<[Cgto; 3]>> {
+) -> Result<Vec<Vec<Cgto>>> {
+    nuclear_shells(structure, basis, effective, h0, true)
+}
+
+pub(crate) fn nuclear_shells(
+    structure: &Structure, basis: &BasisSet, effective: &Array1<Real>, h0: bool, hessian_requested: bool,
+) -> Result<Vec<Vec<Cgto>>> {
     if effective.len() != structure.natoms || basis.nsh_at.len() != structure.natoms {
         return Err(Error::InvalidInput(
             "invalid molecular shell derivatives".into(),
@@ -779,7 +814,11 @@ pub(crate) fn molecular_shell_derivatives(
             ));
         }
         for (local, desc) in descriptors.iter().enumerate() {
-            let response = desc.normalized_charge_response(effective[i])?;
+            let response = if hessian_requested {
+                Vec::from(desc.normalized_charge_response(effective[i])?)
+            } else {
+                Vec::from(desc.shell_and_tangent(effective[i])?.0)
+            };
             let sh = basis.ish_at[i] + local;
             let live = &basis.cgtos[local * basis.nsh_id.len() + basis.sh2type[sh]][0];
             if response[0].angular != live.angular

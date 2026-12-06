@@ -45,6 +45,14 @@ impl Truncation {
         (self.damping, self.cutoff)
     }
 
+    /// Largest cutoff in bohr up to the target that passes the cell-fit check.
+    pub fn fitting_cutoff(structure: &Structure, target: f64) -> Result<f64> {
+        if !target.is_finite() || target <= 0.0 {
+            return Err(Error::InvalidInput("Gamma cutoff target must be finite and positive".into()));
+        }
+        Cell::from_structure(structure)?.fitting_cutoff(target)
+    }
+
     /// Check the fixed cutoff against every nonzero lattice translation.
     pub fn validate_cell(self, structure: &Structure) -> Result<()> {
         Cell::new(structure, self).map(|_| ())
@@ -185,6 +193,16 @@ struct Cell {
 
 impl Cell {
     fn new(structure: &Structure, radii: Truncation) -> Result<Self> {
+        let cell = Self::from_structure(structure)?;
+        if radii.cutoff > cell.fitting_cutoff(radii.cutoff)? {
+            return Err(Error::InvalidInput(format!(
+                "Gamma exchange cutoff Rc={} bohr violates 2 Rc < shortest lattice translation", radii.cutoff
+            )));
+        }
+        Ok(cell)
+    }
+
+    fn from_structure(structure: &Structure) -> Result<Self> {
         if structure.periodic != PeriodicBoundary::Bulk
             || structure.natoms == 0
             || structure.positions.len() != structure.natoms
@@ -217,32 +235,32 @@ impl Cell {
                 "Gamma exchange reciprocal metric is invalid".into(),
             ));
         }
-        let cell = Self {
-            vectors,
-            inverse,
-            reciprocal_norm,
-        };
+        Ok(Self { vectors, inverse, reciprocal_norm })
+    }
+
+    fn fitting_cutoff(&self, target: f64) -> Result<f64> {
         // If |L n| <= 2 Rc, each |n_i| <= |row_i(L^-1)| 2 Rc.
         // This finite search includes skew-cell combinations of basis vectors.
-        let diameter = 2.0 * radii.cutoff * (1.0 + 128.0 * f64::EPSILON);
-        let (lo, hi) = cell.bounds(Vector3::zeros(), diameter)?;
+        let diameter_factor = 2.0 * (1.0 + 128.0 * f64::EPSILON);
+        let diameter = target * diameter_factor;
+        let (lo, hi) = self.bounds(Vector3::zeros(), diameter)?;
+        let mut shortest = f64::INFINITY;
         for x in lo[0]..=hi[0] {
             for y in lo[1]..=hi[1] {
                 for z in lo[2]..=hi[2] {
                     if [x, y, z] == [0; 3] {
                         continue;
                     }
-                    let t = vectors * Vector3::new(x as f64, y as f64, z as f64);
-                    if t.norm() <= diameter {
-                        return Err(Error::InvalidInput(format!(
-                            "fixed Gamma exchange cutoff Rc={} bohr violates 2 Rc < shortest lattice translation (found {} bohr); enlarge the cell or select new fixed radii",
-                            radii.cutoff, t.norm(),
-                        )));
-                    }
+                    let t = self.vectors * Vector3::new(x as f64, y as f64, z as f64);
+                    shortest = shortest.min(t.norm());
                 }
             }
         }
-        Ok(cell)
+        if shortest > diameter {
+            return Ok(target);
+        }
+        let limit = shortest / diameter_factor;
+        Ok(if limit * diameter_factor < shortest { limit } else { limit.next_down() })
     }
 
     fn bounds(&self, f: Vector3<f64>, radius: f64) -> Result<([i32; 3], [i32; 3])> {

@@ -31,11 +31,13 @@ impl ShellPairCurvature {
         radial: f64,
         radial_second: f64,
         mixed: f64,
+        hessian_requested: bool,
     ) {
         let tangent = radial / r;
         let unit = vector.map(|v| v / r);
         for a in 0..3 {
             self.cartesian[a] += weight * radial * unit[a];
+            if !hessian_requested { continue; }
             self.mixed[a] += weight * mixed * unit[a];
             for b in 0..3 {
                 self.cartesian_second[a][b] += weight
@@ -84,6 +86,7 @@ impl ShellCoulombCache {
         model: &EffectiveCoulomb,
         structure: &Structure,
         basis: &BasisSet,
+        hessian_requested: bool,
     ) -> Result<Vec<ShellPairCurvature>> {
         let hubbard = ShellHubbardSource::from_charge(&model.charge)?;
         let atom_types = model.charge.atom_types.as_deref();
@@ -124,7 +127,7 @@ impl ShellCoulombCache {
                                 continue;
                             }
                             let rcut = model.charge.rcut;
-                            let switch = [fsmooth(r, rcut), dsmooth(r, rcut), ddsmooth(r, rcut)];
+                            let switch = [fsmooth(r, rcut), dsmooth(r, rcut), if hessian_requested { ddsmooth(r, rcut) } else { 0. }];
                             if i != j {
                                 let radius = HyperDual {
                                     x: 1.0,
@@ -135,7 +138,7 @@ impl ShellCoulombCache {
                                     HyperDual::constant(1.0) - (radius * geometry.alpha).erf();
                                 let bare = (erfc - radius.compose(switch[0], switch[1], switch[2]))
                                     * radius.recip();
-                                common.add_radial(v, r, weight, bare.x, bare.xy, 0.0);
+                                common.add_radial(v, r, weight, bare.x, bare.xy, 0.0, hessian_requested);
                             }
                             if r < rcut {
                                 images.push(DirectImage {
@@ -160,6 +163,7 @@ impl ShellCoulombCache {
                                 let (sin, cos) = phase.sin_cos();
                                 for a in 0..3 {
                                     common.cartesian[a] -= factor * sin * g[a];
+                                    if !hessian_requested { continue; }
                                     for b in 0..3 {
                                         common.cartesian_second[a][b] -= factor * cos * g[a] * g[b];
                                     }
@@ -193,7 +197,7 @@ impl ShellCoulombCache {
                             let [f, df, ddf] = image.switch;
                             let w = image.weight;
                             let [a, ar, arr, ag, arg, agg] =
-                                screened_partials(r, gamma, gexp, screening);
+                                screened_partials(r, gamma, gexp, screening, hessian_requested);
                             pair.add_parameter(w * f * ag, w * f * agg);
                             if i != j {
                                 pair.add_radial(
@@ -203,6 +207,7 @@ impl ShellCoulombCache {
                                     f * ar + df * a,
                                     f * arr + 2.0 * df * ar + ddf * a,
                                     f * arg + df * ag,
+                                    hessian_requested,
                                 );
                             }
                         }
@@ -225,7 +230,7 @@ fn ddsmooth(r: f64, cutoff: f64) -> f64 {
 }
 
 // A = v^(-1/g), v = r^g + gamma^(-g) exp(-g k r). Differentiate v first.
-fn screened_partials(r: f64, gamma: f64, g: f64, k: f64) -> [f64; 6] {
+fn screened_partials(r: f64, gamma: f64, g: f64, k: f64, hessian_requested: bool) -> [f64; 6] {
     let t = gamma.powf(-g) * (-g * k * r).exp();
     let rg = r.powf(g);
     let v = rg + t;
@@ -235,6 +240,7 @@ fn screened_partials(r: f64, gamma: f64, g: f64, k: f64) -> [f64; 6] {
     let second = (p - 1.0) * first / v;
     let vr = g * (rg / r - k * t);
     let vg = -g * t / gamma;
+    if !hessian_requested { return [a, first * vr, 0., first * vg, 0., 0.]; }
     [
         a,
         first * vr,

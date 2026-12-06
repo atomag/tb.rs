@@ -10,7 +10,7 @@ use ndarray::{Array1, Array2, ArrayView2, ArrayView3};
 
 #[path = "repulsion_curvature.rs"]
 mod curvature;
-pub use curvature::{repulsion_cartesian_curvature, repulsion_cartesian_response, GxtbRepulsionCurvature};
+pub use curvature::{repulsion_cartesian_curvature, repulsion_cartesian_response, repulsion_response_with_pairs, GxtbRepulsionCurvature};
 
 /// g-xTB SI Eq. 53 quadratic effective-charge term weight for the decompiled binary path.
 ///
@@ -189,7 +189,7 @@ impl<'a> GxtbRepulsionChargeLaw<'a> {
 
     pub fn scaled_effective_charge(self, element: usize, charge: Real) -> Real {
         let (zeff, q_scale, q2_scale) = self.parameters(element);
-        zeff * (1.0 - q_scale * charge + q2_scale * charge * charge)
+        effective_charge(zeff, q_scale, q2_scale, charge)
     }
 
     pub fn scaled_effective_charge_second_derivative(self, element: usize) -> Real {
@@ -201,6 +201,11 @@ impl<'a> GxtbRepulsionChargeLaw<'a> {
         let (zeff, q_scale, q2_scale) = self.parameters(element);
         zeff * (-q_scale + 2.0 * q2_scale * charge)
     }
+}
+
+#[inline]
+pub fn effective_charge(zeff: Real, q_scale: Real, q2_scale: Real, charge: Real) -> Real {
+    zeff * (1.0 - q_scale * charge + q2_scale * charge * charge)
 }
 
 impl GxtbRepulsionCache {

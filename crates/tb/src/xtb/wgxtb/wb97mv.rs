@@ -7986,6 +7986,7 @@ pub struct QuasiparticleBandgap {
 #[derive(Clone, Debug)]
 pub struct WgxtbModel {
     gxtb: crate::xtb::Gxtb,
+    core_only: bool,
     physical_cc_metric: bool,
     radial_scales: Vec<f64>,
     grid_level: usize,
@@ -7999,6 +8000,7 @@ impl Default for WgxtbModel {
     fn default() -> Self {
         Self {
             gxtb: crate::xtb::Gxtb::default(),
+            core_only: false,
             physical_cc_metric: false,
             radial_scales: vec![1.0],
             grid_level: 0,
@@ -8014,6 +8016,15 @@ impl WgxtbModel {
     /// Construct a default `wgxtb` method configuration.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Select the experimental molecular CPU core-only scalar.
+    /// Both P and Q relax, with no CC energy or density postprocessing.
+    /// The existing parent, basis, penalty and quadrature are unchanged.
+    /// Nuclear/response derivatives and the enlarged spectrum are unavailable.
+    pub fn with_core_only(mut self) -> Self {
+        self.core_only = true;
+        self
     }
 
     /// Opt in to the experimental physical AO metric for host CC transforms.
@@ -8068,6 +8079,13 @@ impl WgxtbModel {
 
     /// Prepare a stateful [`WgxtbCalculation`] session for `structure`.
     pub fn prepare(&self, structure: Structure) -> Result<WgxtbCalculation> {
+        if self.core_only && structure.periodic != PeriodicBoundary::None {
+            return Err(Error::UnsupportedProperty("wgxtb core-only: periodic systems".into()));
+        }
+        #[cfg(feature = "webgpu")]
+        if self.core_only && self.use_webgpu {
+            return Err(Error::UnsupportedProperty("wgxtb core-only: WebGPU".into()));
+        }
         let mut gxtb = self.gxtb.clone();
         if structure.num_unpaired > 0 {
             gxtb = gxtb.with_spin_polarization();
@@ -8111,9 +8129,9 @@ pub struct WgxtbCalculation {
 }
 
 impl WgxtbCalculation {
-    /// Return the stable method name (`"wgxtb"`).
+    /// Return the legacy or experimental core-only method name.
     pub const fn method_name(&self) -> &'static str {
-        "wgxtb"
+        if self.model.core_only { "wgxtb-core" } else { "wgxtb" }
     }
 
     /// Borrow the current structure.
@@ -8337,6 +8355,9 @@ impl WgxtbCalculation {
         &mut self,
         options: &ScfOptions,
     ) -> Result<(crate::properties::MolecularPolarizability, Array2<f64>)> {
+        if self.model.core_only {
+            return Err(Error::UnsupportedProperty("wgxtb core-only: analytical electrical response".into()));
+        }
         if self.structure().periodic != PeriodicBoundary::None {
             return Err(Error::UnsupportedProperty(
                 "molecular polarizability and dipole derivatives are unavailable for periodic systems"
@@ -8370,6 +8391,9 @@ impl WgxtbCalculation {
         &mut self,
         options: &ScfOptions,
     ) -> Result<crate::properties::MolecularPolarizability> {
+        if self.model.core_only {
+            return Err(Error::UnsupportedProperty("wgxtb core-only: analytical electrical response".into()));
+        }
         if self.structure().periodic != PeriodicBoundary::None {
             return Err(Error::UnsupportedProperty(
                 "molecular polarizability is unavailable for periodic systems".into(),
@@ -8408,7 +8432,7 @@ impl WgxtbCalculation {
 
     /// Report optional properties supported by this `wgxtb` calculation.
     pub fn capabilities(&self) -> crate::properties::PropertyCapabilities {
-        let is_molecular = self.structure().periodic == PeriodicBoundary::None;
+        let is_molecular = !self.model.core_only && self.structure().periodic == PeriodicBoundary::None;
         crate::properties::PropertyCapabilities {
             atomic_d4_reference_polarizability: false,
             molecular_polarizability: is_molecular,
@@ -8723,6 +8747,13 @@ impl WgxtbCalculation {
     }
 
     fn ensure_solved(&mut self, options: &ScfOptions) -> Result<MatchedExternalEvaluation> {
+        if self.model.core_only
+            && (self.structure().periodic != PeriodicBoundary::None
+                || self.native.temperature(options.electronic_temperature)? != 0.0
+                || options.external_electric_field.is_some_and(|f| f.iter().any(|&v| v != 0.0)))
+        {
+            return Err(Error::UnsupportedProperty("wgxtb core-only requires a zero-field, zero-temperature molecule".into()));
+        }
         if self.last_field == options.external_electric_field {
             if let Some(ev) = &self.last_eval {
                 return Ok(ev.clone());
@@ -8792,7 +8823,9 @@ impl WgxtbCalculation {
             _ => vec![0.0; dim],
         };
         #[cfg(feature = "webgpu")]
-        let (x_opt, ev, external_iterations) = if matched.physical.gpu.is_some()
+        let (x_opt, ev, external_iterations) = if self.model.core_only {
+            matched.minimize_coupled(&x_init, None, self.model.grad_tol, self.model.max_iter)?
+        } else if matched.physical.gpu.is_some()
             && matched.nspin == 1
             && options
                 .external_electric_field
@@ -8820,7 +8853,9 @@ impl WgxtbCalculation {
             (x, evaluation, iterations)
         };
         #[cfg(not(feature = "webgpu"))]
-        let (x_opt, ev, external_iterations) = {
+        let (x_opt, ev, external_iterations) = if self.model.core_only {
+            matched.minimize_coupled(&x_init, None, self.model.grad_tol, self.model.max_iter)?
+        } else {
             let (x, mut evaluation, iterations) = matched.minimize_core(
                 &x_init,
                 None,
@@ -8841,11 +8876,23 @@ impl WgxtbCalculation {
             matched.retained_dimension(),
             &ev.gradient,
         );
-        let det_density = matched.determinant_density(&x_opt)?;
+        if self.model.core_only && !convergence.full_core_stationary() {
+            return Err(Error::Convergence(format!(
+                "wgxtb core-only full residual {:e} does not meet {:e}",
+                convergence.full_core_gradient_norm, convergence.orbital_tolerance
+            )));
+        }
+        // The core evaluation already owns the determinant density. Only the
+        // legacy corrected model needs a separate determinant for its dipole.
+        let det_density = if self.model.core_only {
+            None
+        } else {
+            Some(matched.determinant_density(&x_opt)?)
+        };
         self.x_opt = Some(x_opt);
         self.last_eval = Some(ev.clone());
         self.last_convergence = Some(convergence);
-        self.det_density = Some(det_density);
+        self.det_density = det_density;
         self.enlarged_state = std::cell::OnceCell::new();
         self.last_field = options.external_electric_field;
         self.last_options = Some(options.clone());
@@ -8853,6 +8900,9 @@ impl WgxtbCalculation {
     }
 
     fn ensure_enlarged_state(&self) -> Result<&ElectronicState> {
+        if self.model.core_only {
+            return Err(Error::UnsupportedProperty("wgxtb core-only: enlarged orbital spectrum".into()));
+        }
         if let Some(state) = self.enlarged_state.get() {
             return Ok(state);
         }
@@ -8886,8 +8936,9 @@ impl WgxtbCalculation {
     /// Evaluate the `wgxtb` energy (in Hartree), warm-starting from cached orbital-response
     /// coordinates when available.
     ///
-    /// Convergence requires native SCF and the final external-Q core residual.
-    /// Retained-P and post-CC stationarity are outside that constrained certificate;
+    /// Core-only convergence requires native SCF and the full P/Q core residual.
+    /// Legacy convergence requires native SCF and the final external-Q residual.
+    /// Retained-P and post-CC stationarity are outside the legacy certificate;
     /// see [`Self::convergence_diagnostics`] for the full/P/Q residuals.
     pub fn energy(&mut self, options: &ScfOptions) -> Result<crate::xtb::EnergyResult> {
         let ev = self.ensure_solved(options)?;
@@ -8909,6 +8960,9 @@ impl WgxtbCalculation {
     /// The energy report has the constrained-core scope documented by
     /// [`Self::energy`]; it is no certificate of post-CC force stationarity.
     pub fn gradient(&mut self, options: &ScfOptions) -> Result<crate::xtb::GradientResult> {
+        if self.model.core_only {
+            return Err(Error::UnsupportedProperty("wgxtb core-only: nuclear gradient and stress".into()));
+        }
         let ev = self.ensure_solved(options)?;
         let anchor = self
             .native

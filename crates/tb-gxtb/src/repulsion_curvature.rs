@@ -64,6 +64,30 @@ pub fn repulsion_cartesian_response(
     parameters: &GxtbRepulsionParameters,
     charge_curvature: impl FnOnce(ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
 ) -> Result<(GxtbRepulsionCurvature, Array1<Real>, Array2<Real>, Array2<Real>)> {
+    repulsion_response_with_pairs(positions, translations, element_ids, atomic_numbers, coordination,
+        coordination_first, charges, charge_first, rep_alpha, rep_cn, charge_law, parameters,
+        true, charge_curvature, |_,_,_,_,_| {})
+}
+
+/// Visit the weighted pair kernel and its derivatives in distance and the two CNs.
+#[allow(clippy::too_many_arguments)]
+pub fn repulsion_response_with_pairs(
+    positions: ArrayView2<'_, Real>,
+    translations: ArrayView2<'_, Real>,
+    element_ids: &[usize],
+    atomic_numbers: &[usize],
+    coordination: &[Real],
+    coordination_first: ArrayView3<'_, Real>,
+    charges: &[Real],
+    charge_first: ArrayView2<'_, Real>,
+    rep_alpha: &[Real],
+    rep_cn: &[Real],
+    charge_law: GxtbRepulsionChargeLaw<'_>,
+    parameters: &GxtbRepulsionParameters,
+    hessian_requested: bool,
+    charge_curvature: impl FnOnce(ArrayView1<'_, Real>, &mut Array2<Real>) -> Result<()>,
+    mut visit: impl FnMut(usize, usize, [Real; 3], Real, [Real; 3]),
+) -> Result<(GxtbRepulsionCurvature, Array1<Real>, Array2<Real>, Array2<Real>)> {
     let n = positions.nrows();
     let dof = 3 * n;
     if positions.ncols() != 3
@@ -101,7 +125,8 @@ pub fn repulsion_cartesian_response(
 
     let mut energy = 0.0;
     let mut first = Array1::zeros(dof + 2 * n);
-    let mut second = Array2::zeros((dof + 2 * n, dof + 2 * n));
+    let row_start = if hessian_requested { 0 } else { dof + n };
+    let mut second = Array2::zeros((dof + 2 * n - row_start, dof + 2 * n));
     let cutoff2 = parameters.cutoff * parameters.cutoff;
     for i in 0..n {
         for j in 0..=i {
@@ -137,8 +162,10 @@ pub fn repulsion_cartesian_response(
                 {
                     slots[k + 1][0] = (index, 1.0);
                 }
+                let mut radial_first = [0.0; 3];
                 for x in 0..5 {
-                    for y in 0..=x {
+                    let first_y = if !hessian_requested && x < 3 { x } else { 0 };
+                    for y in first_y..=x {
                         let source = |k: usize, [value, dx, dxx]: [Real; 3]| HyperDual {
                             value,
                             x: dx * Real::from(k == x),
@@ -148,13 +175,18 @@ pub fn repulsion_cartesian_response(
                         let r_jet = source(0, [r, 1.0, 0.0]);
                         let [ai, aj] = [source(1, alpha[i]), source(2, alpha[j])];
                         let pair_alpha = ai * aj / (ai + aj);
-                        let term = repulsion_kernel_at(r_jet, pair_alpha, *pair)
+                        let radial = repulsion_kernel_at(r_jet, pair_alpha, *pair);
+                        if x == y && x < 3 {
+                            radial_first[x] = weight * radial.x;
+                            if x == 2 { visit(i,j,unit,weight * radial.value,radial_first); }
+                        }
+                        let term = radial
                             * source(3, zeff[i])
                             * source(4, zeff[j])
                             * weight;
                         if x == 0 {
                             energy += term.value;
-                            if i != j {
+                            if hessian_requested && i != j {
                                 for a in 0..3 {
                                     for b in 0..3 {
                                         let h =
@@ -175,9 +207,9 @@ pub fn repulsion_cartesian_response(
                             }
                             for &(b, v) in &slots[y][..ny] {
                                 let h = u * v * term.xy;
-                                second[[a, b]] += h;
-                                if x != y {
-                                    second[[b, a]] += h;
+                                if a >= row_start { second[[a - row_start, b]] += h; }
+                                if x != y && b >= row_start {
+                                    second[[b - row_start, a]] += h;
                                 }
                             }
                         }
@@ -191,11 +223,15 @@ pub fn repulsion_cartesian_response(
         i if i < dof + n => coordination_first[[x % 3, x / 3, i - dof]],
         i => charge_first[[i - dof - n, x]],
     });
-    let gradient = jacobian.t().dot(&first);
     let mixed = second.dot(&jacobian);
-    let mut hessian = jacobian.t().dot(&mixed);
     let potential = first.slice(s![dof + n..]).to_owned();
-    charge_curvature(potential.view(), &mut hessian)?;
+    let (gradient, hessian) = if hessian_requested {
+        let mut hessian = jacobian.t().dot(&mixed);
+        charge_curvature(potential.view(), &mut hessian)?;
+        (jacobian.t().dot(&first), hessian)
+    } else {
+        (Array1::zeros(0), Array2::zeros((0, 0)))
+    };
     if !energy.is_finite()
         || gradient
             .iter()
@@ -214,7 +250,7 @@ pub fn repulsion_cartesian_response(
             coordination_adjoint: first.slice(s![dof..dof + n]).to_owned(),
         },
         potential,
-        mixed.slice(s![dof + n.., ..]).to_owned(),
-        second.slice(s![dof + n.., dof + n..]).to_owned(),
+        mixed.slice(s![dof + n - row_start.., ..]).to_owned(),
+        second.slice(s![dof + n - row_start.., dof + n..]).to_owned(),
     ))
 }

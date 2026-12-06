@@ -2,7 +2,6 @@
 #![deny(missing_docs)]
 pub use tb_core::diagnostics::TraceSink;
 pub(crate) use tb_core::diagnostics::{flag, var, var_os, with_trace_sink};
-#[cfg(feature = "runtime-diagnostics")]
 pub(crate) use tb_core::diagnostics::emit;
 
 // Keep the public snapshot and native atomic counters on the same field inventory.

@@ -140,17 +140,17 @@ impl ReferenceWeights {
     }
 }
 
-pub(super) fn c6_cn_curvature(
+pub(super) fn c6_cn_curvature<const SECOND: bool>(
     model: &RevD4Model,
     species: &[usize],
     cn: &[Real],
 ) -> Result<Array2<[Real; 6]>> {
-    let weights = reference_weights::<true>(model, species, cn)?;
+    let weights = reference_weights::<SECOND>(model, species, cn)?;
     let n = cn.len();
     let mut pairs = Array2::from_elem((n, n), [0.0; 6]);
     for (i, &zi) in species.iter().enumerate() {
         for (j, &zj) in species[..=i].iter().enumerate() {
-            pairs[[i, j]] = weights.pair::<true>(model, (i, zi), (j, zj));
+            pairs[[i, j]] = weights.pair::<SECOND>(model, (i, zi), (j, zj));
         }
     }
     Ok(pairs)
@@ -166,7 +166,7 @@ pub(super) fn charge_scale_derivatives<const SECOND: bool>(
     let sech = 1.0 / arg.cosh();
     let first = b * c * sech * sech;
     let second = if SECOND { -2.0 * c * tanh * first } else { 0.0 };
-    [a + b * tanh, first, second]
+    [dftd4::model::rev::charge_numerator([a, b, c, d], charge), first, second]
 }
 
 impl RevD4Factors {

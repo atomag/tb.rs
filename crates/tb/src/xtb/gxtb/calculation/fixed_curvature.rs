@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::multicharge::eeqbc2025::{Eeqbc2025PeriodicSolveInput, Eeqbc2025SolveInput};
-use crate::repulsion::gxtb::{repulsion_cartesian_response, GxtbRepulsionChargeLaw};
+use crate::repulsion::gxtb::{repulsion_response_with_pairs, GxtbRepulsionChargeLaw};
 use crate::electronic::integrals::{MullikenProjectionCache, SparseIntegralKernelCache};
 use crate::scf::dense_fock::DenseFockInput;
 use crate::scf::fock::{
@@ -30,8 +30,8 @@ use crate::xtb::gxtb::{
 use crate::xtb::gxtb_xtb_param_data::{CN_RCOV, TB4_KSHELL_GLOBAL};
 use crate::xtb::h0::gxtb_eht_cartesian_curvature;
 use crate::xtb::qvszp::{
-    contracted_descriptor_response, metric_and_populations,
-    molecular_shell_derivatives, AtomicChargeDerivatives, MetricTangents, MolecularBasisDerivatives,
+    contracted_descriptor_response, first_descriptor_response, metric_and_populations,
+    nuclear_shells, AtomicChargeDerivatives, MetricTangents, MolecularBasisDerivatives,
     NuclearDescriptorResponse, NuclearMetricResponse,
 };
 use mctc::hyperdual::HyperDual as Jet;
@@ -52,8 +52,9 @@ pub(in crate::xtb::gxtb) struct NuclearBasisTangents {
 }
 
 pub(in crate::xtb::gxtb) struct InteractionCurvature {
-    kernel: Array2<Real>,
-    explicit: crate::container::FixedChargeCurvature,
+    pub(in crate::xtb::gxtb) kernel: Array2<Real>,
+    pub(in crate::xtb::gxtb) mixed: Array2<Real>,
+    pub(in crate::xtb::gxtb) fixed: Option<NuclearEnergyTerm>,
 }
 
 pub(in crate::xtb::gxtb) struct NuclearPotentialResponse<'a> {
@@ -144,6 +145,10 @@ impl NuclearPotentialResponse<'_> {
         self.state.qsh[0].view()
     }
 
+    pub(in crate::xtb::gxtb) fn shell_field(&self) -> &Array2<Real> {
+        &self.scratch.vsh
+    }
+
     /// Apply the transpose of the explicit non-exchange Fock derivative.
     /// Add its overlap weight to the metric part before contracting that map.
     pub(in crate::xtb::gxtb) fn contract(
@@ -185,6 +190,10 @@ impl NuclearPotentialResponse<'_> {
 }
 
 impl NuclearBasisTangents {
+    pub(in crate::xtb::gxtb) fn take_dipole_derivatives(&mut self) -> Array2<Real> {
+        std::mem::take(&mut self.multipole.dipole_derivatives)
+    }
+
     pub(in crate::xtb::gxtb) fn potential_response<'a>(
         &'a self,
         structure: &Structure,
@@ -192,16 +201,7 @@ impl NuclearBasisTangents {
         nspin: usize,
     ) -> NuclearPotentialResponse<'a> {
         let basis = &self.prepared.acp_basis;
-        let nat = structure.natoms;
-        let mut state = ElectronicState::default();
-        state.nspin = nspin;
-        state.n0at.resize(nat, 0.0);
-        state.n0sh.clear();
-        state.qat = vec![Array1::zeros(nat); nspin];
-        state.qsh = vec![Array1::zeros(basis.nsh); nspin];
-        state.dpat = vec![Array2::zeros((3, nat)); nspin];
-        state.qpat = vec![Array2::zeros((6, nat)); nspin];
-        state.shell_to_atom.clone_from(&basis.sh2at);
+        let state = moment_buffers(basis, structure.natoms, nspin);
         NuclearPotentialResponse {
             core: self,
             charge,
@@ -257,6 +257,65 @@ impl NuclearBasisTangents {
             }
         }
         Ok(result)
+    }
+}
+
+pub(super) fn moment_buffers(basis: &BasisSet, nat: usize, nspin: usize) -> ElectronicState {
+    let mut state = ElectronicState::default();
+    state.nspin = nspin;
+    state.n0at.resize(nat, 0.0);
+    state.n0sh.clear();
+    state.qat = vec![Array1::zeros(nat); nspin];
+    state.qsh = vec![Array1::zeros(basis.nsh); nspin];
+    state.dpat = vec![Array2::zeros((3, nat)); nspin];
+    state.qpat = vec![Array2::zeros((6, nat)); nspin];
+    state.shell_to_atom.clone_from(&basis.sh2at);
+    state
+}
+
+/// Generalized weights of the field-pair interaction energy at fixed AO density.
+pub(in crate::xtb::gxtb) struct RamanWeights {
+    pub(in crate::xtb::gxtb) states: [ElectronicState; 3],
+    pub(in crate::xtb::gxtb) shell: Array2<Real>,
+    pub(in crate::xtb::gxtb) cartesian: Array2<Real>,
+}
+
+pub(in crate::xtb::gxtb) const RAMAN_PAIRS: [(usize, usize); 6] =
+    [(0,0), (0,1), (0,2), (1,1), (1,2), (2,2)];
+
+impl GxtbCalculation {
+    pub(in crate::xtb::gxtb) fn add_raman_interaction_weights(
+        &self, cache: &mut crate::container::ContainerCache, weights: &mut RamanWeights,
+    ) -> Result<()> {
+        if self.has_interactions() {
+            let structure = self.system.prepared_structure();
+            for a in 0..3 {
+                let change = self.system.interactions.quadratic_charge_geometry_response(
+                    structure, cache, &weights.states[a])?.ok_or_else(|| Error::UnsupportedProperty(
+                        "Raman requires the geometry derivative of the interaction charge kernel".into()))?;
+                for (lane,(_,b)) in RAMAN_PAIRS.into_iter().enumerate().filter(|(_,p)| p.0==a) {
+                    weights.cartesian.column_mut(lane).scaled_add(1.0,&change.dot(&weights.states[b].qat[0]));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::xtb::gxtb) fn raman_weights<const N: usize>(&self, densities: [[Array2<Real>; N]; 3]) -> Result<RamanWeights> {
+        let structure = self.system.prepared_structure();
+        let prepared = self.system.prepared_components(structure, super::super::ResponseLevel::Energy)?
+            .ok_or_else(|| Error::InvalidInput("missing molecular integral blocks".into()))?;
+        let basis = &prepared.acp_basis;
+        let sparse = SparseIntegralKernelCache::from_integrals(&prepared.scf_integrals);
+        let projection = MullikenProjectionCache::from_basis(basis, basis.nsh, structure.natoms);
+        let states = densities.map(|p| {
+            let mut state = moment_buffers(basis, structure.natoms, N);
+            state.refresh_mulliken_channels_for_density(&prepared.scf_integrals, &sparse, &projection, &p);
+            state.density = Vec::from(p);
+            state
+        });
+        Ok(RamanWeights { states, shell: Array2::zeros((basis.nsh,6)),
+            cartesian: Array2::zeros((3 * structure.natoms,6)) })
     }
 }
 
@@ -414,7 +473,7 @@ impl GxtbCalculation {
                 == OneElectronPolicy::CpuF64
     }
 
-    pub(in crate::xtb::gxtb) fn interaction_curvature(&mut self) -> Result<Option<InteractionCurvature>> {
+    pub(in crate::xtb::gxtb) fn interaction_curvature(&mut self, hessian_requested: bool) -> Result<Option<InteractionCurvature>> {
         if !self.has_interactions() {
             return Ok(None);
         }
@@ -424,14 +483,72 @@ impl GxtbCalculation {
         let cache = self.work.interaction_cache_mut();
         let kernel = interactions.quadratic_charge_kernel(structure, cache)?
             .ok_or_else(|| Error::UnsupportedProperty("interaction charge kernel".into()))?;
-        let explicit = interactions.fixed_charge_curvature(structure, cache, state)?;
-        Ok(Some(InteractionCurvature { kernel, explicit }))
+        let (mixed, fixed) = if hessian_requested {
+            let term = interactions.fixed_charge_curvature(structure, cache, state)?;
+            (term.mixed, Some(NuclearEnergyTerm {
+                energy: term.energy, gradient: term.gradient, hessian: term.hessian,
+            }))
+        } else {
+            let mixed = interactions.quadratic_charge_geometry_response(structure, cache, state)?
+                .ok_or_else(|| Error::UnsupportedProperty("interaction charge-potential derivative".into()))?;
+            (mixed, None)
+        };
+        Ok(Some(InteractionCurvature { kernel, mixed, fixed }))
+    }
+
+    pub(in crate::xtb::gxtb) fn response_charge_kernel(
+        &self,
+        cache: &mut crate::container::ContainerCache,
+    ) -> Result<Option<Array2<Real>>> {
+        crate::xtb::singlepoint::prepare_quadratic_interaction_kernel(
+            self.system.prepared_structure(), &self.system, cache,
+        )
+    }
+
+    fn response_exchange_owner(&self, model: &Model, prepared: &PreparedSystem) -> Result<Fock> {
+        let structure = self.system.prepared_structure();
+        model.mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(
+            structure,
+            &prepared.acp_basis,
+            &prepared.state,
+        )
+    }
+
+    pub(in crate::xtb::gxtb) fn field_exchange(
+        &self,
+    ) -> Result<(Fock, crate::xtb::gxtb::exchange::ElectronicExchange)> {
+        let structure = self.system.prepared_structure();
+        let prepared = self
+            .system
+            .prepared_components(structure, super::super::ResponseLevel::Energy)?
+            .ok_or_else(|| Error::InvalidInput("missing electric response geometry".into()))?;
+        let model = self.method.model_for_structure(structure)?;
+        let mut owner = self.response_exchange_owner(&model, &prepared)?;
+        let electronic = owner.electronic_exchange(self.exchange_input()?)?;
+        Ok((owner, electronic))
+    }
+
+    pub(in crate::xtb::gxtb) fn exchange_input(&self) -> Result<DenseFockInput<'_>> {
+        let state = self
+            .state()?
+            .ok_or_else(|| Error::InvalidInput("missing accepted density".into()))?;
+        Ok(DenseFockInput {
+            structure: self.system.prepared_structure(),
+            basis: self.basis(),
+            overlap: self.overlap()?,
+            density: &state.density,
+            nspin: state.nspin,
+            charge_shell_charges: Some(state.qsh[0].view()),
+        })
     }
 
     pub(in crate::xtb::gxtb) fn nuclear_metric_response(
         &self,
         weights: &Array2<Real>,
         interaction: Option<InteractionCurvature>,
+        raman: Option<&mut RamanWeights>,
+        hessian_requested: bool,
+        sites: &[algebra::orbit::SiteImage<'_>],
     ) -> Result<(
         NuclearMetricResponse,
         BTreeMap<&'static str, NuclearEnergyTerm>,
@@ -452,33 +569,49 @@ impl GxtbCalculation {
             };
             return Err(Error::UnsupportedProperty(property.into()));
         }
-        let charge = if structure.periodic == PeriodicBoundary::Bulk {
+        let eeq = model.eeqbc2025();
+        let parameters = model.eeqbc2025_parameters();
+        let translations = prepared.state.translations();
+        let [mut normal, mut h0] = if structure.periodic == PeriodicBoundary::Bulk {
             let lattice = lattice_array(structure.lattice.as_ref().ok_or_else(|| {
                 Error::InvalidInput("fixed-lattice nuclear response requires a lattice".into())
             })?);
-            model.eeqbc2025().periodic_charge_curvature(
-                Eeqbc2025PeriodicSolveInput {
-                    positions: prepared.state.positions(),
-                    lattice: lattice.view(),
-                    periodic: [true; 3],
-                    external_potential: None,
-                    total_charge: structure.total_charge,
-                },
-                model.eeqbc2025_parameters(),
-            )?
+            let input = Eeqbc2025PeriodicSolveInput {
+                positions: prepared.state.positions(), lattice: lattice.view(), periodic: [true; 3],
+                external_potential: None, total_charge: structure.total_charge,
+            };
+            if hessian_requested {
+                contracted_descriptor_response(structure, translations, eeq.periodic_charge_curvature(input, parameters)?)?
+            } else {
+                let q = eeq.solve_charges_periodic_with_derivatives(input, parameters, &mut eeq.new_cache())?;
+                first_descriptor_response(structure, translations, q)?
+            }
         } else {
-            model.eeqbc2025().molecular_charge_curvature(
-                Eeqbc2025SolveInput {
-                    positions: prepared.state.positions(),
-                    translations: prepared.state.translations(),
-                    external_potential: None,
-                    total_charge: structure.total_charge,
-                },
-                model.eeqbc2025_parameters(),
-            )?
+            let input = Eeqbc2025SolveInput {
+                positions: prepared.state.positions(), translations, external_potential: None,
+                total_charge: structure.total_charge,
+            };
+            if hessian_requested {
+                contracted_descriptor_response(structure, translations, eeq.molecular_charge_curvature(input, parameters)?)?
+            } else {
+                let q = eeq.solve_charges_with_derivatives(input, parameters, &mut eeq.new_cache())?;
+                first_descriptor_response(structure, translations, q)?
+            }
         };
-        let [normal, h0] =
-            contracted_descriptor_response(structure, prepared.state.translations(), charge)?;
+        // The EEQBC value is a scalar on each site. Its Cartesian Jacobian
+        // remains directional because a displacement can break the site symmetry.
+        for descriptor in [&mut normal, &mut h0] {
+            let mut sums = vec![(0., 0usize); sites.len()];
+            for (site, &value) in sites.iter().zip(&descriptor.effective) {
+                let entry = &mut sums[site.representative];
+                entry.0 += value;
+                entry.1 += 1;
+            }
+            for (site, value) in sites.iter().zip(&mut descriptor.effective) {
+                let (sum, count) = sums[site.representative];
+                *value = sum / count as f64;
+            }
+        }
         let state = self
             .state()?
             .ok_or_else(|| Error::InvalidInput("missing g-xTB nuclear response density".into()))?;
@@ -498,6 +631,7 @@ impl GxtbCalculation {
             false,
             weights,
             &channels,
+            hessian_requested,
         )?;
         let (mut terms, mut potential) = charge_energy_terms(
             &model,
@@ -506,28 +640,27 @@ impl GxtbCalculation {
             state,
             &channels,
             &metric,
+            raman,
+            hessian_requested,
         )?;
-        if let Some(InteractionCurvature { kernel, explicit }) = interaction {
-            let mixed = explicit.mixed;
+        if let Some(InteractionCurvature { kernel, mixed, fixed }) = interaction {
             let dq = &metric.charge_derivatives.first;
             let base = kernel.dot(&state.qat[0]);
             let response = kernel.dot(dq);
-            // Differentiate E(R, Q(R, P)) with the AO density P held fixed.
-            let cross = mixed.dot(dq);
-            let mut curvature = explicit.hessian + dq.t().dot(&response);
-            curvature += &cross;
-            curvature += &cross.t();
-            metric.first.add_atomic_curvature(
-                &prepared.acp_basis, base.view(), &metric.basis_derivatives.descriptors,
-                &mut curvature,
-            )?;
+            if let Some(mut term) = fixed {
+                let cross = mixed.dot(dq);
+                term.hessian += &dq.t().dot(&response);
+                term.hessian += &cross;
+                term.hessian += &cross.t();
+                metric.first.add_atomic_curvature(
+                    &prepared.acp_basis, base.view(), &metric.basis_derivatives.descriptors,
+                    &mut term.hessian,
+                )?;
+                term.gradient += &dq.t().dot(&base);
+                terms.insert("interactions", term);
+            }
             potential.add_atomic(&prepared.acp_basis, base.view(), (&response + &mixed.t()).view());
             potential.add_atomic_kernel(&prepared.acp_basis, &kernel);
-            terms.insert("interactions", NuclearEnergyTerm {
-                energy: explicit.energy,
-                gradient: explicit.gradient + dq.t().dot(&base),
-                hessian: curvature,
-            });
         }
         Ok((metric, terms, potential, h0))
     }
@@ -540,6 +673,9 @@ impl GxtbCalculation {
         h0_descriptors: NuclearDescriptorResponse,
         potential: &mut NuclearChargePotentials,
         terms: &mut BTreeMap<&'static str, NuclearEnergyTerm>,
+        mut raman: Option<&mut RamanWeights>,
+        hessian_requested: bool,
+        sites: &[algebra::orbit::SiteImage<'_>],
     ) -> Result<(Fock, NuclearExchange, NuclearBasisTangents)> {
         let structure = self.system.prepared_structure();
         let prepared = self
@@ -576,14 +712,11 @@ impl GxtbCalculation {
             density.view(),
             moving_basis,
             derivatives,
+            hessian_requested,
         )?;
         let model = self.method.model_for_structure(structure)?;
         let basis = &prepared.acp_basis;
-        let mut exchange_owner = model.mfx_ofx_dense_fock_from_pre_scf_state_with_gxtb_defaults(
-            structure,
-            basis,
-            &prepared.state,
-        )?;
+        let mut exchange_owner = self.response_exchange_owner(&model,&prepared)?;
         let (exchange, exchange_response) = exchange_owner.fixed_density_curvature(
             DenseFockInput {
                 structure,
@@ -595,11 +728,13 @@ impl GxtbCalculation {
             },
             moving_basis,
             overlap_first,
+            hessian_requested,
+            sites,
         )?;
-        terms.insert("combined_exchange", exchange);
+        if hessian_requested { terms.insert("combined_exchange", exchange); }
         let h0_basis = &prepared.h0_basis;
         let h0_basis_response = MolecularBasisDerivatives {
-            shells: molecular_shell_derivatives(structure, h0_basis, &h0_descriptors.effective, true)?,
+            shells: nuclear_shells(structure, h0_basis, &h0_descriptors.effective, true, hessian_requested)?,
             descriptors: h0_descriptors,
         };
         let h0 = CoreHamiltonian::new_gxtb(structure, h0_basis)?;
@@ -619,10 +754,12 @@ impl GxtbCalculation {
             derivatives,
             &levels,
             integral_cutoff,
+            hessian_requested,
         )?;
         let cn = prepared.state.coordination_numbers().internal();
         let aes = Electrostatics::from_gxtb_tables_with_coordination_numbers(structure, cn)?;
         let charge_curvature = |weights: ArrayView1<'_, Real>, target: &mut Array2<Real>| {
+            if !hessian_requested {return Ok(());}
             overlap_first.add_atomic_curvature(basis, weights, &moving_basis.descriptors, target)
         };
         let ([mut aes, h1], aes_cn, multipole) = aes.multipole_curvatures(
@@ -635,10 +772,13 @@ impl GxtbCalculation {
             charge_curvature,
             cn,
             derivatives,
+            raman.as_deref_mut(),
+            hessian_requested,
         )?;
         potential.add_atomic(basis, multipole.atomic_base(), multipole.atomic_first());
         let rep = model.repulsion();
-        let (mut repulsion, rep_potential, rep_first, rep_kernel) = repulsion_cartesian_response(
+        let mut raman_cn = raman.as_ref().map(|_| Array2::zeros((structure.natoms,6)));
+        let (mut repulsion, rep_potential, rep_first, rep_kernel) = repulsion_response_with_pairs(
             prepared.state.positions(),
             prepared.state.translations(),
             model.element_ids(),
@@ -653,36 +793,63 @@ impl GxtbCalculation {
             &rep.element.rep_cn,
             GxtbRepulsionChargeLaw::linear(&rep.element.rep_zeff, &rep.element.rep_q),
             &rep.parameters,
+            hessian_requested,
             |weights, target| charge_curvature(weights, target)
                 .map_err(|error| mctc::Error::Numerical(error.to_string())),
+            |i,j,unit,kernel,first| {
+                if let Some(w) = raman.as_deref_mut() {
+                    let [zi,zj] = [i,j].map(|a| model.atomic_numbers()[a]-1);
+                    let law = &rep.element;
+                    let field = w.states.each_ref().map(|v| [v.qat[0][i],v.qat[0][j]]);
+                    let mut dg = [[0.0;1];6];
+                    tb_gxtb_scalar::rep::gxtb_raman_repulsion(&[state.qat[0][i],state.qat[0][j]],&[kernel],
+                        &[law.rep_zeff[zi],law.rep_q[zi],0.0,law.rep_zeff[zj],law.rep_q[zj],0.0],
+                        &field,&mut [[0.0;2];6],&mut dg);
+                    for (lane,[v]) in dg.into_iter().enumerate() {
+                        for a in 0..3 {
+                            let change = v * first[0] * unit[a];
+                            w.cartesian[[3*i+a,lane]] += change;
+                            w.cartesian[[3*j+a,lane]] -= change;
+                        }
+                        let cn = raman_cn.as_mut().unwrap();
+                        cn[[i,lane]] += v * first[1];
+                        cn[[j,lane]] += v * first[2];
+                    }
+                }
+            },
         )?;
         potential.add_atomic(basis, rep_potential.view(), rep_first.view());
         potential.add_atomic_kernel(basis, &rep_kernel);
-        add_internal_cn_curvature(
-            structure,
-            prepared.state.translations(),
-            &mut [
-                (&mut acp.hessian, &acp_cn),
-                (&mut aes.hessian, &aes_cn),
-                (&mut eht.hessian, &eht_cn),
-                (&mut repulsion.hessian, &repulsion.coordination_adjoint),
-            ],
-        )?;
-        terms.insert(
-            "current_charge_repulsion",
-            NuclearEnergyTerm {
-                energy: repulsion.energy,
-                gradient: repulsion.gradient,
-                hessian: repulsion.hessian,
-            },
-        );
-        terms.insert("acp", acp);
-        terms.insert("aes", aes);
-        terms.insert("h1_static", h1);
-        terms.insert("eht", eht);
+        if hessian_requested {
+            add_internal_cn_curvature(
+                structure,
+                prepared.state.translations(),
+                &mut [
+                    (&mut acp.hessian, &acp_cn),
+                    (&mut aes.hessian, &aes_cn),
+                    (&mut eht.hessian, &eht_cn),
+                    (&mut repulsion.hessian, &repulsion.coordination_adjoint),
+                ],
+            )?;
+            terms.insert(
+                "current_charge_repulsion",
+                NuclearEnergyTerm {
+                    energy: repulsion.energy,
+                    gradient: repulsion.gradient,
+                    hessian: repulsion.hessian,
+                },
+            );
+            terms.insert("acp", acp);
+            terms.insert("aes", aes);
+            terms.insert("h1_static", h1);
+            terms.insert("eht", eht);
+        }
         let cn_first = Array2::from_shape_fn((structure.natoms, 3 * structure.natoms), |(i, x)| {
             derivatives[[x % 3, x / 3, i]]
         });
+        if let (Some(w),Some(cn)) = (raman,raman_cn) {
+            w.cartesian += &cn_first.t().dot(&cn);
+        }
         let tangents = NuclearBasisTangents {
             sparse_cache: SparseIntegralKernelCache::from_integrals(&prepared.scf_integrals),
             prepared,
@@ -702,6 +869,8 @@ impl GxtbCalculation {
         descriptor: &NuclearDescriptorResponse,
         potential: &mut NuclearChargePotentials,
         terms: &mut BTreeMap<&'static str, NuclearEnergyTerm>,
+        mut raman: Option<&mut RamanWeights>,
+        hessian_requested: bool,
     ) -> Result<()> {
         let Some(dispersion) = self.system.dispersion.scf_d4() else {
             return Ok(());
@@ -709,16 +878,25 @@ impl GxtbCalculation {
         let state = self
             .state()?
             .ok_or_else(|| Error::InvalidInput("missing g-xTB dispersion charge state".into()))?;
+        let mut atom = Array2::zeros((if raman.is_some() { self.structure().natoms } else { 0 },6));
         let (values, base, change, kernel) = dispersion.rev_nuclear_response(
             self.system.prepared_structure(),
             &state.qat[0],
             first,
+            raman.as_deref_mut().map(|w| (w.states.each_ref().map(|v| v.qat[0].view()), &mut atom,&mut w.cartesian)),
+            hessian_requested,
             |weights, hessian| {
                 overlap.add_atomic_curvature(self.basis(), weights, descriptor, hessian)
             },
         )?;
+        if let Some(w) = raman {
+            for (sh,&a) in self.basis().sh2at.iter().enumerate() {
+                w.shell.row_mut(sh).scaled_add(1.0,&atom.row(a));
+            }
+        }
         potential.add_atomic(self.basis(), base.view(), change.view());
         potential.add_atomic_kernel(self.basis(), &kernel);
+        let Some(values)=values else {return Ok(())};
         for (label, (energy, gradient, hessian)) in ["d4_pair", "d4_atm"].into_iter().zip(values) {
             terms.insert(
                 label,
@@ -742,6 +920,8 @@ fn charge_energy_terms(
     state: &ElectronicState,
     density: &[Array2<f64>],
     metric: &NuclearMetricResponse,
+    mut raman: Option<&mut RamanWeights>,
+    hessian_requested: bool,
 ) -> Result<(BTreeMap<&'static str, NuclearEnergyTerm>, NuclearChargePotentials)> {
     let basis = &prepared.acp_basis;
     let n = structure.natoms;
@@ -785,6 +965,7 @@ fn charge_energy_terms(
     };
     let descriptor = &metric.basis_derivatives.descriptors;
     let shell_curvature = |weight: ArrayView1<'_, Real>, hessian: &mut Array2<Real>| {
+        if !hessian_requested {return Ok(());}
         metric.first.add_shell_curvature(0, weight, descriptor, hessian)
     };
     let reference = Array1::from_iter(shells.iter().map(|shell| shell.reference_charge));
@@ -797,6 +978,8 @@ fn charge_energy_terms(
         state.qsh[0].view(),
         qfirst[0].view(),
         reference.view(),
+        raman.as_deref_mut(),
+        hessian_requested,
         cn_curvature,
         shell_curvature,
     )?;
@@ -815,14 +998,16 @@ fn charge_energy_terms(
         cn_first.view(),
         state.qsh[0].view(),
         qfirst[0].view(),
+        raman.as_deref_mut(),
+        hessian_requested,
         cn_curvature,
         shell_curvature,
     )?;
-    let mut result = TERMS.map(|_| NuclearEnergyTerm {
+    let mut result = TERMS.map(|_| if !hessian_requested { NuclearEnergyTerm::default() } else { NuclearEnergyTerm {
         energy: 0.,
         gradient: Array1::zeros(d),
         hessian: Array2::zeros((d, d)),
-    });
+    }});
     let nspin = density.len();
     let mut potentials = NuclearChargePotentials {
         base: vec![Array1::zeros(basis.nsh); nspin],
@@ -830,11 +1015,35 @@ fn charge_energy_terms(
         kernel: vec![Array2::zeros((basis.nsh, basis.nsh)); nspin],
     };
     let mut cn_weights = TERMS.map(|_| Array1::zeros(n));
+    let mut field_cn = raman.as_ref().map(|_| Array2::zeros((n,6)));
     let mut shell_weights = TERMS.map(|_| vec![Array1::zeros(basis.nsh); nspin]);
     for atom in 0..n {
         let start = basis.ish_at[atom];
         let count = basis.nsh_at[atom];
         let extent = 1 + nspin * count;
+        if let Some(w) = raman.as_deref_mut() {
+            let mut atom_weight = [0.0; 6];
+            for sh in start..start + count {
+                let q = state.qsh[0][sh];
+                let m = [q, state.qat[0][atom]];
+                let fields = w.states.each_ref().map(|v| [v.qsh[0][sh],v.qat[0][atom]]);
+                let [v,slope,_] = shells[sh].chemical_potential;
+                let mut dm = [[0.0; 2]; 6];
+                let mut dg = [[0.0; 1]; 6];
+                tb_gxtb_scalar::tb1::gxtb_raman_tb1(&m,&[v],&[],&fields,&mut dm,&mut dg);
+                let mut quartic = [[0.0; 1]; 6];
+                tb_gxtb_scalar::tb4::gxtb_raman_tb4(&[q],&[shells[sh].quartic],&[],
+                    &fields.map(|pair| [pair[0]]),&mut quartic,&mut [[0.0;1];6]);
+                for lane in 0..6 {
+                    w.shell[[sh,lane]] += dm[lane][0] + quartic[lane][0];
+                    atom_weight[lane] += dm[lane][1];
+                    field_cn.as_mut().unwrap()[[atom,lane]] += dg[lane][0] * slope;
+                }
+            }
+            for sh in start..start + count {
+                for lane in 0..6 { w.shell[[sh,lane]] += atom_weight[lane]; }
+            }
+        }
         let mut first = TERMS.map(|_| Array1::zeros(extent));
         let mut second = TERMS.map(|_| Array2::zeros((extent, extent)));
         for x in 0..extent {
@@ -889,8 +1098,10 @@ fn charge_energy_terms(
         });
         for k in 0..TERMS.len() {
             let mixed = second[k].dot(&jacobian);
-            result[k].gradient += &jacobian.t().dot(&first[k]);
-            result[k].hessian += &jacobian.t().dot(&mixed);
+            if hessian_requested {
+                result[k].gradient += &jacobian.t().dot(&first[k]);
+                result[k].hessian += &jacobian.t().dot(&mixed);
+            }
             cn_weights[k][atom] = first[k][0];
             for channel in 0..nspin {
                 let slots = 1 + channel * count..1 + (channel + 1) * count;
@@ -907,6 +1118,7 @@ fn charge_energy_terms(
         }
     }
     for (k, term) in result.iter_mut().enumerate() {
+        if !hessian_requested {break;}
         cn_curvature(cn_weights[k].view(), &mut term.hessian)?;
         for (channel, weights) in shell_weights[k].iter().enumerate() {
             metric.first.add_shell_curvature(channel, weights.view(), descriptor, &mut term.hessian)?;
@@ -921,5 +1133,8 @@ fn charge_energy_terms(
     let mut terms: BTreeMap<_, _> = TERMS.into_iter().zip(result).collect();
     terms.insert("tb2", screened_term.term);
     terms.insert("tb3", cubic_term.term);
+    if let (Some(w),Some(cn)) = (raman,field_cn) {
+        w.cartesian += &cn_first.t().dot(&cn);
+    }
     Ok((terms, potentials))
 }

@@ -26,10 +26,12 @@ tb-shaders = { workspace = true, optional = true }
 naga = { workspace = true, optional = true }
 tb-gfn2.workspace = true
 tb-gxtb.workspace = true
+tb-gxtb-scalar = { path = "../tb-gxtb-scalar" }
 tb-wgxtb = { workspace = true, optional = true }
 anyhow.workspace = true
 mctc.workspace = true
 algebra.workspace = true
+spg = { path = "../../../.tb-deps/packages/spg.rs" }
 integral.workspace = true
 dftd3.workspace = true
 dftd4.workspace = true

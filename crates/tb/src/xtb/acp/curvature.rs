@@ -223,6 +223,7 @@ impl AcpModel {
         density: ArrayView2<'_, Real>,
         moving_basis: &MolecularBasisDerivatives,
         cn_first: ArrayView3<'_, Real>,
+        hessian_requested: bool,
     ) -> Result<(NuclearEnergyTerm, Array1<Real>, AcpNuclearResponse)> {
         let n = structure.natoms;
         let d = 3 * n;
@@ -234,10 +235,13 @@ impl AcpModel {
         } = moving_basis;
         let mut cn_gradient = Array1::zeros(n);
         let mut descriptor_gradient = Array1::<Real>::zeros(n);
-        let mut descriptor_second = Array1::<Real>::zeros(n);
-        let mut mixed = Array2::<Real>::zeros((n, d));
-        let mut tangent_hessian = Array2::zeros((extent, extent));
-        let mut cn_mixed = Array2::zeros((n, extent));
+        let hn = if hessian_requested { n } else { 0 };
+        let hd = 3 * hn;
+        let hextent = if hessian_requested { extent } else { 0 };
+        let mut descriptor_second = Array1::<Real>::zeros(hn);
+        let mut mixed = Array2::<Real>::zeros((hn, hd));
+        let mut tangent_hessian = Array2::zeros((hextent, hextent));
+        let mut cn_mixed = Array2::zeros((hn, hextent));
         let mut projector_gradient = Array1::zeros(extent);
         let mut tangents = AcpNuclearResponse {
             ao_atoms: basis.ao2at.to_vec(),
@@ -248,7 +252,7 @@ impl AcpModel {
         let mut term = NuclearEnergyTerm {
             energy: 0.0,
             gradient: Array1::zeros(d),
-            hessian: Array2::zeros((d, d)),
+            hessian: Array2::zeros((hd, hd)),
         };
         let mut offset = 0;
         let mut block_index = 0;
@@ -290,7 +294,7 @@ impl AcpModel {
                     block_index += 1;
                     let shell = basis.ao2sh[block.ao_offset];
                     let atom = basis.sh2at[shell];
-                    let [ao, ao_q, ao_qq] = &shells[shell];
+                    let (ao, ao_q) = (&shells[shell][0], &shells[shell][1]);
                     let ao_end = block.ao_offset + block.values.ncols();
                     let block_ps = ps.slice(s![block.ao_offset..ao_end, ..]).reversed_axes();
                     let weight = &block_ps * (2.0 * level);
@@ -312,8 +316,15 @@ impl AcpModel {
                             continue;
                         }
                         let (_, sr) = overlap_grad_cgto(&aux, ao, r2, &vector, basis.intcut);
+                        if atom != aux_atom {
+                            for (target,change) in tangent.relative.iter_mut().zip(&sr) { *target+=change; }
+                        }
+                        if !hessian_requested {
+                            tangent.descriptor+=&overlap_cgto(&aux,ao_q,r2,&vector,basis.intcut);
+                            continue;
+                        }
                         let (sq, srq) = overlap_grad_cgto(&aux, ao_q, r2, &vector, basis.intcut);
-                        let sqq = overlap_cgto(&aux, ao_qq, r2, &vector, basis.intcut);
+                        let sqq = overlap_cgto(&aux, &shells[shell][2], r2, &vector, basis.intcut);
                         descriptor_gradient[atom] += (&weight * &sq).sum();
                         descriptor_second[atom] += (&weight * &sqq).sum();
                         tangent.descriptor += &sq;
@@ -322,7 +333,6 @@ impl AcpModel {
                         }
                         let rr = overlap_curvature_cgto(&aux, ao, vector, basis.intcut)?;
                         for a in 0..3 {
-                            tangent.relative[a] += &sr[a];
                             let x = 3 * atom + a;
                             let u = 3 * aux_atom + a;
                             let rq = (&weight * &srq[a]).sum();
@@ -358,20 +368,24 @@ impl AcpModel {
                             .expect("one row per supported AO"),
                         aos, ao_span, offsets, level, level_cn,
                     };
-                    add_projector_tangent_curvature(
+                    if hessian_requested { add_projector_tangent_curvature(
                         &tangents.blocks[group.blocks.clone()], &group, density, d, &mut tangent_hessian,
-                    );
+                    ); }
                     tangents.groups.push(group);
                 }
-                let weight = level_cn * energy;
-                term.energy += level * energy;
-                projector_gradient.scaled_add(level, &overlap_first);
-                term.gradient.scaled_add(weight, &cn_x);
-                cn_gradient[aux_atom] += weight;
-                cn_mixed.row_mut(aux_atom).scaled_add(level_cn, &overlap_first);
+                if hessian_requested {
+                    let weight = level_cn * energy;
+                    term.energy += level * energy;
+                    projector_gradient.scaled_add(level, &overlap_first);
+                    term.gradient.scaled_add(weight, &cn_x);
+                    cn_gradient[aux_atom] += weight;
+                    cn_mixed.row_mut(aux_atom).scaled_add(level_cn, &overlap_first);
+                }
                 offset += m;
             }
         }
+        tangents.prepare_ao_motion()?;
+        if !hessian_requested {return Ok((term,cn_gradient,tangents));}
         term.gradient += &projector_gradient.slice(s![..d]);
         term.gradient += &descriptors.first.t().dot(&projector_gradient.slice(s![d..]));
         term.hessian += &tangent_hessian.slice(s![..d, ..d]);
@@ -403,7 +417,6 @@ impl AcpModel {
                 "nonfinite fixed-density ACP curvature".into(),
             ));
         }
-        tangents.prepare_ao_motion()?;
         Ok((term, cn_gradient, tangents))
     }
 }
