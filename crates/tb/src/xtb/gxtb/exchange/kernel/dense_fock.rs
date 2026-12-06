@@ -111,6 +111,7 @@ pub(crate) struct KfockCacheSources {
     diagonal: Array1<Real>,
     scalar: Array1<Real>,
     timing: Option<KfockCacheTiming>,
+    overlap_products: Option<GxtbPreparedOverlap>,
 }
 
 struct KfockCacheTiming {
@@ -2158,6 +2159,7 @@ impl GxtbKfockDenseFock {
             ));
         }
         let support = response.as_ref().and_then(|r| r.overlap_support);
+        let overlap_products = support.is_none().then(|| GxtbPreparedOverlap::new(blocks, overlap));
         let (prepared_ps, prepared_half) = response.as_mut()
             .and_then(|r| r.tangent_products.take()).unzip();
         let density_overlap = if let Some(ps) = prepared_ps {
@@ -2165,12 +2167,12 @@ impl GxtbKfockDenseFock {
         } else if let Some(support) = support {
             support.right_product(density, overlap)?
         } else {
-            blocks.product(density, overlap)?
+            overlap_products.as_ref().expect("prepared overlap").right_product(blocks, density, overlap)?
         };
         let overlap_density_owned = if reuse_symmetric_reverse {
             None
         } else {
-            Some(blocks.product(overlap, density)?)
+            Some(overlap_products.as_ref().expect("prepared overlap").left_product(blocks, overlap, density)?)
         };
         let overlap_density = overlap_density_owned
             .as_ref()
@@ -2186,11 +2188,11 @@ impl GxtbKfockDenseFock {
             // above. Under that contract, (P*S)^T*S = S*P*S is symmetric:
             // compute its lower triangle and reflect it, avoiding almost half
             // of this cubic product in the normal SCF.
-            blocks.symmetric_product(overlap_density, overlap)? * 0.5
+            overlap_products.as_ref().expect("prepared overlap").symmetric_right_product(blocks, overlap_density, overlap)? * 0.5
         } else {
             // Generic public callers may supply nonsymmetric matrices, in
             // which case the original full product is semantically required.
-            blocks.product(overlap_density, overlap)? * 0.5
+            overlap_products.as_ref().expect("prepared overlap").right_product(blocks, overlap_density, overlap)? * 0.5
         };
         let product_row_sum_source = if response.is_some() {
             // The overlap-weighted column sum of PS is the diagonal of SPS.
@@ -2334,6 +2336,7 @@ impl GxtbKfockDenseFock {
             )?;
         }
         Ok(KfockCacheSources {
+            overlap_products,
             accumulator: source_accumulator,
             invariant: product_source,
             sandwich: half_overlap_density_overlap,
@@ -2372,8 +2375,9 @@ impl GxtbKfockDenseFock {
                     &mut sources.sandwich, sources.accumulator.view(), overlap, 1.0,
                 )?;
             } else {
-                sources.accumulator += &(blocks.product(overlap, invariant.view())? * 0.5);
-                sources.sandwich += &blocks.product(sources.accumulator.view(), overlap)?;
+                let products = sources.overlap_products.as_ref().expect("prepared overlap");
+                sources.accumulator += &(products.left_product(blocks, overlap, invariant.view())? * 0.5);
+                sources.sandwich += &products.right_product(blocks, sources.accumulator.view(), overlap)?;
             }
         } else {
             // B_local is exact atom-block support.  Evaluate S*B_local as

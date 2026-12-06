@@ -35,7 +35,7 @@ mod tests {
     #[test]
     fn registry_has_unique_identities_and_expected_inventory() {
         let kernels: Vec<_> = wgsl_kernels().collect();
-        assert_eq!(kernels.len(), 239 + 4 * usize::from(cfg!(feature = "precompiled-shaders")) + 67 * usize::from(cfg!(feature = "wgxtb")));
+        assert_eq!(kernels.len(), 246 + 4 * usize::from(cfg!(feature = "precompiled-shaders")) + 67 * usize::from(cfg!(feature = "wgxtb")));
         let mut identities = std::collections::BTreeSet::new();
         for kernel in kernels {
             assert!(identities.insert((kernel.source_name, kernel.entry_point)));

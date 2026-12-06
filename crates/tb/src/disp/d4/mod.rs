@@ -8,7 +8,9 @@
 use std::borrow::Cow;
 
 mod curvature;
+mod atm_neighbors;
 mod rev_factor;
+use atm_neighbors::AtmNeighbors;
 #[cfg(feature = "webgpu")]
 mod resident_response;
 use rev_factor::RevD4Factors;
@@ -973,27 +975,28 @@ impl D4Dispersion {
         let model = &self.model;
 
         let mut energies = Array1::zeros(nat);
+        let mut neighbors = AtmNeighbors::default();
 
         for iat in 0..nat {
             let izp = element_indices[iat];
-            let pos_i = structure.positions[iat];
+            neighbors.update(structure, &trans, iat, cutoff2);
 
-            for jat in 0..=iat {
+            for (jrow, row_j) in neighbors.rows.iter().enumerate() {
+                let jat = row_j.atom;
                 let jzp = element_indices[jat];
                 let pos_j = structure.positions[jat];
                 let c6ij = c6[[jat, iat]];
                 let rdamp_ij = (3.0 * model.r4r2()[jzp] * model.r4r2()[izp]).sqrt();
 
-                for jtr in 0..ntrans {
-                    let vij_x = pos_j.x + trans[[0, jtr]] - pos_i.x;
-                    let vij_y = pos_j.y + trans[[1, jtr]] - pos_i.y;
-                    let vij_z = pos_j.z + trans[[2, jtr]] - pos_i.z;
-                    let r2ij = vij_x * vij_x + vij_y * vij_y + vij_z * vij_z;
+                for image_j in neighbors.row(row_j) {
+                    let jtr = image_j.translation;
+                    let r2ij = image_j.squared;
                     if r2ij > cutoff2 || r2ij < f64::EPSILON {
                         continue;
                     }
 
-                    for kat in 0..=jat {
+                    for row_k in &neighbors.rows[..=jrow] {
+                        let kat = row_k.atom;
                         let kzp = element_indices[kat];
                         let pos_k = structure.positions[kat];
 
@@ -1008,11 +1011,9 @@ impl D4Dispersion {
                             * (self.damping.a1 * rdamp_jk + self.damping.a2);
                         let triple = triple_scale(iat, jat, kat);
 
-                        for ktr in 0..ntrans {
-                            let vik_x = pos_k.x + trans[[0, ktr]] - pos_i.x;
-                            let vik_y = pos_k.y + trans[[1, ktr]] - pos_i.y;
-                            let vik_z = pos_k.z + trans[[2, ktr]] - pos_i.z;
-                            let r2ik = vik_x * vik_x + vik_y * vik_y + vik_z * vik_z;
+                        for image_k in neighbors.row(row_k) {
+                            let ktr = image_k.translation;
+                            let r2ik = image_k.squared;
                             if r2ik > cutoff2 || r2ik < f64::EPSILON {
                                 continue;
                             }
@@ -1260,32 +1261,31 @@ impl D4Dispersion {
         }
 
         let cutoff2 = self.cutoff.disp3 * self.cutoff.disp3;
-        let ntrans = trans.shape()[1];
         let element_indices = &self.model.element_indices(structure);
         let model = &self.model;
+        let mut neighbors = AtmNeighbors::default();
 
         for iat in 0..nat {
             let izp = element_indices[iat];
-            let pos_i = structure.positions[iat];
-            for jat in 0..=iat {
+            neighbors.update(structure, trans, iat, cutoff2);
+            for (jrow, row_j) in neighbors.rows.iter().enumerate() {
+                let jat = row_j.atom;
                 let jzp = element_indices[jat];
                 let pos_j = structure.positions[jat];
                 let c6ij = c6[[jat, iat]];
                 let r0ij = self.damping.a1 * (3.0 * model.r4r2()[jzp] * model.r4r2()[izp]).sqrt()
                     + self.damping.a2;
 
-                for jtr in 0..ntrans {
-                    let vij = [
-                        pos_j.x + trans[[0, jtr]] - pos_i.x,
-                        pos_j.y + trans[[1, jtr]] - pos_i.y,
-                        pos_j.z + trans[[2, jtr]] - pos_i.z,
-                    ];
-                    let r2ij = dot3(vij, vij);
+                for image_j in neighbors.row(row_j) {
+                    let jtr = image_j.translation;
+                    let vij = image_j.vector;
+                    let r2ij = image_j.squared;
                     if r2ij > cutoff2 || r2ij < f64::EPSILON {
                         continue;
                     }
 
-                    for kat in 0..=jat {
+                    for row_k in &neighbors.rows[..=jrow] {
+                        let kat = row_k.atom;
                         let kzp = element_indices[kat];
                         let pos_k = structure.positions[kat];
                         let c6ik = c6[[kat, iat]];
@@ -1299,13 +1299,10 @@ impl D4Dispersion {
                         let rational_r0 = r0ij * shifted_r0ik * shifted_r0jk;
                         let triple = triple_scale(iat, jat, kat);
 
-                        for ktr in 0..ntrans {
-                            let vik = [
-                                pos_k.x + trans[[0, ktr]] - pos_i.x,
-                                pos_k.y + trans[[1, ktr]] - pos_i.y,
-                                pos_k.z + trans[[2, ktr]] - pos_i.z,
-                            ];
-                            let r2ik = dot3(vik, vik);
+                        for image_k in neighbors.row(row_k) {
+                            let ktr = image_k.translation;
+                            let vik = image_k.vector;
+                            let r2ik = image_k.squared;
                             if r2ik > cutoff2 || r2ik < f64::EPSILON {
                                 continue;
                             }

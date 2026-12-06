@@ -89,6 +89,7 @@ pub(crate) struct ScfSubspaceSolver {
     fock_full: Vec<f64>,
     overlap_full: Vec<f64>,
     overlap_full_valid: bool,
+    sparse_overlap: bool,
     projected: Array2<f64>,
     aug_h: Array2<f64>,
     aug_s: Array2<f64>,
@@ -174,6 +175,7 @@ impl ScfSubspaceSolver {
             fock_full: Vec::new(),
             overlap_full: Vec::new(),
             overlap_full_valid: false,
+            sparse_overlap: false,
             projected: Array2::zeros((0, 0)),
             aug_h: Array2::zeros((0, 0)),
             aug_s: Array2::zeros((0, 0)),
@@ -301,6 +303,11 @@ impl ScfSubspaceSolver {
         ispin: usize,
         previous_delta_p: Option<f64>,
     ) -> bool {
+        // A full basis has no reduced eigensolve to amortize the projection.
+        if self.basis_dim_by_spin.get(ispin).is_some_and(|&m| m >= self.n) {
+            self.stats.forced_full += 1;
+            return false;
+        }
         if iter < self.config.min_iter {
             self.stats.forced_full += 1;
             return false;
@@ -357,6 +364,12 @@ impl ScfSubspaceSolver {
         pack_symmetric_upper_row_major(fock_and_coeff, self.n, &mut self.fock_full)?;
         if !self.overlap_full_valid {
             pack_symmetric_upper_row_major(overlap, self.n, &mut self.overlap_full)?;
+            // F*C still visits each k. Cache only the dispatch classification;
+            // the sparse specialization can omit exact-zero S*C updates in
+            // that same pass, with no support allocation or changed summation.
+            self.sparse_overlap = self.n >= 128
+                && self.overlap_full.iter().filter(|&&s| s != 0.0).count()
+                    <= self.n * self.n / 2;
             self.overlap_full_valid = true;
         }
         project_fock_and_overlap(
@@ -366,6 +379,7 @@ impl ScfSubspaceSolver {
             self.n,
             m,
             threads,
+            self.sparse_overlap,
             &mut self.fc,
             &mut self.sc,
             &mut self.projected,
@@ -1089,6 +1103,7 @@ fn project_fock_and_overlap(
     n: usize,
     m: usize,
     threads: usize,
+    sparse_overlap: bool,
     fc: &mut [f64],
     sc: &mut [f64],
     projected: &mut Array2<f64>,
@@ -1108,14 +1123,19 @@ fn project_fock_and_overlap(
         ));
     }
 
-    matmul_two_left_row_major(fock, overlap, basis, n, m, threads, fc, sc);
+    // Short prefixes do too little work per zero check to amortize the branch.
+    if sparse_overlap && m >= 16 {
+        matmul_two_left_row_major::<true>(fock, overlap, basis, n, m, threads, fc, sc);
+    } else {
+        matmul_two_left_row_major::<false>(fock, overlap, basis, n, m, threads, fc, sc);
+    }
     project_ct_fc_row_major(basis, fc, n, m, threads, projected);
 
     symmetrize_square(projected, m);
     Ok(())
 }
 
-fn matmul_two_left_row_major(
+fn matmul_two_left_row_major<const SKIP_ZERO_OVERLAP: bool>(
     fock: &[f64],
     overlap: &[f64],
     basis: &[f64],
@@ -1126,7 +1146,7 @@ fn matmul_two_left_row_major(
     sc: &mut [f64],
 ) {
     if threads <= 1 || n < 2 {
-        matmul_two_left_rows(fock, overlap, basis, n, m, 0, n, fc, sc);
+        matmul_two_left_rows::<SKIP_ZERO_OVERLAP>(fock, overlap, basis, n, m, 0, n, fc, sc);
         return;
     }
 
@@ -1143,7 +1163,7 @@ fn matmul_two_left_row_major(
                 continue;
             }
             scope.spawn(move || {
-                matmul_two_left_rows(
+                matmul_two_left_rows::<SKIP_ZERO_OVERLAP>(
                     fock, overlap, basis, n, m, row_start, row_end, fc_chunk, sc_chunk,
                 );
             });
@@ -1151,7 +1171,7 @@ fn matmul_two_left_row_major(
     });
 }
 
-fn matmul_two_left_rows(
+fn matmul_two_left_rows<const SKIP_ZERO_OVERLAP: bool>(
     fock: &[f64],
     overlap: &[f64],
     basis: &[f64],
@@ -1170,9 +1190,15 @@ fn matmul_two_left_rows(
             let f = fock[row * n + k];
             let s = overlap[row * n + k];
             let c = &basis[k * m..k * m + m];
-            for col in 0..m {
-                fc_row[col] += f * c[col];
-                sc_row[col] += s * c[col];
+            if SKIP_ZERO_OVERLAP && s == 0.0 {
+                for col in 0..m {
+                    fc_row[col] += f * c[col];
+                }
+            } else {
+                for col in 0..m {
+                    fc_row[col] += f * c[col];
+                    sc_row[col] += s * c[col];
+                }
             }
         }
     }
@@ -2407,6 +2433,104 @@ mod tests {
     use ndarray::array;
 
     #[test]
+    fn sparse_subspace_metric_action_matches_dense_order() {
+        for (n, m) in [(33_usize, 17_usize), (129, 43)] {
+            let f = (0..n * n)
+                .map(|i| ((i * 17 + 3) % 101) as f64 / 53.0 - 0.7)
+                .collect::<Vec<_>>();
+            let s = (0..n * n)
+                .map(|i| {
+                    let distance = (i / n).abs_diff(i % n);
+                    if distance == 0 { 1.0 } else if distance <= 2 { 0.01 } else { 0.0 }
+                })
+                .collect::<Vec<_>>();
+            let c = (0..n * m)
+                .map(|i| ((i * 13 + 11) % 71) as f64 / 37.0 - 0.9)
+                .collect::<Vec<_>>();
+            let mut expected_f = vec![0.0; n * m];
+            let mut expected_s = vec![0.0; n * m];
+            matmul_two_left_row_major::<false>(
+                &f, &s, &c, n, m, 1, &mut expected_f, &mut expected_s,
+            );
+            for threads in [1, 3] {
+                let mut actual_f = vec![0.0; n * m];
+                let mut actual_s = vec![0.0; n * m];
+                matmul_two_left_row_major::<true>(
+                    &f, &s, &c, n, m, threads, &mut actual_f, &mut actual_s,
+                );
+                assert_eq!(actual_f, expected_f, "F*C n={n} threads={threads}");
+                assert_eq!(actual_s, expected_s, "S*C n={n} threads={threads}");
+            }
+        }
+    }
+
+    #[test]
+    fn full_dimension_subspace_defers_to_dense_solver() {
+        let config = ScfSubspaceConfig {
+            enabled: true, min_iter: 0, full_period: 0,
+            ..ScfSubspaceConfig::default()
+        };
+        let mut solver = ScfSubspaceSolver::maybe_new(8, ScfEigensolver::Sygvd, config)
+            .unwrap().unwrap();
+        solver.basis_dim_by_spin = vec![8];
+        solver.valid_by_spin = vec![true];
+        assert!(!solver.should_try(2, 0, Some(0.0)));
+        assert_eq!(solver.stats.forced_full, 1);
+        solver.basis_dim_by_spin[0] = 4;
+        assert!(solver.should_try(2, 0, Some(0.0)));
+    }
+
+    #[test]
+    #[ignore = "bounded paired CPU projection timing; run explicitly"]
+    fn subspace_metric_work_reduction_benchmark() {
+        use std::hint::black_box;
+        for (n, m) in [(128_usize, 4_usize), (128, 8), (128, 16), (256, 96), (512, 192)] {
+            let f = (0..n*n).map(|i| ((i*17+3)%101) as f64/53.0-0.7).collect::<Vec<_>>();
+            let s = (0..n*n).map(|i| {
+                // Exactly 50% support, with short alternating runs, tests the
+                // dispatch boundary when each omitted update has few columns.
+                let retained = if n == 128 {
+                    ((i/n) ^ (i%n)).count_ones() % 2 == 0
+                } else {
+                    (i/n).abs_diff(i%n) <= n/8
+                };
+                if retained { 0.01 + (i % 7) as f64 / 11.0 } else { 0.0 }
+            }).collect::<Vec<_>>();
+            let c = (0..n*m).map(|i| ((i*13+11)%71) as f64/37.0-0.9).collect::<Vec<_>>();
+            let nnz = s.iter().filter(|&&v| v != 0.0).count();
+            let mut fc = vec![0.0; n*m];
+            let mut sc = vec![0.0; n*m];
+            let mut dense = Vec::new();
+            let mut sparse = Vec::new();
+            let repetitions = if n == 128 { 64 } else { 1 };
+            for round in 0..9 {
+                for sparse_first in [round % 2 == 0, round % 2 != 0] {
+                    let started = Instant::now();
+                    for _ in 0..repetitions {
+                        fc.fill(0.0);
+                        sc.fill(0.0);
+                        if sparse_first {
+                            matmul_two_left_row_major::<true>(&f,&s,&c,n,m,1,&mut fc,&mut sc);
+                        } else {
+                            matmul_two_left_row_major::<false>(&f,&s,&c,n,m,1,&mut fc,&mut sc);
+                        }
+                        black_box((&fc, &sc));
+                    }
+                    let elapsed = started.elapsed().as_secs_f64() / repetitions as f64;
+                    if round > 0 {
+                        if sparse_first { sparse.push(elapsed); }
+                        else { dense.push(elapsed); }
+                    }
+                }
+            }
+            dense.sort_by(f64::total_cmp);
+            sparse.sort_by(f64::total_cmp);
+            println!("SUBSPACE_METRIC_WORK n={n} m={m} nnz={nnz} dense_flops={} sparse_flops={} dense_median_s={:.9} sparse_median_s={:.9}",
+                4*n*n*m,2*(n*n+nnz)*m,dense[dense.len()/2],sparse[sparse.len()/2]);
+        }
+    }
+
+    #[test]
     fn projected_subspace_exact_when_basis_is_full_identity() {
         let n = 3usize;
         let f = array![[1.0, 0.2, -0.1], [0.2, 2.0, 0.3], [-0.1, 0.3, 3.0]];
@@ -2456,6 +2580,7 @@ mod tests {
                     fock_full: Vec::new(),
                     overlap_full: Vec::new(),
                     overlap_full_valid: false,
+                    sparse_overlap: false,
                     projected: Array2::zeros((0, 0)),
                     aug_h: Array2::zeros((0, 0)),
                     aug_s: Array2::zeros((0, 0)),
@@ -2514,6 +2639,7 @@ mod tests {
             n,
             m,
             1,
+            false,
             &mut fc,
             &mut sc,
             &mut projected,
@@ -2606,7 +2732,7 @@ mod tests {
         pack_symmetric_upper_row_major(&s, n, &mut s_full).unwrap();
         let mut fb = vec![0.0; n * d];
         let mut sb = vec![0.0; n * d];
-        matmul_two_left_row_major(&f_full, &s_full, &basis, n, d, 1, &mut fb, &mut sb);
+        matmul_two_left_row_major::<false>(&f_full, &s_full, &basis, n, d, 1, &mut fb, &mut sb);
 
         let mut h = Array2::zeros((d, d));
         let mut g = Array2::zeros((d, d));

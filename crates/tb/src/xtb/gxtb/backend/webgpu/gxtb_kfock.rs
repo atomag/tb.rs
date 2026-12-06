@@ -5,9 +5,89 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sparse_overlap_tiles_keep_distinct_row_and_column_support() {
+        let n = 513;
+        let mut overlap = vec![0.0; n * n];
+        overlap[7 * n + 35] = 0.25;
+        overlap[512 * n + 4] = -0.5;
+        let packed = kfock_sparse_overlap_tiles(&overlap, n).unwrap().unwrap();
+        let tiles = n.div_ceil(16);
+        let list = |offset: usize| &packed[packed[offset] as usize..packed[offset + 1] as usize];
+        assert_eq!(list(2), &[0]);
+        assert_eq!(list(0), &[32]);
+        assert_eq!(list(tiles + 1), &[2]);
+        assert_eq!(list(tiles + 1 + 32), &[0]);
+        assert_eq!(packed.len() - 2 * (tiles + 1), 4);
+        assert!(kfock_sparse_overlap_tiles(&vec![1.0; n * n], n).unwrap().is_none());
+        assert!(kfock_sparse_overlap_tiles(&[1.0; 16], 4).unwrap().is_none());
+    }
+
+    #[test]
+    #[ignore = "explicit paired resident GPU KFOCK timing benchmark"]
+    fn resident_kfock_sparse_work_reduction_benchmark() {
+        let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+        for (n, block) in [(512_usize, 64_usize), (512, 256), (1024, 64), (1024, 256)] {
+            let square = n * n;
+            let overlap: Vec<f32> = (0..square).map(|i| {
+                let (row, col) = (i / n, i % n);
+                if row / block != col / block { 0.0 }
+                else if row == col { 1.0 }
+                else { ((row.min(col) * 13 + row.max(col) * 7) % 17) as f32 / 512.0 }
+            }).collect();
+            let density: Vec<f32> = (0..square).map(|i| ((i * 19) % 37) as f32 / 128.0 - 0.125).collect();
+            let shells: Vec<u32> = (0..n as u32).collect();
+            let meta: Vec<_> = (0..n).map(|i| GxtbKfockShellMetaF32 {
+                owner_local: [(i / 3) as u32, (i % 3) as u32],
+                ao_range: [i as u32, 1], angular_pad: [0; 2], reserved: [0; 2],
+            }).collect();
+            let base = context.create_storage("sparse benchmark base", &vec![0.0_f32; square]).unwrap();
+            let density_buffer = context.create_storage("sparse benchmark density", &density).unwrap();
+            let overlap_buffer = context.create_storage("sparse benchmark overlap", &overlap).unwrap();
+            let dense = GxtbKfockResident::new_with_buffers(&context, &base, &density_buffer, &overlap_buffer,
+                &meta, &shells, n.div_ceil(3), 3, n, None).unwrap();
+            let sparse = GxtbKfockResident::new_with_density(&context, &base, &density_buffer, &overlap,
+                &meta, &shells, n.div_ceil(3), 3, n, None).unwrap();
+            assert!(dense._overlap_tiles.is_none() && sparse._overlap_tiles.is_some());
+            for graph in [&dense, &sparse] {
+                context.write_buffer(&graph.invariant_scale, 0, bytemuck::cast_slice(&vec![0.125_f32; square]));
+                context.write_buffer(&graph.shell_scales, 0, bytemuck::cast_slice(&vec![[0.03125_f32, 0.015625]; square]));
+                context.write_buffer(&graph.charge_derivative, 0, bytemuck::cast_slice(&vec![0.00390625_f32; 9 * n]));
+                context.write_buffer(&graph.rotational_derivative, 0, bytemuck::cast_slice(&vec![0.001953125_f32; 3 * n]));
+            }
+            let run = |graph: &GxtbKfockResident, cycles: usize| {
+                let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+                    for _ in 0..cycles { graph.encode_passes(&context, &mut pass); }
+                }
+                context.begin_readback_many(encoder, &[(&graph.combined_fock, square * 4)], "sparse timing")
+                    .unwrap().wait_decode(|s| pod_vec_from_bytes::<f32>(s[0], square, "Fock")).unwrap()
+            };
+            assert_eq!(run(&dense, 1), run(&sparse, 1));
+            let mut baseline = Vec::new();
+            let mut prepared = Vec::new();
+            for sample in 0..7 {
+                for cached in [sample % 2 == 0, sample % 2 != 0] {
+                    let started = std::time::Instant::now();
+                    std::hint::black_box(run(if cached { &sparse } else { &dense }, 8));
+                    let ms = started.elapsed().as_secs_f64() * 1000.0 / 8.0;
+                    if cached { prepared.push(ms); } else { baseline.push(ms); }
+                }
+            }
+            baseline.sort_by(f64::total_cmp);
+            prepared.sort_by(f64::total_cmp);
+            let tiles = n.div_ceil(16);
+            let packed = kfock_sparse_overlap_tiles(&overlap, n).unwrap().unwrap();
+            let active = (packed.len() - 2 * (tiles + 1)) / 2;
+            eprintln!("KFOCK_GPU_BENCH n={n} block={block} active_tiles={active} dense_tiles={} baseline_ms={} sparse_ms={} time_reduction={}",
+                tiles * tiles, baseline[3], prepared[3], 1.0 - prepared[3] / baseline[3]);
+        }
+    }
+
+    #[test]
     fn resident_kfock_aliases_preserve_repeated_outputs_and_energy() {
         let context = WebGpuContext::request_blocking().expect("native WebGPU required");
-        for n in [1_usize, 17, 66, 132, 257, 528] {
+        for n in [1_usize, 17, 66, 132, 257, 528, 529] {
             let square = n * n;
             let width = if n == 17 { 3 } else { 1 };
             let nsh = n.div_ceil(width);
@@ -23,7 +103,9 @@ mod tests {
                 .collect();
             let overlap: Vec<f32> = (0..square)
                 .map(|i| {
-                    if i / n == i % n {
+                    if n == 529 && (i / n) / 64 != (i % n) / 64 {
+                        0.0
+                    } else if i / n == i % n {
                         1.0
                     } else {
                         (((i / n).min(i % n) * 13 + (i / n).max(i % n) * 7) % 17) as f32 / 512.0
@@ -59,6 +141,7 @@ mod tests {
                 None,
             )
             .unwrap();
+            assert_eq!(graph._overlap_tiles.is_some(), n == 529);
             let planes = [
                 &graph._density_overlap,
                 &graph._overlap_density_overlap,
@@ -887,6 +970,7 @@ pub(super) struct GxtbKfockResident {
     density: wgpu::Buffer,
     _density_beta: Option<wgpu::Buffer>,
     _overlap: wgpu::Buffer,
+    _overlap_tiles: Option<wgpu::Buffer>,
     invariant_scale: wgpu::Buffer,
     // Response kernels borrow the accepted coefficient generation directly.
     pub(super) shell_scales: wgpu::Buffer,
@@ -913,6 +997,88 @@ pub(super) struct GxtbKfockResident {
     passes: Vec<KfockResidentPass>,
     energy_pass: usize,
     beta_energy_pass: Option<usize>,
+}
+
+// Exact nonzero 16x16 blocks. The two offset tables address column and row
+// support separately, so diagnostic nonsymmetric overlaps are also correct.
+fn kfock_sparse_overlap_tiles(overlap: &[f32], n: usize) -> Result<Option<Vec<u32>>> {
+    if n.checked_mul(n) != Some(overlap.len()) {
+        return Err(Error::InvalidInput("KFOCK sparse overlap shape mismatch".into()));
+    }
+    if n < 512 {
+        return Ok(None);
+    }
+    let tiles = n.div_ceil(16);
+    let mut active = vec![false; tiles * tiles];
+    let mut count = 0usize;
+    for row in 0..tiles {
+        for col in 0..tiles {
+            let used = (row * 16..((row + 1) * 16).min(n)).any(|i| {
+                overlap[i * n + col * 16..i * n + ((col + 1) * 16).min(n)]
+                    .iter().any(|&value| value != 0.0)
+            });
+            active[row * tiles + col] = used;
+            count += usize::from(used);
+            // Dense matrices keep their existing kernels. Sparse dispatch must
+            // remove at least half the depth tiles to amortize list traversal.
+            if count * 2 > tiles * tiles {
+                return Ok(None);
+            }
+        }
+    }
+    kfock_pack_overlap_tiles(&active, n)
+}
+
+// The integral producer leaves every absent tile exactly zero. Its directory
+// can overestimate overlap support because it also owns multipole integrals.
+pub(super) fn kfock_sparse_integral_tiles(
+    integral: &super::gxtb_prepared::integral_tiles::IntegralTiles,
+) -> Result<Option<Vec<u32>>> {
+    let active: Vec<_> = integral.offsets.iter().map(|&offset| offset != 0).collect();
+    kfock_pack_overlap_tiles(&active, integral.n)
+}
+
+fn kfock_pack_overlap_tiles(active: &[bool], n: usize) -> Result<Option<Vec<u32>>> {
+    let tiles = n.div_ceil(16);
+    if n < 512 || active.iter().filter(|&&used| used).count() * 2 > tiles * tiles {
+        return Ok(None);
+    }
+    let mut packed = vec![0u32; 2 * (tiles + 1)];
+    for col in 0..tiles {
+        packed[col] = to_u32(packed.len(), "KFOCK column tile offset")?;
+        for row in 0..tiles {
+            if active[row * tiles + col] {
+                packed.push(to_u32(row, "KFOCK inner tile")?);
+            }
+        }
+    }
+    packed[tiles] = to_u32(packed.len(), "KFOCK column tile end")?;
+    for row in 0..tiles {
+        packed[tiles + 1 + row] = to_u32(packed.len(), "KFOCK row tile offset")?;
+        for col in 0..tiles {
+            if active[row * tiles + col] {
+                packed.push(to_u32(col, "KFOCK inner tile")?);
+            }
+        }
+    }
+    packed[2 * tiles + 1] = to_u32(packed.len(), "KFOCK row tile end")?;
+    Ok(Some(packed))
+}
+
+fn resident_kfock_overlap_pass(
+    context: &WebGpuContext,
+    entry_point: &'static str,
+    bindings: &[(u32, &wgpu::Buffer)],
+    workgroups: [u32; 3],
+    support: Option<&wgpu::Buffer>,
+) -> Result<KfockResidentPass> {
+    if let Some(support) = support {
+        let mut bindings = bindings.to_vec();
+        bindings.push((6, support));
+        resident_kfock_pass(context, entry_point, &bindings, workgroups)
+    } else {
+        resident_kfock_pass(context, entry_point, bindings, workgroups)
+    }
 }
 
 fn resident_bind_group(
@@ -1140,10 +1306,12 @@ impl GxtbKfockResident {
             ));
         }
         let overlap = context.create_storage("resident KFOCK overlap", overlap_values)?;
-        Self::new_with_buffers(
+        Self::new_with_spin_buffers(
             context,
             base_fock,
+            None,
             density,
+            None,
             &overlap,
             shell_meta_values,
             ao_to_shell_values,
@@ -1151,6 +1319,7 @@ impl GxtbKfockResident {
             max_local_shells,
             n,
             pair_prefactor,
+            kfock_sparse_overlap_tiles(overlap_values, n)?,
         )
     }
 
@@ -1180,6 +1349,7 @@ impl GxtbKfockResident {
             max_local_shells,
             n,
             pair_prefactor,
+            None,
         )
     }
 
@@ -1197,6 +1367,7 @@ impl GxtbKfockResident {
         max_local_shells: usize,
         n: usize,
         pair_prefactor: Option<&[f32]>,
+        overlap_support: Option<Vec<u32>>,
     ) -> Result<Self> {
         let square = n.checked_mul(n).ok_or_else(|| {
             Error::InvalidInput("resident KFOCK AO-square extent overflows usize".to_string())
@@ -1256,6 +1427,8 @@ impl GxtbKfockResident {
         if covered != n {
             return Err(Error::InvalidInput("resident KFOCK shell ranges must cover every AO".into()));
         }
+        let overlap_tiles = overlap_support
+            .map(|tiles| context.create_storage("resident KFOCK exact overlap tiles", &tiles)).transpose()?;
         let spin_scale = if nspin == 1 { 0.5_f32 } else { 1.0_f32 };
         let params = KfockParamsGpu {
             n: to_u32(n, "resident KFOCK AO dimension")?,
@@ -1397,9 +1570,15 @@ impl GxtbKfockResident {
         };
 
         let matrix_groups = [div_ceil(params.n, 16), div_ceil(params.n, 16), 1];
-        let square_matmul_entry = square_matmul_entry_for_dimension(params.n as usize);
+        let square_matmul_entry = if overlap_tiles.is_some() {
+            "gxtb_kfock_sparse_right_main"
+        } else {
+            square_matmul_entry_for_dimension(params.n as usize)
+        };
         // The direct product wins below 96 AOs; tiled cooperative loads win above it.
-        let (transpose_entry, transpose_tile) = if n <= 96 {
+        let (transpose_entry, transpose_tile) = if overlap_tiles.is_some() {
+            ("gxtb_kfock_sparse_transpose_right_main", 16)
+        } else if n <= 96 {
             ("transpose_left_matmul_main", 8)
         } else {
             ("transpose_left_matmul_tiled_main", 16)
@@ -1420,7 +1599,7 @@ impl GxtbKfockResident {
                                             channel_scalar_params: &wgpu::Buffer,
                                             channel_energy_params: &wgpu::Buffer|
          -> Result<usize> {
-            passes.push(resident_kfock_pass(
+            passes.push(resident_kfock_overlap_pass(
                 context,
                 square_matmul_entry,
                 &[
@@ -1430,8 +1609,9 @@ impl GxtbKfockResident {
                     (7, &density_overlap),
                 ],
                 matrix_groups,
+                overlap_tiles.as_ref(),
             )?);
-            passes.push(resident_kfock_pass(
+            passes.push(resident_kfock_overlap_pass(
                 context,
                 transpose_entry,
                 &[
@@ -1441,6 +1621,7 @@ impl GxtbKfockResident {
                     (7, &overlap_density_overlap),
                 ],
                 transpose_groups,
+                overlap_tiles.as_ref(),
             )?);
             passes.push(resident_kfock_pass(
                 context,
@@ -1495,9 +1676,10 @@ impl GxtbKfockResident {
             if n > 256 {
                 // Keep the same 16x16 FMA tile; consume its result in registers.
                 // This eliminates one full-square store/load and one dispatch.
-                passes.push(resident_kfock_pass(
+                passes.push(resident_kfock_overlap_pass(
                     context,
-                    "gxtb_kfock_source_matmul_main",
+                    if overlap_tiles.is_some() { "gxtb_kfock_sparse_source_main" }
+                    else { "gxtb_kfock_source_matmul_main" },
                     &[
                         (0, &matrix_params_buffer),
                         (1, &overlap),
@@ -1507,6 +1689,7 @@ impl GxtbKfockResident {
                         (7, &source_accumulator),
                     ],
                     matrix_groups,
+                    overlap_tiles.as_ref(),
                 )?);
             } else {
                 passes.push(resident_kfock_pass(
@@ -1534,7 +1717,7 @@ impl GxtbKfockResident {
                     square_groups,
                 )?);
             }
-            passes.push(resident_kfock_pass(
+            passes.push(resident_kfock_overlap_pass(
                 context,
                 square_matmul_entry,
                 &[
@@ -1544,6 +1727,7 @@ impl GxtbKfockResident {
                     (7, &source_overlap),
                 ],
                 matrix_groups,
+                overlap_tiles.as_ref(),
             )?);
             passes.push(resident_kfock_pass(
                 context,
@@ -1647,6 +1831,7 @@ impl GxtbKfockResident {
             density,
             _density_beta: density_beta,
             _overlap: overlap,
+            _overlap_tiles: overlap_tiles,
             invariant_scale,
             shell_scales,
             _shell_meta: shell_meta,

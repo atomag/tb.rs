@@ -1214,6 +1214,7 @@ impl GxtbResidentCanonicalMacrocycle {
             input.max_local_shells,
             n,
             Some(input.kfock_coefficients.pair_prefactor),
+            fock.kfock_overlap_tiles.clone(),
         )?;
         let kfock_coefficients = kfock.prepare_resident_coefficients(
             context,
@@ -1372,14 +1373,14 @@ impl GxtbResidentCanonicalMacrocycle {
         {
             let matrix = [div_ceil(n as u32, 16), div_ceil(n as u32, 16), 1];
             let occupied = input.electron_counts[0].ceil() as u32;
-            let virtuals = n as u32 - occupied;
+            let compact_dispatches = ScfSpectralResident::terminal_ov_dispatches(n as u32, occupied);
             let square_groups = [div_ceil(square as u32, 64), 1, 1];
             let multisecant = potential.periodic_aes.is_some();
-            // The initial certificate computes only F*Cvirt and Cocc^T*(F*Cvirt).
+            // The initial certificate uses the shared measured contraction selector.
             // The remaining slots are enabled only if device stationarity fails.
             let mut stages: Vec<ResidentDispatchIndirectArgs> = vec![
-                [div_ceil(virtuals, 16), div_ceil(n as u32, 16), 1].into(),
-                [div_ceil(virtuals, 16), div_ceil(occupied, 16), 1].into(),
+                compact_dispatches[0].into(),
+                compact_dispatches[1].into(),
                 matrix.into(),
                 matrix.into(),
                 [1, 1, 1].into(),

@@ -140,3 +140,91 @@ fn gxtb_d4_lattice_energy_main(@builtin(global_invocation_id) id:vec3<u32>) {
     let value=vec2<f32>(periodic_records[8u*atom+2u].w,periodic_records[8u*(n+atom)+2u].w);
     atom_energy[atom]=add_ds(increments[atom],value);
 }
+
+
+// Separate from the unchanged dense entry so compact molecules retain their
+// original dispatch. The final triplet test below owns the physical cutoff.
+@group(0) @binding(8) var<storage, read_write> neighbor_bits: array<u32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn gxtb_resident_classical_neighbors_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let n = params.counts.x;
+    let words = (n + 31u) / 32u;
+    let ordinal = gid.x;
+    if ordinal >= n * words { return; }
+    let atom = ordinal / words;
+    let word = ordinal % words;
+    // A conservative roundoff guard keeps cutoff-boundary pairs in the graph.
+    // Energy still applies the original exact predicate and arithmetic.
+    let cutoff2 = params.damping.x * (1.0 + 8.0 * 1.1920928955078125e-7);
+    var bits = 0u;
+    for (var bit = 0u; bit < 32u; bit += 1u) {
+        let other = word * 32u + bit;
+        if other >= n { break; }
+        if other == atom { continue; }
+        let delta = atoms[min(atom, other)].xyz - atoms[max(atom, other)].xyz;
+        if dot(delta, delta) <= cutoff2 { bits |= 1u << bit; }
+    }
+    neighbor_bits[ordinal] = bits;
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn gxtb_resident_classical_sparse_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let atom = gid.x;
+    let n = params.counts.x;
+    if atom >= n { return; }
+    let words = (n + 31u) / 32u;
+    var energy = increments[atom];
+    if n >= 3u && params.damping.y != 0.0 {
+        for (var j = 1u; j < n; j += 1u) {
+            if j == atom || (neighbor_bits[atom * words + j / 32u] & (1u << (j % 32u))) == 0u {
+                continue;
+            }
+            for (var word = 0u; word * 32u < j; word += 1u) {
+                var bits = neighbor_bits[atom * words + word] & neighbor_bits[j * words + word];
+                if word == j / 32u { bits &= (1u << (j % 32u)) - 1u; }
+                while bits != 0u {
+                    let bit = firstTrailingBit(bits);
+                    bits &= bits - 1u;
+                    let k = word * 32u + bit;
+                // Match the reference ordering to keep angular cancellation stable.
+                let a = max(atom, max(j, k));
+                let c = min(atom, min(j, k));
+                let b = atom + j + k - a - c;
+                let ab = atoms[b].xyz - atoms[a].xyz;
+                let ac = atoms[c].xyz - atoms[a].xyz;
+                let bc = atoms[c].xyz - atoms[b].xyz;
+                let ab2 = dot(ab, ab);
+                let ac2 = dot(ac, ac);
+                let bc2 = dot(bc, bc);
+                if min(ab2, min(ac2, bc2)) < 2.220446049250313e-16
+                    || max(ab2, max(ac2, bc2)) > params.damping.x { continue; }
+                let rab = sqrt(3.0 * atoms[b].w * atoms[a].w);
+                let rac = sqrt(3.0 * atoms[c].w * atoms[a].w);
+                let rbc = sqrt(3.0 * atoms[c].w * atoms[b].w);
+                let r2 = ab2 * ac2 * bc2;
+                let r1 = sqrt(r2);
+                let r3 = r2 * r1;
+                let r5 = r3 * r2;
+                var damping: f32;
+                if params.screening.w != 0.0 {
+                    damping = params.damping.y * screened_edge(sqrt(ab2), rab)
+                        * screened_edge(sqrt(ac2), rac) * screened_edge(sqrt(bc2), rbc);
+                } else {
+                    let r0 = (params.damping.z * rab + params.damping.w)
+                        * (params.damping.z * rac + params.damping.w)
+                        * (params.damping.z * rbc + params.damping.w);
+                    damping = params.damping.y / (1.0 + 6.0 * pow(r0 / r1, params.screening.z));
+                }
+                damping *= cutoff_switch(sqrt(ab2)) * cutoff_switch(sqrt(ac2))
+                    * cutoff_switch(sqrt(bc2));
+                let angular = 0.375 * (ab2 + bc2 - ac2) * (ab2 - bc2 + ac2)
+                    * (-ab2 + bc2 + ac2) / r5 + 1.0 / r3;
+                let c9 = sqrt(abs(c6[b * n + a] * c6[c * n + a] * c6[c * n + b]));
+                energy = add_ds(energy, vec2<f32>(angular * damping * c9 / 3.0, 0.0));
+                }
+            }
+        }
+    }
+    atom_energy[atom] = energy;
+}
