@@ -75,6 +75,7 @@ pub(super) struct GxtbScfFockResident {
     pub(super) _params_buffer: wgpu::Buffer,
     pub(super) _h0_buffer: wgpu::Buffer,
     pub(super) overlap_buffer: wgpu::Buffer,
+    pub(super) kfock_overlap_tiles: super::gxtb_kfock::KfockOverlapSupport,
     pub(super) _integral_buffer: wgpu::Buffer,
     pub(super) integral_record_count: usize,
     pub(super) _owner_buffer: wgpu::Buffer,
@@ -765,6 +766,12 @@ impl WebGpuContext {
         atom_count: usize,
     ) -> Result<()> {
         let integral_record_count = one_electron.integral_record_count();
+        let support = match one_electron.integral_tiles.as_deref() {
+            Some(tiles) => super::gxtb_kfock::kfock_sparse_integral_tiles(tiles)?,
+            None => super::gxtb_kfock::kfock_full_overlap_tiles(one_electron.nao)?,
+        };
+        let kfock_overlap_tiles = super::gxtb_kfock::kfock_overlap_support(
+            self, one_electron.nao, &support)?;
         let super::gxtb_prepared::GxtbOneElectronResident {
             nao: n,
             hamiltonian: h0_buffer,
@@ -884,6 +891,7 @@ impl WebGpuContext {
             _params_buffer: params_buffer,
             _h0_buffer: h0_buffer,
             overlap_buffer,
+            kfock_overlap_tiles,
             _integral_buffer: integral_buffer,
             integral_record_count,
             _owner_buffer: owner_buffer,

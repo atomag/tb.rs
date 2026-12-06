@@ -62,9 +62,14 @@ impl GxtbResidentClassicalGraph {
         increments: &[f64],
     ) -> Result<Self> {
         let n = d4.atm_atoms.len();
+        let matrix_len = n.checked_mul(n).ok_or_else(|| {
+            Error::InvalidInput("resident ATM matrix extent overflows usize".into())
+        })?;
+        let max_words = context.device.limits().max_storage_buffer_binding_size as usize
+            / size_of::<u32>();
         if n == 0
-            || n > 1024
-            || d4.atm_c6.len() != n * n
+            || matrix_len > max_words
+            || d4.atm_c6.len() != matrix_len
             || increments.len() != n
             || electronic_energy.size() < size_of::<[f32; 2]>() as u64
             || !d4
@@ -123,12 +128,19 @@ impl GxtbResidentClassicalGraph {
         let atoms = context.create_storage("resident ATM atoms", &d4.atm_atoms)?;
         let c6 = context.create_storage("resident ATM C6", &d4.atm_c6)?;
         let increments = context.create_storage("resident atomic increments", &increments)?;
-        let atom_energy =
-            context.create_output::<[f32; 2]>("resident classical atom energies", n)?;
-        let atom=super::gxtb_resident_response::Step::new(context,"gxtb_resident_classical_main",&[
-            (0,&params),(1,&atoms),(2,&c6),(3,&increments),(4,&atom_energy)
-        ],[(n as u32).div_ceil(64),1,1])?;
-        Self::finish(context,electronic_energy,params,atom_energy,atom)
+        // Preserve the first n [f32; 2] energies, followed by integer-only
+        // scratch: a contiguous [atom, neighbor_slot] array of ordered indices.
+        let word_count = n.checked_mul(2 + n)
+            .filter(|&count| count <= max_words)
+            .ok_or_else(|| Error::InvalidInput("resident ATM scratch exceeds device capacity".into()))?;
+        let atom_energy = context.create_output::<u32>(
+            "resident classical atom energies and compact neighbors", word_count)?;
+        let atom = super::gxtb_resident_response::Step::new(
+            context, "gxtb_resident_classical_main",
+            &[(0, &params), (1, &atoms), (2, &c6), (3, &increments), (4, &atom_energy)],
+            [n as u32, 1, 1],
+        )?;
+        Self::finish(context, electronic_energy, params, atom_energy, atom)
     }
     fn periodic(context:&WebGpuContext,electronic_energy:&wgpu::Buffer,plan:&PeriodicD4,increments:&[f64])->Result<Self> {
         let n=plan.charge_parameters.len();
@@ -330,6 +342,302 @@ impl GxtbResidentD4Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Compiled only by tests. Production has one ATM entry and no dense route.
+    struct DenseAtmReference {
+        energy: wgpu::Buffer,
+        pipeline: wgpu::ComputePipeline,
+        bind_group: wgpu::BindGroup,
+        total: super::super::gxtb_resident_response::Step,
+        groups: [u32; 3],
+    }
+    impl DenseAtmReference {
+        fn new(
+            context: &WebGpuContext,
+            electronic: &wgpu::Buffer,
+            input: &crate::disp::d4::GxtbD4SRevResidentF32,
+            increments: &[f64],
+        ) -> Result<Self> {
+            let n = input.atm_atoms.len();
+            let params = context.create_uniform("dense ATM oracle params", &GxtbResidentClassicalParamsGpu {
+                counts: [n as u32, 0, 0, 0], damping: input.atm_damping,
+                screening: input.atm_screening,
+                cutoff: [input.direct_cutoffs[1], input.direct_cutoffs[3], 0.0, 0.0],
+            });
+            let atoms = context.create_storage("dense ATM oracle atoms", &input.atm_atoms)?;
+            let c6 = context.create_storage("dense ATM oracle C6", &input.atm_c6)?;
+            let increments = increments.iter().map(|&value| {
+                let hi = value as f32;
+                [hi, (value - f64::from(hi)) as f32]
+            }).collect::<Vec<_>>();
+            let increments = context.create_storage("dense ATM oracle increments", &increments)?;
+            let atom_energy = context.create_output::<[f32; 2]>("dense ATM oracle energies", n)?;
+            let module = context.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("test-only dense ATM reference"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("atm_dense_reference.wgsl").into()),
+            });
+            let pipeline = context.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("test-only dense ATM reference"), layout: None, module: &module,
+                entry_point: Some("gxtb_resident_classical_main"),
+                compilation_options: Default::default(), cache: None,
+            });
+            let entries = [(0, &params), (1, &atoms), (2, &c6), (3, &increments), (4, &atom_energy)]
+                .into_iter().map(|(binding, buffer)| wgpu::BindGroupEntry {
+                    binding, resource: buffer.as_entire_binding(),
+                }).collect::<Vec<_>>();
+            let bind_group = context.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("dense ATM oracle bindings"),
+                layout: &pipeline.get_bind_group_layout(0), entries: &entries,
+            });
+            let energy = context.create_output::<[f32; 4]>("dense ATM oracle final energy", 1)?;
+            let total = super::super::gxtb_resident_response::Step::new(
+                context, "gxtb_resident_final_energy_main",
+                &[(0, &params), (4, &atom_energy), (5, electronic), (6, &energy)], [1, 1, 1],
+            )?;
+            // The unchanged oracle uses one invocation per atom.
+            Ok(Self { energy, pipeline, bind_group, total,
+                groups: [(n as u32).div_ceil(64), 1, 1] })
+        }
+        fn encode_static(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("test-only dense ATM reference"), ..Default::default()
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.dispatch_workgroups(self.groups[0], self.groups[1], self.groups[2]);
+            context.telemetry.record_dispatch();
+        }
+        fn encode_total(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
+            self.total.encode(context, encoder);
+        }
+    }
+
+    #[test]
+    fn resident_classical_streaming_dense_boundaries() {
+        let context = WebGpuContext::request_blocking().expect("GPU for dense ATM boundaries");
+        let electronic = context.create_storage("dense boundary electronic", &[[0.0_f32; 2]]).unwrap();
+        for n in [31, 32, 33, 65] {
+            let mut input = dense_atm_fixture(n);
+            for (atom, position) in input.atm_atoms.iter_mut().enumerate() {
+                position[3] = 1.0 + (atom % 7) as f32 * 0.25;
+            }
+            let increments = vec![0.0; n];
+            let reference = DenseAtmReference::new(&context, &electronic, &input, &increments).unwrap();
+            let actual = GxtbResidentClassicalGraph::new(&context, &electronic, &input, &increments).unwrap();
+            assert_eq!(actual.atom.workgroups(), [n as u32, 1, 1]);
+            assert_eq!(reference.groups, [(n as u32).div_ceil(64), 1, 1]);
+            let mut encoder = context.device.create_command_encoder(&Default::default());
+            reference.encode_static(&context, &mut encoder);
+            reference.encode_total(&context, &mut encoder);
+            actual.encode_static(&context, &mut encoder);
+            actual.encode_total(&context, &mut encoder);
+            let values = context.begin_readback_many(encoder,
+                &[(&reference.energy, 16), (&actual.energy, 16)], "dense ATM boundaries")
+                .unwrap().wait_decode(|slices| {
+                    Ok([pod_vec_from_bytes::<[f32; 4]>(slices[0], 1, "dense ATM")?[0],
+                        pod_vec_from_bytes::<[f32; 4]>(slices[1], 1, "streaming ATM")?[0]])
+                }).unwrap();
+            assert_eq!(values[0].map(f32::to_bits), values[1].map(f32::to_bits), "n={n}");
+        }
+    }
+
+    #[test]
+    fn resident_classical_real_element_dense_oracle_parity() {
+        use crate::container::ContainerCache;
+        use crate::disp::d4::D4Dispersion;
+        use mctc::io::{read_structure, CoordinateUnit};
+
+        let context = WebGpuContext::request_blocking().expect("GPU for real-element ATM parity");
+        let electronic = context.create_storage("real-element ATM electronic", &[[0.0_f32; 2]]).unwrap();
+        let mut mismatches = Vec::new();
+        for fixture in ["caffeine.xyz", "caffeine8_dense.xyz"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../bench_data").join(fixture);
+            let structure = read_structure(&path, None, CoordinateUnit::Angstrom).unwrap();
+            let dispersion = D4Dispersion::from_gxtb(&structure);
+            let mut cache = ContainerCache::new();
+            let input = dispersion.prepare_d4srev_resident_f32(&structure, &mut cache).unwrap();
+            let increments = vec![0.0; input.atm_atoms.len()];
+            let reference = DenseAtmReference::new(&context, &electronic, &input, &increments).unwrap();
+            let actual = GxtbResidentClassicalGraph::new(&context, &electronic, &input, &increments).unwrap();
+            let mut encoder = context.device.create_command_encoder(&Default::default());
+            reference.encode_static(&context, &mut encoder);
+            reference.encode_total(&context, &mut encoder);
+            actual.encode_static(&context, &mut encoder);
+            actual.encode_total(&context, &mut encoder);
+            let values = context.begin_readback_many(encoder,
+                &[(&reference.energy, 16), (&actual.energy, 16)], "real-element ATM parity")
+                .unwrap().wait_decode(|slices| {
+                    Ok([pod_vec_from_bytes::<[f32; 4]>(slices[0], 1, "dense ATM")?[0],
+                        pod_vec_from_bytes::<[f32; 4]>(slices[1], 1, "streaming ATM")?[0]])
+                }).unwrap();
+            let energies = values.map(|value| f64::from(value[0]) + f64::from(value[1]));
+            eprintln!("ATM_REAL_PARITY fixture={fixture} atoms={} reference={:.17e} actual={:.17e} delta={:.17e} bits={:?}",
+                structure.natoms, energies[0], energies[1], energies[1] - energies[0],
+                values.map(|value| value.map(f32::to_bits)));
+            if values[0].map(f32::to_bits) != values[1].map(f32::to_bits) {
+                mismatches.push(fixture);
+            }
+        }
+        assert!(mismatches.is_empty(), "real-element ATM differs from unchanged dense oracle: {mismatches:?}");
+    }
+
+    #[test]
+    fn resident_classical_streaming_exceeds_1024_atoms() {
+        let context = WebGpuContext::request_blocking().expect("GPU for unbounded ATM neighbor lists");
+        let electronic = context.create_storage("unbounded ATM electronic", &[[0.0_f32; 2]]).unwrap();
+        let reference = DenseAtmReference::new(&context, &electronic, &sparse_atm_fixture(3), &[0.0; 3]).unwrap();
+        let n = 1056;
+        let mut input = sparse_atm_fixture(n);
+        input.atm_c6.fill(0.0);
+        for i in 0..3 { for j in 0..3 { input.atm_c6[i * n + j] = 8.0; } }
+        let actual = GxtbResidentClassicalGraph::new(&context, &electronic, &input, &vec![0.0; n]).unwrap();
+        let mut encoder = context.device.create_command_encoder(&Default::default());
+        reference.encode_static(&context, &mut encoder);
+        reference.encode_total(&context, &mut encoder);
+        actual.encode_static(&context, &mut encoder);
+        actual.encode_total(&context, &mut encoder);
+        let values = context.begin_readback_many(encoder, &[(&reference.energy, 16), (&actual.energy, 16)],
+            "unbounded ATM parity").unwrap().wait_decode(|slices| {
+                Ok([pod_vec_from_bytes::<[f32; 4]>(slices[0], 1, "reference ATM")?[0],
+                    pod_vec_from_bytes::<[f32; 4]>(slices[1], 1, "unbounded ATM")?[0]])
+            }).unwrap();
+        assert_eq!(values[0].map(f32::to_bits), values[1].map(f32::to_bits));
+    }
+
+    fn sparse_atm_fixture(n: usize) -> crate::disp::d4::GxtbD4SRevResidentF32 {
+        use crate::disp::d4::GxtbD4SRevResidentF32;
+        let atm_atoms = (0..n).map(|atom| {
+            let x = (atom / 3) as f32 * 80.0;
+            match atom % 3 {
+                0 => [x, 0.0, 0.0, 1.0],
+                1 => [x + 2.0, 0.0, 0.0, 1.0],
+                _ => [x + 1.0, 3.0_f32.sqrt(), 0.0, 1.0],
+            }
+        }).collect();
+        GxtbD4SRevResidentF32 {
+            direct_coordination_numbers: Vec::new(), kernel_matrix: Vec::new(),
+            charge_parameters: Vec::new(), direct_atom_species: Vec::new(),
+            direct_atom_r4r2: Vec::new(), direct_species: Vec::new(),
+            direct_species_charge: Vec::new(), direct_references: Vec::new(),
+            direct_wf: Vec::new(), direct_reference_c6: Vec::new(),
+            direct_max_reference_count: 0, direct_pair_damping: [0.0; 4],
+            direct_atm_damping: [0.0; 4], direct_cutoffs: [50.0, 25.0, 0.0, 0.0],
+            periodic_atm: None, atm_c6: vec![8.0; n * n], atm_atoms,
+            atm_damping: [625.0, 2.0, 0.0, 2.0],
+            atm_screening: [0.539_521_94, 0.654, 16.0 / 3.0, 1.0],
+        }
+    }
+
+
+    fn dense_atm_fixture(n: usize) -> crate::disp::d4::GxtbD4SRevResidentF32 {
+        let mut input = sparse_atm_fixture(n);
+        for (atom, position) in input.atm_atoms.iter_mut().enumerate() {
+            position[0] = 2.0 * (atom % 8) as f32;
+            position[1] = 2.0 * ((atom / 8) % 8) as f32;
+            position[2] = 2.0 * (atom / 64) as f32;
+        }
+        input
+    }
+
+    #[test]
+    fn resident_classical_neighbors_preserve_dense_energy_and_cutoff() {
+        let context = WebGpuContext::request_blocking().expect("GPU for exact ATM neighbors");
+        let electronic = context.create_storage("neighbor electronic", &[[0.0_f32; 2]]).unwrap();
+        for n in [96, 129] {
+            for screened in [0.0, 1.0] {
+                for radius in [f32::from_bits(25.0_f32.to_bits() - 1), 25.0,
+                    f32::from_bits(25.0_f32.to_bits() + 1)] {
+                    let mut input = sparse_atm_fixture(n);
+                    input.atm_screening[3] = screened;
+                    // Axis-aligned cutoff edges exercise adjacent f32 values.
+                    input.atm_atoms[1][0] = radius;
+                    input.atm_atoms[2][0] = radius * 0.5;
+                    input.atm_atoms[2][1] = 2.0;
+                    // Isolate this triangle so other clusters cannot hide its cutoff switch.
+                    input.atm_c6.fill(0.0);
+                    for i in 0..3 { for j in 0..3 { input.atm_c6[i * n + j] = 8.0; } }
+                    let increments = vec![0.0; n];
+                    let dense = DenseAtmReference::new(
+                        &context, &electronic, &input, &increments).unwrap();
+                    let sparse = GxtbResidentClassicalGraph::new(
+                        &context, &electronic, &input, &increments).unwrap();
+                    let mut encoder = context.device.create_command_encoder(&Default::default());
+                    dense.encode_static(&context, &mut encoder);
+                    dense.encode_total(&context, &mut encoder);
+                    sparse.encode_static(&context, &mut encoder);
+                    sparse.encode_total(&context, &mut encoder);
+                    let values = context.begin_readback_many(encoder,
+                        &[(&dense.energy, 16), (&sparse.energy, 16)], "ATM dense-neighbor parity")
+                        .unwrap().wait_decode(|slices| {
+                            Ok([pod_vec_from_bytes::<[f32; 4]>(slices[0], 1, "dense ATM")?[0],
+                                pod_vec_from_bytes::<[f32; 4]>(slices[1], 1, "neighbor ATM")?[0]])
+                        }).unwrap();
+                    assert_eq!(values[0].map(f32::to_bits), values[1].map(f32::to_bits),
+                        "n={n} screened={screened} radius={radius}");
+                    let energy = f64::from(values[0][0]) + f64::from(values[0][1]);
+                    if radius <= 25.0 {
+                        assert!(energy.abs() > 1.0e-12, "cutoff triangle must be active: {energy:e}");
+                    } else {
+                        assert_eq!(energy, 0.0, "cutoff triangle must be inactive");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "explicit GPU ATM work and timing comparison"]
+    fn resident_classical_neighbor_reduction_benchmark() {
+        use std::time::Instant;
+        let context = WebGpuContext::request_blocking().expect("GPU for ATM timings");
+        let electronic = context.create_storage("ATM timing electronic", &[[0.0_f32; 2]]).unwrap();
+        for (n, separated) in [(2, false), (3, false), (24, false), (192, false),
+            (96, true), (192, true), (384, true)] {
+            let input = if separated { sparse_atm_fixture(n) } else { dense_atm_fixture(n) };
+            let increments = vec![0.0; n];
+            let dense = DenseAtmReference::new(
+                &context, &electronic, &input, &increments).unwrap();
+            let sparse = GxtbResidentClassicalGraph::new(
+                &context, &electronic, &input, &increments).unwrap();
+            let mut timings = [Vec::new(), Vec::new()];
+            let mut result = [[0.0_f32; 4]; 2];
+            for sample in 0..8 {
+                for mode in [sample % 2, 1 - sample % 2] {
+                    let start = Instant::now();
+                    let mut encoder = context.device.create_command_encoder(&Default::default());
+                    for _ in 0..8 {
+                        if mode == 0 {
+                            dense.encode_static(&context, &mut encoder);
+                            dense.encode_total(&context, &mut encoder);
+                        } else {
+                            sparse.encode_static(&context, &mut encoder);
+                            sparse.encode_total(&context, &mut encoder);
+                        }
+                    }
+                    let energy = if mode == 0 { &dense.energy } else { &sparse.energy };
+                    result[mode] = context.begin_readback_many(encoder, &[(energy, 16)],
+                        "ATM timing output").unwrap().wait_decode(|slices| {
+                            Ok(pod_vec_from_bytes::<[f32; 4]>(slices[0], 1, "ATM timing")?[0])
+                        }).unwrap();
+                    if sample != 0 { timings[mode].push(start.elapsed().as_secs_f64() / 8.0); }
+                }
+            }
+            assert_eq!(result[0].map(f32::to_bits), result[1].map(f32::to_bits));
+            for values in &mut timings { values.sort_by(f64::total_cmp); }
+            let dense_triples = n * (n - 1) * (n - 2) / 2;
+            let wedges = input.atm_atoms.iter().enumerate().map(|(i, a)| {
+                let neighbors = input.atm_atoms.iter().enumerate().filter(|(j, b)| {
+                    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+                    i != *j && d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= input.atm_damping[0]
+                }).count();
+                neighbors * neighbors.saturating_sub(1) / 2
+            }).sum::<usize>();
+            let shape = if separated { "separated" } else { "dense" };
+            eprintln!("ATM_WORK_GPU atoms={n} shape={shape} dense_triples={dense_triples} streaming_wedges={wedges} dense_s={:.9} streaming_s={:.9} energy_error=0",
+                timings[0][3], timings[1][3]);
+        }
+    }
 
     #[test]
     fn resident_atom_reductions_cover_strided_tail_atoms() {

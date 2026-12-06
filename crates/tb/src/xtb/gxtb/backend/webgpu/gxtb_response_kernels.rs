@@ -52,6 +52,10 @@ impl Step {
             groups,
         })
     }
+    #[cfg(test)]
+    pub(crate) fn workgroups(&self) -> [u32; 3] {
+        self.groups
+    }
     pub(crate) fn encode(&self, context: &WebGpuContext, encoder: &mut wgpu::CommandEncoder) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("resident response electronic stage"),

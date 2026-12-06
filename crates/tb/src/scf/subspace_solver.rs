@@ -89,6 +89,7 @@ pub(crate) struct ScfSubspaceSolver {
     fock_full: Vec<f64>,
     overlap_full: Vec<f64>,
     overlap_full_valid: bool,
+    overlap_runs: OverlapRuns,
     projected: Array2<f64>,
     aug_h: Array2<f64>,
     aug_s: Array2<f64>,
@@ -174,6 +175,7 @@ impl ScfSubspaceSolver {
             fock_full: Vec::new(),
             overlap_full: Vec::new(),
             overlap_full_valid: false,
+            overlap_runs: OverlapRuns::default(),
             projected: Array2::zeros((0, 0)),
             aug_h: Array2::zeros((0, 0)),
             aug_s: Array2::zeros((0, 0)),
@@ -357,6 +359,9 @@ impl ScfSubspaceSolver {
         pack_symmetric_upper_row_major(fock_and_coeff, self.n, &mut self.fock_full)?;
         if !self.overlap_full_valid {
             pack_symmetric_upper_row_major(overlap, self.n, &mut self.overlap_full)?;
+            // The overlap is fixed for this geometry. Cache its exact row
+            // support once; every subspace dimension uses the same schedule.
+            self.overlap_runs = OverlapRuns::new(&self.overlap_full, self.n);
             self.overlap_full_valid = true;
         }
         project_fock_and_overlap(
@@ -366,6 +371,7 @@ impl ScfSubspaceSolver {
             self.n,
             m,
             threads,
+            &self.overlap_runs,
             &mut self.fc,
             &mut self.sc,
             &mut self.projected,
@@ -1082,6 +1088,41 @@ fn pack_symmetric_upper_row_major(matrix: &Array2<f64>, n: usize, out: &mut [f64
     Ok(())
 }
 
+#[derive(Default)]
+struct OverlapRuns {
+    offsets: Vec<usize>,
+    runs: Vec<std::ops::Range<usize>>,
+}
+
+impl OverlapRuns {
+    fn new(overlap: &[f64], n: usize) -> Self {
+        let mut support = Self::default();
+        support.offsets.reserve(n + 1);
+        support.offsets.push(0);
+        for row in overlap.chunks_exact(n) {
+            let mut k = 0;
+            while k < n {
+                while k < n && row[k] == 0.0 {
+                    k += 1;
+                }
+                let start = k;
+                while k < n && row[k] != 0.0 {
+                    k += 1;
+                }
+                if start < k {
+                    support.runs.push(start..k);
+                }
+            }
+            support.offsets.push(support.runs.len());
+        }
+        support
+    }
+
+    fn row(&self, row: usize) -> &[std::ops::Range<usize>] {
+        &self.runs[self.offsets[row]..self.offsets[row + 1]]
+    }
+}
+
 fn project_fock_and_overlap(
     fock: &[f64],
     overlap: &[f64],
@@ -1089,6 +1130,7 @@ fn project_fock_and_overlap(
     n: usize,
     m: usize,
     threads: usize,
+    overlap_runs: &OverlapRuns,
     fc: &mut [f64],
     sc: &mut [f64],
     projected: &mut Array2<f64>,
@@ -1102,15 +1144,17 @@ fn project_fock_and_overlap(
         || overlap.len() != n * n
         || fc.len() != n * m
         || sc.len() != n * m
+        || overlap_runs.offsets.len() != n + 1
     {
         return Err(Error::InvalidInput(
             "SCF subspace projection: incompatible workspace dimensions".to_string(),
         ));
     }
 
-    matmul_two_left_row_major(fock, overlap, basis, n, m, threads, fc, sc);
+    matmul_two_left_row_major(
+        fock, overlap, basis, n, m, threads, overlap_runs, fc, sc,
+    );
     project_ct_fc_row_major(basis, fc, n, m, threads, projected);
-
     symmetrize_square(projected, m);
     Ok(())
 }
@@ -1122,11 +1166,12 @@ fn matmul_two_left_row_major(
     n: usize,
     m: usize,
     threads: usize,
+    overlap_runs: &OverlapRuns,
     fc: &mut [f64],
     sc: &mut [f64],
 ) {
     if threads <= 1 || n < 2 {
-        matmul_two_left_rows(fock, overlap, basis, n, m, 0, n, fc, sc);
+        matmul_two_left_rows(fock, overlap, basis, n, m, 0, n, overlap_runs, fc, sc);
         return;
     }
 
@@ -1144,7 +1189,8 @@ fn matmul_two_left_row_major(
             }
             scope.spawn(move || {
                 matmul_two_left_rows(
-                    fock, overlap, basis, n, m, row_start, row_end, fc_chunk, sc_chunk,
+                    fock, overlap, basis, n, m, row_start, row_end,
+                    overlap_runs, fc_chunk, sc_chunk,
                 );
             });
         }
@@ -1159,6 +1205,7 @@ fn matmul_two_left_rows(
     m: usize,
     row_start: usize,
     row_end: usize,
+    overlap_runs: &OverlapRuns,
     fc_chunk: &mut [f64],
     sc_chunk: &mut [f64],
 ) {
@@ -1166,13 +1213,35 @@ fn matmul_two_left_rows(
         let local = row - row_start;
         let fc_row = &mut fc_chunk[local * m..local * m + m];
         let sc_row = &mut sc_chunk[local * m..local * m + m];
-        for k in 0..n {
-            let f = fock[row * n + k];
-            let s = overlap[row * n + k];
-            let c = &basis[k * m..k * m + m];
+        let f_row = &fock[row * n..(row + 1) * n];
+        let s_row = &overlap[row * n..(row + 1) * n];
+        let mut next = 0;
+        // Each accumulator keeps ascending k order. Exact-zero S intervals
+        // omit only S updates; their F updates remain in the same pass.
+        for run in overlap_runs.row(row) {
+            for k in next..run.start {
+                let f = f_row[k];
+                let c = &basis[k * m..(k + 1) * m];
+                for col in 0..m {
+                    fc_row[col] += f * c[col];
+                }
+            }
+            for k in run.clone() {
+                let f = f_row[k];
+                let s = s_row[k];
+                let c = &basis[k * m..(k + 1) * m];
+                for col in 0..m {
+                    fc_row[col] += f * c[col];
+                    sc_row[col] += s * c[col];
+                }
+            }
+            next = run.end;
+        }
+        for k in next..n {
+            let f = f_row[k];
+            let c = &basis[k * m..(k + 1) * m];
             for col in 0..m {
                 fc_row[col] += f * c[col];
-                sc_row[col] += s * c[col];
             }
         }
     }
@@ -2406,6 +2475,139 @@ mod tests {
     use super::*;
     use ndarray::array;
 
+    // Test-only baseline: one dense fused pass, with the original sum order.
+    fn dense_metric_reference(
+        f: &[f64], s: &[f64], c: &[f64], n: usize, m: usize,
+        fc: &mut [f64], sc: &mut [f64],
+    ) {
+        for row in 0..n {
+            let fc_row = &mut fc[row * m..(row + 1) * m];
+            let sc_row = &mut sc[row * m..(row + 1) * m];
+            for k in 0..n {
+                let f = f[row * n + k];
+                let s = s[row * n + k];
+                let c = &c[k * m..(k + 1) * m];
+                for col in 0..m {
+                    fc_row[col] += f * c[col];
+                    sc_row[col] += s * c[col];
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn subspace_metric_runs_match_dense_order_for_all_support_shapes() {
+        for (n, m) in [(7_usize, 1_usize), (33, 4), (33, 17), (129, 43)] {
+            let f = (0..n * n)
+                .map(|i| ((i * 17 + 3) % 101) as f64 / 53.0 - 0.7)
+                .collect::<Vec<_>>();
+            let c = (0..n * m)
+                .map(|i| ((i * 13 + 11) % 71) as f64 / 37.0 - 0.9)
+                .collect::<Vec<_>>();
+            for support in 0..4 {
+                let s = (0..n * n).map(|i| {
+                    let present = match support {
+                        0 => false,
+                        1 => true,
+                        2 => (i / n).abs_diff(i % n) <= 2,
+                        _ => ((i / n) ^ (i % n)).count_ones() % 2 == 0,
+                    };
+                    if present { 0.01 + (i % 7) as f64 / 11.0 }
+                    else if i % 2 == 0 { -0.0 } else { 0.0 }
+                }).collect::<Vec<_>>();
+                let runs = OverlapRuns::new(&s, n);
+                let mut expected_f = vec![0.0; n * m];
+                let mut expected_s = vec![0.0; n * m];
+                dense_metric_reference(&f, &s, &c, n, m, &mut expected_f, &mut expected_s);
+                for threads in [1, 3] {
+                    let mut actual_f = vec![0.0; n * m];
+                    let mut actual_s = vec![0.0; n * m];
+                    matmul_two_left_row_major(
+                        &f, &s, &c, n, m, threads, &runs, &mut actual_f, &mut actual_s,
+                    );
+                    assert_eq!(actual_f, expected_f, "F*C n={n} support={support} threads={threads}");
+                    assert_eq!(actual_s, expected_s, "S*C n={n} support={support} threads={threads}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn subspace_dimension_keeps_existing_opt_in_policy() {
+        let config = ScfSubspaceConfig {
+            enabled: true, min_iter: 0, full_period: 0,
+            ..ScfSubspaceConfig::default()
+        };
+        let mut solver = ScfSubspaceSolver::maybe_new(8, ScfEigensolver::Sygvd, config)
+            .unwrap().unwrap();
+        solver.basis_dim_by_spin = vec![8];
+        solver.valid_by_spin = vec![true];
+        assert!(solver.should_try(2, 0, Some(0.0)));
+        solver.basis_dim_by_spin[0] = 4;
+        assert!(solver.should_try(2, 0, Some(0.0)));
+        assert_eq!(solver.stats.forced_full, 0);
+        assert!(ScfSubspaceSolver::maybe_new(
+            8, ScfEigensolver::Sygvd, ScfSubspaceConfig::default(),
+        ).unwrap().is_none());
+    }
+
+    #[test]
+    #[ignore = "bounded paired CPU projection timing; run explicitly"]
+    fn subspace_metric_work_reduction_benchmark() {
+        use std::hint::black_box;
+        for (n, m, support) in [
+            (128_usize, 4_usize, "fragmented"), (128, 8, "fragmented"),
+            (128, 16, "fragmented"), (256, 96, "band"), (512, 192, "band"),
+            (128, 4, "dense"), (256, 96, "dense"),
+        ] {
+            let f = (0..n*n).map(|i| ((i*17+3)%101) as f64/53.0-0.7).collect::<Vec<_>>();
+            let s = (0..n*n).map(|i| {
+                // Exactly 50% support, with short alternating runs, tests the
+                // smallest subspaces without a density or dimension threshold.
+                let retained = if support == "dense" {
+                    true
+                } else if support == "fragmented" {
+                    ((i/n) ^ (i%n)).count_ones() % 2 == 0
+                } else {
+                    (i/n).abs_diff(i%n) <= n/8
+                };
+                if retained { 0.01 + (i % 7) as f64 / 11.0 } else { 0.0 }
+            }).collect::<Vec<_>>();
+            let c = (0..n*m).map(|i| ((i*13+11)%71) as f64/37.0-0.9).collect::<Vec<_>>();
+            let nnz = s.iter().filter(|&&v| v != 0.0).count();
+            let runs = OverlapRuns::new(&s, n);
+            let mut fc = vec![0.0; n*m];
+            let mut sc = vec![0.0; n*m];
+            let mut dense = Vec::new();
+            let mut sparse = Vec::new();
+            let repetitions = if n == 128 { 64 } else { 1 };
+            for round in 0..9 {
+                for sparse_first in [round % 2 == 0, round % 2 != 0] {
+                    let started = Instant::now();
+                    for _ in 0..repetitions {
+                        fc.fill(0.0);
+                        sc.fill(0.0);
+                        if sparse_first {
+                            matmul_two_left_row_major(&f,&s,&c,n,m,1,&runs,&mut fc,&mut sc);
+                        } else {
+                            dense_metric_reference(&f,&s,&c,n,m,&mut fc,&mut sc);
+                        }
+                        black_box((&fc, &sc));
+                    }
+                    let elapsed = started.elapsed().as_secs_f64() / repetitions as f64;
+                    if round > 0 {
+                        if sparse_first { sparse.push(elapsed); }
+                        else { dense.push(elapsed); }
+                    }
+                }
+            }
+            dense.sort_by(f64::total_cmp);
+            sparse.sort_by(f64::total_cmp);
+            println!("SUBSPACE_METRIC_WORK n={n} m={m} support={support} nnz={nnz} dense_flops={} sparse_flops={} dense_median_s={:.9} sparse_median_s={:.9}",
+                4*n*n*m,2*(n*n+nnz)*m,dense[dense.len()/2],sparse[sparse.len()/2]);
+        }
+    }
+
     #[test]
     fn projected_subspace_exact_when_basis_is_full_identity() {
         let n = 3usize;
@@ -2456,6 +2658,7 @@ mod tests {
                     fock_full: Vec::new(),
                     overlap_full: Vec::new(),
                     overlap_full_valid: false,
+                    overlap_runs: OverlapRuns::default(),
                     projected: Array2::zeros((0, 0)),
                     aug_h: Array2::zeros((0, 0)),
                     aug_s: Array2::zeros((0, 0)),
@@ -2514,6 +2717,7 @@ mod tests {
             n,
             m,
             1,
+            &OverlapRuns::new(&s_full, n),
             &mut fc,
             &mut sc,
             &mut projected,
@@ -2606,7 +2810,9 @@ mod tests {
         pack_symmetric_upper_row_major(&s, n, &mut s_full).unwrap();
         let mut fb = vec![0.0; n * d];
         let mut sb = vec![0.0; n * d];
-        matmul_two_left_row_major(&f_full, &s_full, &basis, n, d, 1, &mut fb, &mut sb);
+        matmul_two_left_row_major(
+            &f_full, &s_full, &basis, n, d, 1, &OverlapRuns::new(&s_full, n), &mut fb, &mut sb,
+        );
 
         let mut h = Array2::zeros((d, d));
         let mut g = Array2::zeros((d, d));

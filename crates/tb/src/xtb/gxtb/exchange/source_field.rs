@@ -294,6 +294,8 @@ impl SparseAoMatrix {
             }
             row_offsets.push(col_indices.len());
         }
+        #[cfg(test)]
+        SPARSE_AO_CONSTRUCTIONS.with(|count| count.set(count.get() + 1));
         Some(Self {
             nao,
             row_offsets,
@@ -372,6 +374,375 @@ impl SparseAoMatrix {
                 product[[row, col]] = sum;
                 product[[col, row]] = sum;
             }
+        }
+    }
+}
+
+/// Ordered exact-support panels shared by every overlap contraction.
+/// Dense support coalesces into one panel; no size or density selector is used.
+#[derive(Debug)]
+pub(crate) struct GxtbPreparedOverlap {
+    components: Vec<OverlapComponent>,
+}
+
+#[derive(Debug)]
+struct OverlapComponent {
+    contiguous: Option<std::ops::Range<usize>>,
+    rows: Vec<OverlapPanel>,
+    columns: Vec<OverlapPanel>,
+}
+
+#[derive(Debug)]
+struct OverlapPanel {
+    outer: std::ops::Range<usize>,
+    inner: std::ops::Range<usize>,
+}
+
+impl OverlapComponent {
+    // Keep fine inner bounds while giving the BLAS kernel useful output widths.
+    // These fixed grains apply to every component and every matrix density.
+    const INNER_TILE: usize = 16;
+    const OUTER_PANEL: usize = 64;
+
+    fn new(indices: &[usize], overlap: ArrayView2<'_, Real>) -> Self {
+        let contiguous = indices.first().zip(indices.last())
+            .filter(|(first, last)| **last - **first + 1 == indices.len())
+            .map(|(&first, &last)| first..last + 1);
+        let owned;
+        let overlap = if let Some(span) = &contiguous {
+            overlap.slice(s![span.clone(), span.clone()])
+        } else {
+            owned = Array2::from_shape_fn((indices.len(), indices.len()),
+                |(i, j)| overlap[[indices[i], indices[j]]]);
+            owned.view()
+        };
+        let n = overlap.nrows();
+        let tiles = n.div_ceil(Self::INNER_TILE);
+        let mut rows = vec![n..0; n.div_ceil(Self::OUTER_PANEL)];
+        let mut columns = vec![n..0; n.div_ceil(Self::OUTER_PANEL)];
+        for i in 0..tiles {
+            let row_span = i * Self::INNER_TILE..((i + 1) * Self::INNER_TILE).min(n);
+            let row = &mut rows[row_span.start / Self::OUTER_PANEL];
+            for j in 0..tiles {
+                let col_span = j * Self::INNER_TILE..((j + 1) * Self::INNER_TILE).min(n);
+                let column = &mut columns[col_span.start / Self::OUTER_PANEL];
+                // A dense tile stops at its first nonzero. Only zero tiles
+                // require inspecting every scalar, and no values are copied.
+                if overlap.slice(s![row_span.clone(), col_span.clone()])
+                    .iter().any(|&value| value != 0.0)
+                {
+                    row.start = row.start.min(col_span.start);
+                    row.end = row.end.max(col_span.end);
+                    column.start = column.start.min(row_span.start);
+                    column.end = column.end.max(row_span.end);
+                }
+            }
+        }
+        Self {
+            contiguous,
+            rows: Self::coalesce(rows, n),
+            columns: Self::coalesce(columns, n),
+        }
+    }
+
+    fn coalesce(bounds: Vec<std::ops::Range<usize>>, n: usize) -> Vec<OverlapPanel> {
+        let mut panels: Vec<OverlapPanel> = Vec::new();
+        for (tile, inner) in bounds.into_iter().enumerate() {
+            if inner.is_empty() { continue; }
+            let outer = tile * Self::OUTER_PANEL..((tile + 1) * Self::OUTER_PANEL).min(n);
+            if let Some(previous) = panels.last_mut() {
+                if previous.outer.end == outer.start && previous.inner == inner {
+                    previous.outer.end = outer.end;
+                    continue;
+                }
+            }
+            panels.push(OverlapPanel { outer, inner });
+        }
+        panels
+    }
+
+    fn product_into<const LEFT: bool, const SYMMETRIC: bool>(
+        &self, lhs: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>,
+        mut out: ArrayViewMut2<'_, Real>, span: std::ops::Range<usize>,
+    ) -> Result<()> {
+        let error = |error: algebra::Error| Error::Linalg(error.to_string());
+        let offset = span.start;
+        if LEFT {
+            for panel in &self.rows {
+                let outer = offset + panel.outer.start..offset + panel.outer.end;
+                let inner = offset + panel.inner.start..offset + panel.inner.end;
+                crate::blas::gemm_into(
+                    lhs.slice(s![outer.clone(), inner.clone()]),
+                    rhs.slice(s![inner, span.clone()]),
+                    out.slice_mut(s![outer, span.clone()]),
+                ).map_err(error)?;
+            }
+        } else {
+            for panel in &self.columns {
+                let outer = offset + panel.outer.start..offset + panel.outer.end;
+                let inner = offset + panel.inner.start..offset + panel.inner.end;
+                let right = rhs.slice(s![inner.clone(), outer.clone()]);
+                if SYMMETRIC {
+                    crate::blas::gemm_lower_into(
+                        lhs.slice(s![outer.clone(), inner.clone()]),
+                        right,
+                        out.slice_mut(s![outer.clone(), outer.clone()]),
+                    ).map_err(error)?;
+                    if outer.end < span.end {
+                        crate::blas::gemm_into(
+                            lhs.slice(s![outer.end..span.end, inner]),
+                            right,
+                            out.slice_mut(s![outer.end..span.end, outer]),
+                        ).map_err(error)?;
+                    }
+                } else {
+                    crate::blas::gemm_into(
+                        lhs.slice(s![span.clone(), inner]), right,
+                        out.slice_mut(s![span.clone(), outer]),
+                    ).map_err(error)?;
+                }
+            }
+            if SYMMETRIC {
+                for row in span.clone() {
+                    for col in span.start..row {
+                        out[[col, row]] = out[[row, col]];
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl GxtbPreparedOverlap {
+    pub(crate) fn new(blocks: &GxtbExactAoBlocks, overlap: ArrayView2<'_, Real>) -> Self {
+        let components: Vec<_> = blocks.blocks.iter()
+            .map(|indices| OverlapComponent::new(indices, overlap)).collect();
+        #[cfg(feature = "runtime-diagnostics")]
+        if std::env::var_os("TB_DEBUG_GXTB_KFOCK_TIMING").is_some() {
+            for (component, indices) in components.iter().zip(&blocks.blocks) {
+                eprintln!(
+                    "[GXTB_KFOCK_OVERLAP_PANELS] n={} component_n={} contiguous={:?} rows={:?} columns={:?}",
+                    blocks.nao, indices.len(), component.contiguous, component.rows, component.columns,
+                );
+            }
+        }
+        Self { components }
+    }
+
+    fn product<const LEFT: bool, const SYMMETRIC: bool>(
+        &self, blocks: &GxtbExactAoBlocks,
+        lhs: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>,
+    ) -> Result<Array2<Real>> {
+        blocks.validate_matrix_pair("prepared overlap product", lhs, rhs)?;
+        let mut out = Array2::zeros((blocks.nao, blocks.nao));
+        for (component, indices) in self.components.iter().zip(&blocks.blocks) {
+            if let Some(span) = &component.contiguous {
+                component.product_into::<LEFT, SYMMETRIC>(
+                    lhs, rhs, out.view_mut(), span.clone(),
+                )?;
+            } else {
+                let n = indices.len();
+                let left = Array2::from_shape_fn((n, n), |(i, j)| lhs[[indices[i], indices[j]]]);
+                let right = Array2::from_shape_fn((n, n), |(i, j)| rhs[[indices[i], indices[j]]]);
+                let mut product = Array2::zeros((n, n));
+                component.product_into::<LEFT, SYMMETRIC>(
+                    left.view(), right.view(), product.view_mut(), 0..n,
+                )?;
+                for (i, &row) in indices.iter().enumerate() {
+                    for (j, &col) in indices.iter().enumerate() {
+                        out[[row, col]] = product[[i, j]];
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn right_product(
+        &self, blocks: &GxtbExactAoBlocks,
+        lhs: ArrayView2<'_, Real>, overlap: ArrayView2<'_, Real>,
+    ) -> Result<Array2<Real>> {
+        self.product::<false, false>(blocks, lhs, overlap)
+    }
+
+    pub(crate) fn left_product(
+        &self, blocks: &GxtbExactAoBlocks,
+        overlap: ArrayView2<'_, Real>, rhs: ArrayView2<'_, Real>,
+    ) -> Result<Array2<Real>> {
+        self.product::<true, false>(blocks, overlap, rhs)
+    }
+
+    pub(crate) fn symmetric_right_product(
+        &self, blocks: &GxtbExactAoBlocks,
+        lhs: ArrayView2<'_, Real>, overlap: ArrayView2<'_, Real>,
+    ) -> Result<Array2<Real>> {
+        #[cfg(feature = "gxtb-audit")]
+        GXTB_KFOCK_SYMMETRIC_PRODUCT_CALLS.with(|calls| {
+            calls.set(calls.get().saturating_add(1));
+        });
+        self.product::<false, true>(blocks, lhs, overlap)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static SPARSE_AO_CONSTRUCTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod prepared_overlap_tests {
+    use super::*;
+
+    #[test]
+    fn prepared_overlap_reuses_support_for_four_products_without_changing_results() {
+        let n = 512;
+        let overlap = Array2::from_shape_fn((n, n), |(i, j)| {
+            if i.abs_diff(j) <= 2 { ((i + j) % 11 + 1) as Real / 32.0 } else { 0.0 }
+        });
+        let dense = Array2::from_shape_fn((n, n), |(i, j)| (((i + j) * 7 + i * j * 3) % 19 + 1) as Real / 64.0);
+        let blocks = GxtbExactAoBlocks::from_joint_support(dense.view(), overlap.view()).unwrap();
+        SPARSE_AO_CONSTRUCTIONS.with(|count| count.set(0));
+        let expected_ps = blocks.product(dense.view(), overlap.view()).unwrap();
+        let expected_sps = blocks.symmetric_product(expected_ps.t(), overlap.view()).unwrap();
+        let expected_left = blocks.product(overlap.view(), dense.view()).unwrap();
+        let expected_right = blocks.product(expected_left.view(), overlap.view()).unwrap();
+        assert_eq!(SPARSE_AO_CONSTRUCTIONS.with(std::cell::Cell::get), 4);
+        SPARSE_AO_CONSTRUCTIONS.with(|count| count.set(0));
+        let prepared = GxtbPreparedOverlap::new(&blocks, overlap.view());
+        let ps = prepared.right_product(&blocks, dense.view(), overlap.view()).unwrap();
+        let sps = prepared.symmetric_right_product(&blocks, ps.t(), overlap.view()).unwrap();
+        let left = prepared.left_product(&blocks, overlap.view(), dense.view()).unwrap();
+        let right = prepared.right_product(&blocks, left.view(), overlap.view()).unwrap();
+        assert_eq!(SPARSE_AO_CONSTRUCTIONS.with(std::cell::Cell::get), 0);
+        assert_eq!(ps, expected_ps);
+        assert_eq!(sps, expected_sps);
+        assert_eq!(left, expected_left);
+        assert_eq!(right, expected_right);
+    }
+
+    #[test]
+    #[ignore = "explicit paired KFOCK timing benchmark"]
+    fn prepared_overlap_work_reduction_benchmark() {
+        for n in [512_usize, 1024] {
+            let overlap = Array2::from_shape_fn((n, n), |(i, j)| {
+                if i.abs_diff(j) <= 2 { ((i + j) % 11 + 1) as Real / 32.0 } else { 0.0 }
+            });
+            let dense = Array2::from_shape_fn((n, n), |(i, j)| (((i + j) * 7 + i * j * 3) % 19 + 1) as Real / 64.0);
+            let blocks = GxtbExactAoBlocks::from_joint_support(dense.view(), overlap.view()).unwrap();
+            let run = |cached: bool| {
+                let (ps, sps, left, right) = if cached {
+                    let prepared = GxtbPreparedOverlap::new(&blocks, overlap.view());
+                    let ps = prepared.right_product(&blocks, dense.view(), overlap.view()).unwrap();
+                    let sps = prepared.symmetric_right_product(&blocks, ps.t(), overlap.view()).unwrap();
+                    let left = prepared.left_product(&blocks, overlap.view(), dense.view()).unwrap();
+                    let right = prepared.right_product(&blocks, left.view(), overlap.view()).unwrap();
+                    (ps, sps, left, right)
+                } else {
+                    let ps = blocks.product(dense.view(), overlap.view()).unwrap();
+                    let sps = blocks.symmetric_product(ps.t(), overlap.view()).unwrap();
+                    let left = blocks.product(overlap.view(), dense.view()).unwrap();
+                    let right = blocks.product(left.view(), overlap.view()).unwrap();
+                    (ps, sps, left, right)
+                };
+                std::hint::black_box((ps, sps, left, right));
+            };
+            run(false);
+            run(true);
+            let mut baseline = Vec::new();
+            let mut prepared = Vec::new();
+            for sample in 0..9 {
+                for cached in [sample % 2 == 0, sample % 2 != 0] {
+                    let started = std::time::Instant::now();
+                    for _ in 0..3 { run(cached); }
+                    let ms = started.elapsed().as_secs_f64() * 1000.0 / 3.0;
+                    if cached { prepared.push(ms); } else { baseline.push(ms); }
+                }
+            }
+            baseline.sort_by(f64::total_cmp);
+            prepared.sort_by(f64::total_cmp);
+            eprintln!("KFOCK_CSR_BENCH n={n} baseline_ms={} prepared_ms={} time_reduction={}",
+                baseline[4], prepared[4], 1.0 - prepared[4] / baseline[4]);
+        }
+    }
+
+    #[test]
+    fn prepared_overlap_coalesces_dense_support_at_every_dimension() {
+        for n in [1, 17, 128, 512] {
+            let overlap = Array2::ones((n, n));
+            let blocks = GxtbExactAoBlocks::from_joint_support(overlap.view(), overlap.view()).unwrap();
+            let prepared = GxtbPreparedOverlap::new(&blocks, overlap.view());
+            assert_eq!(prepared.components.len(), 1);
+            let component = &prepared.components[0];
+            for panels in [&component.rows, &component.columns] {
+                assert_eq!(panels.len(), 1);
+                assert_eq!(panels[0].outer, 0..n);
+                assert_eq!(panels[0].inner, 0..n);
+            }
+        }
+    }
+
+    #[test]
+    fn prepared_overlap_preserves_offset_contiguous_components() {
+        let n = 145;
+        let same_component = |i: usize, j: usize| (i < 67) == (j < 67);
+        let overlap = Array2::from_shape_fn((n, n), |(i, j)| {
+            if same_component(i, j) && i.abs_diff(j) <= 2 {
+                ((i + j) % 11 + 1) as Real / 32.0
+            } else { 0.0 }
+        });
+        let density = Array2::from_shape_fn((n, n), |(i, j)| {
+            if same_component(i, j) { ((i + j) % 17 + 1) as Real / 64.0 } else { 0.0 }
+        });
+        let blocks = GxtbExactAoBlocks::from_joint_support(density.view(), overlap.view()).unwrap();
+        let prepared = GxtbPreparedOverlap::new(&blocks, overlap.view());
+        assert_eq!(prepared.components.len(), 2);
+        assert_eq!(prepared.components[1].contiguous, Some(67..n));
+        let ps = prepared.right_product(&blocks, density.view(), overlap.view()).unwrap();
+        assert_eq!(ps, blocks.product(density.view(), overlap.view()).unwrap());
+        assert_eq!(prepared.left_product(&blocks, overlap.view(), density.view()).unwrap(),
+            blocks.product(overlap.view(), density.view()).unwrap());
+        assert_eq!(prepared.symmetric_right_product(&blocks, ps.t(), overlap.view()).unwrap(),
+            blocks.symmetric_product(ps.t(), overlap.view()).unwrap());
+    }
+
+    #[test]
+    fn prepared_overlap_preserves_noncontiguous_components() {
+        let n = 35;
+        let overlap = Array2::from_shape_fn((n, n), |(i, j)| {
+            if i % 2 == j % 2 && i.abs_diff(j) <= 2 {
+                ((i + j) % 11 + 1) as Real / 32.0
+            } else { 0.0 }
+        });
+        let density = Array2::from_shape_fn((n, n), |(i, j)| {
+            if i % 2 == j % 2 { ((i + j) % 7 + 1) as Real / 16.0 } else { 0.0 }
+        });
+        let blocks = GxtbExactAoBlocks::from_joint_support(density.view(), overlap.view()).unwrap();
+        assert_eq!(blocks.blocks.len(), 2);
+        let prepared = GxtbPreparedOverlap::new(&blocks, overlap.view());
+        let ps = prepared.right_product(&blocks, density.view(), overlap.view()).unwrap();
+        assert_eq!(ps, blocks.product(density.view(), overlap.view()).unwrap());
+        assert_eq!(prepared.left_product(&blocks, overlap.view(), density.view()).unwrap(),
+            blocks.product(overlap.view(), density.view()).unwrap());
+        assert_eq!(prepared.symmetric_right_product(&blocks, ps.t(), overlap.view()).unwrap(),
+            blocks.symmetric_product(ps.t(), overlap.view()).unwrap());
+    }
+
+    #[test]
+    fn prepared_overlap_preserves_dense_and_nonsymmetric_products() {
+        for n in [17, 512] {
+            let overlap = Array2::from_shape_fn((n, n), |(i, j)| {
+                if n == 17 || j == i || j == (i + 3) % n {
+                    ((i * 7 + j * 3) % 19 + 1) as Real / 64.0
+                } else { 0.0 }
+            });
+            let dense = Array2::from_shape_fn((n, n), |(i, j)| ((i + 2 * j) % 7 + 1) as Real / 32.0);
+            let blocks = GxtbExactAoBlocks::from_joint_support(dense.view(), overlap.view()).unwrap();
+            let prepared = GxtbPreparedOverlap::new(&blocks, overlap.view());
+            assert_eq!(prepared.right_product(&blocks, dense.view(), overlap.view()).unwrap(),
+                blocks.product(dense.view(), overlap.view()).unwrap());
+            assert_eq!(prepared.left_product(&blocks, overlap.view(), dense.view()).unwrap(),
+                blocks.product(overlap.view(), dense.view()).unwrap());
         }
     }
 }
@@ -773,6 +1144,9 @@ impl GxtbExactAoBlocks {
         Ok(sums)
     }
 
+    // Keep the pair-loop invariants visible to each caller so dimensions,
+    // strides, and basis pointers are hoisted instead of reloaded per AO pair.
+    #[inline(always)]
     pub(crate) fn for_each_pair(
         &self,
         mut visit: impl FnMut(usize, usize) -> Result<()>,

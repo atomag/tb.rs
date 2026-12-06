@@ -20,6 +20,77 @@ fn fixture() -> (Structure, BasisSet, GxtbKfockDenseFock) {
 }
 
 #[test]
+fn overlap_panels_reuse_one_run_and_refresh_on_partition_or_run_change() {
+    let (_mol, basis, mut kernel) = fixture();
+    let n = basis.nao;
+    let overlap = Array2::eye(n);
+    let density = Array2::eye(n);
+    kernel.exact_blocks_for_density(density.view(), overlap.view()).unwrap();
+    assert!(kernel.prepared_overlap_products.is_none(), "unprepared diagnostics do not retain support");
+
+    kernel.begin_overlap_run();
+    kernel.retain_exact_blocks_for_density(density.view(), overlap.view()).unwrap();
+    assert!(kernel.prepared_overlap_products.is_none(), "gradient block retention does not build unused panels");
+    kernel.exact_blocks_for_density(density.view(), overlap.view()).unwrap();
+    let first = Arc::clone(&kernel.prepared_overlap_products.as_ref().unwrap().1);
+    kernel.exact_blocks_for_density(density.view(), overlap.view()).unwrap();
+    assert!(Arc::ptr_eq(&first, &kernel.prepared_overlap_products.as_ref().unwrap().1));
+
+    let density = Array2::ones((n, n));
+    let blocks = kernel.exact_blocks_for_density(density.view(), overlap.view()).unwrap();
+    let merged = Arc::clone(&kernel.prepared_overlap_products.as_ref().unwrap().1);
+    assert!(!Arc::ptr_eq(&first, &merged));
+    assert_eq!(merged.right_product(&blocks, density.view(), overlap.view()).unwrap(), density);
+
+    kernel.begin_overlap_run();
+    let overlap = Array2::from_elem((n, n), 0.25);
+    let blocks = kernel.exact_blocks_for_density(density.view(), overlap.view()).unwrap();
+    let refreshed = &kernel.prepared_overlap_products.as_ref().unwrap().1;
+    assert!(!Arc::ptr_eq(&merged, refreshed));
+    assert_eq!(refreshed.right_product(&blocks, density.view(), overlap.view()).unwrap(),
+        blocks.product(density.view(), overlap.view()).unwrap());
+}
+
+#[test]
+fn first_prepared_run_reuses_overlap_after_early_state_reset() {
+    use crate::scf::dense_fock::{DenseFockContribution, DenseFockInput};
+    use crate::scf::runtime::PreparedSinglepointScfState;
+    use crate::xtb::gxtb::exchange::Fock;
+    use crate::xtb::gxtb::Model;
+    use crate::xtb::h0::CoreHamiltonian;
+    use crate::coulomb::EffectiveCoulomb;
+
+    let mol = Structure::new(
+        vec![Element::Oxygen, Element::Hydrogen, Element::Hydrogen],
+        vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.43, 0.0, 0.95),
+             Point3::new(-1.43, 0.0, 0.95)],
+    ).unwrap();
+    let components = Model::from_gxtb_tables(&mol).unwrap()
+        .prepare_finite_pre_scf_components_with_gxtb_defaults(&mol, 0.0).unwrap();
+    let basis = &components.acp_basis;
+    let h0 = CoreHamiltonian::new_gxtb(&mol, basis).unwrap();
+    let coulomb = EffectiveCoulomb::inactive_gxtb_slot();
+    let mut prepared = PreparedSinglepointScfState::default();
+    // The first reset occurs before preparation installs the exchange owner.
+    prepared.begin_run();
+    prepared.set_cn(Some(components.state.coordination_numbers().internal().to_vec()));
+    prepared.prepare(&mol, basis, &h0, &coulomb).unwrap();
+    let fock = prepared.gxtb_runtime_mut().unwrap().dense_fock.as_mut().unwrap()
+        .as_any_mut().downcast_mut::<Fock>().unwrap();
+    assert!(fock.kfock().unwrap().reuse_overlap_products);
+    let density = [Array2::eye(basis.nao)];
+    let charges = Array1::zeros(basis.nsh);
+    let input = DenseFockInput {
+        structure: &mol, basis, overlap: &components.scf_integrals.overlap,
+        density: &density, nspin: 1, charge_shell_charges: Some(charges.view()),
+    };
+    fock.energy(input).unwrap();
+    let first = Arc::clone(&fock.kfock().unwrap().prepared_overlap_products.as_ref().unwrap().1);
+    fock.energy(input).unwrap();
+    assert!(Arc::ptr_eq(&first, &fock.kfock().unwrap().prepared_overlap_products.as_ref().unwrap().1));
+}
+
+#[test]
 fn live_charge_refresh_matches_fresh_fields_and_preserves_derivatives() {
     let (mol, basis, mut kernel) = fixture();
     let derivatives = kernel.live_cache_fields.as_ref().unwrap().lambda_charge_derivative.as_ptr();

@@ -517,10 +517,12 @@ impl WebGpuContext {
                     )
                 })?;
                 let density = self.create_output::<f32>("resident KFOCK density", square)?;
-                GxtbKfockResident::new_with_buffers(
+                GxtbKfockResident::new_with_spin_buffers(
                     self,
                     &fock.alpha_output,
+                    None,
                     &density,
+                    None,
                     &fock.overlap_buffer,
                     shell_meta,
                     ao_to_shell,
@@ -528,6 +530,7 @@ impl WebGpuContext {
                     max_local_shells,
                     n,
                     Some(coefficients.pair_prefactor),
+                    fock.kfock_overlap_tiles.clone(),
                 )?
             } else {
                 GxtbKfockResident::new(

@@ -8,7 +8,9 @@
 use std::borrow::Cow;
 
 mod curvature;
+mod atm_neighbors;
 mod rev_factor;
+use atm_neighbors::AtmNeighbors;
 #[cfg(feature = "webgpu")]
 mod resident_response;
 use rev_factor::RevD4Factors;
@@ -973,27 +975,29 @@ impl D4Dispersion {
         let model = &self.model;
 
         let mut energies = Array1::zeros(nat);
+        let mut neighbors = AtmNeighbors::with_capacity(nat);
 
         for iat in 0..nat {
             let izp = element_indices[iat];
-            let pos_i = structure.positions[iat];
+            neighbors.update(structure, &trans, iat, cutoff2);
 
-            for jat in 0..=iat {
+            for (jrow, row_j) in neighbors.rows.iter().enumerate() {
+                let jat = row_j.atom;
                 let jzp = element_indices[jat];
                 let pos_j = structure.positions[jat];
                 let c6ij = c6[[jat, iat]];
                 let rdamp_ij = (3.0 * model.r4r2()[jzp] * model.r4r2()[izp]).sqrt();
 
-                for jtr in 0..ntrans {
-                    let vij_x = pos_j.x + trans[[0, jtr]] - pos_i.x;
-                    let vij_y = pos_j.y + trans[[1, jtr]] - pos_i.y;
-                    let vij_z = pos_j.z + trans[[2, jtr]] - pos_i.z;
-                    let r2ij = vij_x * vij_x + vij_y * vij_y + vij_z * vij_z;
+                for image_j in neighbors.row(row_j) {
+                    let jtr = image_j.translation;
+                    let r2ij = image_j.squared;
+                    let mut cached_ij = None;
                     if r2ij > cutoff2 || r2ij < f64::EPSILON {
                         continue;
                     }
 
-                    for kat in 0..=jat {
+                    for row_k in &neighbors.rows[..=jrow] {
+                        let kat = row_k.atom;
                         let kzp = element_indices[kat];
                         let pos_k = structure.positions[kat];
 
@@ -1008,11 +1012,9 @@ impl D4Dispersion {
                             * (self.damping.a1 * rdamp_jk + self.damping.a2);
                         let triple = triple_scale(iat, jat, kat);
 
-                        for ktr in 0..ntrans {
-                            let vik_x = pos_k.x + trans[[0, ktr]] - pos_i.x;
-                            let vik_y = pos_k.y + trans[[1, ktr]] - pos_i.y;
-                            let vik_z = pos_k.z + trans[[2, ktr]] - pos_i.z;
-                            let r2ik = vik_x * vik_x + vik_y * vik_y + vik_z * vik_z;
+                        for image_k in neighbors.row(row_k) {
+                            let ktr = image_k.translation;
+                            let r2ik = image_k.squared;
                             if r2ik > cutoff2 || r2ik < f64::EPSILON {
                                 continue;
                             }
@@ -1030,37 +1032,31 @@ impl D4Dispersion {
                             let r3 = r2 * r1;
                             let r5 = r3 * r2;
 
+                            // Prepare i-j only when it belongs to an accepted triangle.
+                            // Its screen and switch are reused for every subsequent k.
+                            let (edge_ij, switch_ij) = *cached_ij.get_or_insert_with(|| {
+                                let radius = r2ij.sqrt();
+                                let edge = self.screened_pair.as_ref().map_or(1.0, |screened| {
+                                    atm_screened_energy_edge(radius, rdamp_ij, screened)
+                                });
+                                (edge, smooth_cutoff(radius, self.cutoff.disp3, self.cutoff_widths[1]).0)
+                            });
+                            let radius_ik = r2ik.sqrt();
+                            let radius_jk = r2jk.sqrt();
                             let fdmp = if let Some(screened) = self.screened_pair.as_ref() {
-                                let screened_edge = |r2: Real, r0: Real| {
-                                    let distance = r2.sqrt();
-                                    let denominator = curvature::screened_distance(
-                                        distance,
-                                        r0,
-                                        screened,
-                                        libm::erf,
-                                    );
-                                    (distance / denominator).powi(3)
-                                };
-                                screened.s9
-                                    * screened_edge(r2ij, rdamp_ij)
-                                    * screened_edge(r2ik, rdamp_ik)
-                                    * screened_edge(r2jk, rdamp_jk)
+                                screened.s9 * edge_ij
+                                    * atm_screened_energy_edge(radius_ik, rdamp_ik, screened)
+                                    * atm_screened_energy_edge(radius_jk, rdamp_jk, screened)
                             } else {
                                 self.damping.s9
                                     / (1.0 + 6.0 * atm_rational_power(rational_r0 / r1, self.damping.alp))
                             };
                             let ang = curvature::atm_angle([r2ij, r2ik, r2jk], r3, r5);
-                            let switch = [r2ij, r2ik, r2jk]
-                                .into_iter()
-                                .map(|r2| {
-                                    smooth_cutoff(
-                                        r2.sqrt(),
-                                        self.cutoff.disp3,
-                                        self.cutoff_widths[1],
-                                    )
-                                    .0
-                                })
-                                .product::<Real>();
+                            let switch = [
+                                switch_ij,
+                                smooth_cutoff(radius_ik, self.cutoff.disp3, self.cutoff_widths[1]).0,
+                                smooth_cutoff(radius_jk, self.cutoff.disp3, self.cutoff_widths[1]).0,
+                            ].into_iter().product::<Real>();
                             let rr = ang * fdmp * switch;
                             let de = rr * c9 * triple;
 
@@ -1260,38 +1256,37 @@ impl D4Dispersion {
         }
 
         let cutoff2 = self.cutoff.disp3 * self.cutoff.disp3;
-        let ntrans = trans.shape()[1];
         let element_indices = &self.model.element_indices(structure);
         let model = &self.model;
+        let mut neighbors = AtmNeighbors::with_capacity(nat);
 
         for iat in 0..nat {
             let izp = element_indices[iat];
-            let pos_i = structure.positions[iat];
-            for jat in 0..=iat {
+            neighbors.update(structure, trans, iat, cutoff2);
+            for (jrow, row_j) in neighbors.rows.iter().enumerate() {
+                let jat = row_j.atom;
                 let jzp = element_indices[jat];
                 let pos_j = structure.positions[jat];
                 let c6ij = c6[[jat, iat]];
-                let r0ij = self.damping.a1 * (3.0 * model.r4r2()[jzp] * model.r4r2()[izp]).sqrt()
-                    + self.damping.a2;
+                let rdamp_ij = (3.0 * model.r4r2()[jzp] * model.r4r2()[izp]).sqrt();
+                let r0ij = self.damping.a1 * rdamp_ij + self.damping.a2;
 
-                for jtr in 0..ntrans {
-                    let vij = [
-                        pos_j.x + trans[[0, jtr]] - pos_i.x,
-                        pos_j.y + trans[[1, jtr]] - pos_i.y,
-                        pos_j.z + trans[[2, jtr]] - pos_i.z,
-                    ];
-                    let r2ij = dot3(vij, vij);
+                for image_j in neighbors.row(row_j) {
+                    let jtr = image_j.translation;
+                    let vij = image_j.vector;
+                    let r2ij = image_j.squared;
+                    let mut cached_ij = None;
                     if r2ij > cutoff2 || r2ij < f64::EPSILON {
                         continue;
                     }
 
-                    for kat in 0..=jat {
+                    for row_k in &neighbors.rows[..=jrow] {
+                        let kat = row_k.atom;
                         let kzp = element_indices[kat];
                         let pos_k = structure.positions[kat];
                         let c6ik = c6[[kat, iat]];
                         let c6jk = c6[[kat, jat]];
                         let c9 = -(c6ij * c6ik * c6jk).abs().sqrt();
-                        let rdamp_ij = (3.0 * model.r4r2()[jzp] * model.r4r2()[izp]).sqrt();
                         let rdamp_ik = (3.0 * model.r4r2()[kzp] * model.r4r2()[izp]).sqrt();
                         let rdamp_jk = (3.0 * model.r4r2()[kzp] * model.r4r2()[jzp]).sqrt();
                         let shifted_r0ik = self.damping.a1 * rdamp_ik + self.damping.a2;
@@ -1299,13 +1294,10 @@ impl D4Dispersion {
                         let rational_r0 = r0ij * shifted_r0ik * shifted_r0jk;
                         let triple = triple_scale(iat, jat, kat);
 
-                        for ktr in 0..ntrans {
-                            let vik = [
-                                pos_k.x + trans[[0, ktr]] - pos_i.x,
-                                pos_k.y + trans[[1, ktr]] - pos_i.y,
-                                pos_k.z + trans[[2, ktr]] - pos_i.z,
-                            ];
-                            let r2ik = dot3(vik, vik);
+                        for image_k in neighbors.row(row_k) {
+                            let ktr = image_k.translation;
+                            let vik = image_k.vector;
+                            let r2ik = image_k.squared;
                             if r2ik > cutoff2 || r2ik < f64::EPSILON {
                                 continue;
                             }
@@ -1324,32 +1316,19 @@ impl D4Dispersion {
                             let r1 = r2.sqrt();
                             let r3 = r2 * r1;
                             let r5 = r3 * r2;
+                            let (radius_ij, switch_ij, edge_ij, scale_ij) = *cached_ij.get_or_insert_with(|| {
+                                let radius = r2ij.sqrt();
+                                let (edge, scale) = self.screened_pair.as_ref().map_or((1.0, 0.0), |screened| {
+                                    atm_screened_derivative_edge(radius, rdamp_ij, screened)
+                                });
+                                (radius, smooth_cutoff(radius, self.cutoff.disp3, self.cutoff_widths[1]), edge, scale)
+                            });
+                            let radii = [radius_ij, r2ik.sqrt(), r2jk.sqrt()];
                             let (fdmp, dfdmp_ij, dfdmp_ik, dfdmp_jk) = if let Some(screened) =
                                 self.screened_pair.as_ref()
                             {
-                                // Released D4S-rev ATM uses the raw pair rdamp in
-                                // the error-function screen.  Return each edge and
-                                // `-r * d(fdmp)/dr`, the scaled radial derivative
-                                // consumed by the historical ATM prefactor shape.
-                                let screened_edge = |r2: Real, rdamp: Real| {
-                                    let distance = r2.sqrt();
-                                    let argument =
-                                        -screened.beta * (distance - screened.rs * rdamp);
-                                    let screen = 0.5 * (1.0 + libm::erf(argument));
-                                    let screen_derivative = -screened.beta
-                                        * (-argument * argument).exp()
-                                        / std::f64::consts::PI.sqrt();
-                                    let shift = screened.a1 * rdamp + screened.a2;
-                                    let denominator = distance + shift * screen;
-                                    let denominator_derivative = 1.0 + shift * screen_derivative;
-                                    let edge = (distance / denominator).powi(3);
-                                    let scaled_log_derivative = -3.0
-                                        * (1.0 - distance * denominator_derivative / denominator);
-                                    (edge, scaled_log_derivative)
-                                };
-                                let (edge_ij, scale_ij) = screened_edge(r2ij, rdamp_ij);
-                                let (edge_ik, scale_ik) = screened_edge(r2ik, rdamp_ik);
-                                let (edge_jk, scale_jk) = screened_edge(r2jk, rdamp_jk);
+                                let (edge_ik, scale_ik) = atm_screened_derivative_edge(radii[1], rdamp_ik, screened);
+                                let (edge_jk, scale_jk) = atm_screened_derivative_edge(radii[2], rdamp_jk, screened);
                                 let damping = screened.s9 * edge_ij * edge_ik * edge_jk;
                                 (
                                     damping,
@@ -1367,10 +1346,11 @@ impl D4Dispersion {
                             };
                             // Each scaled radial derivative is -r * d(fdmp)/dr.
                             // Apply the product rule without division by a vanishing switch.
-                            let radii = [r2ij.sqrt(), r2ik.sqrt(), r2jk.sqrt()];
-                            let switches = radii.map(|r| {
-                                smooth_cutoff(r, self.cutoff.disp3, self.cutoff_widths[1])
-                            });
+                            let switches = [
+                                switch_ij,
+                                smooth_cutoff(radii[1], self.cutoff.disp3, self.cutoff_widths[1]),
+                                smooth_cutoff(radii[2], self.cutoff.disp3, self.cutoff_widths[1]),
+                            ];
                             let product = switches[0].0 * switches[1].0 * switches[2].0;
                             let scaled = [dfdmp_ij, dfdmp_ik, dfdmp_jk];
                             let scaled = std::array::from_fn::<_, 3, _>(|edge| {
@@ -2552,6 +2532,30 @@ fn dispersion_lattice(structure: &Structure) -> ([bool; 3], Array2<Real>) {
         |lat| Array2::from_shape_fn((3, 3), |(i, j)| lat.vectors[(i, j)]),
     );
     (periodic, lattice)
+}
+
+#[inline]
+fn atm_screened_energy_edge(
+    distance: Real, reference: Real, screened: &ScreenedDampingParameters,
+) -> Real {
+    let denominator = curvature::screened_distance(distance, reference, screened, libm::erf);
+    (distance / denominator).powi(3)
+}
+
+#[inline]
+fn atm_screened_derivative_edge(
+    distance: Real, reference: Real, screened: &ScreenedDampingParameters,
+) -> (Real, Real) {
+    let argument = -screened.beta * (distance - screened.rs * reference);
+    let screen = 0.5 * (1.0 + libm::erf(argument));
+    let screen_derivative = -screened.beta * (-argument * argument).exp()
+        / std::f64::consts::PI.sqrt();
+    let shift = screened.a1 * reference + screened.a2;
+    let denominator = distance + shift * screen;
+    let denominator_derivative = 1.0 + shift * screen_derivative;
+    let edge = (distance / denominator).powi(3);
+    let scaled_log_derivative = -3.0 * (1.0 - distance * denominator_derivative / denominator);
+    (edge, scaled_log_derivative)
 }
 
 #[inline]

@@ -1294,6 +1294,13 @@ fn terminal_stationarity_ignores_equal_occupation_gauge_and_detects_ov_coupling(
     let full = context
         .create_output::<f32>("full stationarity maxima", 4 * tiles)
         .unwrap();
+    let schedule = ScfSpectralResident::terminal_ov_dispatches(n as u32, occupied as u32)
+        .map(ResidentDispatchIndirectArgs::from);
+    let work = context.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("OV indirect test"),
+        contents: bytemuck::cast_slice(&schedule),
+        usage: wgpu::BufferUsages::INDIRECT,
+    });
     let mut encoder = context
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -1332,7 +1339,7 @@ fn terminal_stationarity_ignores_equal_occupation_gauge_and_detects_ov_coupling(
                 &mut encoder,
                 &fock,
                 &compact,
-                &mut ResidentDispatchCursor::direct(),
+                &mut ResidentDispatchCursor::indirect(&work),
             )
             .unwrap();
         let compact_maxima = context
@@ -1378,6 +1385,348 @@ fn terminal_stationarity_ignores_equal_occupation_gauge_and_detects_ov_coupling(
             (compact_measured - full_measured).abs() < 2e-7,
             "ov={ov:e} compact={compact_measured:e} full={full_measured:e}"
         );
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn terminal_ov_fused_indirect_matches_direct_and_ao_oracle() {
+    use ndarray::Array2;
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    for (n, occupied) in [(31_usize, 23_usize), (512, 128)] {
+        let identity = Array2::<f32>::eye(n);
+        let fock = Array2::from_shape_fn((n, n), |(i, j)| {
+            (if i == j { -1.0 + i as f32 / n as f32 } else { 0.0 })
+                + 0.003 * ((i * 7 + j * 19) as f32).sin()
+        });
+        let fb = context.create_storage("indirect OV oracle F", fock.as_slice().unwrap()).unwrap();
+        let sb = context.create_storage("indirect OV oracle S", identity.as_slice().unwrap()).unwrap();
+        let mut graph = ScfSpectralResident::new_with_fock_buffers(
+            &context, &[&fb], identity.as_slice().unwrap(), [occupied as f32; 2], 1, n, 12, 1e-6,
+        ).unwrap();
+        graph.enable_metric_repair(&context, &sb).unwrap();
+        context.write_buffer(graph.coefficients(0).unwrap(), 0,
+            bytemuck::cast_slice(identity.as_slice().unwrap()));
+        let tiles = n.div_ceil(16).pow(2);
+        let direct = context.create_output::<f32>("direct fused certificate", 4 * tiles).unwrap();
+        let indirect = context.create_output::<f32>("indirect fused certificate", 4 * tiles).unwrap();
+        let schedule = ScfSpectralResident::terminal_ov_dispatches(n as u32, occupied as u32)
+            .map(ResidentDispatchIndirectArgs::from);
+        let work = context.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("fused certificate indirect schedule"),
+            contents: bytemuck::cast_slice(&schedule),
+            usage: wgpu::BufferUsages::INDIRECT,
+        });
+        let mut encoder = context.device.create_command_encoder(&Default::default());
+        graph.encode_terminal_ov_stationarity(
+            &context, &mut encoder, &fb, &direct, &mut ResidentDispatchCursor::direct(),
+        ).unwrap();
+        graph.encode_terminal_ov_stationarity(
+            &context, &mut encoder, &fb, &indirect, &mut ResidentDispatchCursor::indirect(&work),
+        ).unwrap();
+        let (direct_values, indirect_values) = context.begin_readback_many(
+            encoder, &[(&direct, 16 * tiles), (&indirect, 16 * tiles)], "fused indirect oracle",
+        ).unwrap().wait_decode(|bytes| Ok((
+            pod_vec_from_bytes::<f32>(bytes[0], 4 * tiles, "direct fused certificate")?,
+            pod_vec_from_bytes::<f32>(bytes[1], 4 * tiles, "indirect fused certificate")?,
+        ))).unwrap();
+        assert_eq!(direct_values, indirect_values, "direct and indirect fused certificates");
+        // With S=C=I, the certificate is the maximum squared row norm of
+        // the symmetrically completed occupied-virtual block of F.
+        let expected = (0..n).map(|row| {
+            if row < occupied {
+                (occupied..n).map(|v| f64::from(fock[[row, v]]).powi(2)).sum::<f64>()
+            } else {
+                (0..occupied).map(|o| f64::from(fock[[o, row]]).powi(2)).sum::<f64>()
+            }
+        }).fold(0.0_f64, f64::max);
+        let actual = f64::from(indirect_values[0]);
+        assert!(actual.is_finite() && (actual - expected).abs() <= 2e-6 * expected,
+            "fused indirect AO certificate actual={actual:e} expected={expected:e}");
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn terminal_ov_dispatch_schedule_is_shape_general() {
+    for (n, occupied, expected) in [
+        (17, 1, [[3, 2, 1], [1, 1, 1], [2, 2, 1], [1, 1, 1]]),
+        (31, 23, [[3, 2, 1], [1, 2, 1], [2, 2, 1], [1, 1, 1]]),
+        (128, 32, [[10, 8, 1], [2, 6, 1], [8, 8, 1], [1, 1, 1]]),
+        (256, 64, [[20, 16, 1], [4, 12, 1], [16, 16, 1], [1, 1, 1]]),
+        (256, 160, [[22, 16, 1], [6, 10, 1], [16, 16, 1], [1, 1, 1]]),
+        (512, 128, [[40, 32, 1], [8, 24, 1], [32, 32, 1], [1, 1, 1]]),
+        (512, 171, [[43, 32, 1], [11, 22, 1], [32, 32, 1], [1, 1, 1]]),
+    ] {
+        assert_eq!(ScfSpectralResident::terminal_ov_dispatches(n, occupied), expected,
+            "n={n} occupied={occupied}");
+        assert!(2 * n * occupied.min(n - occupied) <= n * n);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn terminal_ov_fused_products_match_nonsymmetric_f64_and_preserve_scratch() {
+    use ndarray::Array2;
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    for (n, occupied) in [
+        (2_usize, 1_usize), (5, 1), (5, 4), (17, 1), (31, 8), (31, 23), (32, 16), (37, 13),
+    ] {
+        let coefficients = Array2::from_shape_fn((n, n), |(i, j)| {
+            (if i == j { 1.0 } else { 0.0 }) + 0.003 * ((i * 13 + j * 7) as f32).sin()
+        });
+        // Deliberate asymmetry requires the explicit F transpose on the occupied axis.
+        let fock = Array2::from_shape_fn((n, n), |(i, j)| {
+            (if i == j { -1.0 + i as f32 * 0.1 } else { 0.0 })
+                + 0.02 * ((i * 3 + j * 17) as f32).sin()
+        });
+        let overlap = Array2::from_shape_fn((n, n), |(i, j)| {
+            (if i == j { 1.0 } else { 0.0 }) + 0.002 * ((i + j * 3) as f32).cos()
+        });
+        let identity = Array2::<f32>::eye(n);
+        let fb = context.create_storage("fused OV F", fock.as_slice().unwrap()).unwrap();
+        let sb = context.create_storage("fused OV S", overlap.as_slice().unwrap()).unwrap();
+        let mut graph = ScfSpectralResident::new_with_fock_buffers(
+            &context, &[&fb], identity.as_slice().unwrap(), [occupied as f32; 2], 1, n, 12, 1e-6,
+        ).unwrap();
+        graph.enable_metric_repair(&context, &sb).unwrap();
+        let channel = &graph.channels[0];
+        let sentinel = (0..n*n).map(|i| 0.25 + i as f32 * 0.001).collect::<Vec<_>>();
+        context.write_buffer(&channel.coefficients, 0, bytemuck::cast_slice(coefficients.as_slice().unwrap()));
+        context.write_buffer(&channel.sorted_vectors, 0, bytemuck::cast_slice(&sentinel));
+        context.write_buffer(&channel.projected, 0, bytemuck::cast_slice(&vec![f32::NAN; n*n]));
+        let tiles = n.div_ceil(16).pow(2);
+        let partials = context.create_output::<f32>("fused OV partials", 4 * tiles).unwrap();
+        let mut encoder = context.device.create_command_encoder(&Default::default());
+        let mut cursor = ResidentDispatchCursor::direct();
+        graph.encode_terminal_ov_stationarity(&context, &mut encoder, &fb, &partials, &mut cursor).unwrap();
+        assert_eq!(cursor.count(), 4);
+        let repair = graph.metric_repair.as_ref().unwrap();
+        let reference_sc = context.create_output::<[f32; 2]>("original scalar metric product", n*n).unwrap();
+        context.encode_dispatch(
+            &mut encoder, find_kernel("spectral_metric_product_main").unwrap(),
+            &[(0,&graph.matrix_params),(1,&channel.coefficients),(2,&sb),(3,&reference_sc)],
+            [div_ceil(n as u32,16),div_ceil(n as u32,16),1],
+        );
+        let (actual_h, actual_sc, actual_partials, history, reference_sc) = context.begin_readback_many(
+            encoder,
+            &[(&channel.projected,n*n*4),(&repair.product,n*n*8),(&partials,16*tiles),
+              (&channel.sorted_vectors,n*n*4),(&reference_sc,n*n*8)],
+            "fused OV oracle",
+        ).unwrap().wait_decode(|b| Ok((
+            pod_vec_from_bytes::<f32>(b[0],n*n,"Hov")?,
+            pod_vec_from_bytes::<[f32;2]>(b[1],n*n,"SC")?,
+            pod_vec_from_bytes::<f32>(b[2],4*tiles,"AO bound")?,
+            pod_vec_from_bytes::<f32>(b[3],n*n,"secant history")?,
+            pod_vec_from_bytes::<[f32;2]>(b[4],n*n,"original SC")?,
+        ))).unwrap();
+        assert_eq!(actual_sc, reference_sc, "twofold SC operation order n={n}");
+        assert_eq!(history, sentinel, "live secant plane n={n}");
+        let c64 = coefficients.mapv(f64::from);
+        let expected_h = c64.t().dot(&fock.mapv(f64::from).dot(&c64));
+        let expected_sc = overlap.mapv(f64::from).dot(&c64);
+        let mut off = Array2::<f64>::zeros((n,n));
+        for o in 0..occupied {
+            for v in occupied..n {
+                let value = f64::from(actual_h[o*n+v]);
+                assert!(value.is_finite() && (value-expected_h[[o,v]]).abs()<3e-7,
+                    "n={n} occupied={occupied} o={o} v={v} actual={value:e} expected={:e}", expected_h[[o,v]]);
+                off[[o,v]] = expected_h[[o,v]];
+                off[[v,o]] = expected_h[[o,v]];
+            }
+        }
+        for i in 0..n {
+            for j in 0..n {
+                let pair = actual_sc[i*n+j];
+                let actual = f64::from(pair[0]) + f64::from(pair[1]);
+                assert!((actual-expected_sc[[i,j]]).abs()<2e-10, "SC n={n} ({i},{j})");
+            }
+        }
+        let ao = expected_sc.dot(&off);
+        let expected_bound = (0..n).flat_map(|i| [
+            (0..occupied).map(|j| ao[[i,j]].powi(2)).sum::<f64>(),
+            (occupied..n).map(|j| ao[[i,j]].powi(2)).sum::<f64>(),
+        ]).fold(0.0_f64,f64::max);
+        assert!((f64::from(actual_partials[0])-expected_bound).abs()
+            <= 2e-6 * expected_bound.max(1e-12), "AO bound n={n}");
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "paired one-context original-versus-fused GPU certificate timing"]
+fn terminal_ov_paired_work_reduction_benchmark() {
+    use ndarray::Array2;
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    // This legacy source is compiled only by this explicit test; it is absent
+    // from the production catalog in both WGSL and precompiled shader builds.
+    let reference_module = context.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("test-only original OV certificate"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("tests/terminal_ov_reference.wgsl").into()),
+    });
+    let reference_pipelines = [
+        "spectral_terminal_fc_virtual_main", "spectral_terminal_ov_max_main",
+    ].map(|entry| context.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry), layout: None, module: &reference_module,
+        entry_point: Some(entry), compilation_options: Default::default(), cache: None,
+    }));
+    let dispatch_reference = |pass: &mut wgpu::ComputePass<'_>,
+        pipeline: &wgpu::ComputePipeline, bindings: &[(u32, &wgpu::Buffer)],
+        groups: [u32; 3], cursor: &mut ResidentDispatchCursor<'_>| {
+        let layout = pipeline.get_bind_group_layout(0);
+        let entries = bindings.iter().map(|&(binding, buffer)| wgpu::BindGroupEntry {
+            binding, resource: buffer.as_entire_binding(),
+        }).collect::<Vec<_>>();
+        let group = context.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("test-only original OV bindings"), layout: &layout, entries: &entries,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        cursor.dispatch(pass, groups);
+        context.telemetry.record_dispatch();
+    };
+    for (n, occupied) in [(128_usize, 32_usize), (256, 64), (256, 160), (512, 128), (1024, 256), (512, 192)] {
+        let virtuals = n - occupied;
+        let identity = Array2::<f32>::eye(n);
+        let fock = Array2::from_shape_fn((n, n), |(i, j)| {
+            (if i == j { -1.0 + i as f32 / n as f32 } else { 0.0 })
+                + 0.001 * ((i * 3 + j * 17) as f32).sin()
+        });
+        let fb = context.create_storage("paired OV F", fock.as_slice().unwrap()).unwrap();
+        let sb = context.create_storage("paired OV S", identity.as_slice().unwrap()).unwrap();
+        let mut graph = ScfSpectralResident::new_with_fock_buffers(
+            &context, &[&fb], identity.as_slice().unwrap(), [occupied as f32; 2], 1, n, 12, 1e-6,
+        ).unwrap();
+        graph.enable_metric_repair(&context, &sb).unwrap();
+        context.write_buffer(graph.coefficients(0).unwrap(), 0,
+            bytemuck::cast_slice(identity.as_slice().unwrap()));
+        let tiles = n.div_ceil(16).pow(2);
+        let partials = context.create_output::<f32>("paired OV result", 4 * tiles).unwrap();
+        // The original five-stage certificate: two unchanged virtual-side
+        // projections, then the same three AO-bound stages as production.
+        let encode_reference = |encoder: &mut wgpu::CommandEncoder| -> Result<()> {
+            let repair = graph.metric_repair.as_ref().unwrap();
+            let channel = &graph.channels[0];
+            let mut cursor = ResidentDispatchCursor::direct();
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            dispatch_reference(
+                &mut pass, &reference_pipelines[0],
+                &[(0, &graph.matrix_params), (1, &channel.coefficients), (2, &fb), (3, &repair.product)],
+                [div_ceil(virtuals as u32, 16), div_ceil(n as u32, 16), 1], &mut cursor,
+            );
+            dispatch_reference(
+                &mut pass, &reference_pipelines[1],
+                &[(0, &graph.matrix_params), (1, &channel.coefficients), (3, &repair.product),
+                  (4, &partials), (5, &channel.projected)],
+                [div_ceil(virtuals as u32, 16), div_ceil(occupied as u32, 16), 1], &mut cursor,
+            );
+            graph.encode_terminal_ao_bound(&context, &mut pass, &partials, &mut cursor)
+        };
+        let expected = (0..n).map(|row| {
+            if row < occupied {
+                (occupied..n).map(|v| f64::from(fock[[row, v]]).powi(2)).sum::<f64>()
+            } else {
+                (0..occupied).map(|o| f64::from(fock[[o, row]]).powi(2)).sum::<f64>()
+            }
+        }).fold(0.0_f64, f64::max);
+        let batch = 16;
+        let mut baseline_times = Vec::new();
+        let mut selected_times = Vec::new();
+        let mut paired_reductions = Vec::new();
+        let mut max_error = 0.0_f64;
+        // One warm pair and exactly nine measured pairs; alternate their order.
+        for round in 0..10 {
+            let mut pair = [0.0; 2];
+            for selected in [round % 2 == 0, round % 2 != 0] {
+                let started = std::time::Instant::now();
+                let mut encoder = context.device.create_command_encoder(&Default::default());
+                for _ in 0..batch {
+                    if selected {
+                        graph.encode_terminal_ov_stationarity(
+                            &context, &mut encoder, &fb, &partials, &mut ResidentDispatchCursor::direct(),
+                        ).unwrap();
+                    } else {
+                        encode_reference(&mut encoder).unwrap();
+                    }
+                }
+                let actual = context.begin_readback_many(
+                    encoder, &[(&partials, 16 * tiles)], "paired OV readback",
+                ).unwrap().wait_decode(|b| pod_vec_from_bytes::<f32>(b[0], 4 * tiles, "paired OV"))
+                    .unwrap();
+                pair[usize::from(selected)] = started.elapsed().as_secs_f64() / batch as f64;
+                let error = (f64::from(actual[0]) - expected).abs();
+                max_error = max_error.max(error);
+                assert!(actual[0].is_finite() && error <= 2e-6 * expected.max(1e-12),
+                    "n={n} occupied={occupied} selected={selected} actual={:e} expected={expected:e}", actual[0]);
+            }
+            if round > 0 {
+                baseline_times.push(pair[0]);
+                selected_times.push(pair[1]);
+                paired_reductions.push(100.0 * (1.0 - pair[1] / pair[0]));
+            }
+        }
+        baseline_times.sort_by(f64::total_cmp);
+        selected_times.sort_by(f64::total_cmp);
+        paired_reductions.sort_by(f64::total_cmp);
+        let middle = baseline_times.len() / 2;
+        println!("OV_CERT_PAIRED_BENCH n={n} occupied={occupied} virtuals={virtuals} stages=4 batch={batch} samples={} baseline_median_s={:.9} selected_median_s={:.9} paired_reduction_percent={:.6} max_error={max_error:.9e}",
+            baseline_times.len(), baseline_times[middle], selected_times[middle], paired_reductions[middle]);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "bounded production GPU certificate timing; run explicitly"]
+fn terminal_ov_work_reduction_benchmark() {
+    use ndarray::Array2;
+    let context = WebGpuContext::request_blocking().expect("native WebGPU required");
+    for (n, occupied) in [(128_usize, 32_usize), (256, 64), (512, 128), (256, 160), (512, 192), (1024, 256)] {
+        let identity = Array2::<f32>::eye(n);
+        let fock = Array2::from_shape_fn((n,n), |(i,j)| {
+            (if i == j { -1.0 + i as f32 / n as f32 } else { 0.0 })
+                + 0.001 * ((i*3+j*17) as f32).sin()
+        });
+        let fb = context.create_storage("OV benchmark F",fock.as_slice().unwrap()).unwrap();
+        let sb = context.create_storage("OV benchmark S",identity.as_slice().unwrap()).unwrap();
+        let mut graph = ScfSpectralResident::new_with_fock_buffers(
+            &context,&[&fb],identity.as_slice().unwrap(),[occupied as f32;2],1,n,12,1e-6,
+        ).unwrap();
+        graph.enable_metric_repair(&context,&sb).unwrap();
+        context.write_buffer(graph.coefficients(0).unwrap(),0,bytemuck::cast_slice(identity.as_slice().unwrap()));
+        let tiles = n.div_ceil(16).pow(2);
+        let partials = context.create_output::<f32>("OV benchmark result",4*tiles).unwrap();
+        let mut expected = 0.0_f64;
+        for row in 0..n {
+            let row_norm = if row < occupied {
+                (occupied..n).map(|v| f64::from(fock[[row,v]]).powi(2)).sum::<f64>()
+            } else {
+                (0..occupied).map(|o| f64::from(fock[[o,row]]).powi(2)).sum::<f64>()
+            };
+            expected = expected.max(row_norm);
+        }
+        let repetitions = 16;
+        let mut times = Vec::new();
+        let mut max_error = 0.0_f64;
+        for round in 0..9 {
+            let started = std::time::Instant::now();
+            let mut encoder = context.device.create_command_encoder(&Default::default());
+            for _ in 0..repetitions {
+                graph.encode_terminal_ov_stationarity(
+                    &context,&mut encoder,&fb,&partials,&mut ResidentDispatchCursor::direct(),
+                ).unwrap();
+            }
+            let actual = context.begin_readback_many(encoder,&[(&partials,4*tiles*4)],"OV benchmark readback")
+                .unwrap().wait_decode(|b|pod_vec_from_bytes::<f32>(b[0],4*tiles,"OV benchmark")).unwrap();
+            let elapsed = started.elapsed().as_secs_f64() / repetitions as f64;
+            let error = (f64::from(actual[0])-expected).abs();
+            max_error = max_error.max(error);
+            assert!(actual[0].is_finite() && error <= 2e-6*expected.max(1e-12),
+                "n={n} occupied={occupied} measured={:e} expected={expected:e}",actual[0]);
+            if round > 0 { times.push(elapsed); }
+        }
+        times.sort_by(f64::total_cmp);
+        println!("OV_CERT_BENCH n={n} occupied={occupied} virtuals={} repetitions={repetitions} samples={} median_s={:.9} max_error={max_error:.9e}",
+            n-occupied,times.len(),times[times.len()/2]);
     }
 }
 
@@ -2063,10 +2412,27 @@ impl ScfSpectralResident {
         Ok(())
     }
 
+    /// One four-stage certificate schedule for all dimensions and occupations.
+    /// Matrix extents choose the algebraically smaller contraction axis.
+    pub(super) fn terminal_ov_dispatches(n: u32, occupied: u32) -> [[u32; 3]; 4] {
+        let inner = occupied.min(n - occupied);
+        let outer = n - inner;
+        let matrix = [div_ceil(n, 16), div_ceil(n, 16), 1];
+        [
+            [matrix[0] + div_ceil(inner, 16), matrix[1], 1],
+            [div_ceil(inner, 16), div_ceil(outer, 16), 1],
+            matrix,
+            [1, 1, 1],
+        ]
+    }
+
     /// Initial physical certificate without constructing the full projected Fock.
-    /// F*C_virt and H_ov are accumulated in twofold f32. Recompute S*C from
-    /// the current corrected coefficients. The product workspace is ephemeral;
-    /// sorted_vectors retains live secant history through every certificate.
+    /// One producer dispatch covers full S*C and the smaller F*C block.
+    /// Each workgroup evaluates one tile with one live twofold accumulator.
+    /// Twofold F*C needs 2*N*min(Nocc,Nvirt) floats and fits in the dead Jacobi
+    /// plane. Projection consumes it before the AO reduction reuses that plane.
+    /// The full twofold S*C remains available for the physical quality checks;
+    /// sorted_vectors retains live secant history throughout.
     pub(super) fn encode_terminal_ov_stationarity(
         &self,
         context: &WebGpuContext,
@@ -2090,33 +2456,35 @@ impl ScfSpectralResident {
                 "terminal occupied-virtual certificate requires both subspaces".into(),
             ));
         }
+        let [product_groups, projection_groups, _, _] = Self::terminal_ov_dispatches(n, occupied);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
         context.encode_dispatch_in_pass_with_cursor(
             &mut pass,
-            find_kernel("spectral_terminal_fc_virtual_main")?,
+            find_kernel("spectral_terminal_products_main")?,
             &[
                 (0, &self.matrix_params),
                 (1, &channel.coefficients),
                 (2, fock),
                 (3, &repair.product),
+                (4, &channel.jacobi_vectors),
+                (6, &repair.overlap),
             ],
-            [div_ceil(nvirt, 16), div_ceil(n, 16), 1],
+            product_groups,
             cursor,
         );
         context.encode_dispatch_in_pass_with_cursor(
             &mut pass,
-            find_kernel("spectral_terminal_ov_max_main")?,
+            find_kernel("spectral_terminal_projection_main")?,
             &[
                 (0, &self.matrix_params),
                 (1, &channel.coefficients),
-                (3, &repair.product),
-                (4, partials),
+                (4, &channel.jacobi_vectors),
                 (5, &channel.projected),
             ],
-            [div_ceil(nvirt, 16), div_ceil(occupied, 16), 1],
+            projection_groups,
             cursor,
         );
-        self.encode_terminal_ao_bound(context, &mut pass, partials, cursor)?;
+        self.encode_terminal_ao_bound_from_metric(context, &mut pass, partials, cursor)?;
         Ok(())
     }
 
@@ -2175,6 +2543,20 @@ impl ScfSpectralResident {
             groups,
             cursor,
         );
+        self.encode_terminal_ao_bound_from_metric(context, pass, partials, cursor)
+    }
+
+    // Consume the current full twofold S*C after either projection producer.
+    fn encode_terminal_ao_bound_from_metric(
+        &self,
+        context: &WebGpuContext,
+        pass: &mut wgpu::ComputePass<'_>,
+        partials: &wgpu::Buffer,
+        cursor: &mut ResidentDispatchCursor<'_>,
+    ) -> Result<()> {
+        let channel = &self.channels[0];
+        let repair = self.metric_repair.as_ref().expect("terminal metric validated");
+        let groups = [div_ceil(self.n as u32, 16), div_ceil(self.n as u32, 16), 1];
         context.encode_dispatch_in_pass_with_cursor(
             pass,
             find_kernel("spectral_ao_stationarity_product_main")?,

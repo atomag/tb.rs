@@ -73,7 +73,7 @@ fn main() {
         catalog.add_source(&path, name, name, &source, None, shared_d4);
     }
     catalog.rust.push_str("];\n");
-    let expected = 239 + 4 * usize::from(precompiled) + 67 * usize::from(cfg!(feature = "wgxtb"));
+    let expected = 244 + 4 * usize::from(precompiled) + 67 * usize::from(cfg!(feature = "wgxtb"));
     assert_eq!(catalog.identities.len(), expected, "shader inventory changed");
     write_changed(&catalog.out.join("shader_catalog.rs"), catalog.rust.as_bytes());
     write_changed(&catalog.out.join("shader_inventory.tsv"), catalog.inventory.as_bytes());

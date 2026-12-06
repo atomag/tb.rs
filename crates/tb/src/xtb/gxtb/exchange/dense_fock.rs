@@ -3072,11 +3072,13 @@ fn kfock_gradient_intermediates_for_input(
     kfock: &mut GxtbKfockDenseFock,
     input: DenseFockInput<'_>,
 ) -> Result<Vec<GxtbKfockGradientIntermediates>> {
+    // These gradient contractions own their established block products. Retain
+    // the joint AO partition without constructing unused SCF overlap panels.
     let exact_support = input
         .density
         .iter()
         .take(input.nspin)
-        .map(|density| kfock.exact_blocks_for_density(density.view(), input.overlap.view()))
+        .map(|density| kfock.retain_exact_blocks_for_density(density.view(), input.overlap.view()))
         .collect::<Result<Vec<_>>>()?;
     let parameter_table = kfock.parameter_table.as_ref().ok_or_else(|| {
         Error::InvalidInput(
@@ -4703,6 +4705,9 @@ impl DenseFockContribution for Fock {
     fn clear_transient_cache(&mut self) {
         self.next_fock_cache = None;
         self.exchange_generation_result = None;
+        if let Some(kfock) = self.kfock_mut() {
+            kfock.begin_overlap_run();
+        }
     }
 }
 

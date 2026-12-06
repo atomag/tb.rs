@@ -3,6 +3,103 @@ use mctc::io::Element;
 use nalgebra::Point3;
 
 #[test]
+fn atm_neighbor_pruning_preserves_energy_gradient_and_sigma() {
+    let mut boundary = charged_oxide_fragment_structure();
+    boundary.positions[1] = Point3::new(boundary.positions[0].x + 10.0,
+        boundary.positions[0].y, boundary.positions[0].z);
+    boundary.positions[2] = Point3::new(boundary.positions[0].x,
+        boundary.positions[0].y + f64::from_bits(10.0_f64.to_bits() + 1), boundary.positions[0].z);
+    for structure in [charged_oxide_fragment_structure(), boundary,
+        displaced_nacl_primitive_d4_pbc_structure(), magnetite_fe3o4_d4_pbc_structure()] {
+        for screened in [true, false] {
+            for width in [0.0, 2.0] {
+                let owner = if screened { D4Dispersion::from_gxtb(&structure) }
+                    else { D4Dispersion::from_gfn2(&structure) };
+                let owner = owner.with_cutoff(RealspaceCutoff {
+                    cn: 30.0, disp2: 25.0, disp3: 10.0,
+                }).unwrap().with_cutoff_widths([width, width]).unwrap();
+                let mut cache = ContainerCache::new();
+                owner.update(&structure, &mut cache).unwrap();
+                let cache = owner.ensure_cache(&structure, &mut cache).unwrap();
+                let sparse_energy = owner.compute_non_scf_energies(&structure, cache).unwrap();
+                let sparse = owner.compute_non_scf_gradient_sigma(&structure, cache).unwrap();
+                atm_neighbors::DENSE_REFERENCE.with(|mode| mode.set(true));
+                let dense_energy = owner.compute_non_scf_energies(&structure, cache).unwrap();
+                let dense = owner.compute_non_scf_gradient_sigma(&structure, cache).unwrap();
+                atm_neighbors::DENSE_REFERENCE.with(|mode| mode.set(false));
+                assert_eq!(sparse.0.to_bits(), dense.0.to_bits(), "ATM energy");
+                let bits = |array: &Array2<Real>| array.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                assert_eq!(bits(&sparse.1), bits(&dense.1), "ATM gradient");
+                assert_eq!(bits(&sparse.2), bits(&dense.2), "ATM stress");
+                assert_eq!(sparse_energy.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                    dense_energy.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), "atom energies");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "explicit ATM work and timing comparison"]
+fn atm_neighbor_reduction_benchmark() {
+    use std::time::Instant;
+    for (n, separated) in [(2_usize, false), (3, false), (24, false), (192, false),
+        (96, true), (192, true), (384, true)] {
+        let positions = (0..n).map(|atom| {
+            if !separated {
+                return Point3::new(2.0 * (atom % 8) as f64,
+                    2.0 * ((atom / 8) % 8) as f64, 2.0 * (atom / 64) as f64);
+            }
+            let x = (atom / 3) as f64 * 80.0;
+            match atom % 3 {
+                0 => Point3::new(x, 0.0, 0.0),
+                1 => Point3::new(x + 2.0, 0.0, 0.0),
+                _ => Point3::new(x + 1.0, 3.0_f64.sqrt(), 0.0),
+            }
+        }).collect();
+        let structure = Structure::new(vec![Element::Carbon; n], positions).unwrap();
+        let owner = D4Dispersion::from_gxtb(&structure);
+        let trans = Array2::zeros((3, 1));
+        let c6 = Array2::from_elem((n, n), 8.0);
+        let dc6 = Array2::from_elem((n, n), 0.1);
+        let mut neighbors = AtmNeighbors::default();
+        let mut dense_probes = 0_usize;
+        let mut sparse_probes = 0_usize;
+        for i in 0..n {
+            neighbors.update(&structure, &trans, i, 625.0);
+            for (j, row) in neighbors.rows.iter().enumerate() {
+                dense_probes += neighbors.row(row).len() * (row.atom + 1);
+                sparse_probes += neighbors.row(row).len()
+                    * neighbors.rows[..=j].iter().map(|r| neighbors.row(r).len()).sum::<usize>();
+            }
+        }
+        let evaluate = || owner.atm_dispersion_derivatives(
+            &structure, &trans, &c6, &dc6, &dc6, true).unwrap();
+        let sparse = evaluate();
+        atm_neighbors::DENSE_REFERENCE.with(|mode| mode.set(true));
+        let dense = evaluate();
+        atm_neighbors::DENSE_REFERENCE.with(|mode| mode.set(false));
+        assert_eq!(sparse, dense);
+        let mut timings = [Vec::new(), Vec::new()];
+        let repetitions = if separated || n <= 24 { 5 } else { 1 };
+        for sample in 0..7 {
+            for mode in [sample % 2, 1 - sample % 2] {
+                atm_neighbors::DENSE_REFERENCE.with(|dense| dense.set(mode == 0));
+                let start = Instant::now();
+                for _ in 0..repetitions { std::hint::black_box(evaluate()); }
+                timings[mode].push(start.elapsed().as_secs_f64() / repetitions as f64);
+            }
+        }
+        atm_neighbors::DENSE_REFERENCE.with(|mode| mode.set(false));
+        for values in &mut timings { values.sort_by(f64::total_cmp); }
+        let shape = if separated { "separated" } else { "dense" };
+        eprintln!("ATM_WORK_CPU atoms={n} shape={shape} dense_k_probes={dense_probes} neighbor_k_probes={sparse_probes} dense_s={:.9} neighbor_s={:.9} energy_error=0 gradient_error=0 sigma_error=0",
+            timings[0][3], timings[1][3]);
+        assert!(sparse_probes <= dense_probes);
+        if separated { assert!(sparse_probes < dense_probes / 10); }
+    }
+}
+
+#[test]
 fn standard_constructor_uses_explicit_damping() {
     let elements = vec![Element::Hydrogen, Element::Hydrogen];
     let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.74, 0.0, 0.0)];
