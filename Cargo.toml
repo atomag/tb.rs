@@ -48,7 +48,7 @@ version = "0.1.0"
 edition = "2021"
 authors = ["tb.rs contributors"]
 license = "Apache-2.0"
-repository = "https://github.com/itsuwari/tb.rs"
+repository = "https://github.com/atomag/tb.rs"
 
 [workspace.lints.clippy]
 dbg_macro = "deny"
