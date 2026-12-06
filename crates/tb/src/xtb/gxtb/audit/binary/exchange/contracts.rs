@@ -135,42 +135,6 @@ pub struct GxtbKfockAtomBondOrderScaleDescriptorContract {
 
 
 
-/// Reviewed x64 `get_bocorr_kmatrix` periodic dispatch boundary.
-///
-/// The x64 dispatcher passes the usual finite BO inputs into
-/// `get_gbocorr_3d_` when the periodic flag bit is present, but the current
-/// optimized 3D callee only zeroes the output descriptor. This keeps the binary
-/// parity boundary separate from the explicit-image Rust helper, which remains
-/// a candidate pair-kernel building block rather than the current x64 behavior.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GxtbBocorrKmatrixPeriodicDispatchContract {
-    pub dispatcher_symbol: &'static str,
-    pub dispatcher_address_hex: &'static str,
-    pub periodic_flag_extent_field_offset: usize,
-    pub periodic_flag_base_field_offset: usize,
-    pub periodic_flag_bit_mask: u32,
-    pub branch_test_address_hex: &'static str,
-    pub periodic_branch_address_hex: &'static str,
-    pub periodic_call_address_hex: &'static str,
-    pub finite_branch_jump_address_hex: &'static str,
-    pub finite_callee_symbol: &'static str,
-    pub periodic_callee_symbol: &'static str,
-    pub periodic_public_entry_address_hex: &'static str,
-    pub periodic_optimized_entry_address_hex: &'static str,
-    pub register_arg_expressions: &'static [&'static str],
-    pub hidden_stack_arg_expressions: &'static [&'static str],
-    pub zeroed_descriptor_expression: &'static str,
-    pub zeroed_descriptor_callee_stack_slot: &'static str,
-    pub zeroed_descriptor_base_field_offset: usize,
-    pub zeroed_descriptor_inner_extent_field_offset: usize,
-    pub zeroed_descriptor_inner_stride_field_offset: usize,
-    pub zeroed_descriptor_outer_extent_field_offset: usize,
-    pub zeroed_descriptor_outer_stride_field_offset: usize,
-    pub fast_contiguous_stride_bytes: usize,
-    pub zero_body_address_range_hex: &'static str,
-    pub periodic_callee_body_call_count: usize,
-    pub si_context: &'static str,
-}
 
 /// Reviewed x64 `get_bocorr_kmatrix` finite dispatch boundary.
 ///
@@ -485,37 +449,8 @@ pub struct GxtbKfockOutlinedWorkerOffdiagonalSourceSliceResult {
     pub main_accumulator: Real,
 }
 
-/// Caller-expanded data for one same-index `fcn.08016cf2` source slot.
-#[derive(Debug, Clone, Copy)]
-#[cfg(feature = "gxtb-audit")]
-pub struct GxtbKfockOutlinedWorkerSameIndexExpandedSlot<'a> {
-    pub source_inputs: &'a [GxtbKfockOutlinedWorkerSameIndexSourceInput],
-    pub primary_weight: Real,
-    pub diagonal_secondary_weight: Real,
-    pub main_accumulator: Real,
-    pub secondary_accumulator: Real,
-    pub main_weight: Real,
-    pub secondary_weight: Real,
-}
 
-/// Caller-expanded data for one off-diagonal `fcn.08016cf2` source slot.
-#[derive(Debug, Clone, Copy)]
-#[cfg(feature = "gxtb-audit")]
-pub struct GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot<'a> {
-    pub source_inputs: &'a [GxtbKfockOutlinedWorkerOffdiagonalSourceInput],
-    pub primary_weight: Real,
-    pub mirror_weight: Real,
-    pub main_accumulator: Real,
-    pub main_weight: Real,
-}
 
-/// Branch-specific caller-expanded source slot in recovered tail-loop order.
-#[derive(Debug, Clone, Copy)]
-#[cfg(feature = "gxtb-audit")]
-pub enum GxtbKfockOutlinedWorkerExpandedSlot<'a> {
-    SameIndex(GxtbKfockOutlinedWorkerSameIndexExpandedSlot<'a>),
-    OffDiagonal(GxtbKfockOutlinedWorkerOffdiagonalExpandedSlot<'a>),
-}
 
 /// View-backed data for one same-index `fcn.08016cf2` source slot.
 ///
@@ -897,43 +832,6 @@ const GXTB_KFOCK_ATOM_BOND_ORDER_SCALE_DESCRIPTOR_CONTRACT:
 
 
 
-const GXTB_BOCORR_KMATRIX_PERIODIC_DISPATCH_CONTRACT:
-    GxtbBocorrKmatrixPeriodicDispatchContract = GxtbBocorrKmatrixPeriodicDispatchContract {
-    dispatcher_symbol: "tblite_exchange_fock_mp_get_bocorr_kmatrix_.a",
-    dispatcher_address_hex: "0x1c02140",
-    periodic_flag_extent_field_offset: 0x1e8,
-    periodic_flag_base_field_offset: 0x1b8,
-    periodic_flag_bit_mask: 0x1,
-    branch_test_address_hex: "0x1c02242",
-    periodic_branch_address_hex: "0x1c0224a",
-    periodic_call_address_hex: "0x1c02275",
-    finite_branch_jump_address_hex: "0x1c0228f",
-    finite_callee_symbol: "tblite_exchange_fock_mp_get_gbocorr_0d_",
-    periodic_callee_symbol: "tblite_exchange_fock_mp_get_gbocorr_3d_",
-    periodic_public_entry_address_hex: "0x1c02550",
-    periodic_optimized_entry_address_hex: "0x1c025c0",
-    register_arg_expressions: &[
-        "arg2",
-        "object + 0x3f0",
-        "object + 0x450",
-        "object + 0x458",
-        "object + 0x330",
-        "object + 0x4b8",
-    ],
-    hidden_stack_arg_expressions: &["arg3 + 0x8", "arg3", "arg3 + 0x350"],
-    zeroed_descriptor_expression: "arg3 + 0x350",
-    zeroed_descriptor_callee_stack_slot: "rbp + 0x20",
-    zeroed_descriptor_base_field_offset: 0x0,
-    zeroed_descriptor_inner_extent_field_offset: 0x30,
-    zeroed_descriptor_inner_stride_field_offset: 0x38,
-    zeroed_descriptor_outer_extent_field_offset: 0x48,
-    zeroed_descriptor_outer_stride_field_offset: 0x50,
-    fast_contiguous_stride_bytes: 8,
-    zero_body_address_range_hex: "0x1c025c8..0x1c0279f",
-    periodic_callee_body_call_count: 0,
-    si_context:
-        "periodic BO correction is binary control flow below SI Eq. 153/159; no paper equation overrides the x64 zero stub",
-};
 
 
 
@@ -947,11 +845,6 @@ pub fn gxtb_get_kfock_atom_bond_order_scale_descriptor_contract(
 
 
 
-/// Reviewed x64 periodic BO dispatcher and `get_gbocorr_3d` zero-stub contract.
-pub fn gxtb_get_bocorr_kmatrix_periodic_dispatch_contract(
-) -> &'static GxtbBocorrKmatrixPeriodicDispatchContract {
-    &GXTB_BOCORR_KMATRIX_PERIODIC_DISPATCH_CONTRACT
-}
 
 
 
