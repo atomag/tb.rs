@@ -35,6 +35,10 @@ pub struct GxtbKfockDenseFock {
     /// reverse replay. New density couplings merge blocks but never split
     /// them, so reuse cannot omit work required by a later state.
     exact_ao_support: Option<Arc<GxtbExactAoBlocks>>,
+    /// The overlap is immutable within one SCF run. Unprepared diagnostics
+    /// keep evaluation-local panels; begin_run establishes the reuse lifetime.
+    reuse_overlap_products: bool,
+    prepared_overlap_products: Option<(Arc<GxtbExactAoBlocks>, Arc<GxtbPreparedOverlap>)>,
 }
 
 #[derive(Debug)]
@@ -111,7 +115,7 @@ pub(crate) struct KfockCacheSources {
     diagonal: Array1<Real>,
     scalar: Array1<Real>,
     timing: Option<KfockCacheTiming>,
-    overlap_products: Option<GxtbPreparedOverlap>,
+    overlap_products: Option<Arc<GxtbPreparedOverlap>>,
 }
 
 struct KfockCacheTiming {
@@ -1097,6 +1101,8 @@ impl GxtbKfockDenseFock {
             local_correction_scales: None,
             periodic_translation_blocks_active: false,
             exact_ao_support: None,
+            reuse_overlap_products: false,
+            prepared_overlap_products: None,
         })
     }
 
@@ -1186,13 +1192,33 @@ impl GxtbKfockDenseFock {
         self.onecenter_shell_tensor.view()
     }
 
-    pub(crate) fn exact_blocks_for_density(
+    pub(crate) fn begin_overlap_run(&mut self) {
+        self.prepared_overlap_products = None;
+        self.reuse_overlap_products = true;
+    }
+
+    pub(crate) fn retain_exact_blocks_for_density(
         &mut self,
         density: ArrayView2<'_, Real>,
         overlap: ArrayView2<'_, Real>,
     ) -> Result<Arc<GxtbExactAoBlocks>> {
         let blocks = self.exact_response_blocks(density, overlap)?;
         self.exact_ao_support = Some(Arc::clone(&blocks));
+        Ok(blocks)
+    }
+
+    pub(crate) fn exact_blocks_for_density(
+        &mut self,
+        density: ArrayView2<'_, Real>,
+        overlap: ArrayView2<'_, Real>,
+    ) -> Result<Arc<GxtbExactAoBlocks>> {
+        let blocks = self.retain_exact_blocks_for_density(density, overlap)?;
+        if self.reuse_overlap_products && self.prepared_overlap_products.as_ref()
+            .is_none_or(|(cached, _)| !Arc::ptr_eq(cached, &blocks))
+        {
+            self.prepared_overlap_products = Some((Arc::clone(&blocks),
+                Arc::new(GxtbPreparedOverlap::new(&blocks, overlap))));
+        }
         Ok(blocks)
     }
 
@@ -2159,7 +2185,16 @@ impl GxtbKfockDenseFock {
             ));
         }
         let support = response.as_ref().and_then(|r| r.overlap_support);
-        let overlap_products = support.is_none().then(|| GxtbPreparedOverlap::new(blocks, overlap));
+        let overlap_products = support.is_none().then(|| {
+            if response.is_none() {
+                if let Some((cached_blocks, products)) = &self.prepared_overlap_products {
+                    if std::ptr::eq(cached_blocks.as_ref(), blocks) {
+                        return Arc::clone(products);
+                    }
+                }
+            }
+            Arc::new(GxtbPreparedOverlap::new(blocks, overlap))
+        });
         let (prepared_ps, prepared_half) = response.as_mut()
             .and_then(|r| r.tangent_products.take()).unzip();
         let density_overlap = if let Some(ps) = prepared_ps {

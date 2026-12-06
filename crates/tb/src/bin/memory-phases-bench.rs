@@ -2,7 +2,7 @@
 //! Run each immutable build in reversed A/B process order; compilation is excluded.
 use anyhow::{bail, Context, Result};
 use mctc::io::{read_structure, CoordinateUnit};
-use std::{path::Path, time::Instant};
+use std::{io::{self, Write}, path::Path, time::Instant};
 use tb::xtb::gxtb;
 
 use tb::{
@@ -21,7 +21,7 @@ fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.len() != 8 {
         bail!(
-            "usage: {} METHOD INPUT CHARGE UNPAIRED energy|gradient fresh|warm REPS",
+            "usage: {} METHOD INPUT CHARGE UNPAIRED energy|gradient fresh|warm REPS|serve",
             args[0]
         );
     }
@@ -38,7 +38,8 @@ fn run() -> Result<()> {
         "warm" => false,
         _ => bail!("invalid session mode"),
     };
-    let reps: usize = args[7].parse().context("repetitions")?;
+    let serve = args[7] == "serve";
+    let reps: usize = if serve { usize::MAX } else { args[7].parse().context("repetitions")? };
     if reps == 0 {
         bail!("repetitions must be positive");
     }
@@ -59,7 +60,18 @@ fn run() -> Result<()> {
         ..ScfOptions::default()
     };
     let mut calculation: Option<XtbCalculation> = None;
+    let mut request = String::new();
     for rep in 0..reps {
+        // Requests sit outside the measured interval and keep both A/B sessions warm.
+        if serve {
+            request.clear();
+            if io::stdin().read_line(&mut request)? == 0 || request.trim() == "quit" {
+                break;
+            }
+            if request.trim() != "run" {
+                bail!("serve expects run or quit");
+            }
+        }
         if fresh {
             calculation = None;
         }
@@ -89,6 +101,7 @@ fn run() -> Result<()> {
                 let delta = snapshot.delta_since(gpu_before.unwrap_or_default());
                 serde_json::json!({
                     "device_requests": delta.device_requests,
+                    "pipeline_compilations": delta.pipeline_compilations,
                     "buffer_allocations": delta.buffer_allocations,
                     "buffer_bytes": delta.buffer_bytes,
                     "dispatches": delta.dispatches,
@@ -120,6 +133,7 @@ fn run() -> Result<()> {
             "converged":energy.convergence.converged, "gradient":gradient, "stress":stress,
             "gpu_telemetry":gpu_telemetry})
         );
+        io::stdout().flush()?;
     }
     Ok(())
 }

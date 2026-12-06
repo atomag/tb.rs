@@ -1376,15 +1376,10 @@ impl GxtbResidentCanonicalMacrocycle {
             let compact_dispatches = ScfSpectralResident::terminal_ov_dispatches(n as u32, occupied);
             let square_groups = [div_ceil(square as u32, 64), 1, 1];
             let multisecant = potential.periodic_aes.is_some();
-            // The initial certificate uses the shared measured contraction selector.
+            // The initial certificate always uses the same four stages.
             // The remaining slots are enabled only if device stationarity fails.
-            let mut stages: Vec<ResidentDispatchIndirectArgs> = vec![
-                compact_dispatches[0].into(),
-                compact_dispatches[1].into(),
-                matrix.into(),
-                matrix.into(),
-                [1, 1, 1].into(),
-            ];
+            let mut stages = compact_dispatches
+                .map(ResidentDispatchIndirectArgs::from).to_vec();
             stages.extend(
                 [
                     matrix,
@@ -2098,7 +2093,7 @@ impl GxtbResidentCanonicalMacrocycle {
             // The first compact certificate contains only H_ov. Later checks
             // leave the full projected Fock live through quality validation,
             // so skip its two unchanged GEMMs and their indirect command slots.
-            let skipped = if step == 0 { 5 } else { 7 };
+            let skipped = if step == 0 { 4 } else { 6 };
             let mut cursor = ResidentDispatchCursor::indirect_at(
                 &terminal.work,
                 skipped as u64 * DISPATCH_INDIRECT_ARGUMENT_BYTES,

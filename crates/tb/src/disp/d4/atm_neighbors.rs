@@ -35,6 +35,10 @@ thread_local! {
 }
 
 impl AtmNeighbors {
+    pub fn with_capacity(atoms: usize) -> Self {
+        Self { rows: Vec::with_capacity(atoms), images: Vec::with_capacity(atoms) }
+    }
+
     pub fn update(
         &mut self,
         structure: &Structure,

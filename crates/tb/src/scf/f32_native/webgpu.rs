@@ -1101,13 +1101,18 @@ impl WebGpuContext {
                 module: &module,
                 entry_point: Some(kernel.entry_point),
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    // These native kernels write every shared element before its
-                    // first read and barrier. Implicit clearing otherwise runs even
-                    // for the many workgroups whose Jacobi state is already inactive.
+                    // These native kernels publish every shared value before its
+                    // first read. KFOCK fills each consumed depth band on all lanes
+                    // before its barrier; unused bands are never read. Clearing
+                    // would duplicate those writes, including empty support work.
                     zero_initialize_workgroup_memory: cfg!(target_arch = "wasm32")
                         || !matches!(
                             kernel.entry_point,
-                            "block_jacobi_rotation_main" | "block_jacobi_right_main"
+                            "block_jacobi_rotation_main"
+                                | "block_jacobi_right_main"
+                                | "gxtb_kfock_sparse_right_main"
+                                | "gxtb_kfock_sparse_transpose_right_main"
+                                | "gxtb_kfock_sparse_source_main"
                         ),
                     ..Default::default()
                 },

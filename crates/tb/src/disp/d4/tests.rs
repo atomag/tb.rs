@@ -42,8 +42,13 @@ fn atm_neighbor_pruning_preserves_energy_gradient_and_sigma() {
 #[ignore = "explicit ATM work and timing comparison"]
 fn atm_neighbor_reduction_benchmark() {
     use std::time::Instant;
-    for n in [96_usize, 192, 384] {
+    for (n, separated) in [(2_usize, false), (3, false), (24, false), (192, false),
+        (96, true), (192, true), (384, true)] {
         let positions = (0..n).map(|atom| {
+            if !separated {
+                return Point3::new(2.0 * (atom % 8) as f64,
+                    2.0 * ((atom / 8) % 8) as f64, 2.0 * (atom / 64) as f64);
+            }
             let x = (atom / 3) as f64 * 80.0;
             match atom % 3 {
                 0 => Point3::new(x, 0.0, 0.0),
@@ -75,19 +80,22 @@ fn atm_neighbor_reduction_benchmark() {
         atm_neighbors::DENSE_REFERENCE.with(|mode| mode.set(false));
         assert_eq!(sparse, dense);
         let mut timings = [Vec::new(), Vec::new()];
+        let repetitions = if separated || n <= 24 { 5 } else { 1 };
         for sample in 0..7 {
             for mode in [sample % 2, 1 - sample % 2] {
                 atm_neighbors::DENSE_REFERENCE.with(|dense| dense.set(mode == 0));
                 let start = Instant::now();
-                for _ in 0..5 { std::hint::black_box(evaluate()); }
-                timings[mode].push(start.elapsed().as_secs_f64() / 5.0);
+                for _ in 0..repetitions { std::hint::black_box(evaluate()); }
+                timings[mode].push(start.elapsed().as_secs_f64() / repetitions as f64);
             }
         }
         atm_neighbors::DENSE_REFERENCE.with(|mode| mode.set(false));
         for values in &mut timings { values.sort_by(f64::total_cmp); }
-        eprintln!("ATM_WORK_CPU atoms={n} dense_k_probes={dense_probes} neighbor_k_probes={sparse_probes} dense_s={:.9} neighbor_s={:.9} energy_error=0 gradient_error=0 sigma_error=0",
+        let shape = if separated { "separated" } else { "dense" };
+        eprintln!("ATM_WORK_CPU atoms={n} shape={shape} dense_k_probes={dense_probes} neighbor_k_probes={sparse_probes} dense_s={:.9} neighbor_s={:.9} energy_error=0 gradient_error=0 sigma_error=0",
             timings[0][3], timings[1][3]);
-        assert!(sparse_probes < dense_probes / 10);
+        assert!(sparse_probes <= dense_probes);
+        if separated { assert!(sparse_probes < dense_probes / 10); }
     }
 }
 

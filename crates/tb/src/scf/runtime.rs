@@ -558,6 +558,9 @@ impl PreparedSinglepointScfState {
                             webgpu: retained_gxtb_webgpu,
                         }));
                     self.pending_gxtb_pre_scf_components = None;
+                    // reset_state can begin a run before this owner exists.
+                    // Initialize the fixed-overlap lifetime for its first run too.
+                    self.begin_run();
                 }
             }
 
