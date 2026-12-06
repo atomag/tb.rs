@@ -74,75 +74,7 @@ pub fn gxtb_get_kfock_ao_fock_cache_delta_summary(
     })
 }
 
-/// Reviewed intermediate AO-Fock descriptor owner from finite `get_kfock`.
-///
-/// This contract names the changed working AO-Fock descriptor family separately
-/// from the final AO-cache descriptor family. The ARM64 water call-2 LLDB
-/// fixture pins the concrete aliases and stack owner, while the x64
-/// `get_kfock` decompile shows post-cluster3 target arithmetic based on
-/// descriptor field `0x3b0`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GxtbKfockWorkingAoFockDeltaContract {
-    pub fixture_name: &'static str,
-    pub binary_family: &'static str,
-    pub get_kfock_symbol: &'static str,
-    pub x64_get_kfock_entry_address_hex: &'static str,
-    pub source_descriptor_name: &'static str,
-    pub source_descriptor_offset: usize,
-    pub cache_scan_aliases: &'static [&'static str],
-    pub final_ao_cache_aliases: &'static [&'static str],
-    pub stack_owner_descriptor_name: &'static str,
-    pub stack_owner_value_offset_doubles: usize,
-    pub stack_owner_base_address_hex: &'static str,
-    pub working_base_address_hex: &'static str,
-    pub stack_layout_signed_offset: isize,
-    pub stack_layout_element_length: usize,
-    pub stack_layout_rank: usize,
-    pub stack_layout_type_code: usize,
-    pub stack_layout_dimension_triplets: &'static [[u64; 3]],
-    pub observed_delta_entries: &'static [(usize, usize, Real)],
-    pub x64_target_arithmetic_summary: &'static str,
-    pub si_context: &'static str,
-}
 
-const GXTB_KFOCK_WORKING_AO_FOCK_DELTA_CONTRACT: GxtbKfockWorkingAoFockDeltaContract =
-    GxtbKfockWorkingAoFockDeltaContract {
-        fixture_name: "water mfx get_kfock call 2",
-        binary_family: "ARM64 LLDB capture with x64 get_kfock descriptor arithmetic",
-        get_kfock_symbol: "tblite_exchange_fock_mp_get_kfock_.a",
-        x64_get_kfock_entry_address_hex: "0x1bc0570",
-        source_descriptor_name: "cache_ao_fock_0x3b0",
-        source_descriptor_offset: 0x3b0,
-        cache_scan_aliases: &[
-            "cache_plus_0x388",
-            "cache_plus_0x398",
-            "cache_plus_0x3b0",
-            "cache_plus_0x3d8",
-        ],
-        final_ao_cache_aliases: &[
-            "cache_plus_0x318",
-            "cache_plus_0x328",
-            "cache_plus_0x340",
-            "cache_plus_0x368",
-        ],
-        stack_owner_descriptor_name: "sp_plus_0x68",
-        stack_owner_value_offset_doubles: 4,
-        stack_owner_base_address_hex: "0x8c4c00d60",
-        working_base_address_hex: "0x8c4c00d80",
-        stack_layout_signed_offset: -1,
-        stack_layout_element_length: 8,
-        stack_layout_rank: 1,
-        stack_layout_type_code: 3,
-        stack_layout_dimension_triplets: &[[8, 1, 1]],
-        observed_delta_entries: &[
-            (0, 0, 2.361_044_686_018_306_7e-2),
-            (0, 1, 2.416_402_484_127_731_8e-2),
-        ],
-        x64_target_arithmetic_summary:
-            "post-cluster3 x64 slices form targets from descriptor[0x3b0] plus row/column byte strides",
-        si_context:
-            "working AO-Fock delta is binary descriptor ownership below SI Eq. 153/159 and is not the final AO-cache correction",
-    };
 
 /// Validate that a binary cache fixture addresses the reviewed `get_kfock` AO-cache boundary.
 pub fn gxtb_validate_get_kfock_ao_fock_cache_fixture_metadata(
@@ -168,8 +100,3 @@ pub fn gxtb_validate_get_kfock_ao_fock_cache_fixture_metadata(
     Ok(())
 }
 
-/// Reviewed descriptor owner for the intermediate working AO-Fock delta.
-pub fn gxtb_get_kfock_working_ao_fock_delta_contract(
-) -> &'static GxtbKfockWorkingAoFockDeltaContract {
-    &GXTB_KFOCK_WORKING_AO_FOCK_DELTA_CONTRACT
-}

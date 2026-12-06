@@ -142,29 +142,7 @@ pub struct GxtbKfockShellHadamardWorkerArgumentContract {
     pub mode_hidden_arg: Option<i32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(feature = "gxtb-audit")]
-pub struct GxtbKfockShellHadamardWorkerArgumentContractSet {
-    pub overlap_density_terms: GxtbKfockShellHadamardWorkerArgumentContract,
-    pub sandwiched_density_terms: GxtbKfockShellHadamardWorkerArgumentContract,
-    pub density_terms: GxtbKfockShellHadamardWorkerArgumentContract,
-}
 
-/// Role of the real shell-scale descriptor passed as visible arg4 to `fcn.08031839`.
-///
-/// The shell helper's visible arg1 is an extent descriptor. The real
-/// shell-pair scale matrix is arg4, represented here by the recovered object
-/// expression and the source descriptor that the same helper call multiplies
-/// into `iStack_920`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(feature = "gxtb-audit")]
-pub struct GxtbKfockShellScaleArg4Role {
-    pub cluster: GxtbKfockHadamardClusterKind,
-    pub source_expression: &'static str,
-    pub object_slot: GxtbKfockObjectSlot,
-    pub source_arg5: GxtbKfockDescriptor,
-    pub evidence_line: usize,
-}
 
 /// Descriptor fields for the shell-helper visible arg4 real scale matrix.
 ///
@@ -274,47 +252,8 @@ impl GxtbKfockHadamardClusterKind {
     }
 }
 
-#[cfg(feature = "gxtb-audit")]
-pub fn gxtb_get_kfock_shell_hadamard_worker_argument_contracts(
-) -> GxtbKfockShellHadamardWorkerArgumentContractSet {
-    GxtbKfockShellHadamardWorkerArgumentContractSet {
-        overlap_density_terms: GXTB_KFOCK_SHELL_WORKER_CLUSTER1,
-        sandwiched_density_terms: GXTB_KFOCK_SHELL_WORKER_CLUSTER2,
-        density_terms: GXTB_KFOCK_SHELL_WORKER_CLUSTER3,
-    }
-}
 
-#[cfg(feature = "gxtb-audit")]
-pub fn gxtb_get_kfock_shell_scale_arg4_roles() -> [GxtbKfockShellScaleArg4Role; 3] {
-    [
-        gxtb_get_kfock_shell_scale_arg4_role(
-            GxtbKfockHadamardClusterKind::Cluster1,
-            &GXTB_KFOCK_SHELL_WORKER_CLUSTER1,
-        ),
-        gxtb_get_kfock_shell_scale_arg4_role(
-            GxtbKfockHadamardClusterKind::Cluster2,
-            &GXTB_KFOCK_SHELL_WORKER_CLUSTER2,
-        ),
-        gxtb_get_kfock_shell_scale_arg4_role(
-            GxtbKfockHadamardClusterKind::Cluster3,
-            &GXTB_KFOCK_SHELL_WORKER_CLUSTER3,
-        ),
-    ]
-}
 
-#[cfg(feature = "gxtb-audit")]
-fn gxtb_get_kfock_shell_scale_arg4_role(
-    cluster: GxtbKfockHadamardClusterKind,
-    contract: &GxtbKfockShellHadamardWorkerArgumentContract,
-) -> GxtbKfockShellScaleArg4Role {
-    GxtbKfockShellScaleArg4Role {
-        cluster,
-        source_expression: contract.shell_scale_arg4,
-        object_slot: GxtbKfockObjectSlot::ShellPairScaleDescriptor,
-        source_arg5: contract.source_arg5,
-        evidence_line: contract.evidence_line,
-    }
-}
 
 /// Select the recovered shell-helper arg4 scale matrix view.
 #[cfg(feature = "gxtb-audit")]

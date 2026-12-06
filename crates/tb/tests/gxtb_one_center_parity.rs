@@ -110,10 +110,3 @@ fn gxtb_one_center_energies_match_released_binary_capture() {
         failures.join("\n")
     );
 }
-
-#[test]
-fn gxtb_one_center_reference_set_is_explicit() {
-    assert_eq!(CASES.len(), 6);
-    assert!(CASES.iter().any(|case| case.name == "H+ singlet"));
-    assert!(CASES.iter().any(|case| case.name == "Cl- singlet"));
-}

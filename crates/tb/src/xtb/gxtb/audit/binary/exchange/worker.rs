@@ -203,25 +203,7 @@ pub fn gxtb_get_kfock_outlined_worker_offdiagonal_source_inputs_from_views(
     Ok(inputs)
 }
 
-/// Reviewed x64 local-stack slots consumed by the `fcn.08016cf2` tail store.
-///
-/// This is the mechanical bridge between the hidden descriptor flow and
-/// `gxtb_get_kfock_outlined_worker_store_pair`. The slots identify where the
-/// primary output, primary weight, diagonal secondary weight, mirror weight,
-/// and mirror output enter the recovered tail. They deliberately do not assign
-/// final paper-level chemistry labels to `var_720`/`var_728`/`var_760`.
-#[cfg(feature = "gxtb-audit")]
-pub fn gxtb_get_kfock_outlined_worker_tail_slot_roles(
-) -> &'static [GxtbKfockOutlinedWorkerTailSlotRole] {
-    &GXTB_KFOCK_OUTLINED_WORKER_TAIL_SLOT_ROLES
-}
 
-/// Reviewed seed expressions for the `fcn.08016cf2` tail slots.
-#[cfg(feature = "gxtb-audit")]
-pub fn gxtb_get_kfock_outlined_worker_tail_slot_seed_roles(
-) -> &'static [GxtbKfockOutlinedWorkerTailSlotSeedRole] {
-    &GXTB_KFOCK_OUTLINED_WORKER_TAIL_SLOT_SEED_ROLES
-}
 
 /// Select scalar tail weights from explicit views using recovered store offsets.
 ///

@@ -1021,67 +1021,9 @@ pub enum GxtbKfockGlobalSourceProducerPlane {
     Density,
 }
 
-/// x64 binary/source descriptor contract for the decoded upstream source producer.
-///
-/// The g-xTB x64 archive member has no normal DWARF line table for
-/// `get_kfock`, but its `.trace` section records the original `fock.f90` path
-/// and line spans. This contract pins the source-family producer recovered
-/// above the line-3220 dense handoff to that trace metadata and to the
-/// object-local optimized entry. The numerical H/O coefficients remain
-/// water-fixture fits validated by loop-entry parity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(feature = "gxtb-audit")]
-pub struct GxtbKfockGlobalSourceProducerDescriptorContract {
-    pub binary_path: &'static str,
-    pub binary_build_id: &'static str,
-    pub archive_path: &'static str,
-    pub archive_member: &'static str,
-    pub source_path: &'static str,
-    pub public_symbol: &'static str,
-    pub public_entry_address_hex: &'static str,
-    pub optimized_symbol: &'static str,
-    pub optimized_entry_address_hex: &'static str,
-    pub optimized_object_offset_hex: &'static str,
-    pub trace_source_line_spans: &'static [(usize, usize)],
-    pub source_producer_source_line_span: (usize, usize),
-    pub producer_planes: &'static [GxtbKfockGlobalSourceProducerPlane],
-    pub line_3220_handoff_role: &'static str,
-    pub si_context: &'static str,
-}
 
-#[cfg(feature = "gxtb-audit")]
-const GXTB_KFOCK_GLOBAL_SOURCE_PRODUCER_TRACE_SPANS: &[(usize, usize)] =
-    &[(214, 214), (285, 327), (387, 399)];
 
-#[cfg(feature = "gxtb-audit")]
-const GXTB_KFOCK_GLOBAL_SOURCE_PRODUCER_PLANES: &[GxtbKfockGlobalSourceProducerPlane] = &[
-    GxtbKfockGlobalSourceProducerPlane::DensityOverlapProduct,
-    GxtbKfockGlobalSourceProducerPlane::HalfOverlapDensityOverlapProduct,
-    GxtbKfockGlobalSourceProducerPlane::Density,
-];
 
-#[cfg(feature = "gxtb-audit")]
-const GXTB_KFOCK_GLOBAL_SOURCE_PRODUCER_DESCRIPTOR_CONTRACT:
-    GxtbKfockGlobalSourceProducerDescriptorContract =
-    GxtbKfockGlobalSourceProducerDescriptorContract {
-        binary_path: "ref/xtb-gxtb/gxtb_x64/bin/xtb",
-        binary_build_id: "15e0fb5348c1333ef6ec3bcbf45c344861cacbec",
-        archive_path: "ref/xtb-gxtb/gxtb_x64/lib/libxtb.a",
-        archive_member: "src_tblite_exchange_fock.f90.o",
-        source_path: "../subprojects/tblite/src/tblite/exchange/fock.f90",
-        public_symbol: "tblite_exchange_fock_mp_get_kfock_",
-        public_entry_address_hex: "0x1bc0510",
-        optimized_symbol: "tblite_exchange_fock_mp_get_kfock_.a",
-        optimized_entry_address_hex: "0x1bc0570",
-        optimized_object_offset_hex: "0x9a30",
-        trace_source_line_spans: GXTB_KFOCK_GLOBAL_SOURCE_PRODUCER_TRACE_SPANS,
-        source_producer_source_line_span: (387, 399),
-        producer_planes: GXTB_KFOCK_GLOBAL_SOURCE_PRODUCER_PLANES,
-        line_3220_handoff_role:
-            "dense product-source X feeding the line-3220/3244 S_sym * X * S handoff",
-        si_context:
-            "source-family producer for SI Eq. 153/159 dense exchange handoff; H/O coefficients are water-loop-entry fitted and x64-trace anchored",
-    };
 
 /// Atom relation discriminator for element/shell source-producer rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1683,12 +1625,6 @@ const GXTB_KFOCK_GLOBAL_UPSTREAM_HO_SOURCE_PRODUCER_RULES:
     },
 ];
 
-/// Return the x64 descriptor/source contract for the H/O source producer.
-#[cfg(feature = "gxtb-audit")]
-pub fn gxtb_kfock_global_upstream_source_producer_descriptor_contract(
-) -> &'static GxtbKfockGlobalSourceProducerDescriptorContract {
-    &GXTB_KFOCK_GLOBAL_SOURCE_PRODUCER_DESCRIPTOR_CONTRACT
-}
 
 /// Return the decoded upstream element/shell source-producer rules.
 ///

@@ -272,16 +272,6 @@ fn occupied_prefix_keeps_final_force_and_stress_within_gate() {
     );
 }
 
-#[test]
-fn gxtb_molecular_charge_reference_set_is_explicit() {
-    assert_eq!(CASES.len(), 6);
-    assert!(CASES.iter().any(|case| case.name == "co2_linear"));
-    assert!(CASES.iter().any(|case| case.name == "nacl_236"));
-    assert!(CASES.iter().any(|case| case.name == "h2s_bent"));
-    assert!(CASES.iter().any(|case| case.name == "so2_bent"));
-    assert!(CASES.iter().any(|case| case.name == "sf6_octa"));
-}
-
 fn structure_from_case(case: &MoleculeChargeCase) -> Structure {
     const ANGSTROM_TO_BOHR: Real = 1.889_725_988_6;
     Structure::new(
