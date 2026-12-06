@@ -1,0 +1,22 @@
+Copyright © 2026 Boyu Wu for original tb.rs code.
+
+Boyu Wu licenses the original tb.rs code under the GNU Lesser General Public
+License, version 3 or any later version published by the Free Software
+Foundation (SPDX identifier LGPL-3.0-or-later). This grant covers original
+project code in the library, CLI, tools, scripts, benchmarks, and tests.
+See COPYING.LESSER and COPYING for the full terms.
+
+The project license excludes everything under vendor/. Each vendored package
+retains its own license and copyright notices.
+
+Third-party code and data elsewhere in the repository also retain their
+upstream terms and copyright notices. File-specific and component-specific
+notices apply to the material they identify. These include:
+
+  * crates/hdf5-lite/LICENSE for the MIT-licensed HDF5 component.
+  * MPL-2.0 notices in crates/tb-wgxtb and crates/tb/shaders.
+  * Apache-2.0 notices in crates/tb, including shaders and the VV10
+    implementation with attribution to the PySCF Developers.
+  * Source manifests for third-party benchmark and reference data.
+
+See LICENSES/MPL-2.0.txt and LICENSES/Apache-2.0.txt for those license texts.

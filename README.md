@@ -9,3 +9,5 @@ With `tb` installed, run a g-xTB calculation on water.
 ```sh
 tb run bench_data/water.xyz --method gxtb
 ```
+
+Copyright © 2026 Boyu Wu. [License and third-party terms](LICENSE).
