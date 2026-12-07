@@ -2479,22 +2479,19 @@ pub(crate) mod tests {
             [0.0, 0.1, 1.0, 0.1],
             [0.0, 0.0, 0.1, 1.0],
         ];
-        // The split case is checked for SYGVR's index range too once DSYEVR's
-        // `Index` path handles split tridiagonals: it currently returns
-        // duplicated, non-orthogonal vectors there (the `All` and value-range
-        // paths are correct).
+        // The repeated block gives a split tridiagonal whose eigenvalues are tied
+        // across blocks, so DSYEVR's index range must assign each tie to its own block.
         let cases = [
-            (small_h, small_s, 2, true),
-            (water_h, water_s, 4, true),
+            (small_h, small_s, 2),
+            (water_h, water_s, 4),
             (
                 block_diagonal(&spread_symmetric(30, 3), 2),
                 block_diagonal(&spd_overlap(30), 2),
                 20,
-                false,
             ),
-            (spread_symmetric(169, 4), spd_overlap(169), 84, true),
+            (spread_symmetric(169, 4), spd_overlap(169), 84),
         ];
-        for (h, s, iu, sygvr_index_range) in &cases {
+        for (h, s, iu) in &cases {
             let (n, iu) = (h.nrows(), *iu);
             let h_dirty = dirty_lower(h);
             for algorithm in [Sygvr, Sygvd] {
@@ -2525,22 +2522,20 @@ pub(crate) mod tests {
                 solver.solve_values_into_prepared_in_place(&mut work, &mut w).unwrap();
                 check("solve_values_into_prepared_in_place", &w, work.view(), n);
 
-                if algorithm == Sygvd || *sygvr_index_range {
-                    let mut work = h_dirty.clone();
-                    w.fill(0.0);
-                    solver.solve_values_up_to_prepared_in_place(&mut work, &mut w, iu).unwrap();
-                    match algorithm {
-                        Sygvd => check("solve_values_up_to_prepared_in_place", &w, work.view(), n),
-                        Sygvr => {
-                            check("solve_values_up_to_prepared_in_place", &w, work.view(), iu);
-                            assert!(w.slice(s![iu..]).iter().all(|v| v.is_infinite()));
-                        }
+                let mut work = h_dirty.clone();
+                w.fill(0.0);
+                solver.solve_values_up_to_prepared_in_place(&mut work, &mut w, iu).unwrap();
+                match algorithm {
+                    Sygvd => check("solve_values_up_to_prepared_in_place", &w, work.view(), n),
+                    Sygvr => {
+                        check("solve_values_up_to_prepared_in_place", &w, work.view(), iu);
+                        assert!(w.slice(s![iu..]).iter().all(|v| v.is_infinite()));
                     }
-                    assert!(
-                        work.slice(s![.., iu..]).iter().all(|v| v.abs() <= vector_tail_tolerance),
-                        "{label}: unrequested vectors must be zero"
-                    );
                 }
+                assert!(
+                    work.slice(s![.., iu..]).iter().all(|v| v.abs() <= vector_tail_tolerance),
+                    "{label}: unrequested vectors must be zero"
+                );
 
                 if algorithm == Sygvr {
                     assert!(solver.release_preparation_storage().is_err());

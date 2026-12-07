@@ -1016,7 +1016,7 @@ fn dlarre_index_range(
 
     for (col, &value) in scratch.range_values.iter().enumerate() {
         let rank = expanded_il + col;
-        let (block_id, block_start, block_end) = locate_block_for_rank_with_id(
+        let (block_id, block_start, block_end, local_index) = locate_block_for_rank_with_id(
             d,
             e,
             &scratch.e2[..n.saturating_sub(1)],
@@ -1027,17 +1027,7 @@ fn dlarre_index_range(
             eps,
             tnorm,
         );
-        let block_d = &d[block_start..=block_end];
-        let block_e2 = &scratch.e2[block_start..block_end];
-        let pivmin = pivmin_for_squares(block_e2, safmin);
-        let local_index = if isplit.len() == 1 {
-            rank
-        } else {
-            let probe = value + 128.0 * eps * value.abs().max(tnorm).max(ONE);
-            sturm_count_less_equal_squares(block_d, block_e2, probe, pivmin)
-                .max(1)
-                .min(block_d.len())
-        };
+        let pivmin = pivmin_for_squares(&scratch.e2[block_start..block_end], safmin);
         scratch.dlarre_entries.push(DlarreEntry {
             block_id,
             block_start,
@@ -1530,6 +1520,11 @@ fn write_block_vector(
     }
 }
 
+/// Block `(id, start, end)` and 1-based local index of the eigenvalue with global
+/// rank `rank` and value `lambda`. Eigenvalues within `tol` of `lambda` form one tie
+/// group, which may span blocks (e.g. repeated blocks); its members are assigned
+/// block by block, so each tied rank gets its own block eigenvalue and vector.
+#[allow(clippy::too_many_arguments)]
 fn locate_block_for_rank_with_id(
     d: &[Real],
     e: &[Real],
@@ -1540,41 +1535,61 @@ fn locate_block_for_rank_with_id(
     safmin: Real,
     eps: Real,
     tnorm: Real,
-) -> (usize, usize, usize) {
+) -> (usize, usize, usize, usize) {
     if isplit.len() == 1 {
-        return (0, 0, d.len().saturating_sub(1));
+        return (0, 0, d.len().saturating_sub(1), rank);
     }
     let tol = 128.0 * eps * lambda.abs().max(tnorm).max(ONE);
-    let probe = lambda + tol;
-    let mut block_start = 0usize;
-    let mut cumulative = 0usize;
-    for (block_id, &block_end) in isplit.iter().enumerate() {
-        let block_n = block_end - block_start + 1;
-        let count = match block_n {
-            1 => usize::from(d[block_start] <= probe),
+    // Number of eigenvalues <= x in the block d[start..=end].
+    let count = |start: usize, end: usize, x: Real| -> usize {
+        match end - start + 1 {
+            1 => usize::from(d[start] <= x),
             2 => {
-                let (rt1, rt2) = dlae2(d[block_start], e[block_start], d[block_start + 1]);
-                usize::from(rt1 <= probe) + usize::from(rt2 <= probe)
+                let (rt1, rt2) = dlae2(d[start], e[start], d[start + 1]);
+                usize::from(rt1 <= x) + usize::from(rt2 <= x)
             }
             _ => {
-                let block_d = &d[block_start..=block_end];
-                let block_e2 = &e2[block_start..block_end];
+                let block_e2 = &e2[start..end];
                 sturm_count_less_equal_squares(
-                    block_d,
+                    &d[start..=end],
                     block_e2,
-                    probe,
+                    x,
                     pivmin_for_squares(block_e2, safmin),
                 )
             }
-        };
-        cumulative += count;
-        if rank <= cumulative {
-            return (block_id, block_start, block_end);
         }
-        block_start = block_end + 1;
+    };
+    let blocks = || {
+        isplit
+            .iter()
+            .enumerate()
+            .scan(0usize, |start, (id, &end)| {
+                let block = (id, *start, end);
+                *start = end + 1;
+                Some(block)
+            })
+    };
+    let below_group: usize = blocks().map(|(_, start, end)| count(start, end, lambda - tol)).sum();
+    // Position of `rank` inside its tie group, counted from 1.
+    let mut offset = rank.saturating_sub(below_group).max(1);
+    let mut last_hit = None;
+    for (id, start, end) in blocks() {
+        let below = count(start, end, lambda - tol);
+        let within = count(start, end, lambda + tol) - below;
+        if offset <= within {
+            return (id, start, end, below + offset);
+        }
+        if within > 0 {
+            last_hit = Some((id, start, end, below + within));
+        }
+        offset -= within;
     }
-    let last = d.len().saturating_sub(1);
-    (isplit.len().saturating_sub(1), last, last)
+    // Only reachable if `lambda` is less accurate than `tol`.
+    last_hit.unwrap_or_else(|| {
+        let start = isplit.len().checked_sub(2).map_or(0, |i| isplit[i] + 1);
+        let end = d.len() - 1;
+        (isplit.len() - 1, start, end, end - start + 1)
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

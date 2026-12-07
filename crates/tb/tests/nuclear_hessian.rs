@@ -1432,3 +1432,47 @@ fn public_hessian_dispatch_supports_gxtb_and_rejects_unsupported_cases() {
     unsupported_hessian_names_the_method();
     gamma_nuclear_response_rejects_fragment_eeqbc();
 }
+
+#[test]
+fn raman_polarizability_derivative_matches_finite_difference() {
+    // Both analytic Raman routes, which run the generated field-pair kernels in
+    // tb-gxtb-scalar, against a central difference of the analytic polarizability.
+    let options = ScfOptions {
+        energy_tolerance: 1e-12,
+        density_tolerance: 1e-10,
+        electronic_temperature: ElectronicTemperature::Explicit(0.0),
+        ..Default::default()
+    };
+    let alpha = |structure: Structure| {
+        Gxtb::default().prepare(structure).unwrap().polarizability(&options).unwrap().tensor_au
+    };
+    let mut calculation = Gxtb::default().prepare(water()).unwrap();
+    let amplitudes = calculation
+        .molecular_vibration_response(&options)
+        .unwrap()
+        .polarizability_derivatives
+        .unwrap();
+    let (_, _, adjoints) = calculation.retained_molecular_raman_response(&options).unwrap();
+    let step = 1e-3;
+    let mut reference = ndarray::Array3::<f64>::zeros((9, 3, 3));
+    for coordinate in 0..9 {
+        let displaced = |sign: f64| {
+            let mut structure = water();
+            structure.positions[coordinate / 3][coordinate % 3] += sign * step;
+            alpha(structure)
+        };
+        let (plus, minus) = (displaced(1.0), displaced(-1.0));
+        for a in 0..3 {
+            for b in 0..3 {
+                reference[[coordinate, a, b]] = (plus[a][b] - minus[a][b]) / (2.0 * step);
+            }
+        }
+    }
+    let scale = reference.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    for (route, analytic) in [("vibration response", &amplitudes), ("Raman response", &adjoints)] {
+        let error = (analytic - &reference).iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        // The finite difference is good to about 3e-7 of the scale; the smallest kernel
+        // contribution (repulsion) is about 4e-5 of it.
+        assert!(error < 3e-6 * scale, "{route}: max error {error:e} vs scale {scale:e}");
+    }
+}
